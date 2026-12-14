@@ -21,6 +21,19 @@ pub(super) enum MetricTypeOverrideWarningKind {
     UnsupportedValue,
 }
 
+/// Per-kind rate limiters for metric type override warnings, so one kind cannot suppress another.
+pub(super) struct MetricTypeOverrideWarnLimiters([TokenBucket; 3]);
+
+impl MetricTypeOverrideWarnLimiters {
+    pub(super) fn new(rate: f64, burst: usize) -> Self {
+        Self(std::array::from_fn(|_| TokenBucket::new(rate, burst)))
+    }
+
+    fn allow(&mut self, kind: MetricTypeOverrideWarningKind) -> bool {
+        self.0[kind as usize].allow()
+    }
+}
+
 const METRIC_TYPE_ATTRIBUTE_KEY: &str = "datadog.metric.as_type";
 
 /// Returns the resource's `datadog.metric.as_type` attribute, if any. The last of duplicate attributes wins.
@@ -71,11 +84,12 @@ pub(super) fn metric_type_override<'a>(
 
 /// Warns about a metric type override that cannot be honored.
 ///
-/// Metric names come from the sender, so the warnings are rate-limited instead of tracked per name.
+/// Metric names come from the sender, so the warnings are rate-limited per kind instead of tracked per name.
 pub(super) fn warn_metric_type_override(
-    limiter: &mut TokenBucket, metric_name: &str, kind: MetricTypeOverrideWarningKind, attribute_value: Option<&str>,
+    limiters: &mut MetricTypeOverrideWarnLimiters, metric_name: &str, kind: MetricTypeOverrideWarningKind,
+    attribute_value: Option<&str>,
 ) {
-    if !limiter.allow() {
+    if !limiters.allow(kind) {
         return;
     }
 
@@ -111,6 +125,15 @@ mod tests {
     use super::super::OtlpMetricsTranslator;
     use super::*;
     use crate::sources::otlp::Metrics;
+
+    #[test]
+    fn warn_limiters_are_independent_per_kind() {
+        let mut limiters = MetricTypeOverrideWarnLimiters::new(0.0, 1);
+        assert!(limiters.allow(MetricTypeOverrideWarningKind::ZeroInterval));
+        assert!(!limiters.allow(MetricTypeOverrideWarningKind::ZeroInterval));
+        assert!(limiters.allow(MetricTypeOverrideWarningKind::UnsupportedValue));
+        assert!(limiters.allow(MetricTypeOverrideWarningKind::InvalidType));
+    }
 
     fn delta_sum_with_as_type(value: i64, as_type: &str) -> OtlpMetric {
         delta_sum_with_attributes(value, vec![string_attribute(METRIC_TYPE_ATTRIBUTE_KEY, as_type)])

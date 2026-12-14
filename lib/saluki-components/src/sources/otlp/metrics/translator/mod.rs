@@ -45,6 +45,7 @@ mod exponential_histogram;
 mod go_float;
 mod histogram;
 mod metric_type;
+use self::metric_type::MetricTypeOverrideWarnLimiters;
 mod monotonic;
 mod number;
 mod runtime;
@@ -86,7 +87,7 @@ pub struct OtlpMetricsTranslator {
     process_start_time_ns: u64, // Used for initial value consumption.
     attribute_translator: AttributeTranslator,
     // Rate limiter for metric type override warnings, which fire for sender-chosen metric names.
-    metric_type_override_warns: TokenBucket,
+    metric_type_override_warns: MetricTypeOverrideWarnLimiters,
     // Rate limiter for the exponential histogram observation-limit warning, which fires for sender-chosen
     // metric names.
     exphist_observation_limit_warns: TokenBucket,
@@ -137,7 +138,7 @@ impl OtlpMetricsTranslator {
             prev_pts: PointsCache::from_config(config),
             process_start_time_ns,
             attribute_translator: AttributeTranslator::new(),
-            metric_type_override_warns: TokenBucket::new(
+            metric_type_override_warns: MetricTypeOverrideWarnLimiters::new(
                 METRIC_TYPE_OVERRIDE_WARN_RATE,
                 METRIC_TYPE_OVERRIDE_WARN_BURST,
             ),
@@ -335,7 +336,7 @@ impl OtlpMetricsTranslator {
             prev_pts: PointsCache::for_tests(),
             process_start_time_ns,
             attribute_translator: AttributeTranslator::new(),
-            metric_type_override_warns: TokenBucket::new(
+            metric_type_override_warns: MetricTypeOverrideWarnLimiters::new(
                 METRIC_TYPE_OVERRIDE_WARN_RATE,
                 METRIC_TYPE_OVERRIDE_WARN_BURST,
             ),
