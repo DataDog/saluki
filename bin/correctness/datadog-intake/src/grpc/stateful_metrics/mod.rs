@@ -3,7 +3,8 @@
 //! The intake acknowledges each batch with its id, and ends the call with `INVALID_ARGUMENT` if an id does not
 //! increase. This module reads only the envelope: the id and the opaque `data`. A [`BatchDecoder`], made for each call
 //! from its headers, turns a batch into metrics, which are kept where the HTTP routes keep theirs so `/metrics/dump`
-//! shows them alike. [`Decoder`] is the one that reads what the Foldspace client writes.
+//! shows them alike. [`Decoder`] is the server decoder of the Foldspace library, so the intake reads a stream as the
+//! library that wrote it does, and only turns what it returns into the metrics that the HTTP routes keep.
 
 mod decode;
 

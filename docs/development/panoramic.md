@@ -359,9 +359,11 @@ takes `intake`.
   batch with its id, in order, and a batch whose id does not come after the one before it ends the call with
   `INVALID_ARGUMENT`, with a message that says why. A decoder reads what is in a batch. The protocol makes one for each
   call from the call's headers: `dd-content-encoding` says how the batches are compressed (zstd, gzip or identity), and
-  `dd-state-request-bytes` says how much the call may define, up to 5 MiB. The decoder reads what the Foldspace client
-  writes, against the definitions that the earlier batches of the call made, so a new call starts from nothing. A batch
-  that cannot be read ends the call with `INVALID_ARGUMENT`, and what the call gave before it stays. The metrics are
+  `dd-state-request-bytes` says how much the call may define, up to 5 MiB. The decoder is the server decoder of the
+  Foldspace library, `foldspace-server`, and the intake only turns what it returns into metrics. It reads each batch
+  against the definitions that the earlier batches of the call made, so a new call starts from nothing, and it follows
+  the library's rules: ids increase, a batch zero holds definitions only, and a batch that cannot be read ends the call
+  with `INVALID_ARGUMENT` for good, while what the call gave before it stays. The metrics are
   kept where the intake keeps the ones that arrive over HTTP, with the host as a `host:<name>` tag, so `/metrics/dump`
   shows them like any others, and `/metrics/dump_requests` lists each batch that held some as a request to the method
   path, with a `seq` and a `received_at` like the HTTP requests have, so `?after=` and `/requests/latest` see them
@@ -374,7 +376,10 @@ payloads lives in it. Nothing outside the folder needs to know what the payloads
    and answers with, and returns a call each time it is called. The call gets each request decoded, returns the
    responses to send back, and keeps whatever it must remember of its stream. The decoder that interprets the messages
    and its tests go in the same folder.
-2. The message types come from a crate that has them, or are written with `prost::Message`.
+2. The message types come from a crate that has them, or are written with `prost::Message`. When that crate has the
+   decoder too, use it: `stateful_metrics` runs the server decoder of Foldspace and only turns what it returns into
+   `stele::Metric`s, so the intake reads a stream as the library that wrote it does. A `Metric` holds a name, tags and
+   points, and the intake keeps nothing else of what the decoder returns.
 3. Declare the folder as a module of `grpc.rs`, and give it a `register` function that adds the method to the state. The
    function is given the intake's `MetricsState`, which is where the HTTP routes keep the metrics they receive, so a
    protocol that writes there is read by a case in the same way. Add `("<name>", <name>::register)` to the table in
