@@ -151,12 +151,12 @@ procedure:
       gap: gap/otlp-http-content-type
       issue: 3480
       reason: >-
-        ADP ignores the content type and decodes every body as protobuf, so it fails a JSON body with status 400. The
-        Agent decodes the JSON.
+        ADP ignores the content type and decodes every body as protobuf, so it fails a JSON body with status 400 and a
+        protobuf status. The Agent decodes the JSON.
       expect:
         status: 400
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: Invalid request}
+        headers: {content-type: application/x-protobuf}
+        body_contains: {text: "The request body is not valid protobuf"}
     timeout: 10s
   - step: http_request
     on: agent
@@ -188,12 +188,12 @@ procedure:
       gap: gap/otlp-http-content-type
       issue: 3480
       reason: >-
-        ADP ignores the content type and decodes every body as protobuf, so it fails a JSON body with status 400. The
-        Agent decodes the JSON.
+        ADP ignores the content type and decodes every body as protobuf, so it fails a JSON body with status 400 and a
+        protobuf status. The Agent decodes the JSON.
       expect:
         status: 400
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: Invalid request}
+        headers: {content-type: application/x-protobuf}
+        body_contains: {text: "The request body is not valid protobuf"}
     timeout: 10s
   - step: http_request
     on: agent
@@ -491,8 +491,8 @@ procedure:
         protobuf, with status 415.
       expect:
         status: 200
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: OK}
+        headers: {content-type: application/x-protobuf}
+        body: {base64: CgA=}
     timeout: 10s
   - step: http_request
     on: agent
@@ -527,8 +527,8 @@ procedure:
         status 415.
       expect:
         status: 200
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: OK}
+        headers: {content-type: application/x-protobuf}
+        body: {base64: CgA=}
     timeout: 10s
   - step: http_request
     on: agent
