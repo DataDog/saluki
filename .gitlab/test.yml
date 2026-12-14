@@ -1,3 +1,4 @@
+# Keeps test reports and collects diagnostics from failed jobs.
 .test-result-artifacts:
   artifacts:
     when: on_failure
@@ -10,7 +11,7 @@
     reports:
       junit: target/nextest/ci/junit.xml
 
-# Writes a JUnit report and uploads it to Datadog Test Optimization, which detects flaky tests.
+# Sends nextest's JUnit report to Datadog Test Optimization for flake detection.
 .upload-test-results:
   extends: .test-result-artifacts
   variables:

@@ -201,13 +201,24 @@ trigger deterministically, but not as a default first choice.
 
 ## Allocation tests
 
-Use `dhat` testing mode to check heap allocations. Run the code under test before the assertion because `dhat`
-does not count allocations in the assertion condition. Check the counts with `dhat` assertions while the profiler
-is active. These assertions save the allocation stacks on failure and write no profile on success.
+Set `dhat::Alloc` as the test binary's global allocator. Start the profiler with `.testing()` to enable `dhat`
+assertions. A failed `dhat` assertion writes a JSON profile with allocation stacks. A passing test writes no profile.
 
-Give each test a distinct `dhat-heap-<name>.json` filename in the crate directory to prevent overwrites. For a test at
-the root of its own binary, use `concat!("dhat-heap-", module_path!(), ".json")`. GitLab collects these reports from
-failed test jobs.
+For a test at the root of its own binary:
+
+```rust
+let _profiler = dhat::Profiler::builder()
+    .testing()
+    .file_name(concat!("dhat-heap-", module_path!(), ".json"))
+    .trim_backtraces(Some(usize::MAX))
+    .build();
+```
+
+Run the code under test before the assertion because `dhat` does not count allocations in the assertion condition.
+Check the counts with `dhat` assertions while the profiler is active.
+
+Give each test a distinct `dhat-heap-<name>.json` filename in the crate directory to prevent overwrites. GitLab collects
+these reports from failed test jobs.
 
 ## Flaky tests
 
