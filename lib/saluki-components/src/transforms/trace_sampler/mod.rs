@@ -44,7 +44,7 @@ use self::telemetry::{DecisionWindow, WINDOW};
 use crate::common::datadog::{
     compute_top_level, get_root_span_index, get_trace_env, sample_by_rate, update_tracer_top_level,
     DECISION_MAKER_MANUAL, DECISION_MAKER_PROBABILISTIC, KEY_ANALYZED_SPANS, SAMPLING_PRIORITY_METRIC_KEY,
-    TAG_BASE_SERVICE, TAG_DECISION_MAKER, TAG_ORIGIN,
+    TAG_DECISION_MAKER, TAG_ORIGIN,
 };
 use crate::config::AgentEnv;
 
@@ -457,8 +457,7 @@ impl TraceSampler {
     /// A span asks for it with a numeric `_dd.span_sampling.mechanism`. The Agent reads the key as a metric, so a
     /// string or a bool does not ask for it.
     ///
-    /// When it removes the root span, the root's base service, possibly empty, moves to `trace.base_service`, which the
-    /// stats read.
+    /// When it removes the root span, a copy of the root moves to `trace.dropped_root`, which the stats read.
     fn single_span_sampling(&self, trace: &mut Trace) -> bool {
         let is_sampled = |span: &Span| {
             span.attributes
@@ -466,21 +465,15 @@ impl TraceSampler {
                 .and_then(AttributeValue::as_num)
                 .is_some()
         };
-        let dropped_root_base_service = get_root_span_index(trace.spans())
+        let dropped_root = get_root_span_index(trace.spans())
             .map(|idx| &trace.spans()[idx])
             .filter(|root| !is_sampled(root))
-            .map(|root| {
-                root.attributes
-                    .get(TAG_BASE_SERVICE)
-                    .and_then(AttributeValue::as_string)
-                    .cloned()
-                    .unwrap_or_default()
-            });
+            .map(|root| Box::new(root.clone()));
 
         let retained = trace.retain_spans(|_, span| is_sampled(span));
         if retained > 0 {
-            if trace.base_service.is_none() {
-                trace.base_service = dropped_root_base_service.map(Box::new);
+            if trace.dropped_root.is_none() {
+                trace.dropped_root = dropped_root;
             }
             trace.dropped_trace = false;
             trace.priority = Some(PRIORITY_USER_KEEP);
@@ -3185,9 +3178,9 @@ mod tests {
         assert_eq!(trace.origin.as_ref(), "synthetics-browser");
     }
 
-    /// The stats key reads the base service from the trace, so the sampler moves the base service of a root it drops.
+    /// The stats read values of the original root from the trace, so the sampler keeps a copy of a root it drops.
     #[test]
-    fn single_span_sampling_moves_the_base_service_only_of_a_dropped_root() {
+    fn single_span_sampling_keeps_a_copy_of_the_root_only_when_it_drops_it() {
         let sampled = |span_id, parent_id, base: &[(&str, &str)]| {
             let mut span = create_span_with_parent_and_service(span_id, parent_id, "svc", base);
             span.attributes.insert(
@@ -3206,7 +3199,7 @@ mod tests {
                     create_span_with_parent_and_service(1, 0, "svc", &base),
                     sampled(2, 1, &child),
                 ],
-                Some("base"),
+                true,
             ),
             (
                 "root dropped without one",
@@ -3214,7 +3207,7 @@ mod tests {
                     create_span_with_parent_and_service(1, 0, "svc", &[]),
                     sampled(2, 1, &child),
                 ],
-                Some(""),
+                true,
             ),
             (
                 "root kept",
@@ -3222,10 +3215,11 @@ mod tests {
                     sampled(1, 0, &base),
                     create_span_with_parent_and_service(2, 1, "svc", &child),
                 ],
-                None,
+                false,
             ),
         ];
-        for (name, spans, expected) in cases {
+        for (name, spans, root_dropped) in cases {
+            let original_root = spans[0].clone();
             let mut sampler = create_test_sampler();
             sampler.sampling_rate = 0.0;
             sampler.probabilistic_sampler_enabled = true;
@@ -3233,7 +3227,17 @@ mod tests {
 
             assert!(sampler.process_trace(&mut trace), "{name}");
             assert_eq!(trace.spans().len(), 1, "{name}");
-            assert_eq!(trace.base_service.as_deref().map(AsRef::as_ref), expected, "{name}");
+            // The sampler adds `_top_level` to the root before it drops it, so the copy has every original attribute.
+            match (trace.dropped_root.as_deref(), root_dropped) {
+                (Some(copy), true) => {
+                    assert_eq!(copy.span_id(), original_root.span_id(), "{name}");
+                    for (key, value) in &original_root.attributes {
+                        assert_eq!(copy.attributes.get(key), Some(value), "{name}");
+                    }
+                }
+                (None, false) => {}
+                (copy, _) => panic!("{name}: unexpected dropped root {copy:?}"),
+            }
         }
     }
 

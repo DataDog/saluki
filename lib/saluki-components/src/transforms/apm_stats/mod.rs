@@ -512,23 +512,22 @@ impl ApmStats {
                 .unwrap_or_default()
         };
 
-        // The base service of a root that single span sampling removed wins. Otherwise it comes from the local root
-        // span alone, through the registry that peer tags use, so a remapped attribute counts. A trace without one has
-        // an empty base service.
-        let base_service = match &trace.base_service {
-            Some(base_service) => base_service.as_ref().clone(),
-            None => get_root_span_index(trace.spans())
-                .and_then(|idx| trace.spans().get(idx))
-                .and_then(|root| {
-                    lookup_string(
-                        self.concentrator.registry_snapshot(),
-                        &DdSpanAccessor::new(root),
-                        Concept::DdBaseService,
-                    )
-                })
-                .map(MetaString::from)
-                .unwrap_or_default(),
-        };
+        // The base service comes from the local root span alone, which is the root that single span sampling removed
+        // when there is one, through the registry that peer tags use, so a remapped attribute counts. A trace without
+        // one has an empty base service.
+        let base_service = trace
+            .dropped_root
+            .as_deref()
+            .or_else(|| get_root_span_index(trace.spans()).and_then(|idx| trace.spans().get(idx)))
+            .and_then(|root| {
+                lookup_string(
+                    self.concentrator.registry_snapshot(),
+                    &DdSpanAccessor::new(root),
+                    Concept::DdBaseService,
+                )
+            })
+            .map(MetaString::from)
+            .unwrap_or_default();
 
         PayloadAggregationKey {
             env,
@@ -2657,13 +2656,13 @@ mod tests {
         );
         remapped_transform.concentrator.refresh_registry();
 
-        // The `bool` says whether the registry maps the base service to `custom.base`. The option is the base service
-        // that the sampler moved onto the trace when it removed the root.
+        // The `bool` says whether the registry maps the base service to `custom.base`. The option holds the attributes
+        // of the root that the sampler removed, which the trace keeps as its dropped root.
         let cases = [
             (
                 "literal tag on the root",
                 false,
-                None,
+                None::<&[(&str, &str)]>,
                 vec![span(1, 0, &[("_dd.base_service", "base")])],
                 "base",
             ),
@@ -2719,34 +2718,48 @@ mod tests {
             (
                 "child that survives a dropped root",
                 false,
-                Some("base"),
+                Some(&[("_dd.base_service", "base")]),
                 vec![span(2, 1, &[("_dd.base_service", "child")])],
                 "base",
             ),
             (
                 "child without one that survives a dropped root",
                 false,
-                Some("base"),
+                Some(&[("_dd.base_service", "base")]),
                 vec![span(2, 1, &[])],
                 "base",
             ),
             (
-                "dropped root over a remapped attribute on the child",
+                "dropped root with a literal tag once it is remapped away",
                 true,
-                Some("base"),
-                vec![span(2, 1, &[("custom.base", "custom")])],
-                "base",
+                Some(&[("_dd.base_service", "base")]),
+                vec![span(2, 1, &[("custom.base", "child")])],
+                "",
+            ),
+            (
+                "dropped root with a remapped attribute over a child with another",
+                true,
+                Some(&[("custom.base", "custom")]),
+                vec![span(2, 1, &[("custom.base", "child")])],
+                "custom",
+            ),
+            (
+                "dropped root with a remapped attribute that the registry doesn't map",
+                false,
+                Some(&[("custom.base", "custom")]),
+                vec![span(2, 1, &[("_dd.base_service", "child")])],
+                "",
             ),
             (
                 "dropped root without one over a child that has one",
                 false,
-                Some(""),
+                Some(&[]),
                 vec![span(2, 1, &[("_dd.base_service", "child")])],
                 "",
             ),
         ];
 
-        for (name, remapped, stashed, spans, expected) in cases {
+        for (name, remapped, dropped_root, spans, expected) in cases {
             let transform = if remapped {
                 &remapped_transform
             } else {
@@ -2759,7 +2772,7 @@ mod tests {
                 },
             ] {
                 let mut trace = Trace::new(spans.clone(), ingest_info);
-                trace.base_service = stashed.map(|base| Box::new(MetaString::from(base)));
+                trace.dropped_root = dropped_root.map(|attributes| Box::new(span(1, 0, attributes)));
                 let key = transform.build_payload_key(&trace, "", ContainerVersionData::default());
                 assert_eq!(key.base_service, expected, "{name}");
             }
