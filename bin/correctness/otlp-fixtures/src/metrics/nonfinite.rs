@@ -8,7 +8,8 @@
 //! - the difference of two finite cumulative histogram sums, which overflows in the same way.
 //!
 //! In the distributions mode of histograms, the same outputs reach the summary of a sketch. The paired request holds a
-//! probe for each of them, and probes whose outputs are all finite. A case sends it to ADP and to the Agent. The control follows it on the same sender, so a receiver that is dead or stuck cannot deliver it.
+//! probe for each of them, and probes whose outputs are all finite. A case sends it to ADP and to the Agent. The
+//! control follows it on the same sender, so a receiver that is dead or stuck cannot deliver it.
 //!
 //! A probe name starts with `otlpprobe.mnf.`, and no probe name is a prefix of another.
 

@@ -116,11 +116,11 @@
 //! rejects the step unless an earlier procedure entry has a step that expects the same items from a sender. That step
 //! can be at any intake. Both steps need the same `telemetry` and the same `select`. The earlier step must not use
 //! `count: 0`. A step in the same `parallel` entry does not count, because those steps run together. So a typo in
-//! `select`, or an absence in the first entry, fails the plan. With `points`, the earlier step needs the same class or a
-//! class that it holds, because an absence of non-finite points follows only a delivery of them. A delivery of NaN
+//! `select`, or an absence in the first entry, fails the plan. With `points`, the earlier step needs the same class or
+//! a class that it holds, because an absence of non-finite points follows only a delivery of them. A delivery of NaN
 //! points satisfies an absence of `non_finite` points, and a delivery of zero-count sketches or of non-finite sketches
-//! satisfies an absence of sketches. A delivery of `non_finite` points does not satisfy an absence of `nan` points. An absence without `points`
-//! counts every point, so a delivery of any class shows that the payload went somewhere:
+//! satisfies an absence of sketches. A delivery of `non_finite` points does not satisfy an absence of `nan` points. An
+//! absence without `points` counts every point, so a delivery of any class shows that the payload went somewhere:
 //!
 //! ```yaml
 //! - step: intake_from
