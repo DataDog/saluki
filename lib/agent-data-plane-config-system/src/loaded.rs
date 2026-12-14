@@ -893,6 +893,43 @@ mod tests {
     }
 
     #[test]
+    fn load_ignores_an_apm_bucket_size_beyond_the_i64_range_in_the_file_and_the_environment() {
+        // The traces pipeline reads such a value as out of range and keeps the default. The load doesn't fail.
+        for (file, environment) in [
+            (Some("\"9223372036854775808\""), None),
+            (Some("18446744073709551616"), None),
+            (Some("-9223372036854775809"), None),
+            (None, Some("9223372036854775808")),
+        ] {
+            let mut contents = String::from("api_key: test-api-key\ndogstatsd_port: 9125\n");
+            if let Some(value) = file {
+                contents.push_str(&format!("apm_config:\n  bucket_size_seconds: {value}\n"));
+            }
+            // An explicit snapshot, so that variables inherited from the process can't change the inputs.
+            let vars: Vec<_> = environment
+                .map(|value| ("DD_APM_CONFIG_BUCKET_SIZE_SECONDS".to_owned(), value.to_owned()))
+                .into_iter()
+                .collect();
+
+            let local = read_local(
+                &contents,
+                Path::new("bucket_size.yaml"),
+                &vars,
+                EnvPrecedence::AfterFile,
+                datadog_renamed_keys(),
+            )
+            .and_then(|reading| reading.local)
+            .unwrap_or_else(|e| panic!("{file:?} {environment:?} should load: {e}"));
+
+            assert_eq!(
+                local.domains.traces.stats_bucket_duration,
+                std::time::Duration::from_secs(10)
+            );
+            assert_eq!(local.domains.dogstatsd.listeners.port, 9125);
+        }
+    }
+
+    #[test]
     fn agent_spellings_of_valid_local_inputs_load_and_survive_the_stream() {
         // Each input is one the Agent accepts and ADP once rejected or misread: base-prefixed integers
         // and a JSON list in the environment, and a quoted zero-padded integer in the file.

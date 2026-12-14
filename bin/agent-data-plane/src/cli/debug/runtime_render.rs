@@ -434,9 +434,8 @@ mod tests {
     fn a_timestamp_beyond_representation_falls_back_to_the_raw_value() {
         assert_eq!(format_timestamp(1_700_000_100_000), "2023-11-14T22:15:00Z");
         assert_eq!(format_timestamp(u64::MAX), format!("{}ms since epoch", u64::MAX));
-        // Just past the largest millisecond count that `Timestamp` accepts (9999-12-30T22:00:00Z). chrono, which
-        // earlier versions used, could represent dates up to the year 262142.
-        assert_eq!(format_timestamp(253_402_207_200_001), "253402207200001ms since epoch");
+        // The first millisecond count after the last that `Timestamp` accepts (9999-12-30T22:00:00.999Z).
+        assert_eq!(format_timestamp(253_402_207_201_000), "253402207201000ms since epoch");
     }
 
     #[test]

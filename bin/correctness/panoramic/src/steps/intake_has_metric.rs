@@ -86,7 +86,7 @@ impl StepFactory for IntakeHasMetricFactory {
         // The criteria hold no tags, because a tag can hold a reference. `run` adds the filled tags. This checks the
         // combination of the other fields.
         let criteria = MetricCriteria::new(
-            fields.name,
+            Some(fields.name.clone()),
             Vec::new(),
             fields.tags_match,
             fields.metric_type,
@@ -94,6 +94,7 @@ impl StepFactory for IntakeHasMetricFactory {
         )?;
         Ok(Box::new(IntakeHasMetric {
             on: fields.on,
+            name: fields.name,
             criteria,
             tags: fields.tags,
             finite_only: fields.points == Some(Points::Finite),
@@ -124,6 +125,8 @@ struct Fields {
 #[derive(Debug)]
 struct IntakeHasMetric {
     on: String,
+    /// The expected name, which selects the metrics that the step reads.
+    name: String,
     /// The criteria without the expected tags, which `tags` holds until the step fills them in.
     criteria: MetricCriteria,
     /// The expected tags as the case writes them, with their references not filled in yet.
@@ -243,7 +246,7 @@ impl IntakeHasMetric {
         let collected: CollectedData = serde_json::from_value(dump)
             .map_err(|e| HandleError::Harness(format!("the dump of '{}' does not decode: {}", self.on, e)))?;
         let selected = if self.finite_only {
-            Selected::by_name(collected.metrics, self.criteria.name()).finite()
+            Selected::by_name(collected.metrics, &self.name).finite()
         } else {
             if let Some(non_finite) = first_non_finite(&collected.metrics) {
                 return Err(HandleError::Harness(format!(
@@ -251,14 +254,14 @@ impl IntakeHasMetric {
                     self.on, non_finite
                 )));
             }
-            Selected::by_name(collected.metrics, self.criteria.name())
+            Selected::by_name(collected.metrics, &self.name)
         };
         Ok(selected)
     }
 
     /// Lists, into `out`, the contexts with the expected name and why each fails, or else the other names observed.
     fn describe(&self, criteria: &MetricCriteria, snapshot: &Snapshot, out: &mut String) {
-        let name = criteria.name();
+        let name = &self.name;
         let mut candidates: Vec<String> = snapshot
             .metrics
             .metrics()

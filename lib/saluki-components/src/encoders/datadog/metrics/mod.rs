@@ -1728,7 +1728,7 @@ fn write_metric_to_v3(
         .chain(additional_tags.into_iter().map(|tag| (tag.as_str(), false)))
         .chain(context.origin_tags().into_iter().map(|tag| (tag.as_str(), true)));
     builder.set_unique_tags(tags.filter_map(|(tag, is_origin)| {
-        if !is_sketch && (is_v3_series_device_tag(tag) || is_v3_series_resource_tag(tag)) {
+        if !is_sketch && SeriesResources::is_reserved_tag(tag) {
             promoted_tags.push((tag, is_origin));
             None
         } else {
@@ -1736,30 +1736,22 @@ fn write_metric_to_v3(
         }
     }));
 
-    let host = context.host().filter(|host| !host.is_empty());
-    let mut resources = SmallVec::<[(&str, &str); 4]>::new();
-    if let Some(host) = host {
-        resources.push(("host", host));
-    }
-    if !promoted_tags.is_empty() {
+    let mut resources = if promoted_tags.is_empty() {
+        SmallVec::new()
+    } else {
         // Tags use instrumented/additional/origin order, but resources give origin tags first position.
         let (other, origin) = promoted_tags.split_at(promoted_tags.partition_point(|(_, is_origin)| !is_origin));
-        let mut device = None;
-        for tag in promoted_tags_deduplicator.deduplicated(origin.iter().chain(other).map(|(tag, _)| *tag)) {
-            if let Some(value) = tag.strip_prefix("device:") {
-                device = Some(value).filter(|value| !value.is_empty());
-            } else if let Some((kind, name)) = tag
-                .strip_prefix("dd.internal.resource:")
-                .and_then(|value| value.split_once(':'))
-            {
-                if !kind.is_empty() && !name.is_empty() {
-                    resources.push((kind, name));
-                }
-            }
-        }
+        let tags = origin.iter().chain(other).map(|(tag, _)| *tag);
+        let SeriesResources {
+            device, mut resources, ..
+        } = SeriesResources::from_tags(tags, promoted_tags_deduplicator);
         if let Some(device) = device {
-            resources.insert(usize::from(host.is_some()), ("device", device));
+            resources.insert(0, ("device", device));
         }
+        resources
+    };
+    if let Some(host) = context.host().filter(|host| !host.is_empty()) {
+        resources.insert(0, ("host", host));
     }
     builder.set_resources(&resources);
 
@@ -1873,19 +1865,121 @@ fn emittable_scalar_point(point: f64) -> bool {
     point.is_finite()
 }
 
-/// Returns `true` if `tag` is a `device:<value>` tag.
-///
-/// V3 series promote this tag to a `device` resource and remove it from the tag list. An empty value adds no resource.
-fn is_v3_series_device_tag(tag: &str) -> bool {
-    tag.strip_prefix("device:").is_some()
+/// The meaning of one tag for the resources of a series.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SeriesTagKind<'a> {
+    /// A tag that the series keeps in its tag list.
+    Plain,
+
+    /// A `device:<value>` tag. The value can be empty.
+    Device(&'a str),
+
+    /// A `dd.internal.resource:<type>:<name>` tag, with its type and name.
+    ///
+    /// `None` is a tag whose value has no `:`, an empty type, or an empty name. The encoders remove the tag and add no
+    /// resource.
+    Resource(Option<(&'a str, &'a str)>),
 }
 
-/// Returns `true` if `tag` is a `dd.internal.resource:<value>` tag.
+impl<'a> SeriesTagKind<'a> {
+    /// Classifies `tag` for the resources of a series.
+    ///
+    /// The prefixes are case-sensitive. A resource value splits at its first `:`, so the name of a resource can contain
+    /// `:`. A bare `device` or `dd.internal.resource` tag has no `:` after its name, so it is a `Plain` tag.
+    fn from_tag(tag: &'a str) -> Self {
+        if let Some(device) = tag.strip_prefix("device:") {
+            Self::Device(device)
+        } else if let Some(resource) = tag.strip_prefix("dd.internal.resource:") {
+            Self::Resource(
+                resource
+                    .split_once(':')
+                    .filter(|(resource_type, resource_name)| !resource_type.is_empty() && !resource_name.is_empty()),
+            )
+        } else {
+            Self::Plain
+        }
+    }
+}
+
+/// The resources of a series that come from its tags.
 ///
-/// V3 series promote this tag to a resource and remove it from the tag list. A value without both a type and a name
-/// adds no resource.
-fn is_v3_series_resource_tag(tag: &str) -> bool {
-    tag.strip_prefix("dd.internal.resource:").is_some()
+/// Series encoders remove reserved tags from the tag list, even if a tag adds no resource. Sketches keep every tag
+/// and have no resources other than the host.
+#[derive(Debug, Default, Eq, PartialEq)]
+struct SeriesResources<'a> {
+    /// The value of the last `device:` tag, or `None` if there is no such tag or its value is empty.
+    device: Option<&'a str>,
+
+    /// The type and name of each valid `dd.internal.resource:` tag, in tag order.
+    resources: SmallVec<[(&'a str, &'a str); 4]>,
+
+    /// `false` when no tag is a `device:` or `dd.internal.resource:` tag, so every tag stays.
+    ///
+    /// This is separate from `device` and `resources` because a malformed `dd.internal.resource:` tag adds no resource
+    /// but still leaves the tag list.
+    removes_tags: bool,
+}
+
+impl<'a> SeriesResources<'a> {
+    /// Reads the resources of a series from the tags of `metric` and from `additional_tags`.
+    ///
+    /// This method reads the origin tags of the context, then the instrumented tags, then `additional_tags`. A `device:`
+    /// tag replaces the value of each earlier one, so the last one wins. The Agent also reads the origin tags before the
+    /// tags of the metric.
+    ///
+    /// This method reads the tags through `tags_deduplicator`, which removes duplicate tags. The Agent keeps duplicates.
+    /// Thus, `device:a`, `device:b`, `device:a` gives `b`, not `a`. Two copies of one `dd.internal.resource:` tag give
+    /// one resource, not two.
+    fn from_metric(
+        metric: &'a Metric, additional_tags: &'a SharedTagSet, tags_deduplicator: &mut ReusableDeduplicator<str>,
+    ) -> Self {
+        let tags = || {
+            metric
+                .context()
+                .origin_tags()
+                .into_iter()
+                .map(Tag::as_str)
+                .chain(metric.context().tags())
+                .chain(additional_tags.into_iter().map(Tag::as_str))
+        };
+
+        // Most series have no `device:` or `dd.internal.resource:` tag. This check skips the deduplicator, which hashes
+        // each tag.
+        if !tags().any(Self::is_reserved_tag) {
+            return Self::default();
+        }
+
+        Self::from_tags(tags().filter(|tag| Self::is_reserved_tag(tag)), tags_deduplicator)
+    }
+
+    /// Reads resources from tags in precedence order. At least one tag must be reserved.
+    fn from_tags(tags: impl Iterator<Item = &'a str>, tags_deduplicator: &mut ReusableDeduplicator<str>) -> Self {
+        let mut device = None;
+        let mut resources = SmallVec::new();
+        for tag in tags_deduplicator.deduplicated(tags) {
+            match SeriesTagKind::from_tag(tag) {
+                SeriesTagKind::Plain | SeriesTagKind::Resource(None) => {}
+                SeriesTagKind::Device(value) => device = Some(value),
+                SeriesTagKind::Resource(Some(resource)) => resources.push(resource),
+            }
+        }
+
+        Self {
+            device: device.filter(|device| !device.is_empty()),
+            resources,
+            removes_tags: true,
+        }
+    }
+
+    /// Returns `true` if the series keeps `tag` in its tag list.
+    fn keeps_tag(&self, tag: &str) -> bool {
+        !self.removes_tags || !Self::is_reserved_tag(tag)
+    }
+
+    /// Returns `true` if a series removes `tag` from its tag list.
+    fn is_reserved_tag(tag: &str) -> bool {
+        !matches!(SeriesTagKind::from_tag(tag), SeriesTagKind::Plain)
+    }
 }
 
 /// Returns every tag of `metric` for the series and sketch encoders, in chain order.
@@ -3429,6 +3523,126 @@ mod tests {
         );
 
         harness.shutdown().await;
+    }
+
+    #[test]
+    fn series_tag_kind_classifies_device_and_internal_resource_tags() {
+        let cases = [
+            ("env:prod", SeriesTagKind::Plain),
+            ("device", SeriesTagKind::Plain),
+            ("dd.internal.resource", SeriesTagKind::Plain),
+            ("Device:eth0", SeriesTagKind::Plain),
+            ("device:eth0", SeriesTagKind::Device("eth0")),
+            ("device:", SeriesTagKind::Device("")),
+            (
+                "dd.internal.resource:pod:pod-a",
+                SeriesTagKind::Resource(Some(("pod", "pod-a"))),
+            ),
+            (
+                "dd.internal.resource:t:n:with:colons",
+                SeriesTagKind::Resource(Some(("t", "n:with:colons"))),
+            ),
+            ("dd.internal.resource::n", SeriesTagKind::Resource(None)),
+            ("dd.internal.resource:t:", SeriesTagKind::Resource(None)),
+            ("dd.internal.resource:t", SeriesTagKind::Resource(None)),
+            ("dd.internal.resource:", SeriesTagKind::Resource(None)),
+        ];
+
+        for (tag, expected) in cases {
+            assert_eq!(SeriesTagKind::from_tag(tag), expected, "tag: {tag}");
+        }
+    }
+
+    #[test]
+    fn series_resources_keep_the_last_device_and_each_valid_resource_in_tag_order() {
+        struct Case {
+            origin: &'static [&'static str],
+            instrumented: &'static [&'static str],
+            additional: &'static [&'static str],
+            device: Option<&'static str>,
+            resources: &'static [(&'static str, &'static str)],
+            removes_tags: bool,
+        }
+
+        fn case(
+            origin: &'static [&'static str], instrumented: &'static [&'static str],
+            additional: &'static [&'static str], device: Option<&'static str>,
+            resources: &'static [(&'static str, &'static str)], removes_tags: bool,
+        ) -> Case {
+            Case {
+                origin,
+                instrumented,
+                additional,
+                device,
+                resources,
+                removes_tags,
+            }
+        }
+
+        let cases = [
+            case(&[], &["env:prod"], &[], None, &[], false),
+            case(&[], &["device:eth0"], &[], Some("eth0"), &[], true),
+            case(&[], &["device:eth0", "device:eth1"], &[], Some("eth1"), &[], true),
+            case(&[], &["device:"], &[], None, &[], true),
+            case(&[], &["device:", "device:eth0"], &[], Some("eth0"), &[], true),
+            case(&[], &["device:eth0", "device:"], &[], None, &[], true),
+            case(&[], &["device", "dd.internal.resource"], &[], None, &[], false),
+            // Origin tags come first, so an instrumented tag wins over an origin tag, and an additional tag wins over
+            // both.
+            case(&["device:origin"], &["device:metric"], &[], Some("metric"), &[], true),
+            case(
+                &[],
+                &["device:metric"],
+                &["device:endpoint"],
+                Some("endpoint"),
+                &[],
+                true,
+            ),
+            case(&["device:origin"], &[], &[], Some("origin"), &[], true),
+            // The Agent keeps `a`, the last of its three tags. The encoder removes the second `device:a` first.
+            case(&[], &["device:a", "device:b"], &["device:a"], Some("b"), &[], true),
+            case(
+                &["dd.internal.resource:pod:pod-a"],
+                &[
+                    "dd.internal.resource:container:container-a",
+                    "dd.internal.resource:malformed",
+                    "dd.internal.resource::name",
+                    "dd.internal.resource:type:",
+                    "dd.internal.resource:pod:pod-a",
+                ],
+                &["dd.internal.resource:t:n:with:colons"],
+                None,
+                &[("pod", "pod-a"), ("container", "container-a"), ("t", "n:with:colons")],
+                true,
+            ),
+        ];
+
+        let mut tags_deduplicator = ReusableDeduplicator::new();
+        for case in cases {
+            let origin_tags = case.origin.iter().copied().map(Tag::from_static).collect::<TagSet>();
+            let context =
+                Context::from_static_parts("series.resources", case.instrumented).with_origin_tags(origin_tags);
+            let metric = Metric::gauge(context, 1.0);
+            let additional_tags = SharedTagSet::from(
+                case.additional
+                    .iter()
+                    .copied()
+                    .map(Tag::from_static)
+                    .collect::<TagSet>(),
+            );
+
+            let actual = SeriesResources::from_metric(&metric, &additional_tags, &mut tags_deduplicator);
+            let expected = SeriesResources {
+                device: case.device,
+                resources: SmallVec::from_slice(case.resources),
+                removes_tags: case.removes_tags,
+            };
+            assert_eq!(
+                actual, expected,
+                "origin: {:?}, instrumented: {:?}, additional: {:?}",
+                case.origin, case.instrumented, case.additional
+            );
+        }
     }
 
     fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {

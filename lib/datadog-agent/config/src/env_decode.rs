@@ -55,6 +55,9 @@ pub enum EnvDecode {
     /// Type fallback: a signed integer, in Go's `strconv.ParseInt` base-0 grammar (the Agent's `int`
     /// cast): optional sign, `0x`/`0o`/`0b` prefixes, a leading `0` as octal, and `_` separators.
     Integer,
+    /// [`Self::Integer`] for a key with `saturate_integer`: an integer outside the `i64` range reads as
+    /// `i64::MIN` or `i64::MAX`.
+    SaturatingInteger,
     /// Type fallback: a finite floating-point number, in Go's `strconv.ParseFloat` grammar.
     Float,
     /// Type fallback: a string list (the Agent's `[]string` cast). A JSON array of strings or `null`
@@ -71,6 +74,13 @@ pub enum EnvDecode {
     /// It stores any other value, such as invalid JSON or a JSON object, as the string it is, and the
     /// consumer rejects that string only when the feature that uses the key runs.
     JsonArrayOrRawString,
+    /// A JSON array, else an empty array.
+    ///
+    /// For a key with a list default and `env_parser: json` whose consumer decodes the value itself. The Agent decodes
+    /// the value of such a key into a string list (`ParseEnvJSON`, `pkg/config/nodetreemodel/config.go`). When the
+    /// value isn't a JSON array, it logs an error and reads the value as an empty list, which still replaces a value
+    /// from the configuration file.
+    JsonArrayOrEmpty,
     /// A JSON object, else an empty object.
     ///
     /// For a key with a map default and `env_parser: json` whose consumer decodes the value itself. The Agent decodes
@@ -108,6 +118,10 @@ pub fn decode(raw: &str, how: EnvDecode) -> Result<Value, String> {
             Ok(array @ Value::Array(_)) => array,
             _ => Value::String(raw.to_string()),
         }),
+        EnvDecode::JsonArrayOrEmpty => Ok(match parse_json(raw) {
+            Ok(array @ Value::Array(_)) => array,
+            _ => Value::Array(Vec::new()),
+        }),
         EnvDecode::JsonObjectOrEmpty => Ok(json_object_or_empty(raw).unwrap_or_else(|_| Value::Object(Map::new()))),
         EnvDecode::CommaSeparated => Ok(comma_separated(raw)),
         EnvDecode::CommaAndSpaceSeparated => Ok(comma_and_space_separated(raw)),
@@ -119,6 +133,7 @@ pub fn decode(raw: &str, how: EnvDecode) -> Result<Value, String> {
         EnvDecode::RawString | EnvDecode::DurationString => Ok(Value::String(raw.to_string())),
         EnvDecode::Bool => cast_de::parse_bool(raw).map(Value::Bool),
         EnvDecode::Integer => cast_de::parse_i64(raw).map(|n| Value::Number(n.into())),
+        EnvDecode::SaturatingInteger => cast_de::parse_i64_saturating(raw).map(|n| Value::Number(n.into())),
         EnvDecode::Float => cast_de::parse_f64(raw).map(finite_number),
         EnvDecode::StringList => Ok(string_array(cast_de::parse_string_list(raw))),
         EnvDecode::DecimalInteger => cast_de::parse_decimal_i64(raw).map(|n| Value::Number(n.into())),
@@ -363,6 +378,17 @@ mod tests {
     }
 
     #[test]
+    fn json_array_or_empty_reads_anything_but_a_json_array_as_an_empty_array() {
+        assert_eq!(
+            decode(r#"["a","b"]"#, EnvDecode::JsonArrayOrEmpty).unwrap(),
+            arr(&["a", "b"])
+        );
+        for raw in ["null", "not json", "a b", r#"{"a":"b"}"#, r#""a""#, "5"] {
+            assert_eq!(decode(raw, EnvDecode::JsonArrayOrEmpty).unwrap(), arr(&[]), "{raw}");
+        }
+    }
+
+    #[test]
     fn json_object_or_empty_reads_anything_but_a_json_object_as_an_empty_object() {
         assert_eq!(
             decode(r#"{"exclude":["a:b"]}"#, EnvDecode::JsonObjectOrEmpty).unwrap(),
@@ -517,6 +543,19 @@ mod tests {
         // An invalid octal digit reads as 0, as with the Agent's integer getter.
         assert_eq!(decode("08", EnvDecode::Integer).unwrap(), json!(0));
         assert!(decode("08.", EnvDecode::Integer).is_err());
+    }
+
+    #[test]
+    fn saturating_integer_clamps_a_value_that_integer_rejects_as_out_of_range() {
+        assert!(decode("9223372036854775808", EnvDecode::Integer).is_err());
+        assert_eq!(
+            decode("9223372036854775808", EnvDecode::SaturatingInteger).unwrap(),
+            json!(i64::MAX)
+        );
+        assert_eq!(
+            decode("-9223372036854775809", EnvDecode::SaturatingInteger).unwrap(),
+            json!(i64::MIN)
+        );
     }
 
     #[test]

@@ -1,0 +1,48 @@
+id: tracing-redundant-field-name
+valid:
+  - 'warn!(%error, "Failed to connect.");'
+  - 'debug!(?elapsed, "Finished.");'
+  - 'info!(uptime, "Started.");'
+  - 'warn!(error = %e, "Failed to connect.");'
+  - 'warn!(scope = s, ?result, "Child exited.");'
+  - 'warn!(error.message = message, "Failed to connect.");'
+  - 'warn!(error = %error.kind(), "Failed to connect.");'
+  - 'info!(count = count + 1, "Counted.");'
+  - 'info!(key = self.key, "Found key.");'
+  - 'info!(key = other::key, "Found key.");'
+  - 'info_span!("key", other = %key);'
+  - 'format!("{key}", key = key);'
+  - 'let error = error;'
+  - 'info!("Processed {count} items.", count = count);'
+  - 'info!(target: "saluki", "Processed {count} items.", count = count);'
+  - 'info!(kind = "batch", "Processed {count} items.", count = count);'
+  - 'info!(r"Processed {count} items.", count = count);'
+  - 'info!("Processed {count} items.", count = %count);'
+  - |
+    select! {
+        _ = tick() => format!("{key}", key = key),
+    }
+invalid:
+  - 'warn!(error = %error, "Failed to connect.");'
+  - 'debug!(elapsed = ?elapsed, "Finished.");'
+  - 'info!(uptime = uptime, "Started.");'
+  - 'tracing::error!(error = %error, "Failed to connect.");'
+  - 'warn!(scope = s, child_name = %child_name, ?result, "Child exited.");'
+  - 'info_span!("name", key = %key);'
+  - 'span!(Level::INFO, "name", key = key);'
+  - 'info!(count = count, "Processed {count} items.", count = other);'
+  - 'event!(Level::INFO, key = %key, "Found key.");'
+  - 'warn!(target: "saluki", error = %error, "Failed to connect.");'
+  - |
+    warn!(
+        scope = s,
+        child_name = %child_name,
+        ?result,
+        "Child exited."
+    );
+  - |
+    select! {
+        _ = tick() => {
+            warn!(error = %error, "Failed to tick.");
+        }
+    }

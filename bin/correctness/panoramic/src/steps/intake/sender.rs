@@ -173,8 +173,8 @@ use crate::core::spec::Keep;
 use crate::core::step::{EndpointOperation, Need, Step, StepContext, StepFactory, StepFields, StepReport};
 use crate::steps::stopped;
 
-/// The endpoint of the intake that the step reads.
-const API: &str = "api";
+/// The endpoint of the intake that the intake steps read.
+pub(super) const API: &str = "api";
 
 /// The `User-Agent` prefix of each sender.
 const USER_AGENTS: [(&str, Sender); 3] = [
@@ -284,7 +284,7 @@ enum Select {
 /// The software that sends telemetry to an intake.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
 #[serde(rename_all = "kebab-case")]
-enum Sender {
+pub(super) enum Sender {
     Adp,
     Agent,
     TraceAgent,
@@ -292,14 +292,14 @@ enum Sender {
 
 impl Sender {
     /// The sender whose `User-Agent` prefix `user_agent` starts with, or `None` if no sender claims it.
-    fn of(user_agent: &str) -> Option<Self> {
+    pub(super) fn of(user_agent: &str) -> Option<Self> {
         USER_AGENTS
             .iter()
             .find(|(prefix, _)| user_agent.starts_with(prefix))
             .map(|(_, sender)| *sender)
     }
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Adp => "adp",
             Self::Agent => "agent",
@@ -1265,8 +1265,8 @@ impl Step for IntakeFrom {
     }
 }
 
-/// Reads the answer of the intake at `route`. This is the only request the step makes.
-async fn read(handle: &Handle<'_>, route: &str, limit: Duration) -> Result<Vec<u8>, HandleError> {
+/// Reads the answer of the intake at `route`, through its [`API`] endpoint.
+pub(super) async fn read(handle: &Handle<'_>, route: &str, limit: Duration) -> Result<Vec<u8>, HandleError> {
     let response = handle.http_get(API, route, false, true, limit).await?;
     if response.status != 200 {
         return Err(HandleError::Software(format!(

@@ -34,7 +34,8 @@ participants:
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
-  # lets the Agent and ADP resolve the senders while they flush.
-  - {step: process_stable_for, on: load, duration: 32s}
+  # Each intake holds the flush that follows its side's last aggregation bucket.
+  - parallel:
+      - {step: intake_settled, on: intake-adp, telemetry: dogstatsd, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: dogstatsd, sender: agent, timeout: 2m}
   - {step: compare, telemetry: events, comparison: intake-adp, baseline: intake-agent}

@@ -70,7 +70,7 @@ procedure:
     telemetry: metrics
     comparison: intake-adp
     baseline: intake-agent
-    # The fixture has 13 probes on which both sides agree and 4 on which they differ. Each probe is a gauge,
+    # The fixture has 14 probes on which both sides agree and 3 on which they differ. Each probe is a gauge,
     # except `device_sketch`, which is a sketch. Each criterion lists every tag of its series, so a tag that a
     # side adds or leaves out fails the case. A series holds both sides to the same tags, so each known difference
     # has steps of its own below.
@@ -153,26 +153,18 @@ procedure:
           tags_match: exact
           tags: ["code:200", "ok:true", "ratio:0.5", "status:n/a", "host:correctness-testing",
                  "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
+        # Both sides move the `device` tag of a series to a resource, which the comparison does not read.
+        - name: otlpprobe.mlabel.map.device_series
+          metric_type: gauge
+          value: 1
+          tags_match: exact
+          tags: ["host:correctness-testing", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
         - name: otlpprobe.mlabel.map.device_sketch
           metric_type: sketch
           tags_match: exact
           tags: ["device:eth0", "host:correctness-testing", "instrumentation_scope:n/a",
                  "instrumentation_scope_version:n/a"]
       known_differences:
-      - gap: gap/otlp-device-tag-v2
-        issue: 3572
-        names: [otlpprobe.mlabel.gap.device]
-        difference: {missing: {baseline: 1}}
-        reason: >-
-          ADP sends a series with the tag `device:eth0`. The Agent moves the tag to a device resource, and the
-          series has no tag of this key.
-      - gap: gap/otlp-device-tag-v2
-        issue: 3572
-        names: [otlpprobe.mlabel.gap.device]
-        difference: {extra: {comparison: 1}}
-        reason: >-
-          ADP sends a series with the tag `device:eth0`. The Agent moves the tag to a device resource, and the
-          series has no tag of this key.
       - gap: gap/otlp-eks-cluster-arn
         issue: 3573
         names: [otlpprobe.mlabel.gap.eks]
@@ -200,9 +192,8 @@ procedure:
           The Agent adds a tag with no value for an empty or non-string attribute that has the name of a Datadog
           tag, and none for an empty `os.type`. ADP does the opposite.
   - parallel:
-      # The Agent moves a `device` tag to a resource of the series, and ADP keeps it as a tag. The Agent adds
-      # `eks_cluster_arn`, and ADP does not. The Agent adds a tag with no value for an empty `env` and for a
-      # `kube_namespace` that is not a string, and ADP adds one for an empty `os.type`.
+      # The Agent adds `eks_cluster_arn`, and ADP does not. The Agent adds a tag with no value for an empty `env`
+      # and for a `kube_namespace` that is not a string, and ADP adds one for an empty `os.type`.
       - step: intake_has_metric
         on: intake-adp
         name: otlpprobe.mlabel.gap.eks
@@ -219,23 +210,6 @@ procedure:
         tags_match: exact
         tags: ["host:correctness-testing", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a",
                "eks_cluster_arn:arn:aws:eks:us-east-1:123456789012:cluster/prod"]
-        timeout: 1m
-      - step: intake_has_metric
-        on: intake-adp
-        name: otlpprobe.mlabel.gap.device
-        metric_type: gauge
-        value: 1
-        tags_match: exact
-        tags: ["host:correctness-testing", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a",
-               "device:eth0"]
-        timeout: 1m
-      - step: intake_has_metric
-        on: intake-agent
-        name: otlpprobe.mlabel.gap.device
-        metric_type: gauge
-        value: 1
-        tags_match: exact
-        tags: ["host:correctness-testing", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
         timeout: 1m
       - step: intake_has_metric
         on: intake-adp

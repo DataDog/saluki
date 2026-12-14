@@ -24,6 +24,8 @@ required-checks:
       artifacts: false
     - job: check-licenses
       artifacts: false
+    - job: check-lints
+      artifacts: false
     - job: check-protos
       artifacts: false
     - job: check-schema-overlay

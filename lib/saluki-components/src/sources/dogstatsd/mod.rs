@@ -1519,7 +1519,7 @@ impl DogStatsDDecoder {
                         warn!(
                             %listen_addr,
                             %peer_addr,
-                            error = %error,
+                            %error,
                             "DogStatsD stream frame exceeded the configured buffer size."
                         );
                     }

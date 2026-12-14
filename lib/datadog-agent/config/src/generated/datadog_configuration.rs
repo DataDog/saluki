@@ -266,6 +266,10 @@ pub struct DatadogConfiguration {
     #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
     pub dogstatsd_workers_count: i64,
 
+    #[serde(default = "defaults::datadog_configuration_ecs_deployment_mode")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
+    pub ecs_deployment_mode: String,
+
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub eks_fargate: bool,
@@ -548,6 +552,9 @@ pub struct DatadogConfiguration {
     #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
     pub serializer_zstd_compressor_level: i64,
 
+    #[serde(default)]
+    pub serverless: Serverless,
+
     #[serde(default = "defaults::datadog_configuration_site")]
     #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
     pub site: String,
@@ -678,6 +685,7 @@ impl Default for DatadogConfiguration {
             dogstatsd_tags: Default::default(),
             dogstatsd_windows_pipe_security_descriptor: defaults::datadog_configuration_dogstatsd_windows_pipe_security_descriptor(),
             dogstatsd_workers_count: Default::default(),
+            ecs_deployment_mode: defaults::datadog_configuration_ecs_deployment_mode(),
             eks_fargate: Default::default(),
             enable_payloads: Default::default(),
             env: Default::default(),
@@ -764,6 +772,7 @@ impl Default for DatadogConfiguration {
                 4194304,
             >(),
             serializer_zstd_compressor_level: defaults::default_u64::<i64, 1>(),
+            serverless: Default::default(),
             site: defaults::datadog_configuration_site(),
             skip_ssl_validation: Default::default(),
             sslkeylogfile: Default::default(),
@@ -821,6 +830,10 @@ pub struct ApmConfig {
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub apm_non_local_traffic: bool,
+
+    #[serde(default = "defaults::default_u64::<i64, 10>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64_saturating")]
+    pub bucket_size_seconds: i64,
 
     #[serde(default = "defaults::default_bool::<true>")]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
@@ -937,6 +950,9 @@ pub struct ApmConfig {
     #[serde(deserialize_with = "crate::list_de::deserialize_json_array_or_string")]
     pub replace_tags: Vec<HashMap<String, String>>,
 
+    #[serde(default, skip_serializing_if = "::serde_json::Value::is_null")]
+    pub span_derived_primary_tags: ::serde_json::Value,
+
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
     pub sql_obfuscation_mode: String,
@@ -963,6 +979,7 @@ impl Default for ApmConfig {
             analyzed_spans: Default::default(),
             apm_dd_url: Default::default(),
             apm_non_local_traffic: Default::default(),
+            bucket_size_seconds: defaults::default_u64::<i64, 10>(),
             compute_stats_by_span_kind: defaults::default_bool::<true>(),
             connection_limit: defaults::default_u64::<i64, 2000>(),
             connection_reset_interval: Default::default(),
@@ -992,6 +1009,7 @@ impl Default for ApmConfig {
             receiver_socket: platform_defaults::apm_config_receiver_socket(),
             receiver_timeout: Default::default(),
             replace_tags: Default::default(),
+            span_derived_primary_tags: Default::default(),
             sql_obfuscation_mode: Default::default(),
             target_traces_per_second: defaults::datadog_configuration_apm_config_target_traces_per_second(),
             telemetry: Default::default(),
@@ -2449,6 +2467,21 @@ impl Default for SerializerExperimentalUseV3ApiSketches {
 }
 
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct Serverless {
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub enabled: bool,
+}
+
+impl Default for Serverless {
+    fn default() -> Self {
+        Self {
+            enabled: Default::default(),
+        }
+    }
+}
+
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct Telemetry {
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
@@ -2627,6 +2660,9 @@ pub mod defaults {
     }
     pub(super) fn datadog_configuration_dogstatsd_windows_pipe_security_descriptor() -> String {
         "D:AI(A;;GA;;;WD)".to_string()
+    }
+    pub(super) fn datadog_configuration_ecs_deployment_mode() -> String {
+        "auto".to_string()
     }
     pub(super) fn datadog_configuration_forwarder_backoff_base() -> f64 {
         2_f64

@@ -13,7 +13,8 @@
 //! - [`EnvBinding::Standard`] and [`EnvBinding::None`] derive `DD_` + `UPPER(dotted_path)` with `.`
 //!   replaced by `_`. `None` (`no-env`) still derives a name because a `no-env` field can be reached
 //!   through the standard form via the Agent's bespoke handling (for example `proxy.http` through
-//!   `DD_PROXY_HTTP`); a field with genuinely no variable only yields a dead entry that never fires.
+//!   `DD_PROXY_HTTP`); a field with genuinely no variable only yields a dead entry that never fires. The exception
+//!   is [`NO_ENV_KEYS`], whose entries have no variable, since a variable would be read as the key's value.
 //! - A [`EnvBinding::Standard`] key with former names (`renamed_from`) derives a name from each
 //!   former name too, ahead of its own, as `BindEnvAndSetDefaultWithDeprecation` does. A modeled
 //!   [`EnvBinding::Overridden`] key with former names fails the build.
@@ -31,6 +32,13 @@ use std::path::Path;
 use datadog_agent_config_overlay_model::schema_gen::{self, EnvParser, FieldInfo, FieldType, FormerName};
 use datadog_agent_config_overlay_model::{KnownEntry, SchemaOverlay};
 use indexmap::IndexMap;
+
+/// The `no-env` keys that the Agent reads from its configuration only, and that must not read an environment variable.
+///
+/// The Agent declares `serverless.enabled` with `SetDefault`, and serverless-init sets it in code, so
+/// `DD_SERVERLESS_ENABLED` has no effect on the Agent. A derived variable would also make a value such as `yes` abort
+/// the load.
+const NO_ENV_KEYS: &[&str] = &["serverless.enabled"];
 
 pub fn generate(overlay: &SchemaOverlay, schema_map: &IndexMap<String, FieldInfo>, manifest_dir: &Path) {
     let mut keys: Vec<&String> = overlay
@@ -64,8 +72,16 @@ pub fn generate(overlay: &SchemaOverlay, schema_map: &IndexMap<String, FieldInfo
     for key in keys {
         let info = schema_map.get(key.as_str());
 
-        let env_vars = schema_gen::env_var_names(key, info);
-        let decode = decode_token(key, info);
+        let env_vars = if NO_ENV_KEYS.contains(&key.as_str()) {
+            Vec::new()
+        } else {
+            schema_gen::env_var_names(key, info)
+        };
+        let saturates = overlay
+            .inventory
+            .get(key.as_str())
+            .is_some_and(KnownEntry::saturates_integer);
+        let decode = decode_token(key, info, saturates);
 
         let env_vars_lit = env_vars
             .iter()
@@ -121,8 +137,9 @@ fn path_literal(key: &str) -> String {
 /// The `EnvDecode` token for a field: its named `env_parser` if declared, else its declared type.
 ///
 /// A key whose value the translator reads as written gets the variant that
-/// `datadog_config_gen::RAW_KEYS` names for it.
-fn decode_token(key: &str, info: Option<&FieldInfo>) -> &'static str {
+/// `datadog_config_gen::RAW_KEYS` names for it. An integer key with `saturate_integer` gets
+/// `EnvDecode::SaturatingInteger`.
+fn decode_token(key: &str, info: Option<&FieldInfo>, saturates: bool) -> &'static str {
     if let Some((_, token)) = crate::datadog_config_gen::RAW_KEYS.iter().find(|(raw, _)| *raw == key) {
         return token;
     }
@@ -141,6 +158,7 @@ fn decode_token(key: &str, info: Option<&FieldInfo>) -> &'static str {
     match info.map(|i| &i.value_type) {
         Some(FieldType::String) => "EnvDecode::RawString",
         Some(FieldType::Bool) => "EnvDecode::Bool",
+        Some(FieldType::Integer) if saturates => "EnvDecode::SaturatingInteger",
         Some(FieldType::Integer) => "EnvDecode::Integer",
         Some(FieldType::Float) => "EnvDecode::Float",
         Some(FieldType::StringList) => "EnvDecode::StringList",
