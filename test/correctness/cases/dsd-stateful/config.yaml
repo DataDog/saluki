@@ -1,0 +1,87 @@
+description: >-
+  The same DogStatsD load through ADP twice: once with the V3 metrics encoding over HTTP, and once with the stateful
+  metrics encoding over gRPC.
+timeout: 8m
+subject_os: [linux]
+participants:
+  # The baseline is ADP too, with the same image and the same settings. Only the encoding differs, so a difference in
+  # what the intakes hold is a difference between the two encodings.
+  baseline:
+    type: agent-adp
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "true"
+      DD_DATA_PLANE_DOGSTATSD_ENABLED: "true"
+      DD_AGGREGATE_CONTEXT_LIMIT: "500000"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-baseline.api}
+  # The stateful endpoint is the only thing that turns the stateful encoding on: the connection sets it from the gRPC
+  # endpoint of the intake. The `intake` connection stays, because ADP sends over HTTP what the stateful encoding does
+  # not carry.
+  stateful:
+    type: agent-adp
+    subject: true
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "true"
+      DD_DATA_PLANE_DOGSTATSD_ENABLED: "true"
+      DD_AGGREGATE_CONTEXT_LIMIT: "500000"
+    files:
+      datadog.yaml: {from: datadog-stateful.yaml, template: true}
+    connect: {intake: intake-stateful.api, stateful_intake: intake-stateful.grpc}
+  intake-baseline: {type: datadog-intake}
+  intake-stateful:
+    type: datadog-intake
+    with: {grpc: {methods: [stateful_metrics]}}
+  load:
+    type: millstone
+    files:
+      millstone.yaml: {from: millstone.yaml, template: true}
+    connect: {comparison_target: stateful.dogstatsd_uds, baseline_target: baseline.dogstatsd_uds}
+  # A few metrics with fixed names. The names of `load` are random, so a step cannot tell its series from the rest.
+  probe:
+    type: millstone
+    files:
+      millstone.yaml: {from: probe.yaml, template: true}
+    connect: {comparison_target: stateful.dogstatsd_uds, baseline_target: baseline.dogstatsd_uds}
+procedure:
+  - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
+  - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
+  - {step: log_contains, on: probe, process: comparison, pattern: Millstone finished sending, timeout: 1m}
+  - {step: log_contains, on: probe, process: baseline, pattern: Millstone finished sending, timeout: 1m}
+  # Each intake holds the flush that follows its side's last aggregation bucket. The path steps wait only for the probe
+  # metrics, and `compare` reads the random load too.
+  - parallel:
+      - {step: intake_settled, on: intake-baseline, telemetry: dogstatsd, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-stateful, telemetry: dogstatsd, sender: adp, timeout: 2m}
+  # `compare` does not see the encoding or the endpoint of a request, so a stateful side that falls back to HTTP sends
+  # the same series and passes it. Only the path steps catch the fallback, so they run after the final flush of each
+  # side. With `path`, a step also fails when a selected item arrives on any other path, so the step on the stateful side
+  # holds the absence of the probe metrics on every HTTP path for its `settle`. A `count: 0` step cannot say that,
+  # because it takes no `path` and the probe metrics do reach this intake, over gRPC. Each step needs one item at
+  # least, because the load decides how many reach each intake.
+  - parallel:
+      - step: intake_from
+        on: intake-baseline
+        telemetry: metrics
+        select: {name_prefix: "dsdstateful.series."}
+        sender: adp
+        path: /api/intake/metrics/v3/series
+        timeout: 1m
+      - step: intake_from
+        on: intake-stateful
+        telemetry: metrics
+        select: {name_prefix: "dsdstateful.series."}
+        sender: adp
+        path: /datadog.intake.stateful.StatefulIntake/StatefulStream
+        settle: 30s
+        timeout: 1m
+  # `compare` reads each intake once, so it runs only after both intakes hold the probe metrics on their own paths.
+  # Both intakes keep every metric that reached them, so the stateful intake holds the series that came over gRPC and
+  # whatever else ADP sent it over HTTP.
+  - {step: compare, telemetry: metrics, comparison: intake-stateful, baseline: intake-baseline}

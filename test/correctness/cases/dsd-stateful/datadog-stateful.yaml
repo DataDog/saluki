@@ -1,0 +1,29 @@
+# As `datadog.yaml`, with the V3 encoding off. The stateful endpoint is set by the `stateful_intake` connection of the
+# case. ADP skips the stateful encoding when HTTP `additional_endpoints` or endpoint routing are configured, so this
+# file sets neither.
+
+# Using a fixed hostname is both required to avoid errors, and also makes the `host:` tag the same on both sides.
+hostname: "correctness-testing"
+
+# Dummy API key.
+api_key: dummy-api-key-correctness-testing
+
+# We have to specifically configure the health port to use.
+health_port: 5555
+
+# Turn off UDP and listen on a UDS socket instead.
+dogstatsd_port: 0
+dogstatsd_socket: "{{ self.endpoints.dogstatsd_uds.path }}"
+
+# Ensure origin detection is disabled since we can't support it with ADP in standalone mode.
+dogstatsd_origin_detection: false
+
+# Gauges are last-write-wins, so both sides must see the writes in the same order.
+dogstatsd_workers_count: 1
+
+# V3 off, so the HTTP leg of this side is the plain V2 encoding. What this side sends is then stateful or V2, and the
+# baseline sends V3, so the case compares the stateful encoding with V3. The default would also leave V3 off here, but
+# an explicit value keeps it off if the default changes.
+use_v3_api:
+  series:
+    enabled: "false"

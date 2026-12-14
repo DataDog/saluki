@@ -1,0 +1,24 @@
+# Using a fixed hostname is both required to avoid errors, and also makes the `host:` tag the same on both sides.
+hostname: "correctness-testing"
+
+# Dummy API key.
+api_key: dummy-api-key-correctness-testing
+
+# We have to specifically configure the health port to use.
+health_port: 5555
+
+# Turn off UDP and listen on a UDS socket instead.
+dogstatsd_port: 0
+dogstatsd_socket: "{{ self.endpoints.dogstatsd_uds.path }}"
+
+# Ensure origin detection is disabled since we can't support it with ADP in standalone mode.
+dogstatsd_origin_detection: false
+
+# Gauges are last-write-wins, so both sides must see the writes in the same order.
+dogstatsd_workers_count: 1
+
+# V3 series for every endpoint. The default sends V3 only to Datadog's own endpoints, so it leaves a mock intake on V2.
+# This case sends no distributions, so it sets nothing for V3 sketches.
+use_v3_api:
+  series:
+    enabled: "true"
