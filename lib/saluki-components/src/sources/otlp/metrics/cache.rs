@@ -49,6 +49,7 @@ pub struct Extrema {
 pub struct PointsCache {
     number_points: Cache<CacheKey, NumberCounter>,
     extrema_points: Cache<CacheKey, Extrema>,
+    stale_sketches: Cache<CacheKey, ()>,
 }
 
 impl PointsCache {
@@ -66,10 +67,16 @@ impl PointsCache {
             .with_time_to_idle(Some(ttl))
             .with_expiration_interval(interval)
             .build();
+        let stale_sketches = CacheBuilder::from_identifier("otlp/metrics/stale_sketches")
+            .expect("identifier cannot be invalid")
+            .with_time_to_idle(Some(ttl))
+            .with_expiration_interval(interval)
+            .build();
 
         Self {
             number_points,
             extrema_points,
+            stale_sketches,
         }
     }
 
@@ -105,6 +112,28 @@ impl PointsCache {
 
     pub fn put_and_check_max(&mut self, dims: &Dimensions, start_timestamp: u64, timestamp: u64, value: f64) -> bool {
         self.put_and_check_extrema(dims, start_timestamp, timestamp, value, false)
+    }
+
+    /// Marks the sketch of the next point of a cumulative histogram as stale.
+    ///
+    /// A malformed point moves the count and the sum of the histogram, but not its buckets. Until the buckets move
+    /// again, the bucket deltas cover more points than the count delta.
+    pub fn mark_sketch_stale(&mut self, dims: &Dimensions) {
+        self.stale_sketches.insert(cache_key(dims), ());
+    }
+
+    /// Returns `true` if the sketch of a cumulative histogram is stale, and clears the mark.
+    pub fn take_stale_sketch(&mut self, dims: &Dimensions) -> bool {
+        // Most series never get a mark, so skip the key computation when there are none.
+        if self.stale_sketches.is_empty() {
+            return false;
+        }
+        let key = cache_key(dims);
+        let stale = self.stale_sketches.get(&key).is_some();
+        if stale {
+            self.stale_sketches.remove(&key);
+        }
+        stale
     }
 
     fn put_and_get_diff(&mut self, dims: &Dimensions, start_timestamp: u64, timestamp: u64, value: f64) -> (f64, bool) {
@@ -210,6 +239,7 @@ impl PointsCache {
         Self {
             number_points: CacheBuilder::for_tests().build(),
             extrema_points: CacheBuilder::for_tests().build(),
+            stale_sketches: CacheBuilder::for_tests().build(),
         }
     }
 }
