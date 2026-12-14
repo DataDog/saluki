@@ -189,8 +189,7 @@ impl OtlpMetricsTranslator {
         };
         let resource_attribute_tags = self
             .attribute_translator
-            .tags_from_attributes(&resource.attributes, resource_tag_mode)
-            .into_shared();
+            .tags_from_attributes(&resource.attributes, resource_tag_mode);
 
         // Combine configured and resource-derived tags once per resource, then reuse them for every
         // instrumentation scope.
@@ -1595,6 +1594,60 @@ mod tests {
 
         assert!(translate(10, 10, 100).is_empty());
         assert_eq!(translate(20, 15, 107), [5.0, 7.0]);
+    }
+
+    /// A resource attribute that maps to a tagger tag keeps cumulative state apart from a resource without the
+    /// attribute, as in the Agent, though both points have the same tags.
+    #[test]
+    fn resource_attribute_repeating_a_tagger_tag_has_independent_deltas() {
+        let mut translator = translator_with_provider(TestWorkloadProvider::with_entity(
+            EntityId::Container("c1".into()),
+            &["kube_namespace:ns"],
+        ));
+        let metrics = Metrics::for_tests();
+        let mut translate = |attributes: Vec<OtlpKeyValue>, seconds, value| {
+            let mut resource_metrics = resource_metrics_with_metric(OtlpMetric {
+                name: "namespaced.sum".to_string(),
+                data: Some(OtlpMetricData::Sum(Sum {
+                    aggregation_temporality: AggregationTemporality::Cumulative as i32,
+                    is_monotonic: true,
+                    data_points: vec![OtlpNumberDataPoint {
+                        value: Some(OtlpNumberDataPointValue::AsInt(value)),
+                        time_unix_nano: nanos_from_seconds(seconds),
+                        ..Default::default()
+                    }],
+                })),
+                ..Default::default()
+            });
+            resource_metrics.resource = Some(otlp_protos::opentelemetry::proto::resource::v1::Resource {
+                attributes,
+                ..Default::default()
+            });
+            let (events, _) = translator
+                .translate_metrics(resource_metrics, &metrics)
+                .expect("translation should succeed");
+            events
+                .map(|event| {
+                    let metric = event.try_as_metric().expect("metric event");
+                    let mut tags = metric
+                        .context()
+                        .tags()
+                        .into_iter()
+                        .map(|tag| tag.to_string())
+                        .collect::<Vec<_>>();
+                    tags.sort();
+                    (tags, scalar_value(metric))
+                })
+                .collect::<Vec<_>>()
+        };
+        let container = || string_attribute("container.id", "c1");
+        let namespaced = || vec![container(), string_attribute("k8s.namespace.name", "ns")];
+
+        assert!(translate(namespaced(), 10, 10).is_empty());
+        assert!(translate(vec![container()], 10, 100).is_empty());
+        let tags = vec!["container_id:c1".to_owned(), "kube_namespace:ns".to_owned()];
+        assert_eq!(translate(namespaced(), 20, 15), [(tags.clone(), 5.0)]);
+        assert_eq!(translate(vec![container()], 20, 107), [(tags, 7.0)]);
     }
 
     /// A container that the workload provider finds between two points starts a new series, with a new baseline.

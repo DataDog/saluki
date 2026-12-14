@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use opentelemetry_semantic_conventions::{resource::*, trace::*};
 use otlp_protos::opentelemetry::proto::common::v1::{self as otlp_common, any_value::Value};
 use saluki_common::collections::{FastHashMap, FastHashSet};
-use saluki_core::data_model::tags::TagSet;
+use saluki_core::data_model::tags::{SharedTagSet, TagSet};
 
 use crate::common::otlp::source::extract_serverless_tags_from_resource_attributes;
 use crate::common::otlp::util::extract_container_tags_from_resource_attributes;
@@ -158,8 +158,28 @@ pub fn is_kubernetes_dd_tag(key: &str) -> bool {
     KUBERNETES_DD_TAGS.contains(key)
 }
 
+/// Returns the tags of the resource attributes, each tag once.
 pub fn tags_from_attributes(attributes: &[otlp_common::KeyValue], mode: ResourceAttributeTagMode) -> TagSet {
-    let mut tags = TagSet::default();
+    repeated_tags_from_attributes(attributes, mode)
+        .layers
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
+
+/// Returns the tags of the resource attributes, with each repeat of a tag kept.
+///
+/// The Agent's `TagsFromAttributes` returns a list, so a tag that two attributes map to, such as `kube_namespace`
+/// from both `k8s.namespace.name` and `kube_namespace`, occurs twice. The cumulative metrics cache key counts each
+/// occurrence, so two series that differ only in such a repeat keep separate baselines, as in the Agent.
+pub fn tags_from_attributes_with_repeats(
+    attributes: &[otlp_common::KeyValue], mode: ResourceAttributeTagMode,
+) -> SharedTagSet {
+    repeated_tags_from_attributes(attributes, mode).into_shared()
+}
+
+fn repeated_tags_from_attributes(attributes: &[otlp_common::KeyValue], mode: ResourceAttributeTagMode) -> RepeatedTags {
+    let mut tags = RepeatedTags::default();
 
     if let Some(tag) = process_identifier_tag(attributes) {
         tags.insert_tag(tag);
@@ -204,10 +224,45 @@ pub fn tags_from_attributes(attributes: &[otlp_common::KeyValue], mode: Resource
     }
 
     // Container Tag mappings
-    extract_container_tags_from_resource_attributes(attributes, &mut tags);
-    extract_serverless_tags_from_resource_attributes(attributes, &mut tags);
+    let mut derived_tags = TagSet::default();
+    extract_container_tags_from_resource_attributes(attributes, &mut derived_tags);
+    extract_serverless_tags_from_resource_attributes(attributes, &mut derived_tags);
+    for tag in derived_tags {
+        tags.insert_tag(tag.as_str());
+    }
 
     tags
+}
+
+/// A multiset of tags.
+///
+/// Each layer holds a tag at most once: the first layer holds the first occurrence of each tag, so every distinct tag,
+/// the second layer the second occurrence, and so on. Chaining the layers keeps every occurrence when iterating.
+#[derive(Default)]
+struct RepeatedTags {
+    layers: Vec<TagSet>,
+}
+
+impl RepeatedTags {
+    fn insert_tag<T: AsRef<str>>(&mut self, tag: T) {
+        let tag = tag.as_ref();
+        match self.layers.iter_mut().find(|layer| !layer.has_tag(tag)) {
+            Some(layer) => layer.insert_tag(tag.to_string()),
+            None => {
+                let mut layer = TagSet::default();
+                layer.insert_tag(tag.to_string());
+                self.layers.push(layer);
+            }
+        }
+    }
+
+    fn into_shared(self) -> SharedTagSet {
+        let mut tags = SharedTagSet::default();
+        for layer in self.layers {
+            tags.extend_from_shared(&layer.into_shared());
+        }
+        tags
+    }
 }
 
 /// Returns the highest-priority non-empty process identifier tag.
@@ -443,6 +498,21 @@ mod tests {
         let tags = tags_from_attributes(&attributes, ResourceAttributeTagMode::All);
 
         assert!(has(&tags, "custom.empty:n/a"));
+    }
+
+    #[test]
+    fn repeats_keep_each_occurrence_of_a_tag() {
+        let attributes = vec![
+            attr(K8S_NAMESPACE_NAME, Value::StringValue("ns".into())),
+            attr("kube_namespace", Value::StringValue("ns".into())),
+        ];
+
+        let tags = |tags: &SharedTagSet| tags.into_iter().map(|tag| tag.to_string()).collect::<Vec<_>>();
+        let repeated = tags_from_attributes_with_repeats(&attributes, ResourceAttributeTagMode::Mapped);
+        assert_eq!(tags(&repeated), ["kube_namespace:ns", "kube_namespace:ns"]);
+
+        let unique = tags_from_attributes(&attributes, ResourceAttributeTagMode::Mapped).into_shared();
+        assert_eq!(tags(&unique), ["kube_namespace:ns"]);
     }
 
     #[test]
