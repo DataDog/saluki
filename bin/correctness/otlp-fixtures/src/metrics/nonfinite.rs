@@ -1,4 +1,4 @@
-//! The fixtures of the `otlp-metrics-nonfinite` case: OTLP data whose translation produces a non-finite scalar, next to
+//! The fixtures of the `otlp-metrics-nonfinite*` cases: OTLP data whose translation produces a non-finite value, next to
 //! data whose translation does not, and a control.
 //!
 //! The translators of ADP and the Agent drop a non-finite input value. They do not check three outputs:
@@ -7,8 +7,8 @@
 //! - the difference of two finite cumulative monotonic sum values, which overflows to infinity;
 //! - the difference of two finite cumulative histogram sums, which overflows in the same way.
 //!
-//! The paired request holds a probe for each of them, and probes whose outputs are all finite. The case sends it to ADP
-//! and to the Agent. The control follows it on the same sender, so a receiver that is dead or stuck cannot deliver it.
+//! In the distributions mode of histograms, the same outputs reach the summary of a sketch. The paired request holds a
+//! probe for each of them, and probes whose outputs are all finite. A case sends it to ADP and to the Agent. The control follows it on the same sender, so a receiver that is dead or stuck cannot deliver it.
 //!
 //! A probe name starts with `otlpprobe.mnf.`, and no probe name is a prefix of another.
 
@@ -106,6 +106,10 @@ fn cumulative_histogram(probe: &str, sums: [f64; 3]) -> Metric {
 /// - `finite_extrema`, a delta histogram with the minimum 1 and the maximum 2, so all its outputs are finite: `.count` 2,
 ///   `.sum` 3, `.min` 1 and `.max` 2.
 /// - `sum_healthy`, a cumulative monotonic sum of 1, 3 and 6, which reports the differences 2 and 3.
+///
+/// In the distributions mode of histograms, each histogram point that reports a `.count` above reports a sketch
+/// instead. The sketch of `inf_extrema`, `nan_min` and `exp_nan_min` has a non-finite minimum or maximum. The first
+/// sketch of `hist_sum_overflow` has the sum and the average +Inf, and its second sketch is finite.
 pub fn paired_fixture() -> Vec<u8> {
     let overflowing_sums = [-1e308, 1e308, 1.5e308];
     request(vec![resource_metrics(

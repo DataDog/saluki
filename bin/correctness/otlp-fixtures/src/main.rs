@@ -239,6 +239,22 @@ fn main() -> ExitCode {
             metrics::nonfinite::control_fixture,
         ),
         (
+            "test/correctness/cases/otlp-metrics-nonfinite-sketch/millstone-paired-adp.yaml",
+            metrics::nonfinite::paired_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-nonfinite-sketch/millstone-paired-agent.yaml",
+            metrics::nonfinite::paired_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-nonfinite-sketch/millstone-control-adp.yaml",
+            metrics::nonfinite::control_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-nonfinite-sketch/millstone-control-agent.yaml",
+            metrics::nonfinite::control_fixture,
+        ),
+        (
             "test/correctness/cases/otlp-metrics-zerobins/millstone-paired-adp.yaml",
             metrics::zerobins::paired_fixture,
         ),

@@ -1178,6 +1178,82 @@ mod tests {
         assert!((scalars[3].1 - 5e307).abs() < 1e293, "{}", scalars[3].1);
     }
 
+    // Like the Agent, the translator sets the minimum and the maximum of a delta histogram point on its sketch without
+    // a check, so a NaN or an infinity reaches the sketch summary. The encoders skip the sketch point. This test pins
+    // the parity with the Agent.
+    // https://github.com/DataDog/datadog-agent/blob/256236cec94fa81bcb902de3e559f3c33b094db8/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L487-L501
+    #[test]
+    fn delta_histogram_keeps_non_finite_extrema_in_its_sketch() {
+        for (min, max) in [(f64::INFINITY, f64::NEG_INFINITY), (f64::NAN, 2.0), (1.0, f64::NAN)] {
+            let metrics = Metrics::for_tests();
+            let mut translator = OtlpMetricsTranslator::for_tests();
+
+            let dp = OtlpHistogramDataPoint {
+                count: 2,
+                sum: Some(3.0),
+                min: Some(min),
+                max: Some(max),
+                bucket_counts: vec![1, 1],
+                explicit_bounds: vec![1.5],
+                time_unix_nano: nanos_from_seconds(1),
+                ..Default::default()
+            };
+
+            let events = run_histogram(&mut translator, "otlp.histogram", vec![dp], true, &metrics);
+
+            assert_eq!(distribution_names(&events), vec!["otlp.histogram"]);
+            let sketch = distribution_sketch(metric_by_name(&events, "otlp.histogram"));
+            assert_eq!(sketch.stored_min().to_bits(), min.to_bits(), "min {min}, max {max}");
+            assert_eq!(sketch.stored_max().to_bits(), max.to_bits(), "min {min}, max {max}");
+            assert_eq!(sketch.stored_sum(), 3.0);
+            assert_eq!(sketch.stored_avg(), 1.5);
+        }
+    }
+
+    // Like the Agent, the translator checks the sum of a cumulative histogram point and not the difference of two sums.
+    // So the sketch of an overflowing difference has the sum and the average +Inf, and the next sketch is finite. The
+    // encoders skip the first sketch point. This test pins the parity with the Agent.
+    // https://github.com/DataDog/datadog-agent/blob/256236cec94fa81bcb902de3e559f3c33b094db8/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L469-L474
+    #[test]
+    fn cumulative_histogram_sum_difference_that_overflows_gives_an_infinite_sketch_sum_and_then_a_finite_sketch() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+
+        // The values are finite, and the difference of the first two does not fit in an `f64`.
+        let points = [-1e308, 1e308, 1.5e308]
+            .into_iter()
+            .zip(1..)
+            .map(|(sum, number)| OtlpHistogramDataPoint {
+                count: number,
+                sum: Some(sum),
+                bucket_counts: vec![number],
+                start_time_unix_nano: nanos_from_seconds(1),
+                time_unix_nano: nanos_from_seconds(1 + number),
+                ..Default::default()
+            })
+            .collect();
+
+        let events = run_histogram(&mut translator, "otlp.histogram", points, false, &metrics);
+
+        // The first point reports nothing, and the other two report one sketch each.
+        assert_eq!(distribution_names(&events), vec!["otlp.histogram", "otlp.histogram"]);
+        let sketches: Vec<&DDSketch> = events
+            .iter()
+            .map(|event| distribution_sketch(event.try_as_metric().expect("event should be a metric")))
+            .collect();
+        assert_eq!(sketches[0].count(), 1);
+        assert_eq!(sketches[0].stored_sum(), f64::INFINITY);
+        assert_eq!(sketches[0].stored_avg(), f64::INFINITY);
+        assert_eq!(sketches[1].count(), 1);
+        assert!(sketches[1].stored_sum().is_finite(), "{}", sketches[1].stored_sum());
+        assert!(
+            (sketches[1].stored_sum() - 5e307).abs() < 1e293,
+            "{}",
+            sketches[1].stored_sum()
+        );
+        assert_eq!(sketches[1].stored_avg(), sketches[1].stored_sum());
+    }
+
     #[test]
     fn delta_histogram_with_unsorted_bounds_emits_aggregations_and_one_sketch() {
         let metrics = Metrics::for_tests();

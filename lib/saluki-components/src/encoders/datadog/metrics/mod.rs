@@ -1695,9 +1695,20 @@ fn encode_v3_metrics_batch<'a>(
         .map_err(|e| generic_error!("Failed to serialize V3 payload: {}", e))
 }
 
-/// Writes a single metric to the V3 writer.
+/// Returns `true` if the encoders can write `sketch` as a sketch point.
+///
+/// A sketch point needs a count or bins, and a finite summary. The wire formats have no way to leave out one summary
+/// field, and a zero in its place is a false value. So the encoders skip the whole point, as they skip a non-finite
+/// scalar point. The Agent writes a non-finite summary as it is.
 pub(super) fn sketch_has_emittable_values(sketch: &DDSketch) -> bool {
-    !sketch.is_empty() || !sketch.bins().is_empty()
+    let has_values = !sketch.is_empty() || !sketch.bins().is_empty();
+    let summary = [
+        sketch.stored_min(),
+        sketch.stored_max(),
+        sketch.stored_sum(),
+        sketch.stored_avg(),
+    ];
+    has_values && summary.into_iter().all(f64::is_finite)
 }
 
 pub(super) fn metric_has_emittable_values(metric: &Metric) -> bool {
@@ -1713,6 +1724,7 @@ pub(super) fn metric_has_emittable_values(metric: &Metric) -> bool {
     }
 }
 
+/// Writes a single metric to the V3 writer.
 fn write_metric_to_v3(
     writer: &mut V3Writer, metric: &Metric, additional_tags: &SharedTagSet,
     promoted_tags_deduplicator: &mut ReusableDeduplicator<str>,
@@ -1848,7 +1860,7 @@ fn write_metric_to_v3(
                 for sample in histogram.samples() {
                     sketch.insert_n(sample.value.into_inner(), sample.weight.0 as u64);
                 }
-                if !sketch.is_empty() {
+                if sketch_has_emittable_values(&sketch) {
                     let bin_keys: Vec<i32> = sketch.bins().iter().map(|b| b.key()).collect();
                     let bin_counts: Vec<u32> = sketch.bins().iter().map(|b| b.count()).collect();
                     builder.add_sketch(
@@ -2074,10 +2086,10 @@ fn content_encoding_for_scheme(compression_scheme: CompressionScheme) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, io::Cursor};
+    use std::{collections::HashMap, io::Cursor, num::NonZeroU64};
 
     use bytes::Bytes;
-    use datadog_protos::metrics::v3::MetricData as V3MetricData;
+    use datadog_protos::metrics::{v3::MetricData as V3MetricData, SketchPayload};
     use protobuf::Message as _;
     use saluki_core::components::test_util::TestComponentDriver;
     use saluki_core::data_model::{
@@ -2411,7 +2423,7 @@ mod tests {
         sketch.set_min(40.0);
         sketch.set_max(45.0);
         sketch.set_sum(123.0);
-        sketch.set_avg(f64::NAN);
+        sketch.set_avg(0.0);
 
         let metric = Metric::from_parts(
             Context::from_static_parts("zero.count.distribution", &[]),
@@ -2595,6 +2607,103 @@ mod tests {
             assert_eq!(metric_data.valsFloat64, vec![5e307]);
             assert!(metric_data.valsFloat32.is_empty());
             assert!(metric_data.valsSint64.is_empty());
+        }
+    }
+
+    /// A sketch of two observations of 1.0, with a finite summary.
+    fn finite_sketch() -> DDSketch {
+        let mut sketch = DDSketch::default();
+        sketch.insert_n(1.0, 2);
+        sketch
+    }
+
+    /// Each sketch of two observations whose summary has one non-finite field, and the name of that field.
+    fn non_finite_summary_sketches() -> Vec<(String, DDSketch)> {
+        let mut sketches = Vec::new();
+        for field in ["min", "max", "sum", "avg"] {
+            for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                let mut sketch = finite_sketch();
+                match field {
+                    "min" => sketch.set_min(value),
+                    "max" => sketch.set_max(value),
+                    "sum" => sketch.set_sum(value),
+                    _ => sketch.set_avg(value),
+                }
+                sketches.push((format!("{field} {value}"), sketch));
+            }
+        }
+        sketches
+    }
+
+    /// A distribution of `sketches`, stamped in order starting at 1.
+    fn distribution(context: &Context, sketches: Vec<DDSketch>) -> Metric {
+        let points = (1..).zip(sketches).map(|(ts, sketch)| (NonZeroU64::new(ts), sketch));
+        Metric::from_parts(
+            context.clone(),
+            MetricValues::Distribution(points.collect()),
+            MetricMetadata::default(),
+        )
+    }
+
+    #[test]
+    fn a_sketch_is_emittable_with_values_and_a_finite_summary() {
+        assert!(sketch_has_emittable_values(&finite_sketch()));
+        assert!(!sketch_has_emittable_values(&DDSketch::default()));
+
+        // A count of zero with bins and a zero summary stays emittable.
+        let mut zero_count = finite_sketch();
+        zero_count.set_count(0);
+        zero_count.set_sum(0.0);
+        zero_count.set_avg(0.0);
+        zero_count.set_min(0.0);
+        zero_count.set_max(0.0);
+        assert!(sketch_has_emittable_values(&zero_count));
+
+        for (field, sketch) in non_finite_summary_sketches() {
+            assert!(!sketch_has_emittable_values(&sketch), "{field}");
+        }
+    }
+
+    // The Agent writes the summary of a sketch as it is, so it sends a NaN or an infinite minimum, maximum or sum. ADP
+    // skips the sketch point instead, as it skips a non-finite scalar point.
+    // https://github.com/DataDog/datadog-agent/blob/256236cec94fa81bcb902de3e559f3c33b094db8/pkg/serializer/internal/metrics/iterable_series_v3.go#L594-L658
+    #[test]
+    fn v3_skips_a_sketch_point_with_a_non_finite_summary() {
+        let context = Context::from_static_parts("v3.sketch.summary", &[]);
+        for (field, sketch) in non_finite_summary_sketches() {
+            let metric = distribution(&context, vec![finite_sketch(), sketch]);
+            let encoded =
+                encode_v3_metrics_batch(&[metric], &SharedTagSet::default()).expect("sketch should encode to V3");
+            let metric_data = V3MetricData::parse_from_bytes(&encoded.payload).expect("V3 metric data should decode");
+
+            assert_eq!(metric_data.numPoints, vec![1], "{field}");
+            assert_eq!(metric_data.timestamps, vec![1], "{field}");
+            assert_eq!(metric_data.sketchNumBins, vec![1], "{field}");
+        }
+    }
+
+    // A distribution of only sketch points with a non-finite summary is not written, and the finite distribution of
+    // the same context is, whatever the order.
+    #[test]
+    fn v3_drops_a_distribution_of_only_non_finite_summaries_and_writes_a_finite_one_of_the_same_context() {
+        let context = Context::from_static_parts("v3.sketch.summary", &[]);
+        let non_finite = distribution(
+            &context,
+            non_finite_summary_sketches()
+                .into_iter()
+                .map(|(_, sketch)| sketch)
+                .collect(),
+        );
+        let finite = distribution(&context, vec![finite_sketch()]);
+
+        for metrics in [[non_finite.clone(), finite.clone()], [finite, non_finite]] {
+            let encoded =
+                encode_v3_metrics_batch(&metrics, &SharedTagSet::default()).expect("sketches should encode to V3");
+            let metric_data = V3MetricData::parse_from_bytes(&encoded.payload).expect("V3 metric data should decode");
+
+            assert_eq!(metric_data.types.len(), 1);
+            assert_eq!(metric_data.numPoints, vec![1]);
+            assert_eq!(metric_data.sketchNumBins, vec![1]);
         }
     }
 
@@ -3738,6 +3847,75 @@ mod tests {
             total_points, 12_000,
             "all points should be emitted across the split payloads"
         );
+    }
+
+    /// Encodes `metrics` with the V2 sketches request builder, and returns the timestamps of the sketches that it
+    /// writes and the number of metrics that it rejects as invalid input.
+    async fn encode_v2_sketches(metrics: Vec<Metric>) -> (Vec<i64>, usize) {
+        let v2_endpoint_config = EndpointConfiguration::new(CompressionScheme::noop(), 10_000, 10_000, None);
+        let mut builder = v2::create_v2_request_builder(MetricsEndpoint::Sketches, &v2_endpoint_config)
+            .await
+            .expect("V2 request builder should be created");
+
+        let mut rejected = 0;
+        for metric in metrics {
+            match builder.encode(metric).await {
+                Ok(None) => {}
+                Ok(Some(_)) => panic!("the payload should hold every metric"),
+                Err(RequestBuilderError::InvalidInput { .. }) => rejected += 1,
+                Err(e) => panic!("encode should not error: {e}"),
+            }
+        }
+
+        let mut timestamps = Vec::new();
+        for request in builder.flush().await {
+            let (_, _, _, request) = request.expect("request should build");
+            let payload = SketchPayload::parse_from_bytes(&request.into_body().into_bytes())
+                .expect("sketch payload should decode");
+            for sketch in payload.sketches() {
+                for dogsketch in sketch.dogsketches() {
+                    assert!(
+                        [dogsketch.min(), dogsketch.max(), dogsketch.avg(), dogsketch.sum()]
+                            .iter()
+                            .all(|value| value.is_finite()),
+                        "{dogsketch:?}"
+                    );
+                    timestamps.push(dogsketch.ts());
+                }
+            }
+        }
+        (timestamps, rejected)
+    }
+
+    // The Agent writes the summary of a sketch as it is, so it sends a NaN or an infinite minimum, maximum, average or
+    // sum. ADP skips the sketch point instead, as it skips a non-finite scalar point.
+    // https://github.com/DataDog/datadog-agent/blob/256236cec94fa81bcb902de3e559f3c33b094db8/pkg/serializer/internal/metrics/sketch_series_list.go#L277-L296
+    #[tokio::test]
+    async fn v2_skips_a_sketch_point_with_a_non_finite_summary() {
+        let context = Context::from_static_parts("v2.sketch.summary", &[]);
+        for (field, sketch) in non_finite_summary_sketches() {
+            let metric = distribution(&context, vec![finite_sketch(), sketch]);
+            assert_eq!(encode_v2_sketches(vec![metric]).await, (vec![1], 0), "{field}");
+        }
+    }
+
+    // A distribution of only sketch points with a non-finite summary is invalid input, and the finite distribution of
+    // the same context is written, whatever the order.
+    #[tokio::test]
+    async fn v2_rejects_a_distribution_of_only_non_finite_summaries_and_writes_a_finite_one_of_the_same_context() {
+        let context = Context::from_static_parts("v2.sketch.summary", &[]);
+        let non_finite = distribution(
+            &context,
+            non_finite_summary_sketches()
+                .into_iter()
+                .map(|(_, sketch)| sketch)
+                .collect(),
+        );
+        let finite = distribution(&context, vec![finite_sketch()]);
+
+        for metrics in [vec![non_finite.clone(), finite.clone()], vec![finite, non_finite]] {
+            assert_eq!(encode_v2_sketches(metrics).await, (vec![1], 1));
+        }
     }
 
     /// Encodes `metrics` with the encoder set up for the V1 series endpoint, and returns the decompressed request
