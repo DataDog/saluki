@@ -13,7 +13,7 @@ default = []
 fips = ["saluki-tls/fips"]
 
 [dependencies]
-async-compression = { workspace = true, features = ["gzip", "tokio", "zlib"] }
+async-compression = { workspace = true, features = ["gzip", "lz4", "tokio", "zlib", "zstd"] }
 async-trait = { workspace = true }
 axum = { workspace = true, features = ["tokio"] }
 bytes = { workspace = true }
@@ -52,6 +52,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 simdutf8 = { workspace = true, features = ["std"] }
 snafu = { workspace = true }
+snap = { workspace = true }
 socket2 = { workspace = true, features = ["all"] }
 stringtheory = { workspace = true }
 tokio = { workspace = true, features = [
