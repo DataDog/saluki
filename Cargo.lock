@@ -74,7 +74,7 @@ dependencies = [
  "tower",
  "tracing",
  "uuid",
- "zstd",
+ "zstd 0.14.5",
 ]
 
 [[package]]
@@ -221,7 +221,7 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
- "zstd",
+ "zstd 0.14.5",
 ]
 
 [[package]]
@@ -1049,8 +1049,8 @@ dependencies = [
  "compression-core",
  "flate2",
  "memchr",
- "zstd",
- "zstd-safe",
+ "zstd 0.14.5",
+ "zstd-safe 8.4.0",
 ]
 
 [[package]]
@@ -1549,6 +1549,9 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "datadog-protos",
+ "flate2",
+ "foldspace-core",
+ "foldspace-server",
  "http",
  "http-body-util",
  "prost",
@@ -1564,7 +1567,6 @@ dependencies = [
  "tokio-stream",
  "tonic",
  "tonic-prost",
- "tonic-prost-build",
  "tower",
  "tower-http 0.7.1",
  "tracing",
@@ -1974,6 +1976,34 @@ name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+
+[[package]]
+name = "foldspace-core"
+version = "0.1.0"
+source = "git+https://github.com/DataDog/foldspace?rev=62daca7c4d7a097939bffcaa06bc746642ce0c10#62daca7c4d7a097939bffcaa06bc746642ce0c10"
+dependencies = [
+ "patterns",
+ "prost",
+ "serde",
+ "serde_json",
+ "siphasher",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
+ "zstd 0.13.6",
+]
+
+[[package]]
+name = "foldspace-server"
+version = "0.1.0"
+source = "git+https://github.com/DataDog/foldspace?rev=62daca7c4d7a097939bffcaa06bc746642ce0c10#62daca7c4d7a097939bffcaa06bc746642ce0c10"
+dependencies = [
+ "flate2",
+ "foldspace-core",
+ "prost",
+ "serde_json",
+ "zstd 0.13.6",
+]
 
 [[package]]
 name = "form_urlencoded"
@@ -4322,7 +4352,7 @@ dependencies = [
  "tower",
  "tracing",
  "tracing-subscriber",
- "zstd",
+ "zstd 0.14.5",
 ]
 
 [[package]]
@@ -4789,6 +4819,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "patterns"
+version = "0.0.0"
+source = "git+https://github.com/DataDog/foldspace?rev=62daca7c4d7a097939bffcaa06bc746642ce0c10#62daca7c4d7a097939bffcaa06bc746642ce0c10"
+dependencies = [
+ "metrics",
+ "regex-automata",
+]
+
+[[package]]
 name = "pear"
 version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5122,6 +5161,8 @@ dependencies = [
  "prettyplease 0.2.37",
  "prost",
  "prost-types",
+ "pulldown-cmark",
+ "pulldown-cmark-to-cmark",
  "regex",
  "syn 2.0.117",
  "tempfile",
@@ -5199,6 +5240,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e36c2f31e0a47f9280fb347ef5e461ffcd2c52dd520d8e216b52f93b0b0d7d6"
 dependencies = [
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags 2.11.1",
+ "memchr",
+ "unicase",
+]
+
+[[package]]
+name = "pulldown-cmark-to-cmark"
+version = "22.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84bbb29c624230c4bd1047bbdb2aa47e41c860e9665ce62ba9504eebe91bf867"
+dependencies = [
+ "pulldown-cmark",
 ]
 
 [[package]]
@@ -5938,7 +5999,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
- "zstd",
+ "zstd 0.14.5",
 ]
 
 [[package]]
@@ -6656,6 +6717,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
+name = "siphasher"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
+
+[[package]]
 name = "sketches-ddsketch"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7259,7 +7326,7 @@ dependencies = [
  "tower-layer",
  "tower-service",
  "tracing",
- "zstd",
+ "zstd 0.14.5",
 ]
 
 [[package]]
@@ -7585,6 +7652,12 @@ checksum = "e1b88fcfe09e89d3866a5c11019378088af2d24c3fbd4f0543f96b479ec90697"
 dependencies = [
  "version_check",
 ]
+
+[[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-bom"
@@ -8436,11 +8509,29 @@ checksum = "b8848ee67ecc8aedbaf3e4122217aff892639231befc6a1b58d29fff4c2cabaa"
 
 [[package]]
 name = "zstd"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b04655dc7bf4abd8ebe23dac6bef20fceea52a29ad19e37a4101b3951d7e8b45"
+dependencies = [
+ "zstd-safe 7.4.2",
+]
+
+[[package]]
+name = "zstd"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "465cb081cac3a28a84ef547702dba1fe0f4a9f22e4e57a0b675ceee028c2af80"
 dependencies = [
- "zstd-safe",
+ "zstd-safe 8.4.0",
+]
+
+[[package]]
+name = "zstd-safe"
+version = "7.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df2575690b2a3eccad509fe7898cdde32a5afca06a06449ff4dcfb318c7b7281"
+dependencies = [
+ "zstd-sys",
 ]
 
 [[package]]
