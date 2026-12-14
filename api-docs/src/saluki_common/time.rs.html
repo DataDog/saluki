@@ -678,10 +678,10 @@
 <a href=#678 id=678 data-nosnippet>678</a>        <span class="macro">assert_eq!</span>(Timestamp::from_unix_seconds(<span class="number">253_402_207_201</span>), <span class="prelude-val">None</span>);
 <a href=#679 id=679 data-nosnippet>679</a>        <span class="macro">assert_eq!</span>(Timestamp::from_unix_seconds(i64::MIN), <span class="prelude-val">None</span>);
 <a href=#680 id=680 data-nosnippet>680</a>        <span class="macro">assert_eq!</span>(
-<a href=#681 id=681 data-nosnippet>681</a>            Timestamp::from_unix_millis(<span class="number">253_402_207_200_000</span>),
-<a href=#682 id=682 data-nosnippet>682</a>            <span class="prelude-val">Some</span>(at(<span class="number">253_402_207_200</span>, <span class="number">0</span>))
+<a href=#681 id=681 data-nosnippet>681</a>            Timestamp::from_unix_millis(<span class="number">253_402_207_200_999</span>),
+<a href=#682 id=682 data-nosnippet>682</a>            <span class="prelude-val">Some</span>(at(<span class="number">253_402_207_200</span>, <span class="number">999_000_000</span>))
 <a href=#683 id=683 data-nosnippet>683</a>        );
-<a href=#684 id=684 data-nosnippet>684</a>        <span class="macro">assert_eq!</span>(Timestamp::from_unix_millis(<span class="number">253_402_207_200_001</span>), <span class="prelude-val">None</span>);
+<a href=#684 id=684 data-nosnippet>684</a>        <span class="macro">assert_eq!</span>(Timestamp::from_unix_millis(<span class="number">253_402_207_201_000</span>), <span class="prelude-val">None</span>);
 <a href=#685 id=685 data-nosnippet>685</a>        <span class="macro">assert_eq!</span>(Timestamp::from_unix_nanos(-<span class="number">1</span>), <span class="prelude-val">Some</span>(at(<span class="number">0</span>, -<span class="number">1</span>)));
 <a href=#686 id=686 data-nosnippet>686</a>        <span class="macro">assert_eq!</span>(Timestamp::from_unix_nanos(i128::MAX), <span class="prelude-val">None</span>);
 <a href=#687 id=687 data-nosnippet>687</a>

@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"fn":["is_ecs_fargate","is_kubernetes"],"struct":["ContainerdDetector","Feature","FeatureDetector"]};
+window.SIDEBAR_ITEMS = {"fn":["is_ecs_fargate","is_ecs_managed_instances","is_kubernetes"],"struct":["ContainerdDetector","Feature","FeatureDetector"]};
