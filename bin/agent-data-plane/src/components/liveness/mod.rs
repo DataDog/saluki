@@ -353,7 +353,7 @@ mod tests {
         let Event::Metric(metric) = metric else {
             panic!("expected metric event");
         };
-        assert_eq!(metric.context().name(), RUNNING_METRIC_NAME);
+        assert_eq!(metric.context().name(), data_plane_telemetry_name!("running"));
         assert_eq!(metric.context().host(), Some("host-a"));
         assert!(metric.context().tags().has_tag("version:1.2.3"));
         assert_eq!(metric.values(), &MetricValues::gauge((0, 1.0)));
@@ -379,7 +379,7 @@ mod tests {
         let Event::ServiceCheck(service_check) = service_check else {
             panic!("expected service check event");
         };
-        assert_eq!(service_check.name(), UP_SERVICE_CHECK_NAME);
+        assert_eq!(service_check.name(), data_plane_telemetry_name!("up"));
         assert_eq!(service_check.status(), CheckStatus::Ok);
         assert_eq!(service_check.hostname(), Some("host-a"));
     }
