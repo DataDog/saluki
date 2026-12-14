@@ -199,6 +199,15 @@ your code agrees with your own assumptions about the dependency; a real round-tr
 works. Reserve mocks and test doubles for the specific branch or failure mode that real infrastructure genuinely cannot
 trigger deterministically, but not as a default first choice.
 
+## Allocation tests
+
+Use `dhat` testing mode to check heap allocations. Run the code under test before the assertion because `dhat`
+does not count allocations in the assertion condition. Check the counts with `dhat` assertions while the profiler
+is active. These assertions save the allocation stacks on failure and write no profile on success.
+
+Give each test a distinct `dhat-heap-<name>.json` filename in the crate directory. Tests that run at the same time
+cannot overwrite each other's reports. GitLab collects these files as artifacts from failed test jobs.
+
 ## Flaky tests
 
 A flaky test passes or fails by chance, and people learn to ignore its failures. These patterns caused flaky tests in

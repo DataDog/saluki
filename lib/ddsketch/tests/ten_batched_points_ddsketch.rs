@@ -15,7 +15,11 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 fn test_ten_batched_points_ddsketch() {
     let points = make_points(10);
 
-    let _profiler = dhat::Profiler::builder().testing().build();
+    let _profiler = dhat::Profiler::builder()
+        .testing()
+        .file_name(concat!("dhat-heap-", module_path!(), ".json"))
+        .trim_backtraces(Some(usize::MAX))
+        .build();
     insert_many_and_serialize(&points);
     let stats = dhat::HeapStats::get();
 
