@@ -13,7 +13,7 @@ use saluki_core::{
     components::{encoders::*, BuildContext},
     data_model::{
         event::{
-            metric::{Metric, MetricOrigin, MetricValues},
+            metric::{Histogram, Metric, MetricOrigin, MetricValues},
             EventType,
         },
         payload::{HttpPayload, Payload, PayloadMetadata, PayloadType},
@@ -1720,8 +1720,21 @@ pub(super) fn metric_has_emittable_values(metric: &Metric) -> bool {
         MetricValues::Distribution(sketches) => sketches
             .into_iter()
             .any(|(_, sketch)| sketch_has_emittable_values(sketch)),
-        MetricValues::Histogram(points) => points.into_iter().any(|(_, histogram)| !histogram.samples().is_empty()),
+        MetricValues::Histogram(points) => points
+            .into_iter()
+            .any(|(_, histogram)| sketch_has_emittable_values(&histogram_to_sketch(histogram))),
     }
+}
+
+/// Converts `histogram` to the sketch that the encoders write for it.
+///
+/// Its samples are finite, but their sum can still overflow, so the sketch may not be emittable.
+fn histogram_to_sketch(histogram: &Histogram) -> DDSketch {
+    let mut sketch = DDSketch::default();
+    for sample in histogram.samples() {
+        sketch.insert_n(sample.value.into_inner(), sample.weight.0 as u64);
+    }
+    sketch
 }
 
 /// Writes a single metric to the V3 writer.
@@ -1855,11 +1868,7 @@ fn write_metric_to_v3(
         MetricValues::Histogram(histograms) => {
             for (ts, histogram) in histograms {
                 let timestamp = ts.map(|t| t.get() as i64).unwrap_or(0);
-                // Convert histogram to DDSketch
-                let mut sketch = DDSketch::default();
-                for sample in histogram.samples() {
-                    sketch.insert_n(sample.value.into_inner(), sample.weight.0 as u64);
-                }
+                let sketch = histogram_to_sketch(histogram);
                 if sketch_has_emittable_values(&sketch) {
                     let bin_keys: Vec<i32> = sketch.bins().iter().map(|b| b.key()).collect();
                     let bin_counts: Vec<u32> = sketch.bins().iter().map(|b| b.count()).collect();
@@ -2094,7 +2103,7 @@ mod tests {
     use saluki_core::components::test_util::TestComponentDriver;
     use saluki_core::data_model::{
         event::{
-            metric::{context::Context, MetricMetadata},
+            metric::{context::Context, MetricMetadata, SampleRate},
             Event,
         },
         payload::Payload,
@@ -2704,6 +2713,45 @@ mod tests {
             assert_eq!(metric_data.types.len(), 1);
             assert_eq!(metric_data.numPoints, vec![1]);
             assert_eq!(metric_data.sketchNumBins, vec![1]);
+        }
+    }
+
+    /// A histogram of two samples of `value`.
+    fn histogram_of(value: f64) -> Histogram {
+        let mut histogram = Histogram::default();
+        histogram.insert(value, SampleRate::unsampled());
+        histogram.insert(value, SampleRate::unsampled());
+        histogram
+    }
+
+    /// A histogram metric of `histograms`, stamped in order starting at 1.
+    fn histogram_metric(context: &Context, histograms: Vec<Histogram>) -> Metric {
+        let points = (1..)
+            .zip(histograms)
+            .map(|(ts, histogram)| (NonZeroU64::new(ts), histogram));
+        Metric::from_parts(
+            context.clone(),
+            MetricValues::Histogram(points.collect()),
+            MetricMetadata::default(),
+        )
+    }
+
+    // The samples of a histogram are finite, but their sum can overflow. A histogram whose every point overflows has no
+    // sketch point to write, so it is not written, and the finite histogram of the same context is, whatever the order.
+    #[test]
+    fn v3_drops_a_histogram_whose_every_sum_overflows_and_writes_a_finite_one_of_the_same_context() {
+        let context = Context::from_static_parts("v3.histogram.overflow", &[]);
+        let overflowing = histogram_metric(&context, vec![histogram_of(f64::MAX), histogram_of(f64::MAX)]);
+        let finite = histogram_metric(&context, vec![histogram_of(1.0)]);
+        assert!(!metric_has_emittable_values(&overflowing));
+
+        for metrics in [[overflowing.clone(), finite.clone()], [finite, overflowing]] {
+            let encoded =
+                encode_v3_metrics_batch(&metrics, &SharedTagSet::default()).expect("histograms should encode to V3");
+            let metric_data = V3MetricData::parse_from_bytes(&encoded.payload).expect("V3 metric data should decode");
+
+            assert_eq!(metric_data.types.len(), 1);
+            assert_eq!(metric_data.numPoints, vec![1]);
         }
     }
 
@@ -3916,6 +3964,17 @@ mod tests {
         for metrics in [vec![non_finite.clone(), finite.clone()], vec![finite, non_finite]] {
             assert_eq!(encode_v2_sketches(metrics).await, (vec![1], 1));
         }
+    }
+
+    // A histogram whose every point overflows its sum is invalid input, and a histogram with one finite point is
+    // written with that point only.
+    #[tokio::test]
+    async fn v2_rejects_a_histogram_whose_every_sum_overflows() {
+        let context = Context::from_static_parts("v2.histogram.overflow", &[]);
+        let overflowing = histogram_metric(&context, vec![histogram_of(f64::MAX), histogram_of(f64::MAX)]);
+        let mixed = histogram_metric(&context, vec![histogram_of(f64::MAX), histogram_of(1.0)]);
+
+        assert_eq!(encode_v2_sketches(vec![overflowing, mixed]).await, (vec![2], 1));
     }
 
     /// Encodes `metrics` with the encoder set up for the V1 series endpoint, and returns the decompressed request
