@@ -39,31 +39,39 @@ procedure:
   # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
   # lets the Agent and ADP flush.
   - {step: process_stable_for, on: load, duration: 32s}
-  - step: compare
-    telemetry: metrics
-    comparison: intake-adp
-    baseline: intake-agent
-    # The gauges must arrive without a host. The minimum series count rules out an empty intake, and the exact tags
-    # show that both gauges carry the deployment tags, with `kube_cluster_name` in its RFC 1123 form.
-    metrics:
-      min_series: 2
-      series:
-        - name: dsdaws.plain
-          metric_type: gauge
-          value: 1
-          tags_match: exact
-          tags:
-            - dsdaws_team:eks
-            - eks_fargate_node:dsdaws-fargate-ip-10-231-84-17
-            - kube_cluster_name:dsdaws-prod
-            - kube_distribution:eks
-        - name: dsdaws.tagged
-          metric_type: gauge
-          value: 1
-          tags_match: exact
-          tags:
-            - dsdaws_probe:sample
-            - dsdaws_team:eks
-            - eks_fargate_node:dsdaws-fargate-ip-10-231-84-17
-            - kube_cluster_name:dsdaws-prod
-            - kube_distribution:eks
+  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  # The gauges must arrive without a host, and both carry the deployment tags, with `kube_cluster_name` in its RFC
+  # 1123 form. Exact tag matching checks both.
+  - parallel:
+      - step: intake_has_metric
+        on: intake-adp
+        name: dsdaws.plain
+        metric_type: gauge
+        value: 1
+        tags: ["dsdaws_team:eks", "eks_fargate_node:dsdaws-fargate-ip-10-231-84-17", "kube_cluster_name:dsdaws-prod", "kube_distribution:eks"]
+        tags_match: exact
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-adp
+        name: dsdaws.tagged
+        metric_type: gauge
+        value: 1
+        tags: ["dsdaws_probe:sample", "dsdaws_team:eks", "eks_fargate_node:dsdaws-fargate-ip-10-231-84-17", "kube_cluster_name:dsdaws-prod", "kube_distribution:eks"]
+        tags_match: exact
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-agent
+        name: dsdaws.plain
+        metric_type: gauge
+        value: 1
+        tags: ["dsdaws_team:eks", "eks_fargate_node:dsdaws-fargate-ip-10-231-84-17", "kube_cluster_name:dsdaws-prod", "kube_distribution:eks"]
+        tags_match: exact
+        timeout: 1m
+      - step: intake_has_metric
+        on: intake-agent
+        name: dsdaws.tagged
+        metric_type: gauge
+        value: 1
+        tags: ["dsdaws_probe:sample", "dsdaws_team:eks", "eks_fargate_node:dsdaws-fargate-ip-10-231-84-17", "kube_cluster_name:dsdaws-prod", "kube_distribution:eks"]
+        tags_match: exact
+        timeout: 1m
