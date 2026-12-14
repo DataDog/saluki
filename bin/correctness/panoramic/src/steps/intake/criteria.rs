@@ -3,7 +3,8 @@
 use serde::Deserialize;
 use stele::MetricValue;
 
-use super::metrics::{MetricType, NormalizedMetric, NormalizedMetricContext, NormalizedMetrics};
+use super::metrics::{MetricType, NormalizedMetric, NormalizedMetrics};
+use crate::core::template::Template;
 
 /// How the expected tags of a [`MetricCriteria`] must relate to an observed context's normalized tags.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
@@ -24,29 +25,44 @@ pub enum Mismatch {
     Value,
 }
 
+/// Name prefixes of the series that the Agent's kubelet and containerd checks emit. These checks tag the containers
+/// that they read, so a series of them can hold the tags that a criterion without a name looks for. Such a criterion
+/// ignores them, so that a check cannot meet it in place of the tags that it is meant to check.
+const AGENT_CHECK_PREFIXES: [&str; 2] = ["kubernetes.", "containerd."];
+
 /// A name, tags, and optionally a type and a value, that one normalized metric context must meet by itself.
 ///
-/// Contexts are never combined: a criterion met by one context and another met by a second do not add up.
-///
-/// A case writes the criteria as a map of `name`, `tags`, `tags_match`, `metric_type` and `value`. Only `name` is
-/// required.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(try_from = "CriteriaFields")]
+/// Contexts are never combined: a criterion met by one context and another met by a second do not add up. Criteria
+/// without a name are met by a context of any name, so they must name at least one tag.
+#[derive(Clone, Debug)]
 pub struct MetricCriteria {
-    /// Expected name and tags, normalized like an observed context.
-    expected: NormalizedMetricContext,
+    name: Option<String>,
+    /// Expected tags, sorted and deduplicated like those of an observed context.
+    tags: Vec<String>,
     tags_match: TagMatch,
     metric_type: Option<MetricType>,
     value: Option<f64>,
 }
 
-/// The fields of [`MetricCriteria`], as a case writes them.
+/// [`MetricCriteria`] as a case writes them, as a map of `name`, `tags`, `tags_match`, `metric_type` and `value`.
+///
+/// A tag may hold references to the endpoint or the identity of a participant, which the step fills in when it runs.
+/// Until then, `criteria` holds the tags as written.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(try_from = "CriteriaFields")]
+pub struct WrittenCriteria {
+    pub(crate) criteria: MetricCriteria,
+    tags: Vec<Template>,
+}
+
+/// The fields of [`WrittenCriteria`].
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CriteriaFields {
-    name: String,
     #[serde(default)]
-    tags: Vec<String>,
+    name: Option<String>,
+    #[serde(default)]
+    tags: Vec<Template>,
     #[serde(default)]
     tags_match: TagMatch,
     #[serde(default)]
@@ -55,17 +71,34 @@ struct CriteriaFields {
     value: Option<f64>,
 }
 
-impl TryFrom<CriteriaFields> for MetricCriteria {
+impl TryFrom<CriteriaFields> for WrittenCriteria {
     type Error = String;
 
     fn try_from(fields: CriteriaFields) -> Result<Self, Self::Error> {
-        Self::new(
+        let criteria = MetricCriteria::new(
             fields.name,
-            fields.tags,
+            fields.tags.iter().map(|tag| tag.text().to_string()).collect(),
             fields.tags_match,
             fields.metric_type,
             fields.value,
-        )
+        )?;
+        Ok(Self {
+            criteria,
+            tags: fields.tags,
+        })
+    }
+}
+
+impl WrittenCriteria {
+    /// Fills in the references of the tags with `fill`.
+    ///
+    /// # Errors
+    ///
+    /// If `fill` fails for a tag, its error is returned.
+    pub fn fill<E>(&mut self, fill: impl FnMut(&Template) -> Result<String, E>) -> Result<(), E> {
+        let tags = self.tags.iter().map(fill).collect::<Result<_, _>>()?;
+        self.criteria = self.criteria.with_tags(tags);
+        Ok(())
     }
 }
 
@@ -74,52 +107,80 @@ impl MetricCriteria {
     ///
     /// # Errors
     ///
-    /// If `value` is combined with a sketch `metric_type`, which no observed metric can match, an error is returned.
+    /// If `value` is combined with a sketch `metric_type`, which no observed metric can match, or if criteria without a
+    /// name hold no tags, which any context would meet, an error is returned.
     pub fn new(
-        name: String, tags: Vec<String>, tags_match: TagMatch, metric_type: Option<MetricType>, value: Option<f64>,
+        name: Option<String>, mut tags: Vec<String>, tags_match: TagMatch, metric_type: Option<MetricType>,
+        value: Option<f64>,
     ) -> Result<Self, String> {
         if value.is_some() && metric_type == Some(MetricType::Sketch) {
+            let label = name
+                .as_deref()
+                .map_or("a criterion without a name".to_string(), |name| format!("`{}`", name));
             return Err(format!(
-                "`{}` can't combine `value` with `metric_type: sketch`: a sketch has no single value to compare",
-                name
+                "{} can't combine `value` with `metric_type: sketch`: a sketch has no single value to compare",
+                label
             ));
         }
+        if name.is_none() && tags.is_empty() {
+            return Err("a criterion without a `name` needs `tags`: any metric would meet it".to_string());
+        }
 
+        tags.sort_unstable();
+        tags.dedup();
         Ok(Self {
-            expected: NormalizedMetricContext::new(name, tags),
+            name,
+            tags,
             tags_match,
             metric_type,
             value,
         })
     }
 
-    /// The expected name.
-    pub fn name(&self) -> &str {
-        self.expected.name()
+    /// The expected name, or `None` if a context of any name can meet the criteria.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// The expected tags, sorted and deduplicated.
+    pub fn tags(&self) -> &[String] {
+        &self.tags
     }
 
     /// These criteria with `tags` as the expected tags, normalized like those of [`MetricCriteria::new`].
-    pub fn with_tags(&self, tags: Vec<String>) -> Self {
-        Self {
-            expected: NormalizedMetricContext::new(self.name().to_string(), tags),
-            ..self.clone()
-        }
+    pub fn with_tags(&self, mut tags: Vec<String>) -> Self {
+        tags.sort_unstable();
+        tags.dedup();
+        Self { tags, ..self.clone() }
     }
 
-    /// Returns whether one context in `metrics` has the expected name and meets every other criterion.
+    /// Returns whether one context in `metrics` has the expected name, if the criteria set one, and meets every other
+    /// criterion.
     pub fn is_met_by(&self, metrics: &NormalizedMetrics) -> bool {
-        metrics
-            .metrics()
-            .iter()
-            .any(|metric| metric.context().name() == self.expected.name() && self.mismatch(metric).is_none())
+        self.candidates(metrics).any(|metric| self.mismatch(metric).is_none())
+    }
+
+    /// Returns the contexts in `metrics` that can meet the criteria: those with the expected name, if the criteria set
+    /// one, or else those that are not series of an Agent check.
+    pub fn candidates<'a>(&self, metrics: &'a NormalizedMetrics) -> impl Iterator<Item = &'a NormalizedMetric> {
+        let name = self.name.clone();
+        metrics.metrics().iter().filter(move |metric| {
+            let metric_name = metric.context().name();
+            match &name {
+                Some(name) => metric_name == name.as_str(),
+                None => !AGENT_CHECK_PREFIXES
+                    .iter()
+                    .any(|prefix| metric_name.starts_with(prefix)),
+            }
+        })
     }
 
     /// Returns the first criterion `metric` fails, checking tags, then type, then value. The name isn't checked.
     pub fn mismatch(&self, metric: &NormalizedMetric) -> Option<Mismatch> {
         let observed_tags = metric.context().tags();
         let tags_hold = match self.tags_match {
-            TagMatch::Subset => self.expected.tags().iter().all(|tag| observed_tags.contains(tag)),
-            TagMatch::Exact => self.expected.tags() == observed_tags,
+            TagMatch::Subset => self.tags.iter().all(|tag| observed_tags.contains(tag)),
+            TagMatch::Exact => self.tags == observed_tags,
         };
         if !tags_hold {
             return Some(Mismatch::Tags);
@@ -145,8 +206,7 @@ impl MetricCriteria {
             Mismatch::Tags => {
                 let observed_tags = metric.context().tags();
                 let missing = self
-                    .expected
-                    .tags()
+                    .tags
                     .iter()
                     .filter(|tag| !observed_tags.contains(tag))
                     .cloned()
@@ -158,7 +218,7 @@ impl MetricCriteria {
                 if self.tags_match == TagMatch::Exact {
                     let unexpected = observed_tags
                         .iter()
-                        .filter(|tag| !self.expected.tags().contains(tag))
+                        .filter(|tag| !self.tags.contains(tag))
                         .cloned()
                         .collect::<Vec<_>>();
                     if !unexpected.is_empty() {
@@ -175,9 +235,13 @@ impl MetricCriteria {
         }
     }
 
-    /// Writes the criteria as `name=..., metric_type=..., value=..., tags=[..], tags_match=...`.
+    /// Writes the criteria as `name=..., metric_type=..., value=..., tags=[..], tags_match=...`, leaving out the name
+    /// if they set none.
     pub fn describe(&self) -> String {
-        let mut parts = vec![format!("name={}", self.expected.name())];
+        let mut parts = Vec::new();
+        if let Some(name) = &self.name {
+            parts.push(format!("name={}", name));
+        }
         if let Some(metric_type) = self.metric_type {
             parts.push(format!("metric_type={}", metric_type));
         }
@@ -185,8 +249,8 @@ impl MetricCriteria {
             parts.push(format!("value={}", value));
         }
         // An empty exact set still constrains the context, so it is always shown.
-        if !self.expected.tags().is_empty() || self.tags_match == TagMatch::Exact {
-            parts.push(format!("tags=[{}]", self.expected.tags().join(", ")));
+        if !self.tags.is_empty() || self.tags_match == TagMatch::Exact {
+            parts.push(format!("tags=[{}]", self.tags.join(", ")));
         }
         parts.push(
             match self.tags_match {
@@ -233,7 +297,7 @@ mod tests {
         name: &str, metric_type: Option<MetricType>, value: Option<f64>, tags: &[&str], tags_match: TagMatch,
     ) -> MetricCriteria {
         MetricCriteria::new(
-            name.to_string(),
+            Some(name.to_string()),
             tags.iter().map(|t| t.to_string()).collect(),
             tags_match,
             metric_type,
@@ -350,7 +414,7 @@ mod tests {
     fn a_value_combined_with_a_sketch_type_is_rejected() {
         let build = |metric_type, value| {
             MetricCriteria::new(
-                "some.sketch".to_string(),
+                Some("some.sketch".to_string()),
                 Vec::new(),
                 TagMatch::Subset,
                 metric_type,
@@ -369,5 +433,51 @@ mod tests {
         // Each one alone is valid.
         assert!(build(Some(MetricType::Sketch), None).is_ok());
         assert!(build(None, Some(1.0)).is_ok());
+    }
+    #[test]
+    fn criteria_without_a_name_match_a_context_of_any_name_and_need_tags() {
+        let observed = normalized(&[
+            metric("app.a", &["env:x"], &[gauge(1.0)]),
+            metric("app.b", &["env:x", "kube_container_name:load"], &[count(f64::NAN)]),
+        ]);
+        let any_name = |tags: &[&str]| {
+            MetricCriteria::new(
+                None,
+                tags.iter().map(|t| t.to_string()).collect(),
+                TagMatch::Subset,
+                None,
+                None,
+            )
+        };
+
+        let load = any_name(&["kube_container_name:load"]).expect("criteria should build");
+        assert!(load.is_met_by(&observed));
+        assert_eq!(load.describe(), "tags=[kube_container_name:load], tags_match=subset");
+        assert!(!any_name(&["kube_container_name:other"]).unwrap().is_met_by(&observed));
+
+        let Err(error) = any_name(&[]) else {
+            panic!("criteria without a name or tags should be rejected");
+        };
+        assert!(error.contains("without a `name` needs `tags`"), "{}", error);
+    }
+
+    #[test]
+    fn written_criteria_hold_the_tags_as_written_until_filled() {
+        let mut written: WrittenCriteria =
+            serde_saphyr::from_str(r#"{tags: [kube_container_name:load, "container_id:{{ load.container_id }}"]}"#)
+                .expect("criteria should parse");
+        assert_eq!(
+            written.criteria.tags(),
+            ["container_id:{{ load.container_id }}", "kube_container_name:load"]
+        );
+
+        written
+            .fill(|tag| Ok::<_, String>(tag.text().replace("{{ load.container_id }}", "abc")))
+            .unwrap();
+        assert_eq!(
+            written.criteria.tags(),
+            ["container_id:abc", "kube_container_name:load"]
+        );
+        assert_eq!(written.criteria.name(), None);
     }
 }

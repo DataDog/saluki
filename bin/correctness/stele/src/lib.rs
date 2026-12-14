@@ -6,6 +6,9 @@
 mod events;
 pub use self::events::*;
 
+mod latest;
+pub use self::latest::*;
+
 mod logs;
 pub use self::logs::*;
 

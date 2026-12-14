@@ -1,14 +1,32 @@
+use std::hash::{Hash as _, Hasher as _};
 use std::time::Duration;
 
+use saluki_common::hash::{get_fast_hasher, hash_single_fast};
 use saluki_core::cache::{Cache, CacheBuilder};
 
 use super::config::OtlpMetricsTranslatorConfig;
 use super::dimensions::Dimensions;
 
-type CacheKey = saluki_core::data_model::event::metric::context::ContextKey;
+type CacheKey = u64;
 
+/// Hashes the dimensions of a series into its cache key.
+///
+/// The key counts a tag once per occurrence, as the Agent's cache does. A data point attribute that repeats a resource
+/// tag thus keeps its series apart from a point without the attribute, even though both series have the same context.
 fn cache_key(dimensions: &Dimensions) -> CacheKey {
-    dimensions.context_key()
+    let mut hasher = get_fast_hasher();
+    dimensions.name.hash(&mut hasher);
+    dimensions.host.as_deref().hash(&mut hasher);
+    dimensions.origin_id.hash(&mut hasher);
+
+    // A sum of the tag hashes ignores the order of the tags, but not their count.
+    let tags_hash = dimensions
+        .tags
+        .into_iter()
+        .fold(0u64, |sum, tag| sum.wrapping_add(hash_single_fast(tag.as_str())));
+    hasher.write_u64(tags_hash);
+
+    hasher.finish()
 }
 
 /// The state we store for each unique time series.
@@ -216,6 +234,9 @@ mod tests {
     // These tests port the `monotonic`/extrema behavior verified by the Go opentelemetry-mapping-go
     // point cache (`TestMonotonicDiff`, `TestDiff`, `TestPutAndGetExtrema` in `ttlcache_test.go`):
     // https://github.com/DataDog/datadog-agent/blob/main/pkg/opentelemetry-mapping-go/otlp/metrics/internal/utils/ttlcache_test.go
+    use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value, AnyValue, KeyValue};
+    use saluki_core::data_model::tags::{Tag, TagSet};
+
     use super::*;
     use crate::sources::otlp::metrics::dimensions::Dimensions;
 
@@ -251,6 +272,37 @@ mod tests {
             }
         }
         dx
+    }
+
+    fn dims_with_tags(tags: &[&str]) -> Dimensions {
+        Dimensions {
+            name: "http.request.duration".to_string(),
+            tags: tags.iter().map(|tag| Tag::from(*tag)).collect::<TagSet>().into_shared(),
+            host: None,
+            origin_id: None,
+        }
+    }
+
+    #[test]
+    fn cache_key_is_independent_of_tag_order() {
+        assert_eq!(
+            cache_key(&dims_with_tags(&["service:web", "env:prod"])),
+            cache_key(&dims_with_tags(&["env:prod", "service:web"]))
+        );
+    }
+
+    #[test]
+    fn cache_key_counts_repeated_tags() {
+        let resource = dims_with_tags(&["env:prod"]);
+        let attribute = KeyValue {
+            key: "env".to_string(),
+            value: Some(AnyValue {
+                value: Some(Value::StringValue("prod".to_string())),
+            }),
+        };
+        let repeated = resource.with_attribute_map(&[attribute], None);
+
+        assert_ne!(cache_key(&resource), cache_key(&repeated));
     }
 
     fn dimensions_with_origin_id(origin_id: &str) -> Dimensions {

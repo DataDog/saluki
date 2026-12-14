@@ -1,8 +1,8 @@
 description: >-
   ADP's OTLP receiver and the Agent's each receive the same fixed OTLP traces over gRPC, with the marking of top-level
   spans by span kind off on both sides. The stats by span kind, the peer tags and the infra attributes are off, and the
-  rare sampler is on. The intakes must hold the same spans and APM stats, apart from the rare sampler marks and the
-  payload flag that differ.
+  rare sampler is on. Both sides mark top-level spans before their rare samplers run. The intakes must hold the same
+  spans and APM stats.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -48,12 +48,12 @@ procedure:
       - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.enable_rare_sampler, value: true, timeout: 60s}
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they received while the load stays up. The delivery checks wait for some spans and statistics at
-  # ADP only, and `trace_stats` takes no count. The wait gives the spans of the Agent, and the statistics of both sides,
-  # the time to arrive.
-  - {step: process_stable_for, on: load, duration: 32s}
-  # ADP sends the spans and their statistics itself, and does not proxy the traces to the Agent.
+  # Both intakes hold everything: the spans once their side has sent none for a while, and the statistics once the last
+  # bucket has had time to flush. ADP sends the spans and their statistics itself, and does not proxy the traces to the
+  # Agent.
   - parallel:
+      - {step: intake_settled, on: intake-adp, telemetry: traces, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: traces, sender: trace-agent, timeout: 2m}
       - step: intake_from
         on: intake-adp
         telemetry: spans
@@ -67,8 +67,7 @@ procedure:
         select: {service: probe-tlo-a}
         sender: adp
         timeout: 1m
-  # `compare` reads each intake once, so it runs only after the intake of ADP holds the spans and the statistics of
-  # `probe-tlo-a`.
+  # `compare` reads each intake once, so it runs only after both intakes hold everything.
   - step: compare
     telemetry: traces
     comparison: intake-adp
@@ -105,22 +104,6 @@ procedure:
             otel.scope.version: {absent: true}
         # The infra attributes are off, so the tagger's `provider_kind` does not reach the span.
         - {service: probe-tlo-a, name: tlo.root, meta: {provider_kind: {absent: true}}}
-        # The Agent marks top-level spans before its rare sampler runs, and so the sampler keeps each trace with a
-        # new signature as a rare trace. ADP marks them after its samplers, so it sees none.
-        - {service: probe-tlo-a, name: tlo.root, side: baseline, metrics: {_dd.rare: 1}}
-      # The baseline is the Agent, and the comparison is ADP.
-      known_differences:
-        - gap: gap/otlp-rare-sampler-top-level-fallback
-          issue: 3569
-          paths: [span.metrics._dd.rare]
-          kinds: [missing]
-          when: {name: [tlo.root, tlo.b.entry, tlo.orphan, tlo.peer, tlo.scope, ssi.root]}
-          reason: >-
-            With the marking by span kind off, ADP marks the top-level spans after its samplers run. Its rare
-            sampler sees no top-level span, and does not mark a trace as rare. The Agent marks them first.
-        - gap: gap/otlp-rare-sampler-enabled-payload-flag
-          issue: 3570
-          paths: [span.agent_metadata.rare_sampler_enabled]
-          kinds: [value]
-          when: {service: [probe-tlo-a, probe-tlo-b, probe-tlo-peer, probe-tlo-scope, probe-ssi]}
-          reason: The Agent says in each payload that its rare sampler is on. ADP never sets that flag.
+        # Both sides mark top-level spans before their rare samplers run, and so each sampler keeps a trace with a
+        # new signature as a rare trace.
+        - {service: probe-tlo-a, name: tlo.root, metrics: {_dd.rare: 1}}

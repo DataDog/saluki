@@ -232,9 +232,13 @@ fn apply_record_attributes<'a>(
 }
 
 /// Adds the tags of a `ddtags` attribute. The resource tags are already in `tags`.
+///
+/// Like the Agent's logs agent exporter, this splits the value on commas without trimming the parts, so each tag keeps
+/// its whitespace as the Agent's tag filters see it. A part that holds only whitespace is left out, since no tag filter
+/// matches it and the intake, which trims each part, drops it.
 fn add_ddtags(tags: &mut TagSet, ddtags: &str) {
-    for tag in ddtags.split(',').map(str::trim) {
-        if !tag.is_empty() {
+    for tag in ddtags.split(',') {
+        if !tag.trim().is_empty() {
             tags.insert_tag(tag);
         }
     }

@@ -4,7 +4,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
-use crate::core::backend::Backends;
+use crate::core::backends::Backends;
 use crate::core::deadline::Deadline;
 use crate::core::ledger::ResourceLedger;
 use crate::core::record::CaseRecord;

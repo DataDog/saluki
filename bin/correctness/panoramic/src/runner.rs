@@ -839,7 +839,7 @@ pub(crate) mod test_support {
 
     pub(crate) fn test_runner_settings() -> RunnerSettings {
         RunnerSettings {
-            backends: crate::core::backend::Backends::default(),
+            backends: crate::core::backends::Backends::default(),
         }
     }
 }
