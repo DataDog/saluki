@@ -121,6 +121,8 @@ pub async fn decompress(
         }
         // The LZ4 decoder fails on empty data, since it holds no frame. But empty data means an empty body.
         DecompressionScheme::Lz4 if compressed.is_empty() => Vec::new(),
+        // Only the first frame is decoded, and trailing bytes are dropped. This is on purpose: it matches the
+        // Collector's reader, `pierrec/lz4` v4.
         DecompressionScheme::Lz4 => read_limited(Lz4Decoder::new(compressed), limit).await?,
     };
     Ok(Bytes::from(decompressed))

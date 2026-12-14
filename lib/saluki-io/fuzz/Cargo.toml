@@ -9,6 +9,7 @@ rust-version = "1.96"
 cargo-fuzz = true
 
 [dependencies]
+futures = { version = "0.3", default-features = false, features = ["executor"] }
 libfuzzer-sys = "0.4"
 saluki-io = { path = ".." }
 
@@ -19,6 +20,13 @@ members = ["."]
 [[bin]]
 name = "dogstatsd_decode_packet"
 path = "fuzz_targets/dogstatsd_decode_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decompress"
+path = "fuzz_targets/decompress.rs"
 test = false
 doc = false
 bench = false
