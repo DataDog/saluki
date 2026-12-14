@@ -32,7 +32,9 @@ impl Decoder {
     pub fn from_headers(headers: &Headers) -> Self {
         let encoding = headers
             .get("dd-content-encoding")
-            .map_or(Ok(ContentEncoding::DEFAULT), |value| ContentEncoding::from_header(value))
+            .map_or(Ok(ContentEncoding::DEFAULT), |value| {
+                ContentEncoding::from_header(value)
+            })
             .map_err(|error| error.to_string());
 
         Self {
@@ -468,7 +470,8 @@ pub(super) mod tests {
         }
 
         // A call that asks for less than its definitions take is refused.
-        let batches = Client::new(ZstdBatchCompressor::new(3)).send(vec![gauge("defined", &["a:b", "c:d"], &[(1, 1.0)])]);
+        let batches =
+            Client::new(ZstdBatchCompressor::new(3)).send(vec![gauge("defined", &["a:b", "c:d"], &[(1, 1.0)])]);
         let mut small = Decoder::from_headers(&headers(&[("dd-state-request-bytes", "16")]));
         assert!(small.decode_batch(&batches[0]).is_err());
         assert_eq!(read(&mut decoder(), &batches).len(), 1);
