@@ -14,7 +14,6 @@ axum = { workspace = true, features = ["http1", "json", "query", "tokio", "traci
 base64 = { workspace = true }
 bytes = { workspace = true }
 datadog-protos = { workspace = true }
-flate2 = { workspace = true }
 foldspace-core = { workspace = true }
 foldspace-server = { workspace = true }
 http = { workspace = true }
@@ -51,10 +50,10 @@ tracing-subscriber = { workspace = true, features = [
   "std",
   "tracing-log",
 ] }
-zstd = { workspace = true }
 
 [dev-dependencies]
 async-compression = { workspace = true, features = ["tokio"] }
+flate2 = { workspace = true }
 http-body-util = { workspace = true }
 tonic-prost = { workspace = true }
 tower = { workspace = true, features = ["util"] }

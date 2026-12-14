@@ -1571,7 +1571,6 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
- "zstd 0.14.4",
 ]
 
 [[package]]
