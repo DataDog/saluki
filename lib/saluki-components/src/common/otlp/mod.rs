@@ -7,7 +7,7 @@ pub mod bad_request;
 pub mod client_spans;
 pub mod container_id;
 mod decompression;
-mod http_response;
+pub mod encoding;
 pub mod infra_attributes;
 pub mod origin;
 pub mod proxy;
@@ -69,7 +69,7 @@ use tracing::{error, warn};
 use self::bad_request::BadRequestError;
 use self::client_spans::ClientSpanCounters;
 use self::decompression::Decompression;
-use self::http_response::ResponseEncoding;
+use self::encoding::Encoding;
 use self::proxy::OtlpProxy;
 use self::unavailable::UnavailableError;
 
@@ -815,7 +815,7 @@ fn origin_matches(pattern: &str, origin: &str) -> bool {
 async fn http_metrics_handler<H: OtlpHandler>(
     State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, body: Bytes,
 ) -> response::Response {
-    let encoding = ResponseEncoding::Protobuf;
+    let encoding = Encoding::Protobuf;
     metrics.bytes_received().increment(body.len() as u64);
 
     match handler.handle_metrics(body).await {
@@ -828,7 +828,7 @@ async fn http_metrics_handler<H: OtlpHandler>(
 async fn http_logs_handler<H: OtlpHandler>(
     State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, body: Bytes,
 ) -> response::Response {
-    let encoding = ResponseEncoding::Protobuf;
+    let encoding = Encoding::Protobuf;
     metrics.bytes_received().increment(body.len() as u64);
 
     match handler.handle_logs(body).await {
@@ -841,7 +841,7 @@ async fn http_logs_handler<H: OtlpHandler>(
 async fn http_traces_handler<H: OtlpHandler>(
     State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, body: Bytes,
 ) -> response::Response {
-    let encoding = ResponseEncoding::Protobuf;
+    let encoding = Encoding::Protobuf;
     metrics.bytes_received().increment(body.len() as u64);
 
     match handler.handle_traces(body).await {
@@ -858,7 +858,7 @@ async fn http_traces_handler<H: OtlpHandler>(
 /// - A request that is at fault gets `400` and `InvalidArgument`, with the reason.
 /// - A request that the pipeline can't take gets `503` and `Unavailable`, with the reason. The client can retry it.
 /// - Every other failure gets `500` and `Internal`. The message doesn't show the internal error.
-fn http_failure(signal: Signal, encoding: ResponseEncoding, error: &GenericError) -> response::Response {
+fn http_failure(signal: Signal, encoding: Encoding, error: &GenericError) -> response::Response {
     let signal_name = signal.as_str();
     if let Some(bad_request) = error.downcast_ref::<BadRequestError>() {
         warn!(%error, "Rejected invalid OTLP {signal_name} request.");

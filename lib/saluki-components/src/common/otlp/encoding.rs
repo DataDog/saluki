@@ -1,4 +1,4 @@
-//! Responses of the OTLP/HTTP routes.
+//! Encodings of OTLP/HTTP bodies.
 //!
 //! The OTLP/HTTP specification answers a request in the encoding of the request. A success carries the export response
 //! of the signal, and a failure carries a `google.rpc.Status`.
@@ -15,16 +15,18 @@ use tonic::Code;
 
 use super::Signal;
 
-/// The encoding of an OTLP/HTTP response body.
+/// The encoding of an OTLP/HTTP body.
+///
+/// A response has the encoding of its request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ResponseEncoding {
+pub enum Encoding {
     /// Binary protobuf.
     Protobuf,
 }
 
-impl ResponseEncoding {
+impl Encoding {
     /// Returns the media type of a body in this encoding.
-    pub(crate) const fn content_type(self) -> &'static str {
+    pub const fn content_type(self) -> &'static str {
         match self {
             Self::Protobuf => "application/x-protobuf",
         }
@@ -34,7 +36,7 @@ impl ResponseEncoding {
     ///
     /// The body has an empty `partial_success`, as the OpenTelemetry Collector writes it. An absent `partial_success`
     /// encodes to an empty body instead.
-    pub(crate) fn export_response(self, signal: Signal) -> Response {
+    pub fn export_response(self, signal: Signal) -> Response {
         let body = match self {
             Self::Protobuf => match signal {
                 Signal::Metrics => ExportMetricsServiceResponse {
@@ -55,7 +57,7 @@ impl ResponseEncoding {
     }
 
     /// Returns a failure answer with the HTTP status `http`, and a `google.rpc.Status` of `code` and `message`.
-    pub(crate) fn status(self, http: StatusCode, code: Code, message: String) -> Response {
+    pub fn status(self, http: StatusCode, code: Code, message: String) -> Response {
         let status = Status {
             code: i32::from(code),
             message,
@@ -99,7 +101,7 @@ mod tests {
     async fn protobuf_export_response_matches_the_collector_bytes() {
         // The Collector always writes the empty `partial_success` field: field 1, length 0.
         for signal in Signal::ALL {
-            let (status, content_type, body) = parts(ResponseEncoding::Protobuf.export_response(signal)).await;
+            let (status, content_type, body) = parts(Encoding::Protobuf.export_response(signal)).await;
 
             assert_eq!(status, StatusCode::OK, "{signal:?}");
             assert_eq!(content_type, "application/x-protobuf", "{signal:?}");
@@ -109,7 +111,7 @@ mod tests {
 
     #[tokio::test]
     async fn protobuf_status_matches_the_collector_bytes() {
-        let response = ResponseEncoding::Protobuf.status(StatusCode::BAD_REQUEST, Code::InvalidArgument, "bad".into());
+        let response = Encoding::Protobuf.status(StatusCode::BAD_REQUEST, Code::InvalidArgument, "bad".into());
         let (status, content_type, body) = parts(response).await;
 
         assert_eq!(status, StatusCode::BAD_REQUEST);
