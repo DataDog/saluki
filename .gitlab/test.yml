@@ -1,5 +1,19 @@
-# Writes a JUnit report and uploads it to Datadog Test Optimization, which detects flaky tests.
+# Keeps test reports and collects diagnostics from failed jobs.
+.test-result-artifacts:
+  artifacts:
+    when: on_failure
+    expire_in: 1 week
+    paths:
+      - "bin/**/dhat-heap*.json"
+      - "lib/**/dhat-heap*.json"
+      - "test/**/dhat-heap*.json"
+    # GitLab uploads reports regardless of the artifact upload policy.
+    reports:
+      junit: target/nextest/ci/junit.xml
+
+# Sends nextest's JUnit report to Datadog Test Optimization for flake detection.
 .upload-test-results:
+  extends: .test-result-artifacts
   variables:
     NEXTEST_PROFILE: "ci"
   id_tokens:
@@ -7,11 +21,6 @@
       aud: dd-sts
   after_script:
     - bash ci/tooling/upload-test-results.sh target/nextest/ci/junit.xml
-  artifacts:
-    when: always
-    expire_in: 1 week
-    reports:
-      junit: target/nextest/ci/junit.xml
 
 # Builds the unit tests with line tables only, and no other debug information. Backtraces keep their file and line
 # numbers. The debug information of the test binaries makes linking use much more memory, and a full build of the unit
