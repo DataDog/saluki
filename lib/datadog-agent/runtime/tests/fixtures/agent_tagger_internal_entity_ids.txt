@@ -1,0 +1,10 @@
+# Entity IDs declared by the Datadog Agent's tagger under the `internal` prefix, one per line, sorted.
+#
+# Extracted from `comp/core/tagger/types/entity_id.go` on the `main` branch of DataDog/datadog-agent.
+#
+# DO NOT EDIT BY HAND. This file is regenerated nightly by `.github/workflows/update-agent-tagger-prefixes.yml`,
+# which opens a pull request whenever the Agent's set of internal entity IDs changes. That pull request is expected to
+# fail CI until every ID listed here is accounted for in either `HANDLED_INTERNAL_ENTITY_IDS` or
+# `IGNORED_INTERNAL_ENTITY_IDS` in `src/env/workload/collectors/tagger.rs`.
+global-entity-id
+infra-tags-entity-id
