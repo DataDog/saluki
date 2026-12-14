@@ -207,6 +207,22 @@ fn main() -> ExitCode {
             metrics::first_value::drop_fixture,
         ),
         (
+            "test/correctness/cases/otlp-metrics-histogram-malformed/millstone-paired-adp.yaml",
+            metrics::malformed_histograms::paired_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-histogram-malformed/millstone-paired-agent.yaml",
+            metrics::malformed_histograms::paired_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-histogram-malformed/millstone-length-adp.yaml",
+            metrics::malformed_histograms::length_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-histogram-malformed/millstone-length-agent.yaml",
+            metrics::malformed_histograms::length_fixture,
+        ),
+        (
             "test/correctness/cases/otlp-metrics-nonfinite/millstone-paired-adp.yaml",
             metrics::nonfinite::paired_fixture,
         ),

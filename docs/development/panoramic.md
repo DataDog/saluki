@@ -1268,10 +1268,9 @@ such as `exp (type: sketch, count: 4)`. The pin of a sketch that only one intake
 If both intakes hold the series, the entry goes stale, and `compare` compares the values of the pair. A series with
 the same name and tags but another type on the other intake isn't on one side only.
 
-`test/correctness/cases/otlp-metrics-histogram-nobuckets/config.yaml` records real gaps this way. The Agent sends the
-`.count` and `.sum` of a malformed histogram point that ADP drops, each with a `missing` entry. ADP sends the `.count`
-and `.sum` of an exponential point flagged with no recorded value, each with an `extra` entry. The sketch of an
-exponential histogram that only the Agent sends has a `missing` entry that pins its count.
+`test/correctness/cases/otlp-metrics-configured-tags-spacing/config.yaml` records a real gap this way. The Agent and
+ADP send a gauge and a sketch under different tags, so each series is on one side only. Each series has a `missing`
+entry for the baseline and an `extra` entry for the comparison.
 
 ### APM stats in an OTLP trace case
 
