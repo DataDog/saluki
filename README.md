@@ -33,7 +33,7 @@ If you find an issue with this package and have a fix, or simply want to report 
 
 ## Documentation
 
-Procedural documentation — architecture, releasing, etc — can be found [here](https://datadoghq.dev/saluki/).
+Procedural documentation, such as architecture and releasing, lives on the [Saluki documentation site](https://datadoghq.dev/saluki/).
 
 ## Security
 
