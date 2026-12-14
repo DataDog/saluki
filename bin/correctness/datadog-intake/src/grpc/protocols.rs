@@ -10,9 +10,8 @@
 //! A protocol is a folder, and everything that reads its payloads lives in it:
 //!
 //! 1. Make `src/grpc/<name>/`. Its `mod.rs` implements [`Method`](super::method::Method), with the protobuf messages of
-//!    the gRPC method as its types. The decoder that interprets the messages, its tests, and any fixtures go in the
-//!    same folder. If the message types are not already in a crate, put their `.proto` files in a `proto/` folder
-//!    there, and list them in the `build.rs` of the intake.
+//!    the gRPC method as its types. The decoder that interprets the messages and its tests go in the same folder.
+//!    The message types come from a crate that has them, or are written with `prost::Message`.
 //! 2. Declare `mod <name>;` in `grpc.rs`, where the folder is, and give the module a `register` function that adds the
 //!    method to the state and takes the intake's [`MetricsState`], which is where what it decodes goes. Then add
 //!    `("<name>", <name>::register)` to [`PROTOCOLS`] below.

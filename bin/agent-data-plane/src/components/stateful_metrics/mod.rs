@@ -82,6 +82,23 @@ const SENDER_INPUT_CAPACITY: usize = 1;
 const MIN_FLUSH_TIMEOUT: Duration = Duration::from_millis(10);
 const MAX_INFLIGHT_BATCHES: usize = 8;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The user agent of the stateful transport, written as the HTTP requests of ADP write theirs: `agent-data-plane/x.y.z`.
+fn user_agent() -> String {
+    let app_details = saluki_metadata::get_app_details();
+    format!(
+        "{}/{}",
+        app_details.full_name().replace([' ', '_'], "-").to_lowercase(),
+        app_details.version().raw()
+    )
+}
+
+/// Builds the endpoint of a stateful stream.
+fn transport_endpoint(uri: String) -> Result<Endpoint, GenericError> {
+    Ok(Endpoint::from_shared(uri)?
+        .connect_timeout(CONNECT_TIMEOUT)
+        .user_agent(user_agent())?)
+}
 const ACK_TIMEOUT: Duration = Duration::from_secs(30);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(30);
 const INITIAL_BACKOFF: Duration = Duration::from_millis(250);
@@ -162,7 +179,7 @@ impl DestinationBuilder for StatefulMetricsConfiguration {
         let endpoints = self
             .endpoints
             .iter()
-            .map(|endpoint| Ok(Endpoint::from_shared(endpoint.to_string())?.connect_timeout(CONNECT_TIMEOUT)))
+            .map(|endpoint| transport_endpoint(endpoint.to_string()))
             .collect::<Result<Vec<_>, GenericError>>()?;
         let builder = MetricsBuilder::from_component_context(context.component_context());
         let api_key = parse_api_key(&self.api_key)?;

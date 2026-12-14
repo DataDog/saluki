@@ -368,6 +368,8 @@ impl StatefulIntake for TestIntake {
         &self, request: Request<Streaming<StatefulBatch>>,
     ) -> Result<Response<Self::StatefulStreamStream>, Status> {
         assert_eq!(request.metadata().get("dd-api-key").unwrap(), "test-key");
+        let sent = request.metadata().get("user-agent").unwrap().to_str().unwrap();
+        assert!(sent.starts_with(&user_agent()), "{sent}");
         assert_eq!(request.metadata().get("dd-content-encoding").unwrap(), "zstd");
         assert_eq!(request.metadata().get("dd-state-request-bytes").unwrap(), "5242880");
         let mut inbound = request.into_inner();
@@ -404,7 +406,7 @@ impl Drop for Harness {
 impl Harness {
     async fn new() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = Endpoint::from_shared(format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let endpoint = transport_endpoint(format!("http://{}", listener.local_addr().unwrap())).unwrap();
         let (received_tx, received) = mpsc::channel(16);
         let (replies, replies_rx) = mpsc::channel(16);
         let service = TestIntake {

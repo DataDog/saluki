@@ -1552,6 +1552,9 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "datadog-protos",
+ "flate2",
+ "foldspace-core",
+ "foldspace-server",
  "http",
  "http-body-util",
  "prost",
@@ -1567,7 +1570,6 @@ dependencies = [
  "tokio-stream",
  "tonic",
  "tonic-prost",
- "tonic-prost-build",
  "tower",
  "tower-http 0.7.1",
  "tracing",
@@ -1991,6 +1993,18 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
+ "zstd 0.13.6",
+]
+
+[[package]]
+name = "foldspace-server"
+version = "0.1.0"
+source = "git+https://github.com/DataDog/foldspace?rev=62daca7c4d7a097939bffcaa06bc746642ce0c10#62daca7c4d7a097939bffcaa06bc746642ce0c10"
+dependencies = [
+ "flate2",
+ "foldspace-core",
+ "prost",
+ "serde_json",
  "zstd 0.13.6",
 ]
 
