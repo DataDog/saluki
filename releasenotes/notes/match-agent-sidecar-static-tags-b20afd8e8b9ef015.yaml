@@ -1,0 +1,13 @@
+---
+fixes:
+  - |
+    On ECS Managed Instances, when ``ecs_deployment_mode`` is ``sidecar``, ADP now adds the configured ``tags`` and
+    ``extra_tags`` to DogStatsD metrics, events and service checks, and to OTLP metrics, as the Datadog Agent does.
+    Before, ADP added them only on ECS Fargate and EKS Fargate, so DogStatsD data from these sidecars had none of them.
+    In these sidecars, as in the Agent, the static tags now replace ``otlp_config.metrics.tags`` on OTLP metrics when
+    ``tags`` or ``extra_tags`` is set.
+  - |
+    On EKS Fargate, the ``kube_cluster_name`` tag that ADP adds to DogStatsD data and OTLP metrics now has the RFC 1123
+    form of ``cluster_name``, in which each ``_`` becomes ``-``, as in the Datadog Agent. OTLP metrics no longer also
+    carry the tag with ``cluster_name`` as written. ADP doesn't add the tag when ``cluster_name`` isn't a valid cluster
+    name.
