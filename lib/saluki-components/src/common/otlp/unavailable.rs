@@ -13,7 +13,7 @@ pub enum UnavailableError {
     /// The converter that takes decoded requests has stopped.
     ///
     /// This happens at shutdown. The handler may have sent part of the request already, so a retry can repeat that
-    /// part, as with the Agent after a partial send.
+    /// part, as with the OpenTelemetry Collector after a partial send.
     #[snafu(display("The {signal} converter is closed."))]
     ConverterClosed {
         /// The name of the signal.

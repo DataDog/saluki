@@ -22,9 +22,11 @@ pub enum BadRequestError {
     /// that look for that text find it in both.
     #[snafu(display(
         "invalid {} length: the {field} has {length} bytes. It must be empty or have {expected} bytes.",
-        collector_id_name(*expected)
+        kind.as_str()
     ))]
     InvalidId {
+        /// The kind of the identifier.
+        kind: IdKind,
         /// The name of the identifier.
         field: &'static str,
         /// The length of the identifier in bytes.
@@ -34,14 +36,22 @@ pub enum BadRequestError {
     },
 }
 
-/// Returns the name that the OpenTelemetry Collector gives to an identifier of `expected` bytes.
-///
-/// A trace ID has 16 bytes, and every span ID has 8 bytes.
-fn collector_id_name(expected: usize) -> &'static str {
-    if expected == 16 {
-        "TraceID"
-    } else {
-        "SpanID"
+/// The kind of an identifier of a span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdKind {
+    /// A trace ID.
+    TraceId,
+    /// A span ID.
+    SpanId,
+}
+
+impl IdKind {
+    /// Returns the name that the OpenTelemetry Collector gives to this kind of identifier.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::TraceId => "TraceID",
+            Self::SpanId => "SpanID",
+        }
     }
 }
 
@@ -52,11 +62,13 @@ mod tests {
     #[test]
     fn invalid_id_names_the_identifier_type_the_field_and_its_lengths() {
         let trace_id = BadRequestError::InvalidId {
+            kind: IdKind::TraceId,
             field: "trace ID",
             length: 8,
             expected: 16,
         };
         let parent_span_id = BadRequestError::InvalidId {
+            kind: IdKind::SpanId,
             field: "parent span ID",
             length: 4,
             expected: 8,

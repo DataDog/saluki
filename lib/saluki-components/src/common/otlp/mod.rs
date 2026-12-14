@@ -902,7 +902,7 @@ fn grpc_traces_failure(error: &GenericError) -> Status {
 
 /// Returns the gRPC status for a request of `signal` that failed.
 ///
-/// A request that the pipeline can't take gets `Unavailable`, with the reason, as the Agent answers a pipeline error
+/// A request that the pipeline can't take gets `Unavailable`, with the reason, as the OpenTelemetry Collector answers a pipeline error
 /// that isn't permanent. The client can retry it. Every other failure gets `Internal`. The message doesn't show the
 /// internal error.
 fn grpc_failure(signal: Signal, error: &GenericError) -> Status {
@@ -1056,6 +1056,7 @@ mod tests {
         fn error(&self) -> GenericError {
             match self.failure {
                 Failure::BadRequest => BadRequestError::InvalidId {
+                    kind: bad_request::IdKind::TraceId,
                     field: "trace ID",
                     length: 8,
                     expected: 16,
