@@ -251,6 +251,39 @@ mod tests {
         );
     }
 
+    /// Date and time code goes through `saluki_common::time`, so `jiff` can change or go away in one crate.
+    /// Third-party crates can depend on `jiff`, because the rule covers only links out of workspace crates.
+    #[test]
+    fn only_saluki_common_depends_directly_on_jiff() {
+        const WRAPPER: &str = "saluki-common";
+        let workspace = workspace();
+        let mut wrapper_links_jiff = false;
+        let mut links = Vec::new();
+        for member in workspace.members() {
+            for link in member.direct_links().filter(|link| link.to().name() == "jiff") {
+                if member.name() == WRAPPER {
+                    wrapper_links_jiff = true;
+                } else {
+                    links.push(format!(
+                        "{} -[{}]-> jiff {}",
+                        member.name(),
+                        LinkKinds(&link),
+                        link.to().version()
+                    ));
+                }
+            }
+        }
+        assert!(
+            links.is_empty(),
+            "only `{WRAPPER}` may depend on `jiff`; use `saluki_common::time` instead:\n{}",
+            links.join("\n")
+        );
+        assert!(
+            wrapper_links_jiff,
+            "`{WRAPPER}` no longer depends on `jiff`; update this test"
+        );
+    }
+
     /// The model is pure data, independent of other workspace crates.
     #[test]
     fn configuration_model_links_no_workspace_crate() {
