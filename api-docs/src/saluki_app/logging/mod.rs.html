@@ -106,7 +106,7 @@
 <a href=#106 id=106 data-nosnippet>106</a>    config: LoggingConfiguration,
 <a href=#107 id=107 data-nosnippet>107</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(LoggingGuard, Supervisor), GenericError&gt; {
 <a href=#108 id=108 data-nosnippet>108</a>    <span class="comment">// Build the initial output stack from the supplied configuration. This is later swappable via
-<a href=#109 id=109 data-nosnippet>109</a>    // `BootstrapGuard::reload_logging` once the Datadog Agent provides authoritative configuration.
+<a href=#109 id=109 data-nosnippet>109</a>    // `LoggingGuard::reload` once the Datadog Agent provides authoritative configuration.
 <a href=#110 id=110 data-nosnippet>110</a>    </span><span class="kw">let </span>(output_stack, worker_guards) = build_output_stack(<span class="kw-2">&amp;</span>config)<span class="question-mark">?</span>;
 <a href=#111 id=111 data-nosnippet>111</a>    <span class="kw">let </span>(output_layer, stack_handle) = reload::Layer::new(output_stack);
 <a href=#112 id=112 data-nosnippet>112</a>
