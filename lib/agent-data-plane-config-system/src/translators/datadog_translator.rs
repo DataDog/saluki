@@ -30,7 +30,7 @@ use agent_data_plane_config::domains::otlp::{
     SummaryMode, DEFAULT_GRPC_KEEPALIVE_TIME, DEFAULT_GRPC_KEEPALIVE_TIMEOUT, DEFAULT_GRPC_MAX_RECV_MSG_SIZE_MIB,
 };
 use agent_data_plane_config::domains::traces::{ApmFeature, ReplaceRule, SqlObfuscationMode, TagFilter};
-use agent_data_plane_config::shared::{ForwarderHttpProtocol, V3SeriesMode};
+use agent_data_plane_config::shared::{EcsDeploymentMode, ForwarderHttpProtocol, V3SeriesMode};
 use agent_data_plane_config::{ConfigValue, Provenance, SalukiConfiguration};
 use bytesize::ByteSize;
 use datadog_agent_config::{
@@ -1205,6 +1205,14 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         }
     }
 
+    fn consume_ecs_deployment_mode(&mut self, value: String) {
+        // The Agent doesn't reject an unknown value. It reads it as no sidecar, as it reads `auto`.
+        self.config.shared.static_tags.ecs_deployment_mode = value.parse().unwrap_or_else(|error| {
+            warn!(%error, "Invalid `ecs_deployment_mode`; using `auto`.");
+            EcsDeploymentMode::Auto
+        });
+    }
+
     fn consume_enable_payloads_events(&mut self, value: bool) {
         self.config.domains.dogstatsd.enable_payloads.events = value;
     }
@@ -2080,7 +2088,7 @@ mod tests {
         },
         traces::{ApmFeature, SqlObfuscationMode, TagFilter},
     };
-    use agent_data_plane_config::shared::V3SeriesMode;
+    use agent_data_plane_config::shared::{EcsDeploymentMode, V3SeriesMode};
     use agent_data_plane_config::{ConfigValue, SalukiConfiguration};
     use datadog_agent_config::{DatadogConfiguration, TranslateErrors};
     use saluki_config::dynamic::{ConfigSetting, Provenance as StreamProvenance};
@@ -4313,5 +4321,23 @@ mod tests {
         let errors = errors.expect("zero delta_ttl should record a translation error");
         assert!(errors.to_string().contains("otlp_config.metrics.delta_ttl"));
         assert!(errors.to_string().contains("time to live must be positive"));
+    }
+
+    #[test]
+    fn ecs_deployment_mode_translates_each_mode() {
+        for (configured, expected) in [
+            ("auto", EcsDeploymentMode::Auto),
+            ("", EcsDeploymentMode::Auto),
+            ("daemon", EcsDeploymentMode::Daemon),
+            ("sidecar", EcsDeploymentMode::Sidecar),
+            // The Agent compares the spelling exactly, so another case is no sidecar.
+            ("Sidecar", EcsDeploymentMode::Auto),
+            ("unknown", EcsDeploymentMode::Auto),
+        ] {
+            let (config, errors) = translate_explicit(json!({ "ecs_deployment_mode": configured }));
+
+            assert!(errors.is_none(), "`{configured}` must not fail the configuration");
+            assert_eq!(config.shared.static_tags.ecs_deployment_mode, expected, "{configured}");
+        }
     }
 }

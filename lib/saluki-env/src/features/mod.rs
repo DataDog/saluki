@@ -66,6 +66,11 @@ pub fn is_ecs_fargate() -> bool {
     is_env_var_present("ECS_FARGATE") || get_env_var_or_empty("AWS_EXECUTION_ENV") == "AWS_ECS_FARGATE"
 }
 
+/// Returns whether the process runs in an Amazon ECS Managed Instances environment.
+pub fn is_ecs_managed_instances() -> bool {
+    get_env_var_or_empty("AWS_EXECUTION_ENV") == "AWS_ECS_MANAGED_INSTANCES"
+}
+
 fn file_exists<P>(path: P) -> bool
 where
     P: AsRef<Path>,
