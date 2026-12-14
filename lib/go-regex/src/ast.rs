@@ -31,8 +31,9 @@ pub(crate) enum ValidationError {
 ///
 /// Checks three bounds:
 /// - Total AST node count against `Limits::ast_nodes`.
-/// - Expression tree height against `Limits::nesting`, counting non-capturing groups as zero height (matching Go's
-///   `calcHeight`).
+/// - Expression tree height against `Limits::nesting`, counting non-capturing groups as zero height. This
+///   approximates Go's `calcHeight`, which runs on Go's simplified parse tree, so it can count more levels than Go
+///   (see `Limits::nesting`).
 /// - Repetition counts and nested repetition products against Go's limit of 1000.
 pub(crate) fn validate(ast: &Ast, limits: Limits) -> Result<(), ValidationError> {
     let mut stack = vec![(ast, 1u64, 0u32)];

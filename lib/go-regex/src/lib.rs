@@ -56,7 +56,7 @@
 //!   invalid UTF-8 decoded as `U+FFFD` is out of scope.
 //! - **Leftmost-first mode only**: Matches follow Go's default Perl leftmost-first semantics (`regexp.Compile`).
 //!   Go's POSIX leftmost-longest mode (`regexp.CompilePOSIX` and `Regexp.Longest`) is out of scope.
-//! - **Default nesting limit**: [`Limits::nesting`] uses Go's expression-height metric, where non-capturing groups
+//! - **Default nesting limit**: [`Limits::nesting`] approximates Go's expression height, where non-capturing groups
 //!   add zero height. It defaults to `250` rather than Go's `1000` because `regex-automata`'s Thompson NFA compiler
 //!   recurses on the call stack, which can overflow a 2 MiB thread stack at deeper nesting. Callers with larger
 //!   stacks can raise it via [`RegexBuilder::limits`]. Non-capturing groups also count against the parser limit of
@@ -98,11 +98,16 @@ pub struct Limits {
     pub emitted_bytes: usize,
     /// Maximum number of AST nodes allowed in the parsed pattern. Defaults to 1,000,000.
     pub ast_nodes: usize,
-    /// Maximum expression tree height under Go's height metric. Defaults to 250.
+    /// Maximum expression tree height, an approximation of Go's height metric. Defaults to 250.
     ///
-    /// Non-capturing groups add zero height, matching Go. Go's `maxHeight` is 1000, but `regex-automata`'s Thompson
-    /// NFA compiler recurses on the call stack, so the default stays at 250 for 2 MiB thread stacks. Callers with
-    /// larger stacks can raise this limit to Go's 1000. A higher value accepts patterns that Go rejects.
+    /// The check computes the height on the `regex-syntax` AST, where non-capturing groups add zero height. Go
+    /// computes it after its parser simplifies the pattern: it merges runs of literals, and it merges concatenations
+    /// and alternations in non-capturing groups into the enclosing ones. A pattern can therefore count more levels
+    /// here than in Go. For example, `abc` has a height of 1 in Go and 2 here.
+    ///
+    /// Go's `maxHeight` is 1000, but `regex-automata`'s Thompson NFA compiler recurses on the call stack, so the
+    /// default stays at 250 for 2 MiB thread stacks. Callers with larger stacks can raise this limit to Go's 1000. A
+    /// higher value accepts patterns that Go rejects.
     ///
     /// The `regex-syntax` parser also limits all syntactic nesting, non-capturing groups included, to
     /// `2 * nesting + 16`. At the default, about 516 nested `(?:` groups fail with [`ErrorKind::ResourceLimit`].
