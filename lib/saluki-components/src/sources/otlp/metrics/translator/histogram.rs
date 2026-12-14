@@ -1179,9 +1179,9 @@ mod tests {
     }
 
     // Like the Agent, the translator sets the minimum and the maximum of a delta histogram point on its sketch without
-    // a check, so a NaN or an infinity reaches the sketch summary. The encoders skip the sketch point. This test pins
-    // the parity with the Agent.
-    // https://github.com/DataDog/datadog-agent/blob/256236cec94fa81bcb902de3e559f3c33b094db8/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L487-L501
+    // a finiteness check, so a NaN or an infinity reaches the sketch summary. The encoders skip the sketch point. The
+    // `(+Inf, -Inf)` case differs from the Agent, which swaps a minimum above the maximum and sends +Inf for both. ADP
+    // keeps the values as they are. The encoders drop the point either way.
     #[test]
     fn delta_histogram_keeps_non_finite_extrema_in_its_sketch() {
         for (min, max) in [(f64::INFINITY, f64::NEG_INFINITY), (f64::NAN, 2.0), (1.0, f64::NAN)] {
