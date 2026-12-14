@@ -65,18 +65,18 @@ export CARGO_BINSTALL_STRATEGIES ?= crate-meta-data,compile
 ifeq ($(CI),true)
 	override CARGO_BINSTALL_STRATEGIES = compile
 endif
-export CARGO_TOOL_VERSION_cargo-binstall ?= 1.28.0
+export CARGO_TOOL_VERSION_cargo-binstall ?= 1.29.0
 export CARGO_TOOL_VERSION_dd-rust-license-tool ?= 1.0.7
-export CARGO_TOOL_VERSION_cargo-deny ?= 0.22.0
-export CARGO_TOOL_VERSION_cargo-hack ?= 0.6.46
+export CARGO_TOOL_VERSION_cargo-deny ?= 0.22.3
+export CARGO_TOOL_VERSION_cargo-hack ?= 0.6.47
 export CARGO_TOOL_VERSION_cargo-nextest ?= 0.9.152
-export CARGO_TOOL_VERSION_cargo-xwin ?= 0.24.1
+export CARGO_TOOL_VERSION_cargo-xwin ?= 0.24.2
 export CARGO_TOOL_VERSION_cargo-autoinherit ?= 0.1.6
 export CARGO_TOOL_VERSION_cargo-sort ?= 1.0.9
 export CARGO_TOOL_VERSION_dummyhttp ?= 1.1.3
 export CARGO_TOOL_VERSION_cargo-machete ?= 0.9.2
 export CARGO_TOOL_VERSION_rustfilt ?= 0.2.2
-export CARGO_TOOL_VERSION_cargo-auditable ?= 0.7.7
+export CARGO_TOOL_VERSION_cargo-auditable ?= 0.7.8
 export CARGO_TOOL_VERSION_cargo-fuzz ?= 0.13.2
 export CARGO_TOOL_VERSION_ast-grep ?= 0.51.3
 # renovate: datasource=github-releases depName=DataDog/ddprof
