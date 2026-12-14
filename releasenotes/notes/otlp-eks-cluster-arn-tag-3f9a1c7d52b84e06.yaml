@@ -1,6 +1,6 @@
 ---
 fixes:
   - |
-    OTLP metrics and traces now get an ``eks_cluster_arn`` tag from the ``aws.eks.cluster.arn`` resource
+    OTLP metrics, traces, and logs now get an ``eks_cluster_arn`` tag from the ``aws.eks.cluster.arn`` resource
     attribute, matching the Datadog Agent. On traces, an ``eks_cluster_arn`` resource attribute is now a
     container tag and no longer appears on spans, as in the Agent.
