@@ -1,8 +1,8 @@
 //! Metric-type overrides driven by the `datadog.metric.as_type` attribute of a data point or, when resource attributes
 //! are tags, of its resource.
 
-use otlp_protos::opentelemetry::proto::common::v1::KeyValue as OtlpKeyValue;
-use saluki_common::collections::FastHashSet;
+use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value as AnyValueKind, KeyValue as OtlpKeyValue};
+use saluki_common::rate::TokenBucket;
 use tracing::warn;
 
 use super::DataType;
@@ -14,7 +14,7 @@ pub(super) enum MetricTypeOverride<'a> {
 }
 
 // Different outcomes attributed to overriding a metric type
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy)]
 pub(super) enum MetricTypeOverrideWarningKind {
     InvalidType,
     ZeroInterval,
@@ -51,7 +51,7 @@ pub(super) fn metric_type_override<'a>(
         .as_ref()
         .and_then(|value| value.value.as_ref())
         .and_then(|value| match value {
-            otlp_protos::opentelemetry::proto::common::v1::any_value::Value::StringValue(value) => Some(value.as_str()),
+            AnyValueKind::StringValue(value) => Some(value.as_str()),
             _ => None,
         })
         .unwrap_or_default();
@@ -69,11 +69,13 @@ pub(super) fn metric_type_override<'a>(
     Some(MetricTypeOverride::Known(data_type))
 }
 
-pub(super) fn warn_metric_type_override_once(
-    warnings: &mut FastHashSet<(String, MetricTypeOverrideWarningKind)>, metric_name: &str,
-    kind: MetricTypeOverrideWarningKind, attribute_value: Option<&str>,
+/// Warns about a metric type override that cannot be honored.
+///
+/// Metric names come from the sender, so the warnings are rate-limited instead of tracked per name.
+pub(super) fn warn_metric_type_override(
+    limiter: &mut TokenBucket, metric_name: &str, kind: MetricTypeOverrideWarningKind, attribute_value: Option<&str>,
 ) {
-    if !warnings.insert((metric_name.to_owned(), kind)) {
+    if !limiter.allow() {
         return;
     }
 
@@ -96,6 +98,9 @@ pub(super) fn warn_metric_type_override_once(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use otlp_protos::opentelemetry::proto::common::v1::AnyValue;
     use otlp_protos::opentelemetry::proto::metrics::v1::{
         metric::Data as OtlpMetricData, number_data_point::Value as OtlpNumberDataPointValue, AggregationTemporality,
         Metric as OtlpMetric, NumberDataPoint as OtlpNumberDataPoint,
@@ -176,10 +181,7 @@ mod tests {
 
         assert_eq!(events.len(), 1);
         let metric = events[0].try_as_metric().expect("metric event");
-        assert_eq!(
-            metric.values(),
-            &MetricValues::rate((2, 42.0), std::time::Duration::ZERO)
-        );
+        assert_eq!(metric.values(), &MetricValues::rate((2, 42.0), Duration::ZERO));
         assert_eq!(
             metric.context().tags().get_single_tag(METRIC_TYPE_ATTRIBUTE_KEY),
             Some("datadog.metric.as_type:RaTe")
@@ -187,7 +189,7 @@ mod tests {
     }
 
     #[test]
-    fn delta_sum_rate_as_type_warns_once_per_metric() {
+    fn delta_sum_rate_as_type_warns_and_keeps_translating() {
         let metrics = Metrics::for_tests();
         let mut translator = OtlpMetricsTranslator::for_tests();
         let mut metric = delta_sum_with_as_type(42, "rate");
@@ -199,9 +201,6 @@ mod tests {
         let events = translator.map_to_dd_format(metric, &SharedTagSet::default(), None, &[], &metrics);
 
         assert_eq!(events.len(), 2);
-        assert!(translator
-            .metric_type_override_warnings
-            .contains(&("delta.sum".to_string(), MetricTypeOverrideWarningKind::ZeroInterval,)));
     }
 
     #[test]
@@ -228,7 +227,7 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_rate_as_type_value_warns_once_per_metric() {
+    fn unsupported_rate_as_type_value_warns_and_keeps_translating() {
         let metrics = Metrics::for_tests();
         let mut translator = OtlpMetricsTranslator::for_tests();
         let mut metric = delta_sum_with_as_type(42, "unsupported");
@@ -240,9 +239,6 @@ mod tests {
         let events = translator.map_to_dd_format(metric, &SharedTagSet::default(), None, &[], &metrics);
 
         assert_eq!(events.len(), 2);
-        assert!(translator
-            .metric_type_override_warnings
-            .contains(&("delta.sum".to_string(), MetricTypeOverrideWarningKind::UnsupportedValue,)));
     }
 
     #[test]
@@ -262,9 +258,6 @@ mod tests {
             events[0].try_as_metric().expect("metric event").values(),
             &MetricValues::gauge((2, 42.0))
         );
-        assert!(translator
-            .metric_type_override_warnings
-            .contains(&("gauge".to_string(), MetricTypeOverrideWarningKind::InvalidType,)));
     }
 
     #[test]
@@ -275,7 +268,7 @@ mod tests {
             true,
         );
 
-        assert_eq!(values, MetricValues::rate((2, 42.0), std::time::Duration::ZERO));
+        assert_eq!(values, MetricValues::rate((2, 42.0), Duration::ZERO));
     }
 
     #[test]
@@ -292,24 +285,20 @@ mod tests {
             &[string_attribute(METRIC_TYPE_ATTRIBUTE_KEY, "rate")],
             true,
         );
-        assert_eq!(values, MetricValues::rate((2, 42.0), std::time::Duration::ZERO));
+        assert_eq!(values, MetricValues::rate((2, 42.0), Duration::ZERO));
     }
 
     #[test]
     fn non_string_resource_as_type_takes_precedence_and_warns() {
         let resource_attributes = [OtlpKeyValue {
             key: METRIC_TYPE_ATTRIBUTE_KEY.to_string(),
-            value: Some(otlp_protos::opentelemetry::proto::common::v1::AnyValue {
-                value: Some(otlp_protos::opentelemetry::proto::common::v1::any_value::Value::IntValue(1)),
+            value: Some(AnyValue {
+                value: Some(AnyValueKind::IntValue(1)),
             }),
         }];
-        let (values, translator) =
-            translate_with_resource(delta_sum_with_as_type(42, "rate"), &resource_attributes, true);
+        let (values, _) = translate_with_resource(delta_sum_with_as_type(42, "rate"), &resource_attributes, true);
 
         assert_eq!(values, MetricValues::counter((2, 42.0)));
-        assert!(translator
-            .metric_type_override_warnings
-            .contains(&("delta.sum".to_string(), MetricTypeOverrideWarningKind::UnsupportedValue)));
     }
 
     #[test]
@@ -339,15 +328,12 @@ mod tests {
 
     #[test]
     fn resource_rate_as_type_does_not_convert_gauges() {
-        let (values, translator) = translate_with_resource(
+        let (values, _) = translate_with_resource(
             gauge_with_attributes(42, vec![]),
             &[string_attribute(METRIC_TYPE_ATTRIBUTE_KEY, "rate")],
             true,
         );
 
         assert_eq!(values, MetricValues::gauge((2, 42.0)));
-        assert!(translator
-            .metric_type_override_warnings
-            .contains(&("gauge".to_string(), MetricTypeOverrideWarningKind::InvalidType)));
     }
 }

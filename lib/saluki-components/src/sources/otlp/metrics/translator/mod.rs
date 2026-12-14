@@ -22,7 +22,6 @@ use saluki_error::{ErrorContext as _, GenericError};
 use stringtheory::MetaString;
 use tracing::{debug, trace, warn};
 
-use self::metric_type::MetricTypeOverrideWarningKind;
 use self::runtime::{
     map_gauge_runtime_metric_with_attributes, map_histogram_runtime_metric_with_attributes,
     map_sum_runtime_metric_with_attributes,
@@ -61,6 +60,10 @@ const RUNTIME_REMAPPING_ENABLED: bool = false;
 const EXPHIST_OBSERVATION_LIMIT_WARN_RATE: f64 = 0.1;
 const EXPHIST_OBSERVATION_LIMIT_WARN_BURST: usize = 1;
 
+// Metric type override warnings are rate-limited for the same reason.
+const METRIC_TYPE_OVERRIDE_WARN_RATE: f64 = 0.1;
+const METRIC_TYPE_OVERRIDE_WARN_BURST: usize = 1;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum DataType {
     Gauge,
@@ -82,8 +85,8 @@ pub struct OtlpMetricsTranslator {
     prev_pts: PointsCache,
     process_start_time_ns: u64, // Used for initial value consumption.
     attribute_translator: AttributeTranslator,
-    // One-shot warnings emitted for each metric and type-override error kind.
-    metric_type_override_warnings: FastHashSet<(String, MetricTypeOverrideWarningKind)>,
+    // Rate limiter for metric type override warnings, which fire for sender-chosen metric names.
+    metric_type_override_warns: TokenBucket,
     // Rate limiter for the exponential histogram observation-limit warning, which fires for sender-chosen
     // metric names.
     exphist_observation_limit_warns: TokenBucket,
@@ -134,7 +137,10 @@ impl OtlpMetricsTranslator {
             prev_pts: PointsCache::from_config(config),
             process_start_time_ns,
             attribute_translator: AttributeTranslator::new(),
-            metric_type_override_warnings: FastHashSet::default(),
+            metric_type_override_warns: TokenBucket::new(
+                METRIC_TYPE_OVERRIDE_WARN_RATE,
+                METRIC_TYPE_OVERRIDE_WARN_BURST,
+            ),
             exphist_observation_limit_warns: TokenBucket::new(
                 EXPHIST_OBSERVATION_LIMIT_WARN_RATE,
                 EXPHIST_OBSERVATION_LIMIT_WARN_BURST,
@@ -329,7 +335,10 @@ impl OtlpMetricsTranslator {
             prev_pts: PointsCache::for_tests(),
             process_start_time_ns,
             attribute_translator: AttributeTranslator::new(),
-            metric_type_override_warnings: FastHashSet::default(),
+            metric_type_override_warns: TokenBucket::new(
+                METRIC_TYPE_OVERRIDE_WARN_RATE,
+                METRIC_TYPE_OVERRIDE_WARN_BURST,
+            ),
             exphist_observation_limit_warns: TokenBucket::new(
                 EXPHIST_OBSERVATION_LIMIT_WARN_RATE,
                 EXPHIST_OBSERVATION_LIMIT_WARN_BURST,
