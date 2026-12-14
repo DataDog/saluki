@@ -27,11 +27,9 @@ use std::sync::Arc;
 use ::metrics::Counter;
 use async_trait::async_trait;
 use axum::body::Bytes;
-use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderName, Method, StatusCode};
 use axum::middleware::from_fn_with_state;
-use axum::response::{IntoResponse as _, Response as HttpResponse};
 use axum::routing::post;
 use axum::Router;
 use otlp_protos::opentelemetry::proto::collector::logs::v1::logs_service_server::{
@@ -63,11 +61,11 @@ use stringtheory::MetaString;
 use tokio::runtime::Handle;
 use tonic::{Request as TonicRequest, Response, Status};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
-use tracing::{debug, error, warn};
+use tracing::{error, warn};
 
 use self::bad_request::BadRequestError;
 use self::client_spans::ClientSpanCounters;
-use self::decompression::{Decompression, BODY_TOO_LARGE};
+use self::decompression::Decompression;
 use self::proxy::OtlpProxy;
 
 const IMPLICIT_HEADERS: [HeaderName; 4] = [
@@ -591,13 +589,13 @@ impl OtlpServerConfiguration {
             }
         }
 
-        // The decoding runs before the body limit, so that the limit applies to the decoded body. The decoding limits
-        // the compressed body itself.
-        let decompression = Decompression::new(max_body_size, metrics.clone());
+        // The middleware reads the body of each request under the limit, and decodes it. It also limits the decoded
+        // body, so the routes don't apply a limit of their own.
+        let decompression = Decompression::new(max_body_size, memory_limiter, metrics.clone());
         let router = internal_routes
-            .layer(DefaultBodyLimit::max(max_body_size))
+            .layer(DefaultBodyLimit::disable())
             .layer(from_fn_with_state(decompression, Decompression::run))
-            .with_state((handler, memory_limiter, metrics));
+            .with_state((handler, metrics));
 
         // Apply CORS middleware when origins are configured.
         let router = if !self.cors.allowed_origins.is_empty() {
@@ -810,77 +808,38 @@ fn origin_matches(pattern: &str, origin: &str) -> bool {
 
 /// HTTP handler for OTLP metrics requests.
 async fn http_metrics_handler<H: OtlpHandler>(
-    State((handler, memory_limiter, metrics)): State<(Arc<H>, MemoryLimiter, Arc<Metrics>)>,
-    body: Result<Bytes, BytesRejection>,
-) -> HttpResponse {
-    let body = match body {
-        Ok(body) => body,
-        Err(rejection) => return http_body_rejected(&metrics, rejection),
-    };
-
-    memory_limiter.wait_for_capacity().await;
-
+    State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, body: Bytes,
+) -> (StatusCode, &'static str) {
     metrics.bytes_received().increment(body.len() as u64);
 
     match handler.handle_metrics(body).await {
-        Ok(()) => (StatusCode::OK, "OK").into_response(),
-        Err(e) => http_failure("metrics", &e).into_response(),
+        Ok(()) => (StatusCode::OK, "OK"),
+        Err(e) => http_failure("metrics", &e),
     }
 }
 
 /// HTTP handler for OTLP logs requests.
 async fn http_logs_handler<H: OtlpHandler>(
-    State((handler, memory_limiter, metrics)): State<(Arc<H>, MemoryLimiter, Arc<Metrics>)>,
-    body: Result<Bytes, BytesRejection>,
-) -> HttpResponse {
-    let body = match body {
-        Ok(body) => body,
-        Err(rejection) => return http_body_rejected(&metrics, rejection),
-    };
-
-    memory_limiter.wait_for_capacity().await;
-
+    State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, body: Bytes,
+) -> (StatusCode, &'static str) {
     metrics.bytes_received().increment(body.len() as u64);
 
     match handler.handle_logs(body).await {
-        Ok(()) => (StatusCode::OK, "OK").into_response(),
-        Err(e) => http_failure("logs", &e).into_response(),
+        Ok(()) => (StatusCode::OK, "OK"),
+        Err(e) => http_failure("logs", &e),
     }
 }
 
 /// HTTP handler for OTLP traces requests.
 async fn http_traces_handler<H: OtlpHandler>(
-    State((handler, memory_limiter, metrics)): State<(Arc<H>, MemoryLimiter, Arc<Metrics>)>,
-    body: Result<Bytes, BytesRejection>,
-) -> HttpResponse {
-    let body = match body {
-        Ok(body) => body,
-        Err(rejection) => return http_body_rejected(&metrics, rejection),
-    };
-
-    memory_limiter.wait_for_capacity().await;
-
+    State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, body: Bytes,
+) -> (StatusCode, &'static str) {
     metrics.bytes_received().increment(body.len() as u64);
 
     match handler.handle_traces(body).await {
-        Ok(()) => (StatusCode::OK, "OK").into_response(),
-        Err(e) => http_traces_failure(&e).into_response(),
+        Ok(()) => (StatusCode::OK, "OK"),
+        Err(e) => http_traces_failure(&e),
     }
-}
-
-/// Returns the HTTP answer for a request whose body the server couldn't read.
-///
-/// The request gets `400`, as the OpenTelemetry Collector's OTLP receiver answers a body that it can't read. A body
-/// over the limit gets the Collector's message for it.
-fn http_body_rejected(metrics: &Metrics, rejection: BytesRejection) -> HttpResponse {
-    metrics.errors_bad_request().increment(1);
-    let message = if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
-        BODY_TOO_LARGE.to_string()
-    } else {
-        rejection.body_text()
-    };
-    debug!(error = %message, "Rejected an OTLP/HTTP request body.");
-    (StatusCode::BAD_REQUEST, message).into_response()
 }
 
 /// Returns the HTTP answer for a traces request that failed.
@@ -1031,6 +990,7 @@ mod tests {
     use tokio_rustls::TlsConnector;
     use tower::ServiceExt;
 
+    use super::decompression::BODY_TOO_LARGE;
     use super::proxy::OtlpProxyDestinations;
     use super::test_util::{
         bound_port, grpc_ok, http_ok, proxy_to, wait_for_port, FakeUpstream, RecordingHandler, TestClient, TestServers,

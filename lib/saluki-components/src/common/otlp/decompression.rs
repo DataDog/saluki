@@ -15,6 +15,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use flate2::read::{MultiGzDecoder, ZlibDecoder};
 use http_body_util::{BodyExt as _, LengthLimitError, Limited};
+use saluki_core::accounting::MemoryLimiter;
 use snafu::{ResultExt as _, Snafu};
 use tracing::debug;
 
@@ -211,23 +212,30 @@ fn zstd_window_log_max(limit: usize) -> u32 {
     log.min(ZSTD_MAX_WINDOW_LOG)
 }
 
-/// Middleware that decodes the body of a request with a `Content-Encoding`.
+/// Middleware that reads the body of a request, and decodes it if the request has a `Content-Encoding`.
 ///
-/// The decoded request has no `Content-Encoding` or `Content-Length` header. A request with an encoding that the server
-/// doesn't decode, or a body that doesn't decode, gets `400`.
+/// The middleware waits for memory capacity before it reads the body, so that the backpressure applies before the
+/// body and its decoded form take memory. The decoded request has no `Content-Encoding` or `Content-Length` header. A
+/// request with an encoding that the server doesn't decode, a body that doesn't decode, or a body over the limit gets
+/// `400`.
 #[derive(Clone)]
 pub(super) struct Decompression {
     limit: usize,
+    memory_limiter: MemoryLimiter,
     metrics: Arc<Metrics>,
 }
 
 impl Decompression {
-    /// Creates a middleware that limits both the compressed and the decoded body to `limit` bytes.
-    pub(super) fn new(limit: usize, metrics: Arc<Metrics>) -> Self {
-        Self { limit, metrics }
+    /// Creates a middleware that limits the body to `limit` bytes, both as received and decoded.
+    pub(super) fn new(limit: usize, memory_limiter: MemoryLimiter, metrics: Arc<Metrics>) -> Self {
+        Self {
+            limit,
+            memory_limiter,
+            metrics,
+        }
     }
 
-    /// Decodes the body of `request`, and passes the decoded request to `next`.
+    /// Reads and decodes the body of `request`, and passes the request with the result to `next`.
     pub(super) async fn run(State(decompression): State<Self>, request: Request, next: Next) -> Response {
         match decompression.decode_request(request).await {
             Ok(request) => next.run(request).await,
@@ -240,15 +248,18 @@ impl Decompression {
     }
 
     async fn decode_request(&self, request: Request) -> Result<Request, DecodeError> {
-        let Some(encoding) = Encoding::from_headers(request.headers())? else {
-            return Ok(request);
-        };
+        let encoding = Encoding::from_headers(request.headers())?;
+
+        self.memory_limiter.wait_for_capacity().await;
 
         let (mut parts, body) = request.into_parts();
         let body = match Limited::new(body, self.limit).collect().await {
             Ok(collected) => collected.to_bytes(),
             Err(error) if error.is::<LengthLimitError>() => return BodyTooLarge.fail(),
             Err(error) => return Err(axum::Error::new(error)).context(ReadBody),
+        };
+        let Some(encoding) = encoding else {
+            return Ok(Request::from_parts(parts, Body::from(body)));
         };
 
         // The decoders are synchronous, and the decoding cost depends on the decoded size, which a small body can make
@@ -315,7 +326,7 @@ mod tests {
                 }),
             )
             .layer(from_fn_with_state(
-                Decompression::new(limit, Arc::new(Metrics::for_tests())),
+                Decompression::new(limit, MemoryLimiter::noop(), Arc::new(Metrics::for_tests())),
                 Decompression::run,
             ));
 
@@ -480,6 +491,20 @@ mod tests {
         assert!(body.len() > LIMIT);
 
         assert_rejected(LIMIT, "gzip", body, BODY_TOO_LARGE).await;
+    }
+
+    #[tokio::test]
+    async fn limits_an_unencoded_body() {
+        const LIMIT: usize = 4096;
+
+        let (status, response, seen) = send(LIMIT, None, vec![7; LIMIT]).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(seen.map(|seen| seen.body.len()), Some(LIMIT));
+
+        let (status, response, seen) = send(LIMIT, None, vec![7; LIMIT + 1]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(response, BODY_TOO_LARGE);
+        assert_eq!(seen, None);
     }
 
     #[tokio::test]
