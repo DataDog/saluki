@@ -10,7 +10,7 @@ use std::sync::Arc;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::header::{CONTENT_ENCODING, CONTENT_LENGTH};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use http_body_util::{BodyExt as _, LengthLimitError, Limited};
@@ -179,7 +179,13 @@ impl Decompression {
     }
 
     /// Reads and decodes the body of `request`, and passes the request with the result to `next`.
+    ///
+    /// Only POST requests are read. Any other method goes straight to the router, which answers 405 like the Collector
+    /// does, without reading or decoding the body.
     pub(super) async fn run(State(decompression): State<Self>, request: Request, next: Next) -> Response {
+        if request.method() != Method::POST {
+            return next.run(request).await;
+        }
         match decompression.decode_request(request).await {
             Ok(request) => next.run(request).await,
             Err(error) => {

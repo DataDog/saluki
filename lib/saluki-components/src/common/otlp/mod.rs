@@ -2366,6 +2366,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_non_post_methods_get_method_not_allowed_before_the_body_is_read() {
+        let router = TestServers::configuration()
+            .http_router(
+                Arc::new(RecordingHandler::default()),
+                MemoryLimiter::noop(),
+                Arc::new(build_metrics(&test_component_context())),
+            )
+            .expect("router should build");
+
+        let mut request = Request::put(Signal::Logs.http_path())
+            .body(Body::from(vec![0; 8]))
+            .expect("request should build");
+        *request.headers_mut() = super::test_util::header_map(&[("content-encoding", "br")]);
+        let response = router.oneshot(request).await.expect("router should answer");
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    #[tokio::test]
     async fn http_proxied_signals_pass_the_encoded_body_through() {
         let upstream = FakeUpstream::tcp(http_ok).await;
         let handler = RecordingHandler::default();
