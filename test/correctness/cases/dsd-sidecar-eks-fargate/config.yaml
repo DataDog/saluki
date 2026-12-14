@@ -39,7 +39,6 @@ procedure:
   # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
   # lets the Agent and ADP flush.
   - {step: process_stable_for, on: load, duration: 32s}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
   # The gauges must arrive without a host, and both carry the deployment tags, with `kube_cluster_name` in its RFC
   # 1123 form. Exact tag matching checks both.
   - parallel:
@@ -75,3 +74,5 @@ procedure:
         tags: ["dsdaws_probe:sample", "dsdaws_team:eks", "eks_fargate_node:dsdaws-fargate-ip-10-231-84-17", "kube_cluster_name:dsdaws-prod", "kube_distribution:eks"]
         tags_match: exact
         timeout: 1m
+  # `compare` reads each intake once, so it runs after both intakes hold the gauges.
+  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}

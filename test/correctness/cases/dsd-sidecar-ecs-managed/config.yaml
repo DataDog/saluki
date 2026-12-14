@@ -40,7 +40,6 @@ procedure:
   # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
   # lets the Agent and ADP flush.
   - {step: process_stable_for, on: load, duration: 32s}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
   # The gauges must arrive without a host, and both carry the deployment tags. Exact tag matching checks both.
   - parallel:
       - step: intake_has_metric
@@ -75,3 +74,5 @@ procedure:
         tags: ["dsdaws_probe:sample", "dsdaws_stage:managed", "dsdaws_team:ecs"]
         tags_match: exact
         timeout: 1m
+  # `compare` reads each intake once, so it runs after both intakes hold the gauges.
+  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
