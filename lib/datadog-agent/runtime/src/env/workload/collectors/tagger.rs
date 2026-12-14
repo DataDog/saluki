@@ -69,6 +69,7 @@ const IGNORED_ENTITY_ID_PREFIXES: &[&str] = &[
 ///
 /// The `internal` prefix holds a fixed set of singleton entities rather than one entity per workload, so subscribing to
 /// the prefix gets us all of them. Adding an ID here requires a matching arm in [`remote_entity_id_to_entity_id`].
+#[cfg(test)]
 const HANDLED_INTERNAL_ENTITY_IDS: &[&str] = &["global-entity-id"];
 
 /// Entity IDs under the `internal` prefix that the Agent's tagger publishes but that we have reviewed and deliberately
