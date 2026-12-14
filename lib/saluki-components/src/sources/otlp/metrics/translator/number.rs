@@ -47,7 +47,7 @@ impl OtlpMetricsTranslator {
             }
 
             let ts = dp.time_unix_nano;
-            let data_type = match metric_type_override(&dp.attributes) {
+            let data_type = match metric_type_override(&dp.attributes, shadowing_resource_attributes) {
                 Some(MetricTypeOverride::Known(DataType::Rate)) if data_type == DataType::Count => {
                     warn_metric_type_override_once(
                         &mut self.metric_type_override_warnings,

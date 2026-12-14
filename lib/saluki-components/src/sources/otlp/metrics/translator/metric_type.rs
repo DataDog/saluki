@@ -1,4 +1,5 @@
-//! Metric-type overrides driven by the `datadog.metric.as_type` data point attribute.
+//! Metric-type overrides driven by the `datadog.metric.as_type` attribute of a data point or, when resource attributes
+//! are tags, of its resource.
 
 use otlp_protos::opentelemetry::proto::common::v1::KeyValue as OtlpKeyValue;
 use saluki_common::collections::FastHashSet;
@@ -22,10 +23,19 @@ pub(super) enum MetricTypeOverrideWarningKind {
 
 const METRIC_TYPE_ATTRIBUTE_KEY: &str = "datadog.metric.as_type";
 
-pub(super) fn metric_type_override(attributes: &[OtlpKeyValue]) -> Option<MetricTypeOverride<'_>> {
-    let attribute = attributes
-        .iter()
-        .find(|attribute| attribute.key == METRIC_TYPE_ATTRIBUTE_KEY)?;
+/// Returns the metric-type override that the `datadog.metric.as_type` attribute requests, if the attribute exists.
+///
+/// When `resource_attributes` is `Some`, a resource attribute with the key takes precedence over the data point
+/// attribute, and the last of duplicate resource attributes wins. This matches the Datadog Agent, which copies the
+/// resource attributes onto each data point when `resource_attributes_as_tags` is enabled. A missing or non-string
+/// value is `Unsupported("")`.
+pub(super) fn metric_type_override<'a>(
+    attributes: &'a [OtlpKeyValue], resource_attributes: Option<&'a [OtlpKeyValue]>,
+) -> Option<MetricTypeOverride<'a>> {
+    let is_metric_type = |attribute: &&OtlpKeyValue| attribute.key == METRIC_TYPE_ATTRIBUTE_KEY;
+    let attribute = resource_attributes
+        .and_then(|resource_attributes| resource_attributes.iter().rev().find(is_metric_type))
+        .or_else(|| attributes.iter().find(is_metric_type))?;
     let value = attribute
         .value
         .as_ref()
@@ -88,6 +98,10 @@ mod tests {
     use crate::sources::otlp::Metrics;
 
     fn delta_sum_with_as_type(value: i64, as_type: &str) -> OtlpMetric {
+        delta_sum_with_attributes(value, vec![string_attribute(METRIC_TYPE_ATTRIBUTE_KEY, as_type)])
+    }
+
+    fn delta_sum_with_attributes(value: i64, attributes: Vec<OtlpKeyValue>) -> OtlpMetric {
         OtlpMetric {
             name: "delta.sum".to_string(),
             data: Some(OtlpMetricData::Sum(
@@ -96,7 +110,7 @@ mod tests {
                     data_points: vec![OtlpNumberDataPoint {
                         value: Some(OtlpNumberDataPointValue::AsInt(value)),
                         time_unix_nano: nanos_from_seconds(2),
-                        attributes: vec![string_attribute(METRIC_TYPE_ATTRIBUTE_KEY, as_type)],
+                        attributes,
                         ..Default::default()
                     }],
                     ..Default::default()
@@ -104,6 +118,38 @@ mod tests {
             )),
             ..Default::default()
         }
+    }
+
+    fn gauge_with_attributes(value: i64, attributes: Vec<OtlpKeyValue>) -> OtlpMetric {
+        OtlpMetric {
+            name: "gauge".to_string(),
+            data: Some(OtlpMetricData::Gauge(
+                otlp_protos::opentelemetry::proto::metrics::v1::Gauge {
+                    data_points: vec![OtlpNumberDataPoint {
+                        value: Some(OtlpNumberDataPointValue::AsInt(value)),
+                        time_unix_nano: nanos_from_seconds(2),
+                        attributes,
+                        ..Default::default()
+                    }],
+                },
+            )),
+            ..Default::default()
+        }
+    }
+
+    // Translates `metric` with resource attributes as tags set to `resource_attributes_as_tags`, and returns the
+    // values of its single event and the translator that holds its warnings.
+    fn translate_with_resource(
+        metric: OtlpMetric, resource_attributes: &[OtlpKeyValue], resource_attributes_as_tags: bool,
+    ) -> (MetricValues, OtlpMetricsTranslator) {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        translator.config.resource_attributes_as_tags = resource_attributes_as_tags;
+        let events = translator.map_to_dd_format(metric, &SharedTagSet::default(), None, resource_attributes, &metrics);
+
+        assert_eq!(events.len(), 1);
+        let values = events[0].try_as_metric().expect("metric event").values().clone();
+        (values, translator)
     }
 
     #[test]
@@ -194,20 +240,7 @@ mod tests {
         let metrics = Metrics::for_tests();
         let mut translator = OtlpMetricsTranslator::for_tests();
         let events = translator.map_to_dd_format(
-            OtlpMetric {
-                name: "gauge".to_string(),
-                data: Some(OtlpMetricData::Gauge(
-                    otlp_protos::opentelemetry::proto::metrics::v1::Gauge {
-                        data_points: vec![OtlpNumberDataPoint {
-                            value: Some(OtlpNumberDataPointValue::AsInt(42)),
-                            time_unix_nano: nanos_from_seconds(2),
-                            attributes: vec![string_attribute(METRIC_TYPE_ATTRIBUTE_KEY, "rate")],
-                            ..Default::default()
-                        }],
-                    },
-                )),
-                ..Default::default()
-            },
+            gauge_with_attributes(42, vec![string_attribute(METRIC_TYPE_ATTRIBUTE_KEY, "rate")]),
             &SharedTagSet::default(),
             None,
             &[],
@@ -222,5 +255,89 @@ mod tests {
         assert!(translator
             .metric_type_override_warnings
             .contains(&("gauge".to_string(), MetricTypeOverrideWarningKind::InvalidType,)));
+    }
+
+    #[test]
+    fn resource_rate_as_type_emits_rate() {
+        let (values, _) = translate_with_resource(
+            delta_sum_with_attributes(42, vec![]),
+            &[string_attribute(METRIC_TYPE_ATTRIBUTE_KEY, "rate")],
+            true,
+        );
+
+        assert_eq!(values, MetricValues::rate((2, 42.0), std::time::Duration::ZERO));
+    }
+
+    #[test]
+    fn resource_as_type_takes_precedence_over_data_point_as_type() {
+        let (values, _) = translate_with_resource(
+            delta_sum_with_as_type(42, "rate"),
+            &[string_attribute(METRIC_TYPE_ATTRIBUTE_KEY, "count")],
+            true,
+        );
+        assert_eq!(values, MetricValues::counter((2, 42.0)));
+
+        let (values, _) = translate_with_resource(
+            delta_sum_with_as_type(42, "count"),
+            &[string_attribute(METRIC_TYPE_ATTRIBUTE_KEY, "rate")],
+            true,
+        );
+        assert_eq!(values, MetricValues::rate((2, 42.0), std::time::Duration::ZERO));
+    }
+
+    #[test]
+    fn non_string_resource_as_type_takes_precedence_and_warns() {
+        let resource_attributes = [OtlpKeyValue {
+            key: METRIC_TYPE_ATTRIBUTE_KEY.to_string(),
+            value: Some(otlp_protos::opentelemetry::proto::common::v1::AnyValue {
+                value: Some(otlp_protos::opentelemetry::proto::common::v1::any_value::Value::IntValue(1)),
+            }),
+        }];
+        let (values, translator) =
+            translate_with_resource(delta_sum_with_as_type(42, "rate"), &resource_attributes, true);
+
+        assert_eq!(values, MetricValues::counter((2, 42.0)));
+        assert!(translator
+            .metric_type_override_warnings
+            .contains(&("delta.sum".to_string(), MetricTypeOverrideWarningKind::UnsupportedValue)));
+    }
+
+    #[test]
+    fn last_duplicate_resource_as_type_wins() {
+        let (values, _) = translate_with_resource(
+            delta_sum_with_attributes(42, vec![]),
+            &[
+                string_attribute(METRIC_TYPE_ATTRIBUTE_KEY, "rate"),
+                string_attribute(METRIC_TYPE_ATTRIBUTE_KEY, "count"),
+            ],
+            true,
+        );
+
+        assert_eq!(values, MetricValues::counter((2, 42.0)));
+    }
+
+    #[test]
+    fn resource_as_type_is_ignored_when_resource_attributes_are_not_tags() {
+        let (values, _) = translate_with_resource(
+            delta_sum_with_attributes(42, vec![]),
+            &[string_attribute(METRIC_TYPE_ATTRIBUTE_KEY, "rate")],
+            false,
+        );
+
+        assert_eq!(values, MetricValues::counter((2, 42.0)));
+    }
+
+    #[test]
+    fn resource_rate_as_type_does_not_convert_gauges() {
+        let (values, translator) = translate_with_resource(
+            gauge_with_attributes(42, vec![]),
+            &[string_attribute(METRIC_TYPE_ATTRIBUTE_KEY, "rate")],
+            true,
+        );
+
+        assert_eq!(values, MetricValues::gauge((2, 42.0)));
+        assert!(translator
+            .metric_type_override_warnings
+            .contains(&("gauge".to_string(), MetricTypeOverrideWarningKind::InvalidType)));
     }
 }
