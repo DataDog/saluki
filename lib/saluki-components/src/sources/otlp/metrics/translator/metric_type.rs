@@ -22,11 +22,20 @@ pub(super) enum MetricTypeOverrideWarningKind {
 }
 
 /// Per-kind rate limiters for metric type override warnings, so one kind cannot suppress another.
+///
+/// The zero-interval notice is not a rejected override and repeats for every data point of a continuously reporting
+/// metric, so its limiter never refills and it warns once per translator.
 pub(super) struct MetricTypeOverrideWarnLimiters([TokenBucket; 3]);
 
 impl MetricTypeOverrideWarnLimiters {
     pub(super) fn new(rate: f64, burst: usize) -> Self {
-        Self(std::array::from_fn(|_| TokenBucket::new(rate, burst)))
+        Self(std::array::from_fn(|kind| {
+            if kind == MetricTypeOverrideWarningKind::ZeroInterval as usize {
+                TokenBucket::new(0.0, 1)
+            } else {
+                TokenBucket::new(rate, burst)
+            }
+        }))
     }
 
     fn allow(&mut self, kind: MetricTypeOverrideWarningKind) -> bool {
@@ -133,6 +142,16 @@ mod tests {
         assert!(!limiters.allow(MetricTypeOverrideWarningKind::ZeroInterval));
         assert!(limiters.allow(MetricTypeOverrideWarningKind::UnsupportedValue));
         assert!(limiters.allow(MetricTypeOverrideWarningKind::InvalidType));
+    }
+
+    #[test]
+    fn zero_interval_warning_never_refills_but_rejected_overrides_do() {
+        let mut limiters = MetricTypeOverrideWarnLimiters::new(1000.0, 1);
+        assert!(limiters.allow(MetricTypeOverrideWarningKind::ZeroInterval));
+        assert!(limiters.allow(MetricTypeOverrideWarningKind::UnsupportedValue));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(!limiters.allow(MetricTypeOverrideWarningKind::ZeroInterval));
+        assert!(limiters.allow(MetricTypeOverrideWarningKind::UnsupportedValue));
     }
 
     fn delta_sum_with_as_type(value: i64, as_type: &str) -> OtlpMetric {
