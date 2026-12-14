@@ -58,13 +58,7 @@ impl OtlpMetricsTranslator {
         &mut self, context: &TranslationContext, point_dims: Dimensions, p: &OtlpHistogramDataPoint, delta: bool,
         events: &mut Vec<Event>, hist_info: HistogramInfo,
     ) -> Result<(), GenericError> {
-        if let Err(e) = check_bucket_lengths(&point_dims, p) {
-            if !delta {
-                self.prev_pts.mark_sketch_stale(&point_dims);
-            }
-            return Err(e);
-        }
-        let stale = !delta && self.prev_pts.take_stale_sketch(&point_dims);
+        check_bucket_lengths(&point_dims, p)?;
 
         let start_ts = p.start_time_unix_nano;
         let ts = p.time_unix_nano;
@@ -128,22 +122,6 @@ impl OtlpMetricsTranslator {
                 max_bound = original_upper_bound
             }
         }
-
-        // A malformed point before this one moved the count and the sum, but not the buckets. The bucket deltas of
-        // this point cover both points, and its count delta covers only this one. The loop above moved the buckets, so
-        // the sketch of the next point is whole again.
-        //
-        // This differs from (improves upon) the Agent, which also moves the count and the sum before it reads the
-        // buckets:
-        // https://github.com/DataDog/datadog-agent/blob/256236cec94fa81bcb902de3e559f3c33b094db8/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L99-L162
-        if stale {
-            debug!(
-                metric_name = point_dims.name,
-                "Skipping the distribution of a histogram point whose bucket deltas include a malformed point."
-            );
-            return Ok(());
-        }
-
         qa.insert_interpolate_buckets(buckets)
             .map_err(|e| generic_error!("Failed to insert interpolated buckets: {}", e))?;
 
@@ -574,47 +552,6 @@ mod tests {
         assert_eq!(event_names(&events), AGGREGATIONS[..2]);
         assert_eq!(scalar_value(metric_by_name(&events, AGGREGATIONS[0])), 7.0);
         assert_eq!(scalar_value(metric_by_name(&events, AGGREGATIONS[1])), 12.0);
-    }
-
-    // A malformed cumulative point moves the count and the sum, and not the buckets. The next point would get a sketch
-    // with a count of 2 and bins that hold 7 observations. The translator skips that sketch, and the sketch after it is
-    // whole again.
-    #[test]
-    fn a_malformed_cumulative_point_skips_the_next_sketch_and_keeps_the_aggregations() {
-        let recorder = TestRecorder::default();
-        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
-
-        let metrics = Metrics::for_tests();
-        let mut translator = translator_with_aggregations(&recorder);
-
-        let malformed = OtlpHistogramDataPoint {
-            bucket_counts: vec![15],
-            ..three_bucket_point([0, 0, 0], 15, 150.0, 1, 3)
-        };
-        let points = vec![
-            three_bucket_point([2, 3, 5], 10, 100.0, 1, 2),
-            malformed,
-            three_bucket_point([3, 6, 8], 17, 170.0, 1, 4),
-        ];
-        let events = run_histogram(&mut translator, "otlp.histogram", points, false, &metrics);
-
-        assert!(distribution_names(&events).is_empty());
-        let counts: Vec<f64> = events
-            .iter()
-            .filter_map(|event| event.try_as_metric())
-            .filter(|metric| metric.context().name() == "otlp.histogram.count")
-            .map(scalar_value)
-            .collect();
-        assert_eq!(counts, vec![5.0, 2.0]);
-        assert_eq!(histogram_conversion_drops(&recorder), 1);
-
-        let next = three_bucket_point([4, 7, 9], 20, 200.0, 1, 5);
-        let events = run_histogram(&mut translator, "otlp.histogram", vec![next], false, &metrics);
-
-        let sketch = distribution_sketch(metric_by_name(&events, "otlp.histogram"));
-        assert_eq!(sketch.count(), 3);
-        assert_eq!(sketch.sum(), Some(30.0));
-        assert_eq!(bin_total(sketch), 3);
     }
 
     // When the minimum of the sketch is larger than its maximum, the Agent keeps the point's minimum if the sketch uses
