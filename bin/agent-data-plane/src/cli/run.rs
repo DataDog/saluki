@@ -241,14 +241,9 @@ async fn create_topology(
         .await?;
     }
 
-    let logs_input = if dp.logs_pipeline_required(otlp) {
-        Some(
-            add_baseline_logs_pipeline_to_blueprint(&mut blueprint, &shared, &config.domains.logs, env_provider)
-                .await?,
-        )
-    } else {
-        None
-    };
+    if dp.logs_pipeline_required(otlp) {
+        add_baseline_logs_pipeline_to_blueprint(&mut blueprint, &shared, &config.domains.logs, env_provider).await?;
+    }
 
     if dp.events_pipeline_required() {
         add_baseline_events_pipeline_to_blueprint(&mut blueprint, &shared)?;
@@ -278,8 +273,13 @@ async fn create_topology(
 
     // Now we move on to our actual data pipelines.
     if dp.checks_enabled() {
-        let logs_input = logs_input.ok_or_else(|| generic_error!("The checks pipeline requires the logs pipeline."))?;
-        add_checks_pipeline_to_blueprint(&mut blueprint, &config.domains.checks, logs_input, env_provider).await?;
+        add_checks_pipeline_to_blueprint(
+            &mut blueprint,
+            &config.domains.checks,
+            logs_pipeline_input(&config.domains.logs),
+            env_provider,
+        )
+        .await?;
     }
 
     let dogstatsd_api = if dp.dogstatsd_enabled() {
@@ -295,7 +295,6 @@ async fn create_topology(
             env_provider,
             semantic_registry.clone(),
             otlp,
-            logs_input,
         )
         .await?;
     }
@@ -527,24 +526,29 @@ fn add_autoscaling_failover_metrics_pipeline_to_blueprint(
 /// The component that applies the logs processing rules.
 const LOGS_PROCESS: &str = "logs_process";
 
-/// The component that encodes logs for the Datadog forwarder.
-const DD_LOGS_ENCODE: &str = "dd_logs_encode";
+/// Returns the component that check and OTLP logs enter the logs pipeline through.
+///
+/// Logs go through `logs_process` only when there are processing rules that apply to them, so that they don't pay for
+/// an extra component otherwise. Invalid rules select `logs_process` too, though building the logs pipeline fails on
+/// them first.
+fn logs_pipeline_input(logs: &logs::Domain) -> &'static str {
+    match logs.validate_processing_rules() {
+        Ok(rules) if logs_processing_rules(&rules).is_empty() => "dd_logs_encode",
+        _ => LOGS_PROCESS,
+    }
+}
 
 async fn add_baseline_logs_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, shared: &SharedConfiguration, logs: &logs::Domain,
     env_provider: &RemoteAgentEnvironmentProvider,
-) -> Result<&'static str, GenericError> {
+) -> Result<(), GenericError> {
     // Like the Agent's logs agent, fail to start on invalid processing rules. Only the logs pipeline uses them, so the
-    // other pipelines don't depend on them being valid. Building the `logs_process` transform compiles the patterns,
-    // and the topology fails to start on a pattern that doesn't compile. ADP doesn't check `multi_line` patterns,
-    // since it doesn't apply them: the Agent applies them, and fails to start on an invalid one itself.
+    // other pipelines don't depend on them being valid.
     let processing_rules = logs_processing_rules(
         &logs
             .validate_processing_rules()
             .error_context("Invalid processing rules.")?,
     );
-    let processing_rules =
-        (!processing_rules.is_empty()).then(|| LogsProcessingRulesConfiguration::new(processing_rules));
 
     // Create the back half of the logs processing pipeline.
     //
@@ -566,21 +570,21 @@ async fn add_baseline_logs_pipeline_to_blueprint(
 
     blueprint
         // Components.
-        .add_encoder(DD_LOGS_ENCODE, dd_logs_config)?
+        .add_encoder("dd_logs_encode", dd_logs_config)?
         // Logs.
-        .connect_components(DD_LOGS_ENCODE, "dd_out")?;
+        .connect_components("dd_logs_encode", "dd_out")?;
 
-    if let Some(processing_rules) = processing_rules {
+    if !processing_rules.is_empty() {
+        let processing_rules = LogsProcessingRulesConfiguration::new(processing_rules);
         blueprint
             .add_transform(
                 LOGS_PROCESS,
                 ChainedConfiguration::default().with_transform_builder("processing_rules", processing_rules),
             )?
-            .connect_components(LOGS_PROCESS, DD_LOGS_ENCODE)?;
-        Ok(LOGS_PROCESS)
-    } else {
-        Ok(DD_LOGS_ENCODE)
+            .connect_components(LOGS_PROCESS, "dd_logs_encode")?;
     }
+
+    Ok(())
 }
 
 fn add_baseline_events_pipeline_to_blueprint(
@@ -1107,7 +1111,6 @@ fn otlp_traces_enrich_configuration(traces: &TracesDomain) -> ChainedConfigurati
 async fn add_otlp_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
     env_provider: &RemoteAgentEnvironmentProvider, semantic_registry: SemanticRegistryProvider, otlp_plan: &OtlpPlan,
-    logs_input: Option<&'static str>,
 ) -> Result<(), GenericError> {
     let config = config_system.config();
     let otlp = &config.domains.otlp;
@@ -1164,12 +1167,7 @@ async fn add_otlp_pipeline_to_blueprint(
             .connect_components(OTLP_TRACES_ENRICH, "traces_process")?;
     }
 
-    let logs_input = if routes.logs == OtlpRoute::Internal {
-        logs_input.ok_or_else(|| generic_error!("Internal OTLP logs require the logs pipeline."))?
-    } else {
-        DD_LOGS_ENCODE
-    };
-    let edges = otlp_source_edges(routes, logs_input);
+    let edges = otlp_source_edges(routes, logs_pipeline_input(&config.domains.logs));
     if edges.iter().any(|(_, to)| *to == OTLP_BLACKHOLE) {
         blueprint.add_destination(OTLP_BLACKHOLE, BlackholeConfiguration)?;
     }
@@ -1417,18 +1415,16 @@ mod tests {
                     continue;
                 }
 
-                for logs_input in [DD_LOGS_ENCODE, LOGS_PROCESS] {
-                    for (_, component) in otlp_source_edges(routes, logs_input) {
-                        let built = match component {
-                            "metrics_enrich" => dp.metrics_pipeline_required(&otlp),
-                            DD_LOGS_ENCODE | LOGS_PROCESS => dp.logs_pipeline_required(&otlp),
-                            OTLP_TRACES_ENRICH => dp.traces_pipeline_required(&otlp),
-                            // The OTLP pipeline adds the blackhole itself.
-                            OTLP_BLACKHOLE => true,
-                            _ => false,
-                        };
-                        assert!(built, "{row}: `{component}` isn't built");
-                    }
+                for (_, component) in otlp_source_edges(routes, logs_pipeline_input(&config.domains.logs)) {
+                    let built = match component {
+                        "metrics_enrich" => dp.metrics_pipeline_required(&otlp),
+                        "dd_logs_encode" | LOGS_PROCESS => dp.logs_pipeline_required(&otlp),
+                        OTLP_TRACES_ENRICH => dp.traces_pipeline_required(&otlp),
+                        // The OTLP pipeline adds the blackhole itself.
+                        OTLP_BLACKHOLE => true,
+                        _ => false,
+                    };
+                    assert!(built, "{row}: `{component}` isn't built");
                 }
             }
         }
