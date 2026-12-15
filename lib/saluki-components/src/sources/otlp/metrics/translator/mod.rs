@@ -39,6 +39,7 @@ use crate::common::otlp::infra_attributes::{process_tags, CustomTags};
 use crate::common::otlp::origin::OtlpOriginTagResolver;
 use crate::common::otlp::source::{is_gcp_serverless, resolve_source_from_attributes};
 use crate::common::otlp::util::{Source, SourceKind};
+use crate::sources::otlp::debug_output::count_data_points;
 use crate::sources::otlp::Metrics;
 
 mod exponential_histogram;
@@ -58,10 +59,10 @@ mod usage_beacons;
 /// It also gates the runtime language detection behind the `datadog.agent.otlp.runtime_metrics` usage beacon.
 const RUNTIME_REMAPPING_ENABLED: bool = false;
 
-// The exponential histogram observation-limit warning fires for sender-chosen metric names, so it is rate-limited
-// to at most one per 10 seconds instead of tracked per name.
-const EXPHIST_OBSERVATION_LIMIT_WARN_RATE: f64 = 0.1;
-const EXPHIST_OBSERVATION_LIMIT_WARN_BURST: usize = 1;
+// Warnings about sender-chosen metric names are rate-limited to at most one per 10 seconds each, instead of tracked
+// per name.
+const SENDER_NAMED_WARN_RATE: f64 = 0.1;
+const SENDER_NAMED_WARN_BURST: usize = 1;
 
 // Metric type override warnings are rate-limited for the same reason.
 const METRIC_TYPE_OVERRIDE_WARN_RATE: f64 = 0.1;
@@ -97,6 +98,8 @@ pub struct OtlpMetricsTranslator {
     // Rate limiter for the exponential histogram observation-limit warning, which fires for sender-chosen
     // metric names.
     exphist_observation_limit_warns: TokenBucket,
+    // Rate limiter for the warning about points dropped because their context could not be resolved.
+    context_resolve_warns: TokenBucket,
     // Configured tags (`otlp_config.metrics.tags`) added to every emitted metric.
     metric_tags: SharedTagSet,
     // Self-telemetry for translation errors, dropped points, and processing latency.
@@ -148,10 +151,8 @@ impl OtlpMetricsTranslator {
                 METRIC_TYPE_OVERRIDE_WARN_RATE,
                 METRIC_TYPE_OVERRIDE_WARN_BURST,
             ),
-            exphist_observation_limit_warns: TokenBucket::new(
-                EXPHIST_OBSERVATION_LIMIT_WARN_RATE,
-                EXPHIST_OBSERVATION_LIMIT_WARN_BURST,
-            ),
+            exphist_observation_limit_warns: TokenBucket::new(SENDER_NAMED_WARN_RATE, SENDER_NAMED_WARN_BURST),
+            context_resolve_warns: TokenBucket::new(SENDER_NAMED_WARN_RATE, SENDER_NAMED_WARN_BURST),
             metric_tags,
             translator_metrics,
         })
@@ -163,6 +164,9 @@ impl OtlpMetricsTranslator {
     /// Returns the translated events and the set of runtime languages detected from metric names
     /// in this `ResourceMetrics`. Languages are detected only while runtime metrics are remapped, as in
     /// the Agent.
+    ///
+    /// Every data point of the resource is counted as received in `metrics`, before translation, including points
+    /// that are dropped. Copies made by remapping are not counted.
     ///
     /// The processing duration is recorded on the translator's latency histogram regardless of whether the
     /// translation succeeds or fails, so the histogram captures the full distribution of processing times.
@@ -253,6 +257,8 @@ impl OtlpMetricsTranslator {
 
             let mut new_metrics: Vec<OtlpMetric> = Vec::new();
             for mut metric in scope_metrics.metrics {
+                metrics.metrics_received().increment(count_data_points(&metric) as u64);
+
                 // The Agent reads such a Sum as an APM stats payload, and its OTLP ingest discards it.
                 if metric.name == APM_STATS_PAYLOAD_METRIC_NAME {
                     if let Some(OtlpMetricData::Sum(sum)) = &metric.data {
@@ -323,8 +329,6 @@ impl OtlpMetricsTranslator {
             }
         }
 
-        metrics.metrics_received().increment(events.len() as u64);
-
         Ok((events.into_iter(), detected_languages))
     }
 
@@ -359,10 +363,8 @@ impl OtlpMetricsTranslator {
                 METRIC_TYPE_OVERRIDE_WARN_RATE,
                 METRIC_TYPE_OVERRIDE_WARN_BURST,
             ),
-            exphist_observation_limit_warns: TokenBucket::new(
-                EXPHIST_OBSERVATION_LIMIT_WARN_RATE,
-                EXPHIST_OBSERVATION_LIMIT_WARN_BURST,
-            ),
+            exphist_observation_limit_warns: TokenBucket::new(SENDER_NAMED_WARN_RATE, SENDER_NAMED_WARN_BURST),
+            context_resolve_warns: TokenBucket::new(SENDER_NAMED_WARN_RATE, SENDER_NAMED_WARN_BURST),
             metric_tags: SharedTagSet::default(),
             translator_metrics,
         }
@@ -473,12 +475,12 @@ impl OtlpMetricsTranslator {
 
     /// Centralized helper to create a metric event and push it to the events vector.
     /// TODO: how do we handle timestamp, hostname, origin?
+    // TODO: remove the unused `_context` parameter of `record_metric_event` and `record_sketch_event`, and with it the
+    // `metrics` field of `TranslationContext`, which no code reads.
     fn record_metric_event(
         &mut self, dims: &Dimensions, value: f64, timestamp_ns: u64, data_type: DataType, events: &mut Vec<Event>,
-        context: &TranslationContext,
+        _context: &TranslationContext,
     ) {
-        context.metrics.metrics_received().increment(1);
-
         match self
             .context_resolver
             .resolve_with_optional_host(&dims.name, dims.host.as_deref(), &dims.tags, None)
@@ -494,17 +496,14 @@ impl OtlpMetricsTranslator {
                 let metric = Metric::from_parts(resolved_context, values, MetricMetadata::default());
                 events.push(Event::Metric(metric));
             }
-            None => {
-                warn!("Failed to resolve context for metric: {}", dims.name);
-            }
+            None => self.record_context_resolve_failure(&dims.name),
         }
     }
 
     fn record_sketch_event(
         &mut self, dims: &Dimensions, sketch: DDSketch, timestamp_ns: u64, events: &mut Vec<Event>,
-        context: &TranslationContext, interval: i64,
+        _context: &TranslationContext, interval: i64,
     ) {
-        context.metrics.metrics_received().increment(1);
         match self
             .context_resolver
             .resolve_with_optional_host(&dims.name, dims.host.as_deref(), &dims.tags, None)
@@ -522,9 +521,19 @@ impl OtlpMetricsTranslator {
                 let metric = Metric::from_parts(resolved_context, values, MetricMetadata::default());
                 events.push(Event::Metric(metric));
             }
-            None => {
-                warn!("Failed to resolve context for metric: {}", dims.name);
-            }
+            None => self.record_context_resolve_failure(&dims.name),
+        }
+    }
+
+    /// Counts an event dropped because its context could not be resolved, and warns at a limited rate.
+    fn record_context_resolve_failure(&mut self, name: &str) {
+        self.translator_metrics.dropped_context_resolve().increment(1);
+        if self.context_resolve_warns.allow() {
+            warn!(
+                metric_name = name,
+                "Dropping OTLP metric points whose context could not be resolved: the context interner is full and \
+                 `otlp_allow_context_heap_allocs` is false. This warning is rate-limited."
+            );
         }
     }
 
@@ -702,8 +711,8 @@ mod tests {
     }
 
     // A context resolver with a full interner and no heap allocations cannot resolve the context of a point whose name
-    // does not fit. The translator then drops the point with a warning, and no counter records the drop (#3590). The
-    // test uses noop counters, so it checks the events only.
+    // does not fit. The translator then drops the point. The test uses noop counters, so it checks the events only;
+    // `translate_metrics_counts_a_point_whose_context_does_not_fit_as_dropped` checks the counters.
     #[test]
     fn translate_metrics_drops_a_point_whose_context_does_not_fit_when_the_heap_is_not_allowed() {
         // A name longer than a `MetaString` stores inline, so that the resolver must intern it or allocate it. The
@@ -1700,6 +1709,8 @@ mod tests {
     use saluki_core::components::ComponentContext;
     use saluki_metrics::test::TestRecorder;
 
+    use crate::common::otlp::build_metrics;
+
     pub(super) fn test_translator_metrics(recorder: &TestRecorder) -> OtlpMetricsTranslatorMetrics {
         let _ = recorder; // recorder is already set as the default local recorder by the caller
         OtlpMetricsTranslatorMetrics::from_component_context(&ComponentContext::test_source("otlp_test"))
@@ -1914,6 +1925,7 @@ mod tests {
             "histogram_conversion",
             "invalid_value",
             "apm_stats_payload",
+            "context_resolve",
             "translate",
         ] {
             let tags: &[(&str, &str)] = &[
@@ -2010,12 +2022,13 @@ mod tests {
         let mut translator =
             OtlpMetricsTranslator::for_tests_with_translator_metrics(test_translator_metrics(&recorder));
 
-        let events = translate(
-            &mut translator,
-            resource_metrics_with_metric(apm_stats_payload_envelope()),
-        );
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+        let (events, _) = translator
+            .translate_metrics(resource_metrics_with_metric(apm_stats_payload_envelope()), &metrics)
+            .expect("translation should succeed");
 
-        assert!(events.is_empty());
+        assert_eq!(events.count(), 0);
+        assert_eq!(points_received(&recorder), Some(1));
         assert_eq!(dropped_points(&recorder, "apm_stats_payload"), 1);
         assert_eq!(dropped_points(&recorder, "unsupported_temporality"), 0);
     }
@@ -2095,5 +2108,184 @@ mod tests {
             metric_by_name(&events, &name).values(),
             &MetricValues::counter((2, 3.0))
         );
+    }
+
+    /// The number of points that the metrics of `build_metrics` counted as received.
+    fn points_received(recorder: &TestRecorder) -> Option<u64> {
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "otlp_test"),
+            ("component_type", "source"),
+            ("message_type", "otlp_metrics"),
+        ];
+        recorder.counter(("component_events_received_total", tags))
+    }
+
+    /// The number of events that the translator of `test_translator_metrics` dropped with the reason `reason`.
+    fn events_dropped(recorder: &TestRecorder, reason: &'static str) -> Option<u64> {
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "otlp_test"),
+            ("component_type", "source"),
+            ("reason", reason),
+        ];
+        recorder.counter(("component_events_dropped_total", tags))
+    }
+
+    /// A gauge named `name` with one point for each of `values`.
+    fn gauge_metric_with_values(name: &str, values: &[f64]) -> OtlpMetric {
+        OtlpMetric {
+            name: name.to_string(),
+            data: Some(OtlpMetricData::Gauge(Gauge {
+                data_points: values
+                    .iter()
+                    .map(|value| OtlpNumberDataPoint {
+                        value: Some(OtlpNumberDataPointValue::AsDouble(*value)),
+                        time_unix_nano: nanos_from_seconds(1),
+                        ..Default::default()
+                    })
+                    .collect(),
+            })),
+            ..Default::default()
+        }
+    }
+
+    /// A delta histogram named `name` with one point.
+    fn delta_histogram_metric_named(name: &str) -> OtlpMetric {
+        OtlpMetric {
+            name: name.to_string(),
+            data: Some(OtlpMetricData::Histogram(
+                otlp_protos::opentelemetry::proto::metrics::v1::Histogram {
+                    aggregation_temporality: AggregationTemporality::Delta as i32,
+                    data_points: vec![OtlpHistogramDataPoint {
+                        count: 3,
+                        sum: Some(6.0),
+                        bucket_counts: vec![1, 2],
+                        explicit_bounds: vec![2.0],
+                        time_unix_nano: nanos_from_seconds(1),
+                        ..Default::default()
+                    }],
+                },
+            )),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn translate_metrics_counts_each_point_as_received_once() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+        let mut translator =
+            OtlpMetricsTranslator::for_tests_with_translator_metrics(test_translator_metrics(&recorder));
+
+        let (events, _) = translator
+            .translate_metrics(
+                resource_metrics_with_metric(gauge_metric_with_values("one.point", &[1.0])),
+                &metrics,
+            )
+            .expect("translation should succeed");
+        assert_eq!(events.count(), 1);
+        assert_eq!(points_received(&recorder), Some(1));
+
+        let (events, _) = translator
+            .translate_metrics(
+                resource_metrics_with_metric(gauge_metric_with_values("three.points", &[1.0, 2.0, 3.0])),
+                &metrics,
+            )
+            .expect("translation should succeed");
+        assert_eq!(events.count(), 3);
+        assert_eq!(points_received(&recorder), Some(4));
+    }
+
+    #[test]
+    fn translate_metrics_counts_a_histogram_point_once() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+        let mut translator =
+            OtlpMetricsTranslator::for_tests_with_translator_metrics(test_translator_metrics(&recorder));
+        translator.config.hist_mode = HistogramMode::Counters;
+        translator.config.send_histogram_aggregations = true;
+
+        let (events, _) = translator
+            .translate_metrics(
+                resource_metrics_with_metric(delta_histogram_metric_named("counted.histogram")),
+                &metrics,
+            )
+            .expect("translation should succeed");
+        assert!(
+            events.count() > 1,
+            "a histogram point should translate to several events"
+        );
+        assert_eq!(points_received(&recorder), Some(1));
+    }
+
+    #[test]
+    fn translate_metrics_counts_dropped_points_as_received() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+        let mut translator =
+            OtlpMetricsTranslator::for_tests_with_translator_metrics(test_translator_metrics(&recorder));
+
+        let (events, _) = translator
+            .translate_metrics(
+                resource_metrics_with_metric(gauge_metric_with_values("partly.nan.gauge", &[f64::NAN, 1.0])),
+                &metrics,
+            )
+            .expect("translation should succeed");
+        assert_eq!(events.count(), 1);
+        assert_eq!(points_received(&recorder), Some(2));
+        assert_eq!(events_dropped(&recorder, "invalid_value"), Some(1));
+    }
+
+    #[test]
+    fn translate_metrics_does_not_count_remapped_copies() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+        let mut translator =
+            OtlpMetricsTranslator::for_tests_with_translator_metrics(test_translator_metrics(&recorder));
+        translator.config.with_remapping = true;
+
+        let (events, _) = translator
+            .translate_metrics(
+                resource_metrics_with_metric(gauge_metric_with_values("system.cpu.load_average.1m", &[0.5])),
+                &metrics,
+            )
+            .expect("translation should succeed");
+        let events = events.collect::<Vec<_>>();
+        assert_eq!(events.len(), 2);
+        metric_by_name(&events, "system.load.1");
+        assert_eq!(points_received(&recorder), Some(1));
+    }
+
+    #[test]
+    fn translate_metrics_counts_a_point_whose_context_does_not_fit_as_dropped() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+        let mut translator =
+            OtlpMetricsTranslator::for_tests_with_translator_metrics(test_translator_metrics(&recorder));
+        translator.context_resolver = ContextResolverBuilder::for_tests().with_heap_allocations(false).build();
+        // A name longer than a `MetaString` stores inline, so that the resolver must intern it or allocate it. The
+        // interner of the test resolver holds one byte.
+        let name = "otlp.context.resolver.limit.gauge";
+
+        let (events, _) = translator
+            .translate_metrics(resource_metrics_with_metric(gauge_metric_named(name)), &metrics)
+            .expect("translation should succeed");
+        assert_eq!(events.count(), 0);
+        assert_eq!(points_received(&recorder), Some(1));
+        assert_eq!(events_dropped(&recorder, "context_resolve"), Some(1));
+
+        translator.config.hist_mode = HistogramMode::Distributions;
+        let (events, _) = translator
+            .translate_metrics(
+                resource_metrics_with_metric(delta_histogram_metric_named(name)),
+                &metrics,
+            )
+            .expect("translation should succeed");
+        assert_eq!(events.count(), 0);
+        assert_eq!(events_dropped(&recorder, "context_resolve"), Some(2));
     }
 }
