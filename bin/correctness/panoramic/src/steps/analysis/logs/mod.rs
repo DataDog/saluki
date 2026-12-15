@@ -66,7 +66,8 @@ pub struct LogsAnalysisOptions {
     /// Both sides must always produce at least one log.
     pub min_count: Option<usize>,
 
-    /// Logs that each side must hold, one entry for each. One log of the side must meet every field of an entry.
+    /// Logs that each side must hold, one entry for each. One log of the side must meet every field of an entry. An
+    /// entry that sets `side` holds only that side, and fails when the other side meets it.
     ///
     /// The step checks them before it compares the sides, and compares the sides whether they meet them or not. A
     /// known difference never excuses an unmet expectation.
@@ -400,8 +401,9 @@ impl<'a> LogsAnalyzer<'a> {
     /// # Errors
     ///
     /// If either side has no logs or fewer than the minimum count, if a side holds no log that meets an entry of
-    /// `records`, if any log can't be paired, if any pair or the compared request headers have a difference that isn't
-    /// known, or if any known difference is stale, an error is returned alongside the mismatch details.
+    /// `records` that applies to it, if the other side meets an entry that sets `side`, if any log can't be paired, if
+    /// any pair or the compared request headers have a difference that isn't known, or if any known difference is
+    /// stale, an error is returned alongside the mismatch details.
     pub fn run_analysis(self) -> Result<(), (GenericError, Vec<String>)> {
         info!(
             "Analyzing {} logs from baseline target, and {} logs from comparison target.",
@@ -869,6 +871,62 @@ mod tests {
                  1 log(s) have the fields of `select`: log #1 has no tags [kind:gke] among the tags [x:1].",
                 "The comparison holds no log that meets `records[2]` (select.fixture_id = \"h\"): none of its 2 logs \
                  has the fields of `select`.",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_record_with_side_holds_only_that_side() {
+        let baseline = data(vec![agent_log(
+            json!({"message": "a", "fixture_id": "f", "kind": "gke"}),
+        )]);
+        let comparison = data(vec![agent_log(
+            json!({"message": "a", "fixture_id": "f", "kind": "eks"}),
+        )]);
+        let known = "known_differences: [{gap: g, paths: [content.kind], kinds: [value], reason: test}]";
+        let options = |records: &str| {
+            serde_saphyr::from_str::<LogsAnalysisOptions>(&format!(
+                "{{identity_fields: [fixture_id], records: {}, {}}}",
+                records, known
+            ))
+            .expect("options should parse")
+        };
+
+        // Each side meets the entry for it, and a known difference covers the gap between them.
+        let pinned = options(
+            "[{side: baseline, select: {fixture_id: f}, fields: {kind: gke}}, \
+             {side: comparison, select: {fixture_id: f}, fields: {kind: eks}}]",
+        );
+        assert!(LogsAnalyzer::new(&baseline, &comparison, pinned).run_analysis().is_ok());
+
+        // A side that misses the entry for it fails, and the failure names that side.
+        let missed = options("[{side: comparison, select: {fixture_id: f}, fields: {kind: aks}}]");
+        let (_, details) = LogsAnalyzer::new(&baseline, &comparison, missed)
+            .run_analysis()
+            .expect_err("the comparison misses its entry");
+        assert_eq!(details.len(), 1, "{:?}", details);
+        assert!(
+            details[0].starts_with("The comparison holds no log that meets `records[0]`"),
+            "{}",
+            details[0]
+        );
+
+        // When the other side meets the entry too, the entry is stale.
+        let same = data(vec![agent_log(
+            json!({"message": "a", "fixture_id": "f", "kind": "gke"}),
+        )]);
+        let stale = serde_saphyr::from_str::<LogsAnalysisOptions>(
+            "{identity_fields: [fixture_id], records: [{side: baseline, select: {fixture_id: f}, fields: {kind: gke}}]}",
+        )
+        .expect("options should parse");
+        let (_, details) = LogsAnalyzer::new(&same, &same, stale)
+            .run_analysis()
+            .expect_err("both sides meet a baseline entry");
+        assert_eq!(
+            details,
+            [
+                "The comparison meets `records[0]` (select.fixture_id = \"f\", kind = \"gke\"), but the entry is \
+                 `side: baseline`. If both sides meet it, drop `side`, so that the entry holds both sides."
             ]
         );
     }
