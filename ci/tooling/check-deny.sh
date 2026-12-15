@@ -36,20 +36,13 @@ advisory_fingerprints() {
         exit "${status}"
     fi
     # Cargo-deny normally writes one JSON object per stderr line, but Cargo can add non-JSON
-    # warnings to the same stream in CI. Preserve those warnings in job output while only sending
-    # JSON lines to the parsers below.
-    json="$(while IFS= read -r line; do
-        if [[ "${line}" == \{* ]]; then
-            printf '%s\n' "${line}"
-        elif [[ -n "${line}" ]]; then
-            printf '%s\n' "${line}" >&2
-        fi
-    done <<< "${output}")"
+    # warnings to the same stream in CI. Only the JSON lines go to the parsers below.
+    json="$(grep '^{' <<< "${output}" || true)"
     # cargo-deny also exits 1 on operational failures, such as a `cargo metadata` error or an
-    # advisory database problem, and reports those only as log lines. It prints a summary of
-    # per-check stats only once the checks have run, and then exits 1 if and only if the
-    # advisories check found errors. Require that summary, and an exit status that matches it, as
-    # evidence that the scan completed.
+    # advisory database problem, and reports those only as log lines. In JSON mode it always
+    # prints a summary of per-check stats once the checks have run, with or without
+    # `--show-stats`, and then exits 1 if and only if the advisories check found errors. Require
+    # that summary, and an exit status that matches it, as evidence that the scan completed.
     advisory_errors="$(jq -r 'select(.type == "summary") | .fields.advisories.errors // empty' \
         <<< "${json}" 2>/dev/null)" || advisory_errors=""
     expected_status=0
@@ -61,6 +54,8 @@ advisory_fingerprints() {
         printf '%s\n' "${output}" >&2
         exit 1
     fi
+    # Preserve the non-JSON warnings in the job output.
+    grep -v -e '^{' -e '^$' <<< "${output}" >&2 || true
     jq -r '
         select(.type == "diagnostic")
         | select(.fields.severity == "error")
