@@ -5,3 +5,7 @@ fixes:
     without a parent, the root is the last such span. When no span is without a parent, the root is the span whose
     parent is not in the trace. Previously APM stats used the first span without a parent, or else the first span of
     the trace.
+  - |
+    For OTLP traces, when the resource and the root span have no git commit SHA, APM stats now take the git commit SHA
+    from the first other span that has one, as the Trace Agent does. Previously APM stats used the git commit SHA of the
+    container.

@@ -423,9 +423,10 @@ impl ApmStats {
                 .unwrap_or_default()
         };
 
-        // For OTLP traces, the commit SHA set on the tracer payload wins over the root span's. Datadog traces carry their
-        // tracer payload attributes on the receiver metadata, and a payload SHA that's present wins even when empty, as
-        // in `processedTraceV1` (agent.go). The container's tag comes last.
+        // For OTLP traces, the commit SHA set on the tracer payload wins. Then the root span's applies, and then the first
+        // other span's, as in `GetGitCommitShaFromTrace` (version.go). Datadog traces carry their tracer payload
+        // attributes on the receiver metadata, and a payload SHA that's present wins even when empty, as in
+        // `processedTraceV1` (agent.go). The container's tag comes last.
         let git_commit_sha = if is_datadog {
             trace
                 .payload
@@ -440,14 +441,8 @@ impl ApmStats {
                 .get(TAG_GIT_COMMIT_SHA)
                 .and_then(AttributeValue::as_string)
                 .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    root_span.and_then(|s| {
-                        s.attributes
-                            .get(TAG_GIT_COMMIT_SHA)
-                            .and_then(AttributeValue::as_string)
-                            .filter(|s| !s.is_empty())
-                    })
-                })
+                .or_else(|| root_span.and_then(span_git_commit_sha))
+                .or_else(|| trace.spans().iter().find_map(span_git_commit_sha))
         }
         .cloned()
         .unwrap_or_else(|| MetaString::from(container_version.git_commit_sha));
@@ -712,6 +707,14 @@ fn now_nanos() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos() as u64
+}
+
+/// Returns the non-empty commit SHA of a span.
+fn span_git_commit_sha(span: &Span) -> Option<&MetaString> {
+    span.attributes
+        .get(TAG_GIT_COMMIT_SHA)
+        .and_then(AttributeValue::as_string)
+        .filter(|sha| !sha.is_empty())
 }
 
 /// Extracts the process tags of a trace.
@@ -2542,6 +2545,18 @@ mod tests {
         trace.attributes = Arc::new(string_attributes(&[(TAG_GIT_COMMIT_SHA, "payload-sha")]));
         let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
         assert_eq!(key.git_commit_sha, "payload-sha");
+
+        // Without a payload or root span SHA, the first other span that has one supplies it.
+        let root = make_test_span("svc", "op", "res");
+        let child = |span_id: u64, sha: &str| {
+            make_test_span("svc", "op", "res")
+                .with_span_id(span_id)
+                .with_parent_id(1)
+                .with_attributes(string_attributes(&[(TAG_GIT_COMMIT_SHA, sha)]))
+        };
+        let trace = Trace::new(vec![child(2, ""), child(3, "child-sha"), root], otlp);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
+        assert_eq!(key.git_commit_sha, "child-sha");
 
         // Empty trace values don't hide the container's tags.
         let span = make_test_span("svc", "op", "res").with_attributes(string_attributes(&[
