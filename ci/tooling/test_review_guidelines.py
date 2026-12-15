@@ -340,6 +340,29 @@ class RepositoryTest(unittest.TestCase):
         self.assertIn("codereview_guideline.md: out of date", errors)
         self.assertIn("lib/example/codereview_guideline.md: missing", errors)
 
+    def test_does_not_read_a_guideline_file_in_the_docs_directory_as_a_page(self):
+        guideline = self.root / "docs/development/codereview_guideline.md"
+        guideline.write_text("<!-- review:stale -->\nNo end marker.\n")
+        self.write_manifest(
+            """
+            files:
+              - path: codereview_guideline.md
+                title: Review guidelines
+                sections:
+                  - region: code-review.md#preamble
+              - path: docs/development/codereview_guideline.md
+                title: Docs review checklist
+                sections:
+                  - region: code-review.md#example
+            """
+        )
+
+        status, errors = self.run_command(subject.generate_command)
+
+        self.assertEqual(status, 0, errors)
+        self.assertIn("## Docs review checklist", guideline.read_text())
+        self.assertEqual(self.run_command(subject.check_command), (0, ""))
+
     def test_rejects_guideline_files_missing_from_manifest(self):
         (self.root / "lib" / "other").mkdir()
         (self.root / "lib/other/codereview_guideline.md").write_text("Orphan.\n")

@@ -7,28 +7,34 @@ use serde::Deserialize;
 use stele::{Metric, MetricValue};
 use tracing::{error, info, warn};
 
-use super::expectations::MetricsExpectations;
+use super::expectations::{AbsentSeries, MetricsExpectations};
 use super::join_failures;
+use crate::core::template::Template;
 use crate::steps::intake::metrics::{
     get_formatted_metric_value, MetricType, NormalizedMetric, NormalizedMetricContext, NormalizedMetrics,
 };
-use crate::steps::intake::{CollectedData, MetricCriteria};
+use crate::steps::intake::{CollectedData, WrittenCriteria};
 
 /// A metric context and type pair, used for comparing metrics between different sets.
 type ContextTypePair<'a> = (&'a NormalizedMetricContext, MetricType);
 
 /// Options for metrics analysis, set in the `metrics` section of a `compare` step.
 ///
-/// The expectations (`min_series` and `series`) say what each side must hold. The step checks them before it compares
-/// the sides, and a known difference never excuses an unmet expectation.
+/// The expectations (`min_series`, `series` and `absent`) say what each side must hold. The step checks them before it
+/// compares the sides, and a known difference never excuses an unmet expectation.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MetricsOptions {
     /// The minimum number of series that each side is expected to hold after the internal-name filter.
     pub min_series: Option<NonZeroUsize>,
 
-    /// Criteria that one series of each side must meet, one entry for each.
-    pub series: Vec<MetricCriteria>,
+    /// Criteria that one series of each side must meet, one entry for each. A tag of a criterion may hold references,
+    /// which [`MetricsOptions::fill`] fills in.
+    pub series: Vec<WrittenCriteria>,
+
+    /// Series that neither side may hold, by name or name prefix. An empty side holds none, so `absent` alone is not an
+    /// expectation: the section must also set `min_series` or `series`.
+    pub absent: Vec<AbsentSeries>,
 
     /// Differences between the series of the sides that are expected, each tagged with the gap and the issue that
     /// explain it.
@@ -43,11 +49,21 @@ impl MetricsOptions {
     ///
     /// # Errors
     ///
-    /// If the section sets no expectation, or if a known difference names no series or pins the same value on both
-    /// sides, an error is returned.
+    /// If the section sets no expectation, if an absent series has a name that the internal-name filter removes, or if
+    /// a known difference names no series or pins the same value on both sides, an error is returned.
     pub fn validate(&self) -> Result<(), String> {
         if self.min_series.is_none() && self.series.is_empty() {
             return Err("'metrics' sets no expectation: set 'min_series' or 'series'".to_string());
+        }
+        if let Some(absent) = self
+            .absent
+            .iter()
+            .find(|absent| is_internal_telemetry_name(absent.text()))
+        {
+            return Err(format!(
+                "'absent' names '{}', which the internal-name filter removes before the check: no side could hold it",
+                absent.text()
+            ));
         }
         for entry in &self.known_differences {
             if entry.names.is_empty() {
@@ -65,11 +81,21 @@ impl MetricsOptions {
         Ok(())
     }
 
+    /// Fills in the references of the tags of `series` with `fill`.
+    ///
+    /// # Errors
+    ///
+    /// If `fill` fails for a tag, its error is returned.
+    pub fn fill<E>(&mut self, mut fill: impl FnMut(&Template) -> Result<String, E>) -> Result<(), E> {
+        self.series.iter_mut().try_for_each(|series| series.fill(&mut fill))
+    }
+
     /// Returns what each side must hold.
     pub fn expectations(&self) -> MetricsExpectations {
         MetricsExpectations {
             min_series: self.min_series,
-            series: self.series.clone(),
+            series: self.series.iter().map(|series| series.criteria.clone()).collect(),
+            absent: self.absent.clone(),
         }
     }
 }
@@ -81,7 +107,7 @@ impl MetricsOptions {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MetricsKnownDifference {
-    /// The gap ID that explains the difference, such as `gap/otlp-rate-as-gauge-test-name`.
+    /// The gap ID that explains the difference, such as `gap/otlp-stats-payload-series`.
     pub gap: String,
 
     /// The number of the GitHub issue that tracks the gap.
@@ -628,7 +654,11 @@ fn filter_internal_telemetry_metrics(
 }
 
 fn is_internal_telemetry(metric: &NormalizedMetric) -> bool {
-    let name = metric.context().name();
+    is_internal_telemetry_name(metric.context().name())
+}
+
+/// Returns `true` if `name` is the name of a metric that a side sends about itself, which `compare` does not compare.
+pub(crate) fn is_internal_telemetry_name(name: &str) -> bool {
     name.starts_with("datadog.")
         || name.starts_with("n_o_i_n_d_e_x")
         || name.starts_with("system.")
@@ -653,7 +683,7 @@ mod tests {
     use serde_json::{json, Value};
     use stele::Metric;
 
-    use super::{compare_metric_contexts, MetricsAnalyzer, MetricsOptions};
+    use super::{compare_metric_contexts, AbsentSeries, MetricsAnalyzer, MetricsOptions};
     use crate::steps::intake::metrics::NormalizedMetrics;
 
     fn metrics(entries: &[(&str, &[&str], &str)]) -> NormalizedMetrics {
@@ -1230,6 +1260,52 @@ mod tests {
         ] {
             assert_eq!(parse(entry).unwrap().validate(), Err(expected.to_string()), "{}", entry);
         }
+    }
+
+    #[test]
+    fn an_absent_series_takes_one_name_or_prefix_outside_the_internal_names() {
+        let parse = |absent: &str| {
+            let options = format!("{{min_series: 1, absent: [{}]}}", absent);
+            serde_saphyr::from_str::<MetricsOptions>(&options).map_err(|error| error.to_string())
+        };
+
+        let options = parse("{name: blocked.metric}, {name_prefix: dropped.}").unwrap();
+        assert_eq!(
+            options.absent,
+            [
+                AbsentSeries::Name("blocked.metric".to_string()),
+                AbsentSeries::NamePrefix("dropped.".to_string())
+            ]
+        );
+        assert_eq!(options.validate(), Ok(()));
+
+        for invalid in ["{}", "{name: a, name_prefix: b}", "{name_prefix: ''}"] {
+            let error = parse(invalid).unwrap_err();
+            assert!(
+                error.contains("needs one of `name` and `name_prefix`"),
+                "{}: {}",
+                invalid,
+                error
+            );
+        }
+        assert!(parse("{name: a, tags: [x:y]}")
+            .unwrap_err()
+            .contains("unknown field `tags`"));
+
+        assert_eq!(
+            parse("{name_prefix: datadog.dogstatsd.}").unwrap().validate(),
+            Err(
+                "'absent' names 'datadog.dogstatsd.', which the internal-name filter removes before the check: no side \
+                 could hold it"
+                    .to_string()
+            )
+        );
+
+        let alone = serde_saphyr::from_str::<MetricsOptions>("{absent: [{name: a}]}").unwrap();
+        assert_eq!(
+            alone.validate(),
+            Err("'metrics' sets no expectation: set 'min_series' or 'series'".to_string())
+        );
     }
 
     #[test]

@@ -261,8 +261,13 @@ impl TraceIntake {
             stats.traces_bytes += body_len as i64;
             stats.spans_received += spans as i64;
             stats.payload_accepted += 1;
-            stats.client_dropped_p0_traces += dropped_p0_traces.unwrap_or(0);
-            stats.client_dropped_p0_spans += dropped_p0_spans.unwrap_or(0);
+            // The client sets these counts, so they saturate rather than overflow.
+            stats.client_dropped_p0_traces = stats
+                .client_dropped_p0_traces
+                .saturating_add(dropped_p0_traces.unwrap_or(0));
+            stats.client_dropped_p0_spans = stats
+                .client_dropped_p0_spans
+                .saturating_add(dropped_p0_spans.unwrap_or(0));
             stats.rate_response_bytes(response_bytes);
             // Recorded once the traces are handed over, as the trace-agent's deferred timer is.
             stats.serve_time(start.elapsed(), true);
@@ -348,7 +353,11 @@ fn shared_meta(value: &str) -> MetaString {
 
 /// Returns a header's value parsed as a signed 64-bit count, if it parses.
 fn header_count(headers: &HeaderMap, name: &HeaderName) -> Option<i64> {
-    header_str(headers, name).and_then(|value| value.parse::<i64>().ok())
+    // The trace-agent also accepts a negative count, which subtracts from the counts of the window. No client sends
+    // one, so a negative count is ignored instead.
+    header_str(headers, name)
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|count| *count >= 0)
 }
 
 /// Builds the receiver metadata that comes from the request alone.
@@ -1040,6 +1049,20 @@ mod tests {
         for (value, expected) in cases {
             assert_eq!(is_header_true(value), expected, "{value:?}");
         }
+    }
+
+    #[test]
+    fn header_count_ignores_negative_and_invalid_counts() {
+        let name = HeaderName::from_static("x-datadog-trace-count");
+        let count = |value: &'static str| {
+            let headers = HeaderMap::from_iter([(name.clone(), HeaderValue::from_static(value))]);
+            header_count(&headers, &name)
+        };
+        assert_eq!(count("3"), Some(3));
+        assert_eq!(count("0"), Some(0));
+        assert_eq!(count("-3"), None);
+        assert_eq!(count("three"), None);
+        assert_eq!(header_count(&HeaderMap::new(), &name), None);
     }
 
     #[test]

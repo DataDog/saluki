@@ -151,6 +151,27 @@ mod scalar_shape_tests {
     }
 
     #[test]
+    fn only_a_saturating_integer_leaf_accepts_a_value_outside_the_i64_range() {
+        // `dogstatsd_port` follows the Agent's `cast.ToInt64E`, which has no `i64` for such a value. The overlay
+        // marks `apm_config.bucket_size_seconds` as `saturate_integer`.
+        for (written, strict_error, saturated) in [
+            (json!("9223372036854775808"), true, i64::MAX),
+            (json!(9223372036854775808_u64), true, i64::MAX),
+            (json!(u64::MAX), true, i64::MAX),
+            (json!("-9223372036854775809"), true, i64::MIN),
+            (json!(30), false, 30),
+        ] {
+            let strict = serde_json::from_value::<DatadogConfiguration>(json!({ "dogstatsd_port": written }));
+            assert_eq!(strict.is_err(), strict_error, "dogstatsd_port: {written}");
+
+            let config: DatadogConfiguration =
+                serde_json::from_value(json!({ "apm_config": { "bucket_size_seconds": written } }))
+                    .unwrap_or_else(|e| panic!("{written} should deserialize: {e}"));
+            assert_eq!(config.apm_config.bucket_size_seconds, saturated, "{written}");
+        }
+    }
+
+    #[test]
     fn integer_leaf_reads_a_quoted_zero_padded_number_as_octal() {
         let config: DatadogConfiguration =
             serde_json::from_value(json!({ "dogstatsd_buffer_size": "010" })).expect("numeric string deserializes");
@@ -184,6 +205,12 @@ mod scalar_shape_tests {
             let pointer = format!("/{}", key.path.join("/"));
             let current = defaults.pointer(&pointer);
 
+            // `apm_config.mode` and `otelcollector.gateway.mode` are raw keys: they keep the value as written, so they
+            // have no coercion.
+            if key.path == ["apm_config", "mode"] || key.path == ["otelcollector", "gateway", "mode"] {
+                continue;
+            }
+
             // A boolean, integer, or float leaf must accept its string spelling (how it arrives from an
             // environment variable, and how an operator may write it in YAML); a string leaf must accept
             // a boolean. An integer leaf must also accept the base-prefixed spelling the Agent's integer
@@ -194,7 +221,7 @@ mod scalar_shape_tests {
                     let flipped = !current.and_then(Value::as_bool).unwrap_or(false);
                     vec![(json!(flipped.to_string()), json!(flipped))]
                 }
-                EnvDecode::Integer => {
+                EnvDecode::Integer | EnvDecode::SaturatingInteger => {
                     let bumped = current.and_then(Value::as_i64).unwrap_or(0) + 1;
                     let sign = if bumped < 0 { "-" } else { "" };
                     let hex = format!("{sign}{:#x}", bumped.unsigned_abs());
@@ -271,6 +298,7 @@ mod null_collection_tests {
                 key.decode,
                 EnvDecode::Bool
                     | EnvDecode::Integer
+                    | EnvDecode::SaturatingInteger
                     | EnvDecode::Float
                     | EnvDecode::RawString
                     | EnvDecode::DurationString

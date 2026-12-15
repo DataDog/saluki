@@ -12,9 +12,10 @@ use saluki_core::data_model::tags::Tag;
 
 /// Returns the diverted tags of a resource as the tags that each of its log records gets, sorted.
 ///
-/// The Agent joins the diverted tags into one `ddtags` value, and the intake splits that value on commas and trims each
-/// part. So a tag that holds a comma, or that starts or ends with whitespace, becomes the parts that the intake reads.
-/// Every other tag stays as it is, without a copy.
+/// The Agent joins the diverted tags into one `ddtags` value, and its logs agent exporter splits that value on commas
+/// again, without trimming the parts. So a tag that holds a comma becomes its parts, and each part keeps its whitespace,
+/// as the Agent's tag filters see it. A part that holds only whitespace is left out, since no tag filter matches it and
+/// the intake, which trims each part, drops it. Every other tag stays as it is, without a copy.
 ///
 /// Returns `None` if there are no diverted tags.
 pub(super) fn ddtags_tags(tags: Vec<Tag>) -> Option<Vec<Tag>> {
@@ -24,16 +25,10 @@ pub(super) fn ddtags_tags(tags: Vec<Tag>) -> Option<Vec<Tag>> {
     let mut ddtags = Vec::with_capacity(tags.len());
     for tag in tags {
         let value = tag.as_str();
-        if !value.contains(',') && value.trim().len() == value.len() {
+        if !value.contains(',') && !value.trim().is_empty() {
             ddtags.push(tag);
         } else {
-            ddtags.extend(
-                value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|part| !part.is_empty())
-                    .map(Tag::from),
-            );
+            ddtags.extend(value.split(',').filter(|part| !part.trim().is_empty()).map(Tag::from));
         }
     }
     ddtags.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
@@ -145,15 +140,17 @@ mod tests {
     }
 
     #[test]
-    fn ddtags_tags_sort_and_split_the_tags_as_the_intake_does() {
+    fn ddtags_tags_sort_and_split_the_tags_as_the_agent_does() {
         assert_eq!(ddtags_tags(vec![]), None);
         let tags = vec![
             Tag::from("zeta:1"),
             Tag::from("alpha:2"),
             Tag::from("team:a, b"),
             Tag::from(" padded:3 "),
+            Tag::from(" "),
+            Tag::from("x:1,,  ,y:2"),
         ];
-        let expected = ["alpha:2", "b", "padded:3", "team:a", "zeta:1"].map(Tag::from);
+        let expected = [" b", " padded:3 ", "alpha:2", "team:a", "x:1", "y:2", "zeta:1"].map(Tag::from);
         assert_eq!(ddtags_tags(tags).as_deref(), Some(expected.as_slice()));
     }
 

@@ -6,7 +6,7 @@ use saluki_core::data_model::event::Event;
 use saluki_error::{generic_error, GenericError};
 use tracing::{debug, warn};
 
-use super::go_float::GoFloat;
+use super::go_float::{go_max, go_min, GoFloat};
 use super::{infer_delta_interval, is_skippable, DataType, Dimensions, OtlpMetricsTranslator, TranslationContext};
 use crate::sources::otlp::metrics::config::HistogramMode;
 
@@ -33,16 +33,15 @@ fn get_bounds(explicit_bounds: &[f64], idx: usize) -> (f64, f64) {
     (lower, upper)
 }
 
-fn validate_histogram_buckets(point_dims: &Dimensions, p: &OtlpHistogramDataPoint) -> Result<(), GenericError> {
+/// Checks that a histogram point has one more bucket count than explicit bounds, or no bucket counts.
+///
+/// A point without bucket counts has no buckets, whatever its bounds. The Agent applies the same check when it reads
+/// the buckets as a sketch or as counters, and not before:
+/// https://github.com/DataDog/datadog-agent/blob/256236cec94fa81bcb902de3e559f3c33b094db8/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L364-L367
+/// https://github.com/DataDog/datadog-agent/blob/256236cec94fa81bcb902de3e559f3c33b094db8/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L533-L536
+fn check_bucket_lengths(point_dims: &Dimensions, p: &OtlpHistogramDataPoint) -> Result<(), GenericError> {
     let bucket_count = p.bucket_counts.len();
     let bound_count = p.explicit_bounds.len();
-    if bucket_count == 0 && bound_count != 0 {
-        return Err(generic_error!(
-            "Histogram '{}' has no bucket counts but {} explicit bounds; explicit bounds must be empty when bucket counts are empty.",
-            point_dims.name,
-            bound_count
-        ));
-    }
     if bucket_count > 0 && bucket_count != bound_count + 1 {
         return Err(generic_error!(
             "Histogram '{}' has {} bucket counts but {} explicit bounds; bucket count must equal bound count plus one.",
@@ -59,6 +58,8 @@ impl OtlpMetricsTranslator {
         &mut self, context: &TranslationContext, point_dims: Dimensions, p: &OtlpHistogramDataPoint, delta: bool,
         events: &mut Vec<Event>, hist_info: HistogramInfo,
     ) -> Result<(), GenericError> {
+        check_bucket_lengths(&point_dims, p)?;
+
         let start_ts = p.start_time_unix_nano;
         let ts = p.time_unix_nano;
 
@@ -160,13 +161,25 @@ impl OtlpMetricsTranslator {
         if hist_info.has_min_from_last_time_window {
             qa.set_min(p.min.unwrap_or(0.0));
         } else if let Some(min) = p.min {
-            qa.set_min(f64::max(min, qa.min().unwrap()));
+            qa.set_min(go_max(min, qa.min().unwrap()));
         }
 
         if hist_info.has_max_from_last_time_window {
             qa.set_max(p.max.unwrap_or(0.0));
         } else if let Some(max) = p.max {
-            qa.set_max(f64::min(max, qa.max().unwrap()));
+            qa.set_max(go_min(max, qa.max().unwrap()));
+        }
+
+        // The point's extrema can contradict each other or its buckets. Like the Agent, keep the point's minimum when
+        // the sketch uses it, and the maximum otherwise. A NaN fails the comparison and stays:
+        // https://github.com/DataDog/datadog-agent/blob/256236cec94fa81bcb902de3e559f3c33b094db8/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L503-L510
+        let (min, max) = (qa.min().unwrap(), qa.max().unwrap());
+        if min > max {
+            if p.min == Some(min) {
+                qa.set_max(min);
+            } else {
+                qa.set_min(max);
+            }
         }
 
         let mut interval: i64 = 0;
@@ -183,6 +196,8 @@ impl OtlpMetricsTranslator {
         &mut self, context: &TranslationContext, point_dims: Dimensions, p: OtlpHistogramDataPoint, delta: bool,
         events: &mut Vec<Event>,
     ) -> Result<(), GenericError> {
+        check_bucket_lengths(&point_dims, &p)?;
+
         let start_ts = p.start_time_unix_nano;
         let ts = p.time_unix_nano;
 
@@ -221,13 +236,6 @@ impl OtlpMetricsTranslator {
                 .resource_attributes_as_tags
                 .then_some(context.resource_attributes);
             let point_dims = base_dims.with_attribute_map(&dp.attributes, shadowing_resource_attributes);
-
-            // Validate before updating cumulative state.
-            if let Err(e) = validate_histogram_buckets(&point_dims, &dp) {
-                warn!(error = %e, "Failed to validate histogram buckets, dropping data point.");
-                self.translator_metrics.dropped_histogram_conversion().increment(1);
-                continue;
-            }
 
             let mut hist_info = HistogramInfo {
                 ok: true,
@@ -326,13 +334,13 @@ impl OtlpMetricsTranslator {
                 }
                 HistogramMode::Counters => {
                     if let Err(e) = self.get_legacy_buckets(context, point_dims, dp, delta, &mut events) {
-                        warn!(error = %e, "Failed to convert histogram buckets to counters, dropping data point.");
+                        warn!(error = %e, "Failed to convert histogram buckets to counters, dropping the buckets of the data point.");
                         self.translator_metrics.dropped_histogram_conversion().increment(1);
                     }
                 }
                 HistogramMode::Distributions => {
                     if let Err(e) = self.get_sketch_buckets(context, point_dims, &dp, delta, &mut events, hist_info) {
-                        warn!(error = %e, "Failed to convert histogram buckets to sketch, dropping data point.");
+                        warn!(error = %e, "Failed to convert histogram buckets to sketch, dropping the sketch of the data point.");
                         self.translator_metrics.dropped_histogram_conversion().increment(1);
                     }
                 }
@@ -357,61 +365,158 @@ mod tests {
     use super::*;
     use crate::sources::otlp::Metrics;
 
-    // Mirrors the Go `mapHistogramMetrics` histogram-mode dispatch:
-    // https://github.com/DataDog/datadog-agent/blob/main/pkg/opentelemetry-mapping-go/otlp/metrics/metrics_translator.go
+    /// Maps one delta point of the histogram `malformed.histogram` in `mode`, with the aggregations.
+    ///
+    /// Returns the events and the number of `histogram_conversion` drops.
+    fn map_delta_point(mode: HistogramMode, points: Vec<OtlpHistogramDataPoint>) -> (Vec<Event>, u64) {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
 
-    // Matches the Agent's rejection of malformed explicit histograms:
-    // https://github.com/DataDog/datadog-agent/blob/087bbbe6d66864dbc8374ed2c66f71f3c1259c36/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L348-L352
-    fn map_malformed_histogram(mode: HistogramMode, bucket_counts: Vec<u64>, explicit_bounds: Vec<f64>) -> Vec<Event> {
         let metrics = Metrics::for_tests();
-        let mut translator = OtlpMetricsTranslator::for_tests();
+        let mut translator = translator_with_aggregations(&recorder);
         translator.config.hist_mode = mode;
-        let context = TranslationContext {
-            resource_attributes: &[],
-            metrics: &metrics,
-        };
-        let dims = Dimensions {
-            name: "malformed.histogram".to_string(),
-            ..Default::default()
-        };
-        let point = OtlpHistogramDataPoint {
-            count: 1,
-            sum: Some(0.5),
-            bucket_counts,
-            explicit_bounds,
+        let events = run_histogram(&mut translator, "malformed.histogram", points, true, &metrics);
+        (events, histogram_conversion_drops(&recorder))
+    }
+
+    /// The names of the events, with `(sketch)` after the name of a distribution.
+    fn event_names(events: &[Event]) -> Vec<String> {
+        events
+            .iter()
+            .map(|event| {
+                let metric = event.try_as_metric().expect("event should be a metric");
+                match metric.values() {
+                    MetricValues::Distribution(_) => format!("{} (sketch)", metric.context().name()),
+                    _ => metric.context().name().to_string(),
+                }
+            })
+            .collect()
+    }
+
+    const AGGREGATIONS: [&str; 4] = [
+        "malformed.histogram.count",
+        "malformed.histogram.sum",
+        "malformed.histogram.min",
+        "malformed.histogram.max",
+    ];
+
+    // The Agent emits the aggregations of a point before it reads the buckets, and checks the length of the buckets only
+    // in the modes that read them:
+    // https://github.com/DataDog/datadog-agent/blob/256236cec94fa81bcb902de3e559f3c33b094db8/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L133-L162
+    //
+    // On a length mismatch, the Agent fails the export of the whole batch. ADP drops only the buckets or the sketch of
+    // the point, and counts the drop. A bucket array that is too long once made ADP index past the bounds.
+    #[test]
+    fn mismatched_bucket_and_bound_lengths_keep_the_aggregations_and_drop_only_the_buckets() {
+        let shapes = [(vec![1, 2], vec![1.0, 10.0]), (vec![1, 2, 3, 4], vec![1.0])];
+        let modes = [
+            (HistogramMode::NoBuckets, 0),
+            (HistogramMode::Counters, 1),
+            (HistogramMode::Distributions, 1),
+        ];
+        for (bucket_counts, explicit_bounds) in shapes {
+            for (mode, drops) in modes {
+                let point = OtlpHistogramDataPoint {
+                    count: 3,
+                    sum: Some(12.0),
+                    min: Some(0.5),
+                    max: Some(20.0),
+                    bucket_counts: bucket_counts.clone(),
+                    explicit_bounds: explicit_bounds.clone(),
+                    time_unix_nano: nanos_from_seconds(1),
+                    ..Default::default()
+                };
+                let (events, dropped) = map_delta_point(mode, vec![point]);
+
+                let context = format!("{mode:?} with {bucket_counts:?} and {explicit_bounds:?}");
+                assert_eq!(event_names(&events), AGGREGATIONS, "{context}");
+                assert_eq!(scalar_value(metric_by_name(&events, AGGREGATIONS[0])), 3.0, "{context}");
+                assert_eq!(
+                    scalar_value(metric_by_name(&events, AGGREGATIONS[1])),
+                    12.0,
+                    "{context}"
+                );
+                assert_eq!(dropped, drops, "{context}");
+            }
+        }
+    }
+
+    // A point without bucket counts is bucketless in every mode, whatever its bounds. The Agent builds the sketch of
+    // such a point from its count, and ignores its bounds:
+    // https://github.com/DataDog/datadog-agent/blob/256236cec94fa81bcb902de3e559f3c33b094db8/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L371-L389
+    #[test]
+    fn empty_bucket_counts_with_bounds_are_bucketless_in_every_mode() {
+        for mode in [
+            HistogramMode::NoBuckets,
+            HistogramMode::Counters,
+            HistogramMode::Distributions,
+        ] {
+            let point = OtlpHistogramDataPoint {
+                count: 4,
+                sum: Some(9.0),
+                min: Some(1.0),
+                max: Some(8.0),
+                bucket_counts: vec![],
+                explicit_bounds: vec![1.0, 10.0],
+                time_unix_nano: nanos_from_seconds(1),
+                ..Default::default()
+            };
+            let (events, dropped) = map_delta_point(mode, vec![point]);
+
+            let mut expected = AGGREGATIONS.map(String::from).to_vec();
+            if mode == HistogramMode::Distributions {
+                expected.push("malformed.histogram (sketch)".to_string());
+                let sketch = distribution_sketch(events.last().unwrap().try_as_metric().unwrap());
+                assert_eq!(sketch.count(), 4);
+                assert_eq!(sketch.sum(), Some(9.0));
+                assert_eq!((sketch.min(), sketch.max()), (Some(1.0), Some(8.0)));
+            }
+            assert_eq!(event_names(&events), expected, "{mode:?}");
+            assert_eq!(dropped, 0, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_malformed_point_does_not_drop_the_sketch_of_a_valid_sibling() {
+        let malformed = OtlpHistogramDataPoint {
+            count: 3,
+            sum: Some(12.0),
+            bucket_counts: vec![1, 2],
+            explicit_bounds: vec![1.0, 10.0],
             time_unix_nano: nanos_from_seconds(1),
             ..Default::default()
         };
-
-        translator.map_histogram_metrics(dims, vec![point], true, &context)
-    }
-
-    #[test]
-    fn mismatched_bucket_and_bound_lengths_emit_no_distribution() {
-        assert!(map_malformed_histogram(HistogramMode::Distributions, vec![1], vec![1.0, 2.0]).is_empty());
-    }
-
-    #[test]
-    fn mismatched_bucket_and_bound_lengths_emit_no_bucket_counters() {
-        assert!(map_malformed_histogram(HistogramMode::Counters, vec![1], vec![1.0, 2.0]).is_empty());
-    }
-
-    #[test]
-    fn empty_bucket_counts_with_bounds_emit_no_distribution() {
-        assert!(map_malformed_histogram(HistogramMode::Distributions, vec![], vec![1.0]).is_empty());
-    }
-
-    #[test]
-    fn malformed_cumulative_histogram_does_not_update_aggregation_caches() {
-        let metrics = Metrics::for_tests();
-        let context = TranslationContext {
-            resource_attributes: &[],
-            metrics: &metrics,
-        };
-        let dims = Dimensions {
-            name: "malformed.histogram".to_string(),
+        let valid = OtlpHistogramDataPoint {
+            count: 7,
+            sum: Some(30.0),
+            bucket_counts: vec![1, 2, 4],
+            explicit_bounds: vec![1.0, 10.0],
+            time_unix_nano: nanos_from_seconds(2),
             ..Default::default()
         };
+        let (events, dropped) = map_delta_point(HistogramMode::Distributions, vec![malformed, valid]);
+
+        assert_eq!(
+            event_names(&events),
+            [
+                "malformed.histogram.count",
+                "malformed.histogram.sum",
+                "malformed.histogram.count",
+                "malformed.histogram.sum",
+                "malformed.histogram (sketch)",
+            ]
+        );
+        let sketch = distribution_sketch(events.last().unwrap().try_as_metric().unwrap());
+        assert_eq!(sketch.count(), 7);
+        assert_eq!(sketch.sum(), Some(30.0));
+        assert_eq!(dropped, 1);
+    }
+
+    // The length check runs when the translator reads the buckets, after the aggregations. A malformed point updates
+    // the caches of the count and the sum, and leaves the caches of the buckets alone.
+    #[test]
+    fn malformed_cumulative_histogram_updates_aggregation_caches_and_not_bucket_caches() {
+        let metrics = Metrics::for_tests();
         let mut translator = OtlpMetricsTranslator::for_tests();
         translator.config.hist_mode = HistogramMode::Counters;
         translator.config.send_histogram_aggregations = true;
@@ -435,8 +540,53 @@ mod tests {
             ..Default::default()
         };
 
-        let events = translator.map_histogram_metrics(dims, vec![malformed, valid], false, &context);
-        assert!(events.is_empty());
+        let events = run_histogram(
+            &mut translator,
+            "malformed.histogram",
+            vec![malformed, valid],
+            false,
+            &metrics,
+        );
+
+        // The buckets of the valid point are the first that the translator sees, so they have no difference.
+        assert_eq!(event_names(&events), AGGREGATIONS[..2]);
+        assert_eq!(scalar_value(metric_by_name(&events, AGGREGATIONS[0])), 7.0);
+        assert_eq!(scalar_value(metric_by_name(&events, AGGREGATIONS[1])), 12.0);
+    }
+
+    // When the minimum of the sketch is larger than its maximum, the Agent keeps the point's minimum if the sketch uses
+    // it, and the maximum otherwise:
+    // https://github.com/DataDog/datadog-agent/blob/256236cec94fa81bcb902de3e559f3c33b094db8/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L503-L510
+    #[test]
+    fn a_sketch_minimum_above_its_maximum_collapses_like_the_agent() {
+        let (inf, neg_inf) = (f64::INFINITY, f64::NEG_INFINITY);
+        let cases = [
+            // (min, max, sketch min and max)
+            (Some(5.0), Some(2.0), 5.0),
+            // The buckets give the minimum 1, above the point's maximum.
+            (None, Some(0.5), 0.5),
+            (Some(inf), Some(neg_inf), inf),
+        ];
+        for (min, max, expected) in cases {
+            let point = OtlpHistogramDataPoint {
+                count: 2,
+                sum: Some(7.0),
+                min,
+                max,
+                bucket_counts: vec![0, 2, 0],
+                explicit_bounds: vec![1.0, 10.0],
+                time_unix_nano: nanos_from_seconds(1),
+                ..Default::default()
+            };
+            let (events, _) = map_delta_point(HistogramMode::Distributions, vec![point]);
+
+            let sketch = distribution_sketch(metric_by_name(&events, "malformed.histogram"));
+            assert_eq!(
+                (sketch.min(), sketch.max()),
+                (Some(expected), Some(expected)),
+                "{min:?} and {max:?}"
+            );
+        }
     }
 
     #[track_caller]

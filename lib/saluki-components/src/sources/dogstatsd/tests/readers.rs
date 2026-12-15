@@ -5,6 +5,8 @@ use std::{future::Future, io, sync::Arc, time::Duration};
 use saluki_common::sync::work_queue::{self, WorkQueueReceiver};
 #[cfg(target_os = "linux")]
 use saluki_env::workload::providers::TestWorkloadProvider;
+#[cfg(target_os = "linux")]
+use saluki_io::net::listener::Listener;
 #[cfg(unix)]
 use saluki_io::net::Stream;
 #[cfg(unix)]
@@ -16,6 +18,8 @@ use tokio::{
 };
 
 use super::*;
+#[cfg(target_os = "linux")]
+use crate::common::datadog::dogstatsd::CapturedTaggerHandle;
 use crate::sources::dogstatsd::should_drop_oversized_named_pipe_frame;
 #[cfg(unix)]
 use crate::sources::dogstatsd::{
@@ -23,8 +27,7 @@ use crate::sources::dogstatsd::{
 };
 #[cfg(target_os = "linux")]
 use crate::sources::dogstatsd::{
-    handle_metric_packet, CapturedTaggerHandle, DogStatsDOriginTagResolver, Listener, OriginEnrichmentConfiguration,
-    ProcessOrigin,
+    handle_metric_packet, DogStatsDOriginTagResolver, OriginEnrichmentConfiguration, ProcessOrigin,
 };
 
 #[cfg(unix)]
@@ -161,8 +164,11 @@ async fn uds_datagram_reader_pins_origin_before_decode() {
         origin_detection_uds: true,
         ..OriginEnrichmentConfiguration::for_test()
     };
-    let origin_resolver =
-        DogStatsDOriginTagResolver::new(origin_config, Arc::new(workload_provider), CapturedTaggerHandle::new());
+    let origin_resolver = DogStatsDOriginTagResolver::new(
+        origin_config,
+        Arc::new(workload_provider),
+        CapturedTaggerHandle::default(),
+    );
     let mut context_resolvers = ContextResolvers::for_tests(true, Some(origin_resolver));
     let metric = handle_metric_packet(
         parse_metric(b"test.metric:1|c"),

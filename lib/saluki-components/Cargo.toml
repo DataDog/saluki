@@ -104,17 +104,19 @@ uuid = { workspace = true, features = ["std", "v7"] }
 zstd = { workspace = true }
 
 [dev-dependencies]
-async-compression = { workspace = true, features = ["gzip", "tokio"] }
+async-compression = { workspace = true, features = ["gzip", "lz4", "tokio", "zlib", "zstd"] }
 axum = { workspace = true, features = ["http2"] }
 criterion = { workspace = true }
 datadog-agent-apm = { workspace = true, features = ["test-util"] }
 datadog-agent-event-platform = { workspace = true }
+libtest-mimic = { workspace = true }
 proptest = { workspace = true }
 saluki-config = { workspace = true, features = ["test-util"] }
 saluki-core = { workspace = true, features = ["test-util"] }
 saluki-env = { workspace = true, features = ["test-util"] }
 saluki-metrics = { workspace = true, features = ["test"] }
 saluki-tls = { workspace = true, features = ["test-util"] }
+snap = { workspace = true }
 stele = { workspace = true }
 tempfile = { workspace = true }
 test-strategy = { workspace = true }
@@ -130,6 +132,8 @@ dhat = { workspace = true }
 name = "dd_trace_normalizer"
 harness = false
 
+# `libtest-mimic` gives the test binary the test runner arguments of libtest, so that cargo-nextest can list and run
+# it.
 [[test]]
 name = "dd_trace_normalizer_allocations"
 path = "tests/dd_trace_normalizer_allocations.rs"

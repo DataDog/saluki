@@ -54,91 +54,36 @@ procedure:
         count: 2
         timeout: 2m
   # `compare` reads each intake once, so it runs only after both intakes hold the two gauges.
-  #
-  # The Agent sends `kube_cluster_name:otlpaws-prod`, the RFC 1123 form of `cluster_name`. ADP sends that tag and also
-  # the name as written, so the series of the two sides have different tags. `compare` pins that gap for each series,
-  # and the exact tags of each side are checked below. The tags name no host, so an empty intake cannot pass.
   - step: compare
     telemetry: metrics
     comparison: intake-adp
     baseline: intake-agent
+    # The fallback gauge must arrive without a host. The minimum series count rules out an empty intake, and the exact
+    # tags show that both gauges carry the deployment tags, with `kube_cluster_name` in its RFC 1123 form.
     metrics:
       min_series: 2
-      known_differences:
-        - gap: gap/otlp-eks-raw-cluster-name
-          issue: 3692
-          names: [otlpaws.fallback, otlpaws.explicit]
-          difference: {missing: {baseline: 1}}
-          reason: >-
-            The Agent sends `kube_cluster_name:otlpaws-prod`. ADP sends that tag and the name as written, so
-            the series of the Agent has no counterpart at ADP.
-        - gap: gap/otlp-eks-raw-cluster-name
-          issue: 3692
-          names: [otlpaws.fallback, otlpaws.explicit]
-          difference: {extra: {comparison: 1}}
-          reason: >-
-            ADP sends `kube_cluster_name:otlpaws-prod` and `kube_cluster_name:otlpaws_prod`. The Agent sends
-            only the first, so the series of ADP has no counterpart at the Agent.
-  - parallel:
-      - step: intake_has_metric
-        on: intake-agent
-        name: otlpaws.fallback
-        metric_type: gauge
-        value: 1
-        tags_match: exact
-        tags:
-          - eks_fargate_node:otlpaws-fargate-ip-10-231-84-17
-          - instrumentation_scope:n/a
-          - instrumentation_scope_version:n/a
-          - kube_cluster_name:otlpaws-prod
-          - kube_distribution:eks
-          - otlpaws_team:eks
-        timeout: 1m
-      # The resource that names a host keeps it in a sidecar.
-      - step: intake_has_metric
-        on: intake-agent
-        name: otlpaws.explicit
-        metric_type: gauge
-        value: 1
-        tags_match: exact
-        tags:
-          - eks_fargate_node:otlpaws-fargate-ip-10-231-84-17
-          - host:otlpaws-explicit-host
-          - instrumentation_scope:n/a
-          - instrumentation_scope_version:n/a
-          - kube_cluster_name:otlpaws-prod
-          - kube_distribution:eks
-          - otlpaws_team:eks
-        timeout: 1m
-      # ADP also sends the cluster name as written (#3692). Remove the raw tag when the gap closes.
-      - step: intake_has_metric
-        on: intake-adp
-        name: otlpaws.fallback
-        metric_type: gauge
-        value: 1
-        tags_match: exact
-        tags:
-          - eks_fargate_node:otlpaws-fargate-ip-10-231-84-17
-          - instrumentation_scope:n/a
-          - instrumentation_scope_version:n/a
-          - kube_cluster_name:otlpaws-prod
-          - kube_cluster_name:otlpaws_prod
-          - kube_distribution:eks
-          - otlpaws_team:eks
-        timeout: 1m
-      - step: intake_has_metric
-        on: intake-adp
-        name: otlpaws.explicit
-        metric_type: gauge
-        value: 1
-        tags_match: exact
-        tags:
-          - eks_fargate_node:otlpaws-fargate-ip-10-231-84-17
-          - host:otlpaws-explicit-host
-          - instrumentation_scope:n/a
-          - instrumentation_scope_version:n/a
-          - kube_cluster_name:otlpaws-prod
-          - kube_cluster_name:otlpaws_prod
-          - kube_distribution:eks
-          - otlpaws_team:eks
-        timeout: 1m
+      series:
+        - name: otlpaws.fallback
+          metric_type: gauge
+          value: 1
+          tags_match: exact
+          tags:
+            - eks_fargate_node:otlpaws-fargate-ip-10-231-84-17
+            - instrumentation_scope:n/a
+            - instrumentation_scope_version:n/a
+            - kube_cluster_name:otlpaws-prod
+            - kube_distribution:eks
+            - otlpaws_team:eks
+        # The resource that names a host keeps it in a sidecar.
+        - name: otlpaws.explicit
+          metric_type: gauge
+          value: 1
+          tags_match: exact
+          tags:
+            - eks_fargate_node:otlpaws-fargate-ip-10-231-84-17
+            - host:otlpaws-explicit-host
+            - instrumentation_scope:n/a
+            - instrumentation_scope_version:n/a
+            - kube_cluster_name:otlpaws-prod
+            - kube_distribution:eks
+            - otlpaws_team:eks

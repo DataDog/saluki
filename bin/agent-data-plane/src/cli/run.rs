@@ -46,15 +46,18 @@ use saluki_components::{
     transforms::{
         aggregate_context_snapshot_channel, AggregateConfiguration, AutoscalingFailoverGatewayConfiguration,
         ChainedConfiguration, DatadogTraceNormalizerConfiguration, DogStatsDMapperConfiguration,
-        DogStatsDMapperProfile, DogStatsDMetricMapping, HistogramConfiguration, HostEnrichmentConfiguration,
-        LogsProcessingRulesConfiguration, ServiceRates, TraceObfuscationConfiguration,
+        HistogramConfiguration, HostEnrichmentConfiguration, LogsProcessingRulesConfiguration, ServiceRates,
+        TraceObfuscationConfiguration,
     },
 };
 use saluki_core::{
     runtime::Supervisor,
     topology::{EdgeCondition, TopologyBlueprint},
 };
-use saluki_env::{features, EnvironmentProvider as _, HostProvider as _};
+use saluki_env::{
+    features::{self, Feature, FeatureDetector},
+    EnvironmentProvider as _, HostProvider as _,
+};
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use saluki_io::net::ListenAddress;
 use stringtheory::MetaString;
@@ -63,11 +66,12 @@ use tracing::{debug, error, info, warn};
 use crate::{
     component_inputs::{
         apm_source_configuration, apm_stats_configuration, container_tags_buffer, datadog_metrics_configuration,
-        forwarder_configuration, logs_processing_rules, metric_mirroring, metric_name_filter, mrf_configuration,
-        obfuscation_configuration, origin_tag_cardinality, otlp_context_settings, otlp_debug_verbosity,
-        otlp_logs_settings, otlp_metrics_settings, otlp_receiver, otlp_traces_settings, ottl_error_mode,
-        resolve_static_tags, tag_filter_entries, tag_value_allowlist, trace_configuration, trace_sampler_configuration,
-        trace_tag_replacer_configuration, traces_forwarder_configuration,
+        dogstatsd_mapper_profiles, forwarder_configuration, logs_processing_rules, logs_tag_filters, metric_mirroring,
+        metric_name_filter, mrf_configuration, obfuscation_configuration, origin_tag_cardinality,
+        otlp_context_settings, otlp_debug_verbosity, otlp_logs_settings, otlp_metrics_settings, otlp_receiver,
+        otlp_traces_settings, ottl_error_mode, resolve_static_tags, tag_filter_entries, tag_value_allowlist,
+        trace_configuration, trace_sampler_configuration, trace_tag_replacer_configuration,
+        traces_forwarder_configuration, EcsEnvironment,
     },
     components::{
         apm_onboarding::ApmOnboardingConfiguration, dogstatsd_no_agg_split::DogStatsDNoAggSplitConfiguration,
@@ -553,7 +557,8 @@ async fn add_baseline_logs_pipeline_to_blueprint(
 
     // Create the back half of the logs processing pipeline.
     //
-    // Like the Agent's logs processor, the encoder sends a log without a hostname with the Agent's hostname.
+    // Like the Agent's logs processor, the encoder sends a log without a hostname with the Agent's hostname, and
+    // leaves out the tags that the tag filters remove.
     let default_hostname = env_provider
         .host()
         .get_hostname()
@@ -563,7 +568,8 @@ async fn add_baseline_logs_pipeline_to_blueprint(
     // TODO(#3001): pass `shared.metrics_encoding.flush_timeout`; the default preserves existing behavior.
     let dd_logs_config = BufferedIncrementalConfiguration::new(
         DatadogLogsConfiguration::new(&compression.compressor_kind, compression.effective_zstd_level())
-            .with_default_hostname(default_hostname),
+            .with_default_hostname(default_hostname)
+            .with_tag_filters(logs_tag_filters(logs)),
         DEFAULT_ENCODER_FLUSH_TIMEOUT,
     );
 
@@ -649,9 +655,21 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     // The trace encoder and the stats transform look up container tags to fill in missing version data. Stats also
     // carry those tags as infra tags.
     let workload_provider = Arc::new(env_provider.workload().clone());
-    let mut dd_traces_config = trace_configuration(&config.domains.traces, &config.shared, agent_env.clone())
-        .with_environment_provider(env_provider.clone())
-        .await?;
+    // The trace sampler and the trace encoder follow the same remote sampling configuration.
+    let trace_sampling = trace_sampling.unwrap_or_default();
+    // The Azure App Services extension adds function tags to trace payloads, and makes the span-derived primary tags
+    // apply.
+    let azure_app_services_extension = FeatureDetector::for_feature(None, Feature::AzureAppServicesExtension)
+        .is_feature_available(Feature::AzureAppServicesExtension);
+    let mut dd_traces_config = trace_configuration(
+        &config.domains.traces,
+        &config.shared,
+        agent_env.clone(),
+        trace_sampling.clone(),
+        azure_app_services_extension,
+    )
+    .with_environment_provider(env_provider.clone())
+    .await?;
     dd_traces_config.workload_provider = Some(workload_provider.clone());
     // The trace encoder and the stats transform share one buffer, so they share its cap and its deny list.
     let container_tags_buffer = container_tags_buffer(
@@ -662,12 +680,8 @@ async fn add_baseline_traces_pipeline_to_blueprint(
         config.shared.static_tags.eks_fargate,
     );
     dd_traces_config.container_tags_buffer = container_tags_buffer.clone();
-    let mut trace_sampler_config = trace_sampler_configuration(
-        &config.domains.traces,
-        agent_env.clone(),
-        trace_sampling.unwrap_or_default(),
-        service_rates,
-    );
+    let mut trace_sampler_config =
+        trace_sampler_configuration(&config.domains.traces, agent_env.clone(), trace_sampling, service_rates);
     // The sampler's telemetry carries the Agent's hostname, as the trace-agent's metrics do.
     trace_sampler_config.default_hostname = Some(
         env_provider
@@ -690,10 +704,14 @@ async fn add_baseline_traces_pipeline_to_blueprint(
         .with_transform_builder("trace_tag_replacer", trace_tag_replacer_config);
     let apm_onboarding_config =
         ChainedConfiguration::default().with_transform_builder("apm_onboarding", ApmOnboardingConfiguration);
-    let mut apm_stats_transform_config =
-        apm_stats_configuration(&config.domains.traces, agent_env.clone(), semantic_registry)
-            .with_environment_provider(env_provider.clone())
-            .await?;
+    let mut apm_stats_transform_config = apm_stats_configuration(
+        &config.domains.traces,
+        agent_env.clone(),
+        semantic_registry,
+        azure_app_services_extension,
+    )
+    .with_environment_provider(env_provider.clone())
+    .await?;
     apm_stats_transform_config.workload_provider = Some(workload_provider);
     apm_stats_transform_config.container_tags_buffer = container_tags_buffer;
     let dd_apm_stats_encoder = DatadogApmStatsEncoderConfiguration::new(agent_env)
@@ -744,11 +762,10 @@ fn dogstatsd_capture_path(capture_path: &Path, run_path: &Option<PathBuf>) -> Pa
 
 /// Builds the DogStatsD source configuration from the typed model and the running environment.
 ///
-/// The caller creates `capture_control` and `replay_control` so that it keeps the handles the source binds to, which is
-/// how the capture and replay API surfaces reach the running source.
+/// The configuration carries the capture and replay control handles, which the caller clones to serve the capture
+/// and replay APIs.
 fn dogstatsd_source_configuration(
     config: &SalukiConfiguration, env_provider: &RemoteAgentEnvironmentProvider, default_hostname: MetaString,
-    capture_control: DogStatsDCaptureControl, replay_control: DogStatsDReplayControl,
 ) -> DogStatsDConfiguration {
     let dogstatsd = &config.domains.dogstatsd;
     let listeners = &dogstatsd.listeners;
@@ -759,8 +776,10 @@ fn dogstatsd_source_configuration(
     additional_tags.extend(resolve_static_tags(
         &config.shared.static_tags,
         &config.shared.tags,
-        features::is_ecs_fargate(),
+        EcsEnvironment::detect(),
     ));
+
+    let workload_provider = Arc::new(env_provider.workload().clone());
 
     DogStatsDConfiguration {
         default_hostname,
@@ -816,12 +835,14 @@ fn dogstatsd_source_configuration(
             origin_detection_client: origin.detection_client,
         },
         origin_telemetry_enabled: dogstatsd.telemetry.origin_breakdown,
-        workload_provider: Some(Arc::new(env_provider.workload().clone())),
+        workload_provider: Some(workload_provider.clone()),
         additional_tags,
-        capture_path: dogstatsd_capture_path(&listeners.capture_path, &config.shared.run_path),
-        capture_depth: listeners.capture_depth,
-        capture_control,
-        replay_control,
+        capture_control: DogStatsDCaptureControl::with_workload_provider(
+            dogstatsd_capture_path(&listeners.capture_path, &config.shared.run_path),
+            listeners.capture_depth,
+            Some(workload_provider),
+        ),
+        replay_control: DogStatsDReplayControl::new(),
     }
 }
 
@@ -870,15 +891,7 @@ async fn add_dsd_pipeline_to_blueprint(
         .await
         .error_context("Failed to get default hostname for DogStatsD source.")?;
     let typed = config_system.config();
-    let dsd_capture_control = DogStatsDCaptureControl::default();
-    let dsd_replay_control = DogStatsDReplayControl::default();
-    let dsd_config = dogstatsd_source_configuration(
-        &typed,
-        env_provider,
-        default_hostname.into(),
-        dsd_capture_control.clone(),
-        dsd_replay_control.clone(),
-    );
+    let dsd_config = dogstatsd_source_configuration(&typed, env_provider, default_hostname.into());
     let prefix_filter = &typed.domains.dogstatsd.prefix_filter;
     let dsd_prefix_filter_configuration = DogStatsDPrefixFilterConfiguration::new(
         prefix_filter.metric_namespace.clone(),
@@ -888,24 +901,7 @@ async fn add_dsd_pipeline_to_blueprint(
             .map(metric_name_filter),
     );
     let mapper = &typed.domains.dogstatsd.mapper;
-    let mapper_profiles = mapper
-        .profiles
-        .iter()
-        .map(|profile| DogStatsDMapperProfile {
-            name: profile.name.clone(),
-            prefix: profile.prefix.clone(),
-            mappings: profile
-                .mappings
-                .iter()
-                .map(|mapping| DogStatsDMetricMapping {
-                    metric_match: mapping.metric_match.clone(),
-                    match_type: mapping.match_type.clone(),
-                    name: mapping.name.clone(),
-                    tags: mapping.tags.clone(),
-                })
-                .collect(),
-        })
-        .collect();
+    let mapper_profiles = dogstatsd_mapper_profiles(mapper);
     let dsd_mapper_config =
         DogStatsDMapperConfiguration::new(mapper.string_interner_size_bytes, mapper.cache_size, mapper_profiles);
     let dsd_enrich_config =
@@ -976,8 +972,8 @@ async fn add_dsd_pipeline_to_blueprint(
 
     let stats_api_handler = dsd_stats_config.api_handler();
     let dsd_stats_collection_active = dsd_stats_config.collection_active();
-    let capture_api_handler = DogStatsDCaptureAPIHandler::new(dsd_capture_control);
-    let replay_api_handler = DogStatsDReplayAPIHandler::new(dsd_replay_control);
+    let capture_api_handler = DogStatsDCaptureAPIHandler::new(dsd_config.capture_control.clone());
+    let replay_api_handler = DogStatsDReplayAPIHandler::new(dsd_config.replay_control.clone());
     let context_dump_api_handler = DogStatsDContextDumpAPIHandler::new(
         vec![dsd_context_snapshot_handle],
         typed.shared.run_path.clone().unwrap_or_default(),
@@ -1163,7 +1159,7 @@ async fn add_otlp_pipeline_to_blueprint(
     let static_tags = resolve_static_tags(
         &config.shared.static_tags,
         &config.shared.tags,
-        features::is_ecs_fargate(),
+        EcsEnvironment::detect(),
     );
     let otlp_config = OtlpConfiguration {
         default_hostname: default_hostname.into(),

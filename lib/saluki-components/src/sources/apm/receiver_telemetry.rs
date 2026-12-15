@@ -160,8 +160,12 @@ pub(super) struct TagStats {
 }
 
 impl TagStats {
+    /// Counts `count` traces dropped for `reason`.
+    ///
+    /// The client sets the count, so the total saturates rather than overflows.
     pub(super) fn drop_traces(&mut self, reason: DropReason, count: i64) {
-        self.traces_dropped[reason as usize] += count;
+        let dropped = &mut self.traces_dropped[reason as usize];
+        *dropped = dropped.saturating_add(count);
     }
 
     /// Records the time a payload took to be served, under `success:true` or `success:false`.
