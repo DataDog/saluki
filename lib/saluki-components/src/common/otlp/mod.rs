@@ -1359,9 +1359,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn http_unsupported_media_type_gets_415_without_reaching_the_handler() {
+    async fn http_unsupported_media_type_gets_415_before_the_body_is_read() {
         let handler = RecordingHandler::default();
         let router = TestServers::configuration()
+            .with_http_max_request_body_size(64)
             .http_router(
                 Arc::new(handler.clone()),
                 MemoryLimiter::noop(),
@@ -1369,13 +1370,16 @@ mod tests {
             )
             .expect("router should build");
 
+        // The body is over the limit and isn't gzip, so reading or decoding it would answer 400.
+        let cases = [
+            vec![],
+            vec![("content-type", "text/plain")],
+            vec![("content-type", "application/protobuf")],
+            vec![("content-type", "text/plain"), ("content-encoding", "gzip")],
+        ];
         for signal in Signal::ALL {
-            for headers in [
-                vec![],
-                vec![("content-type", "text/plain")],
-                vec![("content-type", "application/protobuf")],
-            ] {
-                let (status, response_headers, body) = post_through(&router, signal, &headers, b"{}".to_vec()).await;
+            for headers in &cases {
+                let (status, response_headers, body) = post_through(&router, signal, headers, vec![0; 65]).await;
                 assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{signal:?}, {headers:?}");
                 assert_eq!(
                     response_headers[header::CONTENT_TYPE],

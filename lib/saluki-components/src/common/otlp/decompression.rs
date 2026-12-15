@@ -164,8 +164,9 @@ fn zstd_window_log_max(limit: usize) -> u32 {
 /// request with an encoding that the server doesn't decode, a body that doesn't decode, or a body over the limit gets
 /// `400` and a `google.rpc.Status` of `InvalidArgument`, as the Collector's OTLP receiver answers it.
 ///
-/// The middleware runs before the content type is checked, so it answers a request of any content type. Like the
-/// Collector, it writes the status as protobuf for a protobuf request, and as JSON for any other request.
+/// A request whose content type is not an OTLP encoding goes to the handler unread, and the handler answers it with
+/// `415`. An unsupported `Content-Encoding` still gets `400` first, whatever the content type. Like the Collector, the
+/// middleware writes the status as protobuf for a protobuf request, and as JSON for any other request.
 #[derive(Clone)]
 pub(super) struct Decompression {
     limit: usize,
@@ -185,26 +186,34 @@ impl Decompression {
 
     /// Reads and decodes the body of `request`, and passes the request with the result to `next`.
     ///
-    /// Only POST requests are read. Any other method goes straight to the router, which answers 405 like the Collector
-    /// does, without reading or decoding the body.
+    /// Only POST requests with an OTLP content type are read. Any other request goes straight to the router, without
+    /// reading or decoding the body: the router answers another method with 405, and the handler answers another
+    /// content type with 415, as the Collector does.
     pub(super) async fn run(State(decompression): State<Self>, request: Request, next: Next) -> Response {
         if request.method() != Method::POST {
             return next.run(request).await;
         }
-        let encoding = BodyEncoding::from_headers(request.headers()).unwrap_or(BodyEncoding::Json);
-        match decompression.decode_request(request).await {
+        let body_encoding = BodyEncoding::from_headers(request.headers());
+        let result = match Encoding::from_headers(request.headers()) {
+            Ok(_) if body_encoding.is_none() => return next.run(request).await,
+            Ok(encoding) => decompression.decode_request(request, encoding).await,
+            Err(error) => Err(error),
+        };
+        match result {
             Ok(request) => next.run(request).await,
             Err(error) => {
                 decompression.metrics.errors_bad_request().increment(1);
                 debug!(%error, "Rejected an OTLP/HTTP request body.");
-                encoding.status(StatusCode::BAD_REQUEST, Code::InvalidArgument, error.to_string())
+                body_encoding.unwrap_or(BodyEncoding::Json).status(
+                    StatusCode::BAD_REQUEST,
+                    Code::InvalidArgument,
+                    error.to_string(),
+                )
             }
         }
     }
 
-    async fn decode_request(&self, request: Request) -> Result<Request, DecodeError> {
-        let encoding = Encoding::from_headers(request.headers())?;
-
+    async fn decode_request(&self, request: Request, encoding: Option<Encoding>) -> Result<Request, DecodeError> {
         self.memory_limiter.wait_for_capacity().await;
 
         let (mut parts, body) = request.into_parts();
