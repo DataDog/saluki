@@ -135,6 +135,7 @@ pub(crate) fn otlp_traces_settings(
         disable_operation_and_resource_name_logic_v2: features
             .contains(&ApmFeature::DisableOperationAndResourceNameLogicV2),
         disable_receive_resource_spans_v2: features.contains(&ApmFeature::DisableReceiveResourceSpansV2),
+        disable_otlp_container_tags_v2: features.contains(&ApmFeature::DisableOtlpContainerTagsV2),
         disable_otel_scope_convention: features.contains(&ApmFeature::DisableOtelScopeConvention),
         agent_env,
     }
@@ -445,6 +446,7 @@ mod tests {
                 span_name_remappings: HashMap::from([("old.name".to_string(), "new.name".to_string())]),
                 disable_operation_and_resource_name_logic_v2: false,
                 disable_receive_resource_spans_v2: false,
+                disable_otlp_container_tags_v2: false,
                 disable_otel_scope_convention: false,
                 agent_env: AgentEnv::resolve(Some("staging"), None, &[], &[]),
             },
@@ -461,21 +463,26 @@ mod tests {
                 settings.disable_operation_and_resource_name_logic_v2,
                 settings.disable_receive_resource_spans_v2,
                 settings.disable_otel_scope_convention,
+                settings.disable_otlp_container_tags_v2,
             )
         };
 
-        assert_eq!(settings(&[ApmFeature::TableNames]), (false, false, false));
+        assert_eq!(settings(&[ApmFeature::TableNames]), (false, false, false, false));
         assert_eq!(
             settings(&[ApmFeature::DisableOperationAndResourceNameLogicV2]),
-            (true, false, false)
+            (true, false, false, false)
         );
         assert_eq!(
             settings(&[ApmFeature::DisableReceiveResourceSpansV2]),
-            (false, true, false)
+            (false, true, false, false)
         );
         assert_eq!(
             settings(&[ApmFeature::DisableOtelScopeConvention]),
-            (false, false, true)
+            (false, false, true, false)
+        );
+        assert_eq!(
+            settings(&[ApmFeature::DisableOtlpContainerTagsV2]),
+            (false, false, false, true)
         );
     }
 

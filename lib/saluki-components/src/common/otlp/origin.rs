@@ -88,6 +88,13 @@ impl OtlpOriginTagResolver {
         self.resolve_ordered_tags(entity_ids, tag_cardinality).into_shared()
     }
 
+    /// Looks up the high-cardinality tags of a known container ID.
+    pub fn lookup_container_tags(&self, container_id: &MetaString) -> SharedTagSet {
+        self.workload_provider
+            .get_tags_for_entity(&EntityId::Container(container_id.clone()), OriginTagCardinality::High)
+            .unwrap_or_default()
+    }
+
     /// Resolves the tags of `entity_ids` in order, and then the global tags.
     ///
     /// Only the first tag with a key counts. A tag without a `:`, or with an empty key or value, doesn't count. The

@@ -123,6 +123,9 @@ pub struct SpanConversion {
     ///
     /// Only the V2 receive path emits them.
     pub emit_otel_scope: bool,
+
+    /// Whether custom container-tag attributes also reach span metadata.
+    pub keep_custom_container_tags: bool,
 }
 
 /// How operation and resource names are derived.
@@ -300,7 +303,13 @@ pub fn otel_span_to_dd_span(
     );
 
     for attribute in span_attributes {
-        map_attribute_generic(attribute, &mut attrs, interner, string_builder);
+        map_attribute_generic(
+            attribute,
+            &mut attrs,
+            interner,
+            string_builder,
+            conversion.keep_custom_container_tags,
+        );
     }
 
     if let Some(trace_id_hex) = trace_id_hex {
@@ -406,6 +415,7 @@ pub fn otel_span_to_dd_span(
                 &mut attrs,
                 interner,
                 string_builder,
+                conversion.keep_custom_container_tags,
             );
         }
     }
@@ -1669,70 +1679,27 @@ const SQL_DB_SYSTEMS: &[&str] = &[
 
 fn map_attribute_generic(
     attribute: &KeyValue, attrs: &mut FastHashMap<MetaString, AttributeValue>, interner: &GenericMapInterner,
-    string_builder: &mut StringBuilder<GenericMapInterner>,
+    string_builder: &mut StringBuilder<GenericMapInterner>, keep_custom_container_tags: bool,
 ) {
     if attribute.key.is_empty() {
         return;
     }
 
-    let Some(value) = attribute.value.as_ref().and_then(|wrapper| wrapper.value.as_ref()) else {
-        conditionally_map_otlp_attribute(
-            attribute.key.as_str(),
-            string_attribute_value(None, interner),
-            attrs,
-            interner,
-            string_builder,
-        );
-        return;
+    let value = match attribute.value.as_ref().and_then(|wrapper| wrapper.value.as_ref()) {
+        Some(OtlpValue::StringValue(s)) => AttributeValue::String(MetaString::from_interner(s.as_str(), interner)),
+        Some(OtlpValue::BoolValue(b)) => AttributeValue::Bool(*b),
+        Some(OtlpValue::IntValue(i)) => AttributeValue::Int(*i),
+        Some(OtlpValue::DoubleValue(d)) => AttributeValue::Float(*d),
+        value => string_attribute_value(value, interner),
     };
-
-    match value {
-        OtlpValue::StringValue(s) => {
-            conditionally_map_otlp_attribute(
-                attribute.key.as_str(),
-                AttributeValue::String(MetaString::from_interner(s.as_str(), interner)),
-                attrs,
-                interner,
-                string_builder,
-            );
-        }
-        OtlpValue::BoolValue(b) => {
-            conditionally_map_otlp_attribute(
-                attribute.key.as_str(),
-                AttributeValue::Bool(*b),
-                attrs,
-                interner,
-                string_builder,
-            );
-        }
-        OtlpValue::BytesValue(_) | OtlpValue::ArrayValue(_) | OtlpValue::KvlistValue(_) => {
-            conditionally_map_otlp_attribute(
-                attribute.key.as_str(),
-                string_attribute_value(Some(value), interner),
-                attrs,
-                interner,
-                string_builder,
-            );
-        }
-        OtlpValue::IntValue(i) => {
-            conditionally_map_otlp_attribute(
-                attribute.key.as_str(),
-                AttributeValue::Int(*i),
-                attrs,
-                interner,
-                string_builder,
-            );
-        }
-        OtlpValue::DoubleValue(d) => {
-            conditionally_map_otlp_attribute(
-                attribute.key.as_str(),
-                AttributeValue::Float(*d),
-                attrs,
-                interner,
-                string_builder,
-            );
-        }
-    }
+    conditionally_map_otlp_attribute(
+        &attribute.key,
+        value,
+        attrs,
+        interner,
+        string_builder,
+        keep_custom_container_tags,
+    );
 }
 
 /// Renders an OTLP value that has no numeric or boolean form in a span as a string attribute.
@@ -2124,8 +2091,10 @@ fn key_values_to_json_object(attributes: &[KeyValue]) -> Option<JsonMap<String, 
 fn conditionally_map_otlp_attribute(
     key: &str, value: AttributeValue, attrs: &mut FastHashMap<MetaString, AttributeValue>,
     interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
+    keep_custom_container_tags: bool,
 ) {
-    let Some(mapped_key) = get_dd_key_for_otlp_attribute(key, interner, string_builder) else {
+    let Some(mapped_key) = get_dd_key_for_otlp_attribute(key, interner, string_builder, keep_custom_container_tags)
+    else {
         return;
     };
     if attrs.contains_key(&mapped_key) {
@@ -2166,6 +2135,7 @@ fn conditionally_map_otlp_attribute(
 // based on the logic from the agent code https://github.com/DataDog/datadog-agent/blob/main/pkg/trace/transform/transform.go#L179
 fn get_dd_key_for_otlp_attribute(
     key: &str, interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
+    keep_custom_container_tags: bool,
 ) -> Option<MetaString> {
     if let Some(mapped) = HTTP_MAPPINGS.get(key) {
         return Some(MetaString::from_static(mapped));
@@ -2176,16 +2146,14 @@ fn get_dd_key_for_otlp_attribute(
         let _ = string_builder.push_str(header_suffix);
         return Some(string_builder.to_meta_string());
     }
-    if !is_datadog_apm_convention_key(key) {
+    if !is_datadog_apm_convention_key(key) && (keep_custom_container_tags || !is_custom_container_tag_key(key)) {
         return Some(MetaString::from_interner(key, interner));
     }
     None
 }
 
-// The span fields and the `datadog.container.tag.` custom container tags are handled elsewhere. Every other
-// `datadog.*` attribute, such as `datadog.container_tags` and `datadog.host.name`, is an ordinary tag.
 fn is_datadog_apm_convention_key(key: &str) -> bool {
-    matches!(key, "service.name" | "operation.name" | "resource.name" | "span.type") || is_custom_container_tag_key(key)
+    matches!(key, "service.name" | "operation.name" | "resource.name" | "span.type")
 }
 
 fn parse_bool(value: &str) -> Option<bool> {
@@ -2439,6 +2407,7 @@ mod tests {
             max_resource_len: 5000,
             naming: SpanNaming::V2,
             emit_otel_scope: true,
+            keep_custom_container_tags: false,
         }
     }
 
@@ -2576,7 +2545,7 @@ mod tests {
         let mut string_builder = StringBuilder::new().with_interner(interner.clone());
 
         let http_attr = kv_str("http.request.method", "GET");
-        map_attribute_generic(&http_attr, &mut attrs, &interner, &mut string_builder);
+        map_attribute_generic(&http_attr, &mut attrs, &interner, &mut string_builder, false);
         assert_eq!(
             attrs
                 .get("http.method")
@@ -2586,14 +2555,14 @@ mod tests {
         );
 
         let sampling_attr = kv_int("sampling.priority", 2);
-        map_attribute_generic(&sampling_attr, &mut attrs, &interner, &mut string_builder);
+        map_attribute_generic(&sampling_attr, &mut attrs, &interner, &mut string_builder, false);
         assert_eq!(
             attrs.get(SAMPLING_PRIORITY_METRIC_KEY).and_then(AttributeValue::as_f64),
             Some(2.0)
         );
 
         let analytics_attr = kv_bool(ANALYTICS_EVENT_KEY, true);
-        map_attribute_generic(&analytics_attr, &mut attrs, &interner, &mut string_builder);
+        map_attribute_generic(&analytics_attr, &mut attrs, &interner, &mut string_builder, false);
         assert_eq!(
             attrs
                 .get(EVENT_EXTRACTION_METRIC_KEY)
@@ -2602,7 +2571,7 @@ mod tests {
         );
 
         let dd_attr = kv_str("datadog.service", "svc");
-        map_attribute_generic(&dd_attr, &mut attrs, &interner, &mut string_builder);
+        map_attribute_generic(&dd_attr, &mut attrs, &interner, &mut string_builder, false);
         assert_eq!(
             attrs
                 .get("datadog.service")
@@ -2618,6 +2587,7 @@ mod tests {
             &mut attrs,
             &interner,
             &mut string_builder,
+            false,
         );
         assert!(!attrs.contains_key("datadog.container.tag.team"));
         map_attribute_generic(
@@ -2625,6 +2595,7 @@ mod tests {
             &mut attrs,
             &interner,
             &mut string_builder,
+            false,
         );
         assert_eq!(
             attrs
@@ -2644,7 +2615,7 @@ mod tests {
             key: "conv.value".to_string(),
             value: Some(AnyValue { value }),
         };
-        map_attribute_generic(&attribute, &mut attrs, &interner, &mut string_builder);
+        map_attribute_generic(&attribute, &mut attrs, &interner, &mut string_builder, false);
         attrs.get("conv.value").cloned()
     }
 
@@ -2715,14 +2686,14 @@ mod tests {
             key: "conv.value".to_string(),
             value: None,
         };
-        map_attribute_generic(&no_wrapper, &mut attrs, &interner, &mut string_builder);
+        map_attribute_generic(&no_wrapper, &mut attrs, &interner, &mut string_builder, false);
         assert_eq!(attrs.get("conv.value").cloned(), empty);
 
         let no_key = KeyValue {
             key: String::new(),
             value: None,
         };
-        map_attribute_generic(&no_key, &mut attrs, &interner, &mut string_builder);
+        map_attribute_generic(&no_key, &mut attrs, &interner, &mut string_builder, false);
         assert_eq!(attrs.len(), 1);
     }
 

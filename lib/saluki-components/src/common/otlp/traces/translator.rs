@@ -13,7 +13,7 @@ use saluki_core::data_model::event::trace::{
     AttributeValue, AttributeValueExt, ReceiverMetadata, Span as DdSpan, Trace, TraceIngestInfo,
 };
 use saluki_core::data_model::event::Event;
-use saluki_core::data_model::origin::OriginTagCardinality;
+use saluki_core::data_model::{origin::OriginTagCardinality, tags::TagSet};
 use stringtheory::interning::GenericMapInterner;
 use stringtheory::MetaString;
 
@@ -27,8 +27,8 @@ use crate::common::otlp::traces::transform::{
     otel_span_to_dd_span, otel_span_to_dd_span_v1, SpanConversion, SpanNaming,
 };
 use crate::common::otlp::util::{
-    get_string_attribute, is_datadog_container_tag_attribute, resolve_otlp_trace_container_tags,
-    set_resource_attributes, write_infra_tag_attributes, SourceKind,
+    extract_legacy_trace_container_tags, get_string_attribute, is_datadog_container_tag_attribute,
+    resolve_otlp_trace_container_tags, set_resource_attributes, write_infra_tag_attributes, SourceKind,
 };
 use crate::common::otlp::value::otlp_value_to_string;
 use crate::common::otlp::Metrics;
@@ -119,7 +119,7 @@ fn root_or_first_span_attribute(spans: &[DdSpan], root: &DdSpan, key: &str) -> O
 /// All known fields are also inserted into the returned `attributes` map so that downstream code
 /// can use a single map lookup regardless of whether a field is explicitly modelled on `Trace`.
 fn extract_resource_meta(
-    attributes: &[otlp_common::KeyValue], default_hostname: &MetaString, receive_v1: bool,
+    attributes: &[otlp_common::KeyValue], default_hostname: &MetaString, receive_v1: bool, legacy_container_tags: bool,
     infra_attributes: Option<(&OtlpOriginTagResolver, ContainerTagPromotion)>, interner: &GenericMapInterner,
     string_builder: &mut StringBuilder<GenericMapInterner>,
 ) -> OtlpResourceMeta {
@@ -127,7 +127,10 @@ fn extract_resource_meta(
     let empty: &[otlp_common::KeyValue] = &[];
 
     let env = get_otel_env(attributes, empty, interner, string_builder);
-    let container_id = get_otel_container_id(attributes, empty, interner, string_builder);
+    let mut container_id = get_otel_container_id(attributes, empty, interner, string_builder);
+    if legacy_container_tags && container_id.is_empty() {
+        container_id = get_otel_resource_tag_value(attributes, K8S_POD_UID, interner, string_builder);
+    }
 
     let hostname = resolve_hostname(attributes, default_hostname, interner);
 
@@ -186,11 +189,13 @@ fn extract_resource_meta(
     let mut span_attributes = Vec::new();
     if let Some((resolver, promotion)) = infra_attributes {
         let infra_tags = resolver.resolve_trace_resource_tags(attributes, OriginTagCardinality::Low);
-        span_attributes = write_infra_tag_attributes(infra_tags, promotion, interner, &mut attr_map);
+        span_attributes =
+            write_infra_tag_attributes(infra_tags, promotion, interner, &mut attr_map, legacy_container_tags);
     }
 
     // Container tags need the order and the arrays of the sender's attributes, which `attr_map` has lost.
-    let container_tags = Some(resolve_otlp_trace_container_tags(attributes, &attr_map))
+    let container_tags = (!legacy_container_tags)
+        .then(|| resolve_otlp_trace_container_tags(attributes, &attr_map))
         .filter(|tags| !tags.is_empty())
         .map(Arc::new);
 
@@ -204,6 +209,32 @@ fn extract_resource_meta(
         container_tags,
         span_attributes,
     }
+}
+
+/// Resolves trace wire tags without consuming attributes that still belong on spans.
+fn resolve_legacy_container_tags(
+    attributes: &[otlp_common::KeyValue], container_id: &MetaString, resolver: &OtlpOriginTagResolver,
+) -> Option<Arc<Vec<MetaString>>> {
+    let mut tags = TagSet::default();
+    extract_legacy_trace_container_tags(attributes, &mut tags);
+    let mut tags: Vec<_> = tags.into_iter().map(|tag| tag.into_inner()).collect();
+    tags.sort_unstable();
+    let workload_tags = if container_id.is_empty() {
+        Default::default()
+    } else {
+        resolver.lookup_container_tags(container_id)
+    };
+    // A source tag is a fallback for the tagger, not for the resource attributes.
+    if workload_tags.is_empty() {
+        if let Some(source) =
+            resolve_source_from_attributes(attributes).filter(|source| source.kind == SourceKind::AwsEcsFargate)
+        {
+            tags.push(MetaString::from(format!("task_arn:{}", source.identifier)));
+        }
+    } else {
+        tags.extend(workload_tags.into_iter().map(|tag| tag.clone().into_inner()));
+    }
+    (!tags.is_empty()).then(|| Arc::new(tags))
 }
 
 /// Resolves the payload hostname from the resource's source.
@@ -451,6 +482,9 @@ pub struct OtlpTracesSettings {
     /// Whether spans are converted on the V1 receive path.
     pub disable_receive_resource_spans_v2: bool,
 
+    /// Whether the V2 receive path uses non-consuming container tags and a pod UID fallback.
+    pub disable_otlp_container_tags_v2: bool,
+
     /// Whether the `otel.scope.*` tags are left off spans.
     pub disable_otel_scope_convention: bool,
 
@@ -471,6 +505,7 @@ pub(crate) fn traces_settings() -> OtlpTracesSettings {
         span_name_remappings: HashMap::new(),
         disable_operation_and_resource_name_logic_v2: false,
         disable_receive_resource_spans_v2: false,
+        disable_otlp_container_tags_v2: false,
         disable_otel_scope_convention: false,
         agent_env: AgentEnv::resolve(None, None, &[], &[]),
     }
@@ -517,6 +552,8 @@ impl OtlpTracesTranslator {
                 config.disable_operation_and_resource_name_logic_v2,
             ),
             emit_otel_scope: !config.disable_otel_scope_convention,
+            keep_custom_container_tags: !config.disable_receive_resource_spans_v2
+                && config.disable_otlp_container_tags_v2,
         };
         Self {
             config,
@@ -541,6 +578,7 @@ impl OtlpTracesTranslator {
     pub fn translate_spans(&mut self, resource_spans: ResourceSpans, metrics: &Metrics) -> impl Iterator<Item = Event> {
         let mut resource: OtlpResource = resource_spans.resource.unwrap_or_default();
         let receive_v1 = self.config.disable_receive_resource_spans_v2;
+        let legacy_container_tags = self.conversion.keep_custom_container_tags;
         let conversion = &self.conversion;
         let interner = &self.interner;
         let string_builder = &mut self.string_builder;
@@ -556,6 +594,7 @@ impl OtlpTracesTranslator {
             &resource.attributes,
             &self.default_hostname,
             receive_v1,
+            legacy_container_tags,
             infra_attributes,
             interner,
             string_builder,
@@ -568,7 +607,7 @@ impl OtlpTracesTranslator {
         // Datadog-convention container tag keys, such as `kube_namespace`, are consumed as container tags before span
         // conversion, so they never reach span meta. `resource_meta` already holds them for the trace's container
         // tags, so only the resource that span conversion sees drops them. The V1 receive path doesn't consume them.
-        if !receive_v1 {
+        if !receive_v1 && !legacy_container_tags {
             resource
                 .attributes
                 .retain(|attribute| !is_datadog_container_tag_attribute(attribute));
@@ -579,6 +618,14 @@ impl OtlpTracesTranslator {
             &mut resource.attributes,
             std::mem::take(&mut resource_meta.span_attributes),
         );
+
+        if legacy_container_tags {
+            resource_meta.container_tags = resolve_legacy_container_tags(
+                &resource.attributes,
+                &resource_meta.container_id,
+                &self.origin_tag_resolver,
+            );
+        }
 
         let trace_count_hint = resource_spans.scope_spans.len();
         let mut trace_groups = TraceGroups::with_capacity(trace_count_hint);
@@ -690,6 +737,7 @@ impl OtlpTracesTranslator {
             receiver: Arc::new(ReceiverMetadata {
                 client_computed_stats: resolve_client_computed_stats(&resource.attributes),
                 client_computed_top_level: conversion.compute_top_level_by_span_kind,
+                uses_legacy_otlp_container_tags: legacy_container_tags,
                 ..ReceiverMetadata::new()
             }),
             resource_meta,
