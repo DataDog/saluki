@@ -140,19 +140,22 @@ version, and a later run tries again.
 The **Update Agent Nightly** workflow (`.github/workflows/update-agent-nightly.yml`) looks for the newest complete
 Agent `main` nightly. It runs daily at 12:30 UTC and on manual dispatch. It keeps no state between runs:
 
-1. It lists the published nightly DMGs in `s3://dd-agent-macostesting/nightly/`, starting at the current nightly's
-   minor, so it also finds nightlies from later minors. The Agent publishes these DMGs only after the whole pipeline
-   passes, so every complete nightly has one. A listed DMG is only a candidate: discovery still checks every artifact.
-2. It keeps the candidates with a higher pipeline ID than the current nightly, and checks at most the newest 10, newest
+1. It finds the Agent minors to scan: the current nightly's minor, then each later one that has a
+   `<major>.<minor>.0-devel` tag in the Agent repository, which starts that minor on `main`. It follows the next
+   minor's tag, or the next major's `<major>.0.0-devel` tag, so the scan doesn't depend on how version strings sort.
+2. It lists the published nightly DMGs of each of those minors in `s3://dd-agent-macostesting/nightly/`, one prefix per
+   minor, such as `nightly/datadog-agent-7.88.`. The Agent publishes these DMGs only after the whole pipeline passes, so
+   every complete nightly has one. A listed DMG is only a candidate: discovery still checks every artifact.
+3. It keeps the candidates with a higher pipeline ID than the current nightly, and checks at most the newest 10, newest
    pipeline first.
-3. For each candidate, it resolves the full Agent commit and the Windows image published for that pipeline. It
+4. For each candidate, it resolves the full Agent commit and the Windows image published for that pipeline. It
    requires an Agent commit on `main`, equal to or ahead of the current one, the Linux nightly from the same commit and
    pipeline, and all four packages. It proposes the first candidate that passes.
 
 A nightly whose packages are late is skipped, and a later run finds it once they're published, even if a newer nightly
-has run since. The scan usually reads one listing page and makes a few small requests per candidate; it downloads only
-the packages of the nightly it proposes. It fails, rather than scans further, if the listing from the current minor
-takes more than three pages.
+has run since. A scan usually makes two tag lookups and one listing request per minor, plus a few small requests per
+candidate; it downloads only the packages of the nightly it proposes. It covers at most six minors, and at most two
+listing pages per minor. It fails, rather than scans less, when Agent `main` is further ahead or a minor has more DMGs.
 
 The per-pipeline Windows tags start at upstream pipeline 160605523. Discovery can't find the Windows image of an older
 nightly, so it skips those.
