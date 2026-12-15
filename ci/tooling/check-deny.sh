@@ -23,11 +23,10 @@ set -euo pipefail
 # "advisory" field at all), keyed on the diagnostic code, advisory ID (if any), and affected
 # package/version (from the diagnostic's primary label span).
 advisory_fingerprints() {
-    local output status
+    local output status json advisory_errors expected_status
     # cargo-deny writes its JSON diagnostics to stderr (even with --format json), so swap stdout
-    # and stderr to capture them and discard the (empty, for our purposes) real stdout. Exit status
-    # 0 means no issues, 1 means it ran fine and found diagnostics to report below -- anything else
-    # is an operational failure (e.g. it couldn't fetch the advisory database), which must not be
+    # and stderr to capture them and discard the (empty, for our purposes) real stdout. Any exit
+    # status other than 0 or 1 is an operational failure (e.g. a panic), which must not be
     # swallowed and silently treated as "no advisories found".
     status=0
     output="$(cargo deny --format json check advisories 2>&1 1>/dev/null)" || status=$?
@@ -38,18 +37,35 @@ advisory_fingerprints() {
     fi
     # Cargo-deny normally writes one JSON object per stderr line, but Cargo can add non-JSON
     # warnings to the same stream in CI. Preserve those warnings in job output while only sending
-    # JSON diagnostics to the fingerprint parser.
-    while IFS= read -r line; do
+    # JSON lines to the parsers below.
+    json="$(while IFS= read -r line; do
         if [[ "${line}" == \{* ]]; then
             printf '%s\n' "${line}"
         elif [[ -n "${line}" ]]; then
             printf '%s\n' "${line}" >&2
         fi
-    done <<< "${output}" | jq -r '
+    done <<< "${output}")"
+    # cargo-deny also exits 1 on operational failures, such as a `cargo metadata` error or an
+    # advisory database problem, and reports those only as log lines. It prints a summary of
+    # per-check stats only once the checks have run, and then exits 1 if and only if the
+    # advisories check found errors. Require that summary, and an exit status that matches it, as
+    # evidence that the scan completed.
+    advisory_errors="$(jq -r 'select(.type == "summary") | .fields.advisories.errors // empty' \
+        <<< "${json}" 2>/dev/null)" || advisory_errors=""
+    expected_status=0
+    if [[ "${advisory_errors}" =~ ^[0-9]+$ && "${advisory_errors}" -gt 0 ]]; then
+        expected_status=1
+    fi
+    if [[ ! "${advisory_errors}" =~ ^[0-9]+$ || "${status}" -ne "${expected_status}" ]]; then
+        echo "cargo-deny did not complete the advisories check (exit ${status}):" >&2
+        printf '%s\n' "${output}" >&2
+        exit 1
+    fi
+    jq -r '
         select(.type == "diagnostic")
         | select(.fields.severity == "error")
         | "\(.fields.code)|\(.fields.advisory.id // "")|\(.fields.labels[0].span // "")"
-    ' | sort -u
+    ' <<< "${json}" | sort -u
 }
 
 echo "[*] Checking for banned dependencies, license conflicts, and untrusted dependency sources..."
