@@ -9,6 +9,7 @@
 use std::{
     future::Future,
     io,
+    mem::size_of,
     num::NonZeroUsize,
     path::PathBuf,
     pin::Pin,
@@ -27,12 +28,12 @@ use saluki_common::{
     time::get_coarse_unix_timestamp,
 };
 use saluki_core::{
-    accounting::{MemoryBounds, MemoryBoundsBuilder, MemoryLimiter, UsageExpr},
+    accounting::{ByteBudget, ByteBudgetBatch, MemoryBounds, MemoryBoundsBuilder, MemoryLimiter, UsageExpr},
     components::{sources::*, BuildContext},
     data_model::{
         event::{
             eventd::EventD,
-            metric::{Metric, MetricMetadata, MetricOrigin},
+            metric::{DogStatsDAdmission, Metric, MetricMetadata, MetricOrigin},
             service_check::ServiceCheck,
             Event, EventType,
         },
@@ -1095,6 +1096,8 @@ struct DogStatsDDecoder {
     source_context: SourceContext,
     context: DecoderContext,
     event_buffer: EventBufferManager<DEFAULT_EVENTS_BUFFER_CAPACITY>,
+    admission_budget: Option<ByteBudgetBatch>,
+    configured_tag_bytes: usize,
 }
 
 /// Decode state of one connection, or of one datagram.
@@ -1218,7 +1221,16 @@ impl Source for DogStatsD {
         // Create a bounded "work queue" for our decoders aligned to the configured number of decoder tasks.
         let (datagram_sender, datagram_receivers) =
             work_queue::bounded(self.decoder_worker_count, self.io_buffer_queue_capacity);
-        let decoder_context = self.decoder_context;
+        let mut decoder_context = self.decoder_context;
+        let _reclaimer = context.topology_context().memory_limiter().byte_budget().map(|budget| {
+            DogStatsDAdmission::register_counters();
+            let primary = decoder_context.context_resolvers.primary().clone();
+            let no_agg = decoder_context.context_resolvers.no_agg().clone();
+            budget.register_reclaimer(move || {
+                primary.evict_idle_for_budget();
+                no_agg.evict_idle_for_budget();
+            })
+        });
 
         // Decoders are spawned with an infinite shutdown timeout as we expect them to drain their work queues until
         // closed, which only occurs once every listener and stream handler has shutdown and no more work queue senders
@@ -1448,10 +1460,21 @@ async fn acquire_io_buffer(io_buffer_pool: &ElasticObjectPool<BytesBuffer>) -> B
 impl DogStatsDDecoder {
     fn new(source_context: SourceContext, context: DecoderContext) -> Self {
         let event_buffer = source_context.dispatcher().event_buffer_manager();
+        let admission_budget = source_context
+            .topology_context()
+            .memory_limiter()
+            .byte_budget()
+            .map(ByteBudget::batch);
+        let configured_tag_bytes = context
+            .additional_tags
+            .iter()
+            .fold(0usize, |bytes, tag| bytes.saturating_add(tag.len().saturating_add(32)));
         Self {
             source_context,
             context,
             event_buffer,
+            admission_budget,
+            configured_tag_bytes,
         }
     }
 
@@ -1502,9 +1525,9 @@ impl DogStatsDDecoder {
         loop {
             match frames.next() {
                 Some(Ok(Frame::Outer(payload))) => packets.observe(PacketUnit::OuterFrame, payload),
-                Some(Ok(Frame::Message(frame))) => {
-                    packets.observe(PacketUnit::Message, frame);
-                    self.decode_frame(frame, listener, peer_addr, process_origin).await;
+                Some(Ok(Frame::Message(line))) => {
+                    packets.observe(PacketUnit::Message, line.strip_suffix(b"\n").unwrap_or(line));
+                    self.decode_frame(line, listener, peer_addr, process_origin).await;
                 }
                 None => {
                     if *transport == Transport::Stream && eof {
@@ -1537,16 +1560,17 @@ impl DogStatsDDecoder {
     }
 
     async fn decode_frame(
-        &mut self, frame: &[u8], listener: &ListenerState, peer_addr: &ConnectionAddress,
+        &mut self, line: &[u8], listener: &ListenerState, peer_addr: &ConnectionAddress,
         process_origin: Option<&ProcessOrigin>,
     ) {
         let listen_addr = &listener.listen_addr;
+        let frame = line.strip_suffix(b"\n").unwrap_or(line);
         trace!(%listen_addr, %peer_addr, frame = %frame.escape_ascii(), "Decoded frame.");
         if let Some(forwarder) = &listener.packet_forwarder {
             forwarder.forward(frame).await;
         }
 
-        match self.handle_frame(frame, &listener.metrics, process_origin) {
+        match self.handle_frame(line, &listener.metrics, process_origin) {
             Ok(Some(event)) => {
                 if let Some(event_buffer) = self.event_buffer.try_push(event) {
                     debug!(%listen_addr, %peer_addr, "Event buffer is full. Forwarding events.");
@@ -1561,13 +1585,16 @@ impl DogStatsDDecoder {
     }
 
     async fn flush_events(&mut self) {
+        if let Some(batch) = &mut self.admission_budget {
+            batch.release();
+        }
         if let Some(event_buffer) = self.event_buffer.consume() {
             dispatch_events(event_buffer, &self.source_context).await;
         }
     }
 
     fn handle_frame(
-        &mut self, frame: &[u8], source_metrics: &Metrics, process_origin: Option<&ProcessOrigin>,
+        &mut self, line: &[u8], source_metrics: &Metrics, process_origin: Option<&ProcessOrigin>,
     ) -> Result<Option<Event>, ParseError> {
         let DecoderContext {
             codec,
@@ -1578,6 +1605,16 @@ impl DogStatsDDecoder {
             additional_tags,
             ..
         } = &mut self.context;
+        let budget = &mut self.admission_budget;
+        let frame = line.strip_suffix(b"\n").unwrap_or(line);
+        let wire_bytes = line.len();
+        if let Some(budget) = budget {
+            let bytes = estimate_frame_bytes(frame, wire_bytes, self.configured_tag_bytes);
+            if !budget.try_spend(bytes) {
+                DogStatsDAdmission::record_refused(wire_bytes);
+                return Ok(None);
+            }
+        }
 
         let resolve_telemetry_origin = || {
             (source_metrics.origin_telemetry_enabled() && *origin_detection_enabled)
@@ -1626,7 +1663,10 @@ impl DogStatsDDecoder {
                     additional_tags,
                     default_hostname,
                 ) {
-                    Some(metric) => {
+                    Some(mut metric) => {
+                        if budget.is_some() {
+                            metric.metadata_mut().track_dogstatsd_admission(wire_bytes);
+                        }
                         source_metrics.record_metrics_received(events_len, resolve_telemetry_origin().as_deref());
                         Event::Metric(metric)
                     }
@@ -1644,6 +1684,9 @@ impl DogStatsDDecoder {
                 }
                 match handle_event_packet(event, context_resolvers, process_origin, additional_tags) {
                     Some(event) => {
+                        if budget.is_some() {
+                            DogStatsDAdmission::record_admitted();
+                        }
                         source_metrics.events_received().increment(1);
                         Event::EventD(event)
                     }
@@ -1663,6 +1706,9 @@ impl DogStatsDDecoder {
                 }
                 match handle_service_check_packet(service_check, context_resolvers, process_origin, additional_tags) {
                     Some(service_check) => {
+                        if budget.is_some() {
+                            DogStatsDAdmission::record_admitted();
+                        }
                         source_metrics.service_checks_received().increment(1);
                         Event::ServiceCheck(service_check)
                     }
@@ -1984,6 +2030,44 @@ fn handle_service_check_packet(
         .with_message(packet.message.map(|s| s.into()));
 
     Some(service_check)
+}
+
+fn estimate_frame_bytes(frame: &[u8], wire_bytes: usize, configured_tag_bytes: usize) -> usize {
+    // Count all commas because they can introduce tags even in permissive or malformed input.
+    wire_bytes
+        .saturating_mul(2)
+        .saturating_add(memchr::memchr_iter(b',', frame).count().saturating_mul(32))
+        .saturating_add(configured_tag_bytes)
+        .saturating_add(packed_sample_bytes(frame))
+        .saturating_add(288)
+}
+
+fn packed_sample_bytes(frame: &[u8]) -> usize {
+    if parse_message_type(frame) != MessageType::MetricSample {
+        return 0;
+    }
+    let Some(name_end) = memchr::memchr2(b':', b'|', frame).filter(|&i| frame[i] == b':') else {
+        return 0;
+    };
+    let value_and_type = &frame[name_end + 1..];
+    let Some(value_end) = memchr::memchr(b'|', value_and_type) else {
+        return 0;
+    };
+    if !matches!(
+        &value_and_type[value_end + 1..],
+        [b'c' | b'g' | b'h' | b'd', ..] | [b'm', b's', ..]
+    ) {
+        return 0;
+    }
+    let separators = memchr::memchr_iter(b':', &value_and_type[..value_end]).count();
+    if separators == 0 {
+        return 0;
+    }
+    // Scalar samples hold a timestamp and value. Histogram and timer samples hold a value and weight.
+    // Round up for collection growth and use the same allowance per sample for distribution sketches.
+    (separators + 1)
+        .next_power_of_two()
+        .saturating_mul(size_of::<[f64; 2]>())
 }
 
 async fn dispatch_events(mut event_buffer: EventsBuffer, source_context: &SourceContext) {

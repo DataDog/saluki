@@ -109,7 +109,7 @@ impl AggregateContextSnapshotEntry {
 /// Opaque cursor that drives a chunked flush pass over [`AggregateCore`].
 ///
 /// Use the cursor with the core that created it. Between chunks, insert metrics through
-/// [`AggregateCore::insert_during_flush`] rather than [`AggregateCore::insert_with`].
+/// [`AggregateCore::insert_during_flush`] or [`AggregateCore::try_insert_during_flush`].
 /// End the pass with [`AggregateCore::finish_flush`] or [`AggregateCore::abort_flush`].
 pub struct FlushCursor {
     cutoff: u64,
@@ -155,6 +155,17 @@ impl FlushCursor {
         }
         None
     }
+}
+
+/// The outcome of an aggregate insertion after the metric is no longer blocked by a flush.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InsertOutcome {
+    /// The metric was inserted or merged into an existing row.
+    Admitted,
+    /// Inserting a new context would exceed the context limit.
+    ContextLimit,
+    /// The caller declined the estimated storage growth.
+    ByteBudget,
 }
 
 /// Pure synchronous metric aggregation state machine.
@@ -305,7 +316,29 @@ impl<M> AggregateCore<M> {
     ) -> bool {
         debug_assert!(!self.flush_active);
         let slot = self.contexts.find(metric.context());
-        self.insert_at(slot, timestamp, metric, on_new_context, on_type_change)
+        self.insert_at(
+            slot,
+            timestamp,
+            metric,
+            None::<fn(usize) -> Option<()>>,
+            on_new_context,
+            on_type_change,
+        ) == InsertOutcome::Admitted
+    }
+
+    /// Inserts a metric if `reserve` grants the estimated growth after bucket alignment.
+    ///
+    /// Calls `prepare` on the metric metadata before checking the context limit. The reservation guard is held
+    /// through storage mutation. Admission and kind-change callbacks behave as in [`Self::insert_with`].
+    pub fn try_insert_with<R>(
+        &mut self, timestamp: u64, mut metric: Metric, prepare: impl FnOnce(&mut MetricMetadata),
+        reserve: impl FnOnce(usize) -> Option<R>, on_new_context: impl FnOnce(&Context, AggregateMetricType) -> M,
+        on_type_change: impl FnOnce(&Context, AggregateMetricType, AggregateMetricType),
+    ) -> InsertOutcome {
+        debug_assert!(!self.flush_active);
+        let slot = self.contexts.find(metric.context());
+        prepare(metric.metadata_mut());
+        self.insert_at(slot, timestamp, metric, Some(reserve), on_new_context, on_type_change)
     }
 
     /// Inserts a metric during a flush without changing the unvisited row set.
@@ -320,12 +353,53 @@ impl<M> AggregateCore<M> {
         on_type_change: impl FnOnce(&Context, AggregateMetricType, AggregateMetricType),
         on_closed: impl FnOnce(&MetricValues), on_removed: impl FnOnce(&Context, AggregateMetricType, M),
     ) -> Result<bool, Metric> {
+        let Ok(slot) = self.claim_for_insert(cursor, metric.context(), on_closed, on_removed) else {
+            return Err(metric);
+        };
+        Ok(self.insert_at(
+            slot,
+            timestamp,
+            metric,
+            None::<fn(usize) -> Option<()>>,
+            on_new_context,
+            on_type_change,
+        ) == InsertOutcome::Admitted)
+    }
+
+    /// Tries to reserve storage growth after closing any unvisited row for this metric.
+    ///
+    /// Once unblocked, calls `prepare` even if admission fails. A budget refusal does not change any retained
+    /// post-claim values or discard the output detached by the claim.
+    ///
+    /// # Errors
+    ///
+    /// Returns the untouched metric if insertion must wait for the flush to progress. Neither `prepare` nor
+    /// `reserve` is called in this case.
+    #[allow(clippy::too_many_arguments, clippy::result_large_err)]
+    pub fn try_insert_during_flush<R>(
+        &mut self, cursor: &mut FlushCursor, timestamp: u64, mut metric: Metric,
+        prepare: impl FnOnce(&mut MetricMetadata), reserve: impl FnOnce(usize) -> Option<R>,
+        on_new_context: impl FnOnce(&Context, AggregateMetricType) -> M,
+        on_type_change: impl FnOnce(&Context, AggregateMetricType, AggregateMetricType),
+        on_closed: impl FnOnce(&MetricValues), on_removed: impl FnOnce(&Context, AggregateMetricType, M),
+    ) -> Result<InsertOutcome, Metric> {
+        let Ok(slot) = self.claim_for_insert(cursor, metric.context(), on_closed, on_removed) else {
+            return Err(metric);
+        };
+        prepare(metric.metadata_mut());
+        Ok(self.insert_at(slot, timestamp, metric, Some(reserve), on_new_context, on_type_change))
+    }
+
+    fn claim_for_insert(
+        &mut self, cursor: &mut FlushCursor, context: &Context, on_closed: impl FnOnce(&MetricValues),
+        on_removed: impl FnOnce(&Context, AggregateMetricType, M),
+    ) -> Result<Option<Slot>, ()> {
         debug_assert!(self.flush_active);
         if cursor.has_deferred() {
-            return Err(metric);
+            return Err(());
         }
 
-        let mut slot = self.contexts.find(metric.context());
+        let mut slot = self.contexts.find(context);
         if let Some(current) = slot {
             if current.index() < cursor.frontiers[current.kind().index()] {
                 // Swap-delete can move only a visited row after the claimed row crosses the frontier.
@@ -338,31 +412,42 @@ impl<M> AggregateCore<M> {
                 slot = retained.then_some(claimed);
             }
         } else if self.contexts.len() >= self.context_limit && !cursor.is_done() {
-            return Err(metric);
+            return Err(());
         }
 
-        Ok(self.insert_at(slot, timestamp, metric, on_new_context, on_type_change))
+        Ok(slot)
     }
 
-    fn insert_at(
+    fn insert_at<R>(
         &mut self, slot: Option<Slot>, timestamp: u64, metric: Metric,
+        reserve: Option<impl FnOnce(usize) -> Option<R>>,
         on_new_context: impl FnOnce(&Context, AggregateMetricType) -> M,
         on_type_change: impl FnOnce(&Context, AggregateMetricType, AggregateMetricType),
-    ) -> bool {
+    ) -> InsertOutcome {
         if slot.is_none() && self.contexts.len() >= self.context_limit {
             self.context_limit_breached = true;
-            return false;
+            return InsertOutcome::ContextLimit;
         }
+
+        let (context, mut values, metadata) = metric.into_parts();
+        let bucket_ts = align_to_bucket_start(timestamp, self.bucket_width_secs);
+        values.collapse_non_timestamped(bucket_ts);
+
+        let reservation = if let Some(reserve) = reserve {
+            let growth = self.contexts.growth_bytes(slot, &values, &metadata, timestamp);
+            let Some(guard) = reserve(growth) else {
+                return InsertOutcome::ByteBudget;
+            };
+            Some(guard)
+        } else {
+            None
+        };
 
         // An empty state has no counters to keep alive; reset `last_flush` so a newly inserted counter never
         // synthesizes zero buckets from before it existed.
         if !self.flush_active && self.contexts.is_empty() {
             self.last_flush = 0;
         }
-
-        let (context, mut values, metadata) = metric.into_parts();
-        let bucket_ts = align_to_bucket_start(timestamp, self.bucket_width_secs);
-        values.collapse_non_timestamped(bucket_ts);
 
         trace!(
             bucket_ts,
@@ -372,12 +457,14 @@ impl<M> AggregateCore<M> {
 
         if let Some(slot) = slot {
             let new_slot = self.contexts.update(slot, values, metadata, timestamp);
+            drop(reservation);
             if slot.kind() != new_slot.kind() {
                 on_type_change(&self.contexts.header(new_slot).context, slot.kind(), new_slot.kind());
             }
         } else {
             let attachment = on_new_context(&context, AggregateMetricType::from(&values));
             self.contexts.insert(context, values, metadata, timestamp, attachment);
+            drop(reservation);
 
             saluki_antithesis::always_le!(
                 self.contexts.len(),
@@ -387,7 +474,7 @@ impl<M> AggregateCore<M> {
             );
         }
 
-        true
+        InsertOutcome::Admitted
     }
 
     /// Begins a chunked flush pass over retained contexts, without taking a key snapshot.
@@ -689,6 +776,8 @@ pub const fn is_bucket_closed(
 
 #[cfg(test)]
 mod tests {
+    use saluki_core::data_model::event::metric::MetricOrigin;
+
     use super::*;
 
     #[test]
@@ -740,6 +829,85 @@ mod tests {
         assert_eq!(flushed.len(), 1);
         assert!(!core.context_limit_breached());
         assert!(core.insert(20, Metric::gauge("b", 2.0)));
+    }
+
+    #[test]
+    fn first_non_empty_unit_survives_updates_and_kind_changes() {
+        let width = NonZeroU64::new(10).unwrap();
+        for unit in ["bytes", "millisecond"] {
+            let mut core = AggregateCore::new(width, 1, None, HistogramConfiguration::default());
+            let mut initial = Metric::gauge("unit", 1.0);
+            initial.metadata_mut().set_origin(Some(MetricOrigin::dogstatsd()));
+            assert!(core.insert(10, initial));
+
+            let mut update = Metric::gauge("unit", 2.0);
+            update.metadata_mut().set_unit(unit);
+            assert_eq!(
+                core.try_insert_with(10, update, |_| {}, |_| Some(()), |_, _| (), |_, _, _| {}),
+                InsertOutcome::Admitted
+            );
+            let mut update = Metric::set("unit", "last");
+            update.metadata_mut().set_unit("seconds");
+            assert!(core.insert(10, update));
+
+            let mut output = Vec::new();
+            core.flush_into(20, false, |metric| output.push(metric));
+            let [metric] = output.as_slice() else {
+                panic!("expected one output: {output:?}")
+            };
+            assert_eq!(metric.metadata().unit(), Some(unit));
+            assert_eq!(metric.metadata().origin(), Some(&MetricOrigin::dogstatsd()));
+        }
+    }
+
+    #[test]
+    fn budget_refusal_preserves_the_claimed_rows_closed_and_open_values() {
+        let width = NonZeroU64::new(10).unwrap();
+        let mut core = AggregateCore::new(width, 1, None, HistogramConfiguration::default());
+        assert!(core.insert(12, Metric::gauge("late", [(10, 1.0), (40, 4.0)])));
+        let mut cursor = core.begin_flush(20, false);
+        let closed = std::cell::Cell::new(false);
+
+        // Closing an unvisited row can detach output even when there is no budget for the late update.
+        let outcome = core.try_insert_during_flush(
+            &mut cursor,
+            22,
+            Metric::gauge("late", [(11, 9.0), (12, 8.0)]),
+            |_| assert!(closed.get()),
+            |growth| {
+                assert!(closed.get());
+                assert!(growth > 0, "a third bucket needs overflow storage");
+                None::<()>
+            },
+            |_, _| panic!("the row was retained"),
+            |_, _, _| panic!("a refused update cannot change the row type"),
+            |values| {
+                assert_eq!(values, &MetricValues::gauge((10, 1.0)));
+                closed.set(true);
+            },
+            |_, _, _| panic!("the open bucket must keep the row live"),
+        );
+        assert_eq!(outcome, Ok(InsertOutcome::ByteBudget));
+        assert!(!core.context_limit_breached());
+        assert!(cursor.is_done());
+
+        let mut output = Vec::new();
+        core.flush_chunk(
+            &mut cursor,
+            1,
+            |_| {},
+            |_, _, _| {},
+            |metric| {
+                output.push(metric);
+                None
+            },
+        );
+        assert_eq!(output, [Metric::gauge("late", (10, 1.0))]);
+        core.finish_flush(cursor);
+
+        output.clear();
+        core.flush_into(50, false, |metric| output.push(metric));
+        assert_eq!(output, [Metric::gauge("late", (40, 4.0))]);
     }
 
     #[test]

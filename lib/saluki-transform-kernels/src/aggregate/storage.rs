@@ -31,13 +31,12 @@
 //!
 use std::{hash::BuildHasher, mem, num::NonZeroU64, time::Duration};
 
-use ddsketch::DDSketch;
+use ddsketch::{Bin, DDSketch};
 use hashbrown::HashTable;
 use saluki_core::data_model::event::metric::{
     context::Context, Histogram, HistogramPoints, MetricMetadata, MetricOrigin, MetricValues, ScalarPoints, SetBucket,
     SetPoints, SketchPoints,
 };
-use stringtheory::MetaString;
 
 use super::AggregateMetricType as Kind;
 
@@ -135,6 +134,42 @@ impl<T> Pages<T> {
         &mut self.pages[index / Self::ROWS][index % Self::ROWS]
     }
 
+    /// Estimates the cost of a new row page and page-directory growth, if either is necessary for the next row.
+    fn push_bytes(&self) -> usize {
+        if !self.len.is_multiple_of(Self::ROWS) {
+            return 0;
+        }
+        let page = if self.spare.is_empty() {
+            backing_page_bytes(mem::size_of::<T>())
+        } else {
+            0
+        };
+        let directory = if self.pages.len() == self.pages.capacity() {
+            self.pages
+                .capacity()
+                .max(2)
+                .saturating_mul(2 * mem::size_of::<Vec<T>>())
+        } else {
+            0
+        };
+        page.saturating_add(directory)
+    }
+
+    /// Estimates spare-directory growth when removing a row empties the last page.
+    fn remove_bytes(&self) -> usize {
+        if self.len == 0 || !(self.len - 1).is_multiple_of(Self::ROWS) {
+            return 0;
+        }
+        if self.spare.len() < SPARE_PAGES && self.spare.len() == self.spare.capacity() {
+            self.spare
+                .capacity()
+                .max(2)
+                .saturating_mul(2 * mem::size_of::<Vec<T>>())
+        } else {
+            0
+        }
+    }
+
     fn push(&mut self, value: T) {
         if self.len.is_multiple_of(Self::ROWS) {
             self.pages
@@ -207,6 +242,21 @@ impl<T> Default for SideStore<T> {
 }
 
 impl<T> SideStore<T> {
+    fn insert_bytes(&self) -> usize {
+        if self.free.is_some() {
+            0
+        } else {
+            self.slots.push_bytes()
+        }
+    }
+
+    fn get(&self, index: u32) -> &T {
+        match self.slots.get(index as usize) {
+            SideSlot::Live(value) => value,
+            SideSlot::Free(_) => unreachable!("a retained row owns its side slot"),
+        }
+    }
+
     fn insert(&mut self, value: T) -> u32 {
         self.live += 1;
         if let Some(index) = self.free {
@@ -278,20 +328,17 @@ impl MetadataStore {
         }
     }
 
-    fn fill_unit(&mut self, id: &mut u32, unit: MetaString) {
-        if unit.is_empty() {
-            return;
-        }
+    fn fill_unit(&mut self, id: &mut u32, incoming: &MetricMetadata) {
+        let Some(unit) = incoming.unit() else { return };
         if *id & OWNED_METADATA != 0 {
-            let stored = self.0.get_mut(*id & !OWNED_METADATA);
-            if stored.unit().is_none() {
-                stored.set_unit(unit);
-            }
+            self.0.get_mut(*id & !OWNED_METADATA).fill_unit(incoming);
         } else if *id & 4 == 0 {
             if unit == "millisecond" {
                 *id |= 4;
             } else {
-                *id = self.insert(static_metadata(*id).with_unit(unit));
+                let mut metadata = static_metadata(*id);
+                metadata.fill_unit(incoming);
+                *id = self.insert(metadata);
             }
         }
     }
@@ -300,10 +347,7 @@ impl MetadataStore {
         if id & OWNED_METADATA == 0 {
             static_metadata(id)
         } else {
-            match self.0.slots.get((id & !OWNED_METADATA) as usize) {
-                SideSlot::Live(metadata) => metadata.clone(),
-                SideSlot::Free(_) => unreachable!("a retained row owns its metadata"),
-            }
+            self.0.get(id & !OWNED_METADATA).clone()
         }
     }
 
@@ -347,12 +391,12 @@ fn static_metadata(id: u32) -> MetricMetadata {
             product_detail: id >> 3,
         }),
     };
-    let unit = if id & 4 == 0 {
-        MetaString::empty()
+    let metadata = MetricMetadata::default().with_origin(origin);
+    if id & 4 == 0 {
+        metadata
     } else {
-        MetaString::from_static("millisecond")
-    };
-    MetricMetadata::default().with_origin(origin).with_unit(unit)
+        metadata.with_unit("millisecond")
+    }
 }
 
 /// The common part of every typed row.
@@ -516,6 +560,40 @@ impl<M> Rows<M> {
             Kind::Set => self.set.len,
             Kind::Histogram => self.histogram.len,
             Kind::Distribution => self.distribution.len,
+        }
+    }
+
+    fn push_bytes(&self, kind: Kind) -> usize {
+        match kind {
+            Kind::Gauge => self.gauge.push_bytes(),
+            Kind::Counter => self.count.push_bytes(),
+            Kind::Rate => self.rate.push_bytes(),
+            Kind::Set => self.set.push_bytes(),
+            Kind::Histogram => self.histogram.push_bytes(),
+            Kind::Distribution => self.distribution.push_bytes(),
+        }
+    }
+
+    fn remove_bytes(&self, kind: Kind) -> usize {
+        match kind {
+            Kind::Gauge => self.gauge.remove_bytes(),
+            Kind::Counter => self.count.remove_bytes(),
+            Kind::Rate => self.rate.remove_bytes(),
+            Kind::Set => self.set.remove_bytes(),
+            Kind::Histogram => self.histogram.remove_bytes(),
+            Kind::Distribution => self.distribution.remove_bytes(),
+        }
+    }
+
+    fn overflow_index(&self, slot: Slot) -> u32 {
+        let i = slot.index();
+        match slot.kind() {
+            Kind::Gauge => self.gauge.get(i).payload.timestamps[0],
+            Kind::Counter => self.count.get(i).payload.scalar.timestamps[0],
+            Kind::Rate => self.rate.get(i).payload.scalar.timestamps[0],
+            Kind::Set => self.set.get(i).payload.timestamp,
+            Kind::Histogram => self.histogram.get(i).payload.timestamp,
+            Kind::Distribution => self.distribution.get(i).payload.timestamp,
         }
     }
 
@@ -746,6 +824,210 @@ impl<M> Storage<M> {
             .map(Slot)
     }
 
+    /// Estimates incremental allocation before an insert or merge mutates storage.
+    ///
+    /// The estimate includes row pages, index growth, new side slots, and growth inside metric values.
+    /// It checks for reuse and charges conservatively when the merge can allocate a new backing buffer.
+    /// It does not count allocations already owned by the input context or metadata, or predict process RSS.
+    pub(super) fn growth_bytes(
+        &self, slot: Option<Slot>, values: &MetricValues, metadata: &MetricMetadata, last_seen: u64,
+    ) -> usize {
+        let kind = Kind::from(values);
+        let same = slot.filter(|slot| slot.kind() == kind);
+        let mut bytes = if same.is_none() { self.rows.push_bytes(kind) } else { 0 };
+        let header = slot.map(|slot| self.header(slot));
+        if same.is_none() && self.index.len() == self.index.capacity() {
+            bytes = bytes.saturating_add(self.index.len().max(4).saturating_mul(4 * Self::index_bucket_bytes()));
+        }
+        if let Some(old_slot) = slot.filter(|slot| slot.kind() != kind) {
+            bytes = bytes.saturating_add(self.rows.remove_bytes(old_slot.kind()));
+        }
+        let new_metadata_slot = match header {
+            None => static_metadata_id(metadata).is_none(),
+            Some(header) => {
+                header.metadata_id & (OWNED_METADATA | 4) == 0
+                    && metadata.unit().is_some_and(|unit| unit != "millisecond")
+            }
+        };
+        if new_metadata_slot {
+            bytes = bytes.saturating_add(self.metadata.0.insert_bytes());
+        }
+
+        let old_flags = header.map_or(0, |row| row.flags);
+        let reuses_overflow = old_flags & FALLBACK != 0;
+        let old_overflow = same
+            .filter(|_| reuses_overflow)
+            .map(|slot| self.overflow.get(self.rows.overflow_index(slot)));
+        let inline = same.filter(|_| old_flags != 0 && !reuses_overflow);
+        let epoch = self
+            .epoch
+            .unwrap_or_else(|| last_seen.saturating_sub(u64::from(u32::MAX) / 2));
+        let (growth, needs_overflow) = self.value_growth(values, old_overflow, inline, old_flags, epoch);
+        bytes = bytes.saturating_add(growth);
+        if needs_overflow && !reuses_overflow {
+            bytes = bytes.saturating_add(self.overflow.insert_bytes());
+        }
+        bytes
+    }
+
+    fn value_growth(
+        &self, values: &MetricValues, old: Option<&MetricValues>, inline: Option<Slot>, flags: u16, epoch: u64,
+    ) -> (usize, bool) {
+        match values {
+            MetricValues::Set(points) => {
+                let previous = old.and_then(|old| {
+                    if let MetricValues::Set(set) = old {
+                        Some(set)
+                    } else {
+                        None
+                    }
+                });
+                let packed = inline.map(|slot| {
+                    let row = &self.rows.set.get(slot.index()).payload;
+                    (decode_timestamp(epoch, row.timestamp), &row.value)
+                });
+                let (growth, buckets) = points.merge_growth_bytes(previous, packed);
+                let out_of_range = points.into_iter().any(|(ts, _)| encode_timestamp(epoch, ts).is_none());
+                (growth, buckets > 1 || out_of_range)
+            }
+            MetricValues::Histogram(points) => {
+                let previous = old.and_then(|old| {
+                    if let MetricValues::Histogram(p) = old {
+                        Some(p)
+                    } else {
+                        None
+                    }
+                });
+                let packed = inline.map(|slot| {
+                    let row = &self.rows.histogram.get(slot.index()).payload;
+                    (decode_timestamp(epoch, row.timestamp), usize::from((flags & 0xff) - 1))
+                });
+                let mut buckets = previous.map_or(usize::from(packed.is_some()), HistogramPoints::len);
+                let old_buckets = buckets;
+                let multiple_buckets = points.len() > 1;
+                let mut total_samples = 0usize;
+                let mut growth = 0usize;
+                let mut overflow = false;
+                for (ts, histogram) in points {
+                    let additional = histogram.samples().len();
+                    let existing = previous.and_then(|previous| previous.into_iter().find(|(old, _)| *old == ts));
+                    let (old, alloc) = if let Some((_, existing)) = existing {
+                        (existing.samples().len(), existing.merge_growth_bytes(additional))
+                    } else if let Some((_, samples)) = packed.filter(|(old, _)| *old == ts) {
+                        (samples, Histogram::inline_merge_growth_bytes(samples, additional))
+                    } else {
+                        buckets += 1;
+                        (0, Histogram::inline_merge_growth_bytes(0, additional))
+                    };
+                    let required = old.saturating_add(additional);
+                    if multiple_buckets {
+                        // More than one input point can update the same bucket. Bound their combined growth.
+                        total_samples = total_samples.saturating_add(required);
+                    } else {
+                        growth = alloc;
+                    }
+                    overflow |= required > 3 || encode_timestamp(epoch, ts).is_none();
+                }
+                if multiple_buckets {
+                    growth = Histogram::inline_merge_growth_bytes(0, total_samples);
+                    overflow |= total_samples > 3;
+                }
+                (
+                    growth.saturating_add(bucket_growth::<Histogram>(old_buckets, buckets)),
+                    overflow || buckets > 1,
+                )
+            }
+            MetricValues::Distribution(points) => {
+                let previous = old.and_then(|old| {
+                    if let MetricValues::Distribution(p) = old {
+                        Some(p)
+                    } else {
+                        None
+                    }
+                });
+                let packed = inline.map(|slot| {
+                    let row = &self.rows.distribution.get(slot.index()).payload;
+                    (decode_timestamp(epoch, row.timestamp), usize::from(flags - 1))
+                });
+                let mut buckets = previous.map_or(usize::from(packed.is_some()), SketchPoints::len);
+                let old_buckets = buckets;
+                let multiple_buckets = points.len() > 1;
+                let mut total_bins = 0usize;
+                let mut overflow = false;
+                for (ts, sketch) in points {
+                    let bins = previous
+                        .and_then(|previous| previous.into_iter().find(|(old, _)| *old == ts))
+                        .map(|(_, sketch)| sketch.bin_count())
+                        .or_else(|| packed.filter(|(old, _)| *old == ts).map(|(_, bins)| bins));
+                    buckets += usize::from(bins.is_none());
+                    if let Some(slot) = inline.filter(|_| {
+                        !multiple_buckets && packed.is_some_and(|(old, _)| old == ts) && sketch.bin_count() <= 4
+                    }) {
+                        let data = &self.rows.distribution.get(slot.index()).payload.value;
+                        let stored = usize::from(flags - 1);
+                        let mut total = stored;
+                        let mut index = 0;
+                        let fits_inline = sketch.bins().iter().all(|incoming| {
+                            // Merge pairs equal keys in order, including bins split at the maximum count.
+                            while index < stored && i32::from(data.keys[index]) < incoming.key() {
+                                index += 1;
+                            }
+                            if index < stored && i32::from(data.keys[index]) == incoming.key() {
+                                let fits = data.counts[index].checked_add(incoming.count()).is_some();
+                                index += 1;
+                                fits
+                            } else {
+                                total += 1;
+                                total <= 4
+                            }
+                        });
+                        if fits_inline {
+                            continue;
+                        }
+                    }
+                    // DDSketch builds a fresh bin vector before it drops the old one or collapses excess bins.
+                    let required = bins.unwrap_or(0).saturating_add(sketch.bin_count());
+                    total_bins = total_bins.saturating_add(required);
+                    overflow |= encode_timestamp(epoch, ts).is_none();
+                }
+                let growth = if total_bins > 4 {
+                    total_bins.saturating_mul(2 * mem::size_of::<Bin>())
+                } else {
+                    0
+                };
+                (
+                    growth.saturating_add(bucket_growth::<DDSketch>(old_buckets, buckets)),
+                    overflow || total_bins > 4 || buckets > 1,
+                )
+            }
+            MetricValues::Gauge(points) | MetricValues::Counter(points) | MetricValues::Rate(points, _) => {
+                let existing = inline.map(|slot| match slot.kind() {
+                    Kind::Gauge => &self.rows.gauge.get(slot.index()).payload,
+                    Kind::Counter => &self.rows.count.get(slot.index()).payload.scalar,
+                    Kind::Rate => &self.rows.rate.get(slot.index()).payload.scalar,
+                    _ => unreachable!(),
+                });
+                let mut old_len = old.map_or(0, MetricValues::len);
+                if let Some(existing) = existing {
+                    old_len = usize::from(flags);
+                    if let Some((ts, _)) = points.single_point() {
+                        if let Some(ts) = encode_timestamp(epoch, ts) {
+                            return (0, old_len == 2 && !existing.timestamps.contains(&ts));
+                        }
+                    }
+                }
+                let new_len = old_len.saturating_add(points.len());
+                let overflow = new_len > 2 || points.into_iter().any(|(ts, _)| encode_timestamp(epoch, ts).is_none());
+                let bytes = if new_len > 4 {
+                    bucket_growth::<f64>(old_len.max(4), new_len)
+                } else {
+                    0
+                };
+                (bytes, overflow)
+            }
+        }
+    }
+
     /// Inserts a new context with its attachment.
     pub(super) fn insert(
         &mut self, context: Context, values: MetricValues, metadata: MetricMetadata, last_seen: u64, attachment: M,
@@ -781,9 +1063,7 @@ impl<M> Storage<M> {
         let kind = Kind::from(&values);
         let epoch = self.epoch.expect("a live row has an epoch");
         let header = self.rows.header_mut(slot);
-        if !metadata.unit.is_empty() {
-            self.metadata.fill_unit(&mut header.metadata_id, metadata.unit);
-        }
+        self.metadata.fill_unit(&mut header.metadata_id, &metadata);
         if slot.kind() != kind {
             self.discard_values(slot);
             let mut header = self.unlink(slot);
@@ -1054,6 +1334,14 @@ impl<M> Storage<M> {
     }
 }
 
+fn bucket_growth<T>(old: usize, required: usize) -> usize {
+    if required > old.max(1) {
+        required.saturating_mul(2 * (mem::size_of::<T>() + mem::size_of::<u64>()))
+    } else {
+        0
+    }
+}
+
 /// Encodes a nonzero timestamp as an unsigned offset from the storage epoch.
 ///
 /// Missing timestamps and values outside the offset range require overflow storage.
@@ -1072,6 +1360,58 @@ mod tests {
     use saluki_core::data_model::{event::metric::SampleRate, tags::TagSet};
 
     use super::*;
+
+    #[test]
+    fn estimates_set_growth_without_mutating_the_row() {
+        let mut storage = Storage::default();
+        let context = Context::from_static_name("dense.set.growth");
+        let metadata = MetricMetadata::default();
+        let initial = MetricValues::set((10, "first-member-that-exceeds-inline-string-capacity"));
+        storage.insert(context.clone(), initial.clone(), metadata.clone(), 10, ());
+        let slot = storage.find(&context).unwrap();
+        let distinct = MetricValues::set((10, "second-member-that-exceeds-inline-string-capacity"));
+
+        assert_eq!(storage.growth_bytes(Some(slot), &initial, &metadata, 10), 0);
+        assert!(storage.growth_bytes(Some(slot), &distinct, &metadata, 10) > 0);
+        assert_eq!(storage.find(&context), Some(slot));
+        assert_eq!(storage.take_values(slot), initial);
+    }
+
+    #[test]
+    fn estimates_combined_growth_for_repeated_bucket_updates() {
+        let context = Context::from_static_name("dense.repeated");
+        let metadata = MetricMetadata::default();
+        for (initial, incoming, assumes_overflow) in [
+            (
+                MetricValues::histogram((10, [1.0, 2.0])),
+                MetricValues::histogram([(10, 3.0), (10, 4.0)]),
+                true,
+            ),
+            (
+                MetricValues::distribution((10, [1.0, 2.0, 4.0])),
+                MetricValues::distribution([(10, 8.0), (10, 16.0)]),
+                true,
+            ),
+            (
+                MetricValues::set((10, ["one", "two"])),
+                MetricValues::set([(10, "three"), (10, "four")]),
+                false,
+            ),
+        ] {
+            let mut storage = Storage::default();
+            storage.insert(context.clone(), initial, metadata.clone(), 10, ());
+            let slot = storage.find(&context).unwrap();
+            assert_eq!(storage.overflow_contexts(), 0);
+            let growth = storage.growth_bytes(Some(slot), &incoming, &metadata, 10);
+            storage.update(slot, incoming, metadata.clone(), 10);
+            if assumes_overflow {
+                assert_eq!(storage.overflow_contexts(), 1);
+                assert!(growth >= PAGE_BYTES, "must account for the new overflow page");
+            } else {
+                assert!(growth > 0, "must account for the combined hash table growth");
+            }
+        }
+    }
 
     #[test]
     fn row_sizes() {
@@ -1296,5 +1636,105 @@ mod tests {
         for context in &contexts {
             assert_eq!(&storage.header(storage.find(context).unwrap()).context, context);
         }
+    }
+
+    #[test]
+    fn inline_four_bin_distribution_existing_key_update_estimates_zero_growth() {
+        let mut storage = Storage::default();
+        let context = Context::from_parts("dense.dist.inline", TagSet::default());
+        let mut initial = DDSketch::default();
+        for sample in [1.0, 2.0, 4.0, 8.0] {
+            initial.insert(sample);
+        }
+        assert_eq!(initial.bin_count(), 4);
+        storage.insert(
+            context.clone(),
+            MetricValues::distribution((10, initial)),
+            MetricMetadata::default(),
+            10,
+            (),
+        );
+        let slot = storage.find(&context).unwrap();
+        assert_eq!(storage.overflow.live, 0);
+
+        let mut existing_bin = DDSketch::default();
+        existing_bin.insert(2.0);
+        assert_eq!(
+            storage.growth_bytes(
+                Some(slot),
+                &MetricValues::distribution((10, existing_bin)),
+                &MetricMetadata::default(),
+                10,
+            ),
+            0
+        );
+
+        let mut repeated_four_bins = DDSketch::default();
+        for sample in [1.0, 2.0, 4.0, 8.0] {
+            repeated_four_bins.insert(sample);
+        }
+        assert_eq!(repeated_four_bins.bin_count(), 4);
+        assert_eq!(
+            storage.growth_bytes(
+                Some(slot),
+                &MetricValues::distribution((10, repeated_four_bins)),
+                &MetricMetadata::default(),
+                10,
+            ),
+            0
+        );
+
+        let mut fifth_bin = DDSketch::default();
+        fifth_bin.insert(16.0);
+        assert!(
+            storage.growth_bytes(
+                Some(slot),
+                &MetricValues::distribution((10, fifth_bin)),
+                &MetricMetadata::default(),
+                10,
+            ) > 0
+        );
+    }
+
+    #[test]
+    fn kind_change_emptying_first_page_charges_spare_directory_growth() {
+        let mut storage = Storage::<()>::default();
+        // Seed a counter so the destination counter page already has room and the index has spare capacity.
+        storage.insert(
+            Context::from_static_name("seed_counter"),
+            MetricValues::counter((10, 1.0)),
+            MetricMetadata::default(),
+            10,
+            (),
+        );
+        let gauge_ctx = Context::from_static_name("changes_kind");
+        storage.insert(
+            gauge_ctx.clone(),
+            MetricValues::gauge((10, 2.0)),
+            MetricMetadata::default(),
+            10,
+            (),
+        );
+        let gauge_slot = storage.find(&gauge_ctx).unwrap();
+
+        assert_eq!(storage.rows.gauge.spare.capacity(), 0);
+        let estimate = storage.growth_bytes(
+            Some(gauge_slot),
+            &MetricValues::counter((20, 3.0)),
+            &MetricMetadata::default(),
+            20,
+        );
+        assert!(
+            estimate > 0,
+            "emptying the only gauge page allocates the gauge spare-page directory"
+        );
+
+        storage.update(
+            gauge_slot,
+            MetricValues::counter((20, 3.0)),
+            MetricMetadata::default(),
+            20,
+        );
+        assert!(storage.rows.gauge.spare.capacity() > 0);
     }
 }
