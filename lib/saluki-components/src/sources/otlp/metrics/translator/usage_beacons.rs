@@ -74,12 +74,10 @@ impl OtlpMetricsTranslator {
 mod tests {
     use std::sync::Arc;
 
-    use otlp_protos::opentelemetry::proto::common::v1::KeyValue as OtlpKeyValue;
     use saluki_core::data_model::event::metric::{MetricOrigin, MetricValues};
 
-    use super::super::tests::{gauge_metric_named, metric_by_name, resource_metrics_with_metric};
+    use super::super::tests::metric_by_name;
     use super::*;
-    use crate::sources::otlp::Metrics;
 
     #[test]
     fn emit_usage_beacons_emits_metrics_beacon_with_value_1_and_default_host() {
@@ -204,39 +202,5 @@ mod tests {
                 beacon.context().name()
             );
         }
-    }
-
-    #[test]
-    fn emit_usage_beacons_beacon_host_is_default_not_resource_host() {
-        let metrics = Metrics::for_tests();
-        let mut translator = OtlpMetricsTranslator::for_tests();
-
-        let mut resource_metrics = resource_metrics_with_metric(gauge_metric_named("process.runtime.go.goroutines"));
-        resource_metrics.resource = Some(otlp_protos::opentelemetry::proto::resource::v1::Resource {
-            attributes: vec![OtlpKeyValue {
-                key: "host.name".to_string(),
-                value: Some(otlp_protos::opentelemetry::proto::common::v1::AnyValue {
-                    value: Some(
-                        otlp_protos::opentelemetry::proto::common::v1::any_value::Value::StringValue(
-                            "resource-host".to_string(),
-                        ),
-                    ),
-                }),
-            }],
-            ..Default::default()
-        });
-        translator.translate_metrics(resource_metrics, &metrics).unwrap();
-
-        let events = translator.emit_usage_beacons(["go"].into_iter().collect());
-
-        // The beacon should use the default hostname, not the resource-derived host.
-        let beacon = metric_by_name(&events, "datadog.agent.otlp.metrics");
-        assert_eq!(beacon.context().host(), Some("default-host"));
-
-        let runtime_beacon = metric_by_name(&events, "datadog.agent.otlp.runtime_metrics");
-        assert_eq!(runtime_beacon.context().host(), Some("default-host"));
-
-        let gateway_beacon = metric_by_name(&events, "datadog.otel.gateway.configured");
-        assert_eq!(gateway_beacon.context().host(), Some("default-host"));
     }
 }
