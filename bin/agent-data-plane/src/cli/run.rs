@@ -176,7 +176,8 @@ async fn create_topology(
         error!(
             "OTLP ingest is enabled, but OTLP metrics, logs, and traces are all disabled. ADP won't start OTLP \
             ingest. Enable at least one of `otlp_config.metrics.enabled`, `otlp_config.traces.enabled` with \
-            `apm_config.enabled`, or `otlp_config.logs.enabled` together with `logs_enabled`."
+            `apm_config.enabled` or `apm_config.error_tracking_standalone.enabled`, or `otlp_config.logs.enabled` \
+            together with `logs_enabled`."
         );
     }
 

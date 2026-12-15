@@ -135,7 +135,7 @@ impl ApmMode {
 /// Resolved traces configuration.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Domain {
-    /// Whether `apm_config.enabled` (`DD_APM_ENABLED`) is set.
+    /// Value of `apm_config.enabled` (`DD_APM_ENABLED`).
     ///
     /// Defaults to `true`. Use [`Domain::enabled`] to decide whether the traces pipeline runs.
     pub apm_enabled: bool,

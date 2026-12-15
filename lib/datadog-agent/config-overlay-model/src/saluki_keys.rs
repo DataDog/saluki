@@ -33,7 +33,9 @@ pub static SALUKI_KEYS: &[SalukiKey] = &[
              `apm_config.receiver_socket`, `apm_config.apm_non_local_traffic`, and `bind_host`) and forwards \
              requests for endpoints it does not handle itself to the trace-agent at \
              `data_plane.experimental.apm.proxy_destination`. The Datadog \
-             Agent moves the trace-agent's receiver to that address.
+             Agent moves the trace-agent's receiver to that address. When `apm_config.enabled` and \
+             `apm_config.error_tracking_standalone.enabled` are both false, ADP doesn't take over the receiver: it \
+             binds no port and subscribes to no APM Remote Configuration products.
 
 \
              `data_plane.experimental.apm.proxy_destination` accepts either an HTTP endpoint \

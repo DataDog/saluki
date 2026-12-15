@@ -1415,7 +1415,7 @@ Set a positive number of bytes. The checks IPC server rejects gRPC messages larg
 
 ### `data_plane.experimental.apm.*`
 
-With `data_plane.experimental.apm.enabled` set, ADP takes over the trace-agent's receiver. It listens where the trace-agent normally does (`apm_config.receiver_port`, `apm_config.receiver_socket`, `apm_config.apm_non_local_traffic`, and `bind_host`) and forwards requests for endpoints it does not handle itself to the trace-agent at `data_plane.experimental.apm.proxy_destination`. The Datadog Agent moves the trace-agent's receiver to that address.
+With `data_plane.experimental.apm.enabled` set, ADP takes over the trace-agent's receiver. It listens where the trace-agent normally does (`apm_config.receiver_port`, `apm_config.receiver_socket`, `apm_config.apm_non_local_traffic`, and `bind_host`) and forwards requests for endpoints it does not handle itself to the trace-agent at `data_plane.experimental.apm.proxy_destination`. The Datadog Agent moves the trace-agent's receiver to that address. When `apm_config.enabled` and `apm_config.error_tracking_standalone.enabled` are both false, ADP doesn't take over the receiver: it binds no port and subscribes to no APM Remote Configuration products.
 
 `data_plane.experimental.apm.proxy_destination` accepts either an HTTP endpoint (`http://host:port`, such as the default `http://127.0.0.1:8127`) or a Unix domain socket (`unix:///path/to/socket`, such as `unix:///var/run/datadog/trace-agent.socket`).
 
@@ -1782,8 +1782,10 @@ value that doesn't fit in a signed 64-bit integer is clamped first, so it gets t
 ### `apm_config.enabled`
 
 When this key and `apm_config.error_tracking_standalone.enabled` are both false, ADP builds no
-traces pipeline: it accepts no OTLP traces, serves no native trace intake, and sends no traces. Its
-other pipelines are unaffected. Either key set to true builds the pipeline.
+traces pipeline: it accepts no OTLP traces, serves no native trace intake, and sends no traces. With
+`data_plane.experimental.apm.enabled`, it also doesn't start the APM source: it binds no receiver port
+and subscribes to no APM Remote Configuration products. Its other pipelines are unaffected. Either key
+set to true builds the pipeline.
 
 ### `apm_config.receiver_port`
 

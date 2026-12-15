@@ -236,9 +236,13 @@ impl<'a> DataPlaneConfiguration<'a> {
         signals.metrics || signals.logs || signals.traces
     }
 
-    /// Returns `true` if the APM pipeline is enabled.
+    /// Returns `true` if the experimental APM source runs.
+    ///
+    /// The source feeds the traces pipeline, so it needs `data_plane.experimental.apm.enabled` and the traces switch:
+    /// `apm_config.enabled` or `apm_config.error_tracking_standalone.enabled`. Without the switch, ADP binds no receiver
+    /// port and subscribes to no APM Remote Configuration products.
     pub const fn apm_enabled(&self) -> bool {
-        self.config.control.apm
+        self.config.control.apm && self.config.domains.traces.enabled()
     }
 
     /// Returns `true` if any data pipelines are enabled.
@@ -290,10 +294,9 @@ impl<'a> DataPlaneConfiguration<'a> {
 
     /// Returns `true` if the APM source serves the trace intake endpoints itself.
     ///
-    /// The intake feeds the traces pipeline, so it also needs `apm_config.enabled` or
-    /// `apm_config.error_tracking_standalone.enabled`.
+    /// The intake needs the APM source, so it also follows the traces switch: see [`Self::apm_enabled`].
     pub const fn native_trace_intake_enabled(&self) -> bool {
-        self.apm_enabled() && self.config.domains.apm.native_trace_intake && self.config.domains.traces.enabled()
+        self.apm_enabled() && self.config.domains.apm.native_trace_intake
     }
 
     /// Returns `true` if the traces pipeline is required.
@@ -1191,6 +1194,48 @@ mod tests {
         assert!(dp.metrics_pipeline_required(&otlp));
         assert!(dp.service_checks_pipeline_required(&otlp));
         assert!(dp.traces_pipeline_required(&otlp));
+    }
+
+    #[test]
+    fn apm_source_needs_apm_or_error_tracking_standalone() {
+        for experimental_apm in [false, true] {
+            for (apm_enabled, error_tracking_standalone) in [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let mut config = pipeline_configuration(true, false, false, Proxy::default());
+                config.control.apm = experimental_apm;
+                config.domains.apm.native_trace_intake = true;
+                config.domains.traces.apm_enabled = apm_enabled;
+                config.domains.traces.error_tracking_standalone_enabled = error_tracking_standalone;
+                let dp = DataPlaneConfiguration::from_configuration(&config);
+                let otlp = OtlpPlan::without_loop_check(&dp);
+
+                let source = experimental_apm && (apm_enabled || error_tracking_standalone);
+                let row = format!(
+                    "experimental apm {experimental_apm}, apm_config.enabled {apm_enabled}, error tracking standalone {error_tracking_standalone}"
+                );
+                assert_eq!(dp.apm_enabled(), source, "{row}");
+                assert_eq!(dp.native_trace_intake_enabled(), source, "{row}");
+                assert_eq!(dp.traces_pipeline_required(&otlp), source, "{row}");
+                // Checks keep running whatever the source does.
+                assert!(dp.data_pipelines_enabled(&otlp), "{row}");
+            }
+        }
+    }
+
+    #[test]
+    fn apm_source_alone_with_traces_off_leaves_no_data_pipelines() {
+        let mut config = pipeline_configuration(false, false, false, Proxy::default());
+        config.control.apm = true;
+        config.domains.traces.apm_enabled = false;
+        config.domains.traces.error_tracking_standalone_enabled = false;
+        let dp = DataPlaneConfiguration::from_configuration(&config);
+        let otlp = OtlpPlan::without_loop_check(&dp);
+
+        assert!(!dp.apm_enabled());
+        assert!(!dp.data_pipelines_enabled(&otlp));
+        assert!(!dp.metrics_pipeline_required(&otlp));
+        assert!(!dp.service_checks_pipeline_required(&otlp));
+        assert!(dp.active_pipelines(&otlp).is_empty());
     }
 
     #[test]

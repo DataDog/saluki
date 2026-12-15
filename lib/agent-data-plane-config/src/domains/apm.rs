@@ -5,6 +5,9 @@
 //! [`proxy_destination`](Domain::proxy_destination). Trace *processing* (obfuscation, sampling, stats) is shared with
 //! the OTLP path and lives in the [`traces`](super::traces) domain.
 //!
+//! The proxy runs only with the traces switch on, `apm_config.enabled` or `apm_config.error_tracking_standalone.enabled`.
+//! With both off, ADP binds no receiver port.
+//!
 //! The listen settings are the trace-agent's own `apm_config.*` keys, so ADP binds exactly the address tracers are
 //! already configured to reach. The global `bind_host` also applies, and lives in the shared configuration.
 //!
