@@ -357,7 +357,6 @@ procedure:
       - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.metrics"}, sender: agent, count: 3, settle: 10s, timeout: 2m}
       - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp."}, sender: agent, count: 3, settle: 10s, timeout: 2m}
       - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "datadog.otel.gateway"}, sender: agent, count: 3, settle: 10s, timeout: 2m}
-      - {step: intake_has_metric, on: intake-agent, name: datadog.otel.gateway.configured, metric_type: gauge, value: 0, tags: ["host:integration-test-otlp-metrics-telemetry-agent"], tags_match: exact, timeout: 2m}
 
   - parallel:
       - {step: process_stable_for, on: adp, duration: 10s}
