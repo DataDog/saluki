@@ -798,10 +798,10 @@ mod tests {
 
         let mut resolver = ContextResolverBuilder::for_tests().build();
         let context_a = resolver
-            .resolve_with_host("test.job.duration.worker", "host-a", &[] as &[&str], None)
+            .resolve_with_host("test.job.duration.worker", "host-a", &[] as &[&str])
             .expect("context should resolve");
         let context_b = resolver
-            .resolve_with_host("test.job.duration.worker", "host-b", &[] as &[&str], None)
+            .resolve_with_host("test.job.duration.worker", "host-b", &[] as &[&str])
             .expect("context should resolve");
 
         let mut mapper = mapper(profiles).expect("should have built mapper");

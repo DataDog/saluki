@@ -704,7 +704,7 @@ mod tests {
             (&shared[..], 256),
         ] {
             // Use disjoint inline observations in each case. The mixed tag must remain inline in the unique case.
-            let context = resolver.resolve(name, tags, None).unwrap();
+            let context = resolver.resolve(name, tags).unwrap();
             assert_eq!(context.inner.allocation_bytes(), bytes, "{tags:?}");
             assert_eq!(context.tags().into_iter().collect::<Vec<_>>(), tags);
         }

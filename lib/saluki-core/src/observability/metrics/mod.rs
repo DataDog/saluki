@@ -9,7 +9,7 @@ use std::{
     pin::Pin,
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
-        Arc, LazyLock, Mutex, OnceLock,
+        Arc, Mutex, OnceLock,
     },
     task::{self, ready, Poll},
     time::Duration,
@@ -43,7 +43,6 @@ use crate::{
             },
             Event,
         },
-        origin::RawOrigin,
         tags::{Tag, TagSet},
     },
     runtime::{InitializationError, Supervisable, SupervisorFuture},
@@ -719,12 +718,6 @@ impl MetricsContextResolver {
     }
 
     fn resolve_from_key(&mut self, key: Key) -> Context {
-        static SELF_ORIGIN_INFO: LazyLock<RawOrigin<'static>> = LazyLock::new(|| {
-            let mut origin_info = RawOrigin::default();
-            origin_info.set_process_id(std::process::id());
-            origin_info
-        });
-
         // Check the cache first.
         if let Some(context) = self.key_context_cache.get(&key) {
             return context.clone();
@@ -738,7 +731,7 @@ impl MetricsContextResolver {
 
         let context = self
             .context_resolver
-            .resolve(key.name(), &tags, Some(SELF_ORIGIN_INFO.clone()))
+            .resolve(key.name(), &tags)
             .expect("resolver should always allow falling back");
 
         self.key_context_cache.insert(key, context.clone());

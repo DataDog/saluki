@@ -490,7 +490,7 @@ impl OtlpMetricsTranslator {
     ) {
         match self
             .context_resolver
-            .resolve_with_optional_host(&dims.name, dims.host.as_deref(), &dims.tags, None)
+            .resolve_with_optional_host(&dims.name, dims.host.as_deref(), &dims.tags)
         {
             Some(resolved_context) => {
                 let timestamp_s = timestamp_ns / 1_000_000_000;
@@ -512,7 +512,7 @@ impl OtlpMetricsTranslator {
     ) {
         match self
             .context_resolver
-            .resolve_with_optional_host(&dims.name, dims.host.as_deref(), &dims.tags, None)
+            .resolve_with_optional_host(&dims.name, dims.host.as_deref(), &dims.tags)
         {
             Some(resolved_context) => {
                 if interval != 0 {

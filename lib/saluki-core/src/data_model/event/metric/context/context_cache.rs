@@ -769,8 +769,8 @@ mod tests {
         let mut resolver = ContextResolverBuilder::for_tests()
             .with_cached_contexts_limit(1)
             .build();
-        let held = resolver.resolve("metric.a", ["env:prod"], None).unwrap();
-        resolver.resolve("metric.b", ["env:prod"], None).unwrap();
+        let held = resolver.resolve("metric.a", ["env:prod"]).unwrap();
+        resolver.resolve("metric.b", ["env:prod"]).unwrap();
 
         let cache = resolver.context_cache.as_ref().unwrap();
         let key = held.inner.key();
@@ -782,7 +782,7 @@ mod tests {
             .is_none());
         assert_eq!(held.inner.strong_count(), 1);
 
-        let resolved = resolver.resolve("metric.a", ["env:prod"], None).unwrap();
+        let resolved = resolver.resolve("metric.a", ["env:prod"]).unwrap();
         assert!(held.ptr_eq(&resolved));
     }
 
@@ -791,7 +791,7 @@ mod tests {
         let mut resolver = ContextResolverBuilder::for_tests()
             .with_cached_contexts_limit(1)
             .build();
-        let held = resolver.resolve("metric.a", ["env:prod"], None).unwrap();
+        let held = resolver.resolve("metric.a", ["env:prod"]).unwrap();
         let cache = resolver.context_cache.as_ref().unwrap();
         {
             let mut shard = cache.state.shards[0].0.write().unwrap();
@@ -803,7 +803,7 @@ mod tests {
         }
         assert_eq!(held.inner.strong_count(), 1);
 
-        let resolved = resolver.resolve("metric.a", ["env:prod"], None).unwrap();
+        let resolved = resolver.resolve("metric.a", ["env:prod"]).unwrap();
         assert!(held.ptr_eq(&resolved));
     }
 
@@ -813,14 +813,14 @@ mod tests {
             .with_cached_contexts_limit(1)
             .build();
         let held: Vec<_> = (0..10)
-            .map(|i| resolver.resolve(format!("metric.{i}"), ["env:prod"], None).unwrap())
+            .map(|i| resolver.resolve(format!("metric.{i}"), ["env:prod"]).unwrap())
             .collect();
         let cache = resolver.context_cache.as_ref().unwrap().clone();
         let shard = &cache.state.shards[0].0;
         assert_eq!(shard.read().unwrap().leaving.len(), 9);
         drop(held);
 
-        resolver.resolve("new", std::iter::empty::<&str>(), None).unwrap();
+        resolver.resolve("new", std::iter::empty::<&str>()).unwrap();
         assert_eq!(shard.read().unwrap().leaving.len(), 7);
 
         let mut shard = shard.write().unwrap();
@@ -855,7 +855,7 @@ mod tests {
                         barrier.wait();
                         names
                             .iter()
-                            .map(|name| resolver.resolve(name, ["env:prod"], None).unwrap())
+                            .map(|name| resolver.resolve(name, ["env:prod"]).unwrap())
                             .collect::<Vec<_>>()
                     })
                 })
