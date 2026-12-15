@@ -1184,7 +1184,14 @@ mod tests {
     // keeps the values as they are. The encoders drop the point either way.
     #[test]
     fn delta_histogram_keeps_non_finite_extrema_in_its_sketch() {
-        for (min, max) in [(f64::INFINITY, f64::NEG_INFINITY), (f64::NAN, 2.0), (1.0, f64::NAN)] {
+        // A minimum above the maximum collapses to the point's minimum, as in
+        // `a_sketch_minimum_above_its_maximum_collapses_like_the_agent`.
+        let cases = [
+            (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY),
+            (f64::NAN, 2.0, 2.0),
+            (1.0, f64::NAN, f64::NAN),
+        ];
+        for (min, max, expected_max) in cases {
             let metrics = Metrics::for_tests();
             let mut translator = OtlpMetricsTranslator::for_tests();
 
@@ -1204,7 +1211,11 @@ mod tests {
             assert_eq!(distribution_names(&events), vec!["otlp.histogram"]);
             let sketch = distribution_sketch(metric_by_name(&events, "otlp.histogram"));
             assert_eq!(sketch.stored_min().to_bits(), min.to_bits(), "min {min}, max {max}");
-            assert_eq!(sketch.stored_max().to_bits(), max.to_bits(), "min {min}, max {max}");
+            assert_eq!(
+                sketch.stored_max().to_bits(),
+                expected_max.to_bits(),
+                "min {min}, max {max}"
+            );
             assert_eq!(sketch.stored_sum(), 3.0);
             assert_eq!(sketch.stored_avg(), 1.5);
         }
