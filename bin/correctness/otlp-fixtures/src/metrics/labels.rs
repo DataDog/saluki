@@ -20,7 +20,7 @@ use super::{
     delta_histogram, gauge, histogram, host_gauge, host_name, monotonic_sum, point, point_time, request, resource,
     resource_metrics, NOV_2023_NANOS, ONE_SECOND_NANOS,
 };
-use crate::common::{array, boolean, bytes, double, empty, int, kv, map, string};
+use crate::common::{array, boolean, bytes, double, empty, int, kv, map, string, EKS_CLUSTER_ARN};
 
 /// The name of a probe of the area `area`.
 fn name(area: &str, id: &str) -> String {
@@ -350,10 +350,7 @@ fn image_tags_probe() -> ResourceMetrics {
 fn eks_probe() -> ResourceMetrics {
     probe(
         &name("map", "eks"),
-        vec![kv(
-            "aws.eks.cluster.arn",
-            string("arn:aws:eks:us-east-1:123456789012:cluster/prod"),
-        )],
+        vec![kv("aws.eks.cluster.arn", string(EKS_CLUSTER_ARN))],
         vec![],
     )
 }
