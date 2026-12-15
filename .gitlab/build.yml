@@ -94,6 +94,8 @@ build-adp-image-amd64:
   extends: [.build-common-variables, .build-amd64-variables, .build-adp-definition]
   tags: ["docker-in-docker:amd64"]
   variables:
+    # Test: skip the runner git cache on microVM (kata) runners.
+    DISABLE_GIT_CACHE: "true"
     APP_IMAGE: ${ADP_PUBLIC_BASE_IMAGE}
     APP_IMAGE_BASE_NAME: ${PUBLIC_BASE_IMAGE}
 
@@ -101,6 +103,8 @@ build-adp-image-arm64:
   extends: [.build-common-variables, .build-arm64-variables, .build-adp-definition]
   tags: ["docker-in-docker:arm64"]
   variables:
+    # Test: skip the runner git cache on microVM (kata) runners.
+    DISABLE_GIT_CACHE: "true"
     APP_IMAGE: ${ADP_PUBLIC_BASE_IMAGE}
     APP_IMAGE_BASE_NAME: ${PUBLIC_BASE_IMAGE}
 
