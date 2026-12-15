@@ -35,16 +35,15 @@ use tokio::{
 };
 use tracing::{debug, warn};
 
+use crate::telemetry_names::data_plane_telemetry_name;
+
 /// Name of the heartbeat file under `run_path`.
 ///
 /// The core Agent writes `agent_heartbeat` in the same directory, so this name must differ from it.
 const HEARTBEAT_FILE_NAME: &str = "agent_data_plane_heartbeat";
 
 /// Name of the gauge that holds the offline duration, in seconds.
-///
-/// The `datadog.agent.data_plane.` prefix is the prefix of the metrics that ADP sends, such as
-/// `datadog.agent.data_plane.running`.
-const OFFLINE_DURATION_METRIC_NAME: &str = "datadog.agent.data_plane.dogstatsd.offline_duration_seconds";
+const OFFLINE_DURATION_METRIC_NAME: &str = data_plane_telemetry_name!("dogstatsd.offline_duration_seconds");
 
 /// Minimum time between two logs of a failed heartbeat write.
 const WRITE_FAILURE_LOG_INTERVAL: Duration = Duration::from_secs(60);
