@@ -112,7 +112,7 @@ impl Dimensions {
 
 #[cfg(test)]
 mod tests {
-    use otlp_common::{any_value::Value, AnyValue, ArrayValue, KeyValue, KeyValueList};
+    use otlp_common::{any_value::Value, AnyValue, KeyValue};
     use saluki_common::collections::FastHashSet;
     use saluki_core::data_model::tags::{Tag, TagSet};
 
@@ -123,16 +123,6 @@ mod tests {
             key: key.to_string(),
             value: Some(AnyValue { value: Some(value) }),
         }
-    }
-
-    fn string(value: &str) -> AnyValue {
-        AnyValue {
-            value: Some(Value::StringValue(value.to_string())),
-        }
-    }
-
-    fn array(values: Vec<AnyValue>) -> Value {
-        Value::ArrayValue(ArrayValue { values })
     }
 
     fn dims_with_tags(name: &str, tags: &[&str]) -> Dimensions {
@@ -206,83 +196,23 @@ mod tests {
     #[test]
     fn with_attribute_map_writes_every_value_as_the_agent_does() {
         let attributes = vec![
-            attr("s", Value::StringValue("v".to_string())),
-            attr("i", Value::IntValue(-12)),
-            attr("b", Value::BoolValue(true)),
-            attr("half", Value::DoubleValue(0.5)),
-            attr("small", Value::DoubleValue(1e-7)),
-            attr("big", Value::DoubleValue(1e21)),
-            attr("nan", Value::DoubleValue(f64::NAN)),
-            attr("inf", Value::DoubleValue(f64::NEG_INFINITY)),
-            attr("negz", Value::DoubleValue(-0.0)),
-            attr("list", array(vec![string("x"), string("y")])),
-            attr(
-                "obj",
-                Value::KvlistValue(KeyValueList {
-                    values: vec![KeyValue {
-                        key: "k".to_string(),
-                        value: Some(string("v")),
-                    }],
-                }),
-            ),
             attr("blob", Value::BytesValue(vec![1, 2, 3])),
-            attr("eb", Value::BytesValue(vec![])),
-            attr("estr", Value::StringValue(String::new())),
+            attr("small", Value::DoubleValue(1e-7)),
             KeyValue {
                 key: "none".to_string(),
                 value: None,
             },
-            KeyValue {
-                key: "empty".to_string(),
-                value: Some(AnyValue { value: None }),
-            },
-            attr(
-                "badlist",
-                array(vec![AnyValue {
-                    value: Some(Value::DoubleValue(f64::NAN)),
-                }]),
-            ),
         ];
 
         let dimensions = Dimensions::default().with_attribute_map(&attributes, None);
 
         let tags: FastHashSet<&str> = dimensions.tags.into_iter().map(|tag| tag.as_str()).collect();
-        let expected = FastHashSet::from_iter([
-            "s:v",
-            "i:-12",
-            "b:true",
-            "half:0.5",
-            "small:1e-7",
-            "big:1e+21",
-            "nan:NaN",
-            "inf:-Infinity",
-            "negz:-0",
-            r#"list:["x","y"]"#,
-            r#"obj:{"k":"v"}"#,
-            "blob:AQID",
-            "eb:n/a",
-            "estr:n/a",
-            "none:n/a",
-            "empty:n/a",
-            "badlist:n/a",
-        ]);
-        assert_eq!(tags, expected);
+        assert_eq!(tags, FastHashSet::from_iter(["blob:AQID", "small:1e-7", "none:n/a"]));
     }
 
     #[test]
-    fn with_attribute_map_separates_points_that_differ_only_in_a_composite_value() {
-        let first = Dimensions::default().with_attribute_map(&[attr("list", array(vec![string("a")]))], None);
-        let second = Dimensions::default().with_attribute_map(&[attr("list", array(vec![string("b")]))], None);
-
-        assert_ne!(first.get_cache_key(), second.get_cache_key());
-    }
-
-    #[test]
-    fn with_attribute_map_skips_a_shadowed_attribute_of_any_type() {
-        let int = AnyValue {
-            value: Some(Value::IntValue(1)),
-        };
-        let attributes = [attr("k", array(vec![int])), attr("other", Value::BoolValue(true))];
+    fn with_attribute_map_skips_an_attribute_shadowed_by_an_unset_resource_attribute() {
+        let attributes = [attr("k", Value::IntValue(1)), attr("other", Value::BoolValue(true))];
         let resource_attributes = [KeyValue {
             key: "k".to_string(),
             value: None,

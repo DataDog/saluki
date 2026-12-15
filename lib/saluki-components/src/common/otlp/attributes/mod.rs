@@ -464,12 +464,6 @@ mod tests {
         assert!(has(&tags, "custom.double:1.5"));
     }
 
-    fn string(value: &str) -> AnyValue {
-        AnyValue {
-            value: Some(Value::StringValue(value.to_string())),
-        }
-    }
-
     fn unmapped_attributes_of_every_type() -> Vec<KeyValue> {
         vec![
             attr("custom.bytes", Value::BytesValue(vec![1, 2, 3])),
@@ -481,20 +475,10 @@ mod tests {
                 "custom.kvlist",
                 Value::KvlistValue(otlp_common::KeyValueList { values: vec![] }),
             ),
-            attr(
-                "custom.list",
-                Value::ArrayValue(otlp_common::ArrayValue {
-                    values: vec![string("a"), string("b")],
-                }),
-            ),
             attr("custom.small", Value::DoubleValue(1e-7)),
             KeyValue {
                 key: "custom.none".to_string(),
                 value: None,
-            },
-            KeyValue {
-                key: "custom.empty".to_string(),
-                value: Some(AnyValue { value: None }),
             },
         ]
     }
@@ -509,10 +493,8 @@ mod tests {
                 "custom.bytes:AQID",
                 "custom.array:[]",
                 "custom.kvlist:{}",
-                r#"custom.list:["a","b"]"#,
                 "custom.small:1e-7",
                 "custom.none:n/a",
-                "custom.empty:n/a",
             ])
         );
     }

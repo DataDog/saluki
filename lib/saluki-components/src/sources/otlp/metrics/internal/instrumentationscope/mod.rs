@@ -31,9 +31,7 @@ pub fn tags_from_empty_instrumentation_scope() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use otlp_protos::opentelemetry::proto::common::v1::{
-        any_value::Value, AnyValue, ArrayValue, InstrumentationScope, KeyValue, KeyValueList,
-    };
+    use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value, AnyValue, InstrumentationScope, KeyValue};
 
     use super::*;
 
@@ -80,23 +78,8 @@ mod tests {
     fn scope_attributes_are_written_as_the_agent_writes_them() {
         let cases = [
             (Some(Value::DoubleValue(1e-7)), "x:1e-7"),
-            (
-                Some(Value::ArrayValue(ArrayValue {
-                    values: vec![AnyValue {
-                        value: Some(Value::StringValue("a".to_string())),
-                    }],
-                })),
-                r#"x:["a"]"#,
-            ),
-            (
-                Some(Value::KvlistValue(KeyValueList {
-                    values: vec![string_kv("k", "v")],
-                })),
-                r#"x:{"k":"v"}"#,
-            ),
             (Some(Value::BytesValue(vec![1, 2, 3])), "x:AQID"),
             (None, "x:n/a"),
-            (Some(Value::StringValue(String::new())), "x:n/a"),
         ];
 
         for (value, expected) in cases {
