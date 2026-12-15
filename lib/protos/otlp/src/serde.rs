@@ -1,7 +1,8 @@
 //! The OTLP JSON encoding of the generated types.
 //!
 //! OTLP JSON is the protobuf JSON mapping, with trace and span identifiers in hex. The build script derives serde on
-//! every message and `oneof`, and points the fields at the helpers here. Decoding follows what the OpenTelemetry
+//! every message and `oneof`, and points the fields at the helpers here. Only the generated code calls the helpers, so
+//! they are private to the crate. Decoding follows what the OpenTelemetry
 //! Collector's `pdata` accepts:
 //!
 //! - A field takes its JSON name or its proto name. Unknown fields are ignored.
@@ -41,12 +42,12 @@ pub fn from_json_slice<T: DeserializeOwned + Default>(body: &[u8]) -> Result<T, 
 }
 
 /// Returns `true` if `value` is the default, which the protobuf JSON mapping leaves out.
-pub fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+pub(crate) fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
 /// An integer type of a protobuf field.
-pub trait ProtoInt: Copy + fmt::Display + FromStr + TryFrom<i64> + TryFrom<u64> {
+pub(crate) trait ProtoInt: Copy + fmt::Display + FromStr + TryFrom<i64> + TryFrom<u64> {
     /// Whether the type is signed. A string of an unsigned integer can't start with `+`.
     const SIGNED: bool;
 
@@ -117,21 +118,21 @@ impl<'de, T: ProtoInt> Deserialize<'de> for Int<T> {
     }
 }
 
-pub fn serialize_proto_int<T: ProtoInt, S: Serializer>(value: &T, serializer: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn serialize_proto_int<T: ProtoInt, S: Serializer>(value: &T, serializer: S) -> Result<S::Ok, S::Error> {
     value.serialize_json(serializer)
 }
 
-pub fn deserialize_proto_int<'de, T: ProtoInt, D: Deserializer<'de>>(deserializer: D) -> Result<T, D::Error> {
+pub(crate) fn deserialize_proto_int<'de, T: ProtoInt, D: Deserializer<'de>>(deserializer: D) -> Result<T, D::Error> {
     Int::deserialize(deserializer).map(|Int(value)| value)
 }
 
-pub fn serialize_proto_repeated_int<T: ProtoInt, S: Serializer>(
+pub(crate) fn serialize_proto_repeated_int<T: ProtoInt, S: Serializer>(
     values: &[T], serializer: S,
 ) -> Result<S::Ok, S::Error> {
     serializer.collect_seq(values.iter().copied().map(Int))
 }
 
-pub fn deserialize_proto_repeated_int<'de, T: ProtoInt, D: Deserializer<'de>>(
+pub(crate) fn deserialize_proto_repeated_int<'de, T: ProtoInt, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<T>, D::Error> {
     let values = Option::<Vec<Int<T>>>::deserialize(deserializer)?.unwrap_or_default();
@@ -193,33 +194,39 @@ impl<'de> Deserialize<'de> for Float {
     }
 }
 
-pub fn serialize_proto_float<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn serialize_proto_float<S: Serializer>(value: &f64, serializer: S) -> Result<S::Ok, S::Error> {
     Float(*value).serialize(serializer)
 }
 
-pub fn deserialize_proto_float<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+pub(crate) fn deserialize_proto_float<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
     Float::deserialize(deserializer).map(|Float(value)| value)
 }
 
-pub fn serialize_proto_optional_float<S: Serializer>(value: &Option<f64>, serializer: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn serialize_proto_optional_float<S: Serializer>(
+    value: &Option<f64>, serializer: S,
+) -> Result<S::Ok, S::Error> {
     value.map(Float).serialize(serializer)
 }
 
-pub fn deserialize_proto_optional_float<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<f64>, D::Error> {
+pub(crate) fn deserialize_proto_optional_float<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<f64>, D::Error> {
     deserialize_proto_float(deserializer).map(Some)
 }
 
-pub fn serialize_proto_repeated_float<S: Serializer>(values: &[f64], serializer: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn serialize_proto_repeated_float<S: Serializer>(values: &[f64], serializer: S) -> Result<S::Ok, S::Error> {
     serializer.collect_seq(values.iter().copied().map(Float))
 }
 
-pub fn deserialize_proto_repeated_float<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f64>, D::Error> {
+pub(crate) fn deserialize_proto_repeated_float<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<f64>, D::Error> {
     let values = Option::<Vec<Float>>::deserialize(deserializer)?.unwrap_or_default();
     Ok(values.into_iter().map(|Float(value)| value).collect())
 }
 
 /// A protobuf enum that a field holds as an `i32`.
-pub trait ProtoEnum {
+pub(crate) trait ProtoEnum {
     /// Returns the number of the value named `name`, or `None` if no value has that name.
     fn number_of(name: &str) -> Option<i32>;
 }
@@ -239,7 +246,9 @@ macro_rules! proto_enum {
 proto_enum!(SpanKind, StatusCode, SeverityNumber, AggregationTemporality);
 
 /// Decodes an enum field: a number, kept even when no value has it, or the exact name of a value.
-pub fn deserialize_proto_enum<'de, E: ProtoEnum, D: Deserializer<'de>>(deserializer: D) -> Result<i32, D::Error> {
+pub(crate) fn deserialize_proto_enum<'de, E: ProtoEnum, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<i32, D::Error> {
     struct EnumVisitor<E>(PhantomData<E>);
 
     impl<E: ProtoEnum> Visitor<'_> for EnumVisitor<E> {
@@ -265,11 +274,11 @@ pub fn deserialize_proto_enum<'de, E: ProtoEnum, D: Deserializer<'de>>(deseriali
     deserializer.deserialize_any(EnumVisitor::<E>(PhantomData))
 }
 
-pub fn serialize_proto_bytes<S: Serializer>(value: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn serialize_proto_bytes<S: Serializer>(value: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&STANDARD.encode(value))
 }
 
-pub fn deserialize_proto_bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+pub(crate) fn deserialize_proto_bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
     struct BytesVisitor;
 
     impl Visitor<'_> for BytesVisitor {
@@ -289,12 +298,14 @@ pub fn deserialize_proto_bytes<'de, D: Deserializer<'de>>(deserializer: D) -> Re
     deserializer.deserialize_str(BytesVisitor)
 }
 
-pub fn serialize_proto_id<S: Serializer>(value: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn serialize_proto_id<S: Serializer>(value: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&faster_hex::hex_string(value))
 }
 
 /// Decodes an identifier of `N` bytes: an empty string, or exactly `2 * N` hex digits in either case.
-pub fn deserialize_proto_id<'de, const N: usize, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+pub(crate) fn deserialize_proto_id<'de, const N: usize, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<u8>, D::Error> {
     struct IdVisitor<const N: usize>;
 
     impl<const N: usize> Visitor<'_> for IdVisitor<N> {
@@ -319,12 +330,12 @@ pub fn deserialize_proto_id<'de, const N: usize, D: Deserializer<'de>>(deseriali
 }
 
 /// Decodes a string field, where `null` gives an empty string.
-pub fn deserialize_proto_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+pub(crate) fn deserialize_proto_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     Option::<String>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
 /// Decodes a message that is a `oneof` variant, where `null` gives the default message.
-pub fn deserialize_proto_message<'de, T: Deserialize<'de> + Default, D: Deserializer<'de>>(
+pub(crate) fn deserialize_proto_message<'de, T: Deserialize<'de> + Default, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<T, D::Error> {
     Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
@@ -332,7 +343,7 @@ pub fn deserialize_proto_message<'de, T: Deserialize<'de> + Default, D: Deserial
 
 /// Decodes a repeated field of strings or messages, where `null` gives an empty list, and a `null` element gives the
 /// default element.
-pub fn deserialize_proto_repeated<'de, T: Deserialize<'de> + Default, D: Deserializer<'de>>(
+pub(crate) fn deserialize_proto_repeated<'de, T: Deserialize<'de> + Default, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<T>, D::Error> {
     let values = Option::<Vec<Option<T>>>::deserialize(deserializer)?.unwrap_or_default();
@@ -346,7 +357,7 @@ pub fn deserialize_proto_repeated<'de, T: Deserialize<'de> + Default, D: Deseria
 ///
 /// serde's own decoding of a flattened `Option` would turn an error inside a variant into `None`, and would take the
 /// first variant.
-pub fn deserialize_proto_oneof<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+pub(crate) fn deserialize_proto_oneof<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error> {
     struct OneofVisitor<T> {
