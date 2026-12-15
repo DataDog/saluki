@@ -2,6 +2,7 @@ pub(crate) mod api_key;
 pub mod config;
 pub(crate) mod container_tags;
 pub mod endpoints;
+pub(crate) mod headers;
 pub mod io;
 pub mod middleware;
 pub mod protocol;

@@ -400,7 +400,11 @@ impl Source for Otlp {
 enum OtlpSignal {
     Metrics(ExportMetricsServiceRequest),
     Logs(OtlpResourceLogs),
-    Traces(OtlpResourceSpans),
+    Traces {
+        resource_spans: OtlpResourceSpans,
+        /// Whether the request carried a true `Datadog-Client-Computed-Stats` header.
+        client_computed_stats: bool,
+    },
 }
 
 /// Handler that decodes OTLP bytes and sends resources to the converter.
@@ -469,13 +473,16 @@ impl OtlpHandler for SourceHandler {
         Ok(())
     }
 
-    async fn handle_traces(&self, body: Bytes) -> Result<(), GenericError> {
+    async fn handle_traces(&self, body: Bytes, client_computed_stats: bool) -> Result<(), GenericError> {
         let request = self.decode_traces(body)?;
         self.debug_output.log_traces(&request);
 
         for resource_spans in request.resource_spans {
             self.tx
-                .send(OtlpSignal::Traces(resource_spans))
+                .send(OtlpSignal::Traces {
+                    resource_spans,
+                    client_computed_stats,
+                })
                 .await
                 .map_err(|_| UnavailableError::ConverterClosed)?;
         }
@@ -568,11 +575,11 @@ async fn run_converter(
                             }
                         }
                     }
-                    OtlpSignal::Traces(resource_spans) => {
+                    OtlpSignal::Traces { resource_spans, client_computed_stats } => {
                         let traces_translator = traces_translator
                             .as_mut()
                             .expect("traces translator should exist for internal traces");
-                        for trace_event in traces_translator.translate_spans(resource_spans, &metrics) {
+                        for trace_event in traces_translator.translate_spans(resource_spans, &metrics, client_computed_stats) {
                             let dispatcher = traces_dispatcher.get_or_insert_with(|| {
                                 source_context
                                     .dispatcher()
@@ -636,6 +643,7 @@ mod tests {
     use datadog_agent_apm::semantics::test_util::TestRegistryPublisher;
     use datadog_agent_apm::semantics::SemanticRegistryProvider;
     use otlp_protos::opentelemetry::proto::collector::logs::v1::logs_service_client::LogsServiceClient;
+    use otlp_protos::opentelemetry::proto::collector::trace::v1::trace_service_client::TraceServiceClient;
     use otlp_protos::opentelemetry::proto::collector::trace::v1::ExportTraceServiceRequest;
     use otlp_protos::opentelemetry::proto::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
     use otlp_protos::opentelemetry::proto::trace::v1::{
@@ -649,6 +657,7 @@ mod tests {
     use saluki_core::data_model::origin::OriginTagCardinality;
     use saluki_core::runtime::state::{DataspaceUpdate, IdentifierFilter};
     use saluki_core::runtime::NodeSnapshot;
+    use saluki_io::net::client::http::HttpProtocol;
     use saluki_io::net::BoundListenAddress;
     use saluki_metrics::test::TestRecorder;
     use stringtheory::MetaString;
@@ -664,6 +673,7 @@ mod tests {
     use crate::common::otlp::origin::OtlpOriginTagResolver;
     use crate::common::otlp::proxy::OtlpProxyDestinations;
     use crate::common::otlp::receiver::receiver;
+    use crate::common::otlp::test_util::TestClient;
     use crate::common::otlp::traces::translator::{
         custom_status_code_registry, traces_settings, translate_custom_status_code,
     };
@@ -847,7 +857,7 @@ mod tests {
 
         // The resource carries no host, so the span falls back to the default hostname.
         let hostnames: Vec<String> = translator
-            .translate_spans(resource_spans, &Metrics::for_tests())
+            .translate_spans(resource_spans, &Metrics::for_tests(), false)
             .filter_map(Event::try_into_trace)
             .map(|trace| trace.payload.hostname.to_string())
             .collect();
@@ -1241,7 +1251,7 @@ mod tests {
             let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
 
             let error = handler
-                .handle_traces(traces_body(span))
+                .handle_traces(traces_body(span), false)
                 .await
                 .expect_err(&format!("{name} should be rejected"));
 
@@ -1281,7 +1291,7 @@ mod tests {
         let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
 
         let error = handler
-            .handle_traces(bytes::Bytes::from_static(b"not protobuf"))
+            .handle_traces(bytes::Bytes::from_static(b"not protobuf"), false)
             .await
             .expect_err("the body should be rejected");
 
@@ -1302,10 +1312,10 @@ mod tests {
 
         for span in [valid_span(), Span::default()] {
             handler
-                .handle_traces(traces_body(span))
+                .handle_traces(traces_body(span), false)
                 .await
                 .expect("the request should be accepted");
-            assert!(matches!(rx.try_recv(), Ok(super::OtlpSignal::Traces(_))));
+            assert!(matches!(rx.try_recv(), Ok(super::OtlpSignal::Traces { .. })));
         }
         assert_eq!(bad_request_counter(&recorder), Some(0));
     }
@@ -1475,6 +1485,127 @@ mod tests {
             assert_eq!(log.message(), r#"{"message":"","status":""}"#);
             assert!(log.additional_properties().is_empty());
         }
+    }
+
+    /// Header values and whether each marks the stats as computed. `None` leaves the header out of the request.
+    const CLIENT_COMPUTED_STATS_HEADERS: [(Option<&str>, bool); 6] = [
+        (Some("true"), true),
+        (Some("1"), true),
+        (Some("yes"), true),
+        (Some(""), false),
+        (Some("false"), false),
+        (None, false),
+    ];
+
+    /// Sends one traces request per value of `headers` to a running source, over gRPC or HTTP, and returns the
+    /// `client_computed_stats` flag of each emitted trace, in order.
+    async fn client_computed_stats_of_requests(grpc: bool, headers: &[Option<&str>]) -> Vec<bool> {
+        let mut config = source_configuration();
+        if grpc {
+            config.receiver.grpc.endpoint = "127.0.0.1:0".to_string();
+            config.receiver.grpc.max_recv_msg_size_mib = 4;
+            // The configuration translator resolves a zero keepalive to these defaults.
+            config.receiver.grpc.keepalive.time = Duration::from_secs(2 * 60 * 60);
+            config.receiver.grpc.keepalive.timeout = Duration::from_secs(20);
+        } else {
+            config.receiver.http.endpoint = "127.0.0.1:0".to_string();
+        }
+        let (mut control, mut outputs) = TestComponentDriver::source(config).await.expect("source should build");
+        let mut traces = outputs.take_named_output("traces");
+
+        let server = if grpc {
+            "http-server-otlp-grpc"
+        } else {
+            "http-server-otlp-http"
+        };
+        let mut bound = control
+            .supervisor()
+            .dataspace()
+            .subscribe::<BoundListenAddress>(IdentifierFilter::exact(server));
+        let address = match bound.recv().await {
+            Some(DataspaceUpdate::Asserted(_, BoundListenAddress::Tcp(address))) => address,
+            update => panic!("expected {server} to bind, got {update:?}"),
+        };
+
+        let request = ExportTraceServiceRequest::decode(traces_body(Span {
+            name: "span".to_owned(),
+            end_time_unix_nano: 2,
+            ..valid_span()
+        }))
+        .expect("body should decode");
+        if grpc {
+            let channel = tonic::transport::Endpoint::from_shared(format!("http://{address}"))
+                .expect("endpoint should parse")
+                .connect()
+                .await
+                .expect("should connect to the gRPC server");
+            let mut client = TraceServiceClient::new(channel);
+            for header in headers {
+                let mut request = tonic::Request::new(request.clone());
+                if let Some(value) = header {
+                    request.metadata_mut().insert(
+                        "datadog-client-computed-stats",
+                        value.parse().expect("metadata value should parse"),
+                    );
+                }
+                client.export(request).await.expect("export should succeed");
+            }
+        } else {
+            let mut client = TestClient::new(HttpProtocol::Http1);
+            for header in headers {
+                let mut request_headers = vec![("content-type", "application/x-protobuf")];
+                if let Some(value) = header {
+                    request_headers.push(("datadog-client-computed-stats", value));
+                }
+                let response = client
+                    .send(
+                        "POST",
+                        &format!("http://{address}/v1/traces"),
+                        &request_headers,
+                        request.encode_to_vec(),
+                    )
+                    .await
+                    .expect("HTTP server should answer");
+                assert_eq!(response.status, http::StatusCode::OK);
+            }
+        }
+
+        control.signal_shutdown();
+        let (result, events) = tokio::join!(control.wait(), traces.collect_events());
+        result.expect("source should stop cleanly");
+        events
+            .into_iter()
+            .map(|event| {
+                let trace = event.try_into_trace().expect("expected a trace");
+                trace.payload.receiver().client_computed_stats
+            })
+            .collect()
+    }
+
+    /// Asserts that a source marks the stats of a trace as computed exactly for the header values that are true.
+    async fn assert_client_computed_stats_follows_the_header(grpc: bool) {
+        let headers: Vec<_> = CLIENT_COMPUTED_STATS_HEADERS
+            .iter()
+            .map(|(header, _)| *header)
+            .collect();
+        let expected: Vec<_> = CLIENT_COMPUTED_STATS_HEADERS
+            .iter()
+            .map(|(_, computed)| *computed)
+            .collect();
+
+        let flags = client_computed_stats_of_requests(grpc, &headers).await;
+
+        assert_eq!(flags, expected, "headers: {headers:?}");
+    }
+
+    #[tokio::test]
+    async fn the_client_computed_stats_header_marks_traces_computed_over_http() {
+        assert_client_computed_stats_follows_the_header(false).await;
+    }
+
+    #[tokio::test]
+    async fn the_client_computed_stats_metadata_marks_traces_computed_over_grpc() {
+        assert_client_computed_stats_follows_the_header(true).await;
     }
 
     #[tokio::test]

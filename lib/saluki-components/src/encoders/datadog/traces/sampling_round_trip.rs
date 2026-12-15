@@ -133,7 +133,7 @@ fn otlp_trace(receiver_sampling_percentage: f64, trace_id_low: u64, error: bool)
         OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
     );
     let mut traces: Vec<Trace> = translator
-        .translate_spans(resource_spans, &Metrics::for_tests())
+        .translate_spans(resource_spans, &Metrics::for_tests(), false)
         .filter_map(Event::try_into_trace)
         .collect();
     assert_eq!(traces.len(), 1);
