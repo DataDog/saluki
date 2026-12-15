@@ -993,9 +993,10 @@ load tags some series without the key, so one series without it shows nothing. O
 the other fields, so an empty side fails. A key is the part of a tag before the first colon. Write it without a colon,
 and don't name it in `tags` too.
 
-`test/correctness/cases/dsd-tag-filterlist` checks `metric_tag_filterlist`. The filter removes `pod` from
-`tagfilter.exclude`, and keeps only `env` on `tagfilter.include`. A series of `tagfilter.miss` keeps `pod`, so the
-load reached the side, and its tags reached the filter:
+`test/correctness/cases/dsd-origin-detection-matrix-legacy` checks that a metric with the `dd.internal.card:none` tag
+gets no origin tags. Its probe sends `card_none.tag` with that tag, and `card_none.field` with the `|card:none` field,
+which legacy origin detection ignores. The tag of the probe's container on `card_none.field` shows that the probe's
+socket credentials resolve, so the absence on `card_none.tag` comes from the tag, not from a failed lookup:
 
 ```yaml
 - step: compare
@@ -1004,9 +1005,10 @@ load reached the side, and its tags reached the filter:
   baseline: intake-agent
   metrics:
     series:
-      - {name: tagfilter.miss, tags: [pod:pod-a]}
-      - {name: tagfilter.exclude, tags: [env:prod], absent_tag_keys: [pod]}
-      - {name: tagfilter.include, tags: [env:prod], absent_tag_keys: [pod, service, version]}
+      - name: card_none.tag
+        tags: [probe:card-none-tag]
+        absent_tag_keys: [kube_container_name, kube_namespace, image_name]
+      - {name: card_none.field, tags: [probe:card-none-field, kube_container_name:probe]}
 ```
 
 If a side holds a series that meets the rest of a criterion and holds an absent key, the failure lists such series
