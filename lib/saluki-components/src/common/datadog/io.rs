@@ -19,10 +19,11 @@
 //! condition at all and are therefore [`Brutal`][saluki_core::runtime::ShutdownStrategy::Brutal].
 //!
 //! When its input closes, an endpoint loop sends the transactions that wait in its high-priority queue for a first
-//! attempt, for at most [`stop_timeout`][ForwarderConfiguration::stop_timeout]. Transactions that overflowed into the
-//! retry queue are not sent. It does not retry, and it does not wait for a backoff: a
-//! failed or blocked send goes to the retry queue. When the grace elapses, the loop cancels every request in flight,
-//! requeues their transactions, and flushes its retry queue, which persists them if disk storage is enabled.
+//! attempt, for at most [`stop_timeout`][ForwarderConfiguration::stop_timeout]. Input still buffered in the channel
+//! at close joins the high-priority queue even when it's full, because the channel bounds it and it's already in
+//! memory. Transactions that overflowed into the retry queue are not sent. It does not retry, and it does not wait for
+//! a backoff: a failed or blocked send goes to the retry queue. When the grace elapses, the loop cancels every request
+//! in flight, requeues their transactions, and flushes its retry queue, which persists them if disk storage is enabled.
 //! [`stop_wait_for_inflight`][ForwarderConfiguration::stop_wait_for_inflight] decides whether requests in flight at
 //! close share the grace or are cancelled at once. A zero grace cancels them at once in both cases. A request that the
 //! remote endpoint had already received may be sent again after a restart. If an owner halts the loop before it
@@ -149,10 +150,17 @@ enum ErrorBody {
 
     /// The request was cancelled before the whole body arrived.
     Abandoned,
+
+    /// The whole body didn't arrive within the request timeout.
+    TimedOut,
 }
 
-/// Reads `response`, and reads the body of a non-success response until `cancel` is cancelled.
-async fn read_endpoint_response(response: Response<Incoming>, cancel: &CancellationToken) -> EndpointResponse {
+/// Reads `response`, and reads the body of a non-success response until `cancel` is cancelled or `body_timeout` expires.
+///
+/// The response releases its concurrency permit before the body is read, so the timeout bounds how many reads can stall.
+async fn read_endpoint_response(
+    response: Response<Incoming>, cancel: &CancellationToken, body_timeout: Duration,
+) -> EndpointResponse {
     let status = response.status();
     if status.is_success() {
         return EndpointResponse::Success(status);
@@ -163,6 +171,7 @@ async fn read_endpoint_response(response: Response<Incoming>, cancel: &Cancellat
             Err(e) => ErrorBody::Unreadable(e),
         },
         () = cancel.cancelled() => ErrorBody::Abandoned,
+        () = sleep(body_timeout) => ErrorBody::TimedOut,
     };
     EndpointResponse::Failure(status, body)
 }
@@ -1002,6 +1011,7 @@ where
             core: EndpointCore {
                 in_flight,
                 service,
+                request_timeout: config.request_timeout(),
                 queue: EndpointQueue {
                     pending,
                     telemetry: io.telemetry,
@@ -1060,6 +1070,12 @@ struct Draining {
     timer: Pin<Box<Sleep>>,
 }
 
+impl Draining {
+    fn elapsed(&self) -> bool {
+        self.timer.deadline() <= tokio::time::Instant::now()
+    }
+}
+
 /// Nothing more is sent. Cancelled requests resolve and are requeued.
 ///
 /// A request that the retry policy cannot copy cannot be cancelled, so it holds this phase until it completes. The
@@ -1105,9 +1121,15 @@ where
                     // Input can close while the loop waits for a send slot. The service keeps the slot.
                     Ok(()) if self.phase.txns_rx.is_closed() => {}
                     Ok(()) => {
-                        // Dequeuing can read from disk, and requests can finish while it does, so dequeue first.
-                        let next = self.core.queue.pending.pop().await;
-                        self.core.dispatch(next, &self.phase.before_close).await;
+                        // Dequeuing can read from disk, and requests can finish while it does, so dequeue first. Input
+                        // can also close during the read. A retry is not sent after input closes.
+                        match self.core.queue.pending.pop().await {
+                            Some(PendingTransaction::LowPriority(txn)) if self.phase.txns_rx.is_closed() => {
+                                let (metadata, request) = txn.into_parts();
+                                self.core.queue.requeue("unsent", metadata, request, None).await;
+                            }
+                            next => self.core.dispatch(next, &self.phase.before_close).await,
+                        }
                     }
                     Err(e) => {
                         self.core.report_readiness_error(e);
@@ -1124,6 +1146,7 @@ where
 
     async fn accept(&mut self, txn: Transaction<B>) {
         let Running {
+            txns_rx,
             configured_endpoint,
             v3_settings,
             disables_v3,
@@ -1134,7 +1157,8 @@ where
         let Some(txn) = prepare_metrics_transaction(txn, configured_endpoint, v3_settings, *disables_v3) else {
             return;
         };
-        self.core.queue.enqueue(txn, input_telemetry).await;
+        let closed = txns_rx.is_closed();
+        self.core.queue.enqueue(txn, input_telemetry, closed).await;
     }
 
     /// Takes in the close of input. See the module documentation.
@@ -1199,10 +1223,19 @@ where
             let has_unsent = self.core.queue.pending.has_high_priority();
             // Once nothing is left to send or settle, the drain ends without waiting for the rest of the grace.
             let grace_pending = has_unsent || !self.core.in_flight.is_empty();
+            // The timer can be due before it fires, and `select!` picks among ready branches at random.
+            if grace_pending && self.phase.elapsed() {
+                return ControlFlow::Continue(self.expire());
+            }
 
             select! {
                 ready = poll_fn(|cx| self.core.service.poll_ready(cx)), if has_unsent => match ready {
                     Ok(()) => {
+                        // Requeuing a finished request can write to disk, so the grace can elapse meanwhile.
+                        self.core.collect_finished().await;
+                        if self.phase.elapsed() {
+                            return ControlFlow::Continue(self.expire());
+                        }
                         let next = self.core.queue.pending.pop_high_priority().map(PendingTransaction::HighPriority);
                         self.core.dispatch(next, &self.phase.grace).await;
                     }
@@ -1280,6 +1313,7 @@ where
     in_flight: InFlight<B>,
     service: S,
     queue: EndpointQueue<B>,
+    request_timeout: Duration,
 }
 
 impl<B, S> EndpointCore<B, S>
@@ -1346,15 +1380,21 @@ where
     B: Buf + Clone + Send + 'static,
     S: EndpointService<B>,
 {
+    /// Handles the requests that have finished, without waiting for any other.
+    ///
+    /// A finished request releases its concurrency permit before its task is joined, so call this before a send, or the
+    /// in-flight count would include them. The count is recorded once, after the send.
+    async fn collect_finished(&mut self) {
+        while let Some(task_result) = self.in_flight.tasks.try_join_next() {
+            self.queue.complete(task_result).await;
+        }
+    }
+
     /// Collects finished requests, and then sends `next`.
     ///
     /// Call this once the service is ready, and take `next` from the queue before calling it.
     async fn dispatch(&mut self, next: Option<PendingTransaction<Transaction<B>>>, cancel: &CancellationToken) {
-        // A finished request releases its concurrency permit before its task is joined, so collect finished tasks
-        // before dispatching, or the in-flight count would include them. The count is recorded once, after the send.
-        while let Some(task_result) = self.in_flight.tasks.try_join_next() {
-            self.queue.complete(task_result).await;
-        }
+        self.collect_finished().await;
 
         if let Some(next) = next {
             let (metadata, request, retry_counters) = self.queue.prepare(next);
@@ -1362,10 +1402,11 @@ where
             // The task also reads the response, so that a stalled body cannot block the loop. It stops reading when the
             // request's token is cancelled.
             let cancel = cancel.clone();
+            let request_timeout = self.request_timeout;
             let call = self.service.call(request);
             self.in_flight.tasks.spawn(async move {
                 let result = match call.await {
-                    Ok(response) => Ok(read_endpoint_response(response, &cancel).await),
+                    Ok(response) => Ok(read_endpoint_response(response, &cancel, request_timeout).await),
                     Err(e) => Err(e),
                 };
                 InFlightTransaction {
@@ -1439,8 +1480,11 @@ where
     B: Buf + Clone,
 {
     /// Queues a transaction for its first attempt.
+    ///
+    /// When `closed` is `true`, the transaction goes to the high-priority queue even if that queue is full.
     async fn enqueue(
         &mut self, txn: Transaction<B>, input_telemetry: &mut FastHashMap<MetaString, TransactionInputTelemetry>,
+        closed: bool,
     ) {
         let transaction_size = txn.size_bytes();
         let resolved = (self.endpoint_name)(txn.request_uri());
@@ -1453,6 +1497,10 @@ where
             transaction_size,
         );
 
+        if closed {
+            self.pending.push_high_priority_past_capacity(txn).await;
+            return;
+        }
         match self.pending.push_high_priority(txn).await {
             Ok(push_result) => track_queue_drops(&self.telemetry, &self.endpoint_domain, push_result),
             Err(e) => error!(
@@ -1594,6 +1642,9 @@ where
                     }
                     ErrorBody::Abandoned => {
                         error!(endpoint_url, %status, "Received non-success response. Stopped reading its body at shutdown.");
+                    }
+                    ErrorBody::TimedOut => {
+                        error!(endpoint_url, %status, "Received non-success response. Timed out reading its body.");
                     }
                 }
             }
@@ -1830,15 +1881,7 @@ impl<T: Retryable> PendingTransactions<T> {
         self.record_incoming_transaction_size(transaction.size_bytes()).await;
 
         if self.high_priority.len() < self.high_priority.capacity() {
-            self.high_priority.push_back(transaction);
-            self.telemetry.high_prio_queue_insertions().increment(1);
-            self.record_high_prio_queue_size();
-
-            debug!(
-                high_prio_queue_len = self.high_priority.len(),
-                "Enqueued pending transaction to high-priority queue."
-            );
-
+            self.admit_high_priority(transaction);
             Ok(PushResult::default())
         } else {
             let push_result = self.low_priority.push(transaction).await?;
@@ -1852,6 +1895,24 @@ impl<T: Retryable> PendingTransactions<T> {
 
             Ok(push_result)
         }
+    }
+
+    /// Pushes a transaction into the high-priority queue, even if the queue is full.
+    async fn push_high_priority_past_capacity(&mut self, transaction: T) {
+        self.record_incoming_transaction_size(transaction.size_bytes()).await;
+        self.high_priority.reserve_exact(1);
+        self.admit_high_priority(transaction);
+    }
+
+    fn admit_high_priority(&mut self, transaction: T) {
+        self.high_priority.push_back(transaction);
+        self.telemetry.high_prio_queue_insertions().increment(1);
+        self.record_high_prio_queue_size();
+
+        debug!(
+            high_prio_queue_len = self.high_priority.len(),
+            "Enqueued pending transaction to high-priority queue."
+        );
     }
 
     /// Pushes a low-priority transaction into the queue.
@@ -4171,6 +4232,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shutdown_sends_input_buffered_beyond_the_high_priority_queue() {
+        let harness = EndpointLoopHarness::start(vec![StatusCode::OK], Duration::ZERO, None, false, |config| {
+            config.endpoint_buffer_size = 1;
+            config.stop_timeout = Duration::from_secs(10);
+        })
+        .await;
+        // The loop has not run yet, so both transactions wait in the input channel when it closes.
+        harness.send(FINAL_SERIES_URI).await;
+        harness.send(FINAL_SKETCHES_URI).await;
+
+        let outcome = harness.finish().await;
+        assert_eq!(outcome.later_requests, ["/final-flush/series", "/final-flush/sketches"]);
+        assert_eq!(outcome.answered, 2);
+    }
+
+    #[tokio::test]
     async fn shutdown_does_not_wait_for_backoff() {
         for stop_wait_for_inflight in [false, true] {
             let mut harness = EndpointLoopHarness::start(
@@ -4342,6 +4419,178 @@ mod tests {
         }
     }
 
+    /// A service that is always ready, and whose requests never finish. It counts the requests it gets.
+    struct CountingService(Arc<AtomicUsize>);
+
+    impl Service<Request<TransactionBody<FrozenChunkedBytesBuffer>>> for CountingService {
+        type Response = Response<Incoming>;
+        type Error = EndpointError<FrozenChunkedBytesBuffer>;
+        type Future = futures::future::Pending<Result<Response<Incoming>, Self::Error>>;
+
+        fn poll_ready(&mut self, _: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Self::Error>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn call(&mut self, _: Request<TransactionBody<FrozenChunkedBytesBuffer>>) -> Self::Future {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            futures::future::pending()
+        }
+    }
+
+    /// Builds a draining endpoint loop with `queued` unsent transactions, against a [`CountingService`].
+    async fn draining_loop_with_counting_service(
+        queued: usize, stop_timeout: Duration,
+    ) -> (
+        EndpointIoLoop<FrozenChunkedBytesBuffer, CountingService, Draining>,
+        Arc<AtomicUsize>,
+    ) {
+        let (server_url, _, _) =
+            start_recording_http_server_with_gate(vec![StatusCode::OK], Duration::ZERO, None).await;
+        let live = LiveForwarderConfiguration {
+            secrets_in_use: Live::new_fixed(false),
+            ..Default::default()
+        };
+        let (_, mut forwarder) = build_test_forwarder_configured(&server_url, live, |config| {
+            config.stop_timeout = stop_timeout;
+        })
+        .await;
+        let (route, endpoint, _) = forwarder.endpoints.pop().expect("endpoint should exist").into_parts();
+        let shared_telemetry = SharedTransactionQueueTelemetry::from_builder(&forwarder.metrics_builder);
+        let telemetry = EndpointTelemetry::from_builder(
+            &forwarder.metrics_builder,
+            endpoint.endpoint().as_str(),
+            &endpoint.endpoint().origin().ascii_serialization(),
+            &shared_telemetry,
+        );
+        let (_tx, rx) = mpsc::channel(ENDPOINT_CHANNEL_CAPACITY);
+        let running = EndpointWorker {
+            input: rx,
+            io: forwarder.io,
+            secrets: SecretsGate::new_fixed(false),
+            config: forwarder.config,
+            telemetry,
+            route,
+            endpoint,
+        }
+        .start()
+        .await;
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let EndpointIoLoop {
+            core:
+                EndpointCore {
+                    in_flight,
+                    queue,
+                    request_timeout,
+                    ..
+                },
+            phase,
+        } = running;
+        let mut running = EndpointIoLoop {
+            core: EndpointCore {
+                in_flight,
+                service: CountingService(Arc::clone(&calls)),
+                queue,
+                request_timeout,
+            },
+            phase,
+        };
+        for _ in 0..queued {
+            let _ = running
+                .core
+                .queue
+                .pending
+                .push_high_priority(build_test_transaction_for(FINAL_SERIES_URI))
+                .await
+                .expect("transaction should enqueue");
+        }
+        match running.close() {
+            Closed::Draining(draining) => (draining, calls),
+            Closed::Settling(_) => panic!("a nonzero grace should drain"),
+        }
+    }
+
+    #[tokio::test]
+    async fn drain_sends_nothing_once_the_grace_has_elapsed_when_both_are_ready() {
+        // The grace elapses before the drain first runs, so both the timer and a send are ready at the first poll.
+        let mut sent_late = 0;
+        for _ in 0..32 {
+            let (draining, calls) = draining_loop_with_counting_service(8, Duration::from_millis(10)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let _ = draining.drain().await;
+            sent_late += calls.load(Ordering::SeqCst);
+        }
+        assert_eq!(sent_late, 0, "requests sent after the grace elapsed");
+    }
+
+    #[tokio::test]
+    async fn drain_sends_nothing_once_the_grace_has_elapsed_before_the_timer_fires() {
+        // The timer is registered, then the grace elapses while the runtime cannot turn its timer driver, as when the
+        // loop awaits a retry-queue write.
+        let (mut draining, calls) = draining_loop_with_counting_service(8, Duration::from_millis(10)).await;
+        assert!(draining.phase.timer.as_mut().now_or_never().is_none());
+        std::thread::sleep(Duration::from_millis(50));
+        let mut drain = std::pin::pin!(draining.drain());
+        let _ = tokio::task::unconstrained(&mut drain).now_or_never();
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "requests sent after the grace elapsed");
+    }
+
+    fn count_persisted_files(dir: &std::path::Path) -> usize {
+        let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+        entries
+            .flatten()
+            .map(|entry| {
+                let path = entry.path();
+                if path.is_dir() {
+                    count_persisted_files(&path)
+                } else {
+                    usize::from(path.extension().is_some_and(|ext| ext == "json"))
+                }
+            })
+            .sum()
+    }
+
+    #[tokio::test]
+    async fn a_retry_read_from_disk_when_input_closes_is_not_sent() {
+        // The loop reads a persisted retry from disk, and input closes during the read. The retry must not be sent: it
+        // stays in the retry queue and is persisted again. Close after a growing number of polls to hit the read.
+        for polls in 1..32 {
+            let mut harness = EndpointLoopHarness::start(vec![StatusCode::OK], Duration::ZERO, None, true, |config| {
+                config.stop_wait_for_inflight = true;
+                config.stop_timeout = Duration::from_secs(5);
+            })
+            .await;
+            let (dir, queue_id) = harness.storage.as_ref().expect("storage should be set");
+            let dir = dir.path().to_path_buf();
+            let mut seed = persisted_retry_queue(&dir, queue_id, PERSIST_MAX_BYTES).await;
+            let _ = seed
+                .push(build_test_transaction_for(SERIES_URI))
+                .await
+                .expect("push should succeed");
+            let _ = seed.flush().await.expect("flush should persist");
+            assert_eq!(count_persisted_files(&dir), 1);
+
+            for _ in 0..polls {
+                assert!(
+                    (&mut harness.run).now_or_never().is_none(),
+                    "loop should run while input is open"
+                );
+                // Let blocking file I/O finish without polling the loop.
+                std::thread::sleep(Duration::from_millis(2));
+            }
+
+            // The read removes the file just before it returns, so a file that still exists has not been sent.
+            let unsent = count_persisted_files(&dir) == 1;
+            harness.close();
+            let outcome = harness.finish().await;
+            if !unsent {
+                continue;
+            }
+            assert_eq!(outcome.answered, 0, "polls = {polls}");
+            assert_eq!(outcome.persisted, 1, "polls = {polls}");
+        }
+    }
+
     #[tokio::test]
     async fn a_stalled_error_body_does_not_hold_back_the_flush() {
         // The first request gets HTTP 400 and a body that never arrives. The second request is never answered, so the
@@ -4365,6 +4614,67 @@ mod tests {
         assert_eq!(outcome.answered, 1);
         assert_eq!(outcome.later_requests, ["/final-flush/series", "/final-flush/sketches"]);
         assert_eq!(outcome.persisted, 1);
+    }
+
+    /// Starts a server that answers every request with HTTP 400 and a body that never arrives. The first counter counts
+    /// the answers, and the second counts the answered connections that the client has not closed.
+    async fn start_always_stalled_error_body_server(
+    ) -> (String, Arc<AtomicUsize>, Arc<AtomicUsize>, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let answered = Arc::new(AtomicUsize::new(0));
+        let open = Arc::new(AtomicUsize::new(0));
+        let (request_tx, request_rx) = mpsc::channel(16);
+        let (answered_for_task, open_for_task) = (Arc::clone(&answered), Arc::clone(&open));
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let answered = Arc::clone(&answered_for_task);
+                let open = Arc::clone(&open_for_task);
+                let request_tx = request_tx.clone();
+                tokio::spawn(async move {
+                    let Some(request) = read_test_request(&mut stream).await else {
+                        return;
+                    };
+                    let _ = request_tx.try_send(request);
+                    let head = "HTTP/1.1 400 Bad Request\r\nContent-Length: 16\r\n\r\n";
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    open.fetch_add(1, Ordering::SeqCst);
+                    answered.fetch_add(1, Ordering::SeqCst);
+                    let mut buf = [0u8; 64];
+                    while let Ok(n) = stream.read(&mut buf).await {
+                        if n == 0 {
+                            break;
+                        }
+                    }
+                    open.fetch_sub(1, Ordering::SeqCst);
+                });
+            }
+        });
+
+        (format!("http://127.0.0.1:{port}/"), answered, open, request_rx)
+    }
+
+    #[tokio::test]
+    async fn stalled_error_bodies_are_bounded_by_the_request_timeout() {
+        let (url, answered, open, requests) = start_always_stalled_error_body_server().await;
+        let mut harness = EndpointLoopHarness::start_with_server((url, answered, requests), false, |config| {
+            config.request_timeout_secs = 1;
+        })
+        .await;
+        for _ in 0..4 {
+            harness.send(FINAL_SERIES_URI).await;
+        }
+
+        // The concurrency limit is 1, but each answer releases its permit before its body is read.
+        harness.drive_until_answered(4, Duration::from_millis(50)).await;
+        println!("open after 4 answers: {}", open.load(Ordering::SeqCst));
+
+        harness.drive_for(Duration::from_millis(2500)).await;
+        assert_eq!(
+            open.load(Ordering::SeqCst),
+            0,
+            "stalled error-body reads should stop after the request timeout"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

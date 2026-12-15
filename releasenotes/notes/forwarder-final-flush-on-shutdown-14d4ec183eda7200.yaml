@@ -1,8 +1,8 @@
 upgrade:
   - |
     Agent Data Plane now waits for forwarder requests in flight at shutdown
-    unless ``forwarder_stop_wait_for_inflight`` is set, while the core Agent
-    default is ``false``. With ``false``, the shutdown cancels a final flush that
+    unless ``forwarder_stop_wait_for_inflight`` is set to ``false``, while the
+    core Agent default is ``false``. With ``false``, the shutdown cancels a final flush that
     is already in flight. Set ``forwarder_stop_wait_for_inflight: false`` to
     cancel requests in flight at once.
 fixes:
@@ -25,4 +25,5 @@ fixes:
     A forwarder endpoint no longer stops sending while it reads the body of an
     error response. A body that never arrives no longer stalls the endpoint, and
     it no longer delays persisting the retry queue past
-    ``forwarder_stop_timeout`` at shutdown.
+    ``forwarder_stop_timeout`` at shutdown. The endpoint stops reading such a
+    body when ``forwarder_timeout`` elapses.
