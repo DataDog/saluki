@@ -29,7 +29,7 @@ advisory_fingerprints() {
     # status other than 0 or 1 is an operational failure (e.g. a panic), which must not be
     # swallowed and silently treated as "no advisories found".
     status=0
-    output="$(cargo deny --format json check advisories 2>&1 1>/dev/null)" || status=$?
+    output="$(cargo deny --format json check advisories --show-stats 2>&1 1>/dev/null)" || status=$?
     if [[ "${status}" -gt 1 ]]; then
         echo "cargo-deny failed to run (exit ${status}):" >&2
         printf '%s\n' "${output}" >&2
@@ -39,10 +39,10 @@ advisory_fingerprints() {
     # warnings to the same stream in CI. Only the JSON lines go to the parsers below.
     json="$(grep '^{' <<< "${output}" || true)"
     # cargo-deny also exits 1 on operational failures, such as a `cargo metadata` error or an
-    # advisory database problem, and reports those only as log lines. In JSON mode it always
-    # prints a summary of per-check stats once the checks have run, with or without
-    # `--show-stats`, and then exits 1 if and only if the advisories check found errors. Require
-    # that summary, and an exit status that matches it, as evidence that the scan completed.
+    # advisory database problem, and reports those only as log lines. It prints the stats summary
+    # only after the checks run, and then exits 1 only if the advisories check found errors.
+    # Require that summary, and an exit status that matches it, as evidence that the scan
+    # completed.
     advisory_errors="$(jq -r 'select(.type == "summary") | .fields.advisories.errors // empty' \
         <<< "${json}" 2>/dev/null)" || advisory_errors=""
     expected_status=0
