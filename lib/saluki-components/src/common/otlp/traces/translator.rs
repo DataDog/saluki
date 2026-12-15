@@ -26,12 +26,13 @@ use crate::common::otlp::traces::transform::{
     SpanConversion, SpanNaming,
 };
 use crate::common::otlp::util::{
-    get_string_attribute, is_datadog_container_tag_attribute, resolve_otlp_trace_container_tags,
+    first_attribute, get_string_attribute, is_datadog_container_tag_attribute, resolve_otlp_trace_container_tags,
     set_resource_attributes, write_infra_tag_attributes, SourceKind,
 };
-use crate::common::otlp::value::otlp_value_to_string;
+use crate::common::otlp::value::{otlp_value_as_string, otlp_value_to_string};
 use crate::common::otlp::Metrics;
 
+const KEY_DD_HOSTNAME: &str = "_dd.hostname";
 const TELEMETRY_SDK_LANGUAGE: &str = "telemetry.sdk.language";
 const TELEMETRY_SDK_VERSION: &str = "telemetry.sdk.version";
 
@@ -68,6 +69,11 @@ struct OtlpResourceMeta {
     env: MetaString,
     /// Resolved hostname.
     hostname: MetaString,
+    /// Whether the first span that has a `_dd.hostname` tag still sets the hostname.
+    ///
+    /// Only the V1 receive path asks the spans, and only when neither the resource's source nor its `_dd.hostname`
+    /// attribute gave a hostname.
+    hostname_from_spans: bool,
     /// Resolved container ID.
     container_id: MetaString,
     /// Resolved tracer language name.
@@ -126,7 +132,7 @@ fn extract_resource_meta(
     let env = get_otel_env(attributes, empty, interner, string_builder);
     let container_id = get_otel_container_id(attributes, empty, interner, string_builder);
 
-    let hostname = resolve_hostname(attributes, default_hostname, interner);
+    let (hostname, hostname_from_spans) = resolve_hostname(attributes, default_hostname, receive_v1, interner);
 
     // The SDK language and version are normalized as tag values, so `JAVA` and `1.2+build.5` become `java` and
     // `1.2_build.5`. The V1 receive path sends them as they are.
@@ -194,6 +200,7 @@ fn extract_resource_meta(
     OtlpResourceMeta {
         env,
         hostname,
+        hostname_from_spans,
         container_id,
         language_name,
         tracer_version,
@@ -203,17 +210,26 @@ fn extract_resource_meta(
     }
 }
 
-/// Resolves the payload hostname from the resource's source.
+/// Resolves the payload hostname from the resource, and whether the spans can still set it.
 ///
 /// A hostname source gives its identifier, a serverless source gives no hostname, and a resource with no source gets
-/// `default_hostname`.
+/// `default_hostname`. The V1 receive path first looks for a `_dd.hostname` attribute on the resource, and then for a
+/// `_dd.hostname` tag on the spans, before it uses `default_hostname`. The second element of the result is `true` when
+/// the spans can still set the hostname.
 fn resolve_hostname(
-    attributes: &[otlp_common::KeyValue], default_hostname: &MetaString, interner: &GenericMapInterner,
-) -> MetaString {
+    attributes: &[otlp_common::KeyValue], default_hostname: &MetaString, receive_v1: bool,
+    interner: &GenericMapInterner,
+) -> (MetaString, bool) {
     match resolve_source_from_attributes(attributes) {
-        Some(source) if source.kind == SourceKind::Hostname => MetaString::from_interner(&source.identifier, interner),
-        Some(_) => MetaString::default(),
-        None => default_hostname.clone(),
+        Some(source) if source.kind == SourceKind::Hostname => {
+            (MetaString::from_interner(&source.identifier, interner), false)
+        }
+        Some(_) => (MetaString::default(), false),
+        None if receive_v1 => match first_attribute(attributes, KEY_DD_HOSTNAME) {
+            Some(value) => (MetaString::from_interner(&otlp_value_as_string(value), interner), false),
+            None => (default_hostname.clone(), true),
+        },
+        None => (default_hostname.clone(), false),
     }
 }
 
@@ -563,6 +579,17 @@ impl OtlpTracesTranslator {
                         trace_id_hex.as_ref(),
                     )
                 };
+
+                if resource_meta.hostname_from_spans {
+                    if let Some(hostname) = dd_span
+                        .attributes
+                        .get(KEY_DD_HOSTNAME)
+                        .and_then(AttributeValue::as_string)
+                    {
+                        resource_meta.hostname = hostname.clone();
+                        resource_meta.hostname_from_spans = false;
+                    }
+                }
 
                 // Malformed self-parented spans (parent == span == trace ID) get their parent
                 // cleared so root selection treats them as roots.
@@ -1136,6 +1163,13 @@ mod tests {
     }
 
     fn translate_hostname(settings: OtlpTracesSettings, resource_attrs: Vec<KeyValue>) -> String {
+        translate_hostname_of_spans(settings, resource_attrs, vec![vec![]])
+    }
+
+    /// Translates one trace with a span per entry of `span_attrs`, and returns the hostname of its payload.
+    fn translate_hostname_of_spans(
+        settings: OtlpTracesSettings, resource_attrs: Vec<KeyValue>, span_attrs: Vec<Vec<KeyValue>>,
+    ) -> String {
         let mut translator = OtlpTracesTranslator::new(
             settings,
             MAX_RESOURCE_LEN,
@@ -1143,7 +1177,12 @@ mod tests {
             OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
         )
         .with_default_hostname(MetaString::from("agent-host"));
-        let rs = build_resource_spans(resource_attrs, vec![span([1u8; 16], [1u8; 8], vec![])]);
+        let spans = span_attrs
+            .into_iter()
+            .zip(1u8..)
+            .map(|(attributes, id)| span([1u8; 16], [id; 8], attributes))
+            .collect();
+        let rs = build_resource_spans(resource_attrs, spans);
         let traces: Vec<Trace> = translator
             .translate_spans(rs, &Metrics::for_tests())
             .filter_map(Event::try_into_trace)
@@ -1202,6 +1241,90 @@ mod tests {
         // Loopback names are not valid hostnames.
         let hostname = translate_hostname(traces_settings(), vec![string_kv("host.name", "localhost")]);
         assert_eq!(hostname, "agent-host");
+    }
+
+    #[test]
+    fn translate_spans_v1_falls_back_to_dd_hostname_when_the_resource_has_no_source() {
+        let v1 = |disable_receive_resource_spans_v2| OtlpTracesSettings {
+            disable_receive_resource_spans_v2,
+            ..traces_settings()
+        };
+        let dd_hostname = |value: &str| vec![string_kv("_dd.hostname", value)];
+        let lambda = vec![
+            string_kv("cloud.provider", "aws"),
+            string_kv("cloud.platform", "aws_lambda"),
+            string_kv("faas.id", "arn:aws:lambda:us-east-1:123456789012:function:orders"),
+        ];
+        let cases = [
+            (
+                "a hostname source beats the resource and the spans",
+                v1(true),
+                [
+                    string_kv("host.name", "node"),
+                    string_kv("_dd.hostname", "from-resource"),
+                ]
+                .to_vec(),
+                vec![dd_hostname("from-span")],
+                "node",
+            ),
+            (
+                "a serverless source gives no hostname",
+                v1(true),
+                [lambda, dd_hostname("from-resource")].concat(),
+                vec![dd_hostname("from-span")],
+                "",
+            ),
+            (
+                "the resource beats the spans",
+                v1(true),
+                dd_hostname("from-resource"),
+                vec![dd_hostname("from-span")],
+                "from-resource",
+            ),
+            (
+                "an empty value on the resource still counts",
+                v1(true),
+                dd_hostname(""),
+                vec![dd_hostname("from-span")],
+                "",
+            ),
+            (
+                "a loopback host name is no source",
+                v1(true),
+                [
+                    string_kv("host.name", "localhost"),
+                    string_kv("_dd.hostname", "from-resource"),
+                ]
+                .to_vec(),
+                vec![vec![]],
+                "from-resource",
+            ),
+            (
+                "the first span with a tag wins",
+                v1(true),
+                vec![],
+                vec![vec![], dd_hostname("first"), dd_hostname("second")],
+                "first",
+            ),
+            (
+                "no hostname anywhere",
+                v1(true),
+                vec![],
+                vec![vec![], vec![]],
+                "agent-host",
+            ),
+            (
+                "the default path ignores `_dd.hostname`",
+                v1(false),
+                dd_hostname("from-resource"),
+                vec![dd_hostname("from-span")],
+                "agent-host",
+            ),
+        ];
+        for (name, settings, resource_attrs, span_attrs, expected) in cases {
+            let hostname = translate_hostname_of_spans(settings, resource_attrs, span_attrs);
+            assert_eq!(hostname, expected, "{name}");
+        }
     }
 
     #[test]
