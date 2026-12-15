@@ -42,6 +42,9 @@ use self::decoder::*;
 mod listener;
 use self::listener::*;
 
+mod listening;
+pub use self::listening::DogStatsDListening;
+
 mod packets;
 use self::packets::*;
 
