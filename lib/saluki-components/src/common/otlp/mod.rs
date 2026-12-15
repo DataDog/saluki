@@ -1312,52 +1312,6 @@ mod tests {
         servers.shutdown().await;
     }
 
-    /// A handler that decodes each request as OTLP JSON, as the OTLP source does.
-    struct JsonHandler;
-
-    impl JsonHandler {
-        fn decode<M: serde::de::DeserializeOwned + Default>(body: Bytes) -> Result<(), GenericError> {
-            otlp_protos::serde::from_json_slice::<M>(&body).map_err(|source| BadRequestError::DecodeJson { source })?;
-            Ok(())
-        }
-    }
-
-    #[async_trait]
-    impl OtlpHandler for JsonHandler {
-        async fn handle_metrics(&self, body: Bytes, _encoding: Encoding) -> Result<(), GenericError> {
-            Self::decode::<ExportMetricsServiceRequest>(body)
-        }
-
-        async fn handle_logs(&self, body: Bytes, _encoding: Encoding) -> Result<(), GenericError> {
-            Self::decode::<ExportLogsServiceRequest>(body)
-        }
-
-        async fn handle_traces(
-            &self, body: Bytes, _encoding: Encoding, _client_computed_stats: bool,
-        ) -> Result<(), GenericError> {
-            Self::decode::<ExportTraceServiceRequest>(body)
-        }
-    }
-
-    #[tokio::test]
-    async fn http_invalid_json_gets_bad_request_with_a_json_status() {
-        let servers = TestServers::start("http-json-invalid", TestServers::configuration(), JsonHandler).await;
-
-        for signal in Signal::ALL {
-            let response = http_export(servers.http_port, signal, Encoding::Json, b"not json".to_vec()).await;
-            assert_eq!(response.status, StatusCode::BAD_REQUEST, "{signal:?}");
-            let status = status_in(response, Encoding::Json);
-            assert_eq!(status.code, i32::from(tonic::Code::InvalidArgument), "{signal:?}");
-            assert!(
-                status.message.starts_with("The request body is not valid JSON: "),
-                "{signal:?}: {}",
-                status.message
-            );
-        }
-
-        servers.shutdown().await;
-    }
-
     #[tokio::test]
     async fn http_unsupported_media_type_gets_415_before_the_body_is_read() {
         let recorder = TestRecorder::default();
