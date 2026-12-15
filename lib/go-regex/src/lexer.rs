@@ -3,7 +3,6 @@
 //! Translates Go flat character classes, escapes, quoted literals, flag groups, capture group names, and literal
 //! braces into syntax that `regex-syntax` accepts. Rejects Rust-only features and invalid Go syntax.
 
-use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::{error, Error, ErrorKind, Limits};
@@ -218,7 +217,6 @@ struct Lexer<'a> {
     sink: Sink,
     limits: Limits,
     subexp_names: Vec<String>,
-    seen_rust_names: HashSet<&'a str>,
     scopes: Vec<Scope>,
     pending_flags: Vec<PendingFlag>,
     /// `true` once a search finds no `:]` after the current position. `pos` only moves forward, so later searches
@@ -238,7 +236,6 @@ impl<'a> Lexer<'a> {
             sink,
             limits,
             subexp_names,
-            seen_rust_names: HashSet::new(),
             scopes: vec![Scope {
                 last_atom: None,
                 group_out_start: 0,
@@ -703,14 +700,9 @@ impl<'a> Lexer<'a> {
                 self.subexp_names.push(name.to_string());
             }
 
-            let rust_valid_unique = !name.as_bytes()[0].is_ascii_digit() && self.seen_rust_names.insert(name);
-            if rust_valid_unique {
-                self.emit_str(&self.src[at..end_pos], at)?;
-            } else {
-                // Emit an unnamed capture so Rust preserves exact capture indices while GoReplacement resolves names
-                // from Go's full subexp_names table.
-                self.emit_str("(", at)?;
-            }
+            // Emit an unnamed capture: the indices stay the same, and `subexp_names` holds the names. `regex-syntax`
+            // keeps capture names in a sorted vector, so passing many names through makes parsing quadratic.
+            self.emit_str("(", at)?;
 
             let parent = self.current_scope();
             self.scopes.push(Scope {

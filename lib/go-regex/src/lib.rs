@@ -40,7 +40,7 @@
 //!
 //! ```text
 //! Go input:    \b(?P<key>token|secret)\s*=\s*\w+
-//! Translated:  (?-u:\b)(?P<key>token|secret)[\t\n\f\r ]*=[\t\n\f\r ]*[A-Za-z0-9_]+
+//! Translated:  (?-u:\b)(token|secret)[\t\n\f\r ]*=[\t\n\f\r ]*[A-Za-z0-9_]+
 //! ```
 //!
 //! At replacement time, [`Regex::replace_all`] expands `$` references using Go's rules and resolves named groups
@@ -64,8 +64,9 @@
 //!   recurses on the call stack, which can overflow a 2 MiB thread stack at deeper nesting. Callers with larger
 //!   stacks can raise it via [`RegexBuilder::limits`]. Non-capturing groups also count against the parser limit of
 //!   `2 * nesting + 16` levels of syntactic nesting.
-//! - **Capture name lookup**: Use [`Regex::subexp_index`] instead of [`regex::Captures::name`]. Go allows duplicate
-//!   and digit-leading capture names that Rust's `regex` rejects, so the emitted pattern leaves those groups unnamed.
+//! - **Capture name lookup**: Use [`Regex::subexp_index`] instead of [`regex::Captures::name`]. The emitted pattern
+//!   leaves every capture group unnamed, since Go allows duplicate and digit-leading names that Rust's `regex`
+//!   rejects, and since `regex-syntax` parses many names in quadratic time.
 #![deny(warnings)]
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
@@ -249,8 +250,8 @@ impl Regex {
 
     /// Returns the capture groups for the leftmost-first match in `haystack`, if any.
     ///
-    /// Look up groups by index using [`Regex::subexp_index`]. [`regex::Captures::name`] misses duplicate and
-    /// digit-leading Go group names because the emitted Rust pattern leaves those groups unnamed.
+    /// Look up groups by index using [`Regex::subexp_index`]. [`regex::Captures::name`] finds no group, because the
+    /// emitted Rust pattern leaves every capture group unnamed.
     pub fn captures<'h>(&self, haystack: &'h str) -> Option<regex::Captures<'h>> {
         self.inner.captures(haystack)
     }

@@ -19,7 +19,7 @@ const MAX_GROUP_INDEX_PREFIX: usize = 100_000_000;
 /// - Unbraced names scan Unicode letters (`L`), decimal digits (`Nd`), and `_`. For example, `$é` looks up group
 ///   name `"é"` and expands to `""` when unmatched, while non-decimal numbers such as `²` terminate the name.
 /// - Names resolve against Go's `subexp_names` table so the first participating capture group with a matching name
-///   wins, including duplicate and digit-leading names left unnamed in the emitted Rust pattern.
+///   wins, including duplicate and digit-leading names. The emitted Rust pattern leaves every group unnamed.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GoReplacement<'a> {
     template: &'a str,

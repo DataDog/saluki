@@ -152,7 +152,8 @@ fn accepts_all_seven_customer_go_syntax_categories() {
     // Both Go named capture spellings (?P<name>...) and (?<name>...) capture identically.
     let re = Regex::new(r"(?<word>\w+)").unwrap();
     let caps = re.captures("hello").unwrap();
-    assert_eq!(caps.name("word").map(|m| m.as_str()), Some("hello"));
+    let word = re.subexp_index("word").unwrap();
+    assert_eq!(caps.get(word).map(|m| m.as_str()), Some("hello"));
     assert_eq!(re.replace_all("hello", "[${word}|$word]"), "[hello|hello]");
 }
 
@@ -632,4 +633,17 @@ fn error_source_keeps_the_rejecting_crates_error() {
 
     let lexer = Regex::new(r"\x{}").expect_err("empty hex escape must fail");
     assert!(lexer.source().is_none());
+}
+
+#[test]
+fn named_captures_are_emitted_unnamed() {
+    // `regex-syntax` keeps capture names in a sorted vector, so many names in descending order make its parser
+    // quadratic. The emitted pattern leaves every group unnamed, and `subexp_names` resolves the names.
+    let count = 10_000;
+    let pattern: String = (0..count).rev().map(|i| format!("(?P<n{i:05}>x)")).collect();
+    let re = Regex::new(&pattern).expect("distinct named captures must compile");
+    assert!(re.inner.capture_names().all(|name| name.is_none()));
+    assert_eq!(re.num_subexp(), count);
+    assert_eq!(re.subexp_index("n09999"), Some(1));
+    assert_eq!(re.subexp_index("n00000"), Some(count));
 }
