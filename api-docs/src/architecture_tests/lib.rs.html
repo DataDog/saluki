@@ -251,155 +251,188 @@
 <a href=#251 id=251 data-nosnippet>251</a>        );
 <a href=#252 id=252 data-nosnippet>252</a>    }
 <a href=#253 id=253 data-nosnippet>253</a>
-<a href=#254 id=254 data-nosnippet>254</a>    <span class="doccomment">/// The model is pure data, independent of other workspace crates.
-<a href=#255 id=255 data-nosnippet>255</a>    </span><span class="attr">#[test]
-<a href=#256 id=256 data-nosnippet>256</a>    </span><span class="kw">fn </span>configuration_model_links_no_workspace_crate() {
-<a href=#257 id=257 data-nosnippet>257</a>        <span class="kw">let </span>workspace = workspace();
-<a href=#258 id=258 data-nosnippet>258</a>        <span class="kw">let </span>links: Vec&lt;String&gt; = workspace
-<a href=#259 id=259 data-nosnippet>259</a>            .member(MODEL)
-<a href=#260 id=260 data-nosnippet>260</a>            .unwrap()
-<a href=#261 id=261 data-nosnippet>261</a>            .direct_links()
-<a href=#262 id=262 data-nosnippet>262</a>            .filter(|link| link.to().in_workspace())
-<a href=#263 id=263 data-nosnippet>263</a>            .map(|link| <span class="macro">format!</span>(<span class="string">"{MODEL} -[{}]-&gt; {}"</span>, LinkKinds(<span class="kw-2">&amp;</span>link), link.to().name()))
-<a href=#264 id=264 data-nosnippet>264</a>            .collect();
-<a href=#265 id=265 data-nosnippet>265</a>        <span class="macro">assert!</span>(
-<a href=#266 id=266 data-nosnippet>266</a>            links.is_empty(),
-<a href=#267 id=267 data-nosnippet>267</a>            <span class="string">"`{MODEL}` must not link a workspace crate:\n{}"</span>,
-<a href=#268 id=268 data-nosnippet>268</a>            links.join(<span class="string">"\n"</span>)
-<a href=#269 id=269 data-nosnippet>269</a>        );
-<a href=#270 id=270 data-nosnippet>270</a>    }
-<a href=#271 id=271 data-nosnippet>271</a>
-<a href=#272 id=272 data-nosnippet>272</a>    <span class="doccomment">/// Overlay metadata belongs to code generation and configuration validation, not runtime code.
-<a href=#273 id=273 data-nosnippet>273</a>    /// Code generation build-depends on it, and the corpus tests check recordings against the support inventory.
-<a href=#274 id=274 data-nosnippet>274</a>    </span><span class="attr">#[test]
-<a href=#275 id=275 data-nosnippet>275</a>    </span><span class="kw">fn </span>overlay_model_is_used_only_by_code_generation_and_configuration_tests() {
-<a href=#276 id=276 data-nosnippet>276</a>        <span class="kw">let </span>build_dependents = [DATADOG_CONFIG, CONFIG_DOCS];
-<a href=#277 id=277 data-nosnippet>277</a>        <span class="kw">let </span>dev_dependents = [CONFIG_SYSTEM, CORPUS];
-<a href=#278 id=278 data-nosnippet>278</a>        <span class="kw">let </span>workspace = workspace();
-<a href=#279 id=279 data-nosnippet>279</a>        <span class="kw">let </span>links: Vec&lt;String&gt; = workspace
-<a href=#280 id=280 data-nosnippet>280</a>            .member(OVERLAY_MODEL)
-<a href=#281 id=281 data-nosnippet>281</a>            .unwrap()
-<a href=#282 id=282 data-nosnippet>282</a>            .reverse_direct_links()
-<a href=#283 id=283 data-nosnippet>283</a>            .filter(|link| {
-<a href=#284 id=284 data-nosnippet>284</a>                <span class="kw">let </span>from = link.from().name();
-<a href=#285 id=285 data-nosnippet>285</a>                link.normal().is_present()
-<a href=#286 id=286 data-nosnippet>286</a>                    || (link.build().is_present() &amp;&amp; !build_dependents.contains(<span class="kw-2">&amp;</span>from))
-<a href=#287 id=287 data-nosnippet>287</a>                    || (link.dev().is_present() &amp;&amp; !dev_dependents.contains(<span class="kw-2">&amp;</span>from))
-<a href=#288 id=288 data-nosnippet>288</a>            })
-<a href=#289 id=289 data-nosnippet>289</a>            .map(|link| <span class="macro">format!</span>(<span class="string">"{} -[{}]-&gt; {OVERLAY_MODEL}"</span>, link.from().name(), LinkKinds(<span class="kw-2">&amp;</span>link)))
-<a href=#290 id=290 data-nosnippet>290</a>            .collect();
-<a href=#291 id=291 data-nosnippet>291</a>        <span class="macro">assert!</span>(
-<a href=#292 id=292 data-nosnippet>292</a>            links.is_empty(),
-<a href=#293 id=293 data-nosnippet>293</a>            <span class="string">"`{OVERLAY_MODEL}` allows build links from {build_dependents:?} and dev links from {dev_dependents:?} \
-<a href=#294 id=294 data-nosnippet>294</a>             only:\n{}"</span>,
-<a href=#295 id=295 data-nosnippet>295</a>            links.join(<span class="string">"\n"</span>)
-<a href=#296 id=296 data-nosnippet>296</a>        );
-<a href=#297 id=297 data-nosnippet>297</a>    }
-<a href=#298 id=298 data-nosnippet>298</a>
-<a href=#299 id=299 data-nosnippet>299</a>    <span class="doccomment">/// The source model stays independent of workspace runtime code.
-<a href=#300 id=300 data-nosnippet>300</a>    </span><span class="attr">#[test]
-<a href=#301 id=301 data-nosnippet>301</a>    </span><span class="kw">fn </span>datadog_configuration_source_depends_only_on_go_duration_through_normal_links() {
-<a href=#302 id=302 data-nosnippet>302</a>        <span class="kw">let </span>workspace = workspace();
-<a href=#303 id=303 data-nosnippet>303</a>        <span class="kw">let </span>dependencies = Dependencies::new(workspace.member(DATADOG_CONFIG).unwrap(), Links::Normal);
-<a href=#304 id=304 data-nosnippet>304</a>        <span class="kw">let </span><span class="kw-2">mut </span>routes: Vec&lt;String&gt; = dependencies
-<a href=#305 id=305 data-nosnippet>305</a>            .workspace_members()
-<a href=#306 id=306 data-nosnippet>306</a>            .filter(|package| package.name() != <span class="string">"go-duration"</span>)
-<a href=#307 id=307 data-nosnippet>307</a>            .filter_map(|package| dependencies.route_to(<span class="kw-2">&amp;</span>package))
-<a href=#308 id=308 data-nosnippet>308</a>            .map(|route| route.to_string())
-<a href=#309 id=309 data-nosnippet>309</a>            .collect();
-<a href=#310 id=310 data-nosnippet>310</a>        routes.sort();
-<a href=#311 id=311 data-nosnippet>311</a>        <span class="macro">assert!</span>(
-<a href=#312 id=312 data-nosnippet>312</a>            routes.is_empty(),
-<a href=#313 id=313 data-nosnippet>313</a>            <span class="string">"`{DATADOG_CONFIG}` may depend only on `go-duration` through normal links:\n{}"</span>,
-<a href=#314 id=314 data-nosnippet>314</a>            routes.join(<span class="string">"\n"</span>)
-<a href=#315 id=315 data-nosnippet>315</a>        );
-<a href=#316 id=316 data-nosnippet>316</a>    }
-<a href=#317 id=317 data-nosnippet>317</a>
-<a href=#318 id=318 data-nosnippet>318</a>    <span class="doccomment">/// The binary needs the model for adapters, but its components must remain model-independent.
-<a href=#319 id=319 data-nosnippet>319</a>    /// Check dependency names and aliases so renamed imports don't bypass this boundary.
-<a href=#320 id=320 data-nosnippet>320</a>    </span><span class="attr">#[test]
-<a href=#321 id=321 data-nosnippet>321</a>    </span><span class="kw">fn </span>bin_components_name_neither_the_configuration_model_nor_crates_depending_on_it() {
-<a href=#322 id=322 data-nosnippet>322</a>        <span class="kw">let </span>workspace = workspace();
-<a href=#323 id=323 data-nosnippet>323</a>        <span class="kw">let </span>bin = workspace.member(BIN).unwrap();
-<a href=#324 id=324 data-nosnippet>324</a>        <span class="kw">let </span>crates: BTreeSet&lt;String&gt; =
-<a href=#325 id=325 data-nosnippet>325</a>            direct_links_to_target_or_its_dependents(<span class="kw-2">&amp;</span>bin, <span class="kw-2">&amp;</span>workspace.member(MODEL).unwrap())
-<a href=#326 id=326 data-nosnippet>326</a>                .iter()
-<a href=#327 id=327 data-nosnippet>327</a>                .map(|link| link.resolved_name().to_string())
-<a href=#328 id=328 data-nosnippet>328</a>                .collect();
-<a href=#329 id=329 data-nosnippet>329</a>        <span class="kw">let </span>bin_dir = bin.manifest_path().parent().unwrap().as_std_path();
-<a href=#330 id=330 data-nosnippet>330</a>        <span class="kw">let </span>crate_root = bin
-<a href=#331 id=331 data-nosnippet>331</a>            .build_target(<span class="kw-2">&amp;</span>BuildTargetId::Binary(BIN))
-<a href=#332 id=332 data-nosnippet>332</a>            .expect(<span class="string">"binary target"</span>)
-<a href=#333 id=333 data-nosnippet>333</a>            .path()
-<a href=#334 id=334 data-nosnippet>334</a>            .as_std_path();
-<a href=#335 id=335 data-nosnippet>335</a>
-<a href=#336 id=336 data-nosnippet>336</a>        <span class="kw">let </span>aliases = SourceTree::read(<span class="kw-2">&amp;</span>[bin_dir.join(<span class="string">"src"</span>)])
-<a href=#337 id=337 data-nosnippet>337</a>            .and_then(|tree| tree.aliases(crate_root, <span class="kw-2">&amp;</span>crates))
-<a href=#338 id=338 data-nosnippet>338</a>            .unwrap_or_else(|error| <span class="macro">panic!</span>(<span class="string">"{error}"</span>));
-<a href=#339 id=339 data-nosnippet>339</a>        <span class="kw">let </span>names: BTreeSet&lt;String&gt; = crates.union(<span class="kw-2">&amp;</span>aliases).cloned().collect();
-<a href=#340 id=340 data-nosnippet>340</a>        <span class="kw">let </span>components = SourceTree::read(<span class="kw-2">&amp;</span>[bin_dir.join(<span class="string">"src/components"</span>)]).unwrap_or_else(|error| <span class="macro">panic!</span>(<span class="string">"{error}"</span>));
-<a href=#341 id=341 data-nosnippet>341</a>
-<a href=#342 id=342 data-nosnippet>342</a>        assert_no_mentions(
-<a href=#343 id=343 data-nosnippet>343</a>            <span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"binary components must not name {crates:?} or their aliases {aliases:?}"</span>),
-<a href=#344 id=344 data-nosnippet>344</a>            workspace.root(),
-<a href=#345 id=345 data-nosnippet>345</a>            <span class="kw-2">&amp;</span>components.mentions(<span class="kw-2">&amp;</span>names),
-<a href=#346 id=346 data-nosnippet>346</a>        );
-<a href=#347 id=347 data-nosnippet>347</a>    }
-<a href=#348 id=348 data-nosnippet>348</a>
-<a href=#349 id=349 data-nosnippet>349</a>    <span class="doccomment">/// The binary uses typed configuration, not the raw-map library API.
-<a href=#350 id=350 data-nosnippet>350</a>    /// Matching type names under any root catches re-exports and renamed imports.
-<a href=#351 id=351 data-nosnippet>351</a>    </span><span class="attr">#[test]
-<a href=#352 id=352 data-nosnippet>352</a>    </span><span class="kw">fn </span>bin_names_no_raw_configuration_map_type() {
-<a href=#353 id=353 data-nosnippet>353</a>        <span class="kw">let </span>workspace = workspace();
-<a href=#354 id=354 data-nosnippet>354</a>        <span class="kw">let </span>bin_dir = workspace
-<a href=#355 id=355 data-nosnippet>355</a>            .member(BIN)
-<a href=#356 id=356 data-nosnippet>356</a>            .unwrap()
-<a href=#357 id=357 data-nosnippet>357</a>            .manifest_path()
-<a href=#358 id=358 data-nosnippet>358</a>            .parent()
-<a href=#359 id=359 data-nosnippet>359</a>            .unwrap()
-<a href=#360 id=360 data-nosnippet>360</a>            .as_std_path();
-<a href=#361 id=361 data-nosnippet>361</a>        <span class="kw">let </span>dirs: Vec&lt;PathBuf&gt; = [<span class="string">"src"</span>, <span class="string">"tests"</span>].iter().map(|dir| bin_dir.join(dir)).collect();
-<a href=#362 id=362 data-nosnippet>362</a>        <span class="kw">let </span>names = BTreeSet::from([<span class="string">"GenericConfiguration"</span>.to_string(), <span class="string">"ConfigurationLoader"</span>.to_string()]);
-<a href=#363 id=363 data-nosnippet>363</a>        <span class="kw">let </span>tree = SourceTree::read(<span class="kw-2">&amp;</span>dirs).unwrap_or_else(|error| <span class="macro">panic!</span>(<span class="string">"{error}"</span>));
-<a href=#364 id=364 data-nosnippet>364</a>
-<a href=#365 id=365 data-nosnippet>365</a>        assert_no_mentions(
-<a href=#366 id=366 data-nosnippet>366</a>            <span class="string">"the binary must not name the raw configuration map"</span>,
-<a href=#367 id=367 data-nosnippet>367</a>            workspace.root(),
-<a href=#368 id=368 data-nosnippet>368</a>            <span class="kw-2">&amp;</span>tree.mentions(<span class="kw-2">&amp;</span>names),
-<a href=#369 id=369 data-nosnippet>369</a>        );
-<a href=#370 id=370 data-nosnippet>370</a>    }
-<a href=#371 id=371 data-nosnippet>371</a>
-<a href=#372 id=372 data-nosnippet>372</a>    <span class="attr">#[test]
-<a href=#373 id=373 data-nosnippet>373</a>    </span><span class="kw">fn </span>only_allowlisted_lib_files_spawn_os_threads() {
-<a href=#374 id=374 data-nosnippet>374</a>        <span class="kw">let </span>root = Path::new(<span class="macro">env!</span>(<span class="string">"CARGO_MANIFEST_DIR"</span>)).join(<span class="string">"../.."</span>);
-<a href=#375 id=375 data-nosnippet>375</a>        <span class="kw">let </span>lib = root.join(<span class="string">"lib"</span>);
-<a href=#376 id=376 data-nosnippet>376</a>        <span class="kw">let </span>allowed = BTreeSet::from([
-<a href=#377 id=377 data-nosnippet>377</a>            Path::new(<span class="string">"lib/saluki-common/src/time.rs"</span>),
-<a href=#378 id=378 data-nosnippet>378</a>            Path::new(<span class="string">"lib/saluki-components/src/sources/dogstatsd/replay/writer.rs"</span>),
-<a href=#379 id=379 data-nosnippet>379</a>            Path::new(<span class="string">"lib/saluki-core/src/accounting/limiter.rs"</span>),
-<a href=#380 id=380 data-nosnippet>380</a>            Path::new(<span class="string">"lib/saluki-core/src/runtime/dedicated.rs"</span>),
-<a href=#381 id=381 data-nosnippet>381</a>            Path::new(<span class="string">"lib/saluki-core/src/topology/built.rs"</span>),
-<a href=#382 id=382 data-nosnippet>382</a>        ]);
-<a href=#383 id=383 data-nosnippet>383</a>
-<a href=#384 id=384 data-nosnippet>384</a>        <span class="kw">let </span>mentions = <span class="kw">crate</span>::symbols::production_os_thread_mentions(<span class="kw-2">&amp;</span>lib).unwrap_or_else(|error| <span class="macro">panic!</span>(<span class="string">"{error}"</span>));
-<a href=#385 id=385 data-nosnippet>385</a>        <span class="kw">let </span>used: BTreeSet&lt;<span class="kw">_</span>&gt; = mentions
-<a href=#386 id=386 data-nosnippet>386</a>            .iter()
-<a href=#387 id=387 data-nosnippet>387</a>            .map(|mention| mention.path.strip_prefix(<span class="kw-2">&amp;</span>root).unwrap())
-<a href=#388 id=388 data-nosnippet>388</a>            .collect();
-<a href=#389 id=389 data-nosnippet>389</a>        <span class="kw">let </span>stale: Vec&lt;<span class="kw">_</span>&gt; = allowed.difference(<span class="kw-2">&amp;</span>used).collect();
-<a href=#390 id=390 data-nosnippet>390</a>        <span class="kw">let </span>unexpected: Vec&lt;<span class="kw">_</span>&gt; = mentions
-<a href=#391 id=391 data-nosnippet>391</a>            .iter()
-<a href=#392 id=392 data-nosnippet>392</a>            .filter(|mention| !allowed.contains(mention.path.strip_prefix(<span class="kw-2">&amp;</span>root).unwrap()))
-<a href=#393 id=393 data-nosnippet>393</a>            .cloned()
-<a href=#394 id=394 data-nosnippet>394</a>            .collect();
-<a href=#395 id=395 data-nosnippet>395</a>        assert_no_mentions(
-<a href=#396 id=396 data-nosnippet>396</a>            <span class="string">"only allowlisted lib files may name OS thread spawn APIs. OS thread count and lifecycle are centrally \
-<a href=#397 id=397 data-nosnippet>397</a>             managed in Saluki. Use the existing async or dedicated runtime or background workers instead, or add the \
-<a href=#398 id=398 data-nosnippet>398</a>             file to this allowlist if a new OS thread is explicitly justified in review"</span>,
-<a href=#399 id=399 data-nosnippet>399</a>            <span class="kw-2">&amp;</span>root,
-<a href=#400 id=400 data-nosnippet>400</a>            <span class="kw-2">&amp;</span>unexpected,
-<a href=#401 id=401 data-nosnippet>401</a>        );
-<a href=#402 id=402 data-nosnippet>402</a>        <span class="macro">assert!</span>(stale.is_empty(), <span class="string">"remove stale OS thread allowlist entries: {stale:?}"</span>);
+<a href=#254 id=254 data-nosnippet>254</a>    <span class="doccomment">/// Date and time code goes through `saluki_common::time`, so `jiff` can change or go away in one crate.
+<a href=#255 id=255 data-nosnippet>255</a>    /// Third-party crates can depend on `jiff`, because the rule covers only links out of workspace crates.
+<a href=#256 id=256 data-nosnippet>256</a>    </span><span class="attr">#[test]
+<a href=#257 id=257 data-nosnippet>257</a>    </span><span class="kw">fn </span>only_saluki_common_depends_directly_on_jiff() {
+<a href=#258 id=258 data-nosnippet>258</a>        <span class="kw">const </span>WRAPPER: <span class="kw-2">&amp;</span>str = <span class="string">"saluki-common"</span>;
+<a href=#259 id=259 data-nosnippet>259</a>        <span class="kw">let </span>workspace = workspace();
+<a href=#260 id=260 data-nosnippet>260</a>        <span class="kw">let </span><span class="kw-2">mut </span>wrapper_links_jiff = <span class="bool-val">false</span>;
+<a href=#261 id=261 data-nosnippet>261</a>        <span class="kw">let </span><span class="kw-2">mut </span>links = Vec::new();
+<a href=#262 id=262 data-nosnippet>262</a>        <span class="kw">for </span>member <span class="kw">in </span>workspace.members() {
+<a href=#263 id=263 data-nosnippet>263</a>            <span class="kw">for </span>link <span class="kw">in </span>member.direct_links().filter(|link| link.to().name() == <span class="string">"jiff"</span>) {
+<a href=#264 id=264 data-nosnippet>264</a>                <span class="kw">if </span>member.name() == WRAPPER {
+<a href=#265 id=265 data-nosnippet>265</a>                    wrapper_links_jiff = <span class="bool-val">true</span>;
+<a href=#266 id=266 data-nosnippet>266</a>                } <span class="kw">else </span>{
+<a href=#267 id=267 data-nosnippet>267</a>                    links.push(<span class="macro">format!</span>(
+<a href=#268 id=268 data-nosnippet>268</a>                        <span class="string">"{} -[{}]-&gt; jiff {}"</span>,
+<a href=#269 id=269 data-nosnippet>269</a>                        member.name(),
+<a href=#270 id=270 data-nosnippet>270</a>                        LinkKinds(<span class="kw-2">&amp;</span>link),
+<a href=#271 id=271 data-nosnippet>271</a>                        link.to().version()
+<a href=#272 id=272 data-nosnippet>272</a>                    ));
+<a href=#273 id=273 data-nosnippet>273</a>                }
+<a href=#274 id=274 data-nosnippet>274</a>            }
+<a href=#275 id=275 data-nosnippet>275</a>        }
+<a href=#276 id=276 data-nosnippet>276</a>        <span class="macro">assert!</span>(
+<a href=#277 id=277 data-nosnippet>277</a>            links.is_empty(),
+<a href=#278 id=278 data-nosnippet>278</a>            <span class="string">"only `{WRAPPER}` may depend on `jiff`; use `saluki_common::time` instead:\n{}"</span>,
+<a href=#279 id=279 data-nosnippet>279</a>            links.join(<span class="string">"\n"</span>)
+<a href=#280 id=280 data-nosnippet>280</a>        );
+<a href=#281 id=281 data-nosnippet>281</a>        <span class="macro">assert!</span>(
+<a href=#282 id=282 data-nosnippet>282</a>            wrapper_links_jiff,
+<a href=#283 id=283 data-nosnippet>283</a>            <span class="string">"`{WRAPPER}` no longer depends on `jiff`; update this test"
+<a href=#284 id=284 data-nosnippet>284</a>        </span>);
+<a href=#285 id=285 data-nosnippet>285</a>    }
+<a href=#286 id=286 data-nosnippet>286</a>
+<a href=#287 id=287 data-nosnippet>287</a>    <span class="doccomment">/// The model is pure data, independent of other workspace crates.
+<a href=#288 id=288 data-nosnippet>288</a>    </span><span class="attr">#[test]
+<a href=#289 id=289 data-nosnippet>289</a>    </span><span class="kw">fn </span>configuration_model_links_no_workspace_crate() {
+<a href=#290 id=290 data-nosnippet>290</a>        <span class="kw">let </span>workspace = workspace();
+<a href=#291 id=291 data-nosnippet>291</a>        <span class="kw">let </span>links: Vec&lt;String&gt; = workspace
+<a href=#292 id=292 data-nosnippet>292</a>            .member(MODEL)
+<a href=#293 id=293 data-nosnippet>293</a>            .unwrap()
+<a href=#294 id=294 data-nosnippet>294</a>            .direct_links()
+<a href=#295 id=295 data-nosnippet>295</a>            .filter(|link| link.to().in_workspace())
+<a href=#296 id=296 data-nosnippet>296</a>            .map(|link| <span class="macro">format!</span>(<span class="string">"{MODEL} -[{}]-&gt; {}"</span>, LinkKinds(<span class="kw-2">&amp;</span>link), link.to().name()))
+<a href=#297 id=297 data-nosnippet>297</a>            .collect();
+<a href=#298 id=298 data-nosnippet>298</a>        <span class="macro">assert!</span>(
+<a href=#299 id=299 data-nosnippet>299</a>            links.is_empty(),
+<a href=#300 id=300 data-nosnippet>300</a>            <span class="string">"`{MODEL}` must not link a workspace crate:\n{}"</span>,
+<a href=#301 id=301 data-nosnippet>301</a>            links.join(<span class="string">"\n"</span>)
+<a href=#302 id=302 data-nosnippet>302</a>        );
+<a href=#303 id=303 data-nosnippet>303</a>    }
+<a href=#304 id=304 data-nosnippet>304</a>
+<a href=#305 id=305 data-nosnippet>305</a>    <span class="doccomment">/// Overlay metadata belongs to code generation and configuration validation, not runtime code.
+<a href=#306 id=306 data-nosnippet>306</a>    /// Code generation build-depends on it, and the corpus tests check recordings against the support inventory.
+<a href=#307 id=307 data-nosnippet>307</a>    </span><span class="attr">#[test]
+<a href=#308 id=308 data-nosnippet>308</a>    </span><span class="kw">fn </span>overlay_model_is_used_only_by_code_generation_and_configuration_tests() {
+<a href=#309 id=309 data-nosnippet>309</a>        <span class="kw">let </span>build_dependents = [DATADOG_CONFIG, CONFIG_DOCS];
+<a href=#310 id=310 data-nosnippet>310</a>        <span class="kw">let </span>dev_dependents = [CONFIG_SYSTEM, CORPUS];
+<a href=#311 id=311 data-nosnippet>311</a>        <span class="kw">let </span>workspace = workspace();
+<a href=#312 id=312 data-nosnippet>312</a>        <span class="kw">let </span>links: Vec&lt;String&gt; = workspace
+<a href=#313 id=313 data-nosnippet>313</a>            .member(OVERLAY_MODEL)
+<a href=#314 id=314 data-nosnippet>314</a>            .unwrap()
+<a href=#315 id=315 data-nosnippet>315</a>            .reverse_direct_links()
+<a href=#316 id=316 data-nosnippet>316</a>            .filter(|link| {
+<a href=#317 id=317 data-nosnippet>317</a>                <span class="kw">let </span>from = link.from().name();
+<a href=#318 id=318 data-nosnippet>318</a>                link.normal().is_present()
+<a href=#319 id=319 data-nosnippet>319</a>                    || (link.build().is_present() &amp;&amp; !build_dependents.contains(<span class="kw-2">&amp;</span>from))
+<a href=#320 id=320 data-nosnippet>320</a>                    || (link.dev().is_present() &amp;&amp; !dev_dependents.contains(<span class="kw-2">&amp;</span>from))
+<a href=#321 id=321 data-nosnippet>321</a>            })
+<a href=#322 id=322 data-nosnippet>322</a>            .map(|link| <span class="macro">format!</span>(<span class="string">"{} -[{}]-&gt; {OVERLAY_MODEL}"</span>, link.from().name(), LinkKinds(<span class="kw-2">&amp;</span>link)))
+<a href=#323 id=323 data-nosnippet>323</a>            .collect();
+<a href=#324 id=324 data-nosnippet>324</a>        <span class="macro">assert!</span>(
+<a href=#325 id=325 data-nosnippet>325</a>            links.is_empty(),
+<a href=#326 id=326 data-nosnippet>326</a>            <span class="string">"`{OVERLAY_MODEL}` allows build links from {build_dependents:?} and dev links from {dev_dependents:?} \
+<a href=#327 id=327 data-nosnippet>327</a>             only:\n{}"</span>,
+<a href=#328 id=328 data-nosnippet>328</a>            links.join(<span class="string">"\n"</span>)
+<a href=#329 id=329 data-nosnippet>329</a>        );
+<a href=#330 id=330 data-nosnippet>330</a>    }
+<a href=#331 id=331 data-nosnippet>331</a>
+<a href=#332 id=332 data-nosnippet>332</a>    <span class="doccomment">/// The source model stays independent of workspace runtime code.
+<a href=#333 id=333 data-nosnippet>333</a>    </span><span class="attr">#[test]
+<a href=#334 id=334 data-nosnippet>334</a>    </span><span class="kw">fn </span>datadog_configuration_source_depends_only_on_go_duration_through_normal_links() {
+<a href=#335 id=335 data-nosnippet>335</a>        <span class="kw">let </span>workspace = workspace();
+<a href=#336 id=336 data-nosnippet>336</a>        <span class="kw">let </span>dependencies = Dependencies::new(workspace.member(DATADOG_CONFIG).unwrap(), Links::Normal);
+<a href=#337 id=337 data-nosnippet>337</a>        <span class="kw">let </span><span class="kw-2">mut </span>routes: Vec&lt;String&gt; = dependencies
+<a href=#338 id=338 data-nosnippet>338</a>            .workspace_members()
+<a href=#339 id=339 data-nosnippet>339</a>            .filter(|package| package.name() != <span class="string">"go-duration"</span>)
+<a href=#340 id=340 data-nosnippet>340</a>            .filter_map(|package| dependencies.route_to(<span class="kw-2">&amp;</span>package))
+<a href=#341 id=341 data-nosnippet>341</a>            .map(|route| route.to_string())
+<a href=#342 id=342 data-nosnippet>342</a>            .collect();
+<a href=#343 id=343 data-nosnippet>343</a>        routes.sort();
+<a href=#344 id=344 data-nosnippet>344</a>        <span class="macro">assert!</span>(
+<a href=#345 id=345 data-nosnippet>345</a>            routes.is_empty(),
+<a href=#346 id=346 data-nosnippet>346</a>            <span class="string">"`{DATADOG_CONFIG}` may depend only on `go-duration` through normal links:\n{}"</span>,
+<a href=#347 id=347 data-nosnippet>347</a>            routes.join(<span class="string">"\n"</span>)
+<a href=#348 id=348 data-nosnippet>348</a>        );
+<a href=#349 id=349 data-nosnippet>349</a>    }
+<a href=#350 id=350 data-nosnippet>350</a>
+<a href=#351 id=351 data-nosnippet>351</a>    <span class="doccomment">/// The binary needs the model for adapters, but its components must remain model-independent.
+<a href=#352 id=352 data-nosnippet>352</a>    /// Check dependency names and aliases so renamed imports don't bypass this boundary.
+<a href=#353 id=353 data-nosnippet>353</a>    </span><span class="attr">#[test]
+<a href=#354 id=354 data-nosnippet>354</a>    </span><span class="kw">fn </span>bin_components_name_neither_the_configuration_model_nor_crates_depending_on_it() {
+<a href=#355 id=355 data-nosnippet>355</a>        <span class="kw">let </span>workspace = workspace();
+<a href=#356 id=356 data-nosnippet>356</a>        <span class="kw">let </span>bin = workspace.member(BIN).unwrap();
+<a href=#357 id=357 data-nosnippet>357</a>        <span class="kw">let </span>crates: BTreeSet&lt;String&gt; =
+<a href=#358 id=358 data-nosnippet>358</a>            direct_links_to_target_or_its_dependents(<span class="kw-2">&amp;</span>bin, <span class="kw-2">&amp;</span>workspace.member(MODEL).unwrap())
+<a href=#359 id=359 data-nosnippet>359</a>                .iter()
+<a href=#360 id=360 data-nosnippet>360</a>                .map(|link| link.resolved_name().to_string())
+<a href=#361 id=361 data-nosnippet>361</a>                .collect();
+<a href=#362 id=362 data-nosnippet>362</a>        <span class="kw">let </span>bin_dir = bin.manifest_path().parent().unwrap().as_std_path();
+<a href=#363 id=363 data-nosnippet>363</a>        <span class="kw">let </span>crate_root = bin
+<a href=#364 id=364 data-nosnippet>364</a>            .build_target(<span class="kw-2">&amp;</span>BuildTargetId::Binary(BIN))
+<a href=#365 id=365 data-nosnippet>365</a>            .expect(<span class="string">"binary target"</span>)
+<a href=#366 id=366 data-nosnippet>366</a>            .path()
+<a href=#367 id=367 data-nosnippet>367</a>            .as_std_path();
+<a href=#368 id=368 data-nosnippet>368</a>
+<a href=#369 id=369 data-nosnippet>369</a>        <span class="kw">let </span>aliases = SourceTree::read(<span class="kw-2">&amp;</span>[bin_dir.join(<span class="string">"src"</span>)])
+<a href=#370 id=370 data-nosnippet>370</a>            .and_then(|tree| tree.aliases(crate_root, <span class="kw-2">&amp;</span>crates))
+<a href=#371 id=371 data-nosnippet>371</a>            .unwrap_or_else(|error| <span class="macro">panic!</span>(<span class="string">"{error}"</span>));
+<a href=#372 id=372 data-nosnippet>372</a>        <span class="kw">let </span>names: BTreeSet&lt;String&gt; = crates.union(<span class="kw-2">&amp;</span>aliases).cloned().collect();
+<a href=#373 id=373 data-nosnippet>373</a>        <span class="kw">let </span>components = SourceTree::read(<span class="kw-2">&amp;</span>[bin_dir.join(<span class="string">"src/components"</span>)]).unwrap_or_else(|error| <span class="macro">panic!</span>(<span class="string">"{error}"</span>));
+<a href=#374 id=374 data-nosnippet>374</a>
+<a href=#375 id=375 data-nosnippet>375</a>        assert_no_mentions(
+<a href=#376 id=376 data-nosnippet>376</a>            <span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"binary components must not name {crates:?} or their aliases {aliases:?}"</span>),
+<a href=#377 id=377 data-nosnippet>377</a>            workspace.root(),
+<a href=#378 id=378 data-nosnippet>378</a>            <span class="kw-2">&amp;</span>components.mentions(<span class="kw-2">&amp;</span>names),
+<a href=#379 id=379 data-nosnippet>379</a>        );
+<a href=#380 id=380 data-nosnippet>380</a>    }
+<a href=#381 id=381 data-nosnippet>381</a>
+<a href=#382 id=382 data-nosnippet>382</a>    <span class="doccomment">/// The binary uses typed configuration, not the raw-map library API.
+<a href=#383 id=383 data-nosnippet>383</a>    /// Matching type names under any root catches re-exports and renamed imports.
+<a href=#384 id=384 data-nosnippet>384</a>    </span><span class="attr">#[test]
+<a href=#385 id=385 data-nosnippet>385</a>    </span><span class="kw">fn </span>bin_names_no_raw_configuration_map_type() {
+<a href=#386 id=386 data-nosnippet>386</a>        <span class="kw">let </span>workspace = workspace();
+<a href=#387 id=387 data-nosnippet>387</a>        <span class="kw">let </span>bin_dir = workspace
+<a href=#388 id=388 data-nosnippet>388</a>            .member(BIN)
+<a href=#389 id=389 data-nosnippet>389</a>            .unwrap()
+<a href=#390 id=390 data-nosnippet>390</a>            .manifest_path()
+<a href=#391 id=391 data-nosnippet>391</a>            .parent()
+<a href=#392 id=392 data-nosnippet>392</a>            .unwrap()
+<a href=#393 id=393 data-nosnippet>393</a>            .as_std_path();
+<a href=#394 id=394 data-nosnippet>394</a>        <span class="kw">let </span>dirs: Vec&lt;PathBuf&gt; = [<span class="string">"src"</span>, <span class="string">"tests"</span>].iter().map(|dir| bin_dir.join(dir)).collect();
+<a href=#395 id=395 data-nosnippet>395</a>        <span class="kw">let </span>names = BTreeSet::from([<span class="string">"GenericConfiguration"</span>.to_string(), <span class="string">"ConfigurationLoader"</span>.to_string()]);
+<a href=#396 id=396 data-nosnippet>396</a>        <span class="kw">let </span>tree = SourceTree::read(<span class="kw-2">&amp;</span>dirs).unwrap_or_else(|error| <span class="macro">panic!</span>(<span class="string">"{error}"</span>));
+<a href=#397 id=397 data-nosnippet>397</a>
+<a href=#398 id=398 data-nosnippet>398</a>        assert_no_mentions(
+<a href=#399 id=399 data-nosnippet>399</a>            <span class="string">"the binary must not name the raw configuration map"</span>,
+<a href=#400 id=400 data-nosnippet>400</a>            workspace.root(),
+<a href=#401 id=401 data-nosnippet>401</a>            <span class="kw-2">&amp;</span>tree.mentions(<span class="kw-2">&amp;</span>names),
+<a href=#402 id=402 data-nosnippet>402</a>        );
 <a href=#403 id=403 data-nosnippet>403</a>    }
-<a href=#404 id=404 data-nosnippet>404</a>}
+<a href=#404 id=404 data-nosnippet>404</a>
+<a href=#405 id=405 data-nosnippet>405</a>    <span class="attr">#[test]
+<a href=#406 id=406 data-nosnippet>406</a>    </span><span class="kw">fn </span>only_allowlisted_lib_files_spawn_os_threads() {
+<a href=#407 id=407 data-nosnippet>407</a>        <span class="kw">let </span>root = Path::new(<span class="macro">env!</span>(<span class="string">"CARGO_MANIFEST_DIR"</span>)).join(<span class="string">"../.."</span>);
+<a href=#408 id=408 data-nosnippet>408</a>        <span class="kw">let </span>lib = root.join(<span class="string">"lib"</span>);
+<a href=#409 id=409 data-nosnippet>409</a>        <span class="kw">let </span>allowed = BTreeSet::from([
+<a href=#410 id=410 data-nosnippet>410</a>            Path::new(<span class="string">"lib/saluki-common/src/time.rs"</span>),
+<a href=#411 id=411 data-nosnippet>411</a>            Path::new(<span class="string">"lib/saluki-components/src/sources/dogstatsd/replay/writer.rs"</span>),
+<a href=#412 id=412 data-nosnippet>412</a>            Path::new(<span class="string">"lib/saluki-core/src/accounting/limiter.rs"</span>),
+<a href=#413 id=413 data-nosnippet>413</a>            Path::new(<span class="string">"lib/saluki-core/src/runtime/dedicated.rs"</span>),
+<a href=#414 id=414 data-nosnippet>414</a>            Path::new(<span class="string">"lib/saluki-core/src/topology/built.rs"</span>),
+<a href=#415 id=415 data-nosnippet>415</a>        ]);
+<a href=#416 id=416 data-nosnippet>416</a>
+<a href=#417 id=417 data-nosnippet>417</a>        <span class="kw">let </span>mentions = <span class="kw">crate</span>::symbols::production_os_thread_mentions(<span class="kw-2">&amp;</span>lib).unwrap_or_else(|error| <span class="macro">panic!</span>(<span class="string">"{error}"</span>));
+<a href=#418 id=418 data-nosnippet>418</a>        <span class="kw">let </span>used: BTreeSet&lt;<span class="kw">_</span>&gt; = mentions
+<a href=#419 id=419 data-nosnippet>419</a>            .iter()
+<a href=#420 id=420 data-nosnippet>420</a>            .map(|mention| mention.path.strip_prefix(<span class="kw-2">&amp;</span>root).unwrap())
+<a href=#421 id=421 data-nosnippet>421</a>            .collect();
+<a href=#422 id=422 data-nosnippet>422</a>        <span class="kw">let </span>stale: Vec&lt;<span class="kw">_</span>&gt; = allowed.difference(<span class="kw-2">&amp;</span>used).collect();
+<a href=#423 id=423 data-nosnippet>423</a>        <span class="kw">let </span>unexpected: Vec&lt;<span class="kw">_</span>&gt; = mentions
+<a href=#424 id=424 data-nosnippet>424</a>            .iter()
+<a href=#425 id=425 data-nosnippet>425</a>            .filter(|mention| !allowed.contains(mention.path.strip_prefix(<span class="kw-2">&amp;</span>root).unwrap()))
+<a href=#426 id=426 data-nosnippet>426</a>            .cloned()
+<a href=#427 id=427 data-nosnippet>427</a>            .collect();
+<a href=#428 id=428 data-nosnippet>428</a>        assert_no_mentions(
+<a href=#429 id=429 data-nosnippet>429</a>            <span class="string">"only allowlisted lib files may name OS thread spawn APIs. OS thread count and lifecycle are centrally \
+<a href=#430 id=430 data-nosnippet>430</a>             managed in Saluki. Use the existing async or dedicated runtime or background workers instead, or add the \
+<a href=#431 id=431 data-nosnippet>431</a>             file to this allowlist if a new OS thread is explicitly justified in review"</span>,
+<a href=#432 id=432 data-nosnippet>432</a>            <span class="kw-2">&amp;</span>root,
+<a href=#433 id=433 data-nosnippet>433</a>            <span class="kw-2">&amp;</span>unexpected,
+<a href=#434 id=434 data-nosnippet>434</a>        );
+<a href=#435 id=435 data-nosnippet>435</a>        <span class="macro">assert!</span>(stale.is_empty(), <span class="string">"remove stale OS thread allowlist entries: {stale:?}"</span>);
+<a href=#436 id=436 data-nosnippet>436</a>    }
+<a href=#437 id=437 data-nosnippet>437</a>}
 </code></pre></div></section></main></body></html>
