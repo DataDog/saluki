@@ -531,6 +531,9 @@ check-deny: check-rust-build-tools cargo-install-cargo-deny
 check-deny: ## Check all crate dependencies for outstanding advisories or usage restrictions
 	@echo "[*] Checking for dependency advisories, license conflicts, and untrusted dependency sources..."
 	@cargo deny check --hide-inclusion-graph --show-stats
+	@echo "[*] Checking the published releases of vendored crates for advisories..."
+	@cargo deny --manifest-path "$$(./ci/tooling/vendored-crates-manifest.sh .)" --config "$$(pwd)/deny.toml" \
+		check advisories --hide-inclusion-graph
 
 .PHONY: check-deny-ci
 check-deny-ci: check-rust-build-tools cargo-install-cargo-deny
@@ -560,7 +563,7 @@ check-licenses: ## Check that the third-party license file is up to date
 check-features: check-rust-build-tools cargo-install-cargo-hack
 check-features: ## Checks that all packages with feature flags can be built with different flag combinations
 	@echo "[*] Checking feature flag compatibility matrix..."
-	@find . -name Cargo.toml -not -path './target/*' | grep -v '^./Cargo.toml' | \
+	@find . -name Cargo.toml -not -path './target/*' -not -path './lib/prost/*' | grep -v '^./Cargo.toml' | \
 	xargs -I {} -- cargo read-manifest --manifest-path {} | \
 	jq -r "select(.features | del(.default) | length > 0) | .name" | \
 	xargs -I {} -- cargo hack --feature-powerset --package {} check --tests --quiet
@@ -588,7 +591,7 @@ check-unused-deps: ## Checks for any imported dependencies that are not used in 
 check-docs: check-lint-tools
 check-docs: ## Checks prose/code documentation against our style guide
 	@echo "[*] Checking prose/code documentation against our style guide..."
-	@vale --minAlertLevel=error --glob='!{lib/*/target/*,docs/.vitepress/*,docs/development/plans/*,*datadog_configuration*,*codereview_guideline.md}' docs lib bin
+	@vale --minAlertLevel=error --glob='!{lib/*/target/*,lib/prost/*,docs/.vitepress/*,docs/development/plans/*,*datadog_configuration*,*codereview_guideline.md}' docs lib bin
 
 .PHONY: sync-docs-config
 sync-docs-config: check-lint-tools
@@ -602,6 +605,9 @@ test: check-rust-build-tools cargo-install-cargo-nextest
 test: ## Runs all unit tests
 	@echo "[*] Running unit tests..."
 	cargo nextest run --lib --bins --tests --no-fail-fast -E 'not test(/property_test_*/)'
+	@echo "[*] Running unit tests of vendored crates..."
+	@# CI sets NEXTEST_PROFILE=ci, which only the workspace's nextest configuration defines.
+	cargo nextest run --manifest-path lib/prost/Cargo.toml --locked --lib --no-fail-fast --profile default
 
 .PHONY: test-container-daemon
 test-container-daemon: check-rust-build-tools cargo-install-cargo-nextest build-courier
