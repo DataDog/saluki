@@ -399,11 +399,9 @@ mod tests {
 
         // A retained origin's per-origin counter was actually registered and incremented once in the registry.
         assert_eq!(
-            recorder.counter((
+            recorder.counter(test_context().metric_key(
                 METRIC_EVENTS_RECEIVED_TOTAL,
                 &[
-                    ("component_id", "dogstatsd_test"),
-                    ("component_type", "source"),
                     ("message_type", MESSAGE_TYPE_METRICS),
                     ("listener_type", "udp"),
                     ("origin", "container_id://test-container-1"),

@@ -4740,17 +4740,9 @@ mod tests {
             "forwarder should dispatch two retries (saw {observed} requests)"
         );
 
-        let retry_metric_key = |name| {
-            metrics::Key::from_parts(
-                name,
-                vec![
-                    metrics::Label::new("component_id", "test_forwarder"),
-                    metrics::Label::new("component_type", "forwarder"),
-                    metrics::Label::new("domain", server_url.trim_end_matches('/').to_string()),
-                    metrics::Label::new("endpoint", "series_v2"),
-                ],
-            )
-        };
+        let domain = server_url.trim_end_matches('/');
+        let retry_metric_key =
+            |name| test_component_context().metric_key(name, &[("domain", domain), ("endpoint", "series_v2")]);
         assert_eq!(
             recorder.counter(retry_metric_key("network_http_requests_retries_total")),
             Some(2)
@@ -4760,15 +4752,7 @@ mod tests {
             Some(0)
         );
 
-        let component_metric_key = |name: &str| {
-            metrics::Key::from_parts(
-                name.to_string(),
-                vec![
-                    metrics::Label::new("component_id", "test_forwarder"),
-                    metrics::Label::new("component_type", "forwarder"),
-                ],
-            )
-        };
+        let component_metric_key = |name| test_component_context().metric_key(name, &[]);
         assert_eq!(
             recorder.counter(component_metric_key("component_events_sent_total")),
             Some(1)
@@ -4833,13 +4817,9 @@ mod tests {
         })
         .await;
         let in_flight_key = || {
-            metrics::Key::from_parts(
+            test_component_context().metric_key(
                 "network_http_in_flight_requests",
-                vec![
-                    metrics::Label::new("component_id", "test_forwarder"),
-                    metrics::Label::new("component_type", "forwarder"),
-                    metrics::Label::new("domain", server_url.trim_end_matches('/').to_string()),
-                ],
+                &[("domain", server_url.trim_end_matches('/'))],
             )
         };
 

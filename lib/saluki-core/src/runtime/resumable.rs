@@ -270,9 +270,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        runtime::{
-            state::DataspaceRegistry, test_util::TestSupervisor, NodeSnapshot, ProcessId, RestartStrategy, Supervisor,
-        },
+        runtime::{state::DataspaceRegistry, test_util::TestSupervisor, ProcessId, RestartStrategy, Supervisor},
         test_support::wait_until,
     };
 
@@ -488,16 +486,9 @@ mod tests {
         }
     }
 
-    fn find<'a>(node: &'a NodeSnapshot, name: &str) -> Option<&'a NodeSnapshot> {
-        if node.name == name {
-            return Some(node);
-        }
-        node.children.iter().find_map(|child| find(child, name))
-    }
-
     fn restart_count(supervisor: &TestSupervisor, name: &str) -> u32 {
         let snapshot = supervisor.tree_handle().snapshot();
-        find(&snapshot.root, name).expect("node should exist").restart_count
+        snapshot.root.find(name).expect("node should exist").restart_count
     }
 
     async fn start(worker: ResumableWorker<Probe>) -> TestSupervisor {

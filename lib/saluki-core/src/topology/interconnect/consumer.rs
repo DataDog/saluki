@@ -55,7 +55,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use metrics::{Key, Label};
     use metrics_util::{
         debugging::{DebugValue, DebuggingRecorder},
         CompositeKey, MetricKind,
@@ -98,12 +97,7 @@ mod tests {
     }
 
     fn get_consumer_metric_composite_key(kind: MetricKind, name: &'static str) -> CompositeKey {
-        // We build the labels according to what we'll generate when calling `create_consumer`:
-        static LABELS: &[Label] = &[
-            Label::from_static_parts("component_id", "consumer_test"),
-            Label::from_static_parts("component_type", "source"),
-        ];
-        let key = Key::from_static_parts(name, LABELS);
+        let key = ComponentContext::test_source("consumer_test").metric_key(name, &[]);
         CompositeKey::new(kind, key)
     }
 

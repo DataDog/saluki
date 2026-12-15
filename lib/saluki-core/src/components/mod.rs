@@ -192,6 +192,22 @@ impl ComponentContext {
         )
     }
 
+    /// Returns the key of a metric that this component registers with `name` and `labels`.
+    ///
+    /// The key starts with the `component_id` and `component_type` labels that component metrics carry, followed by
+    /// `labels` in order. Keys compare by label order, so `labels` must follow the order of registration.
+    #[cfg(any(test, feature = "test-util"))]
+    pub fn metric_key(&self, name: &'static str, labels: &[(&'static str, &str)]) -> metrics::Key {
+        let component_labels = [
+            metrics::Label::new("component_id", self.component_id.to_string()),
+            metrics::Label::from_static_parts("component_type", self.component_type.as_str()),
+        ];
+        let labels = labels
+            .iter()
+            .map(|(key, value)| metrics::Label::new(*key, value.to_string()));
+        metrics::Key::from_parts(name, component_labels.into_iter().chain(labels).collect::<Vec<_>>())
+    }
+
     /// Returns the component identifier.
     ///
     /// This is the relative identifier of the component, unique within its topology but not guaranteed to be globally

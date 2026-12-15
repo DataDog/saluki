@@ -1000,14 +1000,6 @@ mod tests {
             .unwrap_or_else(|| panic!("no metric found with key: {}", key))
     }
 
-    /// Finds the first node named `name` with a depth-first search.
-    fn find<'a>(node: &'a runtime::NodeSnapshot, name: &str) -> Option<&'a runtime::NodeSnapshot> {
-        if node.name == name {
-            return Some(node);
-        }
-        node.children.iter().find_map(|child| find(child, name))
-    }
-
     /// Returns the direct child of `node` named `name`.
     fn child<'a>(node: &'a runtime::NodeSnapshot, name: &str) -> Option<&'a runtime::NodeSnapshot> {
         node.children.iter().find(|child| child.name == name)
@@ -1073,7 +1065,7 @@ mod tests {
         // that the resolver built.
         wait_until("the tasks of the resolver run beneath it", || {
             let root = tree.snapshot().root;
-            find(&root, "context_resolver_test").is_some_and(|resolver| {
+            root.find("context_resolver_test").is_some_and(|resolver| {
                 child(resolver, "telemetry").is_some()
                     && child(resolver, "cache_test/contexts").is_some_and(|cache| child(cache, "expiration").is_some())
                     && child(resolver, "cache_test/tags/tagsets").is_some()
@@ -1085,13 +1077,13 @@ mod tests {
         drop_first_tx.send(()).expect("owner should be waiting");
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(
-            find(&tree.snapshot().root, "context_resolver_test").is_some(),
+            tree.snapshot().root.find("context_resolver_test").is_some(),
             "the scope of the resolver must stay while a copy of the resolver exists"
         );
 
         drop_last_tx.send(()).expect("owner should be waiting");
         wait_until("dropping the last copy stops the tasks of the resolver", || {
-            find(&tree.snapshot().root, "context_resolver_test").is_none()
+            tree.snapshot().root.find("context_resolver_test").is_none()
         })
         .await;
 
@@ -1121,12 +1113,12 @@ mod tests {
         // the context resolver holds only its own cache.
         wait_until("each cache runs below the value that built it", || {
             let root = tree.snapshot().root;
-            let Some(owner) = find(&root, "owner") else {
+            let Some(owner) = root.find("owner") else {
                 return false;
             };
             child(owner, "cache_shared/tagsets").is_some()
                 && child(owner, "context_resolver_test").is_some_and(|resolver| {
-                    child(resolver, "cache_test/contexts").is_some() && find(resolver, "cache_shared/tagsets").is_none()
+                    child(resolver, "cache_test/contexts").is_some() && resolver.find("cache_shared/tagsets").is_none()
                 })
         })
         .await;

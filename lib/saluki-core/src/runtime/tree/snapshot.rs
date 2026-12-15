@@ -178,6 +178,26 @@ pub struct NodeSnapshot {
     pub children: Vec<NodeSnapshot>,
 }
 
+impl NodeSnapshot {
+    /// Returns the first node named `name` in this subtree, in depth-first order.
+    ///
+    /// The search includes this node.
+    pub fn find(&self, name: &str) -> Option<&NodeSnapshot> {
+        if self.name == name {
+            return Some(self);
+        }
+        self.children.iter().find_map(|child| child.find(name))
+    }
+
+    /// Returns the number of running nodes below this node.
+    pub fn running_descendants(&self) -> usize {
+        self.children
+            .iter()
+            .map(|child| usize::from(child.state == NodeState::Running) + child.running_descendants())
+            .sum()
+    }
+}
+
 /// Cumulative resource usage for one resource group.
 ///
 /// Counts are since the process started. Both allocation counts and CPU time depend on process-wide facilities that

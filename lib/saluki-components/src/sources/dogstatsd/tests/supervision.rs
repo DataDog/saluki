@@ -15,10 +15,7 @@ use saluki_core::{
         sources::SourceBuilder as _,
         test_util::{ComponentControl, DriverOptions, NoInput, Outputs, PrebuiltSource, TestComponentDriver},
     },
-    runtime::{
-        state::{ResourceLease, ResourceRegistry},
-        NodeSnapshot, NodeState,
-    },
+    runtime::state::{ResourceLease, ResourceRegistry},
     support::SubsystemIdentifier,
     topology::EventsBuffer,
 };
@@ -94,25 +91,6 @@ async fn run_source(
         .expect("the pre-built source should build")
 }
 
-/// Counts the running processes below `node`.
-fn running_beneath(node: &NodeSnapshot) -> usize {
-    node.children
-        .iter()
-        .map(|child| usize::from(child.state == NodeState::Running) + running_beneath(child))
-        .sum()
-}
-
-/// Finds the first node with the name `name` below `node`, in depth-first order.
-fn find_node<'a>(node: &'a NodeSnapshot, name: &str) -> Option<&'a NodeSnapshot> {
-    node.children.iter().find_map(|child| {
-        if child.name == name {
-            Some(child)
-        } else {
-            find_node(child, name)
-        }
-    })
-}
-
 /// Builds a source with a single UDP listener bound to an ephemeral port, and returns it with that port's address.
 ///
 /// The source is built by hand, since its configuration can't ask for an ephemeral port: `build_addresses` treats
@@ -183,8 +161,8 @@ async fn background_work_runs_as_the_sources_own_children() {
         .await;
 
     let root = control.supervisor().tree_handle().snapshot().root;
-    let source_node = find_node(&root, "sources.dogstatsd").expect("the source is running");
-    assert_eq!(running_beneath(source_node), udp_child_count());
+    let source_node = root.find("sources.dogstatsd").expect("the source is running");
+    assert_eq!(source_node.running_descendants(), udp_child_count());
 
     // If the error is `ShutdownTimedOut`, a child ignored shutdown and was aborted. The pool shrinker is a deliberate
     // exception. It stops brutally, and a brutal stop does not count as forced.
@@ -361,11 +339,12 @@ async fn stream_handlers_are_the_listeners_own_children() {
     // Each connection adds one process: the handler, below the listener. It reads and decodes the stream itself.
     control.supervisor().wait_for_running_descendants(baseline + 1).await;
     let root = control.supervisor().tree_handle().snapshot().root;
-    let listener_node = find_node(&root, "listener_tcp").expect("the listener is running");
-    let handler_node = find_node(listener_node, "conn_tcp")
+    let listener_node = root.find("listener_tcp").expect("the listener is running");
+    let handler_node = listener_node
+        .find("conn_tcp")
         .expect("the handler should hang beneath the listener that accepted its connection");
     assert_eq!(
-        running_beneath(handler_node),
+        handler_node.running_descendants(),
         0,
         "the handler should run no children of its own"
     );
