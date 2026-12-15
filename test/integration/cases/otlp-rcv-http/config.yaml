@@ -412,14 +412,6 @@ procedure:
       status: 400
       headers: {content-type: application/x-protobuf}
       body_contains: {text: "unsupported Content-Encoding: br"}
-    known:
-      gap: gap/otlp-http-response-format
-      issue: 3482
-      reason: >-
-        ADP answers a request that it refuses with plain text. The OTLP specification asks for a `google.rpc.Status`
-        message in the content type of the request.
-      expect:
-        headers: {content-type: "text/plain; charset=utf-8"}
     timeout: 10s
   - step: http_request
     on: agent

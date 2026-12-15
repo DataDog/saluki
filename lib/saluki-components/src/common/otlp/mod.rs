@@ -2369,7 +2369,7 @@ mod tests {
     /// Returns the status and the body of the response.
     async fn post_through(
         router: &Router, signal: Signal, headers: &[(&'static str, &str)], body: Vec<u8>,
-    ) -> (StatusCode, String) {
+    ) -> (StatusCode, Bytes) {
         let mut request = Request::post(signal.http_path())
             .body(Body::from(body))
             .expect("request should build");
@@ -2380,7 +2380,7 @@ mod tests {
             .await
             .expect("response body should be readable")
             .to_bytes();
-        (status, String::from_utf8_lossy(&body).into_owned())
+        (status, body)
     }
 
     async fn gzip(data: &[u8]) -> Vec<u8> {
@@ -2410,7 +2410,7 @@ mod tests {
         for signal in Signal::ALL {
             let (status, body) =
                 post_through(&router, signal, &[("content-encoding", "gzip")], gzip(&payload).await).await;
-            assert_eq!(status, StatusCode::OK, "{signal:?}: {body}");
+            assert_eq!(status, StatusCode::OK, "{signal:?}: {body:?}");
             assert_eq!(handler.bodies(signal), [payload.as_slice()], "{signal:?}");
         }
         assert_bytes_received(&recorder, 3 * payload.len() as u64);
@@ -2447,7 +2447,9 @@ mod tests {
         for (headers, body, expected) in &cases {
             let (status, body) = post_through(&router, Signal::Logs, headers, body.clone()).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{headers:?}");
-            assert_eq!(&body, expected, "{headers:?}");
+            let status = otlp_protos::google::rpc::Status::decode(body).expect("body should be a status");
+            assert_eq!(status.code, i32::from(tonic::Code::InvalidArgument), "{headers:?}");
+            assert_eq!(&status.message, expected, "{headers:?}");
         }
         assert_eq!(handler.count(Signal::Logs), 0);
         assert_eq!(
@@ -2501,7 +2503,7 @@ mod tests {
         let body = b"not brotli, but the proxy doesn't look".to_vec();
         let (status, response) =
             post_through(&router, Signal::Metrics, &[("content-encoding", "br")], body.clone()).await;
-        assert_eq!(status, StatusCode::OK, "{response}");
+        assert_eq!(status, StatusCode::OK, "{response:?}");
 
         let requests = upstream.requests();
         assert_eq!(requests.len(), 1);
