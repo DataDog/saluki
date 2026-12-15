@@ -11,7 +11,8 @@ pub use self::checks_ipc::ChecksIPCConfiguration;
 
 mod dogstatsd;
 pub use self::dogstatsd::{
-    DogStatsDConfiguration, EnablePayloadsConfiguration, ListenerRequirement, OriginEnrichmentConfiguration,
+    DogStatsDConfiguration, DogStatsDListening, EnablePayloadsConfiguration, ListenerRequirement,
+    OriginEnrichmentConfiguration,
 };
 pub use crate::common::datadog::dogstatsd::{
     CaptureTriggerBody, CaptureTriggerResponseBody, DogStatsDCaptureAPIHandler, DogStatsDCaptureControl,
