@@ -269,16 +269,20 @@ pub fn build_metrics(component_context: &ComponentContext) -> Metrics {
 }
 
 /// Handler for OTLP data.
+///
+/// Each method takes an export request of its signal, as a body in `encoding`.
 #[async_trait]
 pub trait OtlpHandler: Send + Sync + 'static {
-    async fn handle_metrics(&self, body: Bytes) -> Result<(), GenericError>;
-    async fn handle_logs(&self, body: Bytes) -> Result<(), GenericError>;
+    async fn handle_metrics(&self, body: Bytes, encoding: Encoding) -> Result<(), GenericError>;
+    async fn handle_logs(&self, body: Bytes, encoding: Encoding) -> Result<(), GenericError>;
 
     /// Handles a traces export request.
     ///
     /// `client_computed_stats` reports that the request carried a true `Datadog-Client-Computed-Stats` header, as an
     /// HTTP header or as gRPC metadata.
-    async fn handle_traces(&self, body: Bytes, client_computed_stats: bool) -> Result<(), GenericError>;
+    async fn handle_traces(
+        &self, body: Bytes, encoding: Encoding, client_computed_stats: bool,
+    ) -> Result<(), GenericError>;
 }
 
 /// CORS settings for an OTLP HTTP server.
@@ -820,12 +824,11 @@ fn origin_matches(pattern: &str, origin: &str) -> bool {
 
 /// HTTP handler for OTLP metrics requests.
 async fn http_metrics_handler<H: OtlpHandler>(
-    State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, body: Bytes,
+    State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, encoding: Encoding, body: Bytes,
 ) -> response::Response {
-    let encoding = Encoding::Protobuf;
     metrics.bytes_received().increment(body.len() as u64);
 
-    match handler.handle_metrics(body).await {
+    match handler.handle_metrics(body, encoding).await {
         Ok(()) => encoding.export_response(Signal::Metrics),
         Err(e) => http_failure(Signal::Metrics, encoding, &e),
     }
@@ -833,12 +836,11 @@ async fn http_metrics_handler<H: OtlpHandler>(
 
 /// HTTP handler for OTLP logs requests.
 async fn http_logs_handler<H: OtlpHandler>(
-    State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, body: Bytes,
+    State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, encoding: Encoding, body: Bytes,
 ) -> response::Response {
-    let encoding = Encoding::Protobuf;
     metrics.bytes_received().increment(body.len() as u64);
 
-    match handler.handle_logs(body).await {
+    match handler.handle_logs(body, encoding).await {
         Ok(()) => encoding.export_response(Signal::Logs),
         Err(e) => http_failure(Signal::Logs, encoding, &e),
     }
@@ -846,13 +848,12 @@ async fn http_logs_handler<H: OtlpHandler>(
 
 /// HTTP handler for OTLP traces requests.
 async fn http_traces_handler<H: OtlpHandler>(
-    State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, headers: HeaderMap, body: Bytes,
+    State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, encoding: Encoding, headers: HeaderMap, body: Bytes,
 ) -> response::Response {
-    let encoding = Encoding::Protobuf;
     metrics.bytes_received().increment(body.len() as u64);
     let client_computed_stats = is_header_true(header_str(&headers, &COMPUTED_STATS_HEADER));
 
-    match handler.handle_traces(body, client_computed_stats).await {
+    match handler.handle_traces(body, encoding, client_computed_stats).await {
         Ok(()) => encoding.export_response(Signal::Traces),
         Err(e) => http_failure(Signal::Traces, encoding, &e),
     }
@@ -968,7 +969,11 @@ impl<H: OtlpHandler> MetricsService for GrpcServiceImpl<H> {
         let raw_bytes = request.into_inner().encode_to_vec();
         self.metrics.bytes_received().increment(raw_bytes.len() as u64);
 
-        match self.handler.handle_metrics(Bytes::from(raw_bytes)).await {
+        match self
+            .handler
+            .handle_metrics(Bytes::from(raw_bytes), Encoding::Protobuf)
+            .await
+        {
             Ok(()) => Ok(Response::new(ExportMetricsServiceResponse { partial_success: None })),
             Err(e) => Err(grpc_failure(Signal::Metrics, &e)),
         }
@@ -985,7 +990,11 @@ impl<H: OtlpHandler> LogsService for GrpcServiceImpl<H> {
         let raw_bytes = request.into_inner().encode_to_vec();
         self.metrics.bytes_received().increment(raw_bytes.len() as u64);
 
-        match self.handler.handle_logs(Bytes::from(raw_bytes)).await {
+        match self
+            .handler
+            .handle_logs(Bytes::from(raw_bytes), Encoding::Protobuf)
+            .await
+        {
             Ok(()) => Ok(Response::new(ExportLogsServiceResponse { partial_success: None })),
             Err(e) => Err(grpc_failure(Signal::Logs, &e)),
         }
@@ -1005,7 +1014,7 @@ impl<H: OtlpHandler> TraceService for GrpcServiceImpl<H> {
 
         match self
             .handler
-            .handle_traces(Bytes::from(raw_bytes), client_computed_stats)
+            .handle_traces(Bytes::from(raw_bytes), Encoding::Protobuf, client_computed_stats)
             .await
         {
             Ok(()) => Ok(Response::new(ExportTraceServiceResponse { partial_success: None })),
@@ -1049,15 +1058,17 @@ mod tests {
 
     #[async_trait]
     impl OtlpHandler for NoopHandler {
-        async fn handle_metrics(&self, _body: Bytes) -> Result<(), GenericError> {
+        async fn handle_metrics(&self, _body: Bytes, _encoding: Encoding) -> Result<(), GenericError> {
             Ok(())
         }
 
-        async fn handle_logs(&self, _body: Bytes) -> Result<(), GenericError> {
+        async fn handle_logs(&self, _body: Bytes, _encoding: Encoding) -> Result<(), GenericError> {
             Ok(())
         }
 
-        async fn handle_traces(&self, _body: Bytes, _client_computed_stats: bool) -> Result<(), GenericError> {
+        async fn handle_traces(
+            &self, _body: Bytes, _encoding: Encoding, _client_computed_stats: bool,
+        ) -> Result<(), GenericError> {
             Ok(())
         }
     }
@@ -1093,15 +1104,17 @@ mod tests {
 
     #[async_trait]
     impl OtlpHandler for FailingHandler {
-        async fn handle_metrics(&self, _body: Bytes) -> Result<(), GenericError> {
+        async fn handle_metrics(&self, _body: Bytes, _encoding: Encoding) -> Result<(), GenericError> {
             Err(self.error())
         }
 
-        async fn handle_logs(&self, _body: Bytes) -> Result<(), GenericError> {
+        async fn handle_logs(&self, _body: Bytes, _encoding: Encoding) -> Result<(), GenericError> {
             Err(self.error())
         }
 
-        async fn handle_traces(&self, _body: Bytes, _client_computed_stats: bool) -> Result<(), GenericError> {
+        async fn handle_traces(
+            &self, _body: Bytes, _encoding: Encoding, _client_computed_stats: bool,
+        ) -> Result<(), GenericError> {
             Err(self.error())
         }
     }
@@ -1179,7 +1192,20 @@ mod tests {
         assert_eq!(logs.code(), tonic::Code::Internal);
     }
 
-    /// Checks that an HTTP export of `signal` fails as `failure` asks.
+    /// Returns the `google.rpc.Status` of a failure answer, and checks that it is in `encoding`.
+    fn status_in(response: Received, encoding: Encoding) -> otlp_protos::google::rpc::Status {
+        assert_eq!(response.headers[header::CONTENT_TYPE], encoding.content_type());
+        match encoding {
+            Encoding::Protobuf => {
+                otlp_protos::google::rpc::Status::decode(response.body).expect("body should be a protobuf status")
+            }
+            Encoding::Json => {
+                otlp_protos::serde::from_json_slice(&response.body).expect("body should be a JSON status")
+            }
+        }
+    }
+
+    /// Checks that an HTTP export of `signal` in each encoding fails as `failure` asks.
     async fn assert_http_failure(port: u16, signal: Signal, failure: Failure) {
         let (expected_status, expected_code, expected_message) = match failure {
             Failure::BadRequest => (
@@ -1199,17 +1225,24 @@ mod tests {
             ),
         };
 
-        let response = http_export(port, signal, Vec::new()).await;
-        assert_eq!(response.status, expected_status, "{signal:?}, {failure:?}");
-        assert_eq!(
-            response.headers[header::CONTENT_TYPE],
-            "application/x-protobuf",
-            "{signal:?}, {failure:?}"
-        );
-        let status = otlp_protos::google::rpc::Status::decode(response.body).expect("body should be a status");
-        assert_eq!(status.code, i32::from(expected_code), "{signal:?}, {failure:?}");
-        assert_eq!(status.message, expected_message, "{signal:?}, {failure:?}");
-        assert!(status.details.is_empty(), "{signal:?}, {failure:?}");
+        for encoding in [Encoding::Protobuf, Encoding::Json] {
+            let response = http_export(port, signal, encoding, Vec::new()).await;
+            assert_eq!(
+                response.status, expected_status,
+                "{signal:?}, {failure:?}, {encoding:?}"
+            );
+            let status = status_in(response, encoding);
+            assert_eq!(
+                status.code,
+                i32::from(expected_code),
+                "{signal:?}, {failure:?}, {encoding:?}"
+            );
+            assert_eq!(
+                status.message, expected_message,
+                "{signal:?}, {failure:?}, {encoding:?}"
+            );
+            assert!(status.details.is_empty(), "{signal:?}, {failure:?}, {encoding:?}");
+        }
     }
 
     #[tokio::test]
@@ -1235,7 +1268,7 @@ mod tests {
         let servers = TestServers::start("http-success", TestServers::configuration(), NoopHandler).await;
 
         for signal in Signal::ALL {
-            let response = http_export(servers.http_port, signal, Vec::new()).await;
+            let response = http_export(servers.http_port, signal, Encoding::Protobuf, Vec::new()).await;
             assert_eq!(response.status, StatusCode::OK, "{signal:?}");
             assert_eq!(
                 response.headers[header::CONTENT_TYPE],
@@ -1261,6 +1294,125 @@ mod tests {
         }
 
         servers.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn http_json_request_gets_a_json_export_response() {
+        let handler = RecordingHandler::default();
+        let servers = TestServers::start("http-json-success", TestServers::configuration(), handler.clone()).await;
+
+        for signal in Signal::ALL {
+            let response = http_export(servers.http_port, signal, Encoding::Json, b"{}".to_vec()).await;
+            assert_eq!(response.status, StatusCode::OK, "{signal:?}");
+            assert_eq!(response.headers[header::CONTENT_TYPE], "application/json", "{signal:?}");
+            assert_eq!(response.body.as_ref(), br#"{"partialSuccess":{}}"#, "{signal:?}");
+            assert_eq!(handler.encodings(signal), [Encoding::Json], "{signal:?}");
+        }
+
+        servers.shutdown().await;
+    }
+
+    /// A handler that decodes each request as OTLP JSON, as the OTLP source does.
+    struct JsonHandler;
+
+    impl JsonHandler {
+        fn decode<M: serde::de::DeserializeOwned + Default>(body: Bytes) -> Result<(), GenericError> {
+            otlp_protos::serde::from_json_slice::<M>(&body).map_err(|source| BadRequestError::DecodeJson { source })?;
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl OtlpHandler for JsonHandler {
+        async fn handle_metrics(&self, body: Bytes, _encoding: Encoding) -> Result<(), GenericError> {
+            Self::decode::<ExportMetricsServiceRequest>(body)
+        }
+
+        async fn handle_logs(&self, body: Bytes, _encoding: Encoding) -> Result<(), GenericError> {
+            Self::decode::<ExportLogsServiceRequest>(body)
+        }
+
+        async fn handle_traces(
+            &self, body: Bytes, _encoding: Encoding, _client_computed_stats: bool,
+        ) -> Result<(), GenericError> {
+            Self::decode::<ExportTraceServiceRequest>(body)
+        }
+    }
+
+    #[tokio::test]
+    async fn http_invalid_json_gets_bad_request_with_a_json_status() {
+        let servers = TestServers::start("http-json-invalid", TestServers::configuration(), JsonHandler).await;
+
+        for signal in Signal::ALL {
+            let response = http_export(servers.http_port, signal, Encoding::Json, b"not json".to_vec()).await;
+            assert_eq!(response.status, StatusCode::BAD_REQUEST, "{signal:?}");
+            let status = status_in(response, Encoding::Json);
+            assert_eq!(status.code, i32::from(tonic::Code::InvalidArgument), "{signal:?}");
+            assert!(
+                status.message.starts_with("The request body is not valid JSON: "),
+                "{signal:?}: {}",
+                status.message
+            );
+        }
+
+        servers.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn http_unsupported_media_type_gets_415_without_reaching_the_handler() {
+        let handler = RecordingHandler::default();
+        let router = TestServers::configuration()
+            .http_router(
+                Arc::new(handler.clone()),
+                MemoryLimiter::noop(),
+                Arc::new(Metrics::for_tests()),
+            )
+            .expect("router should build");
+
+        for signal in Signal::ALL {
+            for headers in [
+                vec![],
+                vec![("content-type", "text/plain")],
+                vec![("content-type", "application/protobuf")],
+            ] {
+                let (status, response_headers, body) = post_through(&router, signal, &headers, b"{}".to_vec()).await;
+                assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{signal:?}, {headers:?}");
+                assert_eq!(
+                    response_headers[header::CONTENT_TYPE],
+                    "text/plain",
+                    "{signal:?}, {headers:?}"
+                );
+                assert_eq!(
+                    body, "415 unsupported media type, supported: [application/json, application/x-protobuf]",
+                    "{signal:?}, {headers:?}"
+                );
+            }
+            assert_eq!(handler.count(signal), 0, "{signal:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn grpc_export_passes_protobuf_to_the_handler() {
+        let handler = RecordingHandler::default();
+        let service = GrpcServiceImpl::new(
+            Arc::new(handler.clone()),
+            MemoryLimiter::noop(),
+            Arc::new(Metrics::for_tests()),
+        );
+
+        MetricsService::export(&service, TonicRequest::new(Default::default()))
+            .await
+            .unwrap();
+        LogsService::export(&service, TonicRequest::new(Default::default()))
+            .await
+            .unwrap();
+        TraceService::export(&service, TonicRequest::new(Default::default()))
+            .await
+            .unwrap();
+
+        for signal in Signal::ALL {
+            assert_eq!(handler.encodings(signal), [Encoding::Protobuf], "{signal:?}");
+        }
     }
 
     fn assert_bytes_received(recorder: &TestRecorder, expected_size: u64) {
@@ -1769,7 +1921,7 @@ mod tests {
 
         #[async_trait]
         impl OtlpHandler for MetricNameHandler {
-            async fn handle_metrics(&self, body: Bytes) -> Result<(), GenericError> {
+            async fn handle_metrics(&self, body: Bytes, _encoding: Encoding) -> Result<(), GenericError> {
                 let request = ExportMetricsServiceRequest::decode(body)?;
                 let names = request
                     .resource_metrics
@@ -1781,11 +1933,13 @@ mod tests {
                 Ok(())
             }
 
-            async fn handle_logs(&self, _body: Bytes) -> Result<(), GenericError> {
+            async fn handle_logs(&self, _body: Bytes, _encoding: Encoding) -> Result<(), GenericError> {
                 Err(generic_error!("Unexpected logs request."))
             }
 
-            async fn handle_traces(&self, _body: Bytes, _client_computed_stats: bool) -> Result<(), GenericError> {
+            async fn handle_traces(
+                &self, _body: Bytes, _encoding: Encoding, _client_computed_stats: bool,
+            ) -> Result<(), GenericError> {
                 Err(generic_error!("Unexpected traces request."))
             }
         }
@@ -2081,13 +2235,13 @@ mod tests {
         }
     }
 
-    /// Sends an export request for `signal` over HTTP and returns the whole response.
-    async fn http_export(port: u16, signal: Signal, body: Vec<u8>) -> Received {
+    /// Sends an export request for `signal` over HTTP, with a body in `encoding`, and returns the whole response.
+    async fn http_export(port: u16, signal: Signal, encoding: Encoding, body: Vec<u8>) -> Received {
         TestClient::new(HttpProtocol::Http1)
             .send(
                 "POST",
                 &format!("http://127.0.0.1:{port}{}", signal.http_path()),
-                &[("content-type", "application/x-protobuf")],
+                &[("content-type", encoding.content_type())],
                 body,
             )
             .await
@@ -2136,7 +2290,9 @@ mod tests {
                     "gRPC {signal:?} on {route:?}"
                 );
                 assert_eq!(
-                    http_export(servers.http_port, signal, Vec::new()).await.status,
+                    http_export(servers.http_port, signal, Encoding::Protobuf, Vec::new())
+                        .await
+                        .status,
                     expected_status,
                     "HTTP {signal:?} on {route:?}"
                 );
@@ -2310,13 +2466,15 @@ mod tests {
 
         let body = vec![7u8; 1024];
         assert_eq!(
-            http_export(servers.http_port, Signal::Metrics, body.clone())
+            http_export(servers.http_port, Signal::Metrics, Encoding::Protobuf, body.clone())
                 .await
                 .status,
             StatusCode::OK
         );
         assert_eq!(
-            http_export(servers.http_port, Signal::Logs, body.clone()).await.status,
+            http_export(servers.http_port, Signal::Logs, Encoding::Protobuf, body.clone())
+                .await
+                .status,
             StatusCode::BAD_REQUEST
         );
         let requests = upstream.requests();
@@ -2474,21 +2632,22 @@ mod tests {
 
     /// Sends a POST request with `headers` and `body` to the path of `signal` through `router`.
     ///
-    /// Returns the status and the body of the response.
+    /// Returns the status, the headers and the body of the response.
     async fn post_through(
         router: &Router, signal: Signal, headers: &[(&'static str, &str)], body: Vec<u8>,
-    ) -> (StatusCode, Bytes) {
+    ) -> (StatusCode, header::HeaderMap, Bytes) {
         let mut request = Request::post(signal.http_path())
             .body(Body::from(body))
             .expect("request should build");
         *request.headers_mut() = super::test_util::header_map(headers);
         let response = router.clone().oneshot(request).await.expect("router should answer");
         let status = response.status();
+        let headers = response.headers().clone();
         let body = http_body_util::BodyExt::collect(response.into_body())
             .await
             .expect("response body should be readable")
             .to_bytes();
-        (status, body)
+        (status, headers, body)
     }
 
     async fn gzip(data: &[u8]) -> Vec<u8> {
@@ -2516,8 +2675,8 @@ mod tests {
 
         let payload = b"an OTLP export request".repeat(8);
         for signal in Signal::ALL {
-            let (status, body) =
-                post_through(&router, signal, &[("content-encoding", "gzip")], gzip(&payload).await).await;
+            let headers = [("content-type", "application/x-protobuf"), ("content-encoding", "gzip")];
+            let (status, _, body) = post_through(&router, signal, &headers, gzip(&payload).await).await;
             assert_eq!(status, StatusCode::OK, "{signal:?}: {body:?}");
             assert_eq!(handler.bodies(signal), [payload.as_slice()], "{signal:?}");
         }
@@ -2539,21 +2698,22 @@ mod tests {
             )
             .expect("router should build");
 
+        const PROTOBUF: (&str, &str) = ("content-type", "application/x-protobuf");
         let cases = [
-            (vec![], vec![0; 65], BODY_TOO_LARGE.to_string()),
+            (vec![PROTOBUF], vec![0; 65], BODY_TOO_LARGE.to_string()),
             (
-                vec![("content-encoding", "gzip")],
+                vec![PROTOBUF, ("content-encoding", "gzip")],
                 gzip(&[0; 65]).await,
                 BODY_TOO_LARGE.to_string(),
             ),
             (
-                vec![("content-encoding", "br")],
+                vec![PROTOBUF, ("content-encoding", "br")],
                 vec![0; 8],
                 "unsupported Content-Encoding: br".to_string(),
             ),
         ];
         for (headers, body, expected) in &cases {
-            let (status, body) = post_through(&router, Signal::Logs, headers, body.clone()).await;
+            let (status, _, body) = post_through(&router, Signal::Logs, headers, body.clone()).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{headers:?}");
             let status = otlp_protos::google::rpc::Status::decode(body).expect("body should be a status");
             assert_eq!(status.code, i32::from(tonic::Code::InvalidArgument), "{headers:?}");
@@ -2609,7 +2769,7 @@ mod tests {
             .expect("router should build");
 
         let body = b"not brotli, but the proxy doesn't look".to_vec();
-        let (status, response) =
+        let (status, _, response) =
             post_through(&router, Signal::Metrics, &[("content-encoding", "br")], body.clone()).await;
         assert_eq!(status, StatusCode::OK, "{response:?}");
 

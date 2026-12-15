@@ -774,10 +774,11 @@ with an earlier step, such as `log_contains` or `port_listening`. `http_request`
 endpoint with `tls: true`, because its client does not trust a test certificate.
 
 `test/integration/cases/otlp-rcv-http` is an example. It sends the same requests to the OTLP/HTTP receivers of ADP and
-the Agent, and an ADP step has a `known` entry for a difference that an issue tracks. Its request bodies are files
-in `bodies/`, which `make generate-correctness-fixtures` writes. See [Static fixtures](./testing.md#static-fixtures).
+the Agent. Its request bodies are files in `bodies/`, which `make generate-correctness-fixtures` writes. See
+[Static fixtures](./testing.md#static-fixtures).
 
-This example sends an OTLP JSON payload and checks for the reply that the Agent gives:
+This example sends an OTLP JSON payload and checks for the reply that the Agent gives. Its `known` entry records a
+different reply from ADP, with the gap and the issue that track the difference:
 
 ```yaml
 - step: http_request
