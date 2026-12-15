@@ -451,7 +451,7 @@ impl OtlpHandler for SourceHandler {
         // needing control markers or shared state across concurrent requests.
         self.tx.send(OtlpSignal::Metrics(request)).await.map_err(|_| {
             self.metrics.metrics_errors_channel().increment(1);
-            UnavailableError::ConverterClosed { signal: "metrics" }
+            UnavailableError::ConverterClosed
         })?;
         Ok(())
     }
@@ -464,7 +464,7 @@ impl OtlpHandler for SourceHandler {
             self.tx
                 .send(OtlpSignal::Logs(resource_logs))
                 .await
-                .map_err(|_| UnavailableError::ConverterClosed { signal: "logs" })?;
+                .map_err(|_| UnavailableError::ConverterClosed)?;
         }
         Ok(())
     }
@@ -477,7 +477,7 @@ impl OtlpHandler for SourceHandler {
             self.tx
                 .send(OtlpSignal::Traces(resource_spans))
                 .await
-                .map_err(|_| UnavailableError::ConverterClosed { signal: "traces" })?;
+                .map_err(|_| UnavailableError::ConverterClosed)?;
         }
         Ok(())
     }
@@ -1113,7 +1113,7 @@ mod tests {
         let error = handler.handle_metrics(body).await.expect_err("the send should fail");
         assert!(matches!(
             error.downcast_ref::<UnavailableError>(),
-            Some(UnavailableError::ConverterClosed { signal: "metrics" })
+            Some(UnavailableError::ConverterClosed)
         ));
 
         let tags: &[(&str, &str)] = &[

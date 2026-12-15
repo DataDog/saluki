@@ -14,9 +14,6 @@ pub enum UnavailableError {
     ///
     /// This happens at shutdown. The handler may have sent part of the request already, so a retry can repeat that
     /// part, as with the OpenTelemetry Collector after a partial send.
-    #[snafu(display("The {signal} converter is closed."))]
-    ConverterClosed {
-        /// The name of the signal.
-        signal: &'static str,
-    },
+    #[snafu(display("The converter is closed."))]
+    ConverterClosed,
 }

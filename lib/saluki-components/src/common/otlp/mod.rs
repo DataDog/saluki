@@ -1062,7 +1062,7 @@ mod tests {
                     expected: 16,
                 }
                 .into(),
-                Failure::Unavailable => UnavailableError::ConverterClosed { signal: "test" }.into(),
+                Failure::Unavailable => UnavailableError::ConverterClosed.into(),
                 Failure::Internal => generic_error!("The internal state is broken."),
             }
         }
@@ -1137,7 +1137,7 @@ mod tests {
 
         for status in statuses {
             assert_eq!(status.code(), tonic::Code::Unavailable);
-            assert_eq!(status.message(), "The test converter is closed.");
+            assert_eq!(status.message(), "The converter is closed.");
         }
     }
 
@@ -1167,7 +1167,7 @@ mod tests {
             Failure::Unavailable => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 tonic::Code::Unavailable,
-                "The test converter is closed.",
+                "The converter is closed.",
             ),
             Failure::Internal => (
                 StatusCode::INTERNAL_SERVER_ERROR,
