@@ -109,7 +109,7 @@ impl MemoryBounds for LogsProcessingRulesConfiguration {
 }
 
 /// A rule with its pattern compiled.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 enum CompiledRule {
     Exclude(Regex),
     Include(Regex),
