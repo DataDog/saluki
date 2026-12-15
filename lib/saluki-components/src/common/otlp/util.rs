@@ -175,6 +175,8 @@ fn extract_non_consuming_container_tags(attributes: &[otlp_common::KeyValue], ta
             None => None,
         };
         if let Some((datadog_key, s_val)) = mapped {
+            // Only an ARN writes `cluster_arn`, so a later bare name replaces `ecs_cluster_name` and the earlier ARN
+            // stays on `cluster_arn`. The Datadog Agent does this too, so keep it.
             let s_val = match ecs_cluster_name_from_arn(datadog_key, s_val) {
                 Some(name) => {
                     insert_winning_tag(
