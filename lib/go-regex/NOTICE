@@ -1,8 +1,3 @@
-This crate follows the published Go regexp syntax and consulted Go 1.27.4
-src/regexp/syntax/parse.go for flat-class, escape, and repetition grammar, and
-src/regexp/regexp.go for replacement template expansion.
-src/properties.rs lists property identifiers from Go src/unicode/tables.go;
-no Unicode character ranges or folding tables are imported.
 Test vectors under src/tests/ are derived from Go's src/regexp/ and
 src/regexp/syntax/ test suites.
 
