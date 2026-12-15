@@ -75,35 +75,11 @@
     - docker buildx imagetools create --tag ${IMAGE_TAG}
       ${ADP_IMAGE_REPO_BASE}@${AMD64_DIGEST}
       ${ADP_IMAGE_REPO_BASE}@${ARM64_DIGEST}
-    # Sign both the OCI image index root and every per-arch child platform
-    # manifest; artifact-gateway verifies ddsign provenance on each child.
-    - |
-      set -euo pipefail
-      TARGET_REPO="${IMAGE_TAG%:*}"
-      INDEX_DIGEST="$(crane digest "${IMAGE_TAG}")"
-      if [[ "${INDEX_DIGEST}" != sha256:* ]]; then
-        echo "Invalid index digest for ${IMAGE_TAG}: ${INDEX_DIGEST}" >&2
-        exit 1
-      fi
-      INDEX_MANIFEST="$(crane manifest "${TARGET_REPO}@${INDEX_DIGEST}")"
-      RAW_CHILD_DIGESTS="$(jq -r '.manifests // empty | map(select(.platform.architecture != "unknown") | .digest) | .[]' <<<"${INDEX_MANIFEST}")"
-      CHILD_DIGESTS=()
-      while IFS= read -r digest; do
-        [[ -n "${digest}" ]] || continue
-        if [[ "${digest}" != sha256:* ]]; then
-          echo "Invalid child manifest digest in ${IMAGE_TAG}@${INDEX_DIGEST}: ${digest}" >&2
-          exit 1
-        fi
-        CHILD_DIGESTS+=("${digest}")
-      done <<<"${RAW_CHILD_DIGESTS}"
-      if [[ ${#CHILD_DIGESTS[@]} -eq 0 ]]; then
-        echo "No child platform manifests found in ${IMAGE_TAG}@${INDEX_DIGEST}" >&2
-        exit 1
-      fi
-      ddsign sign "${IMAGE_TAG}@${INDEX_DIGEST}"
-      for digest in "${CHILD_DIGESTS[@]}"; do
-        ddsign sign "${TARGET_REPO}@${digest}"
-      done
+    # Sign the multi-arch index and both per-arch child manifests.
+    - DIGEST=$(crane digest ${IMAGE_TAG})
+    - ddsign sign ${IMAGE_TAG}@${DIGEST}
+    - ddsign sign ${ADP_IMAGE_REPO_BASE}@${AMD64_DIGEST}
+    - ddsign sign ${ADP_IMAGE_REPO_BASE}@${ARM64_DIGEST}
 
 calculate-build-metadata:
   stage: build
