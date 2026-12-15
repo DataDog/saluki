@@ -26,3 +26,20 @@ covers a point with any other number of bucket counts, in the `counters` and `di
 - **Why:** one malformed point shouldn't lose unrelated data.
 - **Decided in:** [#3561](https://github.com/DataDog/saluki/issues/3561).
 - **Pinned by:** the `otlp-metrics-histogram-malformed` correctness case.
+
+## Nesting limit for unknown fields in v0.4 trace payloads
+
+The v0.4 trace decoder skips the span fields and other values that it doesn't know. This entry covers the nesting
+depth that it accepts in a skipped value.
+
+- **Agent:** the trace-agent's MessagePack decoder skips a value with a nesting limit of 100,000.
+- **ADP:** skips a value with a nesting limit of 64. A deeper value rejects the whole payload with a depth error.
+- **Why:** the decoder skips values recursively, and the limit stops a small payload from overflowing the stack. 64 is
+  the default OpenTelemetry limit, and tracers don't nest unknown fields that deep.
+- **Decided in:** [#3244](https://github.com/DataDog/saluki/pull/3244).
+- **Pinned by:** the `unknown_field_nesting_is_bounded` test in
+  `lib/saluki-components/src/decoders/datadog/v04/tests.rs`.
+
+The v0.4 decoder follows the trace-agent's v0.4 decoding in every other way. Its module documentation, in
+`lib/saluki-components/src/decoders/datadog/v04/mod.rs`, lists how that decoding differs from the trace-agent's other
+v0.x conversion, and the trace-agent behaviors that it keeps.
