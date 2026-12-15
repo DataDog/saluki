@@ -43,6 +43,10 @@ pub struct DecodeContext {
     /// crate with the `no-recursion-limit` feature.
     #[cfg(not(feature = "no-recursion-limit"))]
     recurse_count: u32,
+
+    /// Whether string fields replace invalid UTF-8 with U+FFFD instead of
+    /// failing to decode.
+    utf8_lossy: bool,
 }
 
 #[cfg(not(feature = "no-recursion-limit"))]
@@ -51,11 +55,24 @@ impl Default for DecodeContext {
     fn default() -> DecodeContext {
         DecodeContext {
             recurse_count: crate::RECURSION_LIMIT,
+            utf8_lossy: false,
         }
     }
 }
 
 impl DecodeContext {
+    /// Returns a context in which string fields replace each invalid UTF-8
+    /// sequence with U+FFFD, as `String::from_utf8_lossy` does, instead of
+    /// failing to decode. Nested messages inherit the setting.
+    ///
+    /// Valid strings decode as they do without the setting. Bytes fields and
+    /// all other checks do not change.
+    #[inline]
+    pub fn with_utf8_lossy(mut self) -> DecodeContext {
+        self.utf8_lossy = true;
+        self
+    }
+
     /// Call this function before recursively decoding.
     ///
     /// There is no `exit` function since this function creates a new `DecodeContext`
@@ -66,13 +83,16 @@ impl DecodeContext {
     pub(crate) fn enter_recursion(&self) -> DecodeContext {
         DecodeContext {
             recurse_count: self.recurse_count - 1,
+            utf8_lossy: self.utf8_lossy,
         }
     }
 
     #[cfg(feature = "no-recursion-limit")]
     #[inline]
     pub(crate) fn enter_recursion(&self) -> DecodeContext {
-        DecodeContext {}
+        DecodeContext {
+            utf8_lossy: self.utf8_lossy,
+        }
     }
 
     /// Checks whether the recursion limit has been reached in the stack of
@@ -572,8 +592,9 @@ pub mod string {
         // ## Unsafety
         //
         // `string::merge` reuses `bytes::merge`, with an additional check of utf-8
-        // well-formedness. If the utf-8 is not well-formed, or if any other error occurs, then the
-        // string is cleared, so as to avoid leaking a string field with invalid data.
+        // well-formedness. If the utf-8 is not well-formed and `DecodeContext::utf8_lossy` is off,
+        // or if any other error occurs, then the string is cleared, so as to avoid leaking a string
+        // field with invalid data.
         //
         // This implementation uses the unsafe `String::as_mut_vec` method instead of the safe
         // alternative of temporarily swapping an empty `String` into the field, because it results
@@ -582,6 +603,9 @@ pub mod string {
         // It's required when using `String::as_mut_vec` that invalid utf-8 data not be leaked into
         // the backing `String`. To enforce this, even in the event of a panic in `bytes::merge` or
         // in the buf implementation, a drop guard is used.
+        //
+        // With `DecodeContext::utf8_lossy`, invalid utf-8 is replaced with well-formed data before
+        // the drop guard is disarmed.
         unsafe {
             struct DropGuard<'a>(&'a mut Vec<u8>);
             impl Drop for DropGuard<'_> {
@@ -592,10 +616,18 @@ pub mod string {
             }
 
             let drop_guard = DropGuard(value.as_mut_vec());
+            let utf8_lossy = ctx.utf8_lossy;
             bytes::merge_one_copy(wire_type, drop_guard.0, buf, ctx)?;
             match str::from_utf8(drop_guard.0) {
                 Ok(_) => {
                     // Success; do not clear the bytes.
+                    mem::forget(drop_guard);
+                    Ok(())
+                }
+                Err(_) if utf8_lossy => {
+                    // The replacement is well-formed, so the bytes can stay.
+                    let repaired = String::from_utf8_lossy(drop_guard.0).into_owned();
+                    *drop_guard.0 = repaired.into_bytes();
                     mem::forget(drop_guard);
                     Ok(())
                 }
@@ -613,11 +645,71 @@ pub mod string {
         use super::super::test::{check_collection_type, check_type};
         use super::*;
 
+        fn merge_bytes(input: &[u8], ctx: DecodeContext) -> Result<String, DecodeError> {
+            let mut wire = Vec::new();
+            super::bytes::encode(1, &input.to_vec(), &mut wire);
+            let mut buf = &wire[1..];
+            let mut value = String::new();
+            merge(WireType::LengthDelimited, &mut value, &mut buf, ctx)?;
+            Ok(value)
+        }
+
+        #[test]
+        fn invalid_utf8_fails_by_default() {
+            let error = merge_bytes(b"a\xe0\xa0b", DecodeContext::default()).unwrap_err();
+            assert_eq!(error, DecodeErrorKind::InvalidString.into());
+        }
+
+        #[test]
+        fn utf8_lossy_replaces_invalid_utf8() {
+            let ctx = DecodeContext::default().with_utf8_lossy();
+            assert_eq!(merge_bytes(b"a\xe0\xa0b", ctx.clone()).unwrap(), "a\u{fffd}b");
+            assert_eq!(merge_bytes(b"\xff\xfe", ctx.clone()).unwrap(), "\u{fffd}\u{fffd}");
+            assert_eq!(merge_bytes("caf\u{e9}".as_bytes(), ctx).unwrap(), "caf\u{e9}");
+        }
+
+        #[test]
+        fn utf8_lossy_applies_to_nested_messages() {
+            // A length-delimited `String` message whose field 1 holds an invalid byte.
+            let wire = [0x03, 0x0a, 0x01, 0x80];
+            let merge_nested = |ctx| {
+                let mut value = String::new();
+                super::message::merge(WireType::LengthDelimited, &mut value, &mut &wire[..], ctx)
+                    .map(|()| value)
+            };
+            let ctx = DecodeContext::default().with_utf8_lossy();
+            assert_eq!(merge_nested(ctx).unwrap(), "\u{fffd}");
+            assert!(merge_nested(DecodeContext::default()).is_err());
+        }
+
+        #[test]
+        fn utf8_lossy_still_rejects_truncated_strings() {
+            let mut buf = &[0x05, b'\xff'][..];
+            let mut value = String::from("stale");
+            let ctx = DecodeContext::default().with_utf8_lossy();
+            assert!(merge(WireType::LengthDelimited, &mut value, &mut buf, ctx).is_err());
+            assert!(value.is_empty());
+        }
+
+        #[test]
+        fn utf8_lossy_replaces_the_previous_value() {
+            let mut buf = &[0x02, b'a', b'\xff'][..];
+            let mut value = String::from("stale");
+            let ctx = DecodeContext::default().with_utf8_lossy();
+            merge(WireType::LengthDelimited, &mut value, &mut buf, ctx).unwrap();
+            assert_eq!(value, "a\u{fffd}");
+        }
+
         proptest! {
             #[test]
             fn check(value: String, tag in MIN_TAG..=MAX_TAG) {
                 super::test::check_type(value, tag, WireType::LengthDelimited,
                                         encode, merge, encoded_len)?;
+            }
+            #[test]
+            fn utf8_lossy_matches_from_utf8_lossy(input: Vec<u8>) {
+                let ctx = DecodeContext::default().with_utf8_lossy();
+                prop_assert_eq!(merge_bytes(&input, ctx)?, String::from_utf8_lossy(&input));
             }
             #[test]
             fn check_repeated(value: Vec<String>, tag in MIN_TAG..=MAX_TAG) {
