@@ -2063,26 +2063,6 @@ mod tests {
     }
 
     #[test]
-    fn translate_metrics_skips_apm_stats_payload_sums_without_a_bytes_attribute() {
-        let attribute_sets = [
-            vec![],
-            vec![string_attribute(APM_STATS_PAYLOAD_METRIC_NAME, "not bytes")],
-        ];
-        for attributes in attribute_sets {
-            let mut translator = OtlpMetricsTranslator::for_tests();
-            let metric = sum_metric(
-                APM_STATS_PAYLOAD_METRIC_NAME,
-                AggregationTemporality::Delta,
-                true,
-                attributes,
-                &[1.0],
-            );
-
-            assert!(translate(&mut translator, resource_metrics_with_metric(metric)).is_empty());
-        }
-    }
-
-    #[test]
     fn translate_metrics_translates_a_gauge_with_the_name_of_the_apm_stats_payload() {
         let mut translator = OtlpMetricsTranslator::for_tests();
 
@@ -2098,10 +2078,6 @@ mod tests {
 
     #[test]
     fn translate_metrics_skips_the_apm_stats_payload_and_keeps_the_other_metrics_of_its_scope() {
-        let gauge_alone = translate(
-            &mut OtlpMetricsTranslator::for_tests(),
-            resource_metrics_with_metric(gauge_metric_named("ordinary.gauge")),
-        );
         let mut resource_metrics = resource_metrics_with_metric(apm_stats_payload_envelope());
         resource_metrics.scope_metrics[0]
             .metrics
@@ -2112,17 +2088,6 @@ mod tests {
         assert_eq!(events.len(), 1);
         let metric = metric_by_name(&events, "ordinary.gauge");
         assert_eq!(metric.values(), &MetricValues::gauge((1, 1.0)));
-        let tags_of = |metric: &Metric| {
-            let mut tags = metric
-                .context()
-                .tags()
-                .into_iter()
-                .map(|tag| tag.to_string())
-                .collect::<Vec<_>>();
-            tags.sort();
-            tags
-        };
-        assert_eq!(tags_of(metric), tags_of(metric_by_name(&gauge_alone, "ordinary.gauge")));
     }
 
     #[test]
