@@ -1,0 +1,8 @@
+---
+security:
+  - |
+    FIPS builds go back to the AWS-LC FIPS 3 branch, which NIST certifies for FIPS 140-3, while
+    compliance review of the AWS-LC FIPS 4 branch continues. This reverts the ``rustls`` upgrade
+    from 1.9.4, so RUSTSEC-2026-0285, RUSTSEC-2026-0346, RUSTSEC-2026-0348, RUSTSEC-2026-0349,
+    RUSTSEC-2026-0382, and RUSTSEC-2026-0383 apply again. The practical impact of these
+    advisories is low.
