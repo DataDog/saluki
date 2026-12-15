@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["EntityId"],"struct":["HighestPrecedenceEntityIdRef"]};
+window.SIDEBAR_ITEMS = {"enum":["EntityId"],"struct":["HighestPrecedenceEntityIdRef","ParseEntityIdError"]};

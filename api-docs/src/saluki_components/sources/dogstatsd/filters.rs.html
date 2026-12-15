@@ -60,108 +60,103 @@
 <a href=#60 id=60 data-nosnippet>60</a>        },
 <a href=#61 id=61 data-nosnippet>61</a>        tags::RawTags,
 <a href=#62 id=62 data-nosnippet>62</a>    };
-<a href=#63 id=63 data-nosnippet>63</a>
-<a href=#64 id=64 data-nosnippet>64</a>    <span class="kw">use </span>super::<span class="kw-2">*</span>;
-<a href=#65 id=65 data-nosnippet>65</a>
-<a href=#66 id=66 data-nosnippet>66</a>    <span class="kw">fn </span>metric_packet(values: MetricValues) -&gt; MetricPacket&lt;<span class="lifetime">'static</span>&gt; {
-<a href=#67 id=67 data-nosnippet>67</a>        MetricPacket {
-<a href=#68 id=68 data-nosnippet>68</a>            metric_name: <span class="string">""</span>,
-<a href=#69 id=69 data-nosnippet>69</a>            tags: RawTags::empty(),
-<a href=#70 id=70 data-nosnippet>70</a>            values,
-<a href=#71 id=71 data-nosnippet>71</a>            num_points: <span class="number">1</span>,
-<a href=#72 id=72 data-nosnippet>72</a>            timestamp: <span class="prelude-val">None</span>,
-<a href=#73 id=73 data-nosnippet>73</a>            local_data: <span class="prelude-val">None</span>,
-<a href=#74 id=74 data-nosnippet>74</a>            external_data: <span class="prelude-val">None</span>,
-<a href=#75 id=75 data-nosnippet>75</a>            cardinality: <span class="prelude-val">None</span>,
-<a href=#76 id=76 data-nosnippet>76</a>            unit: <span class="prelude-val">None</span>,
-<a href=#77 id=77 data-nosnippet>77</a>        }
-<a href=#78 id=78 data-nosnippet>78</a>    }
-<a href=#79 id=79 data-nosnippet>79</a>
-<a href=#80 id=80 data-nosnippet>80</a>    <span class="kw">fn </span>event_packet() -&gt; EventPacket&lt;<span class="lifetime">'static</span>&gt; {
-<a href=#81 id=81 data-nosnippet>81</a>        EventPacket {
-<a href=#82 id=82 data-nosnippet>82</a>            title: <span class="string">"event"</span>.into(),
-<a href=#83 id=83 data-nosnippet>83</a>            text: <span class="string">"text"</span>.into(),
-<a href=#84 id=84 data-nosnippet>84</a>            timestamp: <span class="prelude-val">None</span>,
-<a href=#85 id=85 data-nosnippet>85</a>            hostname: <span class="prelude-val">None</span>,
-<a href=#86 id=86 data-nosnippet>86</a>            aggregation_key: <span class="prelude-val">None</span>,
-<a href=#87 id=87 data-nosnippet>87</a>            priority: <span class="prelude-val">None</span>,
-<a href=#88 id=88 data-nosnippet>88</a>            alert_type: <span class="prelude-val">None</span>,
-<a href=#89 id=89 data-nosnippet>89</a>            source_type_name: <span class="prelude-val">None</span>,
-<a href=#90 id=90 data-nosnippet>90</a>            tags: RawTags::empty(),
-<a href=#91 id=91 data-nosnippet>91</a>            local_data: <span class="prelude-val">None</span>,
-<a href=#92 id=92 data-nosnippet>92</a>            external_data: <span class="prelude-val">None</span>,
-<a href=#93 id=93 data-nosnippet>93</a>            cardinality: <span class="prelude-val">None</span>,
-<a href=#94 id=94 data-nosnippet>94</a>        }
-<a href=#95 id=95 data-nosnippet>95</a>    }
-<a href=#96 id=96 data-nosnippet>96</a>
-<a href=#97 id=97 data-nosnippet>97</a>    <span class="kw">fn </span>service_check_packet() -&gt; ServiceCheckPacket&lt;<span class="lifetime">'static</span>&gt; {
-<a href=#98 id=98 data-nosnippet>98</a>        ServiceCheckPacket {
-<a href=#99 id=99 data-nosnippet>99</a>            name: <span class="string">"service check"</span>.into(),
-<a href=#100 id=100 data-nosnippet>100</a>            status: CheckStatus::Critical,
-<a href=#101 id=101 data-nosnippet>101</a>            message: <span class="string">"message"</span>.into(),
-<a href=#102 id=102 data-nosnippet>102</a>            tags: RawTags::empty(),
-<a href=#103 id=103 data-nosnippet>103</a>            hostname: <span class="prelude-val">None</span>,
-<a href=#104 id=104 data-nosnippet>104</a>            local_data: <span class="prelude-val">None</span>,
-<a href=#105 id=105 data-nosnippet>105</a>            external_data: <span class="prelude-val">None</span>,
-<a href=#106 id=106 data-nosnippet>106</a>            cardinality: <span class="prelude-val">None</span>,
-<a href=#107 id=107 data-nosnippet>107</a>            timestamp: <span class="prelude-val">None</span>,
-<a href=#108 id=108 data-nosnippet>108</a>        }
-<a href=#109 id=109 data-nosnippet>109</a>    }
-<a href=#110 id=110 data-nosnippet>110</a>
-<a href=#111 id=111 data-nosnippet>111</a>    <span class="attr">#[test]
-<a href=#112 id=112 data-nosnippet>112</a>    </span><span class="kw">fn </span>enable_payloads_allows_only_enabled_payload_types() {
-<a href=#113 id=113 data-nosnippet>113</a>        <span class="kw">let </span>enabled = |series, sketches, events, service_checks| EnablePayloadsConfiguration {
-<a href=#114 id=114 data-nosnippet>114</a>            series,
-<a href=#115 id=115 data-nosnippet>115</a>            sketches,
-<a href=#116 id=116 data-nosnippet>116</a>            events,
-<a href=#117 id=117 data-nosnippet>117</a>            service_checks,
-<a href=#118 id=118 data-nosnippet>118</a>        };
-<a href=#119 id=119 data-nosnippet>119</a>        <span class="comment">// Expected verdicts for a series, a sketch, an event, and a service check.
-<a href=#120 id=120 data-nosnippet>120</a>        </span><span class="kw">let </span>cases = [
+<a href=#63 id=63 data-nosnippet>63</a>    <span class="kw">use </span>saluki_io::deser::codec::dogstatsd::ClientOrigin;
+<a href=#64 id=64 data-nosnippet>64</a>
+<a href=#65 id=65 data-nosnippet>65</a>    <span class="kw">use </span>super::<span class="kw-2">*</span>;
+<a href=#66 id=66 data-nosnippet>66</a>
+<a href=#67 id=67 data-nosnippet>67</a>    <span class="kw">fn </span>metric_packet(values: MetricValues) -&gt; MetricPacket&lt;<span class="lifetime">'static</span>&gt; {
+<a href=#68 id=68 data-nosnippet>68</a>        MetricPacket {
+<a href=#69 id=69 data-nosnippet>69</a>            metric_name: <span class="string">""</span>,
+<a href=#70 id=70 data-nosnippet>70</a>            tags: RawTags::empty(),
+<a href=#71 id=71 data-nosnippet>71</a>            values,
+<a href=#72 id=72 data-nosnippet>72</a>            num_points: <span class="number">1</span>,
+<a href=#73 id=73 data-nosnippet>73</a>            timestamp: <span class="prelude-val">None</span>,
+<a href=#74 id=74 data-nosnippet>74</a>            origin: ClientOrigin::default(),
+<a href=#75 id=75 data-nosnippet>75</a>            unit: <span class="prelude-val">None</span>,
+<a href=#76 id=76 data-nosnippet>76</a>        }
+<a href=#77 id=77 data-nosnippet>77</a>    }
+<a href=#78 id=78 data-nosnippet>78</a>
+<a href=#79 id=79 data-nosnippet>79</a>    <span class="kw">fn </span>event_packet() -&gt; EventPacket&lt;<span class="lifetime">'static</span>&gt; {
+<a href=#80 id=80 data-nosnippet>80</a>        EventPacket {
+<a href=#81 id=81 data-nosnippet>81</a>            title: <span class="string">"event"</span>.into(),
+<a href=#82 id=82 data-nosnippet>82</a>            text: <span class="string">"text"</span>.into(),
+<a href=#83 id=83 data-nosnippet>83</a>            timestamp: <span class="prelude-val">None</span>,
+<a href=#84 id=84 data-nosnippet>84</a>            hostname: <span class="prelude-val">None</span>,
+<a href=#85 id=85 data-nosnippet>85</a>            aggregation_key: <span class="prelude-val">None</span>,
+<a href=#86 id=86 data-nosnippet>86</a>            priority: <span class="prelude-val">None</span>,
+<a href=#87 id=87 data-nosnippet>87</a>            alert_type: <span class="prelude-val">None</span>,
+<a href=#88 id=88 data-nosnippet>88</a>            source_type_name: <span class="prelude-val">None</span>,
+<a href=#89 id=89 data-nosnippet>89</a>            tags: RawTags::empty(),
+<a href=#90 id=90 data-nosnippet>90</a>            origin: ClientOrigin::default(),
+<a href=#91 id=91 data-nosnippet>91</a>        }
+<a href=#92 id=92 data-nosnippet>92</a>    }
+<a href=#93 id=93 data-nosnippet>93</a>
+<a href=#94 id=94 data-nosnippet>94</a>    <span class="kw">fn </span>service_check_packet() -&gt; ServiceCheckPacket&lt;<span class="lifetime">'static</span>&gt; {
+<a href=#95 id=95 data-nosnippet>95</a>        ServiceCheckPacket {
+<a href=#96 id=96 data-nosnippet>96</a>            name: <span class="string">"service check"</span>.into(),
+<a href=#97 id=97 data-nosnippet>97</a>            status: CheckStatus::Critical,
+<a href=#98 id=98 data-nosnippet>98</a>            message: <span class="string">"message"</span>.into(),
+<a href=#99 id=99 data-nosnippet>99</a>            tags: RawTags::empty(),
+<a href=#100 id=100 data-nosnippet>100</a>            hostname: <span class="prelude-val">None</span>,
+<a href=#101 id=101 data-nosnippet>101</a>            origin: ClientOrigin::default(),
+<a href=#102 id=102 data-nosnippet>102</a>            timestamp: <span class="prelude-val">None</span>,
+<a href=#103 id=103 data-nosnippet>103</a>        }
+<a href=#104 id=104 data-nosnippet>104</a>    }
+<a href=#105 id=105 data-nosnippet>105</a>
+<a href=#106 id=106 data-nosnippet>106</a>    <span class="attr">#[test]
+<a href=#107 id=107 data-nosnippet>107</a>    </span><span class="kw">fn </span>enable_payloads_allows_only_enabled_payload_types() {
+<a href=#108 id=108 data-nosnippet>108</a>        <span class="kw">let </span>enabled = |series, sketches, events, service_checks| EnablePayloadsConfiguration {
+<a href=#109 id=109 data-nosnippet>109</a>            series,
+<a href=#110 id=110 data-nosnippet>110</a>            sketches,
+<a href=#111 id=111 data-nosnippet>111</a>            events,
+<a href=#112 id=112 data-nosnippet>112</a>            service_checks,
+<a href=#113 id=113 data-nosnippet>113</a>        };
+<a href=#114 id=114 data-nosnippet>114</a>        <span class="comment">// Expected verdicts for a series, a sketch, an event, and a service check.
+<a href=#115 id=115 data-nosnippet>115</a>        </span><span class="kw">let </span>cases = [
+<a href=#116 id=116 data-nosnippet>116</a>            (
+<a href=#117 id=117 data-nosnippet>117</a>                <span class="string">"default"</span>,
+<a href=#118 id=118 data-nosnippet>118</a>                EnablePayloadsConfiguration::for_test(),
+<a href=#119 id=119 data-nosnippet>119</a>                [<span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>],
+<a href=#120 id=120 data-nosnippet>120</a>            ),
 <a href=#121 id=121 data-nosnippet>121</a>            (
-<a href=#122 id=122 data-nosnippet>122</a>                <span class="string">"default"</span>,
-<a href=#123 id=123 data-nosnippet>123</a>                EnablePayloadsConfiguration::for_test(),
-<a href=#124 id=124 data-nosnippet>124</a>                [<span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>],
+<a href=#122 id=122 data-nosnippet>122</a>                <span class="string">"series off"</span>,
+<a href=#123 id=123 data-nosnippet>123</a>                enabled(<span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>),
+<a href=#124 id=124 data-nosnippet>124</a>                [<span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>],
 <a href=#125 id=125 data-nosnippet>125</a>            ),
 <a href=#126 id=126 data-nosnippet>126</a>            (
-<a href=#127 id=127 data-nosnippet>127</a>                <span class="string">"series off"</span>,
-<a href=#128 id=128 data-nosnippet>128</a>                enabled(<span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>),
-<a href=#129 id=129 data-nosnippet>129</a>                [<span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>],
+<a href=#127 id=127 data-nosnippet>127</a>                <span class="string">"sketches off"</span>,
+<a href=#128 id=128 data-nosnippet>128</a>                enabled(<span class="bool-val">true</span>, <span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>),
+<a href=#129 id=129 data-nosnippet>129</a>                [<span class="bool-val">true</span>, <span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>],
 <a href=#130 id=130 data-nosnippet>130</a>            ),
 <a href=#131 id=131 data-nosnippet>131</a>            (
-<a href=#132 id=132 data-nosnippet>132</a>                <span class="string">"sketches off"</span>,
-<a href=#133 id=133 data-nosnippet>133</a>                enabled(<span class="bool-val">true</span>, <span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>),
-<a href=#134 id=134 data-nosnippet>134</a>                [<span class="bool-val">true</span>, <span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>],
+<a href=#132 id=132 data-nosnippet>132</a>                <span class="string">"series and sketches off"</span>,
+<a href=#133 id=133 data-nosnippet>133</a>                enabled(<span class="bool-val">false</span>, <span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>),
+<a href=#134 id=134 data-nosnippet>134</a>                [<span class="bool-val">false</span>, <span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>],
 <a href=#135 id=135 data-nosnippet>135</a>            ),
 <a href=#136 id=136 data-nosnippet>136</a>            (
-<a href=#137 id=137 data-nosnippet>137</a>                <span class="string">"series and sketches off"</span>,
-<a href=#138 id=138 data-nosnippet>138</a>                enabled(<span class="bool-val">false</span>, <span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>),
-<a href=#139 id=139 data-nosnippet>139</a>                [<span class="bool-val">false</span>, <span class="bool-val">false</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>],
+<a href=#137 id=137 data-nosnippet>137</a>                <span class="string">"events off"</span>,
+<a href=#138 id=138 data-nosnippet>138</a>                enabled(<span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>, <span class="bool-val">true</span>),
+<a href=#139 id=139 data-nosnippet>139</a>                [<span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>, <span class="bool-val">true</span>],
 <a href=#140 id=140 data-nosnippet>140</a>            ),
 <a href=#141 id=141 data-nosnippet>141</a>            (
-<a href=#142 id=142 data-nosnippet>142</a>                <span class="string">"events off"</span>,
-<a href=#143 id=143 data-nosnippet>143</a>                enabled(<span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>, <span class="bool-val">true</span>),
-<a href=#144 id=144 data-nosnippet>144</a>                [<span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>, <span class="bool-val">true</span>],
+<a href=#142 id=142 data-nosnippet>142</a>                <span class="string">"service checks off"</span>,
+<a href=#143 id=143 data-nosnippet>143</a>                enabled(<span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>),
+<a href=#144 id=144 data-nosnippet>144</a>                [<span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>],
 <a href=#145 id=145 data-nosnippet>145</a>            ),
-<a href=#146 id=146 data-nosnippet>146</a>            (
-<a href=#147 id=147 data-nosnippet>147</a>                <span class="string">"service checks off"</span>,
-<a href=#148 id=148 data-nosnippet>148</a>                enabled(<span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>),
-<a href=#149 id=149 data-nosnippet>149</a>                [<span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">true</span>, <span class="bool-val">false</span>],
-<a href=#150 id=150 data-nosnippet>150</a>            ),
-<a href=#151 id=151 data-nosnippet>151</a>        ];
-<a href=#152 id=152 data-nosnippet>152</a>
-<a href=#153 id=153 data-nosnippet>153</a>        <span class="kw">let </span>serie = metric_packet(Counter(<span class="number">1.0</span>.into()));
-<a href=#154 id=154 data-nosnippet>154</a>        <span class="kw">let </span>sketch = metric_packet(Distribution(<span class="number">1.0</span>.into()));
-<a href=#155 id=155 data-nosnippet>155</a>        <span class="kw">let </span>(event, service_check) = (event_packet(), service_check_packet());
-<a href=#156 id=156 data-nosnippet>156</a>        <span class="kw">for </span>(name, filter, expected) <span class="kw">in </span>cases {
-<a href=#157 id=157 data-nosnippet>157</a>            <span class="kw">let </span>actual = [
-<a href=#158 id=158 data-nosnippet>158</a>                filter.allow_metric(<span class="kw-2">&amp;</span>serie),
-<a href=#159 id=159 data-nosnippet>159</a>                filter.allow_metric(<span class="kw-2">&amp;</span>sketch),
-<a href=#160 id=160 data-nosnippet>160</a>                filter.allow_event(<span class="kw-2">&amp;</span>event),
-<a href=#161 id=161 data-nosnippet>161</a>                filter.allow_service_check(<span class="kw-2">&amp;</span>service_check),
-<a href=#162 id=162 data-nosnippet>162</a>            ];
-<a href=#163 id=163 data-nosnippet>163</a>            <span class="macro">assert_eq!</span>(actual, expected, <span class="string">"{name}"</span>);
-<a href=#164 id=164 data-nosnippet>164</a>        }
-<a href=#165 id=165 data-nosnippet>165</a>    }
-<a href=#166 id=166 data-nosnippet>166</a>}
+<a href=#146 id=146 data-nosnippet>146</a>        ];
+<a href=#147 id=147 data-nosnippet>147</a>
+<a href=#148 id=148 data-nosnippet>148</a>        <span class="kw">let </span>serie = metric_packet(Counter(<span class="number">1.0</span>.into()));
+<a href=#149 id=149 data-nosnippet>149</a>        <span class="kw">let </span>sketch = metric_packet(Distribution(<span class="number">1.0</span>.into()));
+<a href=#150 id=150 data-nosnippet>150</a>        <span class="kw">let </span>(event, service_check) = (event_packet(), service_check_packet());
+<a href=#151 id=151 data-nosnippet>151</a>        <span class="kw">for </span>(name, filter, expected) <span class="kw">in </span>cases {
+<a href=#152 id=152 data-nosnippet>152</a>            <span class="kw">let </span>actual = [
+<a href=#153 id=153 data-nosnippet>153</a>                filter.allow_metric(<span class="kw-2">&amp;</span>serie),
+<a href=#154 id=154 data-nosnippet>154</a>                filter.allow_metric(<span class="kw-2">&amp;</span>sketch),
+<a href=#155 id=155 data-nosnippet>155</a>                filter.allow_event(<span class="kw-2">&amp;</span>event),
+<a href=#156 id=156 data-nosnippet>156</a>                filter.allow_service_check(<span class="kw-2">&amp;</span>service_check),
+<a href=#157 id=157 data-nosnippet>157</a>            ];
+<a href=#158 id=158 data-nosnippet>158</a>            <span class="macro">assert_eq!</span>(actual, expected, <span class="string">"{name}"</span>);
+<a href=#159 id=159 data-nosnippet>159</a>        }
+<a href=#160 id=160 data-nosnippet>160</a>    }
+<a href=#161 id=161 data-nosnippet>161</a>}
 </code></pre></div></section></main></body></html>
