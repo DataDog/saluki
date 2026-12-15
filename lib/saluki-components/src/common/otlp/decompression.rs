@@ -165,8 +165,9 @@ fn zstd_window_log_max(limit: usize) -> u32 {
 /// `400` and a `google.rpc.Status` of `InvalidArgument`, as the Collector's OTLP receiver answers it.
 ///
 /// A request whose content type is not an OTLP encoding goes to the handler unread, and the handler answers it with
-/// `415`. An unsupported `Content-Encoding` still gets `400` first, whatever the content type. Like the Collector, the
-/// middleware writes the status as protobuf for a protobuf request, and as JSON for any other request.
+/// `415`. The middleware counts that answer as a bad request. An unsupported `Content-Encoding` still gets `400`
+/// first, whatever the content type. Like the Collector, the middleware writes the status as protobuf for a protobuf
+/// request, and as JSON for any other request.
 #[derive(Clone)]
 pub(super) struct Decompression {
     limit: usize,
@@ -195,7 +196,13 @@ impl Decompression {
         }
         let body_encoding = BodyEncoding::from_headers(request.headers());
         let result = match Encoding::from_headers(request.headers()) {
-            Ok(_) if body_encoding.is_none() => return next.run(request).await,
+            Ok(_) if body_encoding.is_none() => {
+                let response = next.run(request).await;
+                if response.status() == StatusCode::UNSUPPORTED_MEDIA_TYPE {
+                    decompression.metrics.errors_bad_request().increment(1);
+                }
+                return response;
+            }
             Ok(encoding) => decompression.decode_request(request, encoding).await,
             Err(error) => Err(error),
         };

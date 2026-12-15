@@ -1360,13 +1360,16 @@ mod tests {
 
     #[tokio::test]
     async fn http_unsupported_media_type_gets_415_before_the_body_is_read() {
+        let recorder = TestRecorder::default();
+        let _local = metrics::set_default_local_recorder(&recorder);
+
         let handler = RecordingHandler::default();
         let router = TestServers::configuration()
             .with_http_max_request_body_size(64)
             .http_router(
                 Arc::new(handler.clone()),
                 MemoryLimiter::noop(),
-                Arc::new(Metrics::for_tests()),
+                Arc::new(build_metrics(&test_component_context())),
             )
             .expect("router should build");
 
@@ -1393,6 +1396,17 @@ mod tests {
             }
             assert_eq!(handler.count(signal), 0, "{signal:?}");
         }
+        assert_eq!(
+            recorder.counter((
+                "component_errors_total",
+                &[
+                    ("component_id", "otlp_test"),
+                    ("component_type", "source"),
+                    ("reason", "bad_request"),
+                ]
+            )),
+            Some((Signal::ALL.len() * cases.len()) as u64)
+        );
     }
 
     #[tokio::test]
