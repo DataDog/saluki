@@ -35,58 +35,38 @@ impl OtlpMetricsTranslator {
             .as_secs();
 
         // Emit `datadog.agent.otlp.metrics` — one per request, value 1, no tags.
-        if let Some(context) = self.context_resolver.resolve_with_optional_host_and_origin_tags(
-            "datadog.agent.otlp.metrics",
-            Some(&self.default_hostname),
-            std::iter::empty::<&str>(),
-            SharedTagSet::default(),
-        ) {
-            let metric = Metric::from_parts(
-                context,
-                MetricValues::gauge((timestamp_s, 1.0)),
-                MetricMetadata::default().with_source_type(Some(std::sync::Arc::from("System"))),
-            );
-            events.push(Event::Metric(metric));
-        }
+        events.extend(self.usage_beacon("datadog.agent.otlp.metrics", &[], 1.0, timestamp_s));
 
         // Emit `datadog.agent.otlp.runtime_metrics` — one per detected language, value 1,
         // tag `language:<language>`.
         for language in languages {
             let tag = format!("language:{}", language);
-            let tags = [tag];
-
-            if let Some(context) = self.context_resolver.resolve_with_optional_host_and_origin_tags(
-                "datadog.agent.otlp.runtime_metrics",
-                Some(&self.default_hostname),
-                tags.iter().map(|t| t.as_str()),
-                SharedTagSet::default(),
-            ) {
-                let metric = Metric::from_parts(
-                    context,
-                    MetricValues::gauge((timestamp_s, 1.0)),
-                    MetricMetadata::default().with_source_type(Some(std::sync::Arc::from("System"))),
-                );
-                events.push(Event::Metric(metric));
-            }
+            events.extend(self.usage_beacon("datadog.agent.otlp.runtime_metrics", &[tag.as_str()], 1.0, timestamp_s));
         }
 
         // Emit `datadog.otel.gateway.configured` — one per request, value 0, no tags. The Agent's OTLP receiver reports
         // gateway mode as not configured, and never sends `datadog.otel.gateway`; neither does ADP.
-        if let Some(context) = self.context_resolver.resolve_with_optional_host_and_origin_tags(
-            "datadog.otel.gateway.configured",
-            Some(&self.default_hostname),
-            std::iter::empty::<&str>(),
-            SharedTagSet::default(),
-        ) {
-            let metric = Metric::from_parts(
-                context,
-                MetricValues::gauge((timestamp_s, 0.0)),
-                MetricMetadata::default().with_source_type(Some(std::sync::Arc::from("System"))),
-            );
-            events.push(Event::Metric(metric));
-        }
+        events.extend(self.usage_beacon("datadog.otel.gateway.configured", &[], 0.0, timestamp_s));
 
         events
+    }
+
+    /// Builds one usage beacon gauge on the configured default hostname.
+    ///
+    /// Returns `None` if the context resolver can't resolve the context.
+    fn usage_beacon(&mut self, name: &'static str, tags: &[&str], value: f64, timestamp_s: u64) -> Option<Event> {
+        let context = self.context_resolver.resolve_with_optional_host_and_origin_tags(
+            name,
+            Some(&self.default_hostname),
+            tags.iter().copied(),
+            SharedTagSet::default(),
+        )?;
+        let metric = Metric::from_parts(
+            context,
+            MetricValues::gauge((timestamp_s, value)),
+            MetricMetadata::default().with_source_type(Some(std::sync::Arc::from("System"))),
+        );
+        Some(Event::Metric(metric))
     }
 }
 
