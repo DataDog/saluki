@@ -30,8 +30,8 @@ use tracing::{error, warn};
 
 use super::{
     build_io_buffer_pool, forwarder_queue_capacity, ContextResolvers, DecoderContext, DogStatsD,
-    DogStatsDCaptureControl, DogStatsDOriginTagResolver, DogStatsDReplayControl, EnablePayloadsConfiguration,
-    OriginEnrichmentConfiguration, PacketForwarderTarget,
+    DogStatsDCaptureControl, DogStatsDListening, DogStatsDOriginTagResolver, DogStatsDReplayControl,
+    EnablePayloadsConfiguration, OriginEnrichmentConfiguration, PacketForwarderTarget,
 };
 
 #[derive(Debug, Snafu)]
@@ -372,6 +372,12 @@ pub struct DogStatsDConfiguration {
     /// This is runtime wiring rather than configuration: the caller keeps a clone to serve the replay API, and the
     /// source resolves the origin of replayed traffic from the captured tagger state it holds.
     pub replay_control: DogStatsDReplayControl,
+
+    /// Signal that the source raises once it accepts traffic.
+    ///
+    /// This is runtime wiring rather than configuration: the caller keeps a clone to learn when the listeners accept
+    /// traffic.
+    pub listening: DogStatsDListening,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -459,6 +465,7 @@ impl DogStatsDConfiguration {
             additional_tags: Vec::new(),
             capture_control: DogStatsDCaptureControl::new(PathBuf::new(), 1),
             replay_control: DogStatsDReplayControl::default(),
+            listening: DogStatsDListening::default(),
         }
     }
 }
@@ -773,6 +780,7 @@ impl SourceBuilder for DogStatsDConfiguration {
             workload_provider: self.workload_provider.clone(),
             packet_forwarder_target: self.packet_forwarder_target(),
             replay_control: self.replay_control.clone(),
+            listening: self.listening.clone(),
         }))
     }
 
