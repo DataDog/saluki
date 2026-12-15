@@ -12,8 +12,13 @@ pub async fn handle_validate_v1() -> StatusCode {
     StatusCode::OK
 }
 
-pub async fn handle_metadata_v1() -> StatusCode {
-    debug!("Received metadata v1 payload.");
+/// Accepts a metadata payload and keeps nothing of it.
+///
+/// The handler takes the body, so that the server reads all of it before it answers. A server that answers before it
+/// reads the whole body closes the connection, and a client that reuses that connection for its next request gets an
+/// error.
+pub async fn handle_metadata_v1(body: Bytes) -> StatusCode {
+    debug!(bytes = body.len(), "Received metadata v1 payload.");
 
     StatusCode::OK
 }

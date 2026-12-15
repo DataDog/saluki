@@ -1,6 +1,7 @@
 use std::convert::Infallible;
 
 use axum::{
+    body::{to_bytes, Body},
     extract::{DefaultBodyLimit, FromRequestParts, Request},
     http::{request::Parts, HeaderMap, StatusCode, Uri},
     middleware::{self, Next},
@@ -120,8 +121,66 @@ async fn ready_handler() -> StatusCode {
     StatusCode::OK
 }
 
-async fn debug_fallback_handler(uri: Uri) -> StatusCode {
-    info!("Got unhandled request: path={}", uri);
+/// Accepts a request that no route handles, and keeps nothing of it.
+///
+/// The handler reads the whole body before it answers, as `handle_metadata_v1` does. The route layers, including the
+/// body limit, do not apply to the fallback, so the handler reads the body with no limit.
+async fn debug_fallback_handler(uri: Uri, body: Body) -> StatusCode {
+    match to_bytes(body, usize::MAX).await {
+        Ok(body) => info!("Got unhandled request: path={} bytes={}", uri, body.len()),
+        Err(e) => info!("Got unhandled request: path={} error={}", uri, e),
+    }
 
     StatusCode::OK
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        convert::Infallible,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+    };
+
+    use async_stream::stream;
+    use axum::{
+        body::{Body, Bytes},
+        http::{Request, StatusCode},
+    };
+    use tower::ServiceExt as _;
+
+    use super::test_util::router;
+
+    /// Returns a body of several chunks, and a flag that is set once a reader asks for more after the last chunk.
+    fn tracked_body() -> (Body, Arc<AtomicBool>) {
+        let read_to_end = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&read_to_end);
+        let chunks = stream! {
+            for _ in 0..4 {
+                yield Ok::<_, Infallible>(Bytes::from(vec![b'x'; 16 * 1024]));
+            }
+            flag.store(true, Ordering::SeqCst);
+        };
+        (Body::from_stream(chunks), read_to_end)
+    }
+
+    #[tokio::test]
+    async fn routes_that_keep_nothing_and_the_fallback_read_the_whole_body() {
+        // The HTTP server closes a keep-alive connection when the handler answers before it reads the whole body. A
+        // client that reuses that connection for its next request gets an error, and the Agent then sends that payload
+        // again out of order.
+        for path in ["/api/v1/metadata", "/api/v2/unrouted"] {
+            let (body, read_to_end) = tracked_body();
+            let request = Request::post(path).body(body).unwrap();
+            let status = router().oneshot(request).await.unwrap().status();
+
+            assert_eq!(status, StatusCode::OK, "{path}");
+            assert!(
+                read_to_end.load(Ordering::SeqCst),
+                "{path} answered before it read the whole body"
+            );
+        }
+    }
 }
