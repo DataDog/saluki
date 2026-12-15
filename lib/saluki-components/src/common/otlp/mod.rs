@@ -2172,6 +2172,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn grpc_logs_export_replaces_invalid_utf8() {
+        let handler = RecordingHandler::default();
+        let servers = TestServers::start("grpc-invalid-utf8", TestServers::configuration(), handler.clone()).await;
+
+        // Each request holds a resource whose first attribute key is two bytes of invalid UTF-8.
+        let message = [0x0a, 0x08, 0x0a, 0x06, 0x0a, 0x04, 0x0a, 0x02, 0xe0, 0xa0];
+        let mut codes = Vec::new();
+        for signal in [Signal::Logs, Signal::Metrics, Signal::Traces] {
+            let response = TestClient::new(HttpProtocol::Http2)
+                .send(
+                    "POST",
+                    &format!(
+                        "http://127.0.0.1:{}/{}/Export",
+                        servers.grpc_port,
+                        signal.grpc_service_name()
+                    ),
+                    &[("content-type", "application/grpc"), ("te", "trailers")],
+                    grpc_frame(&message),
+                )
+                .await
+                .expect("gRPC server should answer");
+            let status = response
+                .trailers
+                .as_ref()
+                .and_then(|trailers| trailers.get("grpc-status"))
+                .or_else(|| response.headers.get("grpc-status"))
+                .expect("response should have a gRPC status");
+            codes.push((signal, status.to_str().expect("status should be ASCII").to_string()));
+        }
+
+        // Logs replace the invalid UTF-8. Metrics and traces reject it, with `Internal`.
+        assert_eq!(
+            codes,
+            [
+                (Signal::Logs, "0".to_string()),
+                (Signal::Metrics, "13".to_string()),
+                (Signal::Traces, "13".to_string()),
+            ]
+        );
+        assert_eq!(handler.count(Signal::Metrics) + handler.count(Signal::Traces), 0);
+        let bodies = handler.bodies(Signal::Logs);
+        assert_eq!(bodies.len(), 1);
+        let request = ExportLogsServiceRequest::decode(bodies[0].clone()).expect("handler body should decode");
+        let resource = request.resource_logs[0]
+            .resource
+            .as_ref()
+            .expect("resource should be set");
+        assert_eq!(resource.attributes[0].key, "\u{fffd}");
+
+        servers.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn grpc_export_answers_malformed_protobuf_with_internal() {
         let handler = RecordingHandler::default();
         let servers = TestServers::start("grpc-malformed", TestServers::configuration(), handler.clone()).await;

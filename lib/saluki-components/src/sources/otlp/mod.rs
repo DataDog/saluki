@@ -9,7 +9,7 @@ use otlp_protos::opentelemetry::proto::collector::metrics::v1::ExportMetricsServ
 use otlp_protos::opentelemetry::proto::collector::trace::v1::ExportTraceServiceRequest;
 use otlp_protos::opentelemetry::proto::logs::v1::ResourceLogs as OtlpResourceLogs;
 use otlp_protos::opentelemetry::proto::trace::v1::ResourceSpans as OtlpResourceSpans;
-use prost::Message;
+use prost::{DecodeError, Message};
 use saluki_common::collections::FastHashSet;
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
@@ -428,7 +428,19 @@ impl SourceHandler {
     /// A body that is not valid protobuf counts as a bad request, so that the servers answer the client with an error
     /// that says so.
     fn decode_request<M: Message + Default>(&self, body: Bytes) -> Result<M, BadRequestError> {
-        M::decode(body)
+        self.count_bad_request(M::decode(body))
+    }
+
+    /// Decodes a logs export request, and replaces invalid UTF-8 in its strings with U+FFFD.
+    ///
+    /// The OTLP specification asks decoders to replace invalid UTF-8, and replacing it keeps the other records of the
+    /// request. The gRPC server decodes logs requests the same way, in `otlp_protos`.
+    fn decode_logs(&self, body: Bytes) -> Result<ExportLogsServiceRequest, BadRequestError> {
+        self.count_bad_request(otlp_protos::decode_utf8_lossy(body))
+    }
+
+    fn count_bad_request<M>(&self, decoded: Result<M, DecodeError>) -> Result<M, BadRequestError> {
+        decoded
             .map_err(|source| BadRequestError::Decode { source })
             .inspect_err(|_| self.metrics.errors_bad_request().increment(1))
     }
@@ -461,7 +473,7 @@ impl OtlpHandler for SourceHandler {
     }
 
     async fn handle_logs(&self, body: Bytes) -> Result<(), GenericError> {
-        let request = self.decode_request::<ExportLogsServiceRequest>(body)?;
+        let request = self.decode_logs(body)?;
         self.debug_output.log_logs(&request);
 
         for resource_logs in request.resource_logs {
@@ -1280,6 +1292,66 @@ mod tests {
         ));
         assert!(rx.try_recv().is_err(), "nothing should reach the converter");
         assert_eq!(bad_request_counter(&recorder), Some(1));
+    }
+
+    #[tokio::test]
+    async fn source_handler_replaces_invalid_utf8_in_logs() {
+        use otlp_protos::opentelemetry::proto::{
+            collector::logs::v1::ExportLogsServiceRequest,
+            common::v1::{any_value, AnyValue},
+            logs::v1::{LogRecord, ResourceLogs, ScopeLogs},
+        };
+
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(1);
+        let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
+
+        // One record holds a placeholder, which becomes invalid UTF-8 of the same length, and its sibling is valid.
+        let record = |body: &str| LogRecord {
+            body: Some(AnyValue {
+                value: Some(any_value::Value::StringValue(body.to_string())),
+            }),
+            ..Default::default()
+        };
+        let request = ExportLogsServiceRequest {
+            resource_logs: vec![ResourceLogs {
+                scope_logs: vec![ScopeLogs {
+                    log_records: vec![record("bad XY"), record("good")],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+        let mut body = request.encode_to_vec();
+        let at = body
+            .windows(2)
+            .position(|window| window == b"XY")
+            .expect("placeholder should be encoded");
+        body[at..at + 2].copy_from_slice(b"\xe0\xa0");
+
+        handler
+            .handle_logs(bytes::Bytes::from(body))
+            .await
+            .expect("the body should be accepted");
+
+        let Ok(super::OtlpSignal::Logs(resource_logs)) = rx.try_recv() else {
+            panic!("the resource logs should reach the converter");
+        };
+        let bodies: Vec<_> = resource_logs.scope_logs[0]
+            .log_records
+            .iter()
+            .map(|record| record.body.as_ref().and_then(|body| body.value.clone()))
+            .collect();
+        assert_eq!(
+            bodies,
+            [
+                Some(any_value::Value::StringValue("bad \u{fffd}".to_string())),
+                Some(any_value::Value::StringValue("good".to_string())),
+            ]
+        );
+        assert_eq!(bad_request_counter(&recorder), Some(0));
     }
 
     #[tokio::test]
