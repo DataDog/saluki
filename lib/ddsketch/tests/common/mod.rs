@@ -8,7 +8,7 @@ use rand_distr::{Distribution, Pareto};
 
 /// Runs `test` as the only test of the binary, on the main thread.
 ///
-/// With one test thread, the harness does not start a worker thread. The harness prints results after profiling ends.
+/// With one test thread, `libtest-mimic` starts no worker thread, and it prints the result after the test returns.
 pub fn run_allocation_test(name: &'static str, test: fn() -> Result<(), Failed>) -> ! {
     let mut args = Arguments::from_args();
     args.test_threads = Some(1);
