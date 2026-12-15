@@ -2,5 +2,7 @@
 fixes:
   - |
     For OTLP metrics, logs and traces, an ``aws.ecs.cluster.arn`` resource attribute of the form
-    ``arn:...:cluster/<name>`` now gives ``ecs_cluster_name:<name>`` and a ``cluster_arn`` tag holding the ARN,
-    matching the Datadog Agent and its ECS checks. Other values are left unchanged.
+    ``arn:...:cluster/<name>`` now gives ``ecs_cluster_name:<name>`` and a ``cluster_arn`` tag holding the ARN, when
+    Agent Data Plane runs alongside Datadog Agent 7.88 or later. This matches the Datadog Agent and its ECS checks.
+    Other values are left unchanged, and builds for earlier Datadog Agent versions keep the full ARN on
+    ``ecs_cluster_name``.
