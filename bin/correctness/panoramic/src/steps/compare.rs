@@ -853,6 +853,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_series_that_meets_an_absent_entry_fails_its_side() {
+        const EXPECTING_DROPS: &str = "{telemetry: metrics, comparison: app, baseline: peer, metrics: {series: \
+            [{name: kept.metric}], absent: [{name: blocked.metric}, {name_prefix: dropped.}]}}";
+        let dropped = with_internal(&[metric_json("kept.metric", &[], &[count(1.0)])]);
+        let leaked = with_internal(&[
+            metric_json("kept.metric", &[], &[count(1.0)]),
+            metric_json("blocked.metric", &["env:a"], &[count(1.0)]),
+            metric_json("dropped.a", &[], &[count(1.0)]),
+            metric_json("dropped.b", &[], &[gauge(1.0)]),
+        ]);
+
+        let report = compare(EXPECTING_DROPS, &dropped, &dropped).await;
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
+
+        let report = compare(EXPECTING_DROPS, &dropped, &leaked).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        for line in [
+            "The baseline holds 1 series that meet `absent[0]` (name=blocked.metric), but it must hold none: \
+             blocked.metric[env:a] (count).",
+            "The baseline holds 2 series that meet `absent[1]` (name_prefix=dropped.), but it must hold none: \
+             dropped.a (count); dropped.b (gauge).",
+        ] {
+            assert!(report.message.contains(line), "{}", report.message);
+        }
+        assert!(!report.message.contains("The comparison holds"), "{}", report.message);
+    }
+
+    #[tokio::test]
     async fn a_series_with_the_name_and_the_wrong_value_fails_and_says_why() {
         let wrong = vec![
             metric_json("fixture.requests", &["env:test"], &[count(5.0)]),

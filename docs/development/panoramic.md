@@ -907,7 +907,7 @@ logs:
 ```
 
 If you include a `metrics` section, set `min_series`, `series` or both, even if the step also declares a known
-difference:
+difference or `absent`:
 
 - `min_series`: the minimum number of series that each side is expected to hold after the filter that removes
   internal telemetry.
@@ -917,6 +917,8 @@ difference:
   a series of any name can meet it. See
   [Check a tag when the names are random](#check-a-tag-when-the-names-are-random). A criterion can also set
   `absent_tag_keys`. See [Check that a tag is absent](#check-that-a-tag-is-absent).
+- `absent`: series that neither side may hold, by `name` or `name_prefix`. See
+  [Check that a side drops a series](#check-that-a-side-drops-a-series).
 
 For traces, set expectations under `traces`:
 
@@ -996,10 +998,13 @@ load tags some series without the key, so one series without it shows nothing. O
 the other fields, so an empty side fails. A key is the part of a tag before the first colon. Write it without a colon,
 and don't name it in `tags` too.
 
-`test/correctness/cases/dsd-origin-detection-matrix-legacy` checks that a metric with the `dd.internal.card:none` tag
-gets no origin tags. Its probe sends `card_none.tag` with that tag, and `card_none.field` with the `|card:none` field,
-which legacy origin detection ignores. The tag of the probe's container on `card_none.field` shows that the probe's
-socket credentials resolve, so the absence on `card_none.tag` comes from the tag, not from a failed lookup:
+`tags`, `metric_type` and `value` also narrow which series must lack the keys. A series without an expected tag can
+hold an absent key, and the criterion still passes. To forbid a key on every series of a name, write a criterion with
+only `name` and `absent_tag_keys`, and check the other tags in a criterion of their own.
+
+`test/correctness/cases/dsd-tag-filterlist` checks `metric_tag_filterlist`. The filter removes `pod` from
+`tagfilter.exclude`, and keeps only `env` on `tagfilter.include`. A series of `tagfilter.miss` keeps `pod`, so the
+load reached the side, and its tags reached the filter:
 
 ```yaml
 - step: compare
@@ -1008,15 +1013,37 @@ socket credentials resolve, so the absence on `card_none.tag` comes from the tag
   baseline: intake-agent
   metrics:
     series:
-      - name: card_none.tag
-        tags: [probe:card-none-tag]
-        absent_tag_keys: [kube_container_name, kube_namespace, image_name]
-      - {name: card_none.field, tags: [probe:card-none-field, kube_container_name:probe]}
+      - {name: tagfilter.miss, tags: [pod:pod-a]}
+      - {name: tagfilter.exclude, absent_tag_keys: [pod]}
+      - {name: tagfilter.exclude, tags: [env:prod]}
+      - {name: tagfilter.include, absent_tag_keys: [pod, service, version]}
+      - {name: tagfilter.include, tags: [env:prod]}
 ```
 
 If a side holds a series that meets the rest of a criterion and holds an absent key, the failure lists such series
 and their tags with that key. `intake_has_metric` has no `absent_tag_keys`: it passes on the first poll that meets
 its criteria, so a series that arrives later could hold the key.
+
+#### Check that a side drops a series
+
+If both sides ignore a setting that drops a metric, they agree. An `absent` entry names a series that neither side may
+hold: `{name: ...}` for one name, or `{name_prefix: ...}` for every name with the prefix. The entry looks at the name
+alone, whatever the tags and the type of the series. Like `traces.absent`, it takes no `side`.
+
+A side that holds nothing also holds no absent series. So `absent` alone is not an expectation: set `series` for a
+metric of the same load that the setting keeps, so that the load reached the side:
+
+```yaml
+metrics:
+  series:
+    - {name: kept.metric}
+  absent:
+    - {name: blocked.metric}
+    - {name_prefix: dropped.}
+```
+
+The check runs after the filter that removes internal telemetry, so a name or a prefix that the filter removes is an
+error. If a side holds a matching series, the failure names the side and lists up to three such series.
 
 #### Check span tags at each intake
 
