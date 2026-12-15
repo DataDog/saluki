@@ -19,7 +19,7 @@ use otlp_protos::opentelemetry::proto::metrics::v1::{AggregationTemporality, His
 
 use super::{
     control_request, gauge, histogram, monotonic_sum, point, point_time, request, resource, resource_metrics,
-    NOV_2023_NANOS,
+    stats_payload_envelope, NOV_2023_NANOS,
 };
 use crate::common::{kv, string};
 
@@ -77,6 +77,8 @@ fn second_fixture() -> Vec<u8> {
 ///   every point, and counts `unsupported_temporality` 5.
 /// - `drops.bad_lengths` is a delta histogram of three bucket counts and one bound. ADP drops its sketch, and counts
 ///   `histogram_conversion` 1. ADP sends no aggregation metrics by default, so nothing of it reaches the intake.
+/// - `dd.internal.stats.payload` is the APM stats payload as a Collector sends it, a sum of one point with no
+///   temporality. ADP drops its point, and counts `apm_stats_payload` 1, not `unsupported_temporality`.
 /// - `drops.sibling` is a gauge of the value 1. ADP translates it, so the intake shows that the request got through the
 ///   translator.
 fn drops_fixture() -> Vec<u8> {
@@ -114,6 +116,7 @@ fn drops_fixture() -> Vec<u8> {
             nonfinite,
             temporality,
             bad_lengths,
+            stats_payload_envelope(),
             unit_gauge(&name("drops.sibling"), 1.0),
         ],
     )])
@@ -189,7 +192,7 @@ mod tests {
     fn the_drops_request_holds_the_inputs_that_each_counter_counts() {
         let request = decode(drops_fixture());
         let metrics = &request.resource_metrics[0].scope_metrics[0].metrics;
-        assert_eq!(metrics.len(), 4);
+        assert_eq!(metrics.len(), 5);
 
         let points = |metric: &Metric| match metric.data.as_ref().unwrap() {
             Data::Gauge(gauge) => gauge.data_points.len(),
@@ -222,6 +225,14 @@ mod tests {
             histogram_point.bucket_counts.len(),
             histogram_point.explicit_bounds.len() + 1
         );
+
+        // The envelope has no temporality, so ADP would count it as `unsupported_temporality` if it did not skip it.
+        assert_eq!(metrics[3].name, crate::metrics::STATS_PAYLOAD_NAME);
+        let Some(Data::Sum(envelope)) = &metrics[3].data else {
+            panic!("not a sum")
+        };
+        assert_eq!(envelope.aggregation_temporality, AggregationTemporality::Unspecified as i32);
+        assert_eq!(envelope.data_points.len(), 1);
     }
 
     #[test]

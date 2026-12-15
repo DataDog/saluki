@@ -11,7 +11,7 @@ use otlp_protos::opentelemetry::proto::{
 };
 use prost::Message as _;
 
-use crate::common::{kv, string, LAMBDA_ARN};
+use crate::common::{bytes, kv, string, LAMBDA_ARN};
 
 pub mod aws;
 pub mod container_tags;
@@ -123,6 +123,24 @@ fn non_monotonic_sum(name: &str, temporality: AggregationTemporality, data_point
             aggregation_temporality: temporality as i32,
             is_monotonic: false,
         }),
+    )
+}
+
+/// The name of the Agent's APM stats payload. A probe with this name has no `otlpprobe.` prefix, because the receiver
+/// acts on the name.
+const STATS_PAYLOAD_NAME: &str = "dd.internal.stats.payload";
+
+/// The APM stats payload as a Collector sends it: a sum of 0 with no temporality, whose one point has the bytes
+/// attribute `dd.internal.stats.payload`. The bytes are not a valid payload, because no receiver decodes them.
+fn stats_payload_envelope() -> Metric {
+    non_monotonic_sum(
+        STATS_PAYLOAD_NAME,
+        AggregationTemporality::Unspecified,
+        vec![point(
+            NOV_2023_NANOS,
+            0.0,
+            vec![kv(STATS_PAYLOAD_NAME, bytes(&[0x81, 0xa8]))],
+        )],
     )
 }
 

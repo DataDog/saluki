@@ -18,7 +18,7 @@ use otlp_protos::opentelemetry::proto::{
 
 use super::{
     delta_histogram, gauge, histogram, host_gauge, host_name, monotonic_sum, non_monotonic_sum, point, point_time,
-    request, resource, resource_metrics, NOV_2023_NANOS, ONE_SECOND_NANOS,
+    request, resource, resource_metrics, stats_payload_envelope, NOV_2023_NANOS, ONE_SECOND_NANOS, STATS_PAYLOAD_NAME,
 };
 use crate::common::{array, boolean, bytes, double, empty, int, kv, map, string, EKS_CLUSTER_ARN};
 
@@ -470,14 +470,9 @@ fn value_format_probes() -> Vec<ResourceMetrics> {
     ]
 }
 
-/// The name of the Agent's APM stats payload. It has no `otlpprobe.mlabel.` prefix, because the receiver acts on the
-/// name.
-const STATS_PAYLOAD_NAME: &str = "dd.internal.stats.payload";
-
 /// Sums with the name of the Agent's APM stats payload, which neither receiver sends as a series. One resource without
-/// attributes holds a delta monotonic sum of 3, a cumulative non-monotonic sum of 4, and a sum of 0 with no temporality
-/// whose point has the bytes attribute `dd.internal.stats.payload`, as a Collector sends the payload. The bytes are not
-/// a valid payload, because neither receiver decodes them.
+/// attributes holds a delta monotonic sum of 3, a cumulative non-monotonic sum of 4, and the envelope that a Collector
+/// sends.
 fn stats_payload_probes() -> Vec<ResourceMetrics> {
     vec![resource_metrics(
         None,
@@ -489,15 +484,7 @@ fn stats_payload_probes() -> Vec<ResourceMetrics> {
                 AggregationTemporality::Cumulative,
                 vec![point(NOV_2023_NANOS, 4.0, vec![])],
             ),
-            non_monotonic_sum(
-                STATS_PAYLOAD_NAME,
-                AggregationTemporality::Unspecified,
-                vec![point(
-                    NOV_2023_NANOS,
-                    0.0,
-                    vec![kv(STATS_PAYLOAD_NAME, bytes(&[0x81, 0xa8]))],
-                )],
-            ),
+            stats_payload_envelope(),
         ],
     )]
 }
