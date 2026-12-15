@@ -16,6 +16,7 @@ use saluki_components::transforms::{
 };
 use saluki_core::data_model::event::metric::context::Context;
 use saluki_error::{generic_error, GenericError};
+use tokio::{sync::Notify, task::JoinHandle};
 use tower::ServiceExt as _;
 
 use super::{
@@ -301,13 +302,13 @@ fn blocking_publisher_release_guard_releases_and_notifies_on_drop() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn requests_serialize_fixed_path_publisher_executions() {
-    let (started_tx, started_rx) = mpsc::sync_channel(1);
+    let first_started = Arc::new(Notify::new());
     let release = Arc::new((StdMutex::new(false), Condvar::new()));
     let publisher = Arc::new(BlockingFirstPublisher {
         active: AtomicUsize::new(0),
         max_active: AtomicUsize::new(0),
         calls: AtomicUsize::new(0),
-        first_started: started_tx,
+        first_started: first_started.clone(),
         release: release.clone(),
     });
     let (handle, mut responder) = aggregate_context_snapshot_channel_for_test();
@@ -318,11 +319,8 @@ async fn requests_serialize_fixed_path_publisher_executions() {
     });
 
     let first_handler = handler.clone();
-    let first = tokio::spawn(async move { send(&first_handler, context_dump_post()).await });
-    tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(1)))
-        .await
-        .unwrap()
-        .expect("first publisher should start");
+    let mut first = tokio::spawn(async move { send(&first_handler, context_dump_post()).await });
+    wait_for_publisher_start(&first_started, &mut first).await;
     let release_guard = BlockingPublisherReleaseGuard::new(release);
     let second_handler = handler.clone();
     let second = tokio::spawn(async move { send(&second_handler, context_dump_post()).await });
@@ -342,11 +340,11 @@ async fn canceling_after_spawn_blocking_starts_still_completes_atomic_publicatio
     let run_directory = tempfile::tempdir().unwrap();
     let target = run_directory.path().join(CONTEXT_DUMP_FILENAME);
     fs::write(&target, b"original canonical artifact").unwrap();
-    let (started_tx, started_rx) = mpsc::sync_channel(1);
+    let started = Arc::new(Notify::new());
     let release = Arc::new((StdMutex::new(false), Condvar::new()));
     let completed = Arc::new(AtomicBool::new(false));
     let publisher = Arc::new(BlockingRealPublisher {
-        started: started_tx,
+        started: started.clone(),
         release: release.clone(),
         completed: completed.clone(),
     });
@@ -354,24 +352,18 @@ async fn canceling_after_spawn_blocking_starts_still_completes_atomic_publicatio
     let handler = test_handler(vec![handle], run_directory.path().to_owned(), publisher);
     let owner = tokio::spawn(async move { responder.respond(vec![snapshot_entry("after.cancel")]).await });
     let request_handler = handler.clone();
-    let request = tokio::spawn(async move { send(&request_handler, context_dump_post()).await });
-    tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(1)))
-        .await
-        .unwrap()
-        .expect("publisher should start");
+    let mut request = tokio::spawn(async move { send(&request_handler, context_dump_post()).await });
+    wait_for_publisher_start(&started, &mut request).await;
     let release_guard = BlockingPublisherReleaseGuard::new(release);
 
     request.abort();
     let _ = request.await;
     assert_eq!(fs::read(&target).unwrap(), b"original canonical artifact");
     drop(release_guard);
-    tokio::time::timeout(Duration::from_secs(2), async {
-        while !completed.load(Ordering::SeqCst) {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("detached publication should complete");
+    // The detached blocking task holds the publication lock until it returns or unwinds. This wait ends when the
+    // publication ends, however long the publisher takes to write and sync the artifact.
+    let _publication = handler.state.publication_lock.lock().await;
+    assert!(completed.load(Ordering::SeqCst), "detached publication should complete");
 
     owner.await.unwrap().unwrap();
     let mut names = Vec::new();
@@ -387,6 +379,22 @@ fn test_handler(
     handles: Vec<AggregateContextSnapshotHandle>, run_path: PathBuf, publisher: Arc<dyn ContextDumpPublisher>,
 ) -> DogStatsDContextDumpAPIHandler {
     DogStatsDContextDumpAPIHandler::new_for_test(handles, run_path, Duration::from_millis(100), publisher)
+}
+
+/// Waits until a blocking test publisher signals that it started.
+///
+/// The request can't complete while the publisher blocks. If the request completes first, the handler returned before
+/// it started the publisher, for example after a snapshot timeout, and the test fails with the response status. The
+/// wait doesn't depend on how fast the runtime starts a blocking thread.
+async fn wait_for_publisher_start(started: &Notify, request: &mut JoinHandle<Response>) {
+    tokio::select! {
+        biased;
+        () = started.notified() => {}
+        response = request => {
+            let status = response.expect("request task should not panic").status();
+            panic!("request returned {status} before the publisher started");
+        }
+    }
 }
 
 fn context_dump_post() -> Request<Empty<Bytes>> {
@@ -474,7 +482,7 @@ struct BlockingFirstPublisher {
     active: AtomicUsize,
     max_active: AtomicUsize,
     calls: AtomicUsize,
-    first_started: mpsc::SyncSender<()>,
+    first_started: Arc<Notify>,
     release: Arc<(StdMutex<bool>, Condvar)>,
 }
 
@@ -486,7 +494,7 @@ impl ContextDumpPublisher for BlockingFirstPublisher {
         self.max_active.fetch_max(active, Ordering::SeqCst);
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
         if call == 0 {
-            self.first_started.send(()).unwrap();
+            self.first_started.notify_one();
             let (released, wake) = &*self.release;
             let mut released = released.lock().unwrap();
             while !*released {
@@ -499,7 +507,7 @@ impl ContextDumpPublisher for BlockingFirstPublisher {
 }
 
 struct BlockingRealPublisher {
-    started: mpsc::SyncSender<()>,
+    started: Arc<Notify>,
     release: Arc<(StdMutex<bool>, Condvar)>,
     completed: Arc<AtomicBool>,
 }
@@ -508,7 +516,7 @@ impl ContextDumpPublisher for BlockingRealPublisher {
     fn publish(
         &self, run_path: PathBuf, snapshot: Vec<AggregateContextSnapshotEntry>,
     ) -> Result<PathBuf, GenericError> {
-        self.started.send(()).unwrap();
+        self.started.notify_one();
         let (released, wake) = &*self.release;
         let mut released = released.lock().unwrap();
         while !*released {
