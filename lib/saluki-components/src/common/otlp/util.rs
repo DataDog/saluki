@@ -211,7 +211,8 @@ fn extract_non_consuming_container_tags(attributes: &[otlp_common::KeyValue], ta
 /// Extracts container tags from a typed attributes map and inserts them into the provided TagSet.
 ///
 /// Tags come from three sources, ranked by the `TAG_SOURCE_*` precedences; empty values produce no
-/// tag.
+/// tag. A winning semantic-convention ECS cluster ARN gives the cluster name on `ecs_cluster_name` and
+/// the ARN on `cluster_arn`.
 pub fn extract_container_tags_from_attributes_map(
     attributes: &FastHashMap<MetaString, AttributeValue>, tags: &mut TagSet,
 ) {
