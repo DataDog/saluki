@@ -1,6 +1,6 @@
 //! Allocation test for sketch insertion.
 //!
-//! This binary runs without the libtest harness, so the harness cannot allocate while dhat profiles.
+//! `libtest-mimic` runs the test on the main thread, so no harness thread allocates while dhat profiles.
 
 use libtest_mimic::Failed;
 
