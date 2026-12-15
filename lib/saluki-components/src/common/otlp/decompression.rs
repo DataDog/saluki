@@ -12,13 +12,15 @@ use axum::extract::{Request, State};
 use axum::http::header::{CONTENT_ENCODING, CONTENT_LENGTH};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::Next;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use http_body_util::{BodyExt as _, LengthLimitError, Limited};
 use saluki_core::accounting::MemoryLimiter;
 use saluki_io::compression::{decompress, DecompressError, DecompressionScheme};
 use snafu::{ResultExt as _, Snafu};
+use tonic::Code;
 use tracing::debug;
 
+use super::encoding::Encoding as BodyEncoding;
 use super::Metrics;
 
 /// The message of a request whose body is larger than the limit, compressed or decoded.
@@ -160,7 +162,7 @@ fn zstd_window_log_max(limit: usize) -> u32 {
 /// The middleware waits for memory capacity before it reads the body, so that the backpressure applies before the
 /// body and its decoded form take memory. The decoded request has no `Content-Encoding` or `Content-Length` header. A
 /// request with an encoding that the server doesn't decode, a body that doesn't decode, or a body over the limit gets
-/// `400`.
+/// `400` and a `google.rpc.Status` of `InvalidArgument`, as the Collector's OTLP receiver answers it.
 #[derive(Clone)]
 pub(super) struct Decompression {
     limit: usize,
@@ -191,7 +193,7 @@ impl Decompression {
             Err(error) => {
                 decompression.metrics.errors_bad_request().increment(1);
                 debug!(%error, "Rejected an OTLP/HTTP request body.");
-                (StatusCode::BAD_REQUEST, error.to_string()).into_response()
+                BodyEncoding::Protobuf.status(StatusCode::BAD_REQUEST, Code::InvalidArgument, error.to_string())
             }
         }
     }
@@ -228,9 +230,12 @@ mod tests {
     use async_compression::tokio::write::{GzipEncoder, Lz4Encoder, ZlibEncoder, ZstdEncoder};
     use async_compression::zstd::CParameter;
     use async_compression::Level;
+    use axum::http::header::CONTENT_TYPE;
     use axum::middleware::from_fn_with_state;
     use axum::routing::post;
     use axum::Router;
+    use otlp_protos::google::rpc::Status;
+    use prost::Message as _;
     use tokio::io::{AsyncWrite, AsyncWriteExt as _};
     use tower::ServiceExt as _;
 
@@ -247,7 +252,8 @@ mod tests {
 
     /// Sends a request with `content_encoding` and `body` through the middleware, with a body limit of `limit`.
     ///
-    /// Returns the status, the response body, and what the handler saw, if it ran.
+    /// Returns the status, the response text, and what the handler saw, if it ran. The response text of a failure is
+    /// the message of its `google.rpc.Status`.
     async fn send(limit: usize, content_encoding: Option<&str>, body: Vec<u8>) -> (StatusCode, String, Option<Seen>) {
         let seen = Arc::new(std::sync::Mutex::new(None));
         let handler_seen = Arc::clone(&seen);
@@ -275,9 +281,17 @@ mod tests {
         }
         let response = router.oneshot(request.body(Body::from(body)).unwrap()).await.unwrap();
         let status = response.status();
+        let content_type = response.headers().get(CONTENT_TYPE).cloned();
         let body = response.into_body().collect().await.unwrap().to_bytes();
         let seen = seen.lock().unwrap().take();
-        (status, String::from_utf8_lossy(&body).into_owned(), seen)
+        if status.is_success() {
+            return (status, String::from_utf8_lossy(&body).into_owned(), seen);
+        }
+
+        assert_eq!(content_type.unwrap(), BodyEncoding::Protobuf.content_type());
+        let failure = Status::decode(body).expect("body should be a status");
+        assert_eq!(failure.code, i32::from(Code::InvalidArgument));
+        (status, failure.message, seen)
     }
 
     /// Asserts that a body with `content_encoding` decodes to `expected`, and that the handler sees no encoding.

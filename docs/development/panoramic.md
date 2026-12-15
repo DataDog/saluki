@@ -764,10 +764,10 @@ with an earlier step, such as `log_contains` or `port_listening`. `http_request`
 endpoint with `tls: true`, because its client does not trust a test certificate.
 
 `test/integration/cases/otlp-rcv-http` is an example. It sends the same requests to the OTLP/HTTP receivers of ADP and
-the Agent, and each ADP step has a `known` entry for a difference that an issue tracks. Its request bodies are files
+the Agent, and an ADP step has a `known` entry for a difference that an issue tracks. Its request bodies are files
 in `bodies/`, which `make generate-correctness-fixtures` writes. See [Static fixtures](./testing.md#static-fixtures).
 
-This example sends an OTLP payload and checks for an empty protobuf reply:
+This example sends an OTLP JSON payload and checks for the reply that the Agent gives:
 
 ```yaml
 - step: http_request
@@ -776,19 +776,22 @@ This example sends an OTLP payload and checks for an empty protobuf reply:
   request:
     method: POST
     path: /v1/metrics
-    headers: {Content-Type: application/x-protobuf, Accept-Encoding: gzip}
-    body: {file: bodies/metrics_protobuf.pb}
+    headers: {Content-Type: application/json}
+    body: {file: bodies/metrics_json.json}
   expect:
     status: 200
-    headers: {content-type: application/x-protobuf, content-encoding: null}
-    body: {base64: CgA=}
+    headers: {content-type: application/json}
+    body: {text: '{"partialSuccess":{}}'}
   known:
-    gap: gap/otlp-http-response-format
-    issue: 3482
-    reason: ADP answers a plain-text OK instead of an empty ExportMetricsServiceResponse.
+    gap: gap/otlp-http-content-type
+    issue: 3480
+    reason: >-
+      ADP ignores the content type and decodes every body as protobuf, so it fails a JSON body with status 400 and a
+      protobuf status. The Agent decodes the JSON.
     expect:
-      headers: {content-type: "text/plain; charset=utf-8"}
-      body: {text: OK}
+      status: 400
+      headers: {content-type: application/x-protobuf}
+      body_contains: {text: "The request body is not valid protobuf"}
   timeout: 10s
 ```
 
