@@ -91,6 +91,7 @@ impl StepFactory for IntakeHasMetricFactory {
             fields.tags_match,
             fields.metric_type,
             fields.value,
+            Vec::new(),
         )?;
         Ok(Box::new(IntakeHasMetric {
             on: fields.on,

@@ -23,6 +23,8 @@ pub enum Mismatch {
     Tags,
     Type,
     Value,
+    /// The context meets every other criterion, but holds a tag with an absent key.
+    AbsentTagKeys,
 }
 
 /// Name prefixes of the series that the Agent's kubelet and containerd checks emit. These checks tag the containers
@@ -34,6 +36,9 @@ const AGENT_CHECK_PREFIXES: [&str; 2] = ["kubernetes.", "containerd."];
 ///
 /// Contexts are never combined: a criterion met by one context and another met by a second do not add up. Criteria
 /// without a name are met by a context of any name, so they must name at least one tag.
+///
+/// Absent tag keys apply to every context that meets the other criteria, not to one: one such context without the key
+/// shows nothing when another one holds it.
 #[derive(Clone, Debug)]
 pub struct MetricCriteria {
     name: Option<String>,
@@ -42,9 +47,12 @@ pub struct MetricCriteria {
     tags_match: TagMatch,
     metric_type: Option<MetricType>,
     value: Option<f64>,
+    /// Tag keys that no context that meets the other criteria may hold, sorted and deduplicated.
+    absent_tag_keys: Vec<String>,
 }
 
-/// [`MetricCriteria`] as a case writes them, as a map of `name`, `tags`, `tags_match`, `metric_type` and `value`.
+/// [`MetricCriteria`] as a case writes them, as a map of `name`, `tags`, `tags_match`, `metric_type`, `value` and
+/// `absent_tag_keys`.
 ///
 /// A tag may hold references to the endpoint or the identity of a participant, which the step fills in when it runs.
 /// Until then, `criteria` holds the tags as written.
@@ -69,6 +77,8 @@ struct CriteriaFields {
     metric_type: Option<MetricType>,
     #[serde(default)]
     value: Option<f64>,
+    #[serde(default)]
+    absent_tag_keys: Vec<String>,
 }
 
 impl TryFrom<CriteriaFields> for WrittenCriteria {
@@ -81,6 +91,7 @@ impl TryFrom<CriteriaFields> for WrittenCriteria {
             fields.tags_match,
             fields.metric_type,
             fields.value,
+            fields.absent_tag_keys,
         )?;
         Ok(Self {
             criteria,
@@ -103,15 +114,16 @@ impl WrittenCriteria {
 }
 
 impl MetricCriteria {
-    /// Creates the criteria. Expected tags are sorted and deduplicated like observed ones.
+    /// Creates the criteria. Expected tags and absent tag keys are sorted and deduplicated.
     ///
     /// # Errors
     ///
-    /// If `value` is combined with a sketch `metric_type`, which no observed metric can match, or if criteria without a
-    /// name hold no tags, which any context would meet, an error is returned.
+    /// An error is returned if `value` is combined with a sketch `metric_type`, which no observed metric can match, if
+    /// criteria without a name hold no tags, which any context would meet, or if an absent tag key is empty, holds a
+    /// colon, or is the key of an expected tag.
     pub fn new(
         name: Option<String>, mut tags: Vec<String>, tags_match: TagMatch, metric_type: Option<MetricType>,
-        value: Option<f64>,
+        value: Option<f64>, mut absent_tag_keys: Vec<String>,
     ) -> Result<Self, String> {
         if value.is_some() && metric_type == Some(MetricType::Sketch) {
             let label = name
@@ -125,15 +137,32 @@ impl MetricCriteria {
         if name.is_none() && tags.is_empty() {
             return Err("a criterion without a `name` needs `tags`: any metric would meet it".to_string());
         }
+        for key in &absent_tag_keys {
+            if key.is_empty() || key.contains(':') {
+                return Err(format!(
+                    "`absent_tag_keys` holds `{}`: write a tag key alone, such as `pod`",
+                    key
+                ));
+            }
+            if let Some(tag) = tags.iter().find(|tag| tag_key(tag) == key) {
+                return Err(format!(
+                    "`absent_tag_keys` holds `{}`, but `tags` expects `{}`: no metric can meet both",
+                    key, tag
+                ));
+            }
+        }
 
         tags.sort_unstable();
         tags.dedup();
+        absent_tag_keys.sort_unstable();
+        absent_tag_keys.dedup();
         Ok(Self {
             name,
             tags,
             tags_match,
             metric_type,
             value,
+            absent_tag_keys,
         })
     }
 
@@ -154,10 +183,25 @@ impl MetricCriteria {
         Self { tags, ..self.clone() }
     }
 
-    /// Returns whether one context in `metrics` has the expected name, if the criteria set one, and meets every other
-    /// criterion.
+    /// Returns whether one context in `metrics` meets every criterion, and no context that meets the others holds an
+    /// absent tag key. Only contexts with the expected name count, if the criteria set one.
     pub fn is_met_by(&self, metrics: &NormalizedMetrics) -> bool {
-        self.candidates(metrics).any(|metric| self.mismatch(metric).is_none())
+        let mut met = false;
+        for metric in self.candidates(metrics) {
+            match self.mismatch(metric) {
+                None => met = true,
+                Some(Mismatch::AbsentTagKeys) => return false,
+                Some(_) => {}
+            }
+        }
+        met
+    }
+
+    /// Returns the contexts in `metrics` that meet every criterion but the absent tag keys, and hold one of these keys.
+    pub fn holding_absent_keys<'a>(&self, metrics: &'a NormalizedMetrics) -> Vec<&'a NormalizedMetric> {
+        self.candidates(metrics)
+            .filter(|metric| self.mismatch(metric) == Some(Mismatch::AbsentTagKeys))
+            .collect()
     }
 
     /// Returns the contexts in `metrics` that can meet the criteria: those with the expected name, if the criteria set
@@ -175,7 +219,8 @@ impl MetricCriteria {
         })
     }
 
-    /// Returns the first criterion `metric` fails, checking tags, then type, then value. The name isn't checked.
+    /// Returns the first criterion `metric` fails, checking tags, then type, then value, then absent tag keys. The name
+    /// isn't checked.
     pub fn mismatch(&self, metric: &NormalizedMetric) -> Option<Mismatch> {
         let observed_tags = metric.context().tags();
         let tags_hold = match self.tags_match {
@@ -197,7 +242,20 @@ impl MetricCriteria {
             return Some(Mismatch::Value);
         }
 
+        if self.absent_tags(metric).next().is_some() {
+            return Some(Mismatch::AbsentTagKeys);
+        }
+
         None
+    }
+
+    /// Returns the tags of `metric` whose key is an absent tag key.
+    fn absent_tags<'a>(&'a self, metric: &'a NormalizedMetric) -> impl Iterator<Item = &'a String> {
+        metric
+            .context()
+            .tags()
+            .iter()
+            .filter(|tag| self.absent_tag_keys.iter().any(|key| key == tag_key(tag)))
     }
 
     /// Explains how `metric` fails `mismatch`.
@@ -232,11 +290,15 @@ impl MetricCriteria {
                 self.metric_type.map(|t| t.to_string()).unwrap_or_default()
             ),
             Mismatch::Value => format!("value: expected {}", self.value.unwrap_or_default()),
+            Mismatch::AbsentTagKeys => format!(
+                "absent_tag_keys: holds [{}]",
+                self.absent_tags(metric).cloned().collect::<Vec<_>>().join(", ")
+            ),
         }
     }
 
-    /// Writes the criteria as `name=..., metric_type=..., value=..., tags=[..], tags_match=...`, leaving out the name
-    /// if they set none.
+    /// Writes the criteria as `name=..., metric_type=..., value=..., tags=[..], tags_match=..., absent_tag_keys=[..]`,
+    /// leaving out the name if they set none, and the absent tag keys if they set none.
     pub fn describe(&self) -> String {
         let mut parts = Vec::new();
         if let Some(name) = &self.name {
@@ -259,8 +321,16 @@ impl MetricCriteria {
             }
             .to_string(),
         );
+        if !self.absent_tag_keys.is_empty() {
+            parts.push(format!("absent_tag_keys=[{}]", self.absent_tag_keys.join(", ")));
+        }
         parts.join(", ")
     }
+}
+
+/// Returns the key of `tag`: the part before the first colon, or the whole tag if it holds none.
+pub fn tag_key(tag: &str) -> &str {
+    tag.split_once(':').map_or(tag, |(key, _)| key)
 }
 
 /// Returns whether `observed` equals `expected`, read as a value of the observed type.
@@ -302,6 +372,7 @@ mod tests {
             tags_match,
             metric_type,
             value,
+            Vec::new(),
         )
         .expect("criteria should build")
     }
@@ -419,6 +490,7 @@ mod tests {
                 TagMatch::Subset,
                 metric_type,
                 value,
+                Vec::new(),
             )
         };
         let Err(error) = build(Some(MetricType::Sketch), Some(1.0)) else {
@@ -447,6 +519,7 @@ mod tests {
                 TagMatch::Subset,
                 None,
                 None,
+                Vec::new(),
             )
         };
 
@@ -459,6 +532,94 @@ mod tests {
             panic!("criteria without a name or tags should be rejected");
         };
         assert!(error.contains("without a `name` needs `tags`"), "{}", error);
+    }
+
+    fn without(name: Option<&str>, tags: &[&str], value: Option<f64>, keys: &[&str]) -> Result<MetricCriteria, String> {
+        MetricCriteria::new(
+            name.map(str::to_string),
+            tags.iter().map(|t| t.to_string()).collect(),
+            TagMatch::Subset,
+            None,
+            value,
+            keys.iter().map(|k| k.to_string()).collect(),
+        )
+    }
+
+    #[test]
+    fn every_context_that_meets_the_rest_must_lack_the_absent_keys() {
+        let filtered = normalized(&[
+            metric("m", &["env:prod"], &[gauge(1.0)]),
+            metric("m", &["env:staging", "version:v1"], &[gauge(1.0)]),
+        ]);
+        let unfiltered = normalized(&[
+            metric("m", &["env:prod"], &[gauge(1.0)]),
+            metric("m", &["env:staging", "pod:pod-a"], &[gauge(1.0)]),
+        ]);
+        let no_pod = without(Some("m"), &[], None, &["pod"]).expect("criteria should build");
+
+        assert!(no_pod.is_met_by(&filtered));
+        // One context without the key does not hide another that holds it.
+        assert!(!no_pod.is_met_by(&unfiltered));
+        assert_eq!(no_pod.holding_absent_keys(&unfiltered).len(), 1);
+        // A key that only some contexts hold is not a match on the key alone.
+        assert!(!without(Some("m"), &[], None, &["env"]).unwrap().is_met_by(&filtered));
+
+        // Absence alone does not meet the criteria: a context must meet the rest.
+        assert!(!no_pod.is_met_by(&normalized(&[])));
+        assert!(!no_pod.is_met_by(&normalized(&[metric("other", &[], &[gauge(1.0)])])));
+    }
+
+    #[test]
+    fn a_context_that_fails_another_criterion_may_hold_an_absent_key() {
+        let observed = normalized(&[
+            metric("m", &["env:prod"], &[gauge(1.0)]),
+            metric("m", &["env:staging", "pod:pod-a"], &[gauge(2.0)]),
+        ]);
+
+        assert!(without(Some("m"), &[], Some(1.0), &["pod"])
+            .unwrap()
+            .is_met_by(&observed));
+        assert!(without(Some("m"), &["env:prod"], None, &["pod"])
+            .unwrap()
+            .is_met_by(&observed));
+        assert!(!without(Some("m"), &[], Some(2.0), &["pod"])
+            .unwrap()
+            .is_met_by(&observed));
+
+        // Without a name, a context of any name that holds the tags counts.
+        let any_name = without(None, &["env:staging"], None, &["pod"]).unwrap();
+        assert!(!any_name.is_met_by(&observed));
+    }
+
+    #[test]
+    fn absent_keys_are_described_and_their_tags_listed() {
+        let observed = normalized(&[metric("m", &["env:prod", "pod:pod-a", "pod:pod-b"], &[gauge(1.0)])]);
+        let criteria = without(Some("m"), &["env:prod"], None, &["pod", "pod", "kube_container_name"]).unwrap();
+
+        assert_eq!(
+            criteria.describe(),
+            "name=m, tags=[env:prod], tags_match=subset, absent_tag_keys=[kube_container_name, pod]"
+        );
+        let metric = &observed.metrics()[0];
+        assert_eq!(criteria.mismatch(metric), Some(Mismatch::AbsentTagKeys));
+        assert_eq!(
+            criteria.describe_mismatch(Mismatch::AbsentTagKeys, metric),
+            "absent_tag_keys: holds [pod:pod-a, pod:pod-b]"
+        );
+    }
+
+    #[test]
+    fn absent_keys_that_are_not_keys_or_contradict_the_tags_are_rejected() {
+        for (tags, key, expected) in [
+            (&[][..], "pod:pod-a", "write a tag key alone"),
+            (&[][..], "", "write a tag key alone"),
+            (&["pod:pod-a"][..], "pod", "but `tags` expects `pod:pod-a`"),
+        ] {
+            let Err(error) = without(Some("m"), tags, None, &[key]) else {
+                panic!("`{}` should be rejected", key);
+            };
+            assert!(error.contains(expected), "{}", error);
+        }
     }
 
     #[test]
@@ -479,5 +640,12 @@ mod tests {
             ["container_id:abc", "kube_container_name:load"]
         );
         assert_eq!(written.criteria.name(), None);
+
+        let written: WrittenCriteria =
+            serde_saphyr::from_str("{name: m, absent_tag_keys: [pod]}").expect("criteria should parse");
+        assert_eq!(
+            written.criteria.describe(),
+            "name=m, tags_match=subset, absent_tag_keys=[pod]"
+        );
     }
 }

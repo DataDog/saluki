@@ -912,7 +912,8 @@ difference:
   optionally `tags`, `tags_match`, `metric_type` and `value`. See
   [Checking a metric at the intake](#checking-a-metric-at-the-intake). A criterion without a `name` needs `tags`, and
   a series of any name can meet it. See
-  [Check a tag when the names are random](#check-a-tag-when-the-names-are-random).
+  [Check a tag when the names are random](#check-a-tag-when-the-names-are-random). A criterion can also set
+  `absent_tag_keys`. See [Check that a tag is absent](#check-that-a-tag-is-absent).
 
 For traces, set expectations under `traces`:
 
@@ -983,6 +984,36 @@ the step is an error. `dsd-origin-detection-matrix-legacy-high-cardinality` chec
 ```
 
 :::
+
+#### Check that a tag is absent
+
+If both sides ignore a setting that removes a tag, they agree. `absent_tag_keys` lists the tag keys that a criterion
+forbids. It applies to every series of the side that meets the other fields of the criterion, not to one series. Random
+load tags some series without the key, so one series without it shows nothing. One series of the side must still meet
+the other fields, so an empty side fails. A key is the part of a tag before the first colon. Write it without a colon,
+and don't name it in `tags` too.
+
+`test/correctness/cases/dsd-origin-detection-matrix-legacy` checks that a metric with the `dd.internal.card:none` tag
+gets no origin tags. Its probe sends `card_none.tag` with that tag, and `card_none.field` with the `|card:none` field,
+which legacy origin detection ignores. The tag of the probe's container on `card_none.field` shows that the probe's
+socket credentials resolve, so the absence on `card_none.tag` comes from the tag, not from a failed lookup:
+
+```yaml
+- step: compare
+  telemetry: metrics
+  comparison: intake-adp
+  baseline: intake-agent
+  metrics:
+    series:
+      - name: card_none.tag
+        tags: [probe:card-none-tag]
+        absent_tag_keys: [kube_container_name, kube_namespace, image_name]
+      - {name: card_none.field, tags: [probe:card-none-field, kube_container_name:probe]}
+```
+
+If a side holds a series that meets the rest of a criterion and holds an absent key, the failure lists such series
+and their tags with that key. `intake_has_metric` has no `absent_tag_keys`: it passes on the first poll that meets
+its criteria, so a series that arrives later could hold the key.
 
 #### Check span tags at each intake
 
