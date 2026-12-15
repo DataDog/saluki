@@ -55,7 +55,11 @@ impl MetricsOptions {
         if self.min_series.is_none() && self.series.is_empty() {
             return Err("'metrics' sets no expectation: set 'min_series' or 'series'".to_string());
         }
-        if let Some(absent) = self.absent.iter().find(|absent| is_internal_telemetry_name(absent.text())) {
+        if let Some(absent) = self
+            .absent
+            .iter()
+            .find(|absent| is_internal_telemetry_name(absent.text()))
+        {
             return Err(format!(
                 "'absent' names '{}', which the internal-name filter removes before the check: no side could hold it",
                 absent.text()
