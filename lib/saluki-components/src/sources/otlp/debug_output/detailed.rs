@@ -32,7 +32,6 @@ use otlp_protos::opentelemetry::proto::trace::v1::{
     ResourceSpans, ScopeSpans, Span, Status,
 };
 
-use super::Escaped;
 use crate::common::otlp::traces::transform::bytes_to_hex_lowercase;
 
 /// The most bytes of a byte value that are written as hex.
@@ -151,12 +150,36 @@ impl<'a> Detail<'a> {
     }
 }
 
-/// A string in quotes, with its control characters escaped.
+/// A string in quotes, escaped so that one string can't pass for the syntax around it or for several strings.
+///
+/// The quote and the backslash are escaped along with the control characters and the line separators. A string that
+/// holds a backslash and an `n` therefore reads differently from one that holds a newline, and a string can't close
+/// its own quote early.
 struct Quoted<'a>(&'a str);
 
 impl Display for Quoted<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "\"{}\"", Escaped(self.0))
+        write!(formatter, "{:?}", self.0)
+    }
+}
+
+/// An attribute key: written as is when it's plain, and quoted otherwise.
+///
+/// A key sits in the middle of the `key=value` syntax, so one that holds a separator, a bracket, a quote, a backslash,
+/// whitespace or a control character is quoted. Without that, the key `a=1, b` with the value `2` would read as the two
+/// pairs `a=1` and `b=2`.
+struct Key<'a>(&'a str);
+
+impl Display for Key<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let is_plain = |c: char| {
+            !c.is_whitespace() && !c.is_control() && !matches!(c, '=' | ',' | '{' | '}' | '[' | ']' | '"' | '\\')
+        };
+        if !self.0.is_empty() && self.0.chars().all(is_plain) {
+            formatter.write_str(self.0)
+        } else {
+            write!(formatter, "{}", Quoted(self.0))
+        }
     }
 }
 
@@ -185,7 +208,7 @@ impl<T: fmt::Debug> Display for Maybe<T> {
     }
 }
 
-/// A list of strings, quoted and escaped.
+/// A list of strings, each quoted and escaped.
 struct Strings<'a>(&'a [String]);
 
 impl Display for Strings<'_> {
@@ -207,7 +230,7 @@ struct Pair<'a>(&'a KeyValue);
 impl Display for Pair<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let KeyValue { key, value } = self.0;
-        write!(formatter, "{}={}", Escaped(key), Value(value.as_ref()))
+        write!(formatter, "{}={}", Key(key), Value(value.as_ref()))
     }
 }
 
@@ -1135,6 +1158,22 @@ mod tests {
             (any(string_value("1")), "\"1\""),
             (any(string_value("")), "\"\""),
             (any(string_value("a\nb")), "\"a\\nb\""),
+            // A quote, a backslash or a line separator in a string can't be mistaken for the syntax around it.
+            (any(string_value("a\"b")), "\"a\\\"b\""),
+            (any(string_value("a\\nb")), "\"a\\\\nb\""),
+            (any(string_value("a\u{2028}b")), "\"a\\u{2028}b\""),
+            (any(string_value("a\", \"b")), "\"a\\\", \\\"b\""),
+            (
+                any(array(vec![
+                    AnyValue {
+                        value: Some(string_value("a")),
+                    },
+                    AnyValue {
+                        value: Some(string_value("b")),
+                    },
+                ])),
+                "[\"a\", \"b\"]",
+            ),
             (any(AnyValueKind::BoolValue(false)), "false"),
             (any(AnyValueKind::IntValue(-5)), "-5"),
             (any(AnyValueKind::DoubleValue(1.0)), "1.0"),
@@ -1177,6 +1216,19 @@ mod tests {
                 })),
                 "{a=01, b=[true]}",
             ),
+            // A key that holds the separators is quoted, so it can't pass for several pairs.
+            (
+                any(AnyValueKind::KvlistValue(KeyValueList {
+                    values: vec![kv("a=1, b", AnyValueKind::IntValue(2))],
+                })),
+                "{\"a=1, b\"=2}",
+            ),
+            (
+                any(AnyValueKind::KvlistValue(KeyValueList {
+                    values: vec![kv("a", AnyValueKind::IntValue(1)), kv("b", AnyValueKind::IntValue(2))],
+                })),
+                "{a=1, b=2}",
+            ),
         ];
 
         for (value, expected) in cases {
@@ -1194,7 +1246,32 @@ mod tests {
         let mut output = String::new();
         write_span(&mut Detail::new(&mut output), &span).unwrap();
 
-        assert_has_lines(&output, &["name: \"a\\nspans[9]:\"", "k\\nz=\"v\""]);
+        assert_has_lines(&output, &["name: \"a\\nspans[9]:\"", "\"k\\nz\"=\"v\""]);
+    }
+
+    #[test]
+    fn a_key_is_quoted_only_when_it_holds_syntax_or_unprintable_characters() {
+        let cases = [
+            ("http.request-method_1", "http.request-method_1=1"),
+            ("ünï", "ünï=1"),
+            ("", "\"\"=1"),
+            ("a=b", "\"a=b\"=1"),
+            ("a,b", "\"a,b\"=1"),
+            ("a b", "\"a b\"=1"),
+            ("a{b", "\"a{b\"=1"),
+            ("a}b", "\"a}b\"=1"),
+            ("a[b", "\"a[b\"=1"),
+            ("a]b", "\"a]b\"=1"),
+            ("a\"b", "\"a\\\"b\"=1"),
+            ("a\\b", "\"a\\\\b\"=1"),
+            ("a\tb", "\"a\\tb\"=1"),
+            ("a\u{2028}b", "\"a\\u{2028}b\"=1"),
+        ];
+
+        for (key, expected) in cases {
+            let attribute = kv(key, AnyValueKind::IntValue(1));
+            assert_eq!(Pair(&attribute).to_string(), expected, "key {key:?}");
+        }
     }
 
     #[test]
