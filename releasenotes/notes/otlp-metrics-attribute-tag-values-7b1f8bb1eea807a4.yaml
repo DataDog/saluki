@@ -1,0 +1,9 @@
+---
+fixes:
+  - |
+    OTLP metrics now turn every data point attribute, instrumentation scope attribute and, with
+    ``resource_attributes_as_tags``, resource attribute into a tag, with the value written as the Datadog Agent
+    writes it. Doubles use the shortest round-trip form, with an exponent below 1e-6 and from 1e21, such as
+    ``1e-7``, and ``NaN``, ``Infinity`` and ``-Infinity``. Arrays and maps become JSON, bytes become base64,
+    and an attribute with no value becomes ``n/a``. Arrays, maps, bytes, unset values and non-string scope
+    attributes were dropped before, so points that differ only in such an attribute are now separate series.

@@ -9,6 +9,7 @@ use saluki_core::data_model::tags::{SharedTagSet, TagSet};
 
 use crate::common::otlp::source::extract_serverless_tags_from_resource_attributes;
 use crate::common::otlp::util::extract_container_tags_from_resource_attributes;
+use crate::common::otlp::value::otlp_value_as_string;
 
 pub mod translator;
 
@@ -17,10 +18,8 @@ pub mod translator;
 pub enum ResourceAttributeTagMode {
     /// Add only recognized mappings (semantic-convention, Kubernetes, Datadog, and container).
     Mapped,
-    /// Add recognized mappings plus every scalar attribute under its original key.
-    ///
-    /// Strings, booleans, integers, and floating-point values are supported; bytes, arrays, and
-    /// key-value lists are omitted.
+    /// Add recognized mappings plus every attribute under its original key, its value written as the Agent's
+    /// `pcommon.Value.AsString` writes it.
     All,
 }
 
@@ -222,13 +221,10 @@ fn repeated_tags_from_attributes(attributes: &[otlp_common::KeyValue], mode: Res
         }
 
         if mode == ResourceAttributeTagMode::All {
-            if let Some(value) = value {
-                if let Some(value) = raw_tag_value(value) {
-                    // Empty values render as `n/a`, matching the Agent's `FormatKeyValueTag`.
-                    let value = if value.is_empty() { "n/a" } else { value.as_str() };
-                    tags.insert_tag(format!("{}:{}", kv.key, value));
-                }
-            }
+            let value = otlp_value_as_string(value);
+            // Empty values, including unset ones, render as `n/a`, matching the Agent's `FormatKeyValueTag`.
+            let value = if value.is_empty() { "n/a" } else { value.as_ref() };
+            tags.insert_tag(format!("{}:{}", kv.key, value));
         }
     }
 
@@ -277,7 +273,7 @@ impl RepeatedTags {
 /// Returns the highest-priority non-empty process identifier tag.
 ///
 /// Process IDs and owners participate in origin detection but are not metric tags. When configured to add every
-/// scalar resource attribute, [`ResourceAttributeTagMode::All`] still adds their raw attributes by design.
+/// resource attribute, [`ResourceAttributeTagMode::All`] still adds their raw attributes by design.
 fn process_identifier_tag(attributes: &[otlp_common::KeyValue]) -> Option<String> {
     [
         PROCESS_EXECUTABLE_NAME,
@@ -298,19 +294,6 @@ fn process_identifier_tag(attributes: &[otlp_common::KeyValue]) -> Option<String
             }
         })
     })
-}
-
-/// Renders a scalar attribute value as a tag value string.
-///
-/// Bytes, arrays, and key-value lists return `None` and are not converted to tags.
-fn raw_tag_value(value: &Value) -> Option<String> {
-    match value {
-        Value::StringValue(value) => Some(value.clone()),
-        Value::BoolValue(value) => Some(value.to_string()),
-        Value::IntValue(value) => Some(value.to_string()),
-        Value::DoubleValue(value) => Some(value.to_string()),
-        _ => None,
-    }
 }
 
 pub(super) fn origin_id_from_attributes(attributes: &[otlp_common::KeyValue]) -> Option<String> {
@@ -481,9 +464,14 @@ mod tests {
         assert!(has(&tags, "custom.double:1.5"));
     }
 
-    #[test]
-    fn all_mode_skips_non_scalar_values() {
-        let attributes = vec![
+    fn string(value: &str) -> AnyValue {
+        AnyValue {
+            value: Some(Value::StringValue(value.to_string())),
+        }
+    }
+
+    fn unmapped_attributes_of_every_type() -> Vec<KeyValue> {
+        vec![
             attr("custom.bytes", Value::BytesValue(vec![1, 2, 3])),
             attr(
                 "custom.array",
@@ -493,9 +481,45 @@ mod tests {
                 "custom.kvlist",
                 Value::KvlistValue(otlp_common::KeyValueList { values: vec![] }),
             ),
-        ];
+            attr(
+                "custom.list",
+                Value::ArrayValue(otlp_common::ArrayValue {
+                    values: vec![string("a"), string("b")],
+                }),
+            ),
+            attr("custom.small", Value::DoubleValue(1e-7)),
+            KeyValue {
+                key: "custom.none".to_string(),
+                value: None,
+            },
+            KeyValue {
+                key: "custom.empty".to_string(),
+                value: Some(AnyValue { value: None }),
+            },
+        ]
+    }
 
-        let tags = tags_from_attributes(&attributes, ResourceAttributeTagMode::All);
+    #[test]
+    fn all_mode_writes_every_value_as_the_agent_does() {
+        let tags = tags_from_attributes(&unmapped_attributes_of_every_type(), ResourceAttributeTagMode::All);
+
+        assert_eq!(
+            tag_strings(&tags),
+            FastHashSet::from_iter([
+                "custom.bytes:AQID",
+                "custom.array:[]",
+                "custom.kvlist:{}",
+                r#"custom.list:["a","b"]"#,
+                "custom.small:1e-7",
+                "custom.none:n/a",
+                "custom.empty:n/a",
+            ])
+        );
+    }
+
+    #[test]
+    fn mapped_mode_skips_unmapped_attributes_of_every_type() {
+        let tags = tags_from_attributes(&unmapped_attributes_of_every_type(), ResourceAttributeTagMode::Mapped);
 
         assert!(tags.is_empty());
     }
