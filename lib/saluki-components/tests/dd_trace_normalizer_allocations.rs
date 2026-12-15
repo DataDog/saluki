@@ -8,6 +8,10 @@
 //! `lib/process-memory/tests/no_runtime_allocations.rs`. `libtest-mimic` handles the test runner arguments, so that
 //! cargo-nextest can list and run the test.
 
+use libtest_mimic::Arguments;
+#[cfg(not(target_os = "aix"))]
+use libtest_mimic::{Failed, Trial};
+
 #[cfg(not(target_os = "aix"))]
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
@@ -57,23 +61,20 @@ fn normalized_trace() -> saluki_core::data_model::event::trace::Trace {
 }
 
 fn main() {
-    let mut args = libtest_mimic::Arguments::from_args();
+    let mut args = Arguments::from_args();
     // With one thread, `libtest_mimic::run` runs the test on the main thread and starts no worker threads. Worker
     // threads allocate in the harness while dhat profiles.
     args.test_threads = Some(1);
     // `dhat` isn't a dependency on AIX, so the binary has no test there.
     #[cfg(not(target_os = "aix"))]
-    let trials = vec![libtest_mimic::Trial::test(
-        "normalizer_allocations",
-        normalizer_allocations,
-    )];
+    let trials = vec![Trial::test("normalizer_allocations", normalizer_allocations)];
     #[cfg(target_os = "aix")]
     let trials = Vec::new();
     libtest_mimic::run(&args, trials).exit();
 }
 
 #[cfg(not(target_os = "aix"))]
-fn normalizer_allocations() -> Result<(), libtest_mimic::Failed> {
+fn normalizer_allocations() -> Result<(), Failed> {
     use libdd_trace_normalization::normalizer_v1::{
         count_duplicate_span_ids, normalize_chunk_with, MalformedReason, NormalizeObserver, NormalizeOptions,
     };

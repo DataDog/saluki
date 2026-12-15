@@ -12,6 +12,9 @@
 
 #[cfg(not(target_os = "aix"))]
 use dhat::{HeapStats, Profiler};
+use libtest_mimic::Arguments;
+#[cfg(not(target_os = "aix"))]
+use libtest_mimic::{Failed, Trial};
 #[cfg(not(target_os = "aix"))]
 use process_memory::Querier;
 
@@ -20,13 +23,13 @@ use process_memory::Querier;
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
 fn main() {
-    let mut args = libtest_mimic::Arguments::from_args();
+    let mut args = Arguments::from_args();
     // With one thread, `libtest_mimic::run` runs the test on the main thread and starts no worker threads. Worker
     // threads allocate in the harness while dhat profiles.
     args.test_threads = Some(1);
     // `dhat` isn't a dependency on AIX, so the binary has no test there.
     #[cfg(not(target_os = "aix"))]
-    let trials = vec![libtest_mimic::Trial::test(
+    let trials = vec![Trial::test(
         "resident_set_size_does_not_allocate",
         resident_set_size_does_not_allocate,
     )];
@@ -36,7 +39,7 @@ fn main() {
 }
 
 #[cfg(not(target_os = "aix"))]
-fn resident_set_size_does_not_allocate() -> Result<(), libtest_mimic::Failed> {
+fn resident_set_size_does_not_allocate() -> Result<(), Failed> {
     // This test ensures that after initially creating `Querier`, calls to `resident_set_size` make no runtime
     // allocations.
     //
