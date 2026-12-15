@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["opentelemetry"]};
+window.SIDEBAR_ITEMS = {"mod":["google","opentelemetry"]};
