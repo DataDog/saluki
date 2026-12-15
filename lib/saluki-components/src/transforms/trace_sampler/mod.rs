@@ -537,6 +537,12 @@ impl TraceSampler {
             return SamplerOutcome::new(false, PRIORITY_AUTO_DROP, "", None, sampler_name, false);
         };
 
+        // The two modes below decide without counting the priority. The trace-agent still reports a zero
+        // `priority:none` count for the receiver tags of their traces.
+        if self.error_tracking_standalone || self.probabilistic_sampler_enabled {
+            self.priority_telemetry.register(&trace.payload);
+        }
+
         // ETS: only sample traces containing errors (including exception span events); skip all other samplers.
         // logic taken from: https://github.com/DataDog/datadog-agent/blob/be33ac1490c4a34602cbc65a211406b73ad6d00/pkg/trace/agent/agent.go#L1068
         if self.error_tracking_standalone {
@@ -3849,7 +3855,8 @@ mod tests {
     }
 
     /// The sampler counts the priority of each Datadog trace it samples under the receiver tags, as the trace-agent
-    /// counts `receiver.traces_priority`, except when the probabilistic sampler decides.
+    /// counts `receiver.traces_priority`. When the probabilistic sampler or Error Tracking standalone mode decides, only
+    /// a zero `priority:none` count is reported.
     #[test]
     fn sampled_traces_count_their_priority_under_receiver_tags() {
         let receiver = ReceiverMetadata {
@@ -3900,11 +3907,15 @@ mod tests {
             [(tags("1"), 1.0), (tags("2"), 1.0), (tags("none"), 2.0)]
         );
 
-        // The probabilistic sampler decides without reading the priority, so nothing counts.
-        let mut sampler = create_test_sampler();
-        let mut trace = with_receiver(create_test_trace(vec![create_test_span(1, 0)]), receiver);
-        trace.priority = Some(PRIORITY_AUTO_KEEP);
-        sampler.run_samplers(&mut trace);
-        assert!(traces_priority(&mut sampler).is_empty());
+        // The probabilistic sampler and Error Tracking standalone mode decide without reading the priority, so only
+        // the tags are reported, with a zero `priority:none` count.
+        for error_tracking_standalone in [false, true] {
+            let mut sampler = create_test_sampler();
+            sampler.error_tracking_standalone = error_tracking_standalone;
+            let mut trace = with_receiver(create_test_trace(vec![create_test_span(1, 0)]), receiver.clone());
+            trace.priority = Some(PRIORITY_AUTO_KEEP);
+            sampler.run_samplers(&mut trace);
+            assert_eq!(traces_priority(&mut sampler), [(tags("none"), 0.0)]);
+        }
     }
 }

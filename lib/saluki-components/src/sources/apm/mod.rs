@@ -43,7 +43,7 @@ use saluki_io::net::dns::resolve_host;
 use saluki_io::net::server::http::HttpServer;
 use saluki_io::net::{ConnectionAddress, ListenAddress};
 use saluki_metrics::static_metrics;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
 use tokio::{pin, select};
 use tracing::{debug, error, warn};
@@ -401,10 +401,21 @@ impl Source for Apm {
         // The dispatcher stops once the servers exit and drop the intake's senders, so that the traces of every
         // payload already accepted reach the pipeline. Thus, it has no timeout of its own, and is halted with the source
         // if the component's shutdown timeout expires.
+        //
+        // The receiver telemetry has its own worker, so that a blocked `metrics` output can't stall the traces. It
+        // reports its last window once the dispatcher stops, when every payload is counted.
         if let Some((traces_rx, telemetry)) = traces_rx {
+            let (dispatcher_done_tx, dispatcher_done_rx) = oneshot::channel();
             runtime::worker(
                 "traces_dispatcher",
-                dispatch_traces(traces_rx, telemetry, context.clone()),
+                dispatch_traces(traces_rx, dispatcher_done_tx, context.clone()),
+            )
+            .with_shutdown_timeout(Duration::MAX)
+            .needed()
+            .spawn();
+            runtime::worker(
+                "receiver_telemetry_dispatcher",
+                dispatch_receiver_telemetry_windows(telemetry, dispatcher_done_rx, context.clone()),
             )
             .with_shutdown_timeout(Duration::MAX)
             .needed()
@@ -456,39 +467,48 @@ impl Source for Apm {
     }
 }
 
-/// Dispatches the traces of each accepted payload on the `traces` output, and the receiver telemetry of each window on
-/// the `metrics` output, until every sender is gone.
+/// Dispatches the traces of each accepted payload on the `traces` output until every sender is gone.
+///
+/// Drops `_done` when it stops, which tells the receiver telemetry worker that every payload is counted.
 async fn dispatch_traces(
-    mut traces_rx: mpsc::Receiver<Vec<Trace>>, telemetry: Arc<ReceiverTelemetry>, context: SourceContext,
+    mut traces_rx: mpsc::Receiver<Vec<Trace>>, _done: oneshot::Sender<()>, context: SourceContext,
+) -> Result<(), GenericError> {
+    while let Some(traces) = traces_rx.recv().await {
+        let mut dispatcher = context
+            .dispatcher()
+            .buffered_named("traces")
+            .error_context("The traces output should exist.")?;
+        for trace in traces {
+            if let Err(error) = dispatcher.push(Event::Trace(trace)).await {
+                // The output is gone, so the rest of the payload would fail the same way: log once per payload.
+                error!(%error, "Failed to dispatch trace events.");
+                break;
+            }
+        }
+        if let Err(error) = dispatcher.flush().await {
+            error!(%error, "Failed to flush trace events.");
+        }
+    }
+    debug!("Traces dispatcher stopped.");
+    Ok(())
+}
+
+/// Dispatches the receiver telemetry of each window on the `metrics` output until the traces dispatcher stops.
+async fn dispatch_receiver_telemetry_windows(
+    telemetry: Arc<ReceiverTelemetry>, mut dispatcher_done: oneshot::Receiver<()>, context: SourceContext,
 ) -> Result<(), GenericError> {
     // A dispatch that blocks past a tick delays the next window rather than bursting short ones.
     let mut window = tokio::time::interval_at(tokio::time::Instant::now() + WINDOW, WINDOW);
     window.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         select! {
-            maybe_traces = traces_rx.recv() => {
-                let Some(traces) = maybe_traces else { break };
-                let mut dispatcher = context
-                    .dispatcher()
-                    .buffered_named("traces")
-                    .error_context("The traces output should exist.")?;
-                for trace in traces {
-                    if let Err(error) = dispatcher.push(Event::Trace(trace)).await {
-                        // The output is gone, so the rest of the payload would fail the same way: log once per payload.
-                        error!(%error, "Failed to dispatch trace events.");
-                        break;
-                    }
-                }
-                if let Err(error) = dispatcher.flush().await {
-                    error!(%error, "Failed to flush trace events.");
-                }
-            },
+            _ = &mut dispatcher_done => break,
             _ = window.tick() => dispatch_receiver_telemetry(&telemetry, &context).await?,
         }
     }
-    // The servers are gone, so the last window is complete.
+    // The servers and the traces dispatcher are gone, so the last window is complete.
     dispatch_receiver_telemetry(&telemetry, &context).await?;
-    debug!("Traces dispatcher stopped.");
+    debug!("Receiver telemetry dispatcher stopped.");
     Ok(())
 }
 

@@ -4,7 +4,7 @@
 //! samples each trace: the receiver tags of the payload, then a `priority` tag. The tag is the trace's sampling priority
 //! when it is between -10 and 10, or `none` when the trace has no priority. The trace-agent doesn't count a priority
 //! outside that range. It also doesn't count traces that the probabilistic sampler or Error Tracking standalone mode
-//! decides.
+//! decides, but it still reports their tag combinations with a zero `priority:none` count.
 //!
 //! As with the receiver and normalizer telemetry, counts accumulate for one window and are reported as rates over the
 //! window. Like the trace-agent, the `priority:none` count is reported for every tag combination, zero or not, and the
@@ -77,14 +77,29 @@ impl PriorityWindow {
     ///
     /// Traces without receiver tags, such as OTLP traces, don't count.
     pub(super) fn record(&mut self, payload: &PayloadFields, priority: Option<i32>) {
+        if let Some(counts) = self.counts_mut(payload) {
+            counts.record(priority);
+        }
+    }
+
+    /// Adds the tag combination of `payload` to the window without counting a trace.
+    ///
+    /// The trace-agent reports `priority:none` for every tag combination its receiver sees, so a trace whose priority
+    /// isn't counted still reports a zero `priority:none` count.
+    pub(super) fn register(&mut self, payload: &PayloadFields) {
+        self.counts_mut(payload);
+    }
+
+    /// Returns the counts of the tag combination of `payload`, or `None` if `payload` has no receiver tags.
+    fn counts_mut(&mut self, payload: &PayloadFields) -> Option<&mut PriorityCounts> {
         if payload.receiver().endpoint_version.is_empty() {
-            return;
+            return None;
         }
         let mut tags = TracerTags::from_payload(payload);
         if self.counts.len() >= MAX_TAG_KEYS && !self.counts.contains_key(&tags) {
             tags = TracerTags::default();
         }
-        self.counts.entry(tags).or_default().record(priority);
+        Some(self.counts.entry(tags).or_default())
     }
 
     /// Reports the window's counts as rates over the window, as DogStatsD flushes the trace-agent's counts, then
@@ -184,6 +199,9 @@ mod tests {
         window.record(&payload("v0.4", "cart"), None);
         // Without receiver tags, as an OTLP trace.
         window.record(&PayloadFields::default(), Some(1));
+        window.register(&PayloadFields::default());
+        // Seen, but without a counted priority.
+        window.register(&payload("v0.4", "search"));
 
         let rate = |value: f64| MetricValues::rate((TS, value), WINDOW);
         let tags = |service: &str, priority: &str| {
@@ -206,7 +224,8 @@ mod tests {
                 (name.clone(), tags("checkout", "1"), rate(2.0)),
                 (name.clone(), tags("checkout", "2"), rate(1.0)),
                 // As the trace-agent, `priority:none` is reported even when zero.
-                (name, tags("checkout", "none"), rate(0.0)),
+                (name.clone(), tags("checkout", "none"), rate(0.0)),
+                (name, tags("search", "none"), rate(0.0)),
             ]
         );
         assert!(window.take_window_events_at(TS).is_empty(), "the window resets");
