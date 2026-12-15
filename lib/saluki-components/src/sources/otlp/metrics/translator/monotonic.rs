@@ -76,14 +76,7 @@ impl OtlpMetricsTranslator {
                 }
 
                 if !is_first_point {
-                    self.record_metric_event(
-                        &point_dims,
-                        rate,
-                        dp.time_unix_nano,
-                        DataType::Gauge,
-                        &mut events,
-                        context,
-                    );
+                    self.record_metric_event(&point_dims, rate, dp.time_unix_nano, DataType::Gauge, &mut events);
                 }
                 continue;
             }
@@ -106,24 +99,10 @@ impl OtlpMetricsTranslator {
             }
 
             if !is_first_point {
-                self.record_metric_event(
-                    &point_dims,
-                    delta,
-                    dp.time_unix_nano,
-                    DataType::Count,
-                    &mut events,
-                    context,
-                );
+                self.record_metric_event(&point_dims, delta, dp.time_unix_nano, DataType::Count, &mut events);
             } else if i == 0 && self.should_consume_initial_value(dp.start_time_unix_nano, dp.time_unix_nano) {
                 // We only compute the first point in the timeseries if it is the first value in the datapoint slice.
-                self.record_metric_event(
-                    &point_dims,
-                    value,
-                    dp.time_unix_nano,
-                    DataType::Count,
-                    &mut events,
-                    context,
-                );
+                self.record_metric_event(&point_dims, value, dp.time_unix_nano, DataType::Count, &mut events);
             }
         }
         events

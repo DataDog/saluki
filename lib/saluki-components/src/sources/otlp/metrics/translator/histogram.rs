@@ -57,8 +57,8 @@ fn check_bucket_lengths(point_dims: &Dimensions, p: &OtlpHistogramDataPoint) -> 
 
 impl OtlpMetricsTranslator {
     fn get_sketch_buckets(
-        &mut self, context: &TranslationContext, point_dims: Dimensions, p: &OtlpHistogramDataPoint, delta: bool,
-        events: &mut Vec<Event>, hist_info: HistogramInfo, now: Instant,
+        &mut self, point_dims: Dimensions, p: &OtlpHistogramDataPoint, delta: bool, events: &mut Vec<Event>,
+        hist_info: HistogramInfo, now: Instant,
     ) -> Result<(), GenericError> {
         check_bucket_lengths(&point_dims, p)?;
 
@@ -189,14 +189,14 @@ impl OtlpMetricsTranslator {
             interval = infer_delta_interval(start_ts, ts);
         }
 
-        self.record_sketch_event(&point_dims, qa, ts, events, context, interval);
+        self.record_sketch_event(&point_dims, qa, ts, events, interval);
 
         Ok(())
     }
 
     fn get_legacy_buckets(
-        &mut self, context: &TranslationContext, point_dims: Dimensions, p: OtlpHistogramDataPoint, delta: bool,
-        events: &mut Vec<Event>, now: Instant,
+        &mut self, point_dims: Dimensions, p: OtlpHistogramDataPoint, delta: bool, events: &mut Vec<Event>,
+        now: Instant,
     ) -> Result<(), GenericError> {
         check_bucket_lengths(&point_dims, &p)?;
 
@@ -214,9 +214,9 @@ impl OtlpMetricsTranslator {
             let count = p.bucket_counts[idx];
             let (dx, ok) = self.prev_pts.diff(&bucket_dims, start_ts, ts, count as f64, now);
             if delta {
-                self.record_metric_event(&bucket_dims, count as f64, ts, DataType::Count, events, context);
+                self.record_metric_event(&bucket_dims, count as f64, ts, DataType::Count, events);
             } else if ok {
-                self.record_metric_event(&bucket_dims, dx, ts, DataType::Count, events, context);
+                self.record_metric_event(&bucket_dims, dx, ts, DataType::Count, events);
             }
         }
         Ok(())
@@ -310,23 +310,16 @@ impl OtlpMetricsTranslator {
             // Only proceed if both sum and count were processed correctly.
             if self.config.send_histogram_aggregations && hist_info.ok {
                 let ts = dp.time_unix_nano;
-                self.record_metric_event(
-                    &count_dims,
-                    hist_info.count as f64,
-                    ts,
-                    DataType::Count,
-                    &mut events,
-                    context,
-                );
+                self.record_metric_event(&count_dims, hist_info.count as f64, ts, DataType::Count, &mut events);
 
-                self.record_metric_event(&sum_dims, hist_info.sum, ts, DataType::Count, &mut events, context);
+                self.record_metric_event(&sum_dims, hist_info.sum, ts, DataType::Count, &mut events);
 
                 if delta {
                     if let Some(min) = dp.min {
-                        self.record_metric_event(&min_dims, min, ts, DataType::Gauge, &mut events, context);
+                        self.record_metric_event(&min_dims, min, ts, DataType::Gauge, &mut events);
                     }
                     if let Some(max) = dp.max {
-                        self.record_metric_event(&max_dims, max, ts, DataType::Gauge, &mut events, context);
+                        self.record_metric_event(&max_dims, max, ts, DataType::Gauge, &mut events);
                     }
                 }
             }
@@ -336,15 +329,13 @@ impl OtlpMetricsTranslator {
                     continue;
                 }
                 HistogramMode::Counters => {
-                    if let Err(e) = self.get_legacy_buckets(context, point_dims, dp, delta, &mut events, now) {
+                    if let Err(e) = self.get_legacy_buckets(point_dims, dp, delta, &mut events, now) {
                         warn!(error = %e, "Failed to convert histogram buckets to counters, dropping the buckets of the data point.");
                         self.translator_metrics.dropped_histogram_conversion().increment(1);
                     }
                 }
                 HistogramMode::Distributions => {
-                    if let Err(e) =
-                        self.get_sketch_buckets(context, point_dims, &dp, delta, &mut events, hist_info, now)
-                    {
+                    if let Err(e) = self.get_sketch_buckets(point_dims, &dp, delta, &mut events, hist_info, now) {
                         warn!(error = %e, "Failed to convert histogram buckets to sketch, dropping the sketch of the data point.");
                         self.translator_metrics.dropped_histogram_conversion().increment(1);
                     }
@@ -666,16 +657,11 @@ mod tests {
         let recorder = TestRecorder::default();
         let _recorder_guard = metrics::set_default_local_recorder(&recorder);
 
-        let metrics = Metrics::for_tests();
         let mut translator =
             OtlpMetricsTranslator::for_tests_with_translator_metrics(test_translator_metrics(&recorder));
         let dims = Dimensions {
             name: "metric.example".to_string(),
             ..Default::default()
-        };
-        let context = TranslationContext {
-            resource_attributes: &[],
-            metrics: &metrics,
         };
         let start_ts = translator.process_start_time_ns + 1;
         let mut events = Vec::new();
@@ -693,7 +679,6 @@ mod tests {
         };
         translator
             .get_sketch_buckets(
-                &context,
                 dims.clone(),
                 &seed,
                 false,
@@ -717,7 +702,6 @@ mod tests {
         };
         translator
             .get_sketch_buckets(
-                &context,
                 dims.clone(),
                 &point,
                 false,
@@ -754,7 +738,6 @@ mod tests {
         };
         translator
             .get_sketch_buckets(
-                &context,
                 dims,
                 &next,
                 false,

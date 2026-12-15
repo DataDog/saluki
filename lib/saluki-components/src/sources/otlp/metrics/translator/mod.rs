@@ -475,11 +475,8 @@ impl OtlpMetricsTranslator {
 
     /// Centralized helper to create a metric event and push it to the events vector.
     /// TODO: how do we handle timestamp, hostname, origin?
-    // TODO: remove the unused `_context` parameter of `record_metric_event` and `record_sketch_event`, and with it the
-    // `metrics` field of `TranslationContext`, which no code reads.
     fn record_metric_event(
         &mut self, dims: &Dimensions, value: f64, timestamp_ns: u64, data_type: DataType, events: &mut Vec<Event>,
-        _context: &TranslationContext,
     ) {
         match self
             .context_resolver
@@ -501,8 +498,7 @@ impl OtlpMetricsTranslator {
     }
 
     fn record_sketch_event(
-        &mut self, dims: &Dimensions, sketch: DDSketch, timestamp_ns: u64, events: &mut Vec<Event>,
-        _context: &TranslationContext, interval: i64,
+        &mut self, dims: &Dimensions, sketch: DDSketch, timestamp_ns: u64, events: &mut Vec<Event>, interval: i64,
     ) {
         match self
             .context_resolver
