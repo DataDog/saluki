@@ -614,18 +614,33 @@ fn execute_step(
     steps: &mut [CompiledOp], inboxes: &mut [Vec<Metric>], base_idx: StepIdx, rel_idx: StepIdx, timestamp_secs: u64,
     batch: &mut Vec<Metric>, emit: &mut impl FnMut(TargetIdx, Metric),
 ) {
-    match &mut steps[rel_idx] {
+    let (through_current, downstream) = steps.split_at_mut(rel_idx + 1);
+    let downstream_base = base_idx + rel_idx + 1;
+    match &mut through_current[rel_idx] {
         CompiledOp::Source { next } | CompiledOp::Merge { next } => {
             if let Some(next_idx) = *next {
                 move_batch(&mut inboxes[next_idx - base_idx], batch);
             }
         }
         CompiledOp::Tee { targets } => {
-            if let Some((&last, rest)) = targets.split_last() {
-                for &target in rest {
-                    inboxes[target - base_idx].extend(batch.iter().cloned());
+            // Skip targets whose immediate downstream step is a `DropAll` route filter (for example, an MRF
+            // failover branch while mirroring is disabled) so we avoid cloning the batch only to discard it.
+            let mut active = targets.iter().copied().filter(|&target| {
+                !matches!(
+                    downstream.get(target.saturating_sub(downstream_base)),
+                    Some(CompiledOp::RouteFilter {
+                        kernel: MetricAllowlistKernel::DropAll,
+                        ..
+                    })
+                )
+            });
+            if let Some(first) = active.next() {
+                let mut prev = first;
+                for target in active {
+                    inboxes[prev - base_idx].extend(batch.iter().cloned());
+                    prev = target;
                 }
-                move_batch(&mut inboxes[last - base_idx], batch);
+                move_batch(&mut inboxes[prev - base_idx], batch);
             }
         }
         CompiledOp::Map { kernel, next } => {
