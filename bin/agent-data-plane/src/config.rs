@@ -212,15 +212,16 @@ impl<'a> DataPlaneConfiguration<'a> {
     /// OTLP ingest.
     ///
     /// Like the Agent, ADP only accepts a signal whose pipeline it builds, and doesn't serve the others at all.
-    /// Metrics and traces follow `otlp_config.metrics.enabled` and `otlp_config.traces.enabled`. Logs also need the
-    /// logs agent, `logs_enabled`. A block can still disable every signal: for example, OTLP logs enabled without the
+    /// Metrics and traces follow `otlp_config.metrics.enabled` and `otlp_config.traces.enabled`. Traces also need
+    /// `apm_config.enabled` or `apm_config.error_tracking_standalone.enabled`. Logs also need the logs agent,
+    /// `logs_enabled`. A block can still disable every signal: for example, OTLP logs enabled without the
     /// logs agent block OTLP ingest, metrics and traces included. See [`OtlpBlock::LogsAgentDisabled`].
     pub const fn otlp_signals(&self) -> OtlpSignals {
         let otlp = &self.config.domains.otlp;
         OtlpSignals {
             metrics: otlp.receiver.metrics_enabled,
             logs: otlp.receiver.logs_enabled && self.config.control.logs_enabled,
-            traces: otlp.traces.enabled,
+            traces: otlp.traces.enabled && self.config.domains.traces.enabled(),
         }
     }
 
@@ -283,8 +284,11 @@ impl<'a> DataPlaneConfiguration<'a> {
     }
 
     /// Returns `true` if the APM source serves the trace intake endpoints itself.
+    ///
+    /// The intake feeds the traces pipeline, so it also needs `apm_config.enabled` or
+    /// `apm_config.error_tracking_standalone.enabled`.
     pub const fn native_trace_intake_enabled(&self) -> bool {
-        self.apm_enabled() && self.config.domains.apm.native_trace_intake
+        self.apm_enabled() && self.config.domains.apm.native_trace_intake && self.config.domains.traces.enabled()
     }
 
     /// Returns `true` if the traces pipeline is required.
@@ -895,6 +899,39 @@ mod tests {
                 "{row}"
             );
             assert_eq!(pipelines.contains(&Pipeline::Logs), internal(expected.logs), "{row}");
+        }
+    }
+
+    #[test]
+    fn traces_need_apm_or_error_tracking_standalone() {
+        // The native trace intake needs the experimental APM source. The OTLP row has OTLP ingest on and the native
+        // row has it off, so each row isolates one way into the traces pipeline.
+        for (ingest, otlp_on, native_intake) in [("OTLP", true, false), ("native intake", false, true)] {
+            for (apm_enabled, error_tracking_standalone) in [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let mut config = pipeline_configuration(true, false, otlp_on, Proxy::default());
+                config.control.apm = native_intake;
+                config.domains.apm.native_trace_intake = native_intake;
+                config.domains.traces.apm_enabled = apm_enabled;
+                config.domains.traces.error_tracking_standalone_enabled = error_tracking_standalone;
+                let dp = DataPlaneConfiguration::from_configuration(&config);
+                let otlp = OtlpPlan::without_loop_check(&dp);
+
+                let traces = apm_enabled || error_tracking_standalone;
+                let row = format!(
+                    "{ingest}, apm_config.enabled {apm_enabled}, error tracking standalone {error_tracking_standalone}"
+                );
+                assert_eq!(dp.traces_pipeline_required(&otlp), traces, "{row}");
+                assert_eq!(dp.traces_forwarder_required(&otlp), traces, "{row}");
+                assert_eq!(dp.native_trace_intake_enabled(), native_intake && traces, "{row}");
+                assert_eq!(otlp.routes().traces == OtlpRoute::Internal, otlp_on && traces, "{row}");
+                assert_eq!(dp.active_pipelines(&otlp).contains(&Pipeline::Traces), traces, "{row}");
+                // The other pipelines keep running.
+                assert!(dp.metrics_pipeline_required(&otlp), "{row}");
+                assert!(dp.active_pipelines(&otlp).contains(&Pipeline::Checks), "{row}");
+                assert_eq!(otlp.routes().metrics == OtlpRoute::Internal, otlp_on, "{row}");
+                assert_eq!(otlp.routes().logs == OtlpRoute::Internal, otlp_on, "{row}");
+            }
         }
     }
 

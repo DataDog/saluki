@@ -135,6 +135,11 @@ impl ApmMode {
 /// Resolved traces configuration.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Domain {
+    /// Whether `apm_config.enabled` (`DD_APM_ENABLED`) is set.
+    ///
+    /// Defaults to `true`. Use [`Domain::enabled`] to decide whether the traces pipeline runs.
+    pub apm_enabled: bool,
+
     /// Trace environment configured by `apm_config.env` (`DD_APM_ENV`).
     ///
     /// `None` when no input set the key. An explicit empty value is kept as `Some("")`, which is
@@ -346,6 +351,7 @@ impl Default for Domain {
     fn default() -> Self {
         Self {
             // Witnessed fields start as placeholders and are overwritten by Datadog `drive`.
+            apm_enabled: true,
             apm_env: None,
             env: None,
             compute_stats_by_span_kind: false,
@@ -384,6 +390,11 @@ impl Default for Domain {
 }
 
 impl Domain {
+    /// Returns `true` if traces are enabled: `apm_config.enabled` or Error Tracking Standalone is set.
+    pub const fn enabled(&self) -> bool {
+        self.apm_enabled || self.error_tracking_standalone_enabled
+    }
+
     /// Returns the span tags that become extra APM stats dimensions.
     ///
     /// Like the trace-agent, ADP honors `apm_config.span_derived_primary_tags` only when the process runs in the

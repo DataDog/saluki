@@ -288,6 +288,15 @@ inventory:
     pipelines: [traces]
     description: "Enable the APM rare-span sampler"
 
+  apm_config.enabled:
+    support: full
+    pipelines: [traces]
+    description: "Build the traces pipeline"
+    documentation: |-
+      When this key and `apm_config.error_tracking_standalone.enabled` are both false, ADP builds no
+      traces pipeline: it accepts no OTLP traces, serves no native trace intake, and sends no traces. Its
+      other pipelines are unaffected. Either key set to true builds the pipeline.
+
   apm_config.env:
     support: full
     pipelines: [traces]
@@ -4985,7 +4994,6 @@ excluded:
   apm_config.debugger_diagnostics_api_key: "ignored in initial audit 2026-04-23"
   apm_config.debugger_diagnostics_dd_url: "ignored in initial audit 2026-04-23"
   apm_config.debugger_logs_enabled_override: "2026-06-10 APM trace/profiling pipeline feature (comp/trace); ADP does not run the trace agent."
-  apm_config.enabled: "ignored in initial audit 2026-04-23"
   apm_config.install_id: "ignored in initial audit 2026-04-23"
   apm_config.install_time: "ignored in initial audit 2026-04-23"
   apm_config.install_type: "ignored in initial audit 2026-04-23"

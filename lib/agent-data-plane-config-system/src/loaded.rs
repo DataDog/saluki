@@ -697,6 +697,39 @@ mod tests {
     }
 
     #[test]
+    fn apm_enabled_reads_the_file_and_the_environment() {
+        // The environment beats the file, and an unset key keeps the schema default of `true`.
+        let _guard = test_env_lock();
+        let path = std::env::temp_dir().join(format!("adp_apm_enabled_{}.yaml", std::process::id()));
+        let cases = [
+            ("{}\n", None, true),
+            ("apm_config:\n  enabled: false\n", None, false),
+            ("apm_config:\n  enabled: true\n", None, true),
+            ("apm_config:\n  enabled: false\n", Some("true"), true),
+            ("apm_config:\n  enabled: true\n", Some("false"), false),
+            ("{}\n", Some("false"), false),
+        ];
+
+        for (file, env, expected) in cases {
+            std::fs::write(&path, file).unwrap();
+            match env {
+                Some(value) => std::env::set_var("DD_APM_ENABLED", value),
+                None => std::env::remove_var("DD_APM_ENABLED"),
+            }
+            let loaded =
+                block_on(LoadedConfiguration::load(&path, EnvPrecedence::AfterFile)).expect("local sources load");
+            std::env::remove_var("DD_APM_ENABLED");
+
+            assert_eq!(
+                loaded.local().domains.traces.apm_enabled,
+                expected,
+                "file {file:?}, DD_APM_ENABLED {env:?}"
+            );
+        }
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
     fn trace_env_environment_variables_reach_the_model() {
         // The trace environment picks its source by whether a key was configured. An empty variable is
         // unset, as in the Agent, so it must not block a lower-precedence source. Global tags reach

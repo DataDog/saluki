@@ -98,6 +98,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_APM_ENABLED"],
+        path: &["apm_config", "enabled"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
         env_vars: &["DD_APM_ENV"],
         path: &["apm_config", "env"],
         decode: EnvDecode::RawString,

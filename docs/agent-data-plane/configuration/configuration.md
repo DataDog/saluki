@@ -1491,6 +1491,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `apm_config.bucket_size_seconds`                                                           | APM stats bucket size in seconds                   |
 | `apm_config.compute_stats_by_span_kind`                                                    | Compute APM stats per span kind                    |
 | `apm_config.enable_rare_sampler`                                                           | Enable the APM rare-span sampler                   |
+| `apm_config.enabled`                                                                       | Build the traces pipeline                          |
 | `apm_config.env`                                                                           | Trace environment                                  |
 | `apm_config.error_tracking_standalone.enabled`                                             | Enable Error Tracking standalone                   |
 | `apm_config.errors_per_second`                                                             | APM error-span sampling rate (per sec)             |
@@ -1748,6 +1749,12 @@ The default is 10 seconds.
 The trace-agent stops on a value of `0` or less, and on a value above 9223372036, which overflows
 its duration. ADP logs a warning for these values and uses the default of 10 seconds instead. A
 value that doesn't fit in a signed 64-bit integer is clamped first, so it gets the same treatment.
+
+### `apm_config.enabled`
+
+When this key and `apm_config.error_tracking_standalone.enabled` are both false, ADP builds no
+traces pipeline: it accepts no OTLP traces, serves no native trace intake, and sends no traces. Its
+other pipelines are unaffected. Either key set to true builds the pipeline.
 
 ### `apm_config.receiver_port`
 

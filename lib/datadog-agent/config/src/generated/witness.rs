@@ -31,6 +31,7 @@ pub trait DatadogConfigWitness {
     fn consume_apm_config_decoders(&mut self, value: i64);
     fn consume_apm_config_enable_container_tags_buffer(&mut self, value: bool);
     fn consume_apm_config_enable_rare_sampler(&mut self, value: bool);
+    fn consume_apm_config_enabled(&mut self, value: bool);
     fn consume_apm_config_env(&mut self, value: String);
     fn consume_apm_config_error_tracking_standalone_enabled(&mut self, value: bool);
     fn consume_apm_config_errors_per_second(&mut self, value: f64);
@@ -359,6 +360,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_apm_config_decoders(config.apm_config.decoders.clone());
     consumer.consume_apm_config_enable_container_tags_buffer(config.apm_config.enable_container_tags_buffer.clone());
     consumer.consume_apm_config_enable_rare_sampler(config.apm_config.enable_rare_sampler.clone());
+    consumer.consume_apm_config_enabled(config.apm_config.enabled.clone());
     consumer.consume_apm_config_env(config.apm_config.env.clone());
     consumer.consume_apm_config_error_tracking_standalone_enabled(
         config.apm_config.error_tracking_standalone.enabled.clone(),
