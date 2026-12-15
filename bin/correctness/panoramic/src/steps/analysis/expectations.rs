@@ -13,11 +13,12 @@ use serde::{
     de::{self, value::MapAccessDeserializer},
     Deserialize, Deserializer,
 };
-use stele::Span;
+use serde_json::Value;
+use stele::{Log, Span};
 use tracing::error;
 
 use crate::steps::intake::metrics::NormalizedMetrics;
-use crate::steps::intake::MetricCriteria;
+use crate::steps::intake::{tag_key, MetricCriteria, Mismatch};
 
 /// What an unmet expectation calls the side that holds the baseline's data.
 pub(super) const BASELINE: &str = "baseline";
@@ -25,8 +26,8 @@ pub(super) const BASELINE: &str = "baseline";
 /// What an unmet expectation calls the side that holds the comparison's data.
 pub(super) const COMPARISON: &str = "comparison";
 
-/// The maximum number of series with the expected name, or span names of the expected service, that an unmet
-/// expectation lists.
+/// The maximum number of series with the expected name, tags with the key of an expected tag, span names of the
+/// expected service, or selected logs, that an unmet expectation lists.
 const MAX_LISTED: usize = 3;
 
 /// The maximum number of characters of a tag value that an unmet expectation shows.
@@ -42,7 +43,8 @@ pub struct MetricsExpectations {
     pub min_series: Option<NonZeroUsize>,
 
     /// Criteria that one series of each side must meet, one entry for each. A criterion names a metric, and it can add
-    /// tags, a type and a value, as `intake_has_metric` does.
+    /// tags, a type and a value, as `intake_has_metric` does. A criterion without a name sets tags, and a series of any
+    /// name can meet it. A criterion can also set absent tag keys, which no series that meets the rest of it may hold.
     pub series: Vec<MetricCriteria>,
 }
 
@@ -73,13 +75,35 @@ impl MetricsExpectations {
         }
 
         for (idx, criteria) in self.series.iter().enumerate() {
-            if !criteria.is_met_by(series) {
+            if criteria.is_met_by(series) {
+                continue;
+            }
+            let holding = criteria.holding_absent_keys(series);
+            if !holding.is_empty() {
+                let listed = holding
+                    .iter()
+                    .take(MAX_LISTED)
+                    .map(|metric| {
+                        let failure = criteria.describe_mismatch(Mismatch::AbsentTagKeys, metric);
+                        format!("{} ({}) fails {}", metric.context(), metric.value_type(), failure)
+                    })
+                    .collect::<Vec<_>>();
+                unmet.push(format!(
+                    "The {} holds {} series that meet `series[{}]` ({}) but for `absent_tag_keys`: {}{}.",
+                    side,
+                    holding.len(),
+                    idx,
+                    criteria.describe(),
+                    listed.join("; "),
+                    if holding.len() > MAX_LISTED { "; and more" } else { "" }
+                ));
+            } else {
                 unmet.push(format!(
                     "The {} holds no series that meets `series[{}]` ({}): {}.",
                     side,
                     idx,
                     criteria.describe(),
-                    describe_named(criteria, series)
+                    describe_held(criteria, series)
                 ));
             }
         }
@@ -778,6 +802,183 @@ impl MetricExpectation {
     }
 }
 
+/// What each side must hold of logs. The `records` field of the `logs` section of a `compare` step sets it.
+#[derive(Clone, Debug, Default)]
+pub struct LogsExpectations {
+    /// Logs that each side must hold, one entry for each. One log of the side must meet every field of an entry.
+    pub records: Vec<ExpectedLog>,
+}
+
+impl LogsExpectations {
+    /// Checks both sides.
+    ///
+    /// # Errors
+    ///
+    /// If a side leaves an expectation unmet, an error is returned with one line of details for each unmet
+    /// expectation. Each line names the side.
+    pub fn check(&self, baseline: &[&Log], comparison: &[&Log]) -> Result<(), (GenericError, Vec<String>)> {
+        require_met(self.unmet(BASELINE, baseline), self.unmet(COMPARISON, comparison))
+    }
+
+    /// Returns a line for each expectation that the logs of `side` leave unmet.
+    fn unmet(&self, side: &str, logs: &[&Log]) -> Vec<String> {
+        if self.records.is_empty() {
+            return Vec::new();
+        }
+
+        let views = logs.iter().map(|log| log.semantic_view()).collect::<Vec<_>>();
+        self.records
+            .iter()
+            .enumerate()
+            .filter(|(_, expected)| !expected.is_met_by_side(logs, &views))
+            .map(|(idx, expected)| {
+                format!(
+                    "The {} holds no log that meets `records[{}]` ({}): {}.",
+                    side,
+                    idx,
+                    expected.describe(),
+                    expected.describe_held(logs, &views)
+                )
+            })
+            .collect()
+    }
+}
+
+/// A log that a side must hold, by the fields that select it, and the fields and the tags that it must have.
+///
+/// `select` and `fields` match the fields of the semantic view of the log (see `stele::Log::semantic_view`): the
+/// envelope fields, the other top-level keys, and the content properties. A value must equal the value of the field.
+/// `tags` must all be in the `ddtags` of the log, which may hold more. A side meets the entry when one log that `select`
+/// selects has every field of `fields` and every tag of `tags`. Without `select`, every log is selected.
+///
+/// `select` and `fields` differ only in the failure message: it lists the selected logs and the fields and tags that
+/// each one holds wrong.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(try_from = "ExpectedLogFields")]
+pub struct ExpectedLog {
+    select: BTreeMap<String, Value>,
+    fields: BTreeMap<String, Value>,
+    tags: Vec<String>,
+}
+
+/// The fields of [`ExpectedLog`], as a case writes them.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExpectedLogFields {
+    #[serde(default)]
+    select: BTreeMap<String, Value>,
+    #[serde(default)]
+    fields: BTreeMap<String, Value>,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+impl TryFrom<ExpectedLogFields> for ExpectedLog {
+    type Error = String;
+
+    fn try_from(fields: ExpectedLogFields) -> Result<Self, Self::Error> {
+        if fields.select.is_empty() && fields.fields.is_empty() && fields.tags.is_empty() {
+            return Err("a log of `records` needs `select`, `fields` or `tags`: any log would meet it".to_string());
+        }
+
+        Ok(Self {
+            select: fields.select,
+            fields: fields.fields,
+            tags: fields.tags,
+        })
+    }
+}
+
+impl ExpectedLog {
+    /// Returns whether the semantic view of a log has every field of `select`.
+    fn selects(&self, view: &BTreeMap<String, Value>) -> bool {
+        self.select.iter().all(|(key, value)| view.get(key) == Some(value))
+    }
+
+    /// Returns a line for each field of `fields`, and one for the tags of `tags`, that the log leaves unmet.
+    fn mismatches(&self, log: &Log, view: &BTreeMap<String, Value>) -> Vec<String> {
+        let mut mismatches = self
+            .fields
+            .iter()
+            .filter_map(|(key, expected)| match view.get(key) {
+                None => Some(format!("`{}` missing", key)),
+                Some(actual) if actual != expected => Some(format!(
+                    "`{}` = {}, not {}",
+                    key,
+                    abbreviate(&actual.to_string()),
+                    abbreviate(&expected.to_string())
+                )),
+                Some(_) => None,
+            })
+            .collect::<Vec<_>>();
+
+        let missing = self
+            .tags
+            .iter()
+            .filter(|tag| !log.ddtags().contains(*tag))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            let held = log.ddtags().iter().map(String::as_str).collect::<Vec<_>>();
+            mismatches.push(format!(
+                "no tags [{}] among the tags [{}]",
+                missing.join(", "),
+                abbreviate(&held.join(", "))
+            ));
+        }
+        mismatches
+    }
+
+    /// Returns whether one log of a side is selected and meets `fields` and `tags`. `views` holds the semantic view of
+    /// each log of `logs`, in the same order.
+    fn is_met_by_side(&self, logs: &[&Log], views: &[BTreeMap<String, Value>]) -> bool {
+        logs.iter()
+            .zip(views)
+            .any(|(log, view)| self.selects(view) && self.mismatches(log, view).is_empty())
+    }
+
+    /// Writes the entry as `select.<key> = .., <key> = .., tags=[..]`, leaving out what it doesn't set.
+    fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        for (key, value) in &self.select {
+            parts.push(format!("select.{} = {}", key, abbreviate(&value.to_string())));
+        }
+        for (key, value) in &self.fields {
+            parts.push(format!("{} = {}", key, abbreviate(&value.to_string())));
+        }
+        if !self.tags.is_empty() {
+            parts.push(format!("tags=[{}]", self.tags.join(", ")));
+        }
+        parts.join(", ")
+    }
+
+    /// Says what the logs that the entry selects hold, to show how close a side came.
+    fn describe_held(&self, logs: &[&Log], views: &[BTreeMap<String, Value>]) -> String {
+        let failing = logs
+            .iter()
+            .zip(views)
+            .enumerate()
+            .filter(|(_, (_, view))| self.selects(view))
+            .map(|(idx, (log, view))| (idx, self.mismatches(log, view)))
+            .collect::<Vec<_>>();
+        if failing.is_empty() {
+            return format!("none of its {} logs has the fields of `select`", logs.len());
+        }
+
+        let listed = failing
+            .iter()
+            .take(MAX_LISTED)
+            .map(|(idx, mismatches)| format!("log #{} has {}", idx, mismatches.join(" and ")))
+            .collect::<Vec<_>>();
+        format!(
+            "{} log(s) have the fields of `select`: {}{}",
+            failing.len(),
+            listed.join("; "),
+            if failing.len() > MAX_LISTED { "; and more" } else { "" }
+        )
+    }
+}
+
 /// Cuts a tag value to the length that a line of an unmet expectation shows, and writes its line breaks as `\n`, so that
 /// the value stays on one line.
 fn abbreviate(value: &str) -> String {
@@ -788,12 +989,17 @@ fn abbreviate(value: &str) -> String {
     }
 }
 
-/// Says why no series meets `criteria`: no series has its name, or the series with its name fail.
-fn describe_named(criteria: &MetricCriteria, series: &NormalizedMetrics) -> String {
+/// Says why no series meets `criteria`. For criteria with a name, it says that no series has the name, or why the series
+/// with the name fail. For criteria without one, it lists the tags that the series hold with the key of each expected
+/// tag, so that a wrong value shows.
+fn describe_held(criteria: &MetricCriteria, series: &NormalizedMetrics) -> String {
+    let Some(name) = criteria.name() else {
+        return describe_keys(criteria, series);
+    };
     let named = series
         .metrics()
         .iter()
-        .filter(|metric| metric.context().name() == criteria.name())
+        .filter(|metric| metric.context().name() == name)
         .collect::<Vec<_>>();
     if named.is_empty() {
         return "no series has that name".to_string();
@@ -816,6 +1022,40 @@ fn describe_named(criteria: &MetricCriteria, series: &NormalizedMetrics) -> Stri
         failures.join("; "),
         if named.len() > MAX_LISTED { "; and more" } else { "" }
     )
+}
+
+/// Lists, for each expected tag of `criteria`, the tags of `series` with the same key.
+fn describe_keys(criteria: &MetricCriteria, series: &NormalizedMetrics) -> String {
+    let keys = criteria.tags().iter().map(|tag| tag_key(tag)).collect::<BTreeSet<_>>();
+    let candidates = criteria.candidates(series).collect::<Vec<_>>();
+    let described = keys
+        .iter()
+        .map(|key| {
+            let held = candidates
+                .iter()
+                .flat_map(|metric| metric.context().tags())
+                .filter(|tag| tag_key(tag) == *key)
+                .map(|tag| abbreviate(tag))
+                .collect::<BTreeSet<_>>();
+            if held.is_empty() {
+                return format!(
+                    "none of the {} series has a tag with the key '{}'",
+                    candidates.len(),
+                    key
+                );
+            }
+            let listed = held.iter().take(MAX_LISTED).map(String::as_str).collect::<Vec<_>>();
+            format!(
+                "the {} series hold {} tag(s) with the key '{}': {}{}",
+                candidates.len(),
+                held.len(),
+                key,
+                listed.join(", "),
+                if held.len() > MAX_LISTED { ", and more" } else { "" }
+            )
+        })
+        .collect::<Vec<_>>();
+    described.join("; ")
 }
 
 /// Passes when neither side leaves an expectation unmet.

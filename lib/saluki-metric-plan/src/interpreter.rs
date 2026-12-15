@@ -519,7 +519,7 @@ fn canonical_metric_key(metric: &Metric) -> (u64, String, Option<String>, Vec<St
     )
 }
 
-fn sort_metrics_canonically(metrics: &mut [Metric]) {
+pub(crate) fn sort_metrics_canonically(metrics: &mut [Metric]) {
     metrics.sort_by_cached_key(canonical_metric_key);
 }
 

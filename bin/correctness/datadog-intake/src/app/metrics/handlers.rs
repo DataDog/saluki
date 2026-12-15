@@ -1,20 +1,27 @@
-use axum::{body::Bytes, extract::State, http::StatusCode, Json};
+use axum::{
+    body::Bytes,
+    extract::{Query, State},
+    http::StatusCode,
+    Json,
+};
 use datadog_protos::metrics::{v3::Payload as V3Payload, MetricPayload, SketchPayload};
 use protobuf::Message as _;
 use stele::{IntakeRequest, Metric};
 use tracing::{error, info};
 
 use super::MetricsState;
-use crate::app::RequestHead;
+use crate::app::{requests::After, RequestHead};
 
 pub async fn handle_metrics_dump(State(state): State<MetricsState>) -> Json<Vec<Metric>> {
     info!("Got request to dump metrics.");
     Json(state.dump_metrics())
 }
 
-pub async fn handle_metrics_dump_requests(State(state): State<MetricsState>) -> Json<Vec<IntakeRequest<Vec<Metric>>>> {
+pub async fn handle_metrics_dump_requests(
+    State(state): State<MetricsState>, Query(After { after }): Query<After>,
+) -> Json<Vec<IntakeRequest<Vec<Metric>>>> {
     info!("Got request to dump metrics requests.");
-    Json(state.dump_requests())
+    Json(state.dump_requests_after(after))
 }
 
 pub async fn handle_series_v1(State(state): State<MetricsState>, head: RequestHead, body: Bytes) -> StatusCode {

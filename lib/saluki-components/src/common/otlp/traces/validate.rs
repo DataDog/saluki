@@ -6,7 +6,7 @@
 use otlp_protos::opentelemetry::proto::collector::trace::v1::ExportTraceServiceRequest;
 use otlp_protos::opentelemetry::proto::trace::v1::Span;
 
-use crate::common::otlp::bad_request::BadRequestError;
+use crate::common::otlp::bad_request::{BadRequestError, IdKind};
 
 const TRACE_ID_LEN: usize = 16;
 const SPAN_ID_LEN: usize = 8;
@@ -26,20 +26,21 @@ pub fn validate_trace_ids(request: &ExportTraceServiceRequest) -> Result<(), Bad
 }
 
 fn validate_span_ids(span: &Span) -> Result<(), BadRequestError> {
-    check_id("trace ID", &span.trace_id, TRACE_ID_LEN)?;
-    check_id("span ID", &span.span_id, SPAN_ID_LEN)?;
-    check_id("parent span ID", &span.parent_span_id, SPAN_ID_LEN)?;
+    check_id(IdKind::TraceId, "trace ID", &span.trace_id, TRACE_ID_LEN)?;
+    check_id(IdKind::SpanId, "span ID", &span.span_id, SPAN_ID_LEN)?;
+    check_id(IdKind::SpanId, "parent span ID", &span.parent_span_id, SPAN_ID_LEN)?;
     span.links.iter().try_for_each(|link| {
-        check_id("span link trace ID", &link.trace_id, TRACE_ID_LEN)?;
-        check_id("span link span ID", &link.span_id, SPAN_ID_LEN)
+        check_id(IdKind::TraceId, "span link trace ID", &link.trace_id, TRACE_ID_LEN)?;
+        check_id(IdKind::SpanId, "span link span ID", &link.span_id, SPAN_ID_LEN)
     })
 }
 
-fn check_id(field: &'static str, id: &[u8], expected: usize) -> Result<(), BadRequestError> {
+fn check_id(kind: IdKind, field: &'static str, id: &[u8], expected: usize) -> Result<(), BadRequestError> {
     if id.is_empty() || id.len() == expected {
         Ok(())
     } else {
         Err(BadRequestError::InvalidId {
+            kind,
             field,
             length: id.len(),
             expected,

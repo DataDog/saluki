@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use opentelemetry_semantic_conventions::{resource::*, trace::*};
 use otlp_protos::opentelemetry::proto::common::v1::{self as otlp_common, any_value::Value};
 use saluki_common::collections::{FastHashMap, FastHashSet};
-use saluki_core::data_model::tags::TagSet;
+use saluki_core::data_model::tags::{SharedTagSet, TagSet};
 
 use crate::common::otlp::source::extract_serverless_tags_from_resource_attributes;
 use crate::common::otlp::util::extract_container_tags_from_resource_attributes;
@@ -59,6 +59,9 @@ static KUBERNETES_MAPPING: LazyLock<FastHashMap<&'static str, &'static str>> = L
 // Kubernetes out of the box Datadog tags
 // https://docs.datadoghq.com/containers/kubernetes/tag/?tab=containerizedagent#out-of-the-box-tags
 // https://github.com/DataDog/datadog-agent/blob/d33d042d6786e8b85f72bb627fbf06ad8a658031/comp/core/tagger/taggerimpl/collectors/workloadmeta_extract.go
+// A resource attribute with one of these keys becomes a tag of the same name. The translator doesn't check the
+// value: an empty, non-string, or missing value gives a tag with an empty value, such as `env:`. The Agent does the
+// same.
 // Note: if any OTel semantics happen to overlap with these tag names, they will also be added as Datadog tags.
 static KUBERNETES_DD_TAGS: LazyLock<FastHashSet<&'static str>> = LazyLock::new(|| {
     let tags = vec![
@@ -158,17 +161,48 @@ pub fn is_kubernetes_dd_tag(key: &str) -> bool {
     KUBERNETES_DD_TAGS.contains(key)
 }
 
+/// Returns the tags of the resource attributes, each tag once.
 pub fn tags_from_attributes(attributes: &[otlp_common::KeyValue], mode: ResourceAttributeTagMode) -> TagSet {
-    let mut tags = TagSet::default();
+    repeated_tags_from_attributes(attributes, mode)
+        .layers
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
+
+/// Returns the tags of the resource attributes, with each repeat of a tag kept.
+///
+/// The Agent's `TagsFromAttributes` returns a list, so a tag that two attributes map to, such as `kube_namespace`
+/// from both `k8s.namespace.name` and `kube_namespace`, occurs twice. The cumulative metrics cache key counts each
+/// occurrence, so two series that differ only in such a repeat keep separate baselines, as in the Agent.
+pub fn tags_from_attributes_with_repeats(
+    attributes: &[otlp_common::KeyValue], mode: ResourceAttributeTagMode,
+) -> SharedTagSet {
+    repeated_tags_from_attributes(attributes, mode).into_shared()
+}
+
+fn repeated_tags_from_attributes(attributes: &[otlp_common::KeyValue], mode: ResourceAttributeTagMode) -> RepeatedTags {
+    let mut tags = RepeatedTags::default();
 
     if let Some(tag) = process_identifier_tag(attributes) {
         tags.insert_tag(tag);
     }
 
     for kv in attributes {
-        match (kv.key.as_str(), kv.value.as_ref().and_then(|v| v.value.as_ref())) {
+        let value = kv.value.as_ref().and_then(|v| v.value.as_ref());
+
+        // Kubernetes DD tags
+        if KUBERNETES_DD_TAGS.contains(kv.key.as_str()) {
+            let s_val = match value {
+                Some(Value::StringValue(s_val)) => s_val.as_str(),
+                _ => "",
+            };
+            tags.insert_tag(format!("{}:{}", kv.key, s_val));
+        }
+
+        match (kv.key.as_str(), value) {
             // System attributes
-            (OS_TYPE, Some(Value::StringValue(s_val))) => {
+            (OS_TYPE, Some(Value::StringValue(s_val))) if !s_val.is_empty() => {
                 tags.insert_tag(format!("{}:{}", OS_TYPE, s_val));
             }
 
@@ -183,17 +217,12 @@ pub fn tags_from_attributes(attributes: &[otlp_common::KeyValue], mode: Resource
                 if let Some(datadog_key) = KUBERNETES_MAPPING.get(key) {
                     tags.insert_tag(format!("{}:{}", datadog_key, s_val));
                 }
-
-                // Kubernetes DD tags
-                if KUBERNETES_DD_TAGS.contains(key) {
-                    tags.insert_tag(format!("{}:{}", key, s_val));
-                }
             }
             _ => {}
         }
 
         if mode == ResourceAttributeTagMode::All {
-            if let Some(value) = kv.value.as_ref().and_then(|v| v.value.as_ref()) {
+            if let Some(value) = value {
                 if let Some(value) = raw_tag_value(value) {
                     // Empty values render as `n/a`, matching the Agent's `FormatKeyValueTag`.
                     let value = if value.is_empty() { "n/a" } else { value.as_str() };
@@ -204,10 +233,45 @@ pub fn tags_from_attributes(attributes: &[otlp_common::KeyValue], mode: Resource
     }
 
     // Container Tag mappings
-    extract_container_tags_from_resource_attributes(attributes, &mut tags);
-    extract_serverless_tags_from_resource_attributes(attributes, &mut tags);
+    let mut derived_tags = TagSet::default();
+    extract_container_tags_from_resource_attributes(attributes, &mut derived_tags);
+    extract_serverless_tags_from_resource_attributes(attributes, &mut derived_tags);
+    for tag in derived_tags {
+        tags.insert_tag(tag.as_str());
+    }
 
     tags
+}
+
+/// A multiset of tags.
+///
+/// Each layer holds a tag at most once: the first layer holds the first occurrence of each tag, so every distinct tag,
+/// the second layer the second occurrence, and so on. Chaining the layers keeps every occurrence when iterating.
+#[derive(Default)]
+struct RepeatedTags {
+    layers: Vec<TagSet>,
+}
+
+impl RepeatedTags {
+    fn insert_tag<T: AsRef<str>>(&mut self, tag: T) {
+        let tag = tag.as_ref();
+        match self.layers.iter_mut().find(|layer| !layer.has_tag(tag)) {
+            Some(layer) => layer.insert_tag(tag.to_string()),
+            None => {
+                let mut layer = TagSet::default();
+                layer.insert_tag(tag.to_string());
+                self.layers.push(layer);
+            }
+        }
+    }
+
+    fn into_shared(self) -> SharedTagSet {
+        let mut tags = SharedTagSet::default();
+        for layer in self.layers {
+            tags.extend_from_shared(&layer.into_shared());
+        }
+        tags
+    }
 }
 
 /// Returns the highest-priority non-empty process identifier tag.
@@ -446,12 +510,105 @@ mod tests {
     }
 
     #[test]
+    fn repeats_keep_each_occurrence_of_a_tag() {
+        let attributes = vec![
+            attr(K8S_NAMESPACE_NAME, Value::StringValue("ns".into())),
+            attr("kube_namespace", Value::StringValue("ns".into())),
+        ];
+
+        let tags = |tags: &SharedTagSet| tags.into_iter().map(|tag| tag.to_string()).collect::<Vec<_>>();
+        let repeated = tags_from_attributes_with_repeats(&attributes, ResourceAttributeTagMode::Mapped);
+        assert_eq!(tags(&repeated), ["kube_namespace:ns", "kube_namespace:ns"]);
+
+        let unique = tags_from_attributes(&attributes, ResourceAttributeTagMode::Mapped).into_shared();
+        assert_eq!(tags(&unique), ["kube_namespace:ns"]);
+    }
+
+    #[test]
     fn mapped_mode_skips_empty_recognized_value() {
         let attributes = vec![attr("service.name", Value::StringValue(String::new()))];
 
         let tags = tags_from_attributes(&attributes, ResourceAttributeTagMode::Mapped);
 
         assert!(tags.is_empty());
+    }
+
+    fn tag_strings(tags: &TagSet) -> FastHashSet<&str> {
+        tags.into_iter().map(|tag| tag.as_str()).collect()
+    }
+
+    #[test]
+    fn mapped_mode_emits_an_empty_datadog_tag_for_an_empty_or_non_string_value() {
+        // The Agent formats a Datadog-named key as `key + ":" + value.Str()` with no value check, and `Str()` is `""`
+        // for every non-string value.
+        let cases = [
+            attr("env", Value::StringValue(String::new())),
+            attr("kube_namespace", Value::IntValue(5)),
+            attr("pod_name", Value::BoolValue(true)),
+            attr("region", Value::DoubleValue(1.5)),
+            attr("version", Value::BytesValue(vec![1, 2, 3])),
+            attr("service", Value::ArrayValue(otlp_common::ArrayValue { values: vec![] })),
+            attr(
+                "os_name",
+                Value::KvlistValue(otlp_common::KeyValueList { values: vec![] }),
+            ),
+            KeyValue {
+                key: "cluster_name".to_string(),
+                value: None,
+            },
+            KeyValue {
+                key: "container_name".to_string(),
+                value: Some(AnyValue { value: None }),
+            },
+        ];
+
+        for attribute in cases {
+            let expected = format!("{}:", attribute.key);
+            let tags = tags_from_attributes(&[attribute], ResourceAttributeTagMode::Mapped);
+
+            assert_eq!(tag_strings(&tags), FastHashSet::from_iter([expected.as_str()]));
+        }
+    }
+
+    #[test]
+    fn mapped_mode_emits_os_type_only_when_value_is_a_non_empty_string() {
+        for (value, expected) in [
+            (Value::StringValue(String::new()), None),
+            (Value::IntValue(1), None),
+            (Value::StringValue("linux".into()), Some("os.type:linux")),
+        ] {
+            let tags = tags_from_attributes(&[attr(OS_TYPE, value)], ResourceAttributeTagMode::Mapped);
+
+            assert_eq!(tag_strings(&tags), FastHashSet::from_iter(expected));
+        }
+    }
+
+    #[test]
+    fn all_mode_emits_both_the_mapped_tag_and_the_raw_tag_for_valueless_attributes() {
+        for (attribute, expected) in [
+            (attr("env", Value::StringValue(String::new())), vec!["env:", "env:n/a"]),
+            (
+                attr("kube_namespace", Value::IntValue(5)),
+                vec!["kube_namespace:", "kube_namespace:5"],
+            ),
+            (attr(OS_TYPE, Value::StringValue(String::new())), vec!["os.type:n/a"]),
+        ] {
+            let tags = tags_from_attributes(&[attribute], ResourceAttributeTagMode::All);
+
+            assert_eq!(tag_strings(&tags), FastHashSet::from_iter(expected));
+        }
+    }
+
+    #[test]
+    fn mapped_mode_emits_empty_env_alongside_env_from_deployment_environment() {
+        let attributes = vec![
+            attr("env", Value::StringValue(String::new())),
+            attr("deployment.environment", Value::StringValue("prod".into())),
+        ];
+
+        let tags = tags_from_attributes(&attributes, ResourceAttributeTagMode::Mapped);
+
+        assert_eq!(tag_strings(&tags), FastHashSet::from_iter(["env:", "env:prod"]));
     }
 
     fn process_attributes(

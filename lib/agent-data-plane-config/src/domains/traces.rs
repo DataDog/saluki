@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -116,6 +117,21 @@ impl Serialize for ApmFeature {
     }
 }
 
+/// APM mode of the trace payloads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApmMode {
+    /// The `edge` mode, the only supported value.
+    Edge,
+}
+
+impl ApmMode {
+    /// Parses a configured mode, case-insensitively. Only `edge` is accepted.
+    pub fn parse(value: &str) -> Option<Self> {
+        value.eq_ignore_ascii_case("edge").then_some(Self::Edge)
+    }
+}
+
 /// Resolved traces configuration.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Domain {
@@ -140,11 +156,31 @@ pub struct Domain {
     /// Whether trace stats are computed separately per span kind.
     pub compute_stats_by_span_kind: bool,
 
+    /// Duration of an APM stats bucket, which is also the period between stats flushes
+    /// (`apm_config.bucket_size_seconds`).
+    ///
+    /// Translation replaces a value of `0` or less, or one that overflows the trace-agent's duration, with the
+    /// default of 10 seconds.
+    pub stats_bucket_duration: Duration,
+
     /// Span tags promoted to peer tags for peer-service aggregation.
     pub peer_tags: Vec<String>,
 
     /// Whether stats are aggregated by peer tags.
     pub peer_tags_aggregation: bool,
+
+    /// Span tags that become extra APM stats dimensions, from `apm_config.span_derived_primary_tags`
+    /// (`DD_APM_SPAN_DERIVED_PRIMARY_TAGS`).
+    ///
+    /// Defaults to empty. The trace-agent honors this setting only in a serverless context: use
+    /// [`Domain::effective_span_derived_primary_tags`] to read it.
+    pub span_derived_primary_tags: Vec<String>,
+
+    /// Whether `serverless.enabled` is set.
+    ///
+    /// Defaults to `false`. ADP doesn't otherwise support serverless environments: it reads this setting only to decide
+    /// whether `apm_config.span_derived_primary_tags` applies.
+    pub serverless_enabled: bool,
 
     /// Whether error spans are sampled independently of the base sampler. (not in Datadog Agent
     /// config schema)
@@ -224,6 +260,19 @@ pub struct Domain {
     /// Whether the rare-span sampler is enabled.
     pub enable_rare_sampler: bool,
 
+    /// APM mode of the trace payloads (`apm_config.mode`).
+    ///
+    /// `None` when the key is empty, or holds a value other than `edge`. When set, each trace request carries the
+    /// payload tag `_dd.apm_mode`.
+    pub mode: Option<ApmMode>,
+
+    /// Whether the trace payloads carry the `_dd.otel.gateway` tag (`otelcollector.gateway.mode`).
+    ///
+    /// ADP applies the key whether or not it runs an OpenTelemetry Collector. The core agent does the same: its
+    /// [trace writer](https://github.com/DataDog/datadog-agent/blob/34beb40867e11e77cb77f7b9c5bcb5c3f51a2386/pkg/trace/writer/trace.go#L280-L297)
+    /// tags the payload whenever the key is set.
+    pub otel_gateway_mode: bool,
+
     /// Rare-span sampler settings.
     pub rare_sampler: RareSampler,
 
@@ -300,8 +349,11 @@ impl Default for Domain {
             apm_env: None,
             env: None,
             compute_stats_by_span_kind: false,
+            stats_bucket_duration: Duration::ZERO,
             peer_tags: Vec::new(),
             peer_tags_aggregation: false,
+            span_derived_primary_tags: Vec::new(),
+            serverless_enabled: false,
             error_tracking_standalone_enabled: false,
             errors_per_second: 0.0,
             target_traces_per_second: 0.0,
@@ -313,6 +365,8 @@ impl Default for Domain {
             features: Vec::new(),
             enable_container_tags_buffer: false,
             enable_rare_sampler: false,
+            mode: None,
+            otel_gateway_mode: false,
             probabilistic_sampler: ProbabilisticSampler::default(),
             obfuscation: Obfuscation::default(),
             // Saluki-only fields own their absent-key behavior here.
@@ -325,6 +379,21 @@ impl Default for Domain {
             rare_sampler: RareSampler::default(),
             ottl_filter: OttlFilter::default(),
             ottl_transform: OttlTransform::default(),
+        }
+    }
+}
+
+impl Domain {
+    /// Returns the span tags that become extra APM stats dimensions.
+    ///
+    /// Like the trace-agent, ADP honors `apm_config.span_derived_primary_tags` only when the process runs in the
+    /// Datadog Azure App Services extension or `serverless.enabled` is set. Otherwise the result is empty, whatever the
+    /// setting says. `azure_app_services_extension` says whether the extension is detected.
+    pub fn effective_span_derived_primary_tags(&self, azure_app_services_extension: bool) -> &[String] {
+        if azure_app_services_extension || self.serverless_enabled {
+            &self.span_derived_primary_tags
+        } else {
+            &[]
         }
     }
 }
@@ -608,6 +677,45 @@ pub struct OttlTransform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn domain_with_span_derived_tags(tags: &[&str], serverless_enabled: bool) -> Domain {
+        Domain {
+            span_derived_primary_tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
+            serverless_enabled,
+            ..Domain::default()
+        }
+    }
+
+    #[test]
+    fn span_derived_primary_tags_apply_only_in_the_app_services_extension_or_serverless() {
+        let tags = ["aas.resource.group", "aas.site.name"];
+
+        // Neither the extension nor `serverless.enabled`: the setting is ignored.
+        assert!(domain_with_span_derived_tags(&tags, false)
+            .effective_span_derived_primary_tags(false)
+            .is_empty());
+
+        // Either one alone makes the setting apply.
+        assert_eq!(
+            domain_with_span_derived_tags(&tags, false).effective_span_derived_primary_tags(true),
+            tags
+        );
+        assert_eq!(
+            domain_with_span_derived_tags(&tags, true).effective_span_derived_primary_tags(false),
+            tags
+        );
+        assert_eq!(
+            domain_with_span_derived_tags(&tags, true).effective_span_derived_primary_tags(true),
+            tags
+        );
+    }
+
+    #[test]
+    fn span_derived_primary_tags_default_to_none_even_in_the_extension() {
+        let domain = Domain::default();
+        assert!(!domain.serverless_enabled);
+        assert!(domain.effective_span_derived_primary_tags(true).is_empty());
+    }
 
     #[test]
     fn known_feature_ids_map_to_their_variants() {

@@ -37,6 +37,27 @@ overwrite changes that the developer hasn't yet fully worked through.
 As such, developers **MUST** run `make check-clippy` and apply the suggestions. Like the formatters, Clippy lints are
 checked and enforced in CI.
 
+### Custom lints
+
+We use [`ast-grep`](https://ast-grep.github.io/) for lints that Clippy doesn't have. Each lint is a rule that finds a
+code pattern that we don't want. Developers **MUST** run `make check-lints` and fix what it reports. CI enforces these
+lints too.
+
+The rules live in `.lints/rules`, and their tests live in `.lints/tests`. The `sgconfig.yml` file at the repository
+root points `ast-grep` to these directories. To add a rule:
+
+1. Write the rule in `.lints/rules/<rule-id>.yml`. Give it `severity: error`, a `message`, and a `note` that tells the
+   reader what to write instead.
+2. Add a test file in `.lints/tests/<rule-id>.yml`, with `valid` and `invalid` code examples.
+3. Run `ast-grep test --update-all` to write the snapshots, and commit them with the rule.
+4. Run `make check-lints`, and fix the code that the new rule reports.
+
+To find out how `ast-grep` parses some code, run `ast-grep run --lang rust --pattern '<code>' --debug-query=cst`. The
+parser doesn't expand macros, so the arguments of a macro are a flat list of tokens.
+
+If a match is correct code, put a `// ast-grep-ignore: <rule-id>` comment on the line before it, and give the reason.
+Run the tool as `ast-grep`, not `sg`: on some Linux systems, `sg` is a different program.
+
 ## Aesthetics
 
 Aesthetics are the more subjective areas of how we write and structure code in Saluki. We'll talk about a number of

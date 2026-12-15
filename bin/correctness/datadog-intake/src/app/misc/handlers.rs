@@ -1,7 +1,10 @@
 use axum::{body::Bytes, extract::State, http::StatusCode};
 use tracing::{debug, warn};
 
-use crate::app::events::{EventsState, IntakePayload};
+use crate::app::{
+    events::{EventsState, IntakePayload},
+    RequestHead,
+};
 
 pub async fn handle_validate_v1() -> StatusCode {
     debug!("Received validate v1 payload.");
@@ -15,7 +18,7 @@ pub async fn handle_metadata_v1() -> StatusCode {
     StatusCode::OK
 }
 
-pub async fn handle_events_v1(State(state): State<EventsState>, body: Bytes) -> StatusCode {
+pub async fn handle_events_v1(State(state): State<EventsState>, head: RequestHead, body: Bytes) -> StatusCode {
     debug!(bytes = body.len(), "Received events v1 payload.");
 
     let payload = match serde_json::from_slice::<IntakePayload>(&body) {
@@ -26,12 +29,12 @@ pub async fn handle_events_v1(State(state): State<EventsState>, body: Bytes) -> 
         }
     };
 
-    state.merge_intake_payload(payload);
+    state.merge_intake_payload(head, payload);
 
     StatusCode::ACCEPTED
 }
 
-pub async fn handle_intake(State(state): State<EventsState>, body: Bytes) -> StatusCode {
+pub async fn handle_intake(State(state): State<EventsState>, head: RequestHead, body: Bytes) -> StatusCode {
     debug!(bytes = body.len(), "Received intake payload.");
 
     let payload = match serde_json::from_slice::<IntakePayload>(&body) {
@@ -52,7 +55,7 @@ pub async fn handle_intake(State(state): State<EventsState>, body: Bytes) -> Sta
 
     if event_count > 0 {
         debug!(event_count, "Extracted events from intake payload.");
-        state.merge_intake_payload(payload);
+        state.merge_intake_payload(head, payload);
     }
 
     StatusCode::OK
