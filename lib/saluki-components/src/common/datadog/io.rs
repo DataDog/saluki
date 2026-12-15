@@ -74,7 +74,10 @@ use saluki_metrics::MetricsBuilder;
 use stringtheory::MetaString;
 use tokio::{
     select,
-    sync::mpsc::{self, error::SendError},
+    sync::{
+        mpsc::{self, error::SendError},
+        Semaphore,
+    },
     task::{JoinError, JoinSet},
     time::{sleep, Sleep},
 };
@@ -153,18 +156,25 @@ enum ErrorBody {
 
     /// The whole body didn't arrive within the request timeout.
     TimedOut,
+
+    /// The body wasn't read, because the loop already reads as many error bodies as it allows.
+    Skipped,
 }
 
 /// Reads `response`, and reads the body of a non-success response until `cancel` is cancelled or `body_timeout` expires.
 ///
-/// The response releases its concurrency permit before the body is read, so the timeout bounds how many reads can stall.
+/// The response releases its concurrency permit before this reads the body. A read takes a permit from `body_reads`
+/// instead, and this drops the body unread if no permit is free, so stalled reads can't accumulate.
 async fn read_endpoint_response(
-    response: Response<Incoming>, cancel: &CancellationToken, body_timeout: Duration,
+    response: Response<Incoming>, body_reads: &Semaphore, cancel: &CancellationToken, body_timeout: Duration,
 ) -> EndpointResponse {
     let status = response.status();
     if status.is_success() {
         return EndpointResponse::Success(status);
     }
+    let Ok(_permit) = body_reads.try_acquire() else {
+        return EndpointResponse::Failure(status, ErrorBody::Skipped);
+    };
     let body = select! {
         result = response.into_body().collect() => match result {
             Ok(body) => ErrorBody::Received(body.to_bytes()),
@@ -1012,6 +1022,7 @@ where
                 in_flight,
                 service,
                 request_timeout: config.request_timeout(),
+                error_body_reads: Arc::new(Semaphore::new(config.effective_endpoint_concurrency())),
                 queue: EndpointQueue {
                     pending,
                     telemetry: io.telemetry,
@@ -1236,8 +1247,9 @@ where
                         if self.phase.elapsed() {
                             return ControlFlow::Continue(self.expire());
                         }
+                        // Nothing awaits between the deadline check and the send.
                         let next = self.core.queue.pending.pop_high_priority().map(PendingTransaction::HighPriority);
-                        self.core.dispatch(next, &self.phase.grace).await;
+                        self.core.send(next, &self.phase.grace);
                     }
                     Err(e) => {
                         self.core.report_readiness_error(e);
@@ -1314,6 +1326,8 @@ where
     service: S,
     queue: EndpointQueue<B>,
     request_timeout: Duration,
+    /// Bounds the error-body reads in progress, which hold no concurrency permit.
+    error_body_reads: Arc<Semaphore>,
 }
 
 impl<B, S> EndpointCore<B, S>
@@ -1395,7 +1409,13 @@ where
     /// Call this once the service is ready, and take `next` from the queue before calling it.
     async fn dispatch(&mut self, next: Option<PendingTransaction<Transaction<B>>>, cancel: &CancellationToken) {
         self.collect_finished().await;
+        self.send(next, cancel);
+    }
 
+    /// Sends `next`.
+    ///
+    /// Call this once the service is ready, right after [`collect_finished`][Self::collect_finished].
+    fn send(&mut self, next: Option<PendingTransaction<Transaction<B>>>, cancel: &CancellationToken) {
         if let Some(next) = next {
             let (metadata, request, retry_counters) = self.queue.prepare(next);
             let body_size = request.body().remaining() as u64;
@@ -1403,10 +1423,11 @@ where
             // request's token is cancelled.
             let cancel = cancel.clone();
             let request_timeout = self.request_timeout;
+            let body_reads = Arc::clone(&self.error_body_reads);
             let call = self.service.call(request);
             self.in_flight.tasks.spawn(async move {
                 let result = match call.await {
-                    Ok(response) => Ok(read_endpoint_response(response, &cancel, request_timeout).await),
+                    Ok(response) => Ok(read_endpoint_response(response, &body_reads, &cancel, request_timeout).await),
                     Err(e) => Err(e),
                 };
                 InFlightTransaction {
@@ -1645,6 +1666,9 @@ where
                     }
                     ErrorBody::TimedOut => {
                         error!(endpoint_url, %status, "Received non-success response. Timed out reading its body.");
+                    }
+                    ErrorBody::Skipped => {
+                        error!(endpoint_url, %status, "Received non-success response. Too many error bodies in progress to read its body.");
                     }
                 }
             }
@@ -4482,6 +4506,7 @@ mod tests {
                     in_flight,
                     queue,
                     request_timeout,
+                    error_body_reads,
                     ..
                 },
             phase,
@@ -4492,6 +4517,7 @@ mod tests {
                 service: CountingService(Arc::clone(&calls)),
                 queue,
                 request_timeout,
+                error_body_reads,
             },
             phase,
         };
@@ -4655,19 +4681,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stalled_error_bodies_are_bounded_by_the_request_timeout() {
+    async fn stalled_error_body_reads_are_bounded() {
         let (url, answered, open, requests) = start_always_stalled_error_body_server().await;
         let mut harness = EndpointLoopHarness::start_with_server((url, answered, requests), false, |config| {
-            config.request_timeout_secs = 1;
+            config.request_timeout_secs = 2;
         })
         .await;
         for _ in 0..4 {
             harness.send(FINAL_SERIES_URI).await;
         }
 
-        // The concurrency limit is 1, but each answer releases its permit before its body is read.
-        harness.drive_until_answered(4, Duration::from_millis(50)).await;
-        println!("open after 4 answers: {}", open.load(Ordering::SeqCst));
+        // Each answer releases its concurrency permit before its body is read. The concurrency limit is 1, so one body
+        // is read, and the client drops the other bodies and their connections.
+        harness.drive_until_answered(4, Duration::ZERO).await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while open.load(Ordering::SeqCst) > 1 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "only one error body should be read at a time"
+            );
+            harness.drive_for(Duration::from_millis(10)).await;
+        }
 
         harness.drive_for(Duration::from_millis(2500)).await;
         assert_eq!(
