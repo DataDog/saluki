@@ -1,5 +1,6 @@
 //! Datadog APM Stats encoder.
 
+use std::mem;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -372,7 +373,7 @@ fn split_trace_stats(mut stats: TraceStats, first_groups: usize) -> (TraceStats,
     let mut first = Vec::new();
     let mut second = Vec::new();
 
-    for mut client in std::mem::take(stats.stats_mut()) {
+    for mut client in mem::take(stats.stats_mut()) {
         let client_groups = client.stats().iter().map(|bucket| bucket.stats().len()).sum::<usize>();
         if remaining == 0 {
             second.push(client);
