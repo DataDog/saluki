@@ -24,6 +24,7 @@ use crate::{
         tag_value_allowlist,
     },
     config::{DataPlaneConfiguration, OtlpPlan},
+    telemetry_names::data_plane_telemetry_name,
 };
 
 /// Translates `config` and resolved `otlp` routes into a model-independent [`NativePipelineConfig`].
@@ -128,7 +129,7 @@ pub fn lower_from_saluki_config(config: &SalukiConfiguration, otlp: &OtlpPlan) -
 fn default_internal_telemetry() -> TelemetryContract {
     TelemetryContract::new(
         "liveness_telemetry",
-        vec!["datadog.agent.data_plane.running".to_string()],
+        vec![data_plane_telemetry_name!("running").to_string()],
     )
     .for_stream(STREAM_LIVENESS)
 }
@@ -484,7 +485,7 @@ mod tests {
             // Blocked by metric filterlist after prefixing.
             Metric::gauge("blocked", 1.0),
             // Exempted from namespace prefixing.
-            Metric::gauge("datadog.agent.running", 1.0),
+            Metric::gauge("datadog.example.running", 1.0),
             // Histogram with descendant exception: only `acme.hist.latency.avg` survives post-aggregate filtering.
             Metric::histogram("hist.latency", [10.0, 20.0]),
             // Timestamped counter bypasses tag filter & aggregation and becomes a rate.
