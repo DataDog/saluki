@@ -355,12 +355,6 @@ impl TraceSampler {
         events.retain_events::<Trace, _>(|trace| self.process_trace(trace));
     }
 
-    /// Find the root span index of a trace.
-    fn get_root_span_index(&self, trace: &Trace) -> Option<usize> {
-        // The shared root finder, so every consumer anchors metadata to identical root spans.
-        get_root_span_index(trace.spans())
-    }
-
     /// Check for user-set sampling priority in trace
     fn get_user_priority(&self, trace: &Trace, root_span_idx: usize) -> Option<i32> {
         // First check trace-level sampling priority (last-seen priority from OTLP ingest)
@@ -540,7 +534,7 @@ impl TraceSampler {
             return SamplerOutcome::new(false, PRIORITY_AUTO_DROP, "", None, sampler_name, false);
         }
 
-        let Some(root_span_idx) = self.get_root_span_index(trace) else {
+        let Some(root_span_idx) = get_root_span_index(trace.spans()) else {
             return SamplerOutcome::new(false, PRIORITY_AUTO_DROP, "", None, sampler_name, false);
         };
 
@@ -1175,7 +1169,7 @@ mod tests {
         let root = create_span_with_parent_and_service(1, 0, "svc", &[("_dd.origin", "lambda")]);
         let mut trace = create_test_trace(vec![child, root]);
 
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
         sampler.backfill_trace_metadata(&mut trace, root_idx);
 
         assert_eq!(trace.origin.as_ref(), "lambda");
@@ -1188,7 +1182,7 @@ mod tests {
         let child = create_span_with_parent_and_service(2, 1, "svc", &[("_dd.origin", "rum")]);
         let mut trace = create_test_trace(vec![root, child]);
 
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
         sampler.backfill_trace_metadata(&mut trace, root_idx);
 
         assert!(trace.origin.as_ref().is_empty());
@@ -1202,7 +1196,7 @@ mod tests {
         let late = create_span_with_parent_and_service(3, 1, "svc", &[("_dd.p.dm", "-9")]);
         let mut trace = create_test_trace(vec![root, early, late]);
 
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
         sampler.backfill_trace_metadata(&mut trace, root_idx);
 
         assert_eq!(
@@ -1600,7 +1594,7 @@ mod tests {
         metrics.insert(SAMPLING_PRIORITY_METRIC_KEY.to_string(), 2.0);
         let span = create_test_span_with_metrics(1, metrics);
         let trace = create_test_trace(vec![span]);
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
 
         assert_eq!(sampler.get_user_priority(&trace, root_idx), Some(2));
 
@@ -1609,14 +1603,14 @@ mod tests {
         metrics.insert(SAMPLING_PRIORITY_METRIC_KEY.to_string(), -1.0);
         let span = create_test_span_with_metrics(1, metrics);
         let trace = create_test_trace(vec![span]);
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
 
         assert_eq!(sampler.get_user_priority(&trace, root_idx), Some(-1));
 
         // Test trace without user priority
         let span = create_test_span(1, 0);
         let trace = create_test_trace(vec![span]);
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
 
         assert_eq!(sampler.get_user_priority(&trace, root_idx), None);
     }
@@ -1636,7 +1630,7 @@ mod tests {
         let later_span = create_test_span_with_metrics(2, metrics_later).with_parent_id(1);
 
         let mut trace = create_test_trace(vec![root_span, later_span]);
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
 
         // Without trace-level priority, should get priority from root (0)
         assert_eq!(sampler.get_user_priority(&trace, root_idx), Some(0));
@@ -1651,7 +1645,7 @@ mod tests {
         let span_no_priority = create_test_span(3, 0);
         let mut trace_only_trace_level = create_test_trace(vec![span_no_priority]);
         trace_only_trace_level.priority = Some(1);
-        let root_idx = sampler.get_root_span_index(&trace_only_trace_level).unwrap();
+        let root_idx = get_root_span_index(trace_only_trace_level.spans()).unwrap();
 
         assert_eq!(sampler.get_user_priority(&trace_only_trace_level, root_idx), Some(1));
     }
@@ -1997,8 +1991,6 @@ mod tests {
 
     #[test]
     fn root_span_detection() {
-        let sampler = create_test_sampler();
-
         // Test 1: Root span with parent_id = 0 (common case)
         let root_span = DdSpan::new(
             MetaString::from("service"),
@@ -2024,7 +2016,7 @@ mod tests {
         );
         // Put root span second to test that we find it even when not first
         let trace = create_test_trace(vec![child_span.clone(), root_span.clone()]);
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
         assert_eq!(trace.spans()[root_idx].span_id(), 1);
 
         // Test 2: Orphaned span (parent not in trace)
@@ -2040,7 +2032,7 @@ mod tests {
             0,
         );
         let trace = create_test_trace(vec![orphan_span]);
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
         assert_eq!(trace.spans()[root_idx].span_id(), 3);
 
         // Test 3: Multiple root candidates: should return the last one found (index 1)
@@ -2048,7 +2040,7 @@ mod tests {
         let span2 = create_test_span(2, 0);
         let trace = create_test_trace(vec![span1, span2]);
         // Both have parent_id = 0, should return the last one found (span_id = 2)
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
         assert_eq!(trace.spans()[root_idx].span_id(), 2);
     }
 
