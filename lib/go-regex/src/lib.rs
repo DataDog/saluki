@@ -81,16 +81,19 @@
 #![cfg_attr(test, allow(clippy::panic, clippy::unwrap_used))]
 
 mod ast;
+mod error;
 mod lexer;
+mod normalize;
 mod properties;
 mod replace;
+#[cfg(test)]
+mod tests;
 
 use std::borrow::Cow;
-use std::ops::Range;
 
-use regex_syntax::ast::parse::ParserBuilder;
-use snafu::Snafu;
-
+use crate::error::engine_error;
+pub use crate::error::{Error, ErrorKind};
+use crate::normalize::{normalize_pattern, parser_nest_limit, NORMALIZE_NEST_HEADROOM};
 use crate::replace::GoReplacement;
 
 /// Resource limits enforced while compiling a Go regular expression.
@@ -135,85 +138,6 @@ impl Default for Limits {
             class_runes: (128 << 20) / 4,
         }
     }
-}
-
-/// Category of an error returned while compiling a Go regular expression.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ErrorKind {
-    /// The input is not valid Go regular expression syntax.
-    InvalidSyntax,
-    /// The input exceeded a configured [`Limits`] bound.
-    ResourceLimit,
-    /// The `regex` crate rejected the translated pattern.
-    ///
-    /// The input passed `go-regex`'s syntax checks, so this error indicates a bug in `go-regex`: either it accepted
-    /// invalid Go syntax or it emitted a pattern that `regex` does not accept.
-    Internal,
-}
-
-/// Error returned when a Go regular expression fails to compile.
-///
-/// When `regex-syntax` or `regex` rejects the translated pattern, [`std::error::Error::source`] returns their error.
-#[derive(Clone, Debug, PartialEq, Snafu)]
-pub struct Error(Box<ErrorRepr>);
-
-#[derive(Clone, Debug, PartialEq, Snafu)]
-enum ErrorRepr {
-    #[snafu(display("{message} (at {}..{})", span.start, span.end))]
-    Pattern {
-        kind: ErrorKind,
-        message: String,
-        span: Range<usize>,
-    },
-    #[snafu(display("{message} (at {}..{})", span.start, span.end))]
-    Parse {
-        kind: ErrorKind,
-        message: String,
-        span: Range<usize>,
-        source: regex_syntax::ast::Error,
-    },
-    #[snafu(display("{message} (at {}..{})", span.start, span.end))]
-    Engine {
-        kind: ErrorKind,
-        message: String,
-        span: Range<usize>,
-        source: regex::Error,
-    },
-}
-
-impl Error {
-    /// Returns the category of this error.
-    pub fn kind(&self) -> ErrorKind {
-        match &*self.0 {
-            ErrorRepr::Pattern { kind, .. } | ErrorRepr::Parse { kind, .. } | ErrorRepr::Engine { kind, .. } => *kind,
-        }
-    }
-
-    /// Returns a human-readable description of this error.
-    pub fn message(&self) -> &str {
-        match &*self.0 {
-            ErrorRepr::Pattern { message, .. }
-            | ErrorRepr::Parse { message, .. }
-            | ErrorRepr::Engine { message, .. } => message,
-        }
-    }
-
-    /// Returns the byte range in the original pattern for this error.
-    pub fn span(&self) -> Range<usize> {
-        match &*self.0 {
-            ErrorRepr::Pattern { span, .. } | ErrorRepr::Parse { span, .. } | ErrorRepr::Engine { span, .. } => {
-                span.clone()
-            }
-        }
-    }
-}
-
-pub(crate) fn error(kind: ErrorKind, message: impl Into<String>, start: usize, end: usize) -> Error {
-    Error(Box::new(ErrorRepr::Pattern {
-        kind,
-        message: message.into(),
-        span: start..end,
-    }))
 }
 
 /// A compiled Go-compatible regular expression.
@@ -336,12 +260,7 @@ impl<'a> RegexBuilder<'a> {
                     regex::Error::CompiledTooBig(_) => ErrorKind::ResourceLimit,
                     _ => ErrorKind::Internal,
                 };
-                Error(Box::new(ErrorRepr::Engine {
-                    kind,
-                    message: err.to_string(),
-                    span: 0..self.pattern.len(),
-                    source: err,
-                }))
+                engine_error(kind, err.to_string(), 0..self.pattern.len(), err)
             })?;
 
         Ok(Regex {
@@ -350,97 +269,3 @@ impl<'a> RegexBuilder<'a> {
         })
     }
 }
-
-struct Normalized {
-    pattern: String,
-    subexp_names: Box<[String]>,
-}
-
-/// Extra nesting that `regex` allows above `parser_nest_limit`.
-///
-/// `ast::normalize` can nest a rewritten node deeper than its source: `\d` becomes a bracketed class, `[\d]` a nested
-/// class, `\b` a `(?-u:\b)` group, and a zero-count repetition with captures a group of groups. The deepest of these
-/// adds 2 levels, for a negated Perl class in a negated class such as `[^\W]`. The source pattern already passed
-/// `parser_nest_limit`, so this headroom keeps a valid pattern at that limit from failing in `regex`.
-const NORMALIZE_NEST_HEADROOM: u32 = 2;
-
-fn parser_nest_limit(nesting: u32) -> u32 {
-    nesting.saturating_mul(2).saturating_add(16)
-}
-
-fn normalize_pattern(pattern: &str, limits: Limits) -> Result<Normalized, Error> {
-    let prepared = lexer::prepare(pattern, limits)?;
-
-    let mut parser = ParserBuilder::new();
-    parser.octal(false).nest_limit(parser_nest_limit(limits.nesting));
-
-    let mut parsed_ast = parser.build().parse(&prepared.pattern).map_err(|err| {
-        let span = err.span();
-        let mapped = lexer::map_prepared_span(pattern, limits, span.start.offset..span.end.offset);
-        let kind = match err.kind() {
-            regex_syntax::ast::ErrorKind::NestLimitExceeded(_) => ErrorKind::ResourceLimit,
-            _ => ErrorKind::InvalidSyntax,
-        };
-        Error(Box::new(ErrorRepr::Parse {
-            kind,
-            message: err.kind().to_string(),
-            span: mapped,
-            source: err,
-        }))
-    })?;
-
-    if let Err(err) = ast::validate(&parsed_ast, limits) {
-        return Err(match err {
-            ast::ValidationError::AstNodes => error(
-                ErrorKind::ResourceLimit,
-                "AST node count exceeds limit",
-                0,
-                pattern.len(),
-            ),
-            ast::ValidationError::Nesting => error(
-                ErrorKind::ResourceLimit,
-                "expression nesting depth exceeds limit",
-                0,
-                pattern.len(),
-            ),
-            ast::ValidationError::Repeat(span) => {
-                let mapped = lexer::map_prepared_span(pattern, limits, span);
-                error(
-                    ErrorKind::InvalidSyntax,
-                    "repeat count or nested repeat product exceeds 1000",
-                    mapped.start,
-                    mapped.end,
-                )
-            }
-        });
-    }
-
-    ast::normalize(&mut parsed_ast);
-
-    if ast::check_class_runes(&parsed_ast, limits.class_runes).is_err() {
-        return Err(error(
-            ErrorKind::ResourceLimit,
-            "character classes exceed rune limit",
-            0,
-            pattern.len(),
-        ));
-    }
-
-    let normalized = parsed_ast.to_string();
-    if normalized.len() > limits.emitted_bytes {
-        return Err(error(
-            ErrorKind::ResourceLimit,
-            "normalized pattern exceeds byte limit",
-            0,
-            pattern.len(),
-        ));
-    }
-
-    Ok(Normalized {
-        pattern: normalized,
-        subexp_names: prepared.subexp_names,
-    })
-}
-
-#[cfg(test)]
-mod tests;

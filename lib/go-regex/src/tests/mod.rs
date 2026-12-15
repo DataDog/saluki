@@ -1,7 +1,8 @@
 mod go_regexp;
 mod go_syntax;
 
-use crate::{normalize_pattern, ErrorKind, Limits, Regex, RegexBuilder};
+use crate::normalize::normalize_pattern;
+use crate::{ErrorKind, Limits, Regex, RegexBuilder};
 
 #[test]
 fn minimal_readable_escaping_keeps_ordinary_characters() {

@@ -5,7 +5,8 @@
 
 use std::ops::Range;
 
-use crate::{error, Error, ErrorKind, Limits};
+use crate::error::{error, Error, ErrorKind};
+use crate::Limits;
 
 const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
 
