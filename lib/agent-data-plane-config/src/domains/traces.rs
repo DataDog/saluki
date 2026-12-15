@@ -29,6 +29,9 @@ pub enum ApmFeature {
     /// Converts OTLP spans on the V1 receive path instead of V2.
     DisableReceiveResourceSpansV2,
 
+    /// Uses non-consuming container tags on the V2 OTLP receive path.
+    DisableOtlpContainerTagsV2,
+
     /// Stops emitting the `otel.scope.*` tags on OTLP spans. The deprecated `otel.library.*` tags remain.
     DisableOtelScopeConvention,
     /// `429`: the trace receiver answers `429 Too Many Requests`, rather than `200 OK`, to a payload it rejects because
@@ -72,6 +75,7 @@ impl ApmFeature {
             ApmFeature::ProbabilisticSamplerFullTraceId => "probabilistic_sampler_full_trace_id",
             ApmFeature::DisableOperationAndResourceNameLogicV2 => "disable_operation_and_resource_name_logic_v2",
             ApmFeature::DisableReceiveResourceSpansV2 => "disable_receive_resource_spans_v2",
+            ApmFeature::DisableOtlpContainerTagsV2 => "disable_otlp_container_tags_v2",
             ApmFeature::DisableOtelScopeConvention => "disable_otel_scope_convention",
             ApmFeature::TooManyRequests => "429",
             ApmFeature::DisableConvertTraces => "disable-convert-traces",
@@ -93,6 +97,7 @@ impl From<&str> for ApmFeature {
             "probabilistic_sampler_full_trace_id" => ApmFeature::ProbabilisticSamplerFullTraceId,
             "disable_operation_and_resource_name_logic_v2" => ApmFeature::DisableOperationAndResourceNameLogicV2,
             "disable_receive_resource_spans_v2" => ApmFeature::DisableReceiveResourceSpansV2,
+            "disable_otlp_container_tags_v2" => ApmFeature::DisableOtlpContainerTagsV2,
             "disable_otel_scope_convention" => ApmFeature::DisableOtelScopeConvention,
             "429" => ApmFeature::TooManyRequests,
             "disable-convert-traces" => ApmFeature::DisableConvertTraces,
@@ -732,6 +737,7 @@ mod tests {
                 "disable_receive_resource_spans_v2",
                 ApmFeature::DisableReceiveResourceSpansV2,
             ),
+            ("disable_otlp_container_tags_v2", ApmFeature::DisableOtlpContainerTagsV2),
             ("disable_otel_scope_convention", ApmFeature::DisableOtelScopeConvention),
             ("429", ApmFeature::TooManyRequests),
             ("disable-convert-traces", ApmFeature::DisableConvertTraces),
@@ -770,6 +776,7 @@ mod tests {
             ApmFeature::ProbabilisticSamplerFullTraceId,
             ApmFeature::DisableOperationAndResourceNameLogicV2,
             ApmFeature::DisableReceiveResourceSpansV2,
+            ApmFeature::DisableOtlpContainerTagsV2,
             ApmFeature::DisableOtelScopeConvention,
             ApmFeature::TooManyRequests,
             ApmFeature::DisableConvertTraces,

@@ -1356,6 +1356,12 @@ async fn add_otlp_pipeline_to_blueprint(
         &config.shared.tags,
         EcsEnvironment::detect(),
     );
+    let agent_env = AgentEnv::resolve(
+        config.domains.traces.apm_env.as_deref(),
+        config.domains.traces.env.as_deref(),
+        &config.shared.tags.tags,
+        &config.shared.tags.extra_tags,
+    );
     let otlp_config = OtlpConfiguration {
         default_hostname: default_hostname.into(),
         receiver: otlp_receiver(&otlp.receiver),
@@ -1363,7 +1369,7 @@ async fn add_otlp_pipeline_to_blueprint(
         proxy_destinations,
         metrics: otlp_metrics_settings(&otlp.metrics),
         logs: otlp_logs_settings(&otlp.logs),
-        traces: otlp_traces_settings(&otlp.traces, &config.domains.traces.features),
+        traces: otlp_traces_settings(&otlp.traces, &config.domains.traces.features, agent_env),
         contexts: otlp_context_settings(&otlp.contexts),
         debug_verbosity: otlp_debug_verbosity(&otlp.debug),
         max_resource_len: config.domains.traces.max_resource_len,
