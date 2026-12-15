@@ -167,9 +167,12 @@ counts the comments of each run, and checks that each comment is on a line of th
 - The base of a stacked pull request can change during review. When the diff includes changes from a lower pull
   request, give `--base`.
 - The reviewer in CI sees only its prompt and the files of the pull request. So `run` turns off CLAUDE.md files, auto
-  memory, skills, MCP servers, hooks, the git status of your checkout, and user, project, and local settings. Managed
-  settings still apply, because they can provide your login. The reviewer can read only the inputs of the replay. The
-  results of earlier runs are outside the directories that it can read.
+  memory, skills, MCP tools, hooks, the git status of your checkout, and user, project, and local settings. Managed
+  settings still apply, because they can provide your login. The reviewer can read only the inputs of the replay, even
+  when a managed rule allows other reads. This needs Claude Code 2.1.257 or later, and `run` checks the version. The
+  results of earlier runs are outside the directories that it can read. A directory in the managed
+  `permissions.additionalDirectories` setting stays readable, so don't run a replay on a machine where that setting
+  holds a parent of the repository.
 - `prepare` refuses a pull request from a fork, or from an author who isn't a member or collaborator. It skips the
   links in the checkout that point outside it, so that the reviewer can't read other files through them.
 - `run` checks each review as the action does. A review that the action would reject or withhold counts as a failed

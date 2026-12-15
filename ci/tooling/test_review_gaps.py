@@ -12,7 +12,7 @@ import tarfile
 import tempfile
 import textwrap
 import unittest.mock
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 
 MODULE_PATH = Path(__file__).with_name("review_gaps.py")
@@ -636,7 +636,8 @@ class RunTest(unittest.TestCase):
 
             stderr = io.StringIO()
             with (
-                unittest.mock.patch.object(subject.subprocess, "run", side_effect=[timed_out, finished]),
+                unittest.mock.patch.object(subject, "check_claude_version"),
+                unittest.mock.patch.object(subject.subprocess, "run", side_effect=[timed_out, finished]) as run,
                 contextlib.redirect_stdout(io.StringIO()),
                 contextlib.redirect_stderr(stderr),
             ):
@@ -649,6 +650,64 @@ class RunTest(unittest.TestCase):
             self.assertEqual(json.loads((runs / "2" / "review.json").read_text()), review)
             self.assertEqual(sorted(path.name for path in runs.iterdir()), ["1", "2"])
             self.assertEqual(sorted(path.name for path in target.iterdir()), ["_prepare"])
+
+            command = run.call_args.args[0]
+            self.assertIn("Bash,Edit,Write,MultiEdit,NotebookEdit,mcp__*", command)
+            settings = json.loads(command[command.index("--settings") + 1])
+            self.assertTrue(settings["permissions"]["blockReadsOutsideWorkingDirectories"])
+            self.assertIn("Read(~/.claude/**)", settings["permissions"]["deny"])
+
+
+class ClaudeVersionTest(unittest.TestCase):
+    def check(self, output: bytes) -> None:
+        with unittest.mock.patch.object(subject, "run_command", return_value=output):
+            subject.check_claude_version()
+
+    def test_accepts_the_minimum_and_later(self):
+        self.check(b"2.1.257 (Claude Code)\n")
+        self.check(b"2.2.0 (Claude Code)\n")
+        self.check(b"10.0.1 (Claude Code)\n")
+
+    def test_rejects_earlier_versions(self):
+        with self.assertRaisesRegex(subject.ToolError, "needs Claude Code 2.1.257 or later"):
+            self.check(b"2.1.256 (Claude Code)\n")
+
+    def test_rejects_output_without_a_version(self):
+        with self.assertRaisesRegex(subject.ToolError, "can't read the Claude Code version"):
+            self.check(b"unknown\n")
+
+
+class ConfigDirReadRulesTest(unittest.TestCase):
+    HOME_RULES = ["Read(~/.claude/**)", "Read(~/.claude.json)"]
+
+    def test_covers_the_home_directory_without_a_config_directory(self):
+        self.assertEqual(subject.config_dir_read_rules({}), self.HOME_RULES)
+        self.assertEqual(subject.config_dir_read_rules({"CLAUDE_CONFIG_DIR": ""}), self.HOME_RULES)
+
+    def test_covers_the_config_directory_with_an_absolute_rule(self):
+        with tempfile.TemporaryDirectory() as directory:
+            resolved = Path(directory).resolve().as_posix()
+            rules = subject.config_dir_read_rules({"CLAUDE_CONFIG_DIR": directory})
+        self.assertEqual(rules, [*self.HOME_RULES, f"Read(/{resolved}/**)"])
+        self.assertTrue(rules[-1].startswith("Read(//"))
+
+    def test_writes_windows_drives_as_the_rules_expect(self):
+        path = PureWindowsPath("C:/Users/a/.claude")
+        self.assertEqual(subject.absolute_rule_path(path), "//c/Users/a/.claude")
+        self.assertEqual(subject.absolute_rule_path(PurePosixPath("/home/a/.claude")), "//home/a/.claude")
+
+
+class McpArgumentsTest(unittest.TestCase):
+    def test_keeps_strict_mcp_config_without_a_managed_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(subject.mcp_arguments(Path(directory) / "managed-mcp.json"), ["--strict-mcp-config"])
+        self.assertEqual(subject.mcp_arguments(None), ["--strict-mcp-config"])
+
+    def test_drops_strict_mcp_config_with_a_managed_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            managed = Path(directory) / "managed-mcp.json"
+            managed.write_text('{"mcpServers": {}}')
+            self.assertEqual(subject.mcp_arguments(managed), [])
 
 
 class ActionPinTest(unittest.TestCase):

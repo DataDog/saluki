@@ -24,9 +24,10 @@ import shutil
 import subprocess
 import sys
 import tarfile
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DEFAULT_REPO_ROOT = SCRIPT_DIR.parent.parent
@@ -179,9 +180,27 @@ OUTPUT_FORMAT = "\n".join(
     ]
 )
 
+
+def absolute_rule_path(path: PurePath) -> str:
+    """Return an absolute path in the form of a permission rule: `//home/a` on POSIX, `//c/Users/a` on Windows."""
+    windows = PureWindowsPath(path)
+    if re.fullmatch(r"[A-Za-z]:", windows.drive):
+        return "//" + "/".join([windows.drive[0].lower(), *windows.parts[1:]])
+    return "/" + path.as_posix()
+
+
+def config_dir_read_rules(environ: Mapping[str, str]) -> list[str]:
+    """Return deny rules for the files of Claude Code, which the read block still lets the file tools read."""
+    rules = ["Read(~/.claude/**)", "Read(~/.claude.json)"]
+    if config_dir := environ.get("CLAUDE_CONFIG_DIR"):
+        rules.append(f"Read({absolute_rule_path(Path(config_dir).expanduser().resolve())}/**)")
+    return rules
+
+
 # The reviewer in CI sees only the prompt and its files. These arguments keep local context away from the replay:
-# CLAUDE.md files, auto memory, skills, MCP servers, hooks, the git status of the live checkout, and user, project, and
-# local settings. Managed settings still apply, because they provide the login on some machines.
+# CLAUDE.md files, auto memory, skills, hooks, the git status of the live checkout, and user, project, and local
+# settings. Managed settings still apply, because they provide the login on some machines. A managed allow rule can
+# approve reads anywhere, so the read block is necessary.
 ISOLATION_ARGUMENTS = [
     "--setting-sources", "",
     "--settings",
@@ -191,12 +210,21 @@ ISOLATION_ARGUMENTS = [
             "autoMemoryEnabled": False,
             "disableAllHooks": True,
             "includeGitInstructions": False,
+            "permissions": {"blockReadsOutsideWorkingDirectories": True, "deny": config_dir_read_rules(os.environ)},
         }
     ),
-    "--strict-mcp-config",
     "--disable-slash-commands",
     "--no-session-persistence",
 ]
+# The first Claude Code version that supports `permissions.blockReadsOutsideWorkingDirectories`.
+MIN_CLAUDE_VERSION = (2, 1, 257)
+CLAUDE_VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+# Claude Code exits at startup on `--strict-mcp-config` when this file exists. Then the replay only denies MCP tools.
+MANAGED_MCP_PATHS = {
+    "darwin": Path("/Library/Application Support/ClaudeCode/managed-mcp.json"),
+    "linux": Path("/etc/claude-code/managed-mcp.json"),
+    "win32": Path("C:/Program Files/ClaudeCode/managed-mcp.json"),
+}
 
 DESCRIPTION_LIMIT = 8000
 EMPTY_DESCRIPTION = "_(No PR description was provided.)_"
@@ -862,21 +890,40 @@ def output_text(value: str | bytes | None) -> str:
     return value.decode(errors="replace") if isinstance(value, bytes) else value or ""
 
 
+def check_claude_version() -> None:
+    """Raise ToolError unless the installed Claude Code supports the isolation arguments."""
+    output = run_command(["claude", "--version"]).decode(errors="replace").strip()
+    match = CLAUDE_VERSION_RE.search(output)
+    if match is None:
+        raise ToolError(f"can't read the Claude Code version from `{output}`")
+    version = tuple(int(part) for part in match.groups())
+    if version < MIN_CLAUDE_VERSION:
+        minimum = ".".join(str(part) for part in MIN_CLAUDE_VERSION)
+        raise ToolError(f"the replay needs Claude Code {minimum} or later, but `claude --version` gives `{output}`")
+
+
+def mcp_arguments(managed_mcp: Path | None) -> list[str]:
+    """Return `--strict-mcp-config`, unless a managed MCP file exists and makes Claude Code reject it."""
+    return [] if managed_mcp is not None and managed_mcp.exists() else ["--strict-mcp-config"]
+
+
 def run_command_for_variant(arguments: argparse.Namespace) -> int:
     target = (arguments.out / str(arguments.pr) / arguments.variant).resolve()
     if not (target / "_prepare" / "guidelines.md").exists():
         raise ToolError(f"{target} isn't prepared: run `prepare {arguments.pr} {arguments.variant}` first")
     pr = json.loads((target / "_prepare" / "meta.json").read_text())["pr"]
+    check_claude_version()
     command = [
         "claude", "-p", PROMPT.format(repo=arguments.repo, pr=pr),
         # CI also gives `--allowedTools Read,Glob,Grep`. Here, that rule would approve reads outside the working
-        # directories too. Without it, `dontAsk` allows reads in the working directories only.
+        # directories too.
         "--tools", "Read,Glob,Grep",
-        "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit",
+        "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit,mcp__*",
         "--permission-mode", "dontAsk",
         "--output-format", "json",
         "--add-dir", str((target / "__untrusted").resolve()),
         *ISOLATION_ARGUMENTS,
+        *mcp_arguments(MANAGED_MCP_PATHS.get(sys.platform)),
     ]
     if arguments.model:
         command += ["--model", arguments.model]

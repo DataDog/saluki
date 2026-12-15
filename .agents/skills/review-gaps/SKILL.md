@@ -141,8 +141,13 @@ as one edit: test them together, and report them as one. For each edit, pick rep
   request only when no other exists, and report its result as weak evidence.
 - **controls**: one or two pull requests that change the same area and don't have the defect.
 
-Prepare and run the `main` variant once for each pull request: the edits that use a pull request
-share it. Then test the edits one at a time. Make one edit in the working tree, run `make
+Prepare and run one `main` variant for each combination of pull request, commit, and base. The edits
+that use the same combination share it. If a pull request needs more than one, name them `main-1`,
+`main-2`, and so on, and use the matching name in place of `main` below. Give the same `--commit`,
+and the same `--base` if any, to the `main` variant and to the variant of each edit. Before you
+compare two variants, check that `commit` and `base` match in their `_prepare/meta.json`.
+
+Then test the edits one at a time. Make one edit in the working tree, run `make
 generate-review-guidelines`, and prepare a variant named after the edit, such as `edit-1`, for each
 of its pull requests. Then revert the edit and the generated files, and check `git status` before
 you make the next edit:
@@ -171,14 +176,17 @@ compare `_prepare/changed_files.txt` with `gh pr view <pr> --json files`. If the
 more files, give `--base`, such as `--base <sha>^` when each branch of the stack has one commit.
 
 Read each `runs/<variant>/<n>/review.json`. For positives, record whether each run raises the
-concern, in any wording. For controls, compare the comment counts and look for new findings that
-the edit caused. A gap edit passes when the variant of the edit catches the concern on most positive
-runs, and more often than the `main` variant, without adding noise on the controls. A noise edit
-passes when it reduces noise on the controls, and keeps the hit rate of the `main` variant on
-positives.
+concern, in any wording. An inline comment outside the diff counts too. GitHub then rejects the
+whole review, and the action posts the body and every comment as one issue comment, so the other
+comments of that run also lose their place in the diff. `score` counts these comments in the
+`invalid` column. A run with an `invalid` count over zero is noisier than a run without one. For
+controls, compare the comment counts and look for new findings that the edit caused. A gap edit
+passes when the variant of the edit catches the concern on most positive runs, and more often than
+the `main` variant, without adding noise on the controls. A noise edit passes when it reduces noise
+on the controls, and keeps the hit rate of the `main` variant on positives.
 
-If a replay fails, read `runs/<variant>/<n>/claude-output.json` and `claude-stderr.txt`. A run
-also fails when the action would reject or withhold its review. When `prepare` warns that the
+`run` needs Claude Code 2.1.257 or later. If a replay fails, read
+`runs/<variant>/<n>/claude-output.json` and `claude-stderr.txt`. A run also fails when the action would reject or withhold its review. When `prepare` warns that the
 workflow pins another action revision, tell the user: the replay can differ from CI.
 
 ## Step 7: Report and stop
