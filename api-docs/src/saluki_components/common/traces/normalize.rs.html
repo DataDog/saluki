@@ -591,7 +591,7 @@
 <a href=#591 id=591 data-nosnippet>591</a>    name.is_empty() || name.len() &gt; MAX_NAME_LEN || !is_valid_metric_name(name)
 <a href=#592 id=592 data-nosnippet>592</a>}
 <a href=#593 id=593 data-nosnippet>593</a>
-<a href=#594 id=594 data-nosnippet>594</a><span class="kw">fn </span>truncate_utf8_str(s: <span class="kw-2">&amp;</span>str, max_len: usize) -&gt; <span class="kw-2">&amp;</span>str {
+<a href=#594 id=594 data-nosnippet>594</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>truncate_utf8_str(s: <span class="kw-2">&amp;</span>str, max_len: usize) -&gt; <span class="kw-2">&amp;</span>str {
 <a href=#595 id=595 data-nosnippet>595</a>    <span class="kw">if </span>s.len() &lt;= max_len {
 <a href=#596 id=596 data-nosnippet>596</a>        <span class="kw">return </span>s;
 <a href=#597 id=597 data-nosnippet>597</a>    }
