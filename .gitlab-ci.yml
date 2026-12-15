@@ -68,6 +68,10 @@ variables:
   GBI_BASE_IMAGE: "${IMAGE_REGISTRY}/images/base/gbi-ubuntu_2404:release"
   PUBLIC_BASE_IMAGE: "${IMAGE_REGISTRY}/images/mirror/ubuntu:24.04"
 
+  # Disable Git caching across the board since apparently it's an old, fragile "feature" that does
+  # more harm than good but hasn't yet been able to be removed at the Gitlab CI level itself.
+  DISABLE_GIT_CACHE: "true"
+
   # Base repository paths for where our CI images go, whether they're helper images or actual
   # output artifacts like ADP itself.
   SALUKI_IMAGE_REPO_PREFIX: "saluki"
