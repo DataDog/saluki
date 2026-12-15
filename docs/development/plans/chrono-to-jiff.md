@@ -26,8 +26,8 @@ by an in-house writer. `lading-payload` is only used by millstone, and needs an 
   today, but a rule such as `TZ=TST1:00:30` does. An offset that rounds to 24 hours or more, such as `-24:00` from
   `TZ=TST24`, is written in UTC.
 - **One time API:** date and time code outside `saluki-common` uses `Timestamp`, `TimeZone`, and `TimestampFormat` from
-  `saluki_common::time`, and a `deny.toml` ban keeps every other crate from depending on `jiff`. Each output shape is a
-  `TimestampFormat` variant, rather than a format written where it's used.
+  `saluki_common::time`. An architecture test keeps every other workspace crate from depending on `jiff`. Each output
+  shape is a `TimestampFormat` variant, rather than a format written where it's used.
 - **Log rolling:** a std-only, size-only writer (`saluki_common::logging::RollingFileWriter`). It drops the implicit
   rollover at local midnight that `tracing-rolling-file` enabled for the main log, which panicked on some days with a
   daylight saving time change at midnight. Everything else about rolling stays the same.
