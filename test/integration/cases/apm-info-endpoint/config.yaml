@@ -11,7 +11,8 @@ participants:
       DD_HOSTNAME: "integration-test-info"
       DD_DATA_PLANE_ENABLED: "true"
       DD_DATA_PLANE_EXPERIMENTAL_APM_ENABLED: "true"
-      DD_APM_ENABLED: "false"
+      DD_APM_ENABLED: "true"
+      DD_APM_RECEIVER_ENABLED: "false"
       DD_APM_NON_LOCAL_TRAFFIC: "true"
       DD_APM_ENV: "info-test"
       DD_APM_FILTER_TAGS_REQUIRE: "team:apm"
@@ -23,7 +24,7 @@ procedure:
         on: adp
         process: adp
         duration: 10s
-      # The trace-agent is disabled, so a payload can only come from the relay.
+      # Only the relay serves /info because the Core Agent does not bind its APM receiver.
       - step: http_check
         on: adp
         endpoint: apm_tcp
