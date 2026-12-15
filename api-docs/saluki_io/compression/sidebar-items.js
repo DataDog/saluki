@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["CompressionScheme","Compressor"],"struct":["CompressionEstimator","CountingWriter"],"trait":["WriteStatistics"]};
+window.SIDEBAR_ITEMS = {"enum":["CompressionScheme","Compressor","DecompressError","DecompressionScheme"],"fn":["decompress"],"struct":["CompressionEstimator","CountingWriter"],"trait":["WriteStatistics"]};
