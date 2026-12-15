@@ -134,6 +134,7 @@ async fn build_source() -> (Box<DogStatsD>, SocketAddr) {
         eol_required: EolRequired::default(),
         workload_provider: None,
         packet_forwarder_target: None,
+        replay_control: DogStatsDReplayControl::default(),
     });
 
     (source, listen_addr)
@@ -180,6 +181,48 @@ async fn background_work_runs_as_the_sources_own_children() {
         .shutdown()
         .await
         .expect("every child should have stopped on its own");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn capture_and_replay_are_available_only_while_the_source_runs() {
+    let (source, _) = build_source().await;
+    let capture = source.decoder_context.traffic_capture.clone();
+    let replay = source.replay_control.clone();
+
+    let assert_unavailable = || {
+        assert_eq!(replay.start_session(None), Err(ReplayControlError::Unavailable));
+        capture
+            .start_capture(None, Duration::from_millis(10), false)
+            .expect_err("capture should not start while the source isn't running");
+    };
+    assert_unavailable();
+
+    // The source sets the controls ready after it spawns its children, so poll until the gate opens.
+    let (control, _outputs) = run_source(TestComponentDriver::options(), source).await;
+    let session = timeout(Duration::from_secs(5), async {
+        loop {
+            match replay.start_session(None) {
+                Ok(session) => break session,
+                Err(ReplayControlError::Unavailable) => tokio::time::sleep(Duration::from_millis(10)).await,
+                Err(e) => panic!("unexpected replay error: {e}"),
+            }
+        }
+    })
+    .await
+    .expect("replay should become available once the source runs");
+    replay.finish_session(&session.id).expect("session should finish");
+    let capture_directory = tempfile::tempdir().expect("temporary capture directory should be created");
+    capture
+        .start_capture(Some(capture_directory.path()), Duration::from_secs(30), false)
+        .expect("capture should start while the source runs");
+    capture.stop_capture();
+
+    control
+        .shutdown()
+        .await
+        .expect("every child should have stopped on its own");
+    assert_unavailable();
 }
 
 #[tokio::test]
