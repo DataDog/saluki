@@ -1039,8 +1039,8 @@ mod tests {
     use super::decompression::BODY_TOO_LARGE;
     use super::proxy::OtlpProxyDestinations;
     use super::test_util::{
-        bound_port, grpc_ok, http_ok, proxy_to, wait_for_port, FakeUpstream, Received, RecordingHandler, TestClient,
-        TestServers,
+        bound_port, grpc_frame, grpc_ok, http_ok, proxy_to, wait_for_port, FakeUpstream, Received, RecordingHandler,
+        TestClient, TestServers,
     };
     use super::*;
     use crate::common::datadog::test_util::init_crypto_provider;
@@ -2169,6 +2169,38 @@ mod tests {
 
             servers.shutdown().await;
         }
+    }
+
+    #[tokio::test]
+    async fn grpc_export_answers_malformed_protobuf_with_internal() {
+        let handler = RecordingHandler::default();
+        let servers = TestServers::start("grpc-malformed", TestServers::configuration(), handler.clone()).await;
+
+        for signal in Signal::ALL {
+            // Field 1 claims more bytes than the message holds.
+            let response = TestClient::new(HttpProtocol::Http2)
+                .send(
+                    "POST",
+                    &format!(
+                        "http://127.0.0.1:{}/{}/Export",
+                        servers.grpc_port,
+                        signal.grpc_service_name()
+                    ),
+                    &[("content-type", "application/grpc"), ("te", "trailers")],
+                    grpc_frame(&[0x0a, 0x7f]),
+                )
+                .await
+                .expect("gRPC server should answer");
+            let status = response
+                .trailers
+                .as_ref()
+                .and_then(|trailers| trailers.get("grpc-status"))
+                .or_else(|| response.headers.get("grpc-status"));
+            assert_eq!(status.map(|status| status.as_bytes()), Some(&b"13"[..]), "{signal:?}");
+            assert_eq!(handler.count(signal), 0, "{signal:?}");
+        }
+
+        servers.shutdown().await;
     }
 
     #[tokio::test]

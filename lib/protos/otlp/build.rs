@@ -12,6 +12,8 @@ fn main() {
         .field_attribute(".", "#[allow(clippy::all)]") // Clippy doesn't like the double spaces in the OTLP proto
         .build_server(true)
         .build_client(true)
+        // The local codec lets a message type choose how it decodes.
+        .codec_path("crate::codec::OtlpCodec")
         .include_file("otlp.mod.rs")
         .compile_with_config(
             config,
