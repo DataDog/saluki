@@ -189,6 +189,7 @@ architecture is fundamentally different or the feature is platform-specific.
 | `otlp_config.receiver.protocols.grpc.tls.tpm.owner_auth`                                 | gRPC TLS TPM owner auth                            |                                                                                                                                                                                                                                                                           |
 | `otlp_config.receiver.protocols.grpc.tls.tpm.path`                                       | gRPC TLS TPM path                                  |                                                                                                                                                                                                                                                                           |
 | `otlp_config.receiver.protocols.grpc.write_buffer_size`                                  | gRPC write buffer size (not supported)             | See below                                                                                                                                                                                                                                                                 |
+| `otlp_config.receiver.protocols.http.compression_algorithms`                             | HTTP compression algorithms                        | See below                                                                                                                                                                                                                                                                 |
 | `otlp_config.receiver.protocols.http.include_metadata`                                   | HTTP metadata propagation (not supported)          | See below                                                                                                                                                                                                                                                                 |
 | `otlp_config.receiver.protocols.http.tls.ca_pem`                                         | HTTP TLS CA PEM                                    | Not supported. Use `ca_file` to provide CA certificates for client verification on the OTLP HTTP receiver.                                                                                                                                                                |
 | `otlp_config.receiver.protocols.http.tls.cert_pem`                                       | HTTP TLS cert PEM                                  | Not supported. Use `cert_file` to provide the certificate chain for the OTLP HTTP receiver.                                                                                                                                                                               |
@@ -576,6 +577,14 @@ available knob, h2's `max_send_buffer_size`, controls backpressure rather than p
 sizing and is not surfaced by Tonic.
 
 Setting `write_buffer_size` has no effect in ADP.
+
+### `otlp_config.receiver.protocols.http.compression_algorithms`
+
+The Datadog Agent uses `compression_algorithms` to choose which `Content-Encoding` values the
+OTLP HTTP receiver decodes. When it is unset, the Agent decodes all of them: `gzip`, `zstd`,
+`zlib`, `deflate`, `snappy`, `x-snappy-framed`, and `lz4`.
+
+ADP always decodes this default set and ignores the setting.
 
 ### `otlp_config.receiver.protocols.http.include_metadata`
 
@@ -1308,20 +1317,19 @@ per-origin processed-counter limit.
 The following settings need further investigation. ADP behavior may differ from the core agent in
 ways that are not yet fully characterized.
 
-| Config Key                                                   | Description                     | Issue   |
-| ------------------------------------------------------------ | ------------------------------- | ------- |
-| `forwarder_low_prio_buffer_size`                             | Low-priority request queue size | [#1362] |
-| `otlp_config.receiver.protocols.grpc.dialer.timeout`         | gRPC dialer timeout             |         |
-| `otlp_config.receiver.protocols.http.compression_algorithms` | HTTP compression algorithms     |         |
-| `otlp_config.receiver.protocols.http.idle_timeout`           | HTTP idle timeout               |         |
-| `otlp_config.receiver.protocols.http.keep_alives_enabled`    | HTTP keep-alives enabled        |         |
-| `otlp_config.receiver.protocols.http.logs_url_path`          | HTTP logs URL path              |         |
-| `otlp_config.receiver.protocols.http.metrics_url_path`       | HTTP metrics URL path           |         |
-| `otlp_config.receiver.protocols.http.read_header_timeout`    | HTTP read header timeout        |         |
-| `otlp_config.receiver.protocols.http.read_timeout`           | HTTP read timeout               |         |
-| `otlp_config.receiver.protocols.http.response_headers`       | HTTP response headers           |         |
-| `otlp_config.receiver.protocols.http.traces_url_path`        | HTTP traces URL path            |         |
-| `otlp_config.receiver.protocols.http.write_timeout`          | HTTP write timeout              |         |
+| Config Key                                                | Description                     | Issue   |
+| --------------------------------------------------------- | ------------------------------- | ------- |
+| `forwarder_low_prio_buffer_size`                          | Low-priority request queue size | [#1362] |
+| `otlp_config.receiver.protocols.grpc.dialer.timeout`      | gRPC dialer timeout             |         |
+| `otlp_config.receiver.protocols.http.idle_timeout`        | HTTP idle timeout               |         |
+| `otlp_config.receiver.protocols.http.keep_alives_enabled` | HTTP keep-alives enabled        |         |
+| `otlp_config.receiver.protocols.http.logs_url_path`       | HTTP logs URL path              |         |
+| `otlp_config.receiver.protocols.http.metrics_url_path`    | HTTP metrics URL path           |         |
+| `otlp_config.receiver.protocols.http.read_header_timeout` | HTTP read header timeout        |         |
+| `otlp_config.receiver.protocols.http.read_timeout`        | HTTP read timeout               |         |
+| `otlp_config.receiver.protocols.http.response_headers`    | HTTP response headers           |         |
+| `otlp_config.receiver.protocols.http.traces_url_path`     | HTTP traces URL path            |         |
+| `otlp_config.receiver.protocols.http.write_timeout`       | HTTP write timeout              |         |
 
 
 ---

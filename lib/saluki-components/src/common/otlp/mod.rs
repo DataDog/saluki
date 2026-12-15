@@ -6,6 +6,7 @@ pub mod attributes;
 pub mod bad_request;
 pub mod client_spans;
 pub mod container_id;
+mod decompression;
 pub mod infra_attributes;
 pub mod origin;
 pub mod proxy;
@@ -28,6 +29,7 @@ use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderName, Method, StatusCode};
+use axum::middleware::from_fn_with_state;
 use axum::routing::post;
 use axum::Router;
 use otlp_protos::opentelemetry::proto::collector::logs::v1::logs_service_server::{
@@ -63,6 +65,7 @@ use tracing::{error, warn};
 
 use self::bad_request::BadRequestError;
 use self::client_spans::ClientSpanCounters;
+use self::decompression::Decompression;
 use self::proxy::OtlpProxy;
 
 const IMPLICIT_HEADERS: [HeaderName; 4] = [
@@ -545,6 +548,64 @@ impl OtlpServerConfiguration {
         self
     }
 
+    /// Returns the routes of the HTTP server.
+    ///
+    /// A proxied signal takes every method of its path, so the upstream answers them all, CORS preflight requests
+    /// included. The decoding, body limit, and CORS layers apply to the internal routes only: the upstream does its
+    /// own.
+    ///
+    /// # Errors
+    ///
+    /// If a signal is proxied without an HTTP destination, an error is returned.
+    fn http_router<H: OtlpHandler>(
+        &self, handler: Arc<H>, memory_limiter: MemoryLimiter, metrics: Arc<Metrics>,
+    ) -> Result<Router, GenericError> {
+        // Apply an explicit body-size limit. A configured `0` selects the receiver's 20 MiB compatibility default;
+        // a positive value is the limit in bytes. Axum's own default is not the receiver's default and must not be
+        // left implicit.
+        let max_body_size = if self.http_max_request_body_size == 0 {
+            HTTP_DEFAULT_MAX_REQUEST_BODY_SIZE
+        } else {
+            self.http_max_request_body_size as usize
+        };
+
+        let mut internal_routes = Router::new();
+        let mut proxied_routes = Router::new();
+        for signal in Signal::ALL {
+            match (self.routes.get(signal), &self.proxy) {
+                // The check at the top of `build` rules out a proxied signal without a proxy.
+                (OtlpRoute::Disabled, _) | (OtlpRoute::Proxied, None) => {}
+                (OtlpRoute::Internal, _) => {
+                    let handler = match signal {
+                        Signal::Metrics => post(http_metrics_handler::<H>),
+                        Signal::Logs => post(http_logs_handler::<H>),
+                        Signal::Traces => post(http_traces_handler::<H>),
+                    };
+                    internal_routes = internal_routes.route(signal.http_path(), handler);
+                }
+                (OtlpRoute::Proxied, Some(proxy)) => {
+                    proxied_routes = proxied_routes.route(signal.http_path(), proxy.http_service(signal)?);
+                }
+            }
+        }
+
+        // The middleware reads the body of each request under the limit, and decodes it. It also limits the decoded
+        // body, so the routes don't apply a limit of their own.
+        let decompression = Decompression::new(max_body_size, memory_limiter, metrics.clone());
+        let router = internal_routes
+            .layer(DefaultBodyLimit::disable())
+            .layer(from_fn_with_state(decompression, Decompression::run))
+            .with_state((handler, metrics));
+
+        // Apply CORS middleware when origins are configured.
+        let router = if !self.cors.allowed_origins.is_empty() {
+            router.layer(build_cors_layer(&self.cors))
+        } else {
+            router
+        };
+        Ok(router.merge(proxied_routes))
+    }
+
     /// Builds and starts the OTLP servers (HTTP and gRPC).
     ///
     /// Both servers are spawned into the scope of the current process, and they stop as soon as that process is told to
@@ -566,6 +627,13 @@ impl OtlpServerConfiguration {
 
         let otlp_handler = Arc::new(handler);
         let metrics = Arc::new(metrics);
+        let http_server = match self.http_endpoint.clone() {
+            Some(endpoint) => Some((
+                endpoint,
+                self.http_router(otlp_handler.clone(), memory_limiter.clone(), metrics.clone())?,
+            )),
+            None => None,
+        };
 
         // Validate TLS configurations before spawning. A server with no endpoint doesn't start, so its TLS
         // configuration isn't loaded.
@@ -636,55 +704,9 @@ impl OtlpServerConfiguration {
         }
 
         // Create and spawn the HTTP server.
-        if let Some(http_endpoint) = self.http_endpoint {
-            // Apply an explicit body-size limit. A configured `0` selects the receiver's 20 MiB compatibility default;
-            // a positive value is the limit in bytes. Axum's own default is not the receiver's default and must not be
-            // left implicit.
-            let max_body_size = if self.http_max_request_body_size == 0 {
-                HTTP_DEFAULT_MAX_REQUEST_BODY_SIZE
-            } else {
-                self.http_max_request_body_size as usize
-            };
-
-            // A proxied signal takes every method of its path, so the upstream answers them all, CORS preflights
-            // included. The body limit and CORS layers apply to the internal routes only: the upstream enforces its
-            // own.
-            let mut internal_routes = Router::new();
-            let mut proxied_routes = Router::new();
-            for signal in Signal::ALL {
-                match (self.routes.get(signal), &self.proxy) {
-                    // The check at the top of `build` rules out a proxied signal without a proxy.
-                    (OtlpRoute::Disabled, _) | (OtlpRoute::Proxied, None) => {}
-                    (OtlpRoute::Internal, _) => {
-                        let handler = match signal {
-                            Signal::Metrics => post(http_metrics_handler::<H>),
-                            Signal::Logs => post(http_logs_handler::<H>),
-                            Signal::Traces => post(http_traces_handler::<H>),
-                        };
-                        internal_routes = internal_routes.route(signal.http_path(), handler);
-                    }
-                    (OtlpRoute::Proxied, Some(proxy)) => {
-                        proxied_routes = proxied_routes.route(signal.http_path(), proxy.http_service(signal)?);
-                    }
-                }
-            }
-
-            let router = internal_routes.layer(DefaultBodyLimit::max(max_body_size)).with_state((
-                otlp_handler,
-                memory_limiter,
-                metrics,
-            ));
-
-            // Apply CORS middleware when origins are configured.
-            let router = if !self.cors.allowed_origins.is_empty() {
-                router.layer(build_cors_layer(&self.cors))
-            } else {
-                router
-            };
-            let router = router.merge(proxied_routes);
-
+        if let Some((http_endpoint, http_router)) = http_server {
             let mut http_server = HttpServer::from_listen_address(http_endpoint)
-                .add_routes(router)
+                .add_routes(http_router)
                 .with_server_id(self.http_server_id)
                 .with_worker_pool(worker_pool.clone());
 
@@ -786,10 +808,8 @@ fn origin_matches(pattern: &str, origin: &str) -> bool {
 
 /// HTTP handler for OTLP metrics requests.
 async fn http_metrics_handler<H: OtlpHandler>(
-    State((handler, memory_limiter, metrics)): State<(Arc<H>, MemoryLimiter, Arc<Metrics>)>, body: Bytes,
+    State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, body: Bytes,
 ) -> (StatusCode, &'static str) {
-    memory_limiter.wait_for_capacity().await;
-
     metrics.bytes_received().increment(body.len() as u64);
 
     match handler.handle_metrics(body).await {
@@ -800,10 +820,8 @@ async fn http_metrics_handler<H: OtlpHandler>(
 
 /// HTTP handler for OTLP logs requests.
 async fn http_logs_handler<H: OtlpHandler>(
-    State((handler, memory_limiter, metrics)): State<(Arc<H>, MemoryLimiter, Arc<Metrics>)>, body: Bytes,
+    State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, body: Bytes,
 ) -> (StatusCode, &'static str) {
-    memory_limiter.wait_for_capacity().await;
-
     metrics.bytes_received().increment(body.len() as u64);
 
     match handler.handle_logs(body).await {
@@ -814,10 +832,8 @@ async fn http_logs_handler<H: OtlpHandler>(
 
 /// HTTP handler for OTLP traces requests.
 async fn http_traces_handler<H: OtlpHandler>(
-    State((handler, memory_limiter, metrics)): State<(Arc<H>, MemoryLimiter, Arc<Metrics>)>, body: Bytes,
+    State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, body: Bytes,
 ) -> (StatusCode, &'static str) {
-    memory_limiter.wait_for_capacity().await;
-
     metrics.bytes_received().increment(body.len() as u64);
 
     match handler.handle_traces(body).await {
@@ -974,6 +990,7 @@ mod tests {
     use tokio_rustls::TlsConnector;
     use tower::ServiceExt;
 
+    use super::decompression::BODY_TOO_LARGE;
     use super::proxy::OtlpProxyDestinations;
     use super::test_util::{
         bound_port, grpc_ok, http_ok, proxy_to, wait_for_port, FakeUpstream, RecordingHandler, TestClient, TestServers,
@@ -1403,8 +1420,8 @@ mod tests {
         stream.read_to_end(&mut response).await.expect("read response");
         let response_str = String::from_utf8_lossy(&response);
         assert!(
-            response_str.starts_with("HTTP/1.1 413"),
-            "expected 413 PAYLOAD_TOO_LARGE, got: {}",
+            response_str.starts_with("HTTP/1.1 400"),
+            "expected 400 BAD_REQUEST, got: {}",
             response_str.lines().next().unwrap_or("<empty>")
         );
 
@@ -1417,7 +1434,7 @@ mod tests {
     #[tokio::test]
     async fn http_body_default_limit_rejects_oversized_request() {
         // When `max_request_body_size` is `0` (the default), the receiver applies a 20 MiB limit.
-        // A request body exceeding 20 MiB must be rejected with 413.
+        // A request body exceeding 20 MiB must be rejected with 400.
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let supervisor = TestSupervisor::start("otlp-test").await;
@@ -1462,8 +1479,8 @@ mod tests {
         stream.read_to_end(&mut response).await.expect("read response");
         let response_str = String::from_utf8_lossy(&response);
         assert!(
-            response_str.starts_with("HTTP/1.1 413"),
-            "expected 413 PAYLOAD_TOO_LARGE for body exceeding 20 MiB default, got: {}",
+            response_str.starts_with("HTTP/1.1 400"),
+            "expected 400 BAD_REQUEST for body exceeding 20 MiB default, got: {}",
             response_str.lines().next().unwrap_or("<empty>")
         );
 
@@ -2094,7 +2111,7 @@ mod tests {
         );
         assert_eq!(
             http_export_status(servers.http_port, Signal::Logs, body.clone()).await,
-            StatusCode::PAYLOAD_TOO_LARGE
+            StatusCode::BAD_REQUEST
         );
         let requests = upstream.requests();
         assert_eq!(requests.len(), 1);
@@ -2247,5 +2264,151 @@ mod tests {
             .shutdown()
             .await
             .expect("supervisor should shut down cleanly");
+    }
+
+    /// Sends a POST request with `headers` and `body` to the path of `signal` through `router`.
+    ///
+    /// Returns the status and the body of the response.
+    async fn post_through(
+        router: &Router, signal: Signal, headers: &[(&'static str, &str)], body: Vec<u8>,
+    ) -> (StatusCode, String) {
+        let mut request = Request::post(signal.http_path())
+            .body(Body::from(body))
+            .expect("request should build");
+        *request.headers_mut() = super::test_util::header_map(headers);
+        let response = router.clone().oneshot(request).await.expect("router should answer");
+        let status = response.status();
+        let body = http_body_util::BodyExt::collect(response.into_body())
+            .await
+            .expect("response body should be readable")
+            .to_bytes();
+        (status, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    async fn gzip(data: &[u8]) -> Vec<u8> {
+        use tokio::io::AsyncWriteExt as _;
+
+        let mut encoder = async_compression::tokio::write::GzipEncoder::new(Vec::new());
+        encoder.write_all(data).await.expect("gzip should encode");
+        encoder.shutdown().await.expect("gzip should encode");
+        encoder.into_inner()
+    }
+
+    #[tokio::test]
+    async fn http_internal_signals_get_the_decoded_body() {
+        let recorder = TestRecorder::default();
+        let _local = metrics::set_default_local_recorder(&recorder);
+
+        let handler = RecordingHandler::default();
+        let router = TestServers::configuration()
+            .http_router(
+                Arc::new(handler.clone()),
+                MemoryLimiter::noop(),
+                Arc::new(build_metrics(&test_component_context())),
+            )
+            .expect("router should build");
+
+        let payload = b"an OTLP export request".repeat(8);
+        for signal in Signal::ALL {
+            let (status, body) =
+                post_through(&router, signal, &[("content-encoding", "gzip")], gzip(&payload).await).await;
+            assert_eq!(status, StatusCode::OK, "{signal:?}: {body}");
+            assert_eq!(handler.bodies(signal), [payload.as_slice()], "{signal:?}");
+        }
+        assert_bytes_received(&recorder, 3 * payload.len() as u64);
+    }
+
+    #[tokio::test]
+    async fn http_body_failures_get_bad_request() {
+        let recorder = TestRecorder::default();
+        let _local = metrics::set_default_local_recorder(&recorder);
+
+        let handler = RecordingHandler::default();
+        let router = TestServers::configuration()
+            .with_http_max_request_body_size(64)
+            .http_router(
+                Arc::new(handler.clone()),
+                MemoryLimiter::noop(),
+                Arc::new(build_metrics(&test_component_context())),
+            )
+            .expect("router should build");
+
+        let cases = [
+            (vec![], vec![0; 65], BODY_TOO_LARGE.to_string()),
+            (
+                vec![("content-encoding", "gzip")],
+                gzip(&[0; 65]).await,
+                BODY_TOO_LARGE.to_string(),
+            ),
+            (
+                vec![("content-encoding", "br")],
+                vec![0; 8],
+                "unsupported Content-Encoding: br".to_string(),
+            ),
+        ];
+        for (headers, body, expected) in &cases {
+            let (status, body) = post_through(&router, Signal::Logs, headers, body.clone()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{headers:?}");
+            assert_eq!(&body, expected, "{headers:?}");
+        }
+        assert_eq!(handler.count(Signal::Logs), 0);
+        assert_eq!(
+            recorder.counter((
+                "component_errors_total",
+                &[
+                    ("component_id", "otlp_test"),
+                    ("component_type", "source"),
+                    ("reason", "bad_request"),
+                ]
+            )),
+            Some(cases.len() as u64)
+        );
+    }
+
+    #[tokio::test]
+    async fn http_non_post_methods_get_method_not_allowed_before_the_body_is_read() {
+        let router = TestServers::configuration()
+            .http_router(
+                Arc::new(RecordingHandler::default()),
+                MemoryLimiter::noop(),
+                Arc::new(build_metrics(&test_component_context())),
+            )
+            .expect("router should build");
+
+        let mut request = Request::put(Signal::Logs.http_path())
+            .body(Body::from(vec![0; 8]))
+            .expect("request should build");
+        *request.headers_mut() = super::test_util::header_map(&[("content-encoding", "br")]);
+        let response = router.oneshot(request).await.expect("router should answer");
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
+    #[tokio::test]
+    async fn http_proxied_signals_pass_the_encoded_body_through() {
+        let upstream = FakeUpstream::tcp(http_ok).await;
+        let handler = RecordingHandler::default();
+        let router = TestServers::configuration()
+            .with_routes(OtlpRoutes {
+                metrics: OtlpRoute::Proxied,
+                ..OtlpRoutes::ALL_INTERNAL
+            })
+            .with_proxy(proxy_to(&upstream, &upstream))
+            .http_router(
+                Arc::new(handler.clone()),
+                MemoryLimiter::noop(),
+                Arc::new(Metrics::for_tests()),
+            )
+            .expect("router should build");
+
+        let body = b"not brotli, but the proxy doesn't look".to_vec();
+        let (status, response) =
+            post_through(&router, Signal::Metrics, &[("content-encoding", "br")], body.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{response}");
+
+        let requests = upstream.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].headers[header::CONTENT_ENCODING], "br");
+        assert_eq!(requests[0].body, body);
+        assert_eq!(handler.count(Signal::Metrics), 0);
     }
 }

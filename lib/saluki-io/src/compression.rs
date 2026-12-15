@@ -13,6 +13,9 @@ use pin_project::pin_project;
 use tokio::io::AsyncWrite;
 use tracing::trace;
 
+mod decompress;
+pub use self::decompress::{decompress, DecompressError, DecompressionScheme};
+
 // "Red zone" threshold factor.
 //
 // See `CompressionEstimator::would_write_exceed_threshold` for details.
