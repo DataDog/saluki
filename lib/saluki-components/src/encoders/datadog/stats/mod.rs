@@ -288,6 +288,8 @@ async fn run_request_builder(
             let mut pieces = vec![trace_stats];
             let mut groups_dropped = 0;
             let mut first_size_error = None;
+            // The event counts as dropped once, no matter how many of its pieces are dropped.
+            let mut event_dropped = false;
 
             while let Some(piece) = pieces.pop() {
                 // The request builder lets go of its reference when the piece exceeds a size limit, so we get the
@@ -321,13 +323,13 @@ async fn run_request_builder(
                     }
                     Ok(Some(_)) => {
                         error!("Stats do not fit in a request; dropping them.");
-                        telemetry.events_dropped_encoder().increment(1);
+                        event_dropped = true;
                         continue;
                     }
                     Err(e @ RequestBuilderError::InputExceedsUncompressedLimit { .. }) => Some(e),
                     Err(e) => {
                         error!(error = %e, "Failed to encode stats.");
-                        telemetry.events_dropped_encoder().increment(1);
+                        event_dropped = true;
                         continue;
                     }
                 };
@@ -341,7 +343,7 @@ async fn run_request_builder(
                     pieces.push(second);
                     pieces.push(first);
                 } else {
-                    telemetry.events_dropped_encoder().increment(1);
+                    event_dropped = true;
                     groups_dropped += stats_counts.entries;
                     first_size_error.get_or_insert(size_error);
                 }
@@ -349,6 +351,9 @@ async fn run_request_builder(
 
             if let Some(e) = first_size_error {
                 error!(groups_dropped, error = %e, "Stats groups do not fit in a request on their own; dropping them.");
+            }
+            if event_dropped {
+                telemetry.events_dropped_encoder().increment(1);
             }
         }
 
@@ -803,7 +808,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_the_group_too_large_on_its_own_is_dropped() {
+    async fn only_the_groups_too_large_on_their_own_are_dropped() {
         const UNCOMPRESSED_LIMIT: usize = 1024;
 
         let recorder = TestRecorder::default();
@@ -811,7 +816,7 @@ mod tests {
 
         let groups = (0..5)
             .map(|i| match i {
-                2 => ClientGroupedStats::new("svc", "op", "x".repeat(2 * UNCOMPRESSED_LIMIT)),
+                1 | 3 => ClientGroupedStats::new("svc", "op", "x".repeat(2 * UNCOMPRESSED_LIMIT)),
                 _ => ClientGroupedStats::new("svc", "op", format!("res-{i}")),
             })
             .collect();
@@ -830,8 +835,11 @@ mod tests {
         assert_eq!(next_body.body, encode_uncompressed(&next));
 
         let mut expected = group_rows(decode_only_stats_payload(&encode_uncompressed(&oversized)));
-        expected.remove(2);
+        expected.remove(3);
+        expected.remove(1);
         assert_eq!(split_group_rows(oversized_bodies), expected);
+
+        // The encoder drops two groups of one event, so it counts one dropped event.
 
         assert_eq!(
             recorder.counter((
@@ -840,7 +848,7 @@ mod tests {
             )),
             Some(1)
         );
-        assert_eq!(recorder.counter("component_stats_entries_encoded_total"), Some(6));
+        assert_eq!(recorder.counter("component_stats_entries_encoded_total"), Some(5));
     }
 
     #[tokio::test]
