@@ -303,15 +303,6 @@ procedure:
       status: 200
       headers: {content-type: application/x-protobuf}
       body: {base64: CgA=}
-    known:
-      gap: gap/otlp-http-response-format
-      issue: 3482
-      reason: >-
-        ADP answers a success with the plain text `OK`. The OTLP specification asks for a serialized response message in
-        the content type of the request, which is what the Agent sends.
-      expect:
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: OK}
     timeout: 10s
   - step: http_request
     on: agent
@@ -340,15 +331,6 @@ procedure:
       status: 200
       headers: {content-type: application/x-protobuf}
       body: {base64: CgA=}
-    known:
-      gap: gap/otlp-http-response-format
-      issue: 3482
-      reason: >-
-        ADP answers a success with the plain text `OK`. The OTLP specification asks for a serialized response message in
-        the content type of the request, which is what the Agent sends.
-      expect:
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: OK}
     timeout: 10s
   - step: http_request
     on: agent
@@ -376,15 +358,6 @@ procedure:
       status: 200
       headers: {content-type: application/x-protobuf}
       body: {base64: CgA=}
-    known:
-      gap: gap/otlp-http-response-format
-      issue: 3482
-      reason: >-
-        ADP answers a success with the plain text `OK`. The OTLP specification asks for a serialized response message in
-        the content type of the request, which is what the Agent sends.
-      expect:
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: OK}
     timeout: 10s
   - step: http_request
     on: agent
@@ -412,15 +385,6 @@ procedure:
       status: 200
       headers: {content-type: application/x-protobuf}
       body: {base64: CgA=}
-    known:
-      gap: gap/otlp-http-response-format
-      issue: 3482
-      reason: >-
-        ADP answers a success with the plain text `OK`. The OTLP specification asks for a serialized response message in
-        the content type of the request, which is what the Agent sends.
-      expect:
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: OK}
     timeout: 10s
   - step: http_request
     on: agent
