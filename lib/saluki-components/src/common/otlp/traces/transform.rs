@@ -9,7 +9,7 @@ use std::sync::Arc;
 use base64::{engine::general_purpose, Engine as _};
 use datadog_agent_apm::semantics::{lookup_int64, lookup_string, lookup_value, Concept, LookupValue, Registry};
 use opentelemetry_semantic_conventions::resource::{
-    CONTAINER_ID, DEPLOYMENT_ENVIRONMENT_NAME, SERVICE_NAME, SERVICE_VERSION,
+    CONTAINER_ID, DEPLOYMENT_ENVIRONMENT_NAME, K8S_POD_UID, SERVICE_NAME, SERVICE_VERSION,
 };
 use otlp_protos::opentelemetry::proto::common::v1::{
     any_value::Value as OtlpValue, AnyValue, InstrumentationScope as OtlpInstrumentationScope, KeyValue,
@@ -2347,6 +2347,34 @@ pub(crate) fn get_otel_container_id(
 
     MetaString::empty()
 }
+/// Returns the container ID that a resource sets on the V1 receive path, as sent and not normalized.
+///
+/// The container ID is the first non-empty of `container.id` and `k8s.pod.uid`. See [`first_resource_value`].
+pub(crate) fn get_resource_container_id_v1(attributes: &[KeyValue]) -> String {
+    first_resource_value(attributes, &[CONTAINER_ID, K8S_POD_UID])
+}
+
+/// Returns the environment that a resource sets on the V1 receive path, as sent and not normalized.
+///
+/// The environment is the first non-empty of `deployment.environment.name` and `deployment.environment`. See
+/// [`first_resource_value`].
+pub(crate) fn get_resource_env_v1(attributes: &[KeyValue]) -> String {
+    first_resource_value(attributes, &[DEPLOYMENT_ENVIRONMENT_NAME, DEPLOYMENT_ENVIRONMENT_KEY])
+}
+
+/// Returns the first non-empty value of `keys` in a resource, or an empty string if there is none.
+///
+/// A value that isn't a string is rendered as one, and the last of several attributes with one key wins.
+fn first_resource_value(attributes: &[KeyValue], keys: &[&str]) -> String {
+    keys.iter()
+        .find_map(|key| {
+            let attribute = attributes.iter().rfind(|attribute| attribute.key == *key)?;
+            let value = otlp_value_as_string(attribute.value.as_ref().and_then(|wrapper| wrapper.value.as_ref()));
+            (!value.is_empty()).then(|| value.into_owned())
+        })
+        .unwrap_or_default()
+}
+
 // GetOTelStatusCode returns the HTTP status code based on OTel span and resource attributes, with span taking precedence.
 //
 // The status code comes from the semantic registry, as an integer value of the HTTP status code concept.

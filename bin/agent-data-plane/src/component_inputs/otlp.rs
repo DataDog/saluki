@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use agent_data_plane_config::domains::{otlp, traces::ApmFeature};
+use saluki_components::config::AgentEnv;
 use saluki_components::sources::{
     ContainerTagPromotion, CorsConfiguration, CumulativeMonotonicMode, GrpcTransport, HistogramMode,
     InitialCumulativeMonotonicValue, OtlpContextSettings, OtlpDebugVerbosity, OtlpGrpcReceiver, OtlpHttpReceiver,
@@ -114,8 +115,11 @@ pub(crate) fn otlp_logs_settings(logs: &otlp::Logs) -> OtlpLogsSettings {
     }
 }
 
-/// Builds the OTLP trace translation settings from the OTLP trace settings and the APM features.
-pub(crate) fn otlp_traces_settings(traces: &otlp::Traces, features: &[ApmFeature]) -> OtlpTracesSettings {
+/// Builds the OTLP trace translation settings from the OTLP trace settings, the APM features, and the trace pipeline's
+/// environment.
+pub(crate) fn otlp_traces_settings(
+    traces: &otlp::Traces, features: &[ApmFeature], agent_env: AgentEnv,
+) -> OtlpTracesSettings {
     OtlpTracesSettings {
         string_interner_size: traces.string_interner_size,
         probabilistic_sampler_sampling_percentage: traces.probabilistic_sampler_sampling_percentage,
@@ -132,6 +136,7 @@ pub(crate) fn otlp_traces_settings(traces: &otlp::Traces, features: &[ApmFeature
             .contains(&ApmFeature::DisableOperationAndResourceNameLogicV2),
         disable_receive_resource_spans_v2: features.contains(&ApmFeature::DisableReceiveResourceSpansV2),
         disable_otel_scope_convention: features.contains(&ApmFeature::DisableOtelScopeConvention),
+        agent_env,
     }
 }
 
@@ -441,8 +446,9 @@ mod tests {
                 disable_operation_and_resource_name_logic_v2: false,
                 disable_receive_resource_spans_v2: false,
                 disable_otel_scope_convention: false,
+                agent_env: AgentEnv::resolve(Some("staging"), None, &[], &[]),
             },
-            otlp_traces_settings(&traces, &[])
+            otlp_traces_settings(&traces, &[], AgentEnv::resolve(Some("staging"), None, &[], &[]))
         );
     }
 
@@ -450,7 +456,7 @@ mod tests {
     fn otlp_traces_settings_take_each_disable_feature_from_its_apm_feature() {
         let traces = otlp::Traces::default();
         let settings = |features: &[ApmFeature]| {
-            let settings = otlp_traces_settings(&traces, features);
+            let settings = otlp_traces_settings(&traces, features, AgentEnv::resolve(None, None, &[], &[]));
             (
                 settings.disable_operation_and_resource_name_logic_v2,
                 settings.disable_receive_resource_spans_v2,
