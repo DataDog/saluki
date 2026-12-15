@@ -94,7 +94,7 @@ const OTEL_SCOPE_NAME_META_KEY: &str = "otel.scope.name";
 const OTEL_SCOPE_VERSION_META_KEY: &str = "otel.scope.version";
 const OTEL_STATUS_CODE_META_KEY: &str = "otel.status_code";
 const OTEL_STATUS_DESCRIPTION_META_KEY: &str = "otel.status_description";
-const INTERNAL_DD_HOSTNAME_KEY: &str = "_dd.hostname";
+pub(super) const INTERNAL_DD_HOSTNAME_KEY: &str = "_dd.hostname";
 const DATADOG_HOSTNAME_ATTR: &str = "datadog.host.name";
 
 // Behavior gated on the Datadog Agent version ADP was built against. The Agent version is baked in at build time (see

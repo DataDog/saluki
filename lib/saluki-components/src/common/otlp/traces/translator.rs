@@ -23,7 +23,7 @@ use crate::common::otlp::source::resolve_source_from_attributes;
 use crate::common::otlp::traces::transform::{
     bytes_to_hex_lowercase, get_otel_container_id, get_otel_env, get_otel_resource_tag_value,
     normalize_http_status_code_tag, normalize_peer_service_tags, otel_span_to_dd_span, otel_span_to_dd_span_v1,
-    SpanConversion, SpanNaming,
+    SpanConversion, SpanNaming, INTERNAL_DD_HOSTNAME_KEY,
 };
 use crate::common::otlp::util::{
     first_attribute, get_string_attribute, is_datadog_container_tag_attribute, resolve_otlp_trace_container_tags,
@@ -32,7 +32,6 @@ use crate::common::otlp::util::{
 use crate::common::otlp::value::{otlp_value_as_string, otlp_value_to_string};
 use crate::common::otlp::Metrics;
 
-const KEY_DD_HOSTNAME: &str = "_dd.hostname";
 const TELEMETRY_SDK_LANGUAGE: &str = "telemetry.sdk.language";
 const TELEMETRY_SDK_VERSION: &str = "telemetry.sdk.version";
 
@@ -216,6 +215,9 @@ fn extract_resource_meta(
 /// `default_hostname`. The V1 receive path first looks for a `_dd.hostname` attribute on the resource, and then for a
 /// `_dd.hostname` tag on the spans, before it uses `default_hostname`. The second element of the result is `true` when
 /// the spans can still set the hostname.
+///
+/// An empty `_dd.hostname` attribute on the resource ends the lookup with an empty payload hostname. Like any trace with
+/// an empty payload hostname, it then reports the `_dd.hostname` tag of its root span, if it has one.
 fn resolve_hostname(
     attributes: &[otlp_common::KeyValue], default_hostname: &MetaString, receive_v1: bool,
     interner: &GenericMapInterner,
@@ -225,7 +227,7 @@ fn resolve_hostname(
             (MetaString::from_interner(&source.identifier, interner), false)
         }
         Some(_) => (MetaString::default(), false),
-        None if receive_v1 => match first_attribute(attributes, KEY_DD_HOSTNAME) {
+        None if receive_v1 => match first_attribute(attributes, INTERNAL_DD_HOSTNAME_KEY) {
             Some(value) => (MetaString::from_interner(&otlp_value_as_string(value), interner), false),
             None => (default_hostname.clone(), true),
         },
@@ -583,7 +585,7 @@ impl OtlpTracesTranslator {
                 if resource_meta.hostname_from_spans {
                     if let Some(hostname) = dd_span
                         .attributes
-                        .get(KEY_DD_HOSTNAME)
+                        .get(INTERNAL_DD_HOSTNAME_KEY)
                         .and_then(AttributeValue::as_string)
                     {
                         resource_meta.hostname = hostname.clone();
@@ -784,6 +786,7 @@ mod tests {
     use saluki_metrics::test::TestRecorder;
 
     use super::*;
+    use crate::common::datadog::get_tracer_hostname;
     use crate::common::otlp::origin::OtlpOriginTagResolver;
     use crate::common::otlp::util::extract_container_tags_from_attributes_map;
     use crate::common::otlp::{build_metrics, Metrics};
@@ -1170,6 +1173,16 @@ mod tests {
     fn translate_hostname_of_spans(
         settings: OtlpTracesSettings, resource_attrs: Vec<KeyValue>, span_attrs: Vec<Vec<KeyValue>>,
     ) -> String {
+        translate_trace_of_spans(settings, resource_attrs, span_attrs)
+            .payload
+            .hostname
+            .to_string()
+    }
+
+    /// Translates one trace with a span per entry of `span_attrs`.
+    fn translate_trace_of_spans(
+        settings: OtlpTracesSettings, resource_attrs: Vec<KeyValue>, span_attrs: Vec<Vec<KeyValue>>,
+    ) -> Trace {
         let mut translator = OtlpTracesTranslator::new(
             settings,
             MAX_RESOURCE_LEN,
@@ -1188,7 +1201,7 @@ mod tests {
             .filter_map(Event::try_into_trace)
             .collect();
         assert_eq!(traces.len(), 1);
-        traces[0].payload.hostname.to_string()
+        traces.into_iter().next().expect("one trace")
     }
 
     #[test]
@@ -1324,6 +1337,48 @@ mod tests {
         for (name, settings, resource_attrs, span_attrs, expected) in cases {
             let hostname = translate_hostname_of_spans(settings, resource_attrs, span_attrs);
             assert_eq!(hostname, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn translate_spans_v1_reports_the_root_span_hostname_when_the_resource_hostname_is_empty() {
+        let settings = || OtlpTracesSettings {
+            disable_receive_resource_spans_v2: true,
+            ..traces_settings()
+        };
+        let dd_hostname = |value: &str| vec![string_kv("_dd.hostname", value)];
+        // (name, resource attributes, root span attributes, payload hostname, reported hostname)
+        let cases = [
+            (
+                "an empty resource value leaves the root span to report",
+                dd_hostname(""),
+                dd_hostname("from-span"),
+                "",
+                Some("from-span"),
+            ),
+            (
+                "an empty resource value and no root span value reports none",
+                dd_hostname(""),
+                vec![],
+                "",
+                None,
+            ),
+            (
+                "a resource value beats the root span",
+                dd_hostname("from-resource"),
+                dd_hostname("from-span"),
+                "from-resource",
+                Some("from-resource"),
+            ),
+        ];
+        for (name, resource_attrs, span_attrs, payload_hostname, reported) in cases {
+            let trace = translate_trace_of_spans(settings(), resource_attrs, vec![span_attrs]);
+            assert_eq!(trace.payload.hostname.as_ref(), payload_hostname, "{name}");
+            assert_eq!(
+                get_tracer_hostname(&trace).map(|hostname| hostname.as_ref()),
+                reported,
+                "{name}"
+            );
         }
     }
 
