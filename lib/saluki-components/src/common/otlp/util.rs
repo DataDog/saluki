@@ -121,7 +121,7 @@ const ECS_CLUSTER_ARN_TAG: &str = "cluster_arn";
 
 // From 7.88 the Datadog Agent splits a semantic-convention ECS cluster ARN into `ecs_cluster_name` and `cluster_arn`.
 // Before that it wrote the full ARN on `ecs_cluster_name`. ADP follows the Agent version it was built against.
-const SPLIT_ECS_CLUSTER_ARN: bool = datadog_agent_commons::agent_version::meets(7, 88, 0);
+pub(crate) const SPLIT_ECS_CLUSTER_ARN: bool = datadog_agent_commons::agent_version::meets(7, 88, 0);
 
 // ============================================================================
 // Attribute helper functions
@@ -1161,6 +1161,20 @@ mod tests {
         const GOV_ARN: &str = "arn:aws-us-gov:ecs:us-gov-west-1:123456789012:cluster/prod";
         let cluster = |value: &str| string_attribute(AWS_ECS_CLUSTER_ARN, value);
         let custom_arn = || string_attribute("datadog.container.tag.cluster_arn", "custom");
+
+        if !SPLIT_ECS_CLUSTER_ARN {
+            // An Agent before 7.88 keeps the full ARN on `ecs_cluster_name` and writes no `cluster_arn`.
+            assert_eq!(
+                resource_container_tags(vec![cluster(ARN)]),
+                vec![format!("ecs_cluster_name:{ARN}")]
+            );
+            assert_eq!(
+                resource_container_tags(vec![cluster(ARN), custom_arn()]),
+                vec!["cluster_arn:custom".to_string(), format!("ecs_cluster_name:{ARN}")]
+            );
+            assert_eq!(ecs_cluster_name_from_arn("ecs_cluster_name", ARN), None);
+            return;
+        }
 
         let cases: Vec<(&str, Vec<KeyValue>, Vec<String>)> = vec![
             (
