@@ -37,3 +37,25 @@ serde_json = { workspace = true }
 [[bench]]
 name = "agent_insert"
 harness = false
+
+# Run the allocation tests without the libtest harness, so that allocations of the harness threads don't count as
+# allocations of the code under test. See issue #625.
+[[test]]
+name = "one_thousand_batched_points_ddsketch"
+path = "tests/one_thousand_batched_points_ddsketch.rs"
+harness = false
+
+[[test]]
+name = "one_thousand_single_points_ddsketch"
+path = "tests/one_thousand_single_points_ddsketch.rs"
+harness = false
+
+[[test]]
+name = "ten_batched_points_ddsketch"
+path = "tests/ten_batched_points_ddsketch.rs"
+harness = false
+
+[[test]]
+name = "ten_single_points_ddsketch"
+path = "tests/ten_single_points_ddsketch.rs"
+harness = false
