@@ -223,8 +223,8 @@ these reports from failed test jobs.
 Build an allocation test binary with `harness = false` in `Cargo.toml`, and run the test from `main`. `dhat` counts the
 allocations of all threads. The libtest harness runs the test on a second thread, and its main thread can allocate
 while the profiler runs, so the counts change from run to run. `cargo nextest` finds no tests in a binary without the
-harness, unless the binary replies to `--list --format terse`. See `run_allocation_test` in
-`lib/ddsketch/tests/common/mod.rs`.
+harness, unless the binary accepts the libtest command line. Use `libtest-mimic` with one test thread, so that the test
+runs on the main thread. See `run_allocation_test` in `lib/ddsketch/tests/common/mod.rs`.
 
 ## Flaky tests
 
