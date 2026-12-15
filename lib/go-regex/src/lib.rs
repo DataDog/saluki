@@ -48,6 +48,9 @@
 //!
 //! # Caveats and scope
 //!
+//! - **Go version**: The crate follows Go 1.27.4. The Datadog Agent can build with an older Go version, which then
+//!   rejects some patterns that this crate accepts. Go 1.26, for example, doesn't accept loose script names such as
+//!   `\p{old_italic}`, and its Unicode 15.0 tables don't have the scripts that Unicode 16.0 adds, such as `\p{Garay}`.
 //! - **Unicode version**: Unicode property and case-folding tables come from `regex-syntax` (Unicode 16.0 in
 //!   `regex-syntax 0.8.12`), while Go 1.27.4 ships Unicode 17.0. Go's tables also change between Go versions.
 //!   Properties can match different code points, and `\p{...}` and `\P{...}` reject the script names that a newer
