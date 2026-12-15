@@ -231,7 +231,10 @@ mod tests {
         let Some(Data::Sum(envelope)) = &metrics[3].data else {
             panic!("not a sum")
         };
-        assert_eq!(envelope.aggregation_temporality, AggregationTemporality::Unspecified as i32);
+        assert_eq!(
+            envelope.aggregation_temporality,
+            AggregationTemporality::Unspecified as i32
+        );
         assert_eq!(envelope.data_points.len(), 1);
     }
 
