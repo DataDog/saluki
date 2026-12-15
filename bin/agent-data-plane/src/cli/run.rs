@@ -46,7 +46,7 @@ use saluki_components::{
     transforms::{
         aggregate_context_snapshot_channel, AggregateConfiguration, AutoscalingFailoverGatewayConfiguration,
         ChainedConfiguration, DatadogTraceNormalizerConfiguration, DogStatsDMapperConfiguration,
-        HistogramConfiguration, HostEnrichmentConfiguration, LogsProcessingRulesConfiguration,
+        HistogramConfiguration, HostEnrichmentConfiguration, LogsProcessingRulesConfiguration, ServiceRates,
         TraceObfuscationConfiguration,
     },
 };
@@ -253,6 +253,9 @@ async fn create_topology(
         add_baseline_service_checks_pipeline_to_blueprint(&mut blueprint, &shared)?;
     }
 
+    // The trace sampler publishes its rates by service, and the APM source's native intake sends them back to tracers.
+    let service_rates = ServiceRates::default();
+
     if dp.traces_pipeline_required(otlp) {
         add_baseline_traces_pipeline_to_blueprint(
             &mut blueprint,
@@ -260,6 +263,7 @@ async fn create_topology(
             env_provider,
             trace_sampling,
             semantic_registry.clone(),
+            service_rates.clone(),
         )
         .await?;
     }
@@ -306,6 +310,7 @@ async fn create_topology(
             env_provider,
             remote_agent_client_config,
             semantic_registry,
+            service_rates,
         )
         .await?;
     }
@@ -638,7 +643,7 @@ fn add_baseline_service_checks_pipeline_to_blueprint(
 async fn add_baseline_traces_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
     env_provider: &RemoteAgentEnvironmentProvider, trace_sampling: Option<TraceSamplingSubscription>,
-    semantic_registry: SemanticRegistryProvider,
+    semantic_registry: SemanticRegistryProvider, service_rates: ServiceRates,
 ) -> Result<(), GenericError> {
     let config = config_system.config();
     let agent_env = AgentEnv::resolve(
@@ -676,7 +681,7 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     );
     dd_traces_config.container_tags_buffer = container_tags_buffer.clone();
     let mut trace_sampler_config =
-        trace_sampler_configuration(&config.domains.traces, agent_env.clone(), trace_sampling);
+        trace_sampler_configuration(&config.domains.traces, agent_env.clone(), trace_sampling, service_rates);
     // The sampler's telemetry carries the Agent's hostname, as the trace-agent's metrics do.
     trace_sampler_config.default_hostname = Some(
         env_provider
@@ -1062,7 +1067,7 @@ async fn add_dsd_pipeline_to_blueprint(
 async fn add_apm_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
     env_provider: &RemoteAgentEnvironmentProvider, agent_client: Option<&RemoteAgentClientConfiguration>,
-    semantic_registry: SemanticRegistryProvider,
+    semantic_registry: SemanticRegistryProvider, service_rates: ServiceRates,
 ) -> Result<(), GenericError> {
     let config = config_system.config();
     let default_hostname: MetaString = env_provider
@@ -1082,6 +1087,7 @@ async fn add_apm_pipeline_to_blueprint(
         agent_client.cloned(),
         semantic_registry,
         default_hostname.clone(),
+        service_rates,
     );
     blueprint.add_source("dd_traces_in", dd_traces_in)?;
 

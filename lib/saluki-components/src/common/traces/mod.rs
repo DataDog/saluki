@@ -8,6 +8,7 @@ use saluki_core::data_model::tags::TagSet;
 use stringtheory::MetaString;
 
 pub mod normalize;
+pub mod rates;
 
 /// Payload or span attribute holding the process tags.
 pub(crate) const TAG_PROCESS_TAGS: &str = "_dd.tags.process";
