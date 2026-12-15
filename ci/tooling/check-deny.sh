@@ -25,9 +25,9 @@ set -euo pipefail
 advisory_fingerprints() {
     local output status json advisory_errors expected_status
     # cargo-deny writes its JSON diagnostics to stderr (even with --format json), so swap stdout
-    # and stderr to capture them and discard the (empty, for our purposes) real stdout. Any exit
-    # status other than 0 or 1 is an operational failure (e.g. a panic), which must not be
-    # swallowed and silently treated as "no advisories found".
+    # and stderr to capture them and discard the (empty, for our purposes) real stdout. An exit
+    # status other than 0 or 1 is an operational failure, such as a panic, and stops the job. The
+    # summary check below covers exit status 1.
     status=0
     output="$(cargo deny --format json check advisories --show-stats 2>&1 1>/dev/null)" || status=$?
     if [[ "${status}" -gt 1 ]]; then
