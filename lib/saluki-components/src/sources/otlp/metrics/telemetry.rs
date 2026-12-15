@@ -70,7 +70,8 @@ impl OtlpMetricsTranslatorMetrics {
         &self.dropped_invalid_value
     }
 
-    /// Returns the counter for points of APM stats payload sums, which are discarded as the Agent's OTLP ingest does.
+    /// Returns the counter for points of APM stats payload sums. The translator discards these points, as the Agent's
+    /// OTLP ingest does.
     pub fn dropped_apm_stats_payload(&self) -> &Counter {
         &self.dropped_apm_stats_payload
     }
