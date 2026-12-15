@@ -59,10 +59,13 @@ UPSTREAM_PIPELINE_URL = "https://gitlab.ddbuild.io/DataDog/datadog-agent/-/pipel
 MACOS_NIGHTLY_BUCKET = "https://s3.amazonaws.com/dd-agent-macostesting"
 MACOS_NIGHTLY_PREFIX = "nightly/datadog-agent-"
 S3_NAMESPACE = "{http://s3.amazonaws.com/doc/2006-03-01/}"
-# Bounds on one nightly scan. Since Agent 7.70, no minor has had more than 30 nightly DMGs, so one page of 1000 keys
-# holds every DMG from the current minor on. Each candidate costs a few small requests; only the selected one is
-# downloaded.
-LISTING_PAGE_LIMIT = 3
+# Agent `main` starts each minor at a `<major>.<minor>.0-devel` tag; nightly versions count commits from it.
+DEVEL_TAG = "{major}.{minor}.0-devel"
+# Bounds on one nightly scan. The scan lists each minor from the current nightly's to the newest one separately, at
+# most MINOR_LIMIT of them. Since Agent 7.70, no minor has had more than 30 nightly DMGs, so one page of 1000 keys
+# holds a minor. Each candidate costs a few small requests; only the selected one is downloaded.
+MINOR_LIMIT = 6
+LISTING_PAGE_LIMIT = 2
 CANDIDATE_LIMIT = 10
 VERSION_LABEL = "org.opencontainers.image.version"
 REVISION_LABEL = "org.opencontainers.image.revision"
@@ -433,6 +436,19 @@ class GitHub:
             raise DiscoveryError(f"GitHub resolved Agent commit {short_sha} to {revision!r}")
         return revision
 
+    def has_tag(self, tag):
+        """Return whether the Agent repository has exactly this tag."""
+        url = f"https://api.github.com/repos/{AGENT_REPOSITORY}/git/ref/tags/{tag}"
+        status, _, body = self.http.request("GET", url, self.headers)
+        if status == 404:
+            return False
+        if status != 200:
+            raise DiscoveryError(f"GET {url} returned HTTP {status}")
+        ref = parse_json(body, url)
+        if not isinstance(ref, dict) or ref.get("ref") != f"refs/tags/{tag}":
+            raise DiscoveryError(f"GitHub returned another ref for tag {tag}")
+        return True
+
     def is_at_or_ahead(self, base, head):
         """Return whether commit `head` equals `base` or descends from it."""
         status = self.get(f"compare/{base}...{head}").get("status")
@@ -492,12 +508,37 @@ def eligible_versions(versions, current_kind, current_version):
     return sorted(eligible, key=release_key, reverse=True)
 
 
-def list_nightly_dmgs(http, start_after):
-    """Return the keys of the published nightly DMGs that sort after `start_after`, reading at most a few pages."""
+def development_minors(github, major, minor):
+    """Return `(major, minor)` for the given Agent minor and each later one on Agent `main`, oldest first.
+
+    Each step follows the next minor's development tag, or the next major's, so the walk never depends on how version
+    strings sort.
+    """
+    minors = [(major, minor)]
+    while True:
+        following = None
+        for step in ((major, minor + 1), (major + 1, 0)):
+            if github.has_tag(DEVEL_TAG.format(major=step[0], minor=step[1])):
+                following = step
+                break
+        if following is None:
+            return minors
+        if len(minors) == MINOR_LIMIT:
+            raise DiscoveryError(
+                f"Agent main is more than {MINOR_LIMIT - 1} minors past the current nightly's "
+                f"{minors[0][0]}.{minors[0][1]}, more than one scan covers. Propose a newer nightly with "
+                "--windows-digest."
+            )
+        minors.append(following)
+        major, minor = following
+
+
+def list_nightly_dmgs(http, prefix):
+    """Return the keys of the published nightly DMGs under `prefix`, reading at most LISTING_PAGE_LIMIT pages."""
     keys = []
     token = None
     for _ in range(LISTING_PAGE_LIMIT):
-        query = {"list-type": "2", "prefix": MACOS_NIGHTLY_PREFIX, "start-after": start_after}
+        query = {"list-type": "2", "prefix": prefix}
         if token:
             query["continuation-token"] = token
         url = f"{MACOS_NIGHTLY_BUCKET}?{urllib.parse.urlencode(query)}"
@@ -517,20 +558,17 @@ def list_nightly_dmgs(http, start_after):
         if not token:
             raise DiscoveryError("the nightly DMG listing is truncated but has no continuation token")
     raise DiscoveryError(
-        f"the nightly DMGs after {start_after} fill more than {LISTING_PAGE_LIMIT} listing pages; the pinned nightly "
-        "is too old to scan from. Recover a newer nightly with --windows-digest."
+        f"the nightly DMGs under {prefix} fill more than {LISTING_PAGE_LIMIT} listing pages. If the Agent now "
+        "publishes many more nightlies, raise LISTING_PAGE_LIMIT."
     )
 
 
 def nightly_version_of_dmg(key):
-    """Return the nightly Agent version of a published DMG key, or `None` for a key that isn't an Agent DMG.
+    """Return the nightly Agent version of a published DMG key.
 
-    A key that starts like an Agent version but doesn't map back to a nightly DMG URL is an error: the DMG names have
-    changed.
+    A key that doesn't map back to a nightly DMG URL is an error: the DMG names have changed.
     """
     name = key.removeprefix(MACOS_NIGHTLY_PREFIX)
-    if not re.match(r"[0-9]+\.[0-9]+\.", name):
-        return None
     match = re.fullmatch(r"(.+-devel)\.(git\..+)-1\.([a-z0-9_]+)\.dmg", name)
     version = f"{match.group(1)}+{match.group(2)}" if match else None
     url = f"{MACOS_NIGHTLY_BUCKET}/{key}"
@@ -548,23 +586,20 @@ def nightly_version_of_dmg(key):
     return version
 
 
-def nightly_candidates(http, current):
+def nightly_candidates(http, github, current):
     """Return the nightly versions with a published DMG and a pipeline newer than `current`'s, newest first.
 
-    The scan lists DMG keys after the current version's minor. Keys sort as text, so this covers every later minor
-    while the minor number keeps its number of digits.
+    The scan lists the DMGs of each minor from the current nightly's to the newest on Agent `main`, one prefix per
+    minor, such as `nightly/datadog-agent-7.88.`.
     """
     _, major, minor, _ = agent_version.parse_agent_version(current["version"])
-    if len(str(minor + 1)) != len(str(minor)):
-        raise DiscoveryError(
-            f"Agent {major}.{minor + 1} sorts before {major}.{minor} in the DMG listing. Update nightly_candidates to "
-            "list each minor separately."
-        )
     versions = set()
-    for key in list_nightly_dmgs(http, f"{MACOS_NIGHTLY_PREFIX}{major}.{minor}."):
-        version = nightly_version_of_dmg(key)
-        if version and pipeline_of(version) > current["pipeline_id"]:
-            versions.add(version)
+    for line in development_minors(github, major, minor):
+        prefix = f"{MACOS_NIGHTLY_PREFIX}{line[0]}.{line[1]}."
+        for key in list_nightly_dmgs(http, prefix):
+            version = nightly_version_of_dmg(key)
+            if pipeline_of(version) > current["pipeline_id"]:
+                versions.add(version)
     return sorted(versions, key=pipeline_of, reverse=True)
 
 
@@ -587,7 +622,7 @@ def discover_nightly(hub, http, github, merged, windows_digest=None):
             "nightly discovery scans from the current nightly, and the version file has none. Pass --windows-digest "
             "to choose the first nightly."
         )
-    candidates = nightly_candidates(http, merged_integration)
+    candidates = nightly_candidates(http, github, merged_integration)
     if not candidates:
         raise Skip(f"no published nightly DMG has a pipeline newer than {merged_integration['pipeline_id']}")
     if len(candidates) > CANDIDATE_LIMIT:

@@ -97,8 +97,8 @@ def dmg_key(version, arch):
     return agent_version.macos_package_url("nightly", version, arch).removeprefix(f"{subject.MACOS_NIGHTLY_BUCKET}/")
 
 
-def listing_url(start_after, token=None):
-    query = {"list-type": "2", "prefix": subject.MACOS_NIGHTLY_PREFIX, "start-after": start_after}
+def listing_url(minor, token=None):
+    query = {"list-type": "2", "prefix": f"{subject.MACOS_NIGHTLY_PREFIX}{minor}."}
     if token:
         query["continuation-token"] = token
     return f"{subject.MACOS_NIGHTLY_BUCKET}?{subject.urllib.parse.urlencode(query)}"
@@ -112,10 +112,27 @@ def listing_page(keys, next_token=None):
     return f'<ListBucketResult xmlns="{S3_XMLNS}">{truncated}{contents}</ListBucketResult>'.encode()
 
 
-def list_dmgs(web, *versions, start_after="nightly/datadog-agent-7.87.", extra_keys=()):
-    """Serve one listing page with both DMGs of each version."""
-    keys = [dmg_key(version, arch) for version in versions for arch in agent_version.MACOS_ARCHITECTURES]
-    web.routes[("GET", listing_url(start_after))] = [(200, {}, listing_page([*keys, *extra_keys]))]
+def list_dmgs(web, *versions, minors=("7.87",), extra_keys=()):
+    """Serve one listing page per minor, with both DMGs of each version; `extra_keys` go in the first minor."""
+    pages = {minor: [] for minor in minors}
+    pages[minors[0]] += extra_keys
+    for version in versions:
+        pages.setdefault(agent_version.version_minor(version), []).extend(
+            dmg_key(version, arch) for arch in agent_version.MACOS_ARCHITECTURES
+        )
+    for minor, keys in pages.items():
+        web.routes[("GET", listing_url(minor))] = [(200, {}, listing_page(keys))]
+
+
+def tag_devel(web, *minors):
+    """Publish the Agent `main` development tags for these minors."""
+    for minor in minors:
+        tag = f"{minor}.0-devel"
+        web.json(f"{GITHUB}/git/ref/tags/{tag}", {"ref": f"refs/tags/{tag}"})
+
+
+def listings(web):
+    return [url for _, url in web.requests if url.startswith(subject.MACOS_NIGHTLY_BUCKET + "?")]
 
 
 def publish_windows(web, version, revision, tag):
@@ -260,18 +277,47 @@ class NightlyDiscoveryTest(DiscoveryTest):
         revision = "6ad3575" + "3" * 33
         publish_nightly(self.web, VERSION, REVISION)
         publish_nightly(self.web, newer, revision)
+        tag_devel(self.web, "7.88")
         list_dmgs(self.web, VERSION, newer)
 
         self.assertEqual(self.nightly(make_version_file())["integration"]["version"], newer)
-        listings = [url for _, url in self.web.requests if url.startswith(subject.MACOS_NIGHTLY_BUCKET + "?")]
-        self.assertEqual(listings, [listing_url("nightly/datadog-agent-7.87.")])
+        self.assertEqual(listings(self.web), [listing_url("7.87"), listing_url("7.88")])
+
+    def test_skips_a_minor_without_nightlies_at_a_digit_boundary(self):
+        # 7.100 sorts before 7.98 as text. 7.99 never publishes a complete nightly.
+        current = make_version_file(version="7.98.0-devel+git.42.0123456.pipeline.98765")
+        newer = nightly_version(12, "89abcde", 170000000, minor="7.100")
+        publish_nightly(self.web, newer)
+        tag_devel(self.web, "7.99", "7.100")
+        list_dmgs(self.web, newer, minors=("7.98", "7.99"))
+
+        self.assertEqual(self.nightly(current)["integration"]["version"], newer)
+        self.assertEqual(listings(self.web), [listing_url("7.98"), listing_url("7.99"), listing_url("7.100")])
+
+    def test_scans_across_a_major_rollover(self):
+        # 10.0 sorts before 9.12 as text.
+        current = make_version_file(version="9.12.0-devel+git.42.0123456.pipeline.98765")
+        newer = nightly_version(3, "89abcde", 170000000, minor="10.0")
+        publish_nightly(self.web, newer)
+        tag_devel(self.web, "10.0")
+        list_dmgs(self.web, newer, minors=("9.12",))
+
+        self.assertEqual(self.nightly(current)["integration"]["version"], newer)
+        self.assertEqual(listings(self.web), [listing_url("9.12"), listing_url("10.0")])
+
+    def test_fails_when_agent_main_is_too_many_minors_ahead(self):
+        tag_devel(self.web, *(f"7.{minor}" for minor in range(88, 88 + subject.MINOR_LIMIT)))
+        with self.assertRaisesRegex(subject.DiscoveryError, "more than 5 minors past the current nightly's 7.87"):
+            self.nightly(make_version_file())
+        self.assertEqual(listings(self.web), [])
 
     def test_ignores_nightlies_at_or_below_the_current_pipeline(self):
         current = make_version_file()
         list_dmgs(self.web, current["integration"]["version"], nightly_version(40, "0123456", 98000))
         with self.assertRaisesRegex(subject.Skip, "no published nightly DMG has a pipeline newer than 98765"):
             self.nightly(current)
-        self.assertEqual(len(self.web.requests), 1)
+        tags = [f"{GITHUB}/git/ref/tags/7.88.0-devel", f"{GITHUB}/git/ref/tags/8.0.0-devel"]
+        self.assertEqual([url for _, url in self.web.requests], [*tags, listing_url("7.87")])
 
     def test_skips_nightlies_that_predate_the_windows_pipeline_tags(self):
         old = nightly_version(45, "0123456", subject.FIRST_WINDOWS_PIPELINE_TAG - 1)
@@ -290,39 +336,27 @@ class NightlyDiscoveryTest(DiscoveryTest):
         self.assertNotIn(str(170000001), str(raised.exception))
 
     def test_reads_every_listing_page_within_the_limit(self):
-        start = "nightly/datadog-agent-7.87."
-        self.web.add("GET", listing_url(start), (200, {}, listing_page([], next_token="page-2")))
-        self.web.add("GET", listing_url(start, "page-2"), (200, {}, listing_page([dmg_key(VERSION, "arm64")])))
+        self.web.add("GET", listing_url("7.87"), (200, {}, listing_page([], next_token="page-2")))
+        self.web.add("GET", listing_url("7.87", "page-2"), (200, {}, listing_page([dmg_key(VERSION, "arm64")])))
         publish_nightly(self.web)
         self.assertEqual(self.nightly(make_version_file())["integration"]["version"], VERSION)
 
     def test_fails_when_the_listing_exceeds_its_page_limit(self):
-        start = "nightly/datadog-agent-7.87."
-        self.web.add("GET", listing_url(start), (200, {}, listing_page([], next_token="1")))
+        self.web.add("GET", listing_url("7.87"), (200, {}, listing_page([], next_token="1")))
         for page in range(1, subject.LISTING_PAGE_LIMIT):
-            self.web.add("GET", listing_url(start, str(page)), (200, {}, listing_page([], next_token=str(page + 1))))
-        with self.assertRaisesRegex(subject.DiscoveryError, "more than 3 listing pages"):
+            self.web.add("GET", listing_url("7.87", str(page)), (200, {}, listing_page([], next_token=str(page + 1))))
+        with self.assertRaisesRegex(subject.DiscoveryError, "more than 2 listing pages"):
             self.nightly(make_version_file())
 
     def test_fails_on_a_dmg_name_it_does_not_understand(self):
-        list_dmgs(self.web, extra_keys=["nightly/datadog-agent-7.88.0-nightly.20261207-1.arm64.dmg"])
+        list_dmgs(self.web, extra_keys=["nightly/datadog-agent-7.87.0-nightly.20261207-1.arm64.dmg"])
         with self.assertRaisesRegex(subject.DiscoveryError, "update nightly_version_of_dmg"):
             self.nightly(make_version_file())
 
-    def test_ignores_other_files_in_the_listing(self):
-        list_dmgs(self.web, extra_keys=["nightly/datadog-agent-latest.dmg"])
-        with self.assertRaisesRegex(subject.Skip, "no published nightly DMG"):
-            self.nightly(make_version_file())
-
     def test_rejects_a_malformed_listing(self):
-        self.web.add("GET", listing_url("nightly/datadog-agent-7.87."), (200, {}, b"<html>"))
+        self.web.add("GET", listing_url("7.87"), (200, {}, b"<html>"))
         with self.assertRaisesRegex(subject.DiscoveryError, "malformed XML"):
             self.nightly(make_version_file())
-
-    def test_refuses_to_scan_into_a_minor_with_more_digits(self):
-        current = make_version_file(version="7.99.0-devel+git.42.0123456.pipeline.98765")
-        with self.assertRaisesRegex(subject.DiscoveryError, "7.100 sorts before 7.99"):
-            self.nightly(current)
 
     def test_needs_a_current_nightly_or_a_windows_digest(self):
         with self.assertRaisesRegex(subject.DiscoveryError, "Pass --windows-digest"):
@@ -413,7 +447,7 @@ class NightlyDiscoveryTest(DiscoveryTest):
         self.assertGreaterEqual(self.clock.now, 5)
 
     def test_fails_when_rate_limits_outlast_the_budget(self):
-        self.web.add("GET", listing_url("nightly/datadog-agent-7.87."), (503, {}, b""))
+        self.web.add("GET", listing_url("7.87"), (503, {}, b""))
         with self.assertRaisesRegex(subject.DiscoveryError, "failed after retries: HTTP 503"):
             self.nightly(make_version_file())
 
