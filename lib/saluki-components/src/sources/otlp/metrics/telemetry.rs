@@ -80,8 +80,8 @@ impl OtlpMetricsTranslatorMetrics {
         &self.dropped_apm_stats_payload
     }
 
-    /// Returns the counter for points dropped because their context could not be resolved (the interner is full and
-    /// heap allocations are disallowed).
+    /// Returns the counter for events dropped because their context could not be resolved (the interner is full and
+    /// heap allocations are disallowed). One OTLP data point can produce several events, so it can count several drops.
     pub fn dropped_context_resolve(&self) -> &Counter {
         &self.dropped_context_resolve
     }
