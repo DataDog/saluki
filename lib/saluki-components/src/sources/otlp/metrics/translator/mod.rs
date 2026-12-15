@@ -59,14 +59,18 @@ mod usage_beacons;
 /// It also gates the runtime language detection behind the `datadog.agent.otlp.runtime_metrics` usage beacon.
 const RUNTIME_REMAPPING_ENABLED: bool = false;
 
-// Warnings about sender-chosen metric names are rate-limited to at most one per 10 seconds each, instead of tracked
-// per name.
-const SENDER_NAMED_WARN_RATE: f64 = 0.1;
-const SENDER_NAMED_WARN_BURST: usize = 1;
+// The exponential histogram observation-limit warning fires for sender-chosen metric names, so it is rate-limited
+// to at most one per 10 seconds instead of tracked per name.
+const EXPHIST_OBSERVATION_LIMIT_WARN_RATE: f64 = 0.1;
+const EXPHIST_OBSERVATION_LIMIT_WARN_BURST: usize = 1;
 
 // Metric type override warnings are rate-limited for the same reason.
 const METRIC_TYPE_OVERRIDE_WARN_RATE: f64 = 0.1;
 const METRIC_TYPE_OVERRIDE_WARN_BURST: usize = 1;
+
+// The context resolve warning fires for sender-chosen metric names, so it is rate-limited for the same reason.
+const CONTEXT_RESOLVE_WARN_RATE: f64 = 0.1;
+const CONTEXT_RESOLVE_WARN_BURST: usize = 1;
 
 /// The name of the Agent's APM stats payload metric (`keyStatsPayload`): a Sum that carries APM stats in a bytes
 /// attribute of the same name. The Agent's OTLP ingest discards such a Sum without sending a series.
@@ -151,8 +155,11 @@ impl OtlpMetricsTranslator {
                 METRIC_TYPE_OVERRIDE_WARN_RATE,
                 METRIC_TYPE_OVERRIDE_WARN_BURST,
             ),
-            exphist_observation_limit_warns: TokenBucket::new(SENDER_NAMED_WARN_RATE, SENDER_NAMED_WARN_BURST),
-            context_resolve_warns: TokenBucket::new(SENDER_NAMED_WARN_RATE, SENDER_NAMED_WARN_BURST),
+            exphist_observation_limit_warns: TokenBucket::new(
+                EXPHIST_OBSERVATION_LIMIT_WARN_RATE,
+                EXPHIST_OBSERVATION_LIMIT_WARN_BURST,
+            ),
+            context_resolve_warns: TokenBucket::new(CONTEXT_RESOLVE_WARN_RATE, CONTEXT_RESOLVE_WARN_BURST),
             metric_tags,
             translator_metrics,
         })
@@ -363,8 +370,11 @@ impl OtlpMetricsTranslator {
                 METRIC_TYPE_OVERRIDE_WARN_RATE,
                 METRIC_TYPE_OVERRIDE_WARN_BURST,
             ),
-            exphist_observation_limit_warns: TokenBucket::new(SENDER_NAMED_WARN_RATE, SENDER_NAMED_WARN_BURST),
-            context_resolve_warns: TokenBucket::new(SENDER_NAMED_WARN_RATE, SENDER_NAMED_WARN_BURST),
+            exphist_observation_limit_warns: TokenBucket::new(
+                EXPHIST_OBSERVATION_LIMIT_WARN_RATE,
+                EXPHIST_OBSERVATION_LIMIT_WARN_BURST,
+            ),
+            context_resolve_warns: TokenBucket::new(CONTEXT_RESOLVE_WARN_RATE, CONTEXT_RESOLVE_WARN_BURST),
             metric_tags: SharedTagSet::default(),
             translator_metrics,
         }
