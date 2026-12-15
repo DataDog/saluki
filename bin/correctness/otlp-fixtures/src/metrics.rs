@@ -114,7 +114,7 @@ fn monotonic_sum(name: &str, temporality: AggregationTemporality, data_points: V
     )
 }
 
-/// A cumulative or delta sum that is not monotonic.
+/// A sum that is not monotonic.
 fn non_monotonic_sum(name: &str, temporality: AggregationTemporality, data_points: Vec<NumberDataPoint>) -> Metric {
     metric(
         name,

@@ -65,6 +65,10 @@ const EXPHIST_OBSERVATION_LIMIT_WARN_BURST: usize = 1;
 const METRIC_TYPE_OVERRIDE_WARN_RATE: f64 = 0.1;
 const METRIC_TYPE_OVERRIDE_WARN_BURST: usize = 1;
 
+/// The name of the Agent's APM stats payload metric (`keyStatsPayload`): a Sum that carries APM stats in a bytes
+/// attribute of the same name. The Agent's OTLP ingest discards such a Sum without sending a series.
+const APM_STATS_PAYLOAD_METRIC_NAME: &str = "dd.internal.stats.payload";
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum DataType {
     Gauge,
@@ -246,6 +250,16 @@ impl OtlpMetricsTranslator {
 
             let mut new_metrics: Vec<OtlpMetric> = Vec::new();
             for mut metric in scope_metrics.metrics {
+                // The Agent reads such a Sum as an APM stats payload, and its OTLP ingest discards it.
+                if metric.name == APM_STATS_PAYLOAD_METRIC_NAME {
+                    if let Some(OtlpMetricData::Sum(sum)) = &metric.data {
+                        self.translator_metrics
+                            .dropped_apm_stats_payload()
+                            .increment(sum.data_points.len() as u64);
+                        continue;
+                    }
+                }
+
                 if let Some(mappings) = RUNTIME_METRICS_MAPPINGS.get(metric.name.as_str()) {
                     for (prefix, language) in RUNTIME_METRIC_PREFIX_LANGUAGE_MAP.iter() {
                         if metric.name.starts_with(prefix) {
@@ -1907,6 +1921,7 @@ mod tests {
             "unsupported_temporality",
             "histogram_conversion",
             "invalid_value",
+            "apm_stats_payload",
             "translate",
         ] {
             let tags: &[(&str, &str)] = &[
@@ -1925,5 +1940,203 @@ mod tests {
                 "counter {counter_name} with reason={reason} should be zero after a successful translation"
             );
         }
+    }
+
+    // APM stats payload sums.
+
+    /// The number of points that the translator of `test_translator_metrics` dropped with the reason `reason`.
+    fn dropped_points(recorder: &TestRecorder, reason: &'static str) -> u64 {
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "otlp_test"),
+            ("component_type", "source"),
+            ("reason", reason),
+        ];
+        recorder
+            .counter(("component_events_dropped_total", tags))
+            .unwrap_or_default()
+    }
+
+    fn bytes_attribute(key: &str, value: &[u8]) -> OtlpKeyValue {
+        OtlpKeyValue {
+            key: key.to_string(),
+            value: Some(OtlpAnyValue {
+                value: Some(OtlpAnyValueKind::BytesValue(value.to_vec())),
+            }),
+        }
+    }
+
+    /// A Sum named `name` with one point per value of `values`, each with the attributes `attributes`.
+    fn sum_metric(
+        name: &str, temporality: AggregationTemporality, is_monotonic: bool, attributes: Vec<OtlpKeyValue>,
+        values: &[f64],
+    ) -> OtlpMetric {
+        let data_points = values
+            .iter()
+            .zip(1..)
+            .map(|(value, seconds)| OtlpNumberDataPoint {
+                value: Some(OtlpNumberDataPointValue::AsDouble(*value)),
+                attributes: attributes.clone(),
+                start_time_unix_nano: nanos_from_seconds(1),
+                time_unix_nano: nanos_from_seconds(1 + seconds),
+                ..Default::default()
+            })
+            .collect();
+        OtlpMetric {
+            name: name.to_string(),
+            data: Some(OtlpMetricData::Sum(Sum {
+                aggregation_temporality: temporality as i32,
+                is_monotonic,
+                data_points,
+            })),
+            ..Default::default()
+        }
+    }
+
+    /// The Sum that carries APM stats, as a Collector sends it.
+    fn apm_stats_payload_envelope() -> OtlpMetric {
+        sum_metric(
+            APM_STATS_PAYLOAD_METRIC_NAME,
+            AggregationTemporality::Unspecified,
+            false,
+            vec![bytes_attribute(APM_STATS_PAYLOAD_METRIC_NAME, &[0x81, 0xa8])],
+            &[0.0],
+        )
+    }
+
+    fn translate(translator: &mut OtlpMetricsTranslator, resource_metrics: OtlpResourceMetrics) -> Vec<Event> {
+        let metrics = Metrics::for_tests();
+        let (events, _) = translator
+            .translate_metrics(resource_metrics, &metrics)
+            .expect("translation should succeed");
+        events.collect()
+    }
+
+    #[test]
+    fn translate_metrics_skips_the_apm_stats_payload_envelope() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        let mut translator =
+            OtlpMetricsTranslator::for_tests_with_translator_metrics(test_translator_metrics(&recorder));
+
+        let events = translate(
+            &mut translator,
+            resource_metrics_with_metric(apm_stats_payload_envelope()),
+        );
+
+        assert!(events.is_empty());
+        assert_eq!(dropped_points(&recorder, "apm_stats_payload"), 1);
+        assert_eq!(dropped_points(&recorder, "unsupported_temporality"), 0);
+    }
+
+    #[test]
+    fn translate_metrics_skips_apm_stats_payload_sums_of_every_temporality() {
+        use AggregationTemporality::{Cumulative, Delta};
+        use CumulativeMonotonicMode::{RawValue, ToDelta};
+
+        let cases = [
+            (Delta, true, ToDelta),
+            (Delta, false, ToDelta),
+            (Cumulative, true, ToDelta),
+            (Cumulative, true, RawValue),
+            (Cumulative, false, ToDelta),
+        ];
+        for (temporality, is_monotonic, mode) in cases {
+            let recorder = TestRecorder::default();
+            let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+            let mut translator =
+                OtlpMetricsTranslator::for_tests_with_translator_metrics(test_translator_metrics(&recorder));
+            translator.config.cumulative_monotonic_mode = mode;
+            let metric = sum_metric(
+                APM_STATS_PAYLOAD_METRIC_NAME,
+                temporality,
+                is_monotonic,
+                vec![],
+                &[1.0, 3.0],
+            );
+
+            let events = translate(&mut translator, resource_metrics_with_metric(metric));
+
+            let case = format!("{temporality:?}, monotonic {is_monotonic}, {mode:?}");
+            assert!(events.is_empty(), "{case}");
+            assert_eq!(dropped_points(&recorder, "apm_stats_payload"), 2, "{case}");
+        }
+    }
+
+    #[test]
+    fn translate_metrics_skips_apm_stats_payload_sums_without_a_bytes_attribute() {
+        let attribute_sets = [
+            vec![],
+            vec![string_attribute(APM_STATS_PAYLOAD_METRIC_NAME, "not bytes")],
+        ];
+        for attributes in attribute_sets {
+            let mut translator = OtlpMetricsTranslator::for_tests();
+            let metric = sum_metric(
+                APM_STATS_PAYLOAD_METRIC_NAME,
+                AggregationTemporality::Delta,
+                true,
+                attributes,
+                &[1.0],
+            );
+
+            assert!(translate(&mut translator, resource_metrics_with_metric(metric)).is_empty());
+        }
+    }
+
+    #[test]
+    fn translate_metrics_translates_a_gauge_with_the_name_of_the_apm_stats_payload() {
+        let mut translator = OtlpMetricsTranslator::for_tests();
+
+        let events = translate(
+            &mut translator,
+            resource_metrics_with_metric(gauge_metric_named(APM_STATS_PAYLOAD_METRIC_NAME)),
+        );
+
+        assert_eq!(events.len(), 1);
+        let metric = metric_by_name(&events, APM_STATS_PAYLOAD_METRIC_NAME);
+        assert_eq!(metric.values(), &MetricValues::gauge((1, 1.0)));
+    }
+
+    #[test]
+    fn translate_metrics_skips_the_apm_stats_payload_and_keeps_the_other_metrics_of_its_scope() {
+        let gauge_alone = translate(
+            &mut OtlpMetricsTranslator::for_tests(),
+            resource_metrics_with_metric(gauge_metric_named("ordinary.gauge")),
+        );
+        let mut resource_metrics = resource_metrics_with_metric(apm_stats_payload_envelope());
+        resource_metrics.scope_metrics[0]
+            .metrics
+            .push(gauge_metric_named("ordinary.gauge"));
+
+        let events = translate(&mut OtlpMetricsTranslator::for_tests(), resource_metrics);
+
+        assert_eq!(events.len(), 1);
+        let metric = metric_by_name(&events, "ordinary.gauge");
+        assert_eq!(metric.values(), &MetricValues::gauge((1, 1.0)));
+        let tags_of = |metric: &Metric| {
+            let mut tags = metric
+                .context()
+                .tags()
+                .into_iter()
+                .map(|tag| tag.to_string())
+                .collect::<Vec<_>>();
+            tags.sort();
+            tags
+        };
+        assert_eq!(tags_of(metric), tags_of(metric_by_name(&gauge_alone, "ordinary.gauge")));
+    }
+
+    #[test]
+    fn translate_metrics_skips_only_the_exact_name_of_the_apm_stats_payload() {
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        let name = format!("{APM_STATS_PAYLOAD_METRIC_NAME}.x");
+        let metric = sum_metric(&name, AggregationTemporality::Delta, true, vec![], &[3.0]);
+
+        let events = translate(&mut translator, resource_metrics_with_metric(metric));
+
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            metric_by_name(&events, &name).values(),
+            &MetricValues::counter((2, 3.0))
+        );
     }
 }

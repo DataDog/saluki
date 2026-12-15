@@ -17,8 +17,8 @@ use otlp_protos::opentelemetry::proto::{
 };
 
 use super::{
-    delta_histogram, gauge, histogram, host_gauge, host_name, monotonic_sum, point, point_time, request, resource,
-    resource_metrics, NOV_2023_NANOS, ONE_SECOND_NANOS,
+    delta_histogram, gauge, histogram, host_gauge, host_name, monotonic_sum, non_monotonic_sum, point, point_time,
+    request, resource, resource_metrics, NOV_2023_NANOS, ONE_SECOND_NANOS,
 };
 use crate::common::{array, boolean, bytes, double, empty, int, kv, map, string, EKS_CLUSTER_ARN};
 
@@ -470,27 +470,44 @@ fn value_format_probes() -> Vec<ResourceMetrics> {
     ]
 }
 
-/// The gaps of the profile with `resource_attributes_as_tags` of `true`. The receivers differ on each output below as
-/// its description says.
-///
-/// - `dd.internal.stats.payload`, a delta monotonic sum of 3 in a resource without attributes. The Agent reads a sum with
-///   this name as a payload of APM stats, and sends no series. ADP sends it as a count like any other sum. The name has
-///   no `otlpprobe.mlabel.` prefix, because the receiver acts on the name.
-fn as_tags_gap_probes() -> Vec<ResourceMetrics> {
+/// The name of the Agent's APM stats payload. It has no `otlpprobe.mlabel.` prefix, because the receiver acts on the
+/// name.
+const STATS_PAYLOAD_NAME: &str = "dd.internal.stats.payload";
+
+/// Sums with the name of the Agent's APM stats payload, which neither receiver sends as a series. One resource without
+/// attributes holds a delta monotonic sum of 3, a cumulative non-monotonic sum of 4, and a sum of 0 with no temporality
+/// whose point has the bytes attribute `dd.internal.stats.payload`, as a Collector sends the payload. The bytes are not
+/// a valid payload, because neither receiver decodes them.
+fn stats_payload_probes() -> Vec<ResourceMetrics> {
     vec![resource_metrics(
         None,
         None,
-        vec![delta_sum("dd.internal.stats.payload", 3.0, vec![])],
+        vec![
+            delta_sum(STATS_PAYLOAD_NAME, 3.0, vec![]),
+            non_monotonic_sum(
+                STATS_PAYLOAD_NAME,
+                AggregationTemporality::Cumulative,
+                vec![point(NOV_2023_NANOS, 4.0, vec![])],
+            ),
+            non_monotonic_sum(
+                STATS_PAYLOAD_NAME,
+                AggregationTemporality::Unspecified,
+                vec![point(
+                    NOV_2023_NANOS,
+                    0.0,
+                    vec![kv(STATS_PAYLOAD_NAME, bytes(&[0x81, 0xa8]))],
+                )],
+            ),
+        ],
     )]
 }
 
-/// One request for `resource_attributes_fixture`: the mapping probes, the `as_type` probes, the probes of the formats
-/// of tag values and the gaps of the profile.
+/// One request for `resource_attributes_fixture`, which holds every probe of the profile.
 pub fn resource_attributes_fixture() -> Vec<u8> {
     let mut resources = mapping_probes();
     resources.extend(resource_as_type_probes());
     resources.extend(value_format_probes());
-    resources.extend(as_tags_gap_probes());
+    resources.extend(stats_payload_probes());
     request(resources)
 }
 
@@ -711,7 +728,11 @@ mod tests {
             scope_metadata_fixture(),
             configured_tags_spacing_fixture(),
         ] {
-            let names = names(fixture);
+            // The sums of the APM stats payload share a name, because the receiver acts on it.
+            let names = names(fixture)
+                .into_iter()
+                .filter(|name| name != STATS_PAYLOAD_NAME)
+                .collect::<Vec<_>>();
             assert_unique(&names);
         }
 
