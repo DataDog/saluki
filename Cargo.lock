@@ -5171,6 +5171,7 @@ version = "0.1.0"
 dependencies = [
  "dhat",
  "libc",
+ "libtest-mimic",
  "mach2",
  "simdutf8",
  "windows-sys 0.61.2",
@@ -5993,6 +5994,7 @@ dependencies = [
  "itoa",
  "libdd-trace-normalization",
  "libdd-trace-obfuscation",
+ "libtest-mimic",
  "lru-slab",
  "memchr",
  "metrics",
