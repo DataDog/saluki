@@ -323,6 +323,13 @@ pub fn deserialize_proto_string<'de, D: Deserializer<'de>>(deserializer: D) -> R
     Option::<String>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
+/// Decodes a message that is a `oneof` variant, where `null` gives the default message.
+pub fn deserialize_proto_message<'de, T: Deserialize<'de> + Default, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<T, D::Error> {
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
 /// Decodes a repeated field of strings or messages, where `null` gives an empty list, and a `null` element gives the
 /// default element.
 pub fn deserialize_proto_repeated<'de, T: Deserialize<'de> + Default, D: Deserializer<'de>>(
@@ -866,6 +873,12 @@ mod tests {
         assert_eq!(key_value.value, None);
         let value: AnyValue = decode(r#"{"stringValue":null}"#).unwrap();
         assert_eq!(value.value, Some(any_value::Value::StringValue(String::new())));
+        let value: AnyValue = decode(r#"{"arrayValue":null}"#).unwrap();
+        assert_eq!(value.value, Some(any_value::Value::ArrayValue(Default::default())));
+        let value: AnyValue = decode(r#"{"kvlistValue":null}"#).unwrap();
+        assert_eq!(value.value, Some(any_value::Value::KvlistValue(Default::default())));
+        let metric: Metric = decode(r#"{"name":"m","gauge":null}"#).unwrap();
+        assert_eq!(metric.data, Some(metric::Data::Gauge(Default::default())));
 
         for json in [
             r#"{"startTimeUnixNano":null}"#,

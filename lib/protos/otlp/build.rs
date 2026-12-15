@@ -128,7 +128,7 @@ fn field_serde_attribute(packages: &[&str], field: &FieldDescriptorProto, varian
         args.push("default".to_string());
     }
 
-    let (serialize, deserialize) = field_helpers(packages, field);
+    let (serialize, deserialize) = field_helpers(packages, field, variant);
     if let Some(serialize) = serialize {
         args.push(format!(
             "serialize_with = \"crate::serde::serialize_proto_{serialize}\""
@@ -145,8 +145,11 @@ fn field_serde_attribute(packages: &[&str], field: &FieldDescriptorProto, varian
     format!("#[serde({})]", args.join(", "))
 }
 
-/// Returns the suffixes of the serialize and deserialize helpers of `field`, if the field needs them.
-fn field_helpers(packages: &[&str], field: &FieldDescriptorProto) -> (Option<&'static str>, Option<String>) {
+/// Returns the suffixes of the serialize and deserialize helpers of `field`, if the field needs them. The field is a
+/// `oneof` variant if `variant` is `true`.
+fn field_helpers(
+    packages: &[&str], field: &FieldDescriptorProto, variant: bool,
+) -> (Option<&'static str>, Option<String>) {
     let name = field.name();
     let repeated = field.label() == Label::Repeated;
     let single = |kind: &str| {
@@ -190,6 +193,8 @@ fn field_helpers(packages: &[&str], field: &FieldDescriptorProto) -> (Option<&'s
         }
         Type::String | Type::Message if repeated => (None, Some("repeated".to_string())),
         Type::String => (None, Some("string".to_string())),
+        // A message field is an `Option`, where `null` gives `None`. A message variant is not.
+        Type::Message if variant => (None, Some("message".to_string())),
         Type::Message | Type::Bool => (None, None),
         other => panic!("'{name}': {other:?} fields have no OTLP JSON encoding here"),
     }
