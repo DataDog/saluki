@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use saluki_core::data_model::{
-    origin::{OriginTagCardinality, OriginTagsResolver, RawOrigin},
+    origin::{OriginTagCardinality, RawOrigin},
     tags::SharedTagSet,
 };
 use saluki_env::{
@@ -11,11 +11,11 @@ use saluki_env::{
     },
     WorkloadProvider,
 };
+use saluki_io::deser::codec::dogstatsd::ClientOrigin;
 use tracing::trace;
 
-use super::{replay::CapturedTaggerHandle, tags::WellKnownTags};
-
-const REPLAY_PROCESS_ID_MARKER: u32 = 1u32 << 31;
+use super::tags::WellKnownTags;
+use crate::common::datadog::dogstatsd::CapturedTaggerHandle;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum ProcessOrigin {
@@ -29,18 +29,6 @@ impl ProcessOrigin {
             Self::Pinned(entity_id) => entity_id.as_ref(),
             Self::Replay(_) => None,
         }
-    }
-}
-
-pub(super) fn mark_replay_process_id(process_id: u32) -> u32 {
-    process_id | REPLAY_PROCESS_ID_MARKER
-}
-
-fn captured_process_id_from_replay(process_id: u32) -> Option<u32> {
-    if process_id & REPLAY_PROCESS_ID_MARKER != 0 {
-        Some(process_id & !REPLAY_PROCESS_ID_MARKER)
-    } else {
-        None
     }
 }
 
@@ -226,14 +214,12 @@ impl DogStatsDOriginTagResolver {
         self.collect_origin_tags_with_process_entity(origin, origin.process_id())
     }
 
-    pub(super) fn resolve_origin_tags_with_process_origin(
-        &self, mut origin: RawOrigin<'_>, process_origin: Option<&ProcessOrigin>,
+    /// Resolves the origin tags of a packet, using the sender identity pinned when the packet was received.
+    pub(super) fn resolve_origin_tags(
+        &self, origin: RawOrigin<'_>, process_origin: Option<&ProcessOrigin>,
     ) -> SharedTagSet {
         match process_origin {
-            Some(ProcessOrigin::Replay(process_id)) => {
-                origin.set_process_id(mark_replay_process_id(*process_id));
-                self.resolve_origin_tags(origin)
-            }
+            Some(ProcessOrigin::Replay(process_id)) => self.resolve_replay_origin_tags(*process_id, &origin),
             Some(ProcessOrigin::Pinned(process_entity_id)) => {
                 let resolved_origin = self
                     .workload_provider
@@ -241,27 +227,25 @@ impl DogStatsDOriginTagResolver {
                     .unwrap_or_else(|| ResolvedOrigin::from_parts(origin.cardinality(), None, None, None, None));
                 self.collect_origin_tags_with_process_entity(&resolved_origin, process_entity_id.as_ref())
             }
-            None => self.resolve_origin_tags(origin),
+            None => self.resolve_live_origin_tags(origin),
         }
     }
-}
 
-impl OriginTagsResolver for DogStatsDOriginTagResolver {
-    fn resolve_origin_tags(&self, origin: RawOrigin<'_>) -> SharedTagSet {
-        // Replay traffic is tagged by setting the marker bit on the origin process ID. It bypasses the live enrichment
-        // pipeline entirely: the captured `TaggerState` already contains fully-resolved tags per entity, so the
-        // resolver's entity-ID-walking logic has nothing to add.
-        if let Some(captured_process_id) = origin.process_id().and_then(captured_process_id_from_replay) {
-            if let Some(store) = self.captured_tagger.current() {
-                let cardinality = origin.cardinality().unwrap_or(self.config.tag_cardinality);
-                return store
-                    .lookup(captured_process_id as i32, cardinality)
-                    .unwrap_or_default();
-            }
-            trace!(?origin, "Replay-flagged origin but no captured tagger available.");
+    /// Resolves the origin tags of replayed traffic from the captured tagger state.
+    ///
+    /// The captured state already holds fully resolved tags per entity, so this bypasses live enrichment entirely.
+    fn resolve_replay_origin_tags(&self, captured_process_id: u32, origin: &RawOrigin<'_>) -> SharedTagSet {
+        let Some(store) = self.captured_tagger.current() else {
+            trace!(?origin, "Replayed origin but no captured tagger available.");
             return SharedTagSet::default();
-        }
+        };
+        let cardinality = origin.cardinality().unwrap_or(self.config.tag_cardinality);
+        store
+            .lookup(captured_process_id as i32, cardinality)
+            .unwrap_or_default()
+    }
 
+    fn resolve_live_origin_tags(&self, origin: RawOrigin<'_>) -> SharedTagSet {
         match self.workload_provider.get_resolved_origin(origin.clone()) {
             Some(resolved_origin) => self.collect_origin_tags(&resolved_origin),
             None => {
@@ -272,20 +256,13 @@ impl OriginTagsResolver for DogStatsDOriginTagResolver {
     }
 }
 
-/// Builds a `RawOrigin` from the origin fields of a DogStatsD packet and its well-known tags.
-///
-/// Metric, event, and service check packets all carry the same origin fields.
-pub fn origin_from_packet<'a>(
-    local_data: Option<&'a str>, external_data: Option<&'a str>, cardinality: Option<OriginTagCardinality>,
-    well_known_tags: &WellKnownTags<'a>,
-) -> RawOrigin<'a> {
-    let cardinality = cardinality.or(well_known_tags.cardinality);
-
+/// Builds a `RawOrigin` from the client-provided origin of a DogStatsD packet and its well-known tags.
+pub fn origin_from_packet<'a>(client_origin: &ClientOrigin<'a>, well_known_tags: &WellKnownTags<'a>) -> RawOrigin<'a> {
     let mut origin = RawOrigin::default();
     origin.set_pod_uid(well_known_tags.pod_uid);
-    origin.set_local_data(local_data);
-    origin.set_external_data(external_data);
-    origin.set_cardinality(cardinality);
+    origin.set_local_data(client_origin.local_data);
+    origin.set_external_data(client_origin.external_data);
+    origin.set_cardinality(client_origin.cardinality.or(well_known_tags.cardinality));
     origin
 }
 
@@ -354,7 +331,7 @@ mod tests {
             workload_provider.add_entity_shared_tags(entity_id.clone(), single_tag(tag));
         }
 
-        DogStatsDOriginTagResolver::new(config, Arc::new(workload_provider), CapturedTaggerHandle::new())
+        DogStatsDOriginTagResolver::new(config, Arc::new(workload_provider), CapturedTaggerHandle::default())
     }
 
     /// Builds a resolver with UDS origin detection enabled at `tag_cardinality`.
@@ -399,12 +376,19 @@ mod tests {
             assert_ne!(packet_cardinality, tag_cardinality, "{tag}");
 
             assert_eq!(
-                origin_from_packet(None, None, Some(packet_cardinality), &well_known_tags).cardinality(),
+                origin_from_packet(
+                    &ClientOrigin {
+                        cardinality: Some(packet_cardinality),
+                        ..Default::default()
+                    },
+                    &well_known_tags
+                )
+                .cardinality(),
                 Some(packet_cardinality),
                 "{tag} with packet cardinality"
             );
             assert_eq!(
-                origin_from_packet(None, None, None, &well_known_tags).cardinality(),
+                origin_from_packet(&ClientOrigin::default(), &well_known_tags).cardinality(),
                 Some(tag_cardinality),
                 "{tag} without packet cardinality"
             );
@@ -637,7 +621,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_origin_tags_dispatches_to_captured_store_when_replay_flag_set() {
+    fn replayed_origin_tags_come_from_the_captured_store() {
         use datadog_protos::agent::{Entity as ProtoEntity, TaggerState};
 
         // Build a captured store with a single entity keyed by PID 7777.
@@ -656,39 +640,34 @@ mod tests {
             pid_map,
             duration: 0,
         };
-        let captured_tagger = CapturedTaggerHandle::new();
-        captured_tagger.set_current(Some(super::super::replay::CapturedTaggerStore::from_tagger_state(
-            state,
-        )));
+        let captured_tagger = CapturedTaggerHandle::default();
+        captured_tagger.set_current(Some(
+            crate::common::datadog::dogstatsd::CapturedTaggerStore::from_tagger_state(state),
+        ));
 
         // Build a resolver whose live workload provider is empty; if the replay path is wired wrong, we'd get
         // no tags. If it's wired right, we get the captured tags.
         let resolver = enabled_resolver(OriginTagCardinality::Low, TestWorkloadProvider::new(), captured_tagger);
 
         let mut origin = RawOrigin::default();
-        origin.set_process_id(mark_replay_process_id(7777));
         origin.set_cardinality(OriginTagCardinality::Low);
 
-        let tags = resolver.resolve_origin_tags(origin);
+        let tags = resolver.resolve_origin_tags(origin, Some(&ProcessOrigin::Replay(7777)));
         let tag_strs: Vec<String> = tags.into_iter().map(|t| t.as_str().to_string()).collect();
         assert!(tag_strs.contains(&"env:captured".to_string()));
         assert!(tag_strs.contains(&"service:replayed".to_string()));
     }
 
     #[test]
-    fn resolve_origin_tags_returns_empty_when_replay_flag_set_but_no_captured_store() {
-        // If the replay flag is set but no captured store is current, the resolver returns an empty tag set
-        // (no fallback to the live tagger). This guards against accidentally serving live tags for replay packets.
+    fn replayed_origin_tags_are_empty_without_a_captured_store() {
+        // With no captured store current, replayed traffic gets no tags rather than falling back to the live tagger.
         let resolver = enabled_resolver(
             OriginTagCardinality::Low,
             TestWorkloadProvider::new(),
-            CapturedTaggerHandle::new(),
+            CapturedTaggerHandle::default(),
         );
 
-        let mut origin = RawOrigin::default();
-        origin.set_process_id(mark_replay_process_id(7777));
-
-        let tags = resolver.resolve_origin_tags(origin);
+        let tags = resolver.resolve_origin_tags(RawOrigin::default(), Some(&ProcessOrigin::Replay(7777)));
         assert!(
             tags.is_empty(),
             "replay path with no captured store must return empty tags"
@@ -697,23 +676,21 @@ mod tests {
 
     #[test]
     fn resolve_origin_tags_live_path_resolves_tags_via_workload_provider() {
-        // Exercises the real, non-replay production entry point: `resolve_origin_tags` asks the workload provider to
-        // resolve the raw origin, then walks the resolved entity IDs to collect tags. Every other test either drives
-        // the internal `collect_origin_tags` directly or takes the replay bypass, so this is the only coverage of the
-        // live `get_resolved_origin` -> `collect_origin_tags` path through the trait method.
+        // The live path asks the workload provider to resolve the raw origin, then walks the resolved entity IDs to
+        // collect tags.
         let mut workload_provider = TestWorkloadProvider::new();
         workload_provider.add_entity_shared_tags(EntityId::ContainerPid(4242), single_tag("tag_source:live-pid"));
         let resolver = enabled_resolver(
             OriginTagCardinality::High,
             workload_provider,
-            CapturedTaggerHandle::new(),
+            CapturedTaggerHandle::default(),
         );
 
-        // A plain process ID (no replay marker bit) resolves to `EntityId::ContainerPid(4242)` via the live path.
+        // A process ID in the raw origin resolves to `EntityId::ContainerPid(4242)` via the live path.
         let mut origin = RawOrigin::default();
         origin.set_process_id(4242);
 
-        let tags = resolver.resolve_origin_tags(origin);
+        let tags = resolver.resolve_origin_tags(origin, None);
         assert_eq!(tags, single_tag("tag_source:live-pid"));
     }
 
@@ -725,11 +702,11 @@ mod tests {
         let resolver = enabled_resolver(
             OriginTagCardinality::High,
             workload_provider,
-            CapturedTaggerHandle::new(),
+            CapturedTaggerHandle::default(),
         );
         let process_origin = ProcessOrigin::Pinned(Some(pinned_entity));
 
-        let tags = resolver.resolve_origin_tags_with_process_origin(RawOrigin::default(), Some(&process_origin));
+        let tags = resolver.resolve_origin_tags(RawOrigin::default(), Some(&process_origin));
 
         assert_eq!(tags, single_tag("tag_source:pinned-container"));
     }
@@ -741,10 +718,10 @@ mod tests {
         let resolver = enabled_resolver(
             OriginTagCardinality::High,
             TestWorkloadProvider::new(),
-            CapturedTaggerHandle::new(),
+            CapturedTaggerHandle::default(),
         );
 
-        let tags = resolver.resolve_origin_tags(RawOrigin::default());
+        let tags = resolver.resolve_origin_tags(RawOrigin::default(), None);
         assert!(tags.is_empty(), "unresolved origin must produce no tags");
     }
 }

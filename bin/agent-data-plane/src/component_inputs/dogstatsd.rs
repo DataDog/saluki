@@ -1,12 +1,35 @@
 //! Inputs of the DogStatsD filters and the Multi-Region Failover metric filter.
 
 use agent_data_plane_config::domains::{dogstatsd, multi_region_failover};
+use saluki_components::transforms::{DogStatsDMapperProfile, DogStatsDMetricMapping};
 
 use crate::components::{
     dogstatsd_filterlist::{MetricNameFilter, MetricPrefixRule},
     metric_filter::MetricMirroring,
     tag_filterlist::{FilterAction, MetricTagFilterEntry, MetricTagValueAllowlistEntry, TagValueMismatchAction},
 };
+
+/// Builds the DogStatsD metric-name mapper profiles from configuration.
+pub(crate) fn dogstatsd_mapper_profiles(mapper: &dogstatsd::Mapper) -> Vec<DogStatsDMapperProfile> {
+    mapper
+        .profiles
+        .iter()
+        .map(|profile| DogStatsDMapperProfile {
+            name: profile.name.clone(),
+            prefix: profile.prefix.clone(),
+            mappings: profile
+                .mappings
+                .iter()
+                .map(|mapping| DogStatsDMetricMapping {
+                    metric_match: mapping.metric_match.clone(),
+                    match_type: mapping.match_type.clone(),
+                    name: mapping.name.clone(),
+                    tags: mapping.tags.clone(),
+                })
+                .collect(),
+        })
+        .collect()
+}
 
 /// Builds the metric names or prefixes the DogStatsD filters drop.
 pub(crate) fn metric_name_filter(filter: &dogstatsd::MetricFilter) -> MetricNameFilter {

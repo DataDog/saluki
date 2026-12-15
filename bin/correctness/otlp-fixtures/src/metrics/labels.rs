@@ -199,6 +199,9 @@ pub fn kafka_parity_fixture() -> Vec<u8> {
 /// - `dd_named`, with the attributes `kube_namespace`, `git.commit.sha` and `cluster_name`, which are the names of
 ///   Datadog tags: the same three tags with the same values, `kube_namespace:shop-ns`, `git.commit.sha:0123abc` and
 ///   `cluster_name:prod-cluster`.
+/// - `dd_empty`, with `env` of the empty string and `kube_namespace` of the integer 5, which are the names of Datadog
+///   tags: `env:` and `kube_namespace:`, tags with no value. A receiver does not check the value of an attribute with
+///   the name of a Datadog tag. With `true`, the raw attributes also give `env:n/a` and `kube_namespace:5`.
 /// - `container`, with the container, Kubernetes, cloud and ECS attributes below: `container_id:0123456789abcdef`,
 ///   `container_name:web`, `image_name:nginx`, `runtime:containerd`, `kube_namespace:shop-ns`, `pod_name:web-0`,
 ///   `kube_deployment:web`, `region:us-east-1`, `zone:us-east-1a`, `task_family:web-family` and `task_version:7`. The
@@ -209,6 +212,7 @@ pub fn kafka_parity_fixture() -> Vec<u8> {
 /// - `process`, with `process.executable.name`, `process.executable.path`, `process.pid` and `process.owner`: only
 ///   `process.executable.name:otelcol` with `false`. The path, the process ID and the owner are tags with `true` only.
 /// - `os`, with `os.type`: `os.type:linux`.
+/// - `empty_os_type`, with `os.type` of the empty string: no tag with `false`, and `os.type:n/a` with `true`.
 /// - `dp_vs_resource`, with the data point attribute `env` of `dp` and the resource attribute `deployment.environment`
 ///   of `res`: `env:dp` and `env:res`. The tags of a data point and of the resource of the same key do not replace one
 ///   another. With `true`, the resource also gives `deployment.environment:res`.
@@ -219,7 +223,7 @@ pub fn kafka_parity_fixture() -> Vec<u8> {
 ///   `custom.resource.attribute:present` with `true`.
 /// - `dp_types`, a resource without attributes, whose data point has the attributes `code` of the integer 200, `ok` of
 ///   the boolean true, `ratio` of the double 0.5, and `status` of the empty string: `code:200`, `ok:true`, `ratio:0.5`
-///   and `status:n/a`. An empty value is `n/a`, because a tag cannot end with a colon.
+///   and `status:n/a`. The tag of a data point attribute with an empty value has the value `n/a`.
 fn mapping_probes() -> Vec<ResourceMetrics> {
     let mapped = |id: &str, resource_attributes: Vec<KeyValue>, point_attributes: Vec<KeyValue>| {
         probe(&name("map", id), resource_attributes, point_attributes)
@@ -263,6 +267,7 @@ fn mapping_probes() -> Vec<ResourceMetrics> {
             ],
             vec![],
         ),
+        mapped("dd_empty", vec![text("env", ""), kv("kube_namespace", int(5))], vec![]),
         mapped(
             "container",
             vec![
@@ -301,6 +306,7 @@ fn mapping_probes() -> Vec<ResourceMetrics> {
             vec![],
         ),
         mapped("os", vec![text("os.type", "linux")], vec![]),
+        mapped("empty_os_type", vec![text("os.type", "")], vec![]),
         mapped(
             "dp_vs_resource",
             vec![text("deployment.environment", "res")],
@@ -338,18 +344,27 @@ fn image_tags_probe() -> ResourceMetrics {
     )
 }
 
-/// The probe `map.device_sketch`, which the default profile holds: a delta histogram whose data point has the
-/// attribute `device` of `eth0`. Both receivers send its sketch with the tag `device:eth0`. A receiver that moves a
-/// `device` tag to a resource does so for series only.
-fn device_sketch_probe() -> ResourceMetrics {
-    resource_metrics(
-        None,
-        None,
-        vec![attributed_histogram(
-            &name("map", "device_sketch"),
+/// The probes `map.device_series` and `map.device_sketch`, which the default profile holds: a gauge and a delta
+/// histogram whose data point has the attribute `device` of `eth0`. Both receivers move the tag `device:eth0` of the
+/// gauge to a `device` resource of its series. The comparison does not read that resource, so the series has no
+/// `device` tag. Both receivers send the sketch with the tag `device:eth0`, because they move a `device` tag for series
+/// only.
+fn device_probes() -> Vec<ResourceMetrics> {
+    vec![
+        probe(
+            &name("map", "device_series"),
+            vec![],
             vec![kv("device", string("eth0"))],
-        )],
-    )
+        ),
+        resource_metrics(
+            None,
+            None,
+            vec![attributed_histogram(
+                &name("map", "device_sketch"),
+                vec![kv("device", string("eth0"))],
+            )],
+        ),
+    ]
 }
 
 /// The probes of the area `gap` in the default profile, a `resource_attributes_as_tags` of `false`. Each output below
@@ -357,43 +372,27 @@ fn device_sketch_probe() -> ResourceMetrics {
 ///
 /// - `eks`, with `aws.eks.cluster.arn` of `arn:aws:eks:us-east-1:123456789012:cluster/prod`. The Agent adds
 ///   `eks_cluster_arn:arn:aws:eks:us-east-1:123456789012:cluster/prod`. ADP has no mapping for the attribute.
-/// - `device`, whose data point has the attribute `device` of `eth0`. The Agent moves the tag of a series to a `device`
-///   resource of the series, which the comparison does not read, so it has no `device` tag. ADP keeps `device:eth0`
-///   as a tag of the series, and moves it to a resource only in the V3 encoding.
-/// - `dd_empty`, with `env` of the empty string and `kube_namespace` of the integer 5, which are the names of Datadog
-///   tags. The Agent adds `env:` and `kube_namespace:`, a tag with no value, because it does not check the value. ADP
-///   adds a tag only for a string that is not empty.
-/// - `os_empty`, with `os.type` of the empty string. ADP adds `os.type:`, and the Agent adds no tag.
 fn default_gap_probes() -> Vec<ResourceMetrics> {
     let gap = |id: &str, attributes: Vec<KeyValue>, point_attributes: Vec<KeyValue>| {
         probe(&name("gap", id), attributes, point_attributes)
     };
 
-    vec![
-        gap(
-            "eks",
-            vec![kv(
-                "aws.eks.cluster.arn",
-                string("arn:aws:eks:us-east-1:123456789012:cluster/prod"),
-            )],
-            vec![],
-        ),
-        gap("device", vec![], vec![kv("device", string("eth0"))]),
-        gap(
-            "dd_empty",
-            vec![kv("env", string("")), kv("kube_namespace", int(5))],
-            vec![],
-        ),
-        gap("os_empty", vec![kv("os.type", string(""))], vec![]),
-    ]
+    vec![gap(
+        "eks",
+        vec![kv(
+            "aws.eks.cluster.arn",
+            string("arn:aws:eks:us-east-1:123456789012:cluster/prod"),
+        )],
+        vec![],
+    )]
 }
 
-/// One request for `core_resource_attributes_fixture`: the mapping probes, `image_tags`, `device_sketch` and the
+/// One request for `core_resource_attributes_fixture`: the mapping probes, `image_tags`, the device probes and the
 /// default gaps.
 pub fn core_resource_attributes_fixture() -> Vec<u8> {
     let mut resources = mapping_probes();
     resources.push(image_tags_probe());
-    resources.push(device_sketch_probe());
+    resources.extend(device_probes());
     resources.extend(default_gap_probes());
     request(resources)
 }

@@ -46,6 +46,7 @@ export default defineConfig({
                     { text: "Code Review", link: "/development/code-review" },
                     { text: "Testing", link: "/development/testing" },
                     { text: "Panoramic Cases", link: "/development/panoramic" },
+                    { text: "Agent Differences", link: "/development/agent-differences" },
                     { text: "Testing Patterns", link: "/development/testing-patterns" },
                     { text: "Configuration System", link: "/development/configuration-system" },
                     { text: "Datadog Agent Version", link: "/development/agent-version" },
@@ -86,7 +87,7 @@ export default defineConfig({
         socialLinks: [{ icon: "github", link: "https://github.com/DataDog/saluki" }],
     },
 
-    srcExclude: ["reference/adrs/_template.md", "reference/proposals/_template.md", "development/plans/**"],
+    srcExclude: ["reference/adrs/_template.md", "reference/proposals/_template.md", "development/plans/**", "**/codereview_guideline.md"],
 
     vite: {
         server: {

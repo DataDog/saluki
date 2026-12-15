@@ -1,12 +1,13 @@
 description: >-
   Each arm of this case configures OTLP ingest in ADP and in the Agent alone, and sends the same requests to both. An arm
   that turns a signal off must get `UNIMPLEMENTED` over gRPC and 404 over HTTP for that signal, and answer the other
-  signal in the same arm. That answer must reach the intake of its sender. An arm that sets only the gRPC receiver, and
-  an arm that turns every signal off, have listeners missing. The case reads the listening sockets in the network
-  namespace of each process, so that a receiver on a default loopback port would show. The read follows proof that the
-  process runs: a log line for the missing receiver, and a listener of the same arm. It names ports, so it does not
-  rule out a receiver on a port that the case does not name. The bodies are the generated fixtures of `otlp-rcv-http`,
-  and one gRPC trace body of this case.
+  signal in the same arm. That answer must reach the intake of its sender. An arm that sets only the gRPC receiver, an
+  arm that turns every signal off, and an arm that turns OTLP logs on while the logs agent is off have listeners
+  missing. In the last arm, both processes start no OTLP receiver at all, though metrics and traces are on. The case
+  reads the listening sockets in the network namespace of each process, so that a receiver on a default loopback port
+  would show. The read follows proof that the process runs: a log line for the missing receiver, and a listener of the
+  same arm. It names ports, so it does not rule out a receiver on a port that the case does not name. The bodies are the
+  generated fixtures of `otlp-rcv-http`, and one gRPC trace body of this case.
 timeout: 8m
 subject_os: [linux]
 
@@ -110,6 +111,35 @@ participants:
     files:
       /probe/listeners.py: listeners.py
     connect: {intake: intake-agent.api}
+  # Arm `logs-no-agent`: `otlp_config.logs.enabled` is true, the logs agent is off, and metrics and traces stay on. The
+  # Agent then starts no OTLP receiver at all, and ADP does the same.
+  adp-logs-no-agent:
+    type: agent-adp
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-rcv-gates-adp-logs-no-agent"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      # ADP exits when it has no pipeline, so DogStatsD keeps it up.
+      DD_DATA_PLANE_DOGSTATSD_ENABLED: "true"
+      DD_OTLP_CONFIG_LOGS_ENABLED: "true"
+      DD_LOGS_ENABLED: "false"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    files:
+      /probe/listeners.py: listeners.py
+    connect: {intake: intake-adp.api}
+  agent-logs-no-agent:
+    type: agent
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-rcv-gates-agent-logs-no-agent"
+      DD_OTLP_CONFIG_LOGS_ENABLED: "true"
+      DD_LOGS_ENABLED: "false"
+    files:
+      /probe/listeners.py: listeners.py
+    connect: {intake: intake-agent.api}
   intake-adp: {type: datadog-intake}
   intake-agent: {type: datadog-intake}
   # The sender waits idle. The procedure runs the gRPC probes, and the probes of a missing listener, in it.
@@ -194,6 +224,26 @@ procedure:
         timeout: 60s
       - step: log_contains
         on: agent-all-off
+        process: agent
+        pattern: "dogstatsd-udp: starting to listen on"
+        timeout: 60s
+      - step: log_contains
+        on: adp-logs-no-agent
+        process: adp
+        pattern: "OTLP logs is enabled but logs agent is not enabled"
+        timeout: 60s
+      - step: log_contains
+        on: adp-logs-no-agent
+        process: adp
+        pattern: "DogStatsD listener started."
+        timeout: 60s
+      - step: log_contains
+        on: agent-logs-no-agent
+        process: agent
+        pattern: "Error creating the OTLP ingest pipeline: OTLP logs is enabled but logs agent is not enabled"
+        timeout: 60s
+      - step: log_contains
+        on: agent-logs-no-agent
         process: agent
         pattern: "dogstatsd-udp: starting to listen on"
         timeout: 60s
@@ -341,6 +391,15 @@ procedure:
     on: agent-all-off
     command: [/opt/datadog-agent/embedded/bin/python3, /probe/listeners.py, "--present", "{{ agent-all-off.endpoints.apm_tcp.port }}", "--absent", "4317,4318,{{ agent-all-off.endpoints.agent_otlp_grpc.port }},{{ agent-all-off.endpoints.agent_otlp_http.port }}"]
     timeout: 60s
+  # logs-no-agent: the same as all-off, though metrics and traces are on.
+  - step: exec
+    on: adp-logs-no-agent
+    command: [/opt/datadog-agent/embedded/bin/python3, /probe/listeners.py, "--present", "{{ adp-logs-no-agent.endpoints.api.port }}", "--absent", "4317,4318,{{ adp-logs-no-agent.endpoints.otlp_grpc.port }},{{ adp-logs-no-agent.endpoints.otlp_http.port }}"]
+    timeout: 60s
+  - step: exec
+    on: agent-logs-no-agent
+    command: [/opt/datadog-agent/embedded/bin/python3, /probe/listeners.py, "--present", "{{ agent-logs-no-agent.endpoints.apm_tcp.port }}", "--absent", "4317,4318,{{ agent-logs-no-agent.endpoints.agent_otlp_grpc.port }},{{ agent-logs-no-agent.endpoints.agent_otlp_http.port }}"]
+    timeout: 60s
   # What each side accepts reaches the intake from its own sender. Each metrics body has a name of its own, and the
   # exact count of each metric shows that the request that a receiver refused did not deliver. The same holds for the
   # spans: the HTTP body and the gRPC body of the traces have a service each, and each has an exact count. The
@@ -425,6 +484,8 @@ procedure:
       - {step: process_stable_for, on: agent-grpc-only, process: agent, duration: 10s}
       - {step: process_stable_for, on: adp-all-off, process: adp, duration: 10s}
       - {step: process_stable_for, on: agent-all-off, process: agent, duration: 10s}
+      - {step: process_stable_for, on: adp-logs-no-agent, process: adp, duration: 10s}
+      - {step: process_stable_for, on: agent-logs-no-agent, process: agent, duration: 10s}
       - {step: log_not_contains, on: adp-metrics-off, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
       - {step: log_not_contains, on: agent-metrics-off, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
       - {step: log_not_contains, on: adp-traces-off, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
@@ -433,3 +494,5 @@ procedure:
       - {step: log_not_contains, on: agent-grpc-only, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
       - {step: log_not_contains, on: adp-all-off, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
       - {step: log_not_contains, on: agent-all-off, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: adp-logs-no-agent, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: agent-logs-no-agent, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}

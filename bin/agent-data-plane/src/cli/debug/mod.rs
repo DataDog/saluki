@@ -2,7 +2,10 @@ use agent_data_plane_config_system::LoadedConfiguration;
 use argh::FromArgs;
 use tracing::{error, info};
 
-use crate::cli::utils::{get_api_client_or_exit, DataPlaneAPIClient};
+use crate::{
+    cli::utils::{get_api_client_or_exit, DataPlaneAPIClient},
+    metric_plan::render_plan_explanation,
+};
 
 mod runtime;
 use self::runtime::{handle_runtime_command, RuntimeCommand};
@@ -20,15 +23,38 @@ pub struct DebugCommand {
     subcommand: DebugSubcommand,
 }
 
+impl DebugCommand {
+    /// Returns `true` when this debug subcommand writes structured output to stdout and must suppress bootstrap
+    /// console logs.
+    pub fn suppresses_console_logs(&self) -> bool {
+        matches!(&self.subcommand, DebugSubcommand::ExplainMetricPlan(cmd) if cmd.json)
+    }
+}
+
 #[derive(FromArgs, Debug)]
 #[argh(subcommand)]
 enum DebugSubcommand {
+    ExplainMetricPlan(ExplainMetricPlanCommand),
     ResetLogLevel(ResetLogLevelCommand),
     SetLogLevel(SetLogLevelCommand),
     ResetMetricLevel(ResetMetricLevelCommand),
     SetMetricLevel(SetMetricLevelCommand),
     Runtime(RuntimeCommand),
     Workload(WorkloadCommand),
+}
+
+/// Lowers the local configuration into a metric pipeline plan and prints its structure, effect contracts, and
+/// telemetry-contract checks.
+#[derive(FromArgs, Debug)]
+#[argh(subcommand, name = "explain-metric-plan")]
+pub struct ExplainMetricPlanCommand {
+    /// emit the metric plan as pretty-printed JSON instead of human-readable text
+    #[argh(switch)]
+    pub json: bool,
+
+    /// show the pre-optimization lowered plan instead of the optimized plan
+    #[argh(switch)]
+    pub raw: bool,
 }
 
 /// Resets the log level.
@@ -69,9 +95,23 @@ pub struct SetMetricLevelCommand {
 
 /// Entrypoint for the `debug` commands.
 pub async fn handle_debug_command(local_config: LoadedConfiguration, cmd: DebugCommand) {
+    if let DebugSubcommand::ExplainMetricPlan(explain_cmd) = cmd.subcommand {
+        let dp = crate::config::DataPlaneConfiguration::from_configuration(local_config.local());
+        let otlp = crate::config::OtlpPlan::resolve(&dp).await;
+        match render_plan_explanation(local_config.local(), &otlp, explain_cmd.json, explain_cmd.raw) {
+            Ok(rendered) => println!("{rendered}"),
+            Err(e) => {
+                error!("Failed to explain metrics plan: {:#}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     let mut api_client = get_api_client_or_exit(&local_config).await;
 
     match cmd.subcommand {
+        DebugSubcommand::ExplainMetricPlan(_) => unreachable!("handled above"),
         DebugSubcommand::ResetLogLevel(_) => reset_log_level(&mut api_client).await,
         DebugSubcommand::SetLogLevel(cmd) => set_log_level(&mut api_client, cmd).await,
         DebugSubcommand::ResetMetricLevel(_) => reset_metric_level(&mut api_client).await,

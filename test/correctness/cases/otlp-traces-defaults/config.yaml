@@ -43,47 +43,12 @@ procedure:
     timeout: 60s
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they received while the load stays up.
-  - {step: process_stable_for, on: load, duration: 32s}
-  # ADP sends the spans and their statistics itself, and does not proxy the traces to the Agent.
+  # Both intakes hold everything: the spans once their side has sent none for a while, and the statistics once the last
+  # bucket has had time to flush. ADP sends the spans and their statistics itself, and does not proxy the traces to the
+  # Agent.
   - parallel:
-      - step: compare
-        telemetry: traces
-        comparison: intake-adp
-        baseline: intake-agent
-        # The fixture holds 3 traces and 5 spans. Both rules mark `tl.root` and `ssi.root` top-level, and both sides
-        # compute stats for the `tl.client` span by its kind.
-        traces:
-          min_traces: 3
-          min_spans: 5
-          spans:
-            - {service: probe-tl-a, resource: tl.root}
-            - {service: probe-tl-a, resource: tl.client}
-            - {service: probe-tl-a, resource: tl.orphan}
-            - {service: probe-tl-b, resource: tl.b.internal}
-            - {service: probe-ssi, resource: ssi.root}
-          min_stats_groups: 3
-          # ADP marks spans by span kind, and the Agent by service boundary.
-          known_differences:
-            # One entry per span, so that each one goes stale on its own.
-            - gap: gap/otlp-top-level-by-span-kind-default
-              issue: 3407
-              paths: [span.metrics._top_level, stats.groups]
-              kinds: [missing]
-              when: {resource: [tl.b.internal]}
-              reason: The Agent marks a span below a service boundary top-level, and computes its stats. ADP does not.
-            - gap: gap/otlp-top-level-by-span-kind-default
-              issue: 3407
-              paths: [span.metrics._top_level, stats.groups]
-              kinds: [missing]
-              when: {resource: [tl.orphan]}
-              reason: The Agent marks an orphan span top-level, and computes its stats. ADP does not.
-            - gap: gap/otlp-top-level-by-span-kind-default
-              issue: 3407
-              paths: [span.metrics._dd.measured]
-              kinds: [extra]
-              when: {resource: [tl.client]}
-              reason: ADP marks a CLIENT span measured, and the Agent does not.
+      - {step: intake_settled, on: intake-adp, telemetry: traces, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: traces, sender: trace-agent, timeout: 2m}
       - step: intake_from
         on: intake-adp
         telemetry: spans
@@ -97,3 +62,41 @@ procedure:
         select: {service: probe-tl-a}
         sender: adp
         timeout: 1m
+  # `compare` reads each intake once, so it runs only after both intakes hold everything.
+  - step: compare
+    telemetry: traces
+    comparison: intake-adp
+    baseline: intake-agent
+    # The fixture holds 3 traces and 5 spans. Both rules mark `tl.root` and `ssi.root` top-level, and both sides
+    # compute stats for the `tl.client` span by its kind.
+    traces:
+      min_traces: 3
+      min_spans: 5
+      spans:
+        - {service: probe-tl-a, resource: tl.root}
+        - {service: probe-tl-a, resource: tl.client}
+        - {service: probe-tl-a, resource: tl.orphan}
+        - {service: probe-tl-b, resource: tl.b.internal}
+        - {service: probe-ssi, resource: ssi.root}
+      min_stats_groups: 3
+      # ADP marks spans by span kind, and the Agent by service boundary.
+      known_differences:
+        # One entry per span, so that each one goes stale on its own.
+        - gap: gap/otlp-top-level-by-span-kind-default
+          issue: 3407
+          paths: [span.metrics._top_level, stats.groups]
+          kinds: [missing]
+          when: {resource: [tl.b.internal]}
+          reason: The Agent marks a span below a service boundary top-level, and computes its stats. ADP does not.
+        - gap: gap/otlp-top-level-by-span-kind-default
+          issue: 3407
+          paths: [span.metrics._top_level, stats.groups]
+          kinds: [missing]
+          when: {resource: [tl.orphan]}
+          reason: The Agent marks an orphan span top-level, and computes its stats. ADP does not.
+        - gap: gap/otlp-top-level-by-span-kind-default
+          issue: 3407
+          paths: [span.metrics._dd.measured]
+          kinds: [extra]
+          when: {resource: [tl.client]}
+          reason: ADP marks a CLIENT span measured, and the Agent does not.

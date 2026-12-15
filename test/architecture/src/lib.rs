@@ -20,6 +20,9 @@
 //! Module guards restrict which modules of a crate code may name. [`symbols::SourceTree::module_mentions`] matches
 //! only paths that start at `crate`, `self` or `super`, so a variable that shares a module's name doesn't match.
 //!
+//! The OS thread guard checks production code under `lib/`. It reports thread-spawning paths and imports outside
+//! the allowlist. It also fails if an allowlisted file no longer names a thread-spawning API.
+//!
 //! # Limits
 //!
 //! Symbol guards don't resolve names. Unrelated items sharing a guarded identifier cause false positives.
@@ -248,6 +251,39 @@ mod tests {
         );
     }
 
+    /// Date and time code goes through `saluki_common::time`, so `jiff` can change or go away in one crate.
+    /// Third-party crates can depend on `jiff`, because the rule covers only links out of workspace crates.
+    #[test]
+    fn only_saluki_common_depends_directly_on_jiff() {
+        const WRAPPER: &str = "saluki-common";
+        let workspace = workspace();
+        let mut wrapper_links_jiff = false;
+        let mut links = Vec::new();
+        for member in workspace.members() {
+            for link in member.direct_links().filter(|link| link.to().name() == "jiff") {
+                if member.name() == WRAPPER {
+                    wrapper_links_jiff = true;
+                } else {
+                    links.push(format!(
+                        "{} -[{}]-> jiff {}",
+                        member.name(),
+                        LinkKinds(&link),
+                        link.to().version()
+                    ));
+                }
+            }
+        }
+        assert!(
+            links.is_empty(),
+            "only `{WRAPPER}` may depend on `jiff`; use `saluki_common::time` instead:\n{}",
+            links.join("\n")
+        );
+        assert!(
+            wrapper_links_jiff,
+            "`{WRAPPER}` no longer depends on `jiff`; update this test"
+        );
+    }
+
     /// The model is pure data, independent of other workspace crates.
     #[test]
     fn configuration_model_links_no_workspace_crate() {
@@ -364,5 +400,38 @@ mod tests {
             workspace.root(),
             &tree.mentions(&names),
         );
+    }
+
+    #[test]
+    fn only_allowlisted_lib_files_spawn_os_threads() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let lib = root.join("lib");
+        let allowed = BTreeSet::from([
+            Path::new("lib/saluki-common/src/time.rs"),
+            Path::new("lib/saluki-components/src/common/datadog/dogstatsd/writer.rs"),
+            Path::new("lib/saluki-core/src/accounting/limiter.rs"),
+            Path::new("lib/saluki-core/src/runtime/dedicated.rs"),
+            Path::new("lib/saluki-core/src/topology/built.rs"),
+        ]);
+
+        let mentions = crate::symbols::production_os_thread_mentions(&lib).unwrap_or_else(|error| panic!("{error}"));
+        let used: BTreeSet<_> = mentions
+            .iter()
+            .map(|mention| mention.path.strip_prefix(&root).unwrap())
+            .collect();
+        let stale: Vec<_> = allowed.difference(&used).collect();
+        let unexpected: Vec<_> = mentions
+            .iter()
+            .filter(|mention| !allowed.contains(mention.path.strip_prefix(&root).unwrap()))
+            .cloned()
+            .collect();
+        assert_no_mentions(
+            "only allowlisted lib files may name OS thread spawn APIs. OS thread count and lifecycle are centrally \
+             managed in Saluki. Use the existing async or dedicated runtime or background workers instead, or add the \
+             file to this allowlist if a new OS thread is explicitly justified in review",
+            &root,
+            &unexpected,
+        );
+        assert!(stale.is_empty(), "remove stale OS thread allowlist entries: {stale:?}");
     }
 }

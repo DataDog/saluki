@@ -23,7 +23,7 @@ use std::fmt;
 
 use serde::Serialize;
 
-use super::backend::Identities;
+use super::backends::Identities;
 use super::participant::{Enclosure, Realization};
 use super::plan::{Launch, PlannedParticipant, Problems};
 use super::spec::{Contents, Evidence, Protocol};

@@ -1,0 +1,11 @@
+seed: [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131]
+target: "{{ self.connections.comparison_target.url }}"
+aggregation_bucket_width_secs: 10
+volume: 1000
+corpus:
+  size: 1
+  payload:
+    # The first gauge has no tags of its own, so it holds only the deployment tags. The second gauge has its own tag.
+    static: |
+      dsdaws.plain:1|g
+      dsdaws.tagged:1|g|#dsdaws_probe:sample

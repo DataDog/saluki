@@ -37,45 +37,9 @@ participants:
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they aggregated. Waiting slightly longer than an aggregation bucket, with the load running,
-  # lets the Agent and ADP flush.
-  - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the fixture's metrics itself, and does not proxy them to the Agent. A side that falls back to V2 sends
   # the same series and sketches, so `compare` passes it. Only the path steps catch the fallback.
   - parallel:
-      - step: compare
-        telemetry: metrics
-        comparison: intake-adp
-        baseline: intake-agent
-        # The fixture has eight series and three sketches. The rate is a delta sum that asks for a rate, and the
-        # non-monotonic sum is a gauge. `host_literal` gets its host from a literal `host`, and `host_k8s` from a node
-        # and a cluster. The mapped series and the mapped sketch have the tags of the attribute mappings: ADP and the
-        # Agent write them in the same way in the V3 encoding. Both also have the data point attribute `device`. Each
-        # side moves the `device` tag of the series to a resource, and keeps it on the sketch.
-        metrics:
-          min_series: 11
-          series:
-            - {name: otlpprobe.v3.series.gauge, metric_type: gauge, value: 1.5, tags: ["host:v3-host"]}
-            - {name: otlpprobe.v3.series.count, metric_type: count, value: 5, tags: ["host:v3-host"]}
-            - {name: otlpprobe.v3.series.rate, metric_type: rate, value: 5, tags: ["host:v3-host"]}
-            - {name: otlpprobe.v3.series.nonmono, metric_type: gauge, value: 4.5, tags: ["host:v3-host"]}
-            - {name: otlpprobe.v3.series.hostless, metric_type: gauge, value: 2}
-            - {name: otlpprobe.v3.series.host_literal, metric_type: gauge, value: 1, tags: ["host:v3-literal"]}
-            - {name: otlpprobe.v3.series.host_k8s, metric_type: gauge, value: 1, tags: ["host:n-c"]}
-            - {name: otlpprobe.v3.sketch.histogram, metric_type: sketch, tags: ["host:v3-host"]}
-            - {name: otlpprobe.v3.sketch.hostless, metric_type: sketch}
-            - name: otlpprobe.v3.series.mapped
-              metric_type: gauge
-              value: 1
-              tags_match: exact
-              tags: ["host:v3-host", "service:otlp-test", "env:production", "container_id:v3-container",
-                     "kube_namespace:v3-ns", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
-            - name: otlpprobe.v3.sketch.mapped
-              metric_type: sketch
-              tags_match: exact
-              tags: ["host:v3-host", "service:otlp-test", "env:production", "container_id:v3-container",
-                     "kube_namespace:v3-ns", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a",
-                     "device:eth0"]
       - step: intake_from
         on: intake-adp
         telemetry: metrics
@@ -83,7 +47,7 @@ procedure:
         sender: adp
         path: /api/intake/metrics/v3/series
         count: 8
-        timeout: 1m
+        timeout: 2m
       - step: intake_from
         on: intake-adp
         telemetry: metrics
@@ -91,7 +55,7 @@ procedure:
         sender: adp
         path: /api/intake/metrics/v3/sketches
         count: 3
-        timeout: 1m
+        timeout: 2m
       - step: intake_from
         on: intake-agent
         telemetry: metrics
@@ -99,7 +63,7 @@ procedure:
         sender: agent
         path: /api/intake/metrics/v3/series
         count: 8
-        timeout: 1m
+        timeout: 2m
       - step: intake_from
         on: intake-agent
         telemetry: metrics
@@ -107,4 +71,38 @@ procedure:
         sender: agent
         path: /api/intake/metrics/v3/sketches
         count: 3
-        timeout: 1m
+        timeout: 2m
+  # `compare` reads each intake once, so it runs only after both intakes hold the eight series and the three sketches.
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    # The fixture has eight series and three sketches. The rate is a delta sum that asks for a rate, and the
+    # non-monotonic sum is a gauge. `host_literal` gets its host from a literal `host`, and `host_k8s` from a node
+    # and a cluster. The mapped series and the mapped sketch have the tags of the attribute mappings: ADP and the
+    # Agent write them in the same way in the V3 encoding. Both also have the data point attribute `device`. Each
+    # side moves the `device` tag of the series to a resource, and keeps it on the sketch.
+    metrics:
+      min_series: 11
+      series:
+        - {name: otlpprobe.v3.series.gauge, metric_type: gauge, value: 1.5, tags: ["host:v3-host"]}
+        - {name: otlpprobe.v3.series.count, metric_type: count, value: 5, tags: ["host:v3-host"]}
+        - {name: otlpprobe.v3.series.rate, metric_type: rate, value: 5, tags: ["host:v3-host"]}
+        - {name: otlpprobe.v3.series.nonmono, metric_type: gauge, value: 4.5, tags: ["host:v3-host"]}
+        - {name: otlpprobe.v3.series.hostless, metric_type: gauge, value: 2}
+        - {name: otlpprobe.v3.series.host_literal, metric_type: gauge, value: 1, tags: ["host:v3-literal"]}
+        - {name: otlpprobe.v3.series.host_k8s, metric_type: gauge, value: 1, tags: ["host:n-c"]}
+        - {name: otlpprobe.v3.sketch.histogram, metric_type: sketch, tags: ["host:v3-host"]}
+        - {name: otlpprobe.v3.sketch.hostless, metric_type: sketch}
+        - name: otlpprobe.v3.series.mapped
+          metric_type: gauge
+          value: 1
+          tags_match: exact
+          tags: ["host:v3-host", "service:otlp-test", "env:production", "container_id:v3-container",
+                 "kube_namespace:v3-ns", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
+        - name: otlpprobe.v3.sketch.mapped
+          metric_type: sketch
+          tags_match: exact
+          tags: ["host:v3-host", "service:otlp-test", "env:production", "container_id:v3-container",
+                 "kube_namespace:v3-ns", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a",
+                 "device:eth0"]

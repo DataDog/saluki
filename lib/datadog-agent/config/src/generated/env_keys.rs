@@ -58,6 +58,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_APM_CONFIG_BUCKET_SIZE_SECONDS"],
+        path: &["apm_config", "bucket_size_seconds"],
+        decode: EnvDecode::SaturatingInteger,
+    },
+    EnvKey {
         env_vars: &["DD_APM_COMPUTE_STATS_BY_SPAN_KIND"],
         path: &["apm_config", "compute_stats_by_span_kind"],
         decode: EnvDecode::Bool,
@@ -171,6 +176,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         env_vars: &["DD_APM_MAX_TPS", "DD_MAX_TPS"],
         path: &["apm_config", "max_traces_per_second"],
         decode: EnvDecode::Float,
+    },
+    EnvKey {
+        env_vars: &["DD_APM_MODE"],
+        path: &["apm_config", "mode"],
+        decode: EnvDecode::RawString,
     },
     EnvKey {
         env_vars: &["DD_APM_OBFUSCATION_CREDIT_CARDS_ENABLED"],
@@ -331,6 +341,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         env_vars: &["DD_APM_REPLACE_TAGS"],
         path: &["apm_config", "replace_tags"],
         decode: EnvDecode::Json,
+    },
+    EnvKey {
+        env_vars: &["DD_APM_SPAN_DERIVED_PRIMARY_TAGS"],
+        path: &["apm_config", "span_derived_primary_tags"],
+        decode: EnvDecode::JsonArrayOrEmpty,
     },
     EnvKey {
         env_vars: &["DD_APM_SQL_OBFUSCATION_MODE"],
@@ -715,6 +730,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Integer,
     },
     EnvKey {
+        env_vars: &["DD_ECS_DEPLOYMENT_MODE"],
+        path: &["ecs_deployment_mode"],
+        decode: EnvDecode::RawString,
+    },
+    EnvKey {
         env_vars: &["DD_EKS_FARGATE"],
         path: &["eks_fargate"],
         decode: EnvDecode::Bool,
@@ -965,6 +985,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::JsonArrayOrRawString,
     },
     EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_TAG_FILTERS"],
+        path: &["logs_config", "tag_filters"],
+        decode: EnvDecode::JsonObjectOrEmpty,
+    },
+    EnvKey {
         env_vars: &["DD_LOGS_ENABLED"],
         path: &["logs_enabled"],
         decode: EnvDecode::Bool,
@@ -1063,6 +1088,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_OTELCOLLECTOR_GATEWAY_MODE"],
+        path: &["otelcollector", "gateway", "mode"],
+        decode: EnvDecode::RawString,
+    },
+    EnvKey {
         env_vars: &["DD_OTLP_CONFIG_DEBUG_VERBOSITY"],
         path: &["otlp_config", "debug", "verbosity"],
         decode: EnvDecode::RawString,
@@ -1095,6 +1125,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
     EnvKey {
         env_vars: &["DD_OTLP_CONFIG_METRICS_HISTOGRAMS_SEND_AGGREGATION_METRICS"],
         path: &["otlp_config", "metrics", "histograms", "send_aggregation_metrics"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_OTLP_CONFIG_METRICS_INFRA_ATTRIBUTES_AS_TAGS"],
+        path: &["otlp_config", "metrics", "infra_attributes", "as_tags"],
         decode: EnvDecode::Bool,
     },
     EnvKey {
@@ -1458,6 +1493,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Integer,
     },
     EnvKey {
+        env_vars: &[],
+        path: &["serverless", "enabled"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
         env_vars: &["DD_SITE"],
         path: &["site"],
         decode: EnvDecode::RawString,
@@ -1511,6 +1551,16 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         env_vars: &["DD_TELEMETRY_DOGSTATSD_ORIGIN"],
         path: &["telemetry", "dogstatsd_origin"],
         decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_TELEMETRY_OFFLINEREPORTER_ENABLED"],
+        path: &["telemetry", "offlinereporter", "enabled"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_TELEMETRY_OFFLINEREPORTER_HEARTBEAT_INTERVAL"],
+        path: &["telemetry", "offlinereporter", "heartbeat_interval"],
+        decode: EnvDecode::RawString,
     },
     EnvKey {
         env_vars: &["DD_TLS_HANDSHAKE_TIMEOUT"],

@@ -14,11 +14,13 @@ use prost::Message as _;
 use crate::common::{kv, string, LAMBDA_ARN};
 
 pub mod aws;
+pub mod container_tags;
 pub mod edge_cases;
 pub mod first_value;
 pub mod histograms;
 pub mod hosts;
 pub mod labels;
+pub mod malformed_histograms;
 pub mod nonfinite;
 pub mod sums;
 pub mod telemetry;

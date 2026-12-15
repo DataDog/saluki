@@ -42,8 +42,6 @@ procedure:
       - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.features, value: [enable_otlp_compute_top_level_by_span_kind, disable_receive_resource_spans_v2], timeout: 60s}
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they received while the load stays up.
-  - {step: process_stable_for, on: load, duration: 32s}
   # ADP sends the spans itself, and does not proxy the traces to the Agent. The intake of each side holds the spans
   # from its own sender only.
   - parallel:
@@ -53,28 +51,28 @@ procedure:
         select: {service: probe-v1-remap}
         sender: adp
         count: 2
-        timeout: 1m
+        timeout: 2m
       - step: intake_from
         on: intake-adp
         telemetry: spans
         select: {service: probe-v1-scope}
         sender: adp
         count: 1
-        timeout: 1m
+        timeout: 2m
       - step: intake_from
         on: intake-agent
         telemetry: spans
         select: {service: probe-v1-remap}
         sender: trace-agent
         count: 2
-        timeout: 1m
+        timeout: 2m
       - step: intake_from
         on: intake-agent
         telemetry: spans
         select: {service: probe-v1-scope}
         sender: trace-agent
         count: 1
-        timeout: 1m
+        timeout: 2m
   # `compare` reads each intake once, so it runs only after both intakes hold the three spans.
   - step: compare
     telemetry: traces
