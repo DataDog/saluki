@@ -183,6 +183,7 @@ async fn background_work_runs_as_the_sources_own_children() {
         .expect("every child should have stopped on its own");
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn capture_and_replay_are_available_only_while_the_source_runs() {
     let (source, _) = build_source().await;
