@@ -618,9 +618,9 @@ where
 
     /// Returns API key validation for the startup endpoint set.
     ///
-    /// The forwarder's diagnostics emitter (see [`with_diagnostics_emitter`][Self::with_diagnostics_emitter]) is used to
-    /// surface a diagnostic event when validation determines that every configured API key is invalid, allowing
-    /// interested subscribers to react to the credentials being rejected.
+    /// The forwarder's diagnostics emitter (created by [`from_config`][Self::from_config]) is used to surface a
+    /// diagnostic event when validation determines that every configured API key is invalid, allowing interested
+    /// subscribers to react to the credentials being rejected.
     ///
     /// # Errors
     ///
