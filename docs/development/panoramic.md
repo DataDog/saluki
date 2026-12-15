@@ -1155,18 +1155,20 @@ A metric entry names its series and its difference in fields of its own. See
 
 ### When a metric has a different type
 
-In `test/correctness/cases/otlp-metrics-cumulative-monotonic/config.yaml`, the Agent sends
-`raymond.test.cumulative.as.gauge` as a count of 30.
-ADP sends its rate over ten seconds as a gauge of 3. Comparing 30 to 3 would not test either value. The case
-records the type difference under `metrics`:
+The metric comparison tests in `bin/correctness/panoramic/src/steps/analysis/metrics/mod.rs` hold `known.series` as a
+count of 30 in the baseline and as a gauge of 3 in the comparison. In
+`a_known_type_difference_leaves_the_other_series_compared`, comparing a count to a gauge would not test either value.
+These are test inputs, not an open ADP gap. The entry records the type difference under `metrics`:
 
 ```yaml
-known_differences:
-  - gap: gap/otlp-rate-as-gauge-test-name
-    issue: 3406
-    names: [raymond.test.cumulative.as.gauge]
-    difference: type
-    reason: ADP reports this sum as a gauge of its rate, and the Agent reports it as a count
+metrics:
+  min_series: 1
+  known_differences:
+    - gap: gap/as-gauge
+      issue: 1
+      names: [known.series]
+      difference: type
+      reason: a gauge in the comparison
 ```
 
 A metric entry has its own fields: `gap`, `issue`, `names`, `difference` and `reason`. It takes no `paths`, `kinds`
@@ -1181,8 +1183,9 @@ known one. An entry also goes stale for each name that it no longer matches.
 With `difference: type`, each intake must hold the same name and tags with exactly one type. If those types differ,
 `compare` leaves that pair out of the value comparison. A missing series or an extra type is not a type difference.
 
-The fixture sends another sum, `otlp.cumulative.monotonic`. Its count must still match. To check the values of the
-pair that `compare` left out, the case uses `intake_has_metric` on each intake: count 30 on one, gauge 3 on the other.
+The test also holds `value.series`, a count of 15 on both sides. It must still match, so the entry doesn't hide it.
+`compare` doesn't check the values of the pair that it leaves out. A case that needs them uses `intake_has_metric` on
+each intake: a count of 30 on one, a gauge of 3 on the other.
 
 ### When a metric has a different value
 

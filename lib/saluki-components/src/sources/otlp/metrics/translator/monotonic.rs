@@ -27,7 +27,6 @@ static RATE_AS_GAUGE_METRICS: LazyLock<FastHashSet<&'static str>> = LazyLock::ne
     m.insert("kafka.request.fetch.failed.rate");
     m.insert("kafka.replication.unclean_leader_elections.rate");
     m.insert("kafka.log.flush_rate.rate");
-    m.insert("raymond.test.cumulative.as.gauge");
     m
 });
 
