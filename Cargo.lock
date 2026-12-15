@@ -4776,9 +4776,13 @@ dependencies = [
 name = "otlp-protos"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "bytes",
+ "faster-hex 1.0.0",
  "prost",
  "prost-types",
+ "serde",
+ "serde_json",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
