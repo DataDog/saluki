@@ -15,7 +15,7 @@ from subprocess import Popen, PIPE
 import requests
 import tomllib
 
-DEFAULT_FUZZING_SLACK_CHANNEL = "fuzzing-ops"
+DEFAULT_FUZZING_SLACK_CHANNEL = "agent-data-plane-ops"
 
 # Lets reuse the token for all requests to avoid issues with rate limiting.
 # The process should be short lived enough that the token should be valid for the duration (it's only the uploading step)
