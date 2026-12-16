@@ -22,7 +22,8 @@
 //! | Accepted                                                              | 200                       |
 //!
 //! The limit on the strings every trace carries is one the trace-agent doesn't have. It is
-//! `resolved_bytes_per_payload_byte` times the body, and at least 1 MiB.
+//! `resolved_bytes_per_payload_byte` times the body, and at least 1 MiB. The agent differences page,
+//! `docs/development/agent-differences.md`, records why.
 //!
 //! A request opts in to 429 with the `429` APM feature or the `Datadog-Send-Real-Http-Status` header. Either way, the
 //! body is drained first.

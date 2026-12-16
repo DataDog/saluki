@@ -75,3 +75,25 @@ bucket. This entry covers how those series expire after `delta_ttl`.
   expire the same points.
 - **Decided in:** [#3858](https://github.com/DataDog/saluki/pull/3858).
 - **Pinned by:** no test. The window is too short for a correctness case to hit.
+
+## Bound on the strings that trace payload references resolve to
+
+The v0.5, v0.7 and v1.0 trace formats send a string once and then refer to it, by index or by the payload fields that
+every trace of the payload carries. A reference of a few bytes can stand for a string of any length. This entry covers
+the total length of the strings that the references of one payload resolve to.
+
+- **Agent:** keeps string references as indexes, and has no bound on the bytes they resolve to.
+- **ADP:** fails the payload with `ResolvedStringsTooLarge`, and answers `400`, once the resolved bytes pass
+  `data_plane.experimental.apm.resolved_bytes_per_payload_byte` times the body size, with a floor of 1 MiB. The ratio
+  defaults to 512. The payload fields that every trace carries count once for each trace.
+- **Why:** each resolved string is hashed into an attribute map and interned again downstream. Without the bound, a
+  small payload that references one large string from many spans costs work that follows the resolved bytes, not the
+  payload size. Payloads that tracers send stay far below the bound.
+- **Decided in:** [#3248](https://github.com/DataDog/saluki/pull/3248).
+- **Pinned by:** the `references_that_resolve_to_too_many_bytes_are_rejected` and
+  `payload_fields_and_attributes_are_charged_once_per_trace` tests in
+  `lib/saluki-components/src/decoders/datadog/tests.rs` for v1.0, the
+  `references_that_resolve_to_too_many_bytes_are_rejected_quickly`, `payload_fields_are_charged_once_per_trace` and
+  `the_resolved_bytes_bound_follows_the_given_ratio` tests in `lib/saluki-components/src/decoders/datadog/v05/tests.rs`
+  for v0.5, and the `strings_every_trace_carries_are_bounded_once_per_trace` test in
+  `lib/saluki-components/src/sources/apm/intake.rs` for the intake.
