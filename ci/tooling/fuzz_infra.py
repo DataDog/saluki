@@ -171,8 +171,10 @@ def search_fuzz_tests(directory) -> list[str]:
     return stdout.decode("utf-8").splitlines()
 
 
-def build_fuzz(directory, fuzz_test) -> bool:
+def build_fuzz(directory, fuzz_test, features) -> bool:
     build_cmd = ["cargo", f"+{get_rust_nightly_version()}", "fuzz", "build", fuzz_test]
+    if features:
+        build_cmd += ["--features", ",".join(features)]
     return Popen(build_cmd, cwd=directory).wait() == 0
 
 
@@ -230,16 +232,12 @@ if __name__ == "__main__":
             print(f"No fuzz tests found in {cargo_root}, skipping...")
             continue
 
-        gated_targets = targets_with_required_features(cargo_root)
+        required_features = targets_with_required_features(cargo_root)
         for fuzz_test in fuzz_tests:
-            # We build with default features only, so we can't build a target that needs other features.
-            if fuzz_test in gated_targets:
-                features = ", ".join(gated_targets[fuzz_test])
-                print(f"Skipping {cargo_root}/{fuzz_test}: it requires the features {features}.")
-                continue
-
-            print(f"Building fuzz for {cargo_root}/{fuzz_test} ({git_sha})")
-            err = build_fuzz(cargo_root, fuzz_test)
+            # Build each target with the features it requires. Cargo doesn't build a target without them.
+            features = required_features.get(fuzz_test, [])
+            print(f"Building fuzz for {cargo_root}/{fuzz_test} ({git_sha}) with features {features}")
+            err = build_fuzz(cargo_root, fuzz_test, features)
             if not err:
                 print(
                     f"❌ Failed to build fuzz for {cargo_root}/{fuzz_test} ({git_sha}). Skipping uploading."
