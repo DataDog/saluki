@@ -94,6 +94,10 @@ impl fmt::Display for NormalizedMetricContext {
 /// gauge between two SUTs boils down to comparing the last value seen for that gauge by both SUTs. We don't need to
 /// care about any prior values, as they would have been overwritten by the latest value.
 ///
+/// "Last" means the latest timestamp, not the latest arrival. Two points with the same timestamp can arrive in either
+/// order, because neither SUT orders its concurrent requests. So when several gauge values share the latest timestamp,
+/// we take the largest of them, and the result is the same in any arrival order.
+///
 /// We apply a similar approach for counters/rates/sketches (they're aggregations, so we just aggregate further) and
 /// this leaves us with a single value, regardless of metric type, that represents the latest view of the metric after a
 /// test has concluded, and is stable for the purposes of comparing the output of one SUT to another.
@@ -536,6 +540,17 @@ mod tests {
             MetricValue::Gauge { value: 3.0 }
         );
 
+        // The values of the `dsd-timestamp-extension-custom-window` flake: one side dumped them in send order, and the
+        // other in reverse order.
+        assert_eq!(
+            normalized_value(&[(1656584984, 46473.0), (1656584984, 2912181.0)]),
+            MetricValue::Gauge { value: 2912181.0 }
+        );
+        assert_eq!(
+            normalized_value(&[(1656584984, 2912181.0), (1656584984, 46473.0)]),
+            MetricValue::Gauge { value: 2912181.0 }
+        );
+
         // A tie at an earlier timestamp does not matter: the untied latest value wins, even when it is smaller.
         assert_eq!(
             normalized_value(&[(10, 5.0), (10, 4.0), (20, 1.0)]),
@@ -551,23 +566,6 @@ mod tests {
             normalized_value(&[(10, 9.0), (20, 1.0), (20, 2.0)]),
             MetricValue::Gauge { value: 2.0 }
         );
-    }
-
-    #[test]
-    fn a_gauge_tie_from_the_timestamp_extension_flake_resolves_the_same_on_both_sides() {
-        // Two points of one gauge with the same `|T` timestamp, dumped in send order by one side and in reverse order
-        // by the other.
-        let normalized_value = |values: &[(u64, f64)]| {
-            let values = values.iter().map(|(ts, value)| gauge(*ts, *value)).collect::<Vec<_>>();
-            normalize_all(&[metric_with_values("g", &[], &values)]).metrics()[0]
-                .normalized_value()
-                .clone()
-        };
-
-        let send_order = normalized_value(&[(1656584984, 46473.0), (1656584984, 2912181.0)]);
-        let reverse_order = normalized_value(&[(1656584984, 2912181.0), (1656584984, 46473.0)]);
-        assert_eq!(send_order, MetricValue::Gauge { value: 2912181.0 });
-        assert_eq!(send_order, reverse_order);
     }
 
     #[test]
