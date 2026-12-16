@@ -9,7 +9,7 @@
 #   index <repository> - push an index of the amd64 and arm64 images to <repository>, and print it by digest
 #
 # The file names a nightly by its Docker Hub copy, `datadog/agent-dev`, and Docker Hub often refuses CI pulls. The Agent
-# CI keeps its own copy of each nightly in `registry.ddbuild.io`, with the same platform images, so for a nightly the
+# CI keeps its own copy of each nightly in `registry.ddbuild.io`, with the same platform images. For a nightly, the
 # script uses that copy, by the platform digests of the file. Release candidates and stable releases come from
 # `registry.datadoghq.com`, so the script prints their image unchanged.
 
