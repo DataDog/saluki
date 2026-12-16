@@ -197,6 +197,11 @@ pub struct RunCommand {
     #[arg(long, default_value = crate::kind::DEFAULT_CLUSTER_NAME)]
     pub kind_cluster_name: String,
 
+    /// Node image for a new kind cluster. Defaults to the node image that kind
+    /// selects. A reused cluster keeps its node image.
+    #[arg(long, value_name = "image", verbatim_doc_comment)]
+    pub kind_node_image: Option<String>,
+
     /// Don't delete the kind cluster after the run completes (useful for local
     /// iteration)
     #[arg(long, verbatim_doc_comment)]
@@ -453,6 +458,7 @@ mod tests {
         assert_eq!(cmd.parallelism.get(), 4);
         assert!(matches!(cmd.output, OutputFormat::Text));
         assert_eq!(cmd.kind_cluster_name, crate::kind::DEFAULT_CLUSTER_NAME);
+        assert_eq!(cmd.kind_node_image, None);
         assert_eq!(cmd.subject_os, Os::host());
         assert!(cmd.tests.is_none());
         assert!(!cmd.fail_fast);
@@ -487,6 +493,7 @@ mod tests {
             .starts_with("integration-logs"));
 
         // `-d` accumulates; `-t` takes the last value, matching the previous parser.
+        let node_image = "registry.example.com/kindest/node:test";
         let cli = Cli::try_parse_from([
             "panoramic",
             "run",
@@ -504,6 +511,8 @@ mod tests {
             "macos",
             "--kind-cluster-name",
             "custom",
+            "--kind-node-image",
+            node_image,
             "--no-delete-kind-cluster",
         ])
         .expect("full invocation should parse");
@@ -520,6 +529,7 @@ mod tests {
         assert!(cmd.verbose);
         assert_eq!(cmd.subject_os, Os::Macos);
         assert_eq!(cmd.kind_cluster_name, "custom");
+        assert_eq!(cmd.kind_node_image.as_deref(), Some(node_image));
         assert!(cmd.no_delete_kind_cluster);
     }
 

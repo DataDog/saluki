@@ -80,7 +80,7 @@ target/release/panoramic plan test/integration/cases/adp-cmd-host --subject-os l
 | `-l <dir>`, `PANORAMIC_LOG_DIR` | The base directory for logs. The default is the temporary directory. Each run makes a timestamped subdirectory. |
 | `-v` | Print the details of every step. |
 | `--log-level <level>` | The log level of panoramic and its libraries. The default is `info`. |
-| `--kind-cluster-name <name>`, `--no-delete-kind-cluster` | The kind cluster of the cases that run pods, and whether to keep it after the run. |
+| `--kind-cluster-name <name>`, `--kind-node-image <image>`, `--no-delete-kind-cluster` | Set the kind cluster name, select the node image for a new cluster, and control whether to keep the cluster after the run. Without `--kind-node-image`, kind uses its default node image, which is public on Docker Hub. CI passes a copy from the Datadog image mirror. A reused cluster keeps its node image. |
 | `--kind-setup-timeout <timeout>` | How long making the kind cluster and loading the images may take before the first case, written like a case `timeout`. The default is `30m`. |
 
 `PANORAMIC_SET` takes the `--set` entries as a comma-separated list. CI uses it to run the cases against the images a
