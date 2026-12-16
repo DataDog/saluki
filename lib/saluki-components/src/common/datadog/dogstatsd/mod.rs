@@ -11,11 +11,10 @@ mod reader;
 mod replay_api;
 mod replay_control;
 #[cfg(test)]
-pub(super) mod test_support;
-pub(super) mod writer;
+pub(crate) mod test_support;
+mod writer;
 
 pub use self::capture::DogStatsDCaptureControl;
-pub(crate) use self::capture::TrafficCapture;
 pub use self::capture_api::{
     CaptureTriggerBody, CaptureTriggerResponseBody, DogStatsDCaptureAPIHandler, CAPTURE_TRIGGER_ROUTE,
 };

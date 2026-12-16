@@ -25,12 +25,17 @@ windows-sys = { workspace = true, features = [
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 mach2 = { version = "0.7.0" }
 
+[dev-dependencies]
+libtest-mimic = { workspace = true }
+
 [target.'cfg(not(target_os = "aix"))'.dev-dependencies]
 dhat = { workspace = true }
 
 # Run the runtime-allocation test without the libtest harness so that the harness's own
 # lazy initializations (mpmc `Context`, `SyncWaker` mutex via `OnceBox`, etc.) cannot race
 # with the dhat profiler and be attributed to the code under test. See issue #625.
+# `libtest-mimic` gives the binary the test runner arguments of libtest, so that cargo-nextest
+# can list and run it.
 [[test]]
 name = "no_runtime_allocations"
 path = "tests/no_runtime_allocations.rs"

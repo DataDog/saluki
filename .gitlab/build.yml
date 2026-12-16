@@ -65,9 +65,6 @@
 .build-adp-multi-arch-definition:
   stage: build
   image: ${SALUKI_GENERAL_CI_IMAGE}
-  id_tokens:
-    DDSIGN_ID_TOKEN:
-      aud: image-integrity
   script:
     # Collect the manifest list digests for our AMD64 and ARM64 images, and then build a multi-arch manifest from them.
     - export AMD64_DIGEST=$(jq -r '."containerimage.digest"' build-metadata.amd64)
@@ -75,11 +72,6 @@
     - docker buildx imagetools create --tag ${IMAGE_TAG}
       ${ADP_IMAGE_REPO_BASE}@${AMD64_DIGEST}
       ${ADP_IMAGE_REPO_BASE}@${ARM64_DIGEST}
-    # Sign the multi-arch index and both per-arch child manifests.
-    - DIGEST=$(crane digest ${IMAGE_TAG})
-    - ddsign sign ${IMAGE_TAG}@${DIGEST}
-    - ddsign sign ${ADP_IMAGE_REPO_BASE}@${AMD64_DIGEST}
-    - ddsign sign ${ADP_IMAGE_REPO_BASE}@${ARM64_DIGEST}
 
 calculate-build-metadata:
   stage: build
@@ -216,7 +208,54 @@ build-adp-image-fips-internal:
   variables:
     IMAGE_TAG: ${ADP_FULL_IMAGE_TAG_FIPS}-internal
 
-# Finally, we publish our internal images after running through a small build process to add some necessary tooling
+# Sign source images only for publication. Build and test jobs don't depend on signing.
+.sign-adp-image-definition:
+  stage: build
+  image: ${SALUKI_GENERAL_CI_IMAGE}
+  id_tokens:
+    DDSIGN_ID_TOKEN:
+      aud: image-integrity
+  script:
+    # Sign the multi-arch index and each per-arch child manifest; keep lookups separate so failures fail the job.
+    - |
+      set -euo pipefail
+      DIGEST=$(crane digest "${IMAGE_TAG}")
+      SIGNED_IMAGE="${IMAGE_TAG}@${DIGEST}"
+      ddsign sign "${SIGNED_IMAGE}"
+      IMAGE_REPO="${IMAGE_TAG%:*}"
+      CHILDREN=$(crane manifest "${SIGNED_IMAGE}" | jq -er '.manifests[] | select((.platform.architecture // "") != "unknown") | .digest')
+      while IFS= read -r child; do
+        ddsign sign "${IMAGE_REPO}@${child}"
+      done <<< "${CHILDREN}"
+      # Public publishing requires this report, which we write only after signing succeeds.
+      echo "SIGNED_IMAGE=${SIGNED_IMAGE}" > signed-image.env
+  artifacts:
+    reports:
+      dotenv: signed-image.env
+
+sign-adp-image-internal:
+  extends: .sign-adp-image-definition
+  rules:
+    - if: !reference [.on_mq_branch, rules, if]
+      when: never
+    - when: on_success
+      needs:
+        - build-adp-image-internal
+  variables:
+    IMAGE_TAG: ${ADP_FULL_IMAGE_TAG}-internal
+
+sign-adp-image-internal-fips:
+  extends: .sign-adp-image-definition
+  rules:
+    - if: !reference [.on_mq_branch, rules, if]
+      when: never
+    - when: on_success
+      needs:
+        - build-adp-image-fips-internal
+  variables:
+    IMAGE_TAG: ${ADP_FULL_IMAGE_TAG_FIPS}-internal
+
+# Finally, we publish our signed internal images after a small build process adds the tooling
 # required for the images to be deployed/used internally.
 #
 # These takes them from the sort of temporary holding ground of `registry.ddbuild.io/saluki/agent-data-plane`, adds the
@@ -233,7 +272,7 @@ publish-adp-image-internal:
       when: never
     - when: on_success
       needs:
-        - build-adp-image-internal
+        - sign-adp-image-internal
   trigger:
     project: ddoghq/images
     branch: master
@@ -256,7 +295,7 @@ publish-adp-image-internal-fips:
       when: never
     - when: on_success
       needs:
-        - build-adp-image-fips-internal
+        - sign-adp-image-internal-fips
   trigger:
     project: ddoghq/images
     branch: master

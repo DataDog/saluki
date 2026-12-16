@@ -15,8 +15,6 @@ use saluki_core::data_model::{
 };
 use saluki_env::workload::EntityId;
 
-use super::writer::parse_entity_id_str;
-
 /// Per-entity captured tags, split by cardinality level.
 ///
 /// Tags are stored as the writer recorded them: each level holds only the tags that belong to *that* level (not
@@ -68,7 +66,7 @@ impl CapturedTaggerStore {
 
         let mut by_entity = FastHashMap::with_capacity_and_hasher(entities.len(), Default::default());
         for (raw_entity_id, proto_entity) in entities {
-            let Some(entity_id) = parse_entity_id_str(&raw_entity_id) else {
+            let Some(entity_id) = raw_entity_id.parse::<EntityId>().ok() else {
                 continue;
             };
             by_entity.insert(
@@ -83,7 +81,7 @@ impl CapturedTaggerStore {
 
         let mut by_pid = FastHashMap::with_capacity_and_hasher(pid_map.len(), Default::default());
         for (pid, raw_entity_id) in pid_map {
-            let Some(entity_id) = parse_entity_id_str(&raw_entity_id) else {
+            let Some(entity_id) = raw_entity_id.parse::<EntityId>().ok() else {
                 continue;
             };
             by_pid.insert(pid, entity_id);
@@ -113,7 +111,7 @@ impl CapturedTaggerStore {
 /// Shared atomic slot holding the currently active captured tagger store, if any.
 ///
 /// Cloned freely between the replay control surface (which sets the current store as sessions start and finish) and
-/// the DSD origin tag resolver (which loads it on every replay-flagged packet). Reads are lock-free; writes are
+/// the DSD origin tag resolver (which loads it on every replayed packet). Reads are lock-free; writes are
 /// infrequent (per replay start/end), so `ArcSwapOption` is the right primitive: it gives readers a cheap `.load()`
 /// while writers swap atomically.
 #[derive(Clone, Default)]
@@ -122,11 +120,6 @@ pub(crate) struct CapturedTaggerHandle {
 }
 
 impl CapturedTaggerHandle {
-    /// Creates a new, empty handle.
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
     /// Sets the current captured store for replay-origin resolution.
     ///
     /// `None` means the active replay session has no captured tagger snapshot, so replay-origin lookups return no

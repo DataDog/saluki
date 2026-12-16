@@ -20,6 +20,7 @@ pub mod first_value;
 pub mod histograms;
 pub mod hosts;
 pub mod labels;
+pub mod malformed_histograms;
 pub mod nonfinite;
 pub mod sums;
 pub mod telemetry;
