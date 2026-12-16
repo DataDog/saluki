@@ -461,7 +461,9 @@ impl Encoder for DatadogTrace {
                         let now = Instant::now().into_std();
                         let mut ready = Vec::new();
                         for trace in event_buffer.into_events::<Trace>() {
-                            if trace.payload.container_id.is_empty() {
+                            if trace.payload.container_id.is_empty()
+                                || (trace.payload.receiver().uses_legacy_otlp_container_tags && !replaces_container_tags)
+                            {
                                 ready.push(trace);
                                 continue;
                             }
@@ -561,7 +563,8 @@ fn apply_resolved_container_tags(trace: &mut Trace, provider_tags: &SharedTagSet
         return;
     }
 
-    let fills_version = trace.payload.app_version.is_empty();
+    let fills_version =
+        trace.payload.app_version.is_empty() && !trace.payload.receiver().uses_legacy_otlp_container_tags;
     let mut carried = TagSet::default();
     if fills_version || !replace {
         extract_trace_container_tags(trace.payload.resolved_container_tags(), &trace.attributes, &mut carried);
@@ -597,12 +600,20 @@ async fn run_request_builder(
     flush_timeout: std::time::Duration,
 ) -> Result<(), GenericError> {
     let mut pending_flush = false;
+    let mut input_closed = false;
     let pending_flush_timeout = sleep(flush_timeout);
     pin!(pending_flush_timeout);
 
     loop {
         select! {
-            Some(traces) = events_rx.recv() => {
+            maybe_traces = events_rx.recv(), if !input_closed => {
+                let Some(traces) = maybe_traces else {
+                    // Input has ended, so flush now rather than at the flush timeout.
+                    input_closed = true;
+                    pending_flush_timeout.as_mut().reset(tokio::time::Instant::now());
+                    continue;
+                };
+
                 trace_request_builder.encoder_mut().refresh_remote_sampling();
                 for trace in traces {
                     // Encode the trace. If we get it back, that means the current request is full, and we need to
@@ -833,7 +844,13 @@ impl TraceEndpointEncoder {
         // Datadog traces carry what the receiver resolved, and an empty tracer hostname stays empty, as the trace-agent
         // writer leaves it: the agent's own hostname is reported once, on the agent payload.
         let otlp_container_tags = is_otlp
-            .then(|| resolve_container_tags_from_attrs(&trace.attributes, trace.payload.resolved_container_tags()))
+            .then(|| {
+                let resolved = trace.payload.resolved_container_tags();
+                if resolved.is_empty() && trace.payload.receiver().uses_legacy_otlp_container_tags {
+                    return None;
+                }
+                resolve_container_tags_from_attrs(&trace.attributes, resolved)
+            })
             .flatten();
         // The tags that the workload provider resolved for the trace's container replace the receiver's, which is the
         // case when the container tags buffer is on, or when the receiver resolved none.
@@ -864,7 +881,10 @@ impl TraceEndpointEncoder {
         // The container's `version` tag fills in an application version that the payload leaves empty. The tags are the
         // trace's container tags. The resolver has already filled in the version that the workload provider knows. The
         // tags are gathered only when the version is missing.
-        let version_tags = if trace.payload.app_version.is_empty() && !trace.payload.container_id.is_empty() {
+        let version_tags = if trace.payload.app_version.is_empty()
+            && !trace.payload.container_id.is_empty()
+            && !trace.payload.receiver().uses_legacy_otlp_container_tags
+        {
             let mut tags = TagSet::default();
             extract_trace_container_tags(trace.payload.resolved_container_tags(), &trace.attributes, &mut tags);
             Some(tags)
@@ -1480,6 +1500,28 @@ mod tests {
             None,
             false,
         )
+    }
+
+    #[tokio::test]
+    async fn input_close_flushes_without_waiting_for_the_flush_timeout() {
+        let config = DatadogTraceConfiguration {
+            flush_timeout: Duration::from_secs(60),
+            ..trace_configuration(AgentEnv::resolve(None, None, &[], &[]))
+        };
+        let (control, mut output) = saluki_core::components::test_util::TestComponentDriver::encoder(config)
+            .await
+            .expect("trace encoder should build");
+        control
+            .send_events([Event::Trace(make_trace(TraceIngestInfo::Datadog))])
+            .await;
+
+        let (result, payloads) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(control.shutdown(), output.collect())
+        })
+        .await
+        .expect("encoder should flush as soon as its input ends");
+        result.expect("encoder should stop cleanly");
+        assert_eq!(payloads.len(), 1);
     }
 
     fn make_trace(ingest_info: TraceIngestInfo) -> Trace {
@@ -2332,6 +2374,7 @@ mod tests {
             max_resource_len: 5000,
             naming: SpanNaming::V2,
             emit_otel_scope: true,
+            keep_custom_container_tags: false,
         };
         let interner = GenericMapInterner::new(NonZeroUsize::new(65536).unwrap());
         let mut strings = StringBuilder::new().with_interner(interner.clone());
@@ -2427,18 +2470,17 @@ mod tests {
         }
     }
 
-    /// Translates a single-span `ResourceSpans` with the given resource attributes, encodes the trace, and returns
-    /// the decoded string-valued tracer payload attributes and span attributes.
-    fn encode_translated_trace(
-        encoder: TraceEndpointEncoder, resource_attrs: &[(&str, &str)],
-    ) -> (HashMap<String, String>, Vec<HashMap<String, String>>) {
+    fn translate_otlp_trace(
+        config: crate::common::otlp::traces::translator::OtlpTracesSettings, provider: TestWorkloadProvider,
+        resource_attrs: &[(&str, &str)],
+    ) -> Trace {
         use datadog_agent_apm::semantics::SemanticRegistryProvider;
         use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value, AnyValue, KeyValue};
         use otlp_protos::opentelemetry::proto::resource::v1::Resource;
         use otlp_protos::opentelemetry::proto::trace::v1::{ResourceSpans, ScopeSpans, Span as OtlpSpan};
 
         use crate::common::otlp::origin::OtlpOriginTagResolver;
-        use crate::common::otlp::traces::translator::{traces_settings, OtlpTracesTranslator};
+        use crate::common::otlp::traces::translator::OtlpTracesTranslator;
         use crate::common::otlp::Metrics;
 
         let kv = |(key, value): (&str, &str)| KeyValue {
@@ -2466,20 +2508,32 @@ mod tests {
         };
 
         let mut translator = OtlpTracesTranslator::new(
-            traces_settings(),
+            config,
             5000,
             SemanticRegistryProvider::default(),
-            OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
+            OtlpOriginTagResolver::new(Arc::new(provider)),
         );
-        let traces: Vec<Trace> = translator
+        let mut traces: Vec<Trace> = translator
             .translate_spans(resource_spans, &Metrics::for_tests(), false)
             .filter_map(Event::try_into_trace)
             .collect();
         assert_eq!(traces.len(), 1);
 
+        traces.pop().unwrap()
+    }
+
+    /// Translates and encodes a trace, then returns its string-valued payload and span attributes.
+    fn encode_translated_trace(
+        encoder: TraceEndpointEncoder, resource_attrs: &[(&str, &str)],
+    ) -> (HashMap<String, String>, Vec<HashMap<String, String>>) {
+        let trace = translate_otlp_trace(
+            crate::common::otlp::traces::translator::traces_settings(),
+            TestWorkloadProvider::new(),
+            resource_attrs,
+        );
         let mut buf = Vec::new();
         let mut encoder = encoder;
-        encoder.encode(&traces[0], &mut buf).expect("encode should succeed");
+        encoder.encode(&trace, &mut buf).expect("encode should succeed");
         let payload = AgentPayload::parse_from_bytes(&buf).expect("AgentPayload should decode");
         let tracer_payload = &payload.idxTracerPayloads[0];
 
@@ -2491,6 +2545,113 @@ mod tests {
             .map(|span| string_attrs(span.attributes(), tracer_payload.strings()))
             .collect();
         (payload_attrs, span_attrs)
+    }
+
+    #[test]
+    fn legacy_otlp_container_tags_control_wire_tags_and_container_identity() {
+        use saluki_env::workload::EntityId;
+
+        use crate::common::otlp::traces::translator::{traces_settings, OtlpTracesSettings};
+
+        for (receive_v1, legacy, container, launch, expected_id, expected_tags, retained) in [
+            (false, false, "", "", "", "kube_namespace:sender,team:custom", false),
+            (false, true, "", "", "pod-uid", "team:custom,version:high", true),
+            (
+                false,
+                true,
+                "real-id",
+                "",
+                "real-id",
+                "container_id:real-id,team:custom,kube_workload:real",
+                true,
+            ),
+            (
+                false,
+                true,
+                "",
+                "fargate",
+                "pod-uid",
+                "task_arn:arn:test,team:custom,version:high",
+                true,
+            ),
+            (
+                false,
+                true,
+                "missing",
+                "fargate",
+                "missing",
+                "container_id:missing,task_arn:arn:test,team:custom,task_arn:arn:test",
+                true,
+            ),
+            (
+                true,
+                false,
+                "",
+                "",
+                "POD-UID",
+                "kube_namespace:sender,team:custom",
+                true,
+            ),
+            (true, true, "", "", "POD-UID", "kube_namespace:sender,team:custom", true),
+        ] {
+            let mut provider = TestWorkloadProvider::new();
+            provider.add_entity_cardinalities(EntityId::Container("pod-uid".into()), &[], &[], &["version:high"]);
+            provider.add_entity(EntityId::PodUid("POD-UID".into()), &["wrong_entity:pod"]);
+            provider.add_entity(EntityId::Container("real-id".into()), &["kube_workload:real"]);
+            let mut attrs = vec![
+                ("k8s.pod.uid", "POD-UID"),
+                ("container.id", container),
+                ("kube_namespace", "sender"),
+                ("datadog.container.tag.team", "custom"),
+            ];
+            if !launch.is_empty() {
+                attrs.extend([("aws.ecs.launchtype", launch), ("aws.ecs.task.arn", "arn:test")]);
+            }
+            let trace = translate_otlp_trace(
+                OtlpTracesSettings {
+                    disable_receive_resource_spans_v2: receive_v1,
+                    disable_otlp_container_tags_v2: legacy,
+                    infra_attributes_enabled: false,
+                    ..traces_settings()
+                },
+                provider,
+                &attrs,
+            );
+            let mut bytes = Vec::new();
+            make_encoder(false).encode(&trace, &mut bytes).unwrap();
+            let payload = AgentPayload::parse_from_bytes(&bytes).unwrap();
+            let tracer = &payload.idxTracerPayloads[0];
+            assert_eq!(resolve_ref(tracer.strings(), tracer.containerIDRef()), expected_id);
+            let payload_attrs = string_attrs(tracer.attributes(), tracer.strings());
+            assert_eq!(payload_attrs[CONTAINER_TAGS_META_KEY], expected_tags);
+            let span = &tracer.chunks()[0].spans()[0];
+            let span_attrs = string_attrs(span.attributes(), tracer.strings());
+            assert_eq!(span_attrs.contains_key("kube_namespace"), retained);
+            assert_eq!(span_attrs.contains_key("datadog.container.tag.team"), retained);
+            assert_eq!(resolve_ref(tracer.strings(), tracer.appVersionRef()), "");
+        }
+    }
+
+    #[test]
+    fn legacy_otlp_container_tags_do_not_promote_pre_mapped_attributes_on_a_lookup_miss() {
+        use crate::common::otlp::traces::translator::{traces_settings, OtlpTracesSettings};
+
+        let trace = translate_otlp_trace(
+            OtlpTracesSettings {
+                disable_otlp_container_tags_v2: true,
+                ..traces_settings()
+            },
+            TestWorkloadProvider::new(),
+            &[("kube_namespace", "sender"), ("k8s.pod.uid", "unknown")],
+        );
+        assert_eq!(encoded_container_tags(&trace), None);
+        assert_eq!(
+            trace.spans()[0].attributes["kube_namespace"]
+                .as_string()
+                .unwrap()
+                .as_ref(),
+            "sender"
+        );
     }
 
     #[test]

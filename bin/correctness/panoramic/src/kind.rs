@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 
 use futures::future;
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
@@ -9,6 +9,7 @@ use tracing::{debug, info, warn};
 use crate::events::TestEvent;
 
 pub const DEFAULT_CLUSTER_NAME: &str = "saluki-correctness";
+const CREATE_OUTPUT_TAIL_LINES: usize = 20;
 
 /// Manages the lifecycle of a kind cluster used by the pod backend.
 ///
@@ -19,10 +20,15 @@ pub struct KindLifecycle {
 }
 
 impl KindLifecycle {
-    /// Ensures a kind cluster with the given name is running, then pulls and loads
-    /// all required images into it. Creates the cluster if it doesn't already exist.
+    /// Ensures a kind cluster is running and loads all required images into it.
+    ///
+    /// Uses `node_image` only when it creates a cluster. If `node_image` is `None`, kind selects the node image.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if kind is not available, the cluster cannot be set up, or an image cannot be loaded.
     pub async fn ensure(
-        cluster_name: String, images: Vec<String>, event_tx: mpsc::UnboundedSender<TestEvent>,
+        cluster_name: String, node_image: Option<&str>, images: Vec<String>, event_tx: mpsc::UnboundedSender<TestEvent>,
     ) -> Result<Self, GenericError> {
         check_kind_installed().await?;
 
@@ -35,8 +41,14 @@ impl KindLifecycle {
         if cluster_exists(&cluster_name).await? {
             status_line(&format!("Reusing existing kind cluster '{}'.", cluster_name));
         } else {
-            status_line(&format!("Creating kind cluster '{}'...", cluster_name));
-            create_cluster(&cluster_name).await?;
+            match node_image {
+                Some(image) => status_line(&format!(
+                    "Creating kind cluster '{}' with node image '{}'...",
+                    cluster_name, image
+                )),
+                None => status_line(&format!("Creating kind cluster '{}'...", cluster_name)),
+            }
+            create_cluster(&cluster_name, node_image).await?;
         }
 
         let unique_images: Vec<_> = images.into_iter().collect::<BTreeSet<_>>().into_iter().collect();
@@ -87,33 +99,54 @@ async fn cluster_exists(name: &str) -> Result<bool, GenericError> {
     Ok(stdout.lines().any(|l| l.trim() == name))
 }
 
-async fn create_cluster(name: &str) -> Result<(), GenericError> {
-    let output = Command::new("kind")
+async fn create_cluster(name: &str, node_image: Option<&str>) -> Result<(), GenericError> {
+    let mut command = Command::new("kind");
+    command
         .kill_on_drop(true)
-        .args(["create", "cluster", "--name", name, "--wait", "120s"])
+        .args(["create", "cluster", "--name", name, "--wait", "120s"]);
+    if let Some(image) = node_image {
+        command.args(["--image", image]);
+    }
+    let output = command
         .output()
         .await
         .error_context("Failed to spawn kind create cluster")?;
 
-    // kind writes progress to stderr. Log each line through tracing so it doesn't
-    // interleave with other output, and strip ANSI codes since kind uses color.
-    let combined = [output.stdout.as_slice(), output.stderr.as_slice()].concat();
-    for line in String::from_utf8_lossy(&combined).lines() {
+    let tail = log_cluster_output(&output.stdout, &output.stderr);
+    if !output.status.success() {
+        let details = if tail.is_empty() {
+            String::new()
+        } else {
+            format!(". kind printed:\n  {tail}")
+        };
+        return Err(generic_error!(
+            "'kind create cluster' exited with status: {}{}",
+            output.status,
+            details
+        ));
+    }
+    Ok(())
+}
+
+/// Logs kind's output and returns its tail for the error message.
+fn log_cluster_output(stdout: &[u8], stderr: &[u8]) -> String {
+    // kind writes progress and errors to stderr, so keep that stream last.
+    let stdout = String::from_utf8_lossy(stdout);
+    let stderr = String::from_utf8_lossy(stderr);
+    let mut tail = VecDeque::with_capacity(CREATE_OUTPUT_TAIL_LINES);
+    for line in stdout.lines().chain(stderr.lines()) {
         let clean = strip_ansi_codes(line.as_bytes());
         let clean = String::from_utf8_lossy(&clean);
         let clean = clean.trim();
         if !clean.is_empty() {
             debug!("[kind] {}", clean);
+            if tail.len() == CREATE_OUTPUT_TAIL_LINES {
+                tail.pop_front();
+            }
+            tail.push_back(clean.to_owned());
         }
     }
-
-    if !output.status.success() {
-        return Err(generic_error!(
-            "'kind create cluster' exited with status: {}",
-            output.status
-        ));
-    }
-    Ok(())
+    tail.make_contiguous().join("\n  ")
 }
 
 async fn delete_cluster(name: &str) -> Result<(), GenericError> {
@@ -232,4 +265,24 @@ fn strip_ansi_codes(input: &[u8]) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cluster_output_tail_keeps_the_last_twenty_non_empty_lines_without_ansi_codes() {
+        let stdout = (1..=25).map(|n| format!("Line {n}\n")).collect::<String>();
+        let stderr = b"\n\x1b[32m   \x1b[0m\n\x1b[31mERROR: Failed to pull node image\x1b[0m\n  \n";
+
+        let tail = log_cluster_output(stdout.as_bytes(), stderr);
+
+        let expected = (7..=25)
+            .map(|n| format!("Line {n}"))
+            .chain(["ERROR: Failed to pull node image".to_owned()])
+            .collect::<Vec<_>>()
+            .join("\n  ");
+        assert_eq!(tail, expected);
+    }
 }

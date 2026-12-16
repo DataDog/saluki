@@ -5,7 +5,8 @@ use saluki_core::data_model::event::Event;
 use tracing::warn;
 
 use super::metric_type::{
-    metric_type_override, warn_metric_type_override_once, MetricTypeOverride, MetricTypeOverrideWarningKind,
+    metric_type_override, resource_metric_type_attribute, warn_metric_type_override, MetricTypeOverride,
+    MetricTypeOverrideWarningKind,
 };
 use super::{is_skippable, DataType, Dimensions, OtlpMetricsTranslator, TranslationContext};
 
@@ -25,6 +26,11 @@ impl OtlpMetricsTranslator {
         context: &TranslationContext,
     ) -> Vec<Event> {
         let mut events = Vec::new();
+        let resource_metric_type = self
+            .config
+            .resource_attributes_as_tags
+            .then(|| resource_metric_type_attribute(context.resource_attributes))
+            .flatten();
         for dp in data_points {
             // Skip if the data point has no recorded value.
             if dp.flags & (DataPointFlags::NoRecordedValueMask as u32) != 0 {
@@ -47,10 +53,10 @@ impl OtlpMetricsTranslator {
             }
 
             let ts = dp.time_unix_nano;
-            let data_type = match metric_type_override(&dp.attributes) {
+            let data_type = match metric_type_override(&dp.attributes, resource_metric_type) {
                 Some(MetricTypeOverride::Known(DataType::Rate)) if data_type == DataType::Count => {
-                    warn_metric_type_override_once(
-                        &mut self.metric_type_override_warnings,
+                    warn_metric_type_override(
+                        &mut self.metric_type_override_warns,
                         point_dims.name.as_str(),
                         MetricTypeOverrideWarningKind::ZeroInterval,
                         None,
@@ -58,8 +64,8 @@ impl OtlpMetricsTranslator {
                     DataType::Rate
                 }
                 Some(MetricTypeOverride::Known(DataType::Rate)) => {
-                    warn_metric_type_override_once(
-                        &mut self.metric_type_override_warnings,
+                    warn_metric_type_override(
+                        &mut self.metric_type_override_warns,
                         point_dims.name.as_str(),
                         MetricTypeOverrideWarningKind::InvalidType,
                         None,
@@ -67,8 +73,8 @@ impl OtlpMetricsTranslator {
                     data_type
                 }
                 Some(MetricTypeOverride::Unsupported(attribute_value)) => {
-                    warn_metric_type_override_once(
-                        &mut self.metric_type_override_warnings,
+                    warn_metric_type_override(
+                        &mut self.metric_type_override_warns,
                         point_dims.name.as_str(),
                         MetricTypeOverrideWarningKind::UnsupportedValue,
                         Some(attribute_value),

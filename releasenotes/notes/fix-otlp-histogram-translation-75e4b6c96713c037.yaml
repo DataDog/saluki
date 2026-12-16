@@ -1,0 +1,19 @@
+---
+fixes:
+  - |
+    Fix the OTLP source to keep the aggregation metrics of a histogram point whose bucket counts and explicit bounds
+    have mismatched lengths. In ``nobuckets`` mode, Agent Data Plane now sends the point like any other. In
+    ``counters`` and ``distributions`` modes, it drops only the buckets or the distribution of the point. This differs
+    from the Datadog Agent, which fails the export of the whole batch that holds such a point.
+  - |
+    Fix the OTLP source to treat a histogram point with explicit bounds and no bucket counts as a point without
+    buckets, as the Datadog Agent does. Agent Data Plane now sends its aggregation metrics and its distribution.
+  - |
+    Fix the OTLP source to send the distribution of an exponential histogram in ``nobuckets`` mode, as the Datadog
+    Agent does.
+  - |
+    Fix the OTLP source to skip an exponential histogram point flagged with no recorded value, as the Datadog Agent
+    does.
+  - |
+    Fix the minimum and the maximum of the distribution of an OTLP histogram point whose minimum and maximum contradict
+    each other or its buckets. Agent Data Plane now gives them the values that the Datadog Agent gives.

@@ -40,10 +40,12 @@ abstraction would have one caller.
 - [ ] **4. Bug fixes 1 and 2** each with a regression test (codec parity first). Fix 4 landed with the step 3 `file_header` change.
 - [x] **5. Inline connected-stream reads** and the context-struct collapse (one `ListenerState` per listener). The SMP
   benchmark comparison runs in this pull request's CI.
-- [ ] **6. Capture/replay:** eager controls, marker-bit removal, typed errors, `EntityId` conversions, then relocation
-  out of `sources/dogstatsd`.
-- [ ] **7. Codec:** `ClientOrigin` and field helpers; tag-limit removal only if approved.
-- [ ] **8. Split `mod.rs` production code** into `config`/`listener`/`decoder`/`packets`.
+- [x] **6. Capture/replay:** eager controls, marker-bit removal, typed errors (landed with step 4), `EntityId`
+  conversions, then relocation out of `sources/dogstatsd` into `common/datadog/dogstatsd`. Four pull requests.
+- [x] **7. Codec:** `ClientOrigin` and the `field()` helper. The shared extension-field loop was dropped: since #3071
+  and #3073 the three loops differ on purpose (empty and unknown fields are handled per packet type to match the
+  Agent), so one loop would need as many knobs as it saves lines. Tag-limit removal is still awaiting approval.
+- [x] **8. Split `mod.rs` production code** into `config`/`listener`/`decoder`/`packets`. Pure move.
 
 ## Tier 1: easy (local, mechanical, low risk)
 
@@ -131,7 +133,7 @@ investigation is worth keeping for when it is picked up:
 | Change | Benefit | Notes |
 |---|---|---|
 | **Split `mod.rs` production code by concern:** `config.rs` (config, addresses, build, MemoryBounds), `listener.rs` (run, listener supervision, readers), `decoder.rs`, `packets.rs` (handle_frame, handle_*_packet, dispatch) | ~2,350 lines become 4 files of ~400–700 | A pure move. Do it after Tier 1/2 deletions, as one mechanical commit. |
-| **Move capture/replay out of the source module** into `saluki-components/src/common/dogstatsd_capture/` (or its own crate). The source only needs `is_ongoing`/`enqueue`, `CaptureRecord`, `CapturedTaggerHandle` and `REPLAY_CREDENTIALS_GID`. reader.rs, `TimestampResolution` and `DEFAULT_REPLAY_LOOPS` serve only the CLI. | Removes about 2.6k lines from "the DogStatsD source", and the CLI stops importing a file reader from `sources::` | Capture glue that needs the private `ProcessOrigin` stays in the source. |
+| **Move capture/replay out of the source module** into `saluki-components/src/common/datadog/dogstatsd/` (or its own crate). The source only needs `is_ongoing`/`enqueue`, `CaptureRecord`, `CapturedTaggerHandle` and `REPLAY_CREDENTIALS_GID`. reader.rs, `TimestampResolution` and `DEFAULT_REPLAY_LOOPS` serve only the CLI. | Removes about 2.6k lines from "the DogStatsD source", and the CLI stops importing a file reader from `sources::` | Capture glue that needs the private `ProcessOrigin` stays in the source. |
 | A shared route-by-event-type dispatch in `saluki-core` (`dispatch_partitioned`) | ~25 more lines in DogStatsD | Other sources only partly benefit. Per-output buffers were judged a perf hazard, so don't do that variant. |
 | Test-util helpers in saluki-core and saluki-metrics: `component_metric_key(ctx, name, labels)` (also used by forwarder, OTLP and the translator tests) and `NodeSnapshot::{find_descendant, running_descendants}` (7 copies of tree walkers across saluki-core and DogStatsD) | ~120 + ~50 test lines repo-wide | Small production API additions in saluki-core. |
 | `WorkloadProvider` lookup-with-trace / first-non-empty helper, shared by the DogStatsD and OTLP origin resolvers | ~15 prod | Small; only worth doing alongside other origin work. |

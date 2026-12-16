@@ -231,7 +231,7 @@ impl MemoryBounds for ApmConfiguration {
                 )
                 .with_array::<ddsketch::Bin>(
                     "receiver telemetry sketch bins",
-                    keys * receiver_telemetry::SERVE_SKETCHES_PER_KEY * receiver_telemetry::MAX_SKETCH_BINS,
+                    keys * receiver_telemetry::SKETCHES_PER_KEY * receiver_telemetry::MAX_SKETCH_BINS,
                 );
         }
     }
@@ -735,6 +735,8 @@ impl APIHandler for ApmAPIHandler {
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;
+    #[cfg(unix)]
+    use std::path::Path;
     use std::sync::OnceLock;
     use std::time::Duration;
 
@@ -826,6 +828,7 @@ mod tests {
                     reject_with_too_many_requests: false,
                     histogram: crate::transforms::HistogramConfiguration::default(),
                     default_hostname: MetaString::empty(),
+                    service_rates: crate::transforms::ServiceRates::default(),
                 },
                 traces_tx,
             )),
@@ -1396,7 +1399,8 @@ mod tests {
     }
 
     /// Sends one single-chunk v1.0 payload over HTTP/1.1 and returns the response status line.
-    async fn send_v1_payload(port: u16) -> String {
+    #[cfg(unix)]
+    async fn send_v1_payload(socket_path: &Path) -> String {
         // A tracer payload with one chunk of one span, whose service is `svc` (fields 11, 4 and 1).
         let mut body = Vec::new();
         rmp::encode::write_map_len(&mut body, 1).unwrap();
@@ -1409,7 +1413,7 @@ mod tests {
         rmp::encode::write_uint(&mut body, 1).unwrap();
         rmp::encode::write_str(&mut body, "service-with-a-long-enough-name").unwrap();
 
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.expect("should connect");
+        let mut stream = UnixStream::connect(socket_path).await.expect("should connect");
         let head = format!(
             "PUT /v1.0/traces HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
@@ -1425,13 +1429,16 @@ mod tests {
             .to_string()
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn traces_accepted_before_shutdown_are_dispatched() {
-        let port = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("should bind an ephemeral port");
-            listener.local_addr().unwrap().port()
-        };
-        let mut config = test_config(None, false, port);
+        // A port released by the test could be taken by another process before the source binds it, and the source
+        // can't bind an OS-assigned port because `receiver_port = 0` turns TCP off. A private socket path can't be
+        // taken.
+        let dir = tempdir().expect("temp dir should be created");
+        let socket_path = dir.path().join("apm.sock");
+        let mut config = test_config(None, false, 0);
+        config.receiver_socket = socket_path.display().to_string();
         config.trace_intake = Some(TraceIntakeConfiguration {
             max_request_bytes: 1024,
             decoders: std::num::NonZeroUsize::new(2).unwrap(),
@@ -1440,6 +1447,7 @@ mod tests {
             reject_with_too_many_requests: false,
             histogram: crate::transforms::HistogramConfiguration::default(),
             default_hostname: MetaString::from_static("apm-test-host"),
+            service_rates: crate::transforms::ServiceRates::default(),
         });
         // A full output blocks the dispatcher, so that accepted payloads wait in its queue.
         let (control, mut outputs) = TestComponentDriver::options()
@@ -1452,15 +1460,15 @@ mod tests {
         let mut accepted = 0;
         let mut listening = false;
         for _ in 0..50 {
-            if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            if UnixStream::connect(&socket_path).await.is_ok() {
                 listening = true;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(listening, "the source should listen on port {port}");
+        assert!(listening, "the source should listen on {}", socket_path.display());
         for _ in 0..3 {
-            assert_eq!(send_v1_payload(port).await, "HTTP/1.1 200 OK");
+            assert_eq!(send_v1_payload(&socket_path).await, "HTTP/1.1 200 OK");
             accepted += 1;
         }
 
@@ -1521,6 +1529,7 @@ mod tests {
             reject_with_too_many_requests: false,
             histogram: crate::transforms::HistogramConfiguration::default(),
             default_hostname: MetaString::empty(),
+            service_rates: crate::transforms::ServiceRates::default(),
         });
         assert!(has_metrics(&config));
     }

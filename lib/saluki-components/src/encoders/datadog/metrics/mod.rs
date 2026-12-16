@@ -13,7 +13,7 @@ use saluki_core::{
     components::{encoders::*, BuildContext},
     data_model::{
         event::{
-            metric::{Metric, MetricOrigin, MetricValues},
+            metric::{Histogram, Metric, MetricOrigin, MetricValues},
             EventType,
         },
         payload::{HttpPayload, Payload, PayloadMetadata, PayloadType},
@@ -783,6 +783,7 @@ async fn run_request_builder(
     flush_timeout: Duration, log_payloads: bool,
 ) -> Result<(), GenericError> {
     let mut pending_flush = false;
+    let mut input_closed = false;
     let pending_flush_timeout = sleep(flush_timeout);
     tokio::pin!(pending_flush_timeout);
 
@@ -811,7 +812,14 @@ async fn run_request_builder(
 
     loop {
         select! {
-            Some(event_buffer) = events_rx.recv() => {
+            maybe_event_buffer = events_rx.recv(), if !input_closed => {
+                let Some(event_buffer) = maybe_event_buffer else {
+                    // Input has ended, so flush now rather than at the flush timeout.
+                    input_closed = true;
+                    pending_flush_timeout.as_mut().reset(tokio::time::Instant::now());
+                    continue;
+                };
+
                 for metric in event_buffer.into_events::<Metric>() {
 
                     if log_payloads {
@@ -1261,7 +1269,7 @@ fn build_v3_batch(
             continue;
         }
 
-        let metric_points = metric.values().len();
+        let metric_points = emittable_point_count(metric);
         if !context.payload_limits.point_count_fits(metric_points) {
             // This metric exceeds the point limit on its own, so it cannot fit in any payload.
             context.serializer_telemetry.record_item_too_big();
@@ -1411,7 +1419,8 @@ async fn split_and_encode_oversized_v3_range(
     let accepted_metrics = metrics[range]
         .iter()
         .filter(|metric| {
-            metric_has_emittable_values(metric) && context.payload_limits.point_count_fits(metric.values().len())
+            metric_has_emittable_values(metric)
+                && context.payload_limits.point_count_fits(emittable_point_count(metric))
         })
         .collect::<Vec<_>>();
 
@@ -1426,7 +1435,10 @@ async fn split_and_encode_oversized_v3_range(
 
         let metrics_in_range = &accepted_metrics[range.clone()];
         let event_count = metrics_in_range.len();
-        let data_point_count = metrics_in_range.iter().map(|metric| metric.values().len()).sum();
+        let data_point_count = metrics_in_range
+            .iter()
+            .map(|metric| emittable_point_count(metric))
+            .sum();
 
         for metric in metrics_in_range {
             write_metric_to_v3(
@@ -1687,9 +1699,20 @@ fn encode_v3_metrics_batch<'a>(
         .map_err(|e| generic_error!("Failed to serialize V3 payload: {}", e))
 }
 
-/// Writes a single metric to the V3 writer.
+/// Returns `true` if the encoders can write `sketch` as a sketch point.
+///
+/// A sketch point needs a count or bins, and a finite summary. The wire formats have no way to leave out one summary
+/// field, and a zero in its place is a false value. So the encoders skip the whole point, as they skip a non-finite
+/// scalar point. The Agent writes a non-finite summary as it is.
 pub(super) fn sketch_has_emittable_values(sketch: &DDSketch) -> bool {
-    !sketch.is_empty() || !sketch.bins().is_empty()
+    let has_values = !sketch.is_empty() || !sketch.bins().is_empty();
+    let summary = [
+        sketch.stored_min(),
+        sketch.stored_max(),
+        sketch.stored_sum(),
+        sketch.stored_avg(),
+    ];
+    has_values && summary.into_iter().all(f64::is_finite)
 }
 
 pub(super) fn metric_has_emittable_values(metric: &Metric) -> bool {
@@ -1701,10 +1724,75 @@ pub(super) fn metric_has_emittable_values(metric: &Metric) -> bool {
         MetricValues::Distribution(sketches) => sketches
             .into_iter()
             .any(|(_, sketch)| sketch_has_emittable_values(sketch)),
-        MetricValues::Histogram(points) => points.into_iter().any(|(_, histogram)| !histogram.samples().is_empty()),
+        MetricValues::Histogram(points) => points
+            .into_iter()
+            .any(|(_, histogram)| histogram_has_emittable_values(histogram)),
     }
 }
 
+/// Returns the number of points of `metric` that the encoders write.
+pub(super) fn emittable_point_count(metric: &Metric) -> usize {
+    match metric.values() {
+        MetricValues::Counter(points) | MetricValues::Rate(points, _) | MetricValues::Gauge(points) => points
+            .into_iter()
+            .filter(|(_, value)| emittable_scalar_point(*value))
+            .count(),
+        MetricValues::Set(points) => points
+            .into_iter()
+            .filter(|(_, value)| emittable_scalar_point(*value))
+            .count(),
+        MetricValues::Distribution(sketches) => sketches
+            .into_iter()
+            .filter(|(_, sketch)| sketch_has_emittable_values(sketch))
+            .count(),
+        MetricValues::Histogram(points) => points
+            .into_iter()
+            .filter(|(_, histogram)| histogram_has_emittable_values(histogram))
+            .count(),
+    }
+}
+
+/// Converts `histogram` to the sketch that the encoders write for it.
+///
+/// Its samples are finite, but their sum can still overflow, so the sketch may not be emittable.
+pub(super) fn histogram_to_sketch(histogram: &Histogram) -> DDSketch {
+    let mut sketch = DDSketch::default();
+    for sample in histogram.samples() {
+        sketch.insert_n(sample.value.into_inner(), sample.weight.0 as u64);
+    }
+    sketch
+}
+
+/// Returns `sketch_has_emittable_values(&histogram_to_sketch(histogram))` without building the sketch.
+///
+/// This computes the sketch summary as `DDSketch::adjust_basic_stats` does, in the same order, so it gives the same
+/// non-finite results. The running average can overflow even when the sum does not: samples of `-1e308` and then
+/// `1e308` sum to zero, but the average steps by `(1e308 - -1e308) / 2`, which is infinite. Every sample adds at least
+/// one bin, so the sketch has values if the histogram has samples.
+fn histogram_has_emittable_values(histogram: &Histogram) -> bool {
+    let samples = histogram.samples();
+    let mut count = 0u64;
+    let mut min = f64::MAX;
+    let mut max = f64::MIN;
+    let mut sum = 0.0;
+    let mut avg = 0.0;
+    for sample in samples {
+        let v = sample.value.into_inner();
+        let n = sample.weight.0 as u64;
+        min = min.min(v);
+        max = max.max(v);
+        count += n;
+        sum += v * n as f64;
+        if n == 1 {
+            avg += (v - avg) / count as f64;
+        } else {
+            avg += (v - avg) * n as f64 / count as f64;
+        }
+    }
+    !samples.is_empty() && [min, max, sum, avg].into_iter().all(f64::is_finite)
+}
+
+/// Writes a single metric to the V3 writer.
 fn write_metric_to_v3(
     writer: &mut V3Writer, metric: &Metric, additional_tags: &SharedTagSet,
     promoted_tags_deduplicator: &mut ReusableDeduplicator<str>,
@@ -1835,12 +1923,8 @@ fn write_metric_to_v3(
         MetricValues::Histogram(histograms) => {
             for (ts, histogram) in histograms {
                 let timestamp = ts.map(|t| t.get() as i64).unwrap_or(0);
-                // Convert histogram to DDSketch
-                let mut sketch = DDSketch::default();
-                for sample in histogram.samples() {
-                    sketch.insert_n(sample.value.into_inner(), sample.weight.0 as u64);
-                }
-                if !sketch.is_empty() {
+                let sketch = histogram_to_sketch(histogram);
+                if sketch_has_emittable_values(&sketch) {
                     let bin_keys: Vec<i32> = sketch.bins().iter().map(|b| b.key()).collect();
                     let bin_counts: Vec<u32> = sketch.bins().iter().map(|b| b.count()).collect();
                     builder.add_sketch(
@@ -2066,15 +2150,15 @@ fn content_encoding_for_scheme(compression_scheme: CompressionScheme) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, io::Cursor};
+    use std::{collections::HashMap, io::Cursor, num::NonZeroU64};
 
     use bytes::Bytes;
-    use datadog_protos::metrics::v3::MetricData as V3MetricData;
+    use datadog_protos::metrics::{v3::MetricData as V3MetricData, SketchPayload};
     use protobuf::Message as _;
     use saluki_core::components::test_util::TestComponentDriver;
     use saluki_core::data_model::{
         event::{
-            metric::{context::Context, MetricMetadata},
+            metric::{context::Context, MetricMetadata, SampleRate},
             Event,
         },
         payload::Payload,
@@ -2089,6 +2173,24 @@ mod tests {
         config::OpwMetricsSettings,
         test_util::{datadog_metrics_configuration, decompressed_bodies, default_series_config, incompressible_string},
     };
+
+    #[tokio::test]
+    async fn input_close_flushes_without_waiting_for_the_flush_timeout() {
+        let mut config = datadog_metrics_configuration();
+        config.flush_timeout = Duration::from_secs(60);
+        let (control, mut output) = TestComponentDriver::encoder(config).await.unwrap();
+        control
+            .send_events([Event::Metric(Metric::counter("final.flush", 1.0))])
+            .await;
+
+        let (result, payloads) = timeout(Duration::from_secs(5), async {
+            tokio::join!(control.shutdown(), output.collect())
+        })
+        .await
+        .expect("encoder should flush as soon as its input ends");
+        result.expect("encoder should stop cleanly");
+        assert_eq!(payloads.len(), 1);
+    }
 
     /// Returns a catalog built from the endpoints of `config`, the way the topology builds the one it shares.
     fn catalog_for(config: &DatadogMetricsConfiguration) -> Arc<RoutingTargetCatalog> {
@@ -2385,7 +2487,7 @@ mod tests {
         sketch.set_min(40.0);
         sketch.set_max(45.0);
         sketch.set_sum(123.0);
-        sketch.set_avg(f64::NAN);
+        sketch.set_avg(0.0);
 
         let metric = Metric::from_parts(
             Context::from_static_parts("zero.count.distribution", &[]),
@@ -2572,6 +2674,184 @@ mod tests {
         }
     }
 
+    /// A sketch of two observations of 1.0, with a finite summary.
+    fn finite_sketch() -> DDSketch {
+        let mut sketch = DDSketch::default();
+        sketch.insert_n(1.0, 2);
+        sketch
+    }
+
+    /// Each sketch of two observations whose summary has one non-finite field, and the name of that field.
+    fn non_finite_summary_sketches() -> Vec<(String, DDSketch)> {
+        let mut sketches = Vec::new();
+        for field in ["min", "max", "sum", "avg"] {
+            for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                let mut sketch = finite_sketch();
+                match field {
+                    "min" => sketch.set_min(value),
+                    "max" => sketch.set_max(value),
+                    "sum" => sketch.set_sum(value),
+                    _ => sketch.set_avg(value),
+                }
+                sketches.push((format!("{field} {value}"), sketch));
+            }
+        }
+        sketches
+    }
+
+    /// A distribution of `sketches`, stamped in order starting at 1.
+    fn distribution(context: &Context, sketches: Vec<DDSketch>) -> Metric {
+        let points = (1..).zip(sketches).map(|(ts, sketch)| (NonZeroU64::new(ts), sketch));
+        Metric::from_parts(
+            context.clone(),
+            MetricValues::Distribution(points.collect()),
+            MetricMetadata::default(),
+        )
+    }
+
+    #[test]
+    fn a_sketch_is_emittable_with_values_and_a_finite_summary() {
+        assert!(sketch_has_emittable_values(&finite_sketch()));
+        assert!(!sketch_has_emittable_values(&DDSketch::default()));
+
+        // A count of zero with bins and a zero summary stays emittable.
+        let mut zero_count = finite_sketch();
+        zero_count.set_count(0);
+        zero_count.set_sum(0.0);
+        zero_count.set_avg(0.0);
+        zero_count.set_min(0.0);
+        zero_count.set_max(0.0);
+        assert!(sketch_has_emittable_values(&zero_count));
+
+        for (field, sketch) in non_finite_summary_sketches() {
+            assert!(!sketch_has_emittable_values(&sketch), "{field}");
+        }
+    }
+
+    // The Agent writes the summary of a sketch as it is, so it sends a NaN or an infinite minimum, maximum or sum. ADP
+    // skips the sketch point instead, as it skips a non-finite scalar point.
+    // https://github.com/DataDog/datadog-agent/blob/256236cec94fa81bcb902de3e559f3c33b094db8/pkg/serializer/internal/metrics/iterable_series_v3.go#L594-L658
+    #[test]
+    fn v3_skips_a_sketch_point_with_a_non_finite_summary() {
+        let context = Context::from_static_parts("v3.sketch.summary", &[]);
+        for (field, sketch) in non_finite_summary_sketches() {
+            let metric = distribution(&context, vec![finite_sketch(), sketch]);
+            let encoded =
+                encode_v3_metrics_batch(&[metric], &SharedTagSet::default()).expect("sketch should encode to V3");
+            let metric_data = V3MetricData::parse_from_bytes(&encoded.payload).expect("V3 metric data should decode");
+
+            assert_eq!(metric_data.numPoints, vec![1], "{field}");
+            assert_eq!(metric_data.timestamps, vec![1], "{field}");
+            assert_eq!(metric_data.sketchNumBins, vec![1], "{field}");
+        }
+    }
+
+    // A distribution of only sketch points with a non-finite summary is not written, and the finite distribution of
+    // the same context is, whatever the order.
+    #[test]
+    fn v3_drops_a_distribution_of_only_non_finite_summaries_and_writes_a_finite_one_of_the_same_context() {
+        let context = Context::from_static_parts("v3.sketch.summary", &[]);
+        let non_finite = distribution(
+            &context,
+            non_finite_summary_sketches()
+                .into_iter()
+                .map(|(_, sketch)| sketch)
+                .collect(),
+        );
+        let finite = distribution(&context, vec![finite_sketch()]);
+
+        for metrics in [[non_finite.clone(), finite.clone()], [finite, non_finite]] {
+            let encoded =
+                encode_v3_metrics_batch(&metrics, &SharedTagSet::default()).expect("sketches should encode to V3");
+            let metric_data = V3MetricData::parse_from_bytes(&encoded.payload).expect("V3 metric data should decode");
+
+            assert_eq!(metric_data.types.len(), 1);
+            assert_eq!(metric_data.numPoints, vec![1]);
+            assert_eq!(metric_data.sketchNumBins, vec![1]);
+        }
+    }
+
+    /// A histogram of two samples of `value`.
+    fn histogram_of(value: f64) -> Histogram {
+        let mut histogram = Histogram::default();
+        histogram.insert(value, SampleRate::unsampled());
+        histogram.insert(value, SampleRate::unsampled());
+        histogram
+    }
+
+    /// A histogram metric of `histograms`, stamped in order starting at 1.
+    fn histogram_metric(context: &Context, histograms: Vec<Histogram>) -> Metric {
+        let points = (1..)
+            .zip(histograms)
+            .map(|(ts, histogram)| (NonZeroU64::new(ts), histogram));
+        Metric::from_parts(
+            context.clone(),
+            MetricValues::Histogram(points.collect()),
+            MetricMetadata::default(),
+        )
+    }
+
+    // The samples of a histogram are finite, but their sum can overflow. A histogram whose every point overflows has no
+    // sketch point to write, so it is not written, and the finite histogram of the same context is, whatever the order.
+    #[test]
+    fn v3_drops_a_histogram_whose_every_sum_overflows_and_writes_a_finite_one_of_the_same_context() {
+        let context = Context::from_static_parts("v3.histogram.overflow", &[]);
+        let overflowing = histogram_metric(&context, vec![histogram_of(f64::MAX), histogram_of(f64::MAX)]);
+        let finite = histogram_metric(&context, vec![histogram_of(1.0)]);
+        assert!(!metric_has_emittable_values(&overflowing));
+
+        for metrics in [[overflowing.clone(), finite.clone()], [finite, overflowing]] {
+            let encoded =
+                encode_v3_metrics_batch(&metrics, &SharedTagSet::default()).expect("histograms should encode to V3");
+            let metric_data = V3MetricData::parse_from_bytes(&encoded.payload).expect("V3 metric data should decode");
+
+            assert_eq!(metric_data.types.len(), 1);
+            assert_eq!(metric_data.numPoints, vec![1]);
+        }
+    }
+
+    // The admission check of a histogram computes the summary of the sketch that the histogram converts to, without
+    // building the sketch, so it has to give the same answer as the sketch.
+    #[test]
+    fn a_histogram_is_emittable_exactly_when_its_sketch_is() {
+        let cases = [
+            ("empty", &[][..], false),
+            ("all finite", &[(-5.0, 1.0), (2.0, 1.0), (5.0, 1.0)][..], true),
+            ("all finite with weights", &[(1.0, 3.0), (2.0, 5.0)][..], true),
+            ("overflowing sum", &[(f64::MAX, 1.0), (f64::MAX, 1.0)][..], false),
+            ("overflowing weighted sum", &[(f64::MAX, 2.0)][..], false),
+            ("overflowing running average", &[(-1e308, 1.0), (1e308, 1.0)][..], false),
+            ("large finite samples", &[(1e308, 1.0), (-1e307, 1.0)][..], true),
+            ("weight under one", &[(1.0, 0.5)][..], false),
+        ];
+
+        for (name, samples, emittable) in cases {
+            let histogram = Histogram::from_weighted_samples(samples.iter().copied(), 1.0, true);
+            let sketch = histogram_to_sketch(&histogram);
+            assert_eq!(sketch_has_emittable_values(&sketch), emittable, "{name}");
+            assert_eq!(histogram_has_emittable_values(&histogram), emittable, "{name}");
+        }
+
+        // The running average overflows even though the sum does not.
+        let histogram = Histogram::from_weighted_samples([(-1e308, 1.0), (1e308, 1.0)], 1.0, false);
+        let sketch = histogram_to_sketch(&histogram);
+        assert_eq!(sketch.stored_sum(), 0.0);
+        assert_eq!(sketch.stored_avg(), f64::INFINITY);
+    }
+
+    #[test]
+    fn the_point_count_of_a_metric_leaves_out_skipped_points() {
+        let context = Context::from_static_parts("point.count", &[]);
+        let (_, non_finite) = non_finite_summary_sketches().remove(0);
+        let mixed_distribution = distribution(&context, vec![finite_sketch(), non_finite]);
+        let mixed_histogram = histogram_metric(&context, vec![histogram_of(f64::MAX), histogram_of(1.0)]);
+        let mixed_gauge = Metric::gauge(context.clone(), [(1u64, 1.0), (2u64, f64::NAN), (3u64, 2.0)]);
+
+        assert_eq!(emittable_point_count(&mixed_distribution), 1);
+        assert_eq!(emittable_point_count(&mixed_histogram), 1);
+        assert_eq!(emittable_point_count(&mixed_gauge), 2);
+    }
+
     #[test]
     fn v3_encodes_zero_interval_rate_without_scaling() {
         const NUM_POINTS_FIELD_NUMBER: u32 = 15;
@@ -2744,6 +3024,31 @@ mod tests {
         assert!(requests
             .iter()
             .all(|request| request.request.body().len() <= limits.max_compressed_size));
+    }
+
+    // A distribution whose skipped point would take it over the point limit still fits, and the payload counts only the
+    // point that it writes.
+    #[tokio::test]
+    async fn v3_payload_requests_count_only_emittable_sketch_points() {
+        let context = Context::from_static_parts("v3.sketch.count", &[]);
+        let (_, non_finite) = non_finite_summary_sketches().remove(0);
+        let metrics = vec![distribution(&context, vec![finite_sketch(), non_finite])];
+
+        let limits = V3PayloadLimits::new(usize::MAX, usize::MAX, 10_000, 1);
+        let ep_config = EndpointConfiguration::new(CompressionScheme::noop(), 10_000, usize::MAX, None);
+        let telemetry = ComponentTelemetry::from_builder(&MetricsBuilder::default());
+        let serializer_telemetry = V3SerializerTelemetry::from_builder(&MetricsBuilder::default());
+
+        let context = test_v3_flush_context(&ep_config, limits, &serializer_telemetry, &telemetry);
+        let requests = collect_v3_payload_requests(&metrics, context).await;
+
+        assert_eq!(
+            vec![(1, 1)],
+            requests
+                .iter()
+                .map(|request| (request.event_count, request.data_point_count))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[tokio::test]
@@ -3712,6 +4017,108 @@ mod tests {
             total_points, 12_000,
             "all points should be emitted across the split payloads"
         );
+    }
+
+    /// Encodes `metrics` with the V2 sketches request builder, and returns the timestamps of the sketches that it
+    /// writes and the number of metrics that it rejects as invalid input.
+    async fn encode_v2_sketches(metrics: Vec<Metric>) -> (Vec<i64>, usize) {
+        let v2_endpoint_config = EndpointConfiguration::new(CompressionScheme::noop(), 10_000, 10_000, None);
+        let mut builder = v2::create_v2_request_builder(MetricsEndpoint::Sketches, &v2_endpoint_config)
+            .await
+            .expect("V2 request builder should be created");
+
+        let mut rejected = 0;
+        for metric in metrics {
+            match builder.encode(metric).await {
+                Ok(None) => {}
+                Ok(Some(_)) => panic!("the payload should hold every metric"),
+                Err(RequestBuilderError::InvalidInput { .. }) => rejected += 1,
+                Err(e) => panic!("encode should not error: {e}"),
+            }
+        }
+
+        let mut timestamps = Vec::new();
+        for request in builder.flush().await {
+            let (_, _, _, request) = request.expect("request should build");
+            let payload = SketchPayload::parse_from_bytes(&request.into_body().into_bytes())
+                .expect("sketch payload should decode");
+            for sketch in payload.sketches() {
+                for dogsketch in sketch.dogsketches() {
+                    assert!(
+                        [dogsketch.min(), dogsketch.max(), dogsketch.avg(), dogsketch.sum()]
+                            .iter()
+                            .all(|value| value.is_finite()),
+                        "{dogsketch:?}"
+                    );
+                    timestamps.push(dogsketch.ts());
+                }
+            }
+        }
+        (timestamps, rejected)
+    }
+
+    // The Agent writes the summary of a sketch as it is, so it sends a NaN or an infinite minimum, maximum, average or
+    // sum. ADP skips the sketch point instead, as it skips a non-finite scalar point.
+    // https://github.com/DataDog/datadog-agent/blob/256236cec94fa81bcb902de3e559f3c33b094db8/pkg/serializer/internal/metrics/sketch_series_list.go#L277-L296
+    #[tokio::test]
+    async fn v2_skips_a_sketch_point_with_a_non_finite_summary() {
+        let context = Context::from_static_parts("v2.sketch.summary", &[]);
+        for (field, sketch) in non_finite_summary_sketches() {
+            let metric = distribution(&context, vec![finite_sketch(), sketch]);
+            assert_eq!(encode_v2_sketches(vec![metric]).await, (vec![1], 0), "{field}");
+        }
+    }
+
+    // A distribution of only sketch points with a non-finite summary is invalid input, and the finite distribution of
+    // the same context is written, whatever the order.
+    #[tokio::test]
+    async fn v2_rejects_a_distribution_of_only_non_finite_summaries_and_writes_a_finite_one_of_the_same_context() {
+        let context = Context::from_static_parts("v2.sketch.summary", &[]);
+        let non_finite = distribution(
+            &context,
+            non_finite_summary_sketches()
+                .into_iter()
+                .map(|(_, sketch)| sketch)
+                .collect(),
+        );
+        let finite = distribution(&context, vec![finite_sketch()]);
+
+        for metrics in [vec![non_finite.clone(), finite.clone()], vec![finite, non_finite]] {
+            assert_eq!(encode_v2_sketches(metrics).await, (vec![1], 1));
+        }
+    }
+
+    // The payload counts only the sketch points that it writes.
+    #[tokio::test]
+    async fn v2_sketch_payload_counts_only_emittable_points() {
+        let context = Context::from_static_parts("v2.sketch.count", &[]);
+        let (_, non_finite) = non_finite_summary_sketches().remove(0);
+        let metric = distribution(&context, vec![finite_sketch(), non_finite]);
+
+        let v2_endpoint_config = EndpointConfiguration::new(CompressionScheme::noop(), 10_000, 10_000, None);
+        let mut builder = v2::create_v2_request_builder(MetricsEndpoint::Sketches, &v2_endpoint_config)
+            .await
+            .expect("V2 request builder should be created");
+        assert!(builder.encode(metric).await.expect("encode should not error").is_none());
+
+        let points = builder
+            .flush()
+            .await
+            .into_iter()
+            .map(|request| request.expect("request should build").1)
+            .collect::<Vec<_>>();
+        assert_eq!(points, vec![1]);
+    }
+
+    // A histogram whose every point overflows its sum is invalid input, and a histogram with one finite point is
+    // written with that point only.
+    #[tokio::test]
+    async fn v2_rejects_a_histogram_whose_every_sum_overflows() {
+        let context = Context::from_static_parts("v2.histogram.overflow", &[]);
+        let overflowing = histogram_metric(&context, vec![histogram_of(f64::MAX), histogram_of(f64::MAX)]);
+        let mixed = histogram_metric(&context, vec![histogram_of(f64::MAX), histogram_of(1.0)]);
+
+        assert_eq!(encode_v2_sketches(vec![overflowing, mixed]).await, (vec![2], 1));
     }
 
     /// Encodes `metrics` with the encoder set up for the V1 series endpoint, and returns the decompressed request

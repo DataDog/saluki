@@ -16,7 +16,7 @@ use saluki_core::{
     components::{transforms::*, BuildContext},
     data_model::{
         event::{
-            trace::{AttributeValue, AttributeValueExt, Trace, TraceIngestInfo},
+            trace::{AttributeValue, AttributeValueExt, Span, Trace, TraceIngestInfo},
             trace_stats::{ClientStatsBucket, ClientStatsPayload, TraceStats},
             Event, EventType,
         },
@@ -40,7 +40,7 @@ use tracing::{debug, error};
 
 use crate::common::datadog::container_tags::{self, ContainerTagsResolver, Released, RETRY_INTERVAL};
 use crate::common::datadog::version_data::ContainerVersionData;
-use crate::common::datadog::{get_root_span_index, get_tracer_hostname};
+use crate::common::datadog::{get_root_span, get_tracer_hostname};
 use crate::common::otlp::util::extract_trace_container_tags;
 use crate::common::traces::normalize::normalized_tag_value;
 use crate::common::traces::TAG_PROCESS_TAGS;
@@ -236,8 +236,9 @@ impl ApmStats {
     ///
     /// A payload that has no container ID has nothing to resolve. A payload that already has tags skips the lookup,
     /// unless the transform waits for container tags: then the tags that the container has now replace the older ones.
-    fn needs_container_tags(&self, payload: &ClientStatsPayload) -> bool {
-        let needs_updated_tags = self.waits_for_container_tags || payload.tags().is_empty();
+    fn needs_container_tags(&self, payload: &ClientStatsPayload, allows_unbuffered_tag_lookup: bool) -> bool {
+        let needs_updated_tags =
+            self.waits_for_container_tags || (allows_unbuffered_tag_lookup && payload.tags().is_empty());
         !payload.container_id().is_empty() && needs_updated_tags
     }
 
@@ -246,13 +247,13 @@ impl ApmStats {
     /// A payload whose container tags still need resolving goes to the resolver instead. On the final flush, the
     /// resolver releases every payload that it holds.
     fn flush_stats(&mut self, final_flush: bool) -> Vec<ClientStatsPayload> {
-        let payloads = self.concentrator.flush(now_nanos(), final_flush);
+        let payloads = self.concentrator.flush_with_lookup_policy(now_nanos(), final_flush);
         self.future_clamps.increment(self.concentrator.drain_future_clamps());
 
         let now = Instant::now().into_std();
         let mut ready = Vec::new();
-        for payload in payloads {
-            if self.needs_container_tags(&payload) {
+        for (payload, allows_unbuffered_tag_lookup) in payloads {
+            if self.needs_container_tags(&payload, allows_unbuffered_tag_lookup) {
                 let container_id = MetaString::from(payload.container_id());
                 self.tag_resolver
                     .submit(&container_id, payload, &estimated_size, now, &mut self.released);
@@ -295,15 +296,31 @@ impl ApmStats {
         }
 
         // The trace-agent weights the stats by the root span it finds with `GetRoot`.
-        let root_span = get_root_span_index(trace.spans()).and_then(|idx| trace.spans().get(idx));
+        let root_span = get_root_span(trace.spans());
 
         let trace_weight = root_span.map(weight).unwrap_or(1.0);
 
-        let process_tags = extract_process_tags(trace);
+        let process_tags = extract_process_tags(trace, root_span);
 
         let infra_tags = self.build_infra_tags(trace, &process_tags);
-        let container_version = ContainerVersionData::from_tags(&infra_tags.container_tags);
-        let payload_key = self.build_payload_key(trace, &process_tags, container_version);
+        // Trace wire tags are separate from the lookup that supplies stats version fields.
+        let legacy_version_tags = if infra_tags.buffered_container_tags_only {
+            self.workload_provider
+                .as_ref()
+                .and_then(|provider| {
+                    let id = &infra_tags.container_id;
+                    if id.is_empty() {
+                        return None;
+                    }
+                    provider.get_tags_for_entity(&EntityId::Container(id.clone()), OriginTagCardinality::High)
+                })
+                .map(TagSet::from)
+        } else {
+            None
+        };
+        let container_version =
+            ContainerVersionData::from_tags(legacy_version_tags.as_ref().unwrap_or(&infra_tags.container_tags));
+        let payload_key = self.build_payload_key(trace, root_span, &process_tags, container_version);
 
         // The trace-agent reads the chunk origin, which it sets from the root span before sampling. The trace sampler
         // backfills the chunk origin from the root, before it drops spans, for every trace that reaches the stats.
@@ -320,6 +337,12 @@ impl ApmStats {
 
     fn build_infra_tags(&self, trace: &Trace, process_tags: &str) -> InfraTags {
         let container_id = trace.payload.container_id.clone();
+        if trace.payload.receiver().uses_legacy_otlp_container_tags {
+            return InfraTags {
+                buffered_container_tags_only: true,
+                ..InfraTags::new(container_id, TagSet::default(), process_tags)
+            };
+        }
         let mut container_tags = if container_id.is_empty() {
             TagSet::default()
         } else {
@@ -342,16 +365,11 @@ impl ApmStats {
 
     /// Builds the payload aggregation key of a trace.
     ///
-    /// `container_version` supplies the version data that the trace itself leaves empty.
+    /// `root_span` is the root span of the trace. `container_version` supplies the version data that the trace itself
+    /// leaves empty.
     fn build_payload_key(
-        &self, trace: &Trace, process_tags: &str, container_version: ContainerVersionData<'_>,
+        &self, trace: &Trace, root_span: Option<&Span>, process_tags: &str, container_version: ContainerVersionData<'_>,
     ) -> PayloadAggregationKey {
-        let root_span = trace
-            .spans()
-            .iter()
-            .find(|s| s.parent_id() == 0)
-            .or_else(|| trace.spans().first());
-
         let payload_env = || {
             // The trace encoder normalizes the payload's env, so stats do the same to keep both on one env.
             let payload_env = normalized_tag_value(&trace.payload.env);
@@ -428,9 +446,10 @@ impl ApmStats {
                 .unwrap_or_default()
         };
 
-        // For OTLP traces, the commit SHA set on the tracer payload wins over the root span's. Datadog traces carry their
-        // tracer payload attributes on the receiver metadata, and a payload SHA that's present wins even when empty, as
-        // in `processedTraceV1` (agent.go). The container's tag comes last.
+        // For OTLP traces, the commit SHA set on the tracer payload wins. Then the root span's applies, and then the first
+        // other span's, as in `GetGitCommitShaFromTrace` (version.go). Datadog traces carry their tracer payload
+        // attributes on the receiver metadata, and a payload SHA that's present wins even when empty, as in
+        // `processedTraceV1` (agent.go). The container's tag comes last.
         let git_commit_sha = if is_datadog {
             trace
                 .payload
@@ -445,14 +464,8 @@ impl ApmStats {
                 .get(TAG_GIT_COMMIT_SHA)
                 .and_then(AttributeValue::as_string)
                 .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    root_span.and_then(|s| {
-                        s.attributes
-                            .get(TAG_GIT_COMMIT_SHA)
-                            .and_then(AttributeValue::as_string)
-                            .filter(|s| !s.is_empty())
-                    })
-                })
+                .or_else(|| root_span.and_then(span_git_commit_sha))
+                .or_else(|| trace.spans().iter().find_map(span_git_commit_sha))
         }
         .cloned()
         .unwrap_or_else(|| MetaString::from(container_version.git_commit_sha));
@@ -719,19 +732,22 @@ fn now_nanos() -> u64 {
         .as_nanos() as u64
 }
 
+/// Returns the non-empty commit SHA of a span.
+fn span_git_commit_sha(span: &Span) -> Option<&MetaString> {
+    span.attributes
+        .get(TAG_GIT_COMMIT_SHA)
+        .and_then(AttributeValue::as_string)
+        .filter(|sha| !sha.is_empty())
+}
+
 /// Extracts the process tags of a trace.
 ///
 /// Datadog traces use the process tags the receiver resolved for their payload, as the trace-agent's V1 stats do. OTLP
-/// traces check the root span's attributes, then the trace attributes.
-fn extract_process_tags(trace: &Trace) -> MetaString {
+/// traces check the attributes of `root_span`, the root span of the trace, then the trace attributes.
+fn extract_process_tags(trace: &Trace, root_span: Option<&Span>) -> MetaString {
     if trace.ingest_info() == TraceIngestInfo::Datadog {
         return trace.payload.receiver().process_tags.clone();
     }
-    let root_span = trace
-        .spans()
-        .iter()
-        .find(|s| s.parent_id() == 0)
-        .or_else(|| trace.spans().first());
     if let Some(span) = root_span {
         if let Some(tags) = span
             .attributes
@@ -1222,7 +1238,12 @@ mod tests {
             let mut trace = Trace::new(vec![root_with_hostname()], ingest_info);
             trace.payload.hostname = MetaString::from(payload_hostname);
             transform
-                .build_payload_key(&trace, "", ContainerVersionData::default())
+                .build_payload_key(
+                    &trace,
+                    get_root_span(trace.spans()),
+                    "",
+                    ContainerVersionData::default(),
+                )
                 .hostname
         };
         let otlp = TraceIngestInfo::Otlp {
@@ -1892,23 +1913,25 @@ mod tests {
             Span::default().with_attributes(attrs)
         };
 
+        let extract = |trace: &Trace| extract_process_tags(trace, get_root_span(trace.spans()));
+
         // OTLP: no process tags, then the root span's, then an empty value, then no spans.
-        assert!(extract_process_tags(&Trace::new(vec![Span::default()], otlp)).is_empty());
+        assert!(extract(&Trace::new(vec![Span::default()], otlp)).is_empty());
         assert_eq!(
-            extract_process_tags(&Trace::new(vec![span_with_process_tags("a:1,b:2,c:3")], otlp)),
+            extract(&Trace::new(vec![span_with_process_tags("a:1,b:2,c:3")], otlp)),
             "a:1,b:2,c:3"
         );
-        assert!(extract_process_tags(&Trace::new(vec![span_with_process_tags("")], otlp)).is_empty());
-        assert!(extract_process_tags(&Trace::new(vec![], otlp)).is_empty());
+        assert!(extract(&Trace::new(vec![span_with_process_tags("")], otlp)).is_empty());
+        assert!(extract(&Trace::new(vec![], otlp)).is_empty());
 
         // Datadog traces use the receiver's process tags, not the root span's, as the trace-agent's V1 stats do.
         let mut trace = Trace::new(vec![span_with_process_tags("from:span")], TraceIngestInfo::Datadog);
-        assert!(extract_process_tags(&trace).is_empty());
+        assert!(extract(&trace).is_empty());
         trace.payload.receiver = Some(Arc::new(ReceiverMetadata {
             process_tags: MetaString::from("from:receiver"),
             ..ReceiverMetadata::new()
         }));
-        assert_eq!(extract_process_tags(&trace), "from:receiver");
+        assert_eq!(extract(&trace), "from:receiver");
     }
 
     #[test]
@@ -1935,7 +1958,12 @@ mod tests {
             let mut trace = Trace::new(vec![Span::default().with_attributes(attrs.clone())], ingest_info);
             trace.payload.env = MetaString::from(payload_env);
             transform
-                .build_payload_key(&trace, "", ContainerVersionData::default())
+                .build_payload_key(
+                    &trace,
+                    get_root_span(trace.spans()),
+                    "",
+                    ContainerVersionData::default(),
+                )
                 .env
         };
         let otlp = TraceIngestInfo::Otlp {
@@ -2354,7 +2382,12 @@ mod tests {
         // Simulate OTLP resource extraction: payload.app_version comes from resource attrs only.
         trace.payload.app_version = MetaString::from("resource-v1");
 
-        let key = transform.build_payload_key(&trace, "", ContainerVersionData::default());
+        let key = transform.build_payload_key(
+            &trace,
+            get_root_span(trace.spans()),
+            "",
+            ContainerVersionData::default(),
+        );
 
         // The Go agent resolves version from root_span.meta["version"] first, which carries
         // span-over-resource precedence. The span attribute ("span-v2") must win.
@@ -2478,7 +2511,7 @@ mod tests {
         let transform = transform_with_workload_provider(None);
         let trace = Trace::new(vec![make_test_span("svc", "op", "res")], TraceIngestInfo::Datadog);
 
-        let key = transform.build_payload_key(&trace, "", CONTAINER_VERSION);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
         assert_eq!(key.version, "container-v");
         assert_eq!(key.git_commit_sha, "container-sha");
         assert_eq!(key.image_tag, "container-image");
@@ -2502,7 +2535,7 @@ mod tests {
                 .unwrap_or_default();
             trace.payload.receiver = Some(Arc::new(receiver));
             transform
-                .build_payload_key(&trace, "", CONTAINER_VERSION)
+                .build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION)
                 .git_commit_sha
         };
 
@@ -2526,15 +2559,27 @@ mod tests {
         ]));
         let mut trace = Trace::new(vec![span], otlp);
         trace.payload.app_version = MetaString::from("payload-v");
-        let key = transform.build_payload_key(&trace, "", CONTAINER_VERSION);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
         assert_eq!(key.version, "payload-v");
         assert_eq!(key.git_commit_sha, "span-sha");
         assert_eq!(key.image_tag, "span-image");
 
         // The commit SHA set on the tracer payload wins over the root span's.
         trace.attributes = Arc::new(string_attributes(&[(TAG_GIT_COMMIT_SHA, "payload-sha")]));
-        let key = transform.build_payload_key(&trace, "", CONTAINER_VERSION);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
         assert_eq!(key.git_commit_sha, "payload-sha");
+
+        // Without a payload or root span SHA, the first other span that has one supplies it.
+        let root = make_test_span("svc", "op", "res");
+        let child = |span_id: u64, sha: &str| {
+            make_test_span("svc", "op", "res")
+                .with_span_id(span_id)
+                .with_parent_id(1)
+                .with_attributes(string_attributes(&[(TAG_GIT_COMMIT_SHA, sha)]))
+        };
+        let trace = Trace::new(vec![child(2, ""), child(3, "child-sha"), root], otlp);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
+        assert_eq!(key.git_commit_sha, "child-sha");
 
         // Empty trace values don't hide the container's tags.
         let span = make_test_span("svc", "op", "res").with_attributes(string_attributes(&[
@@ -2544,7 +2589,7 @@ mod tests {
         ]));
         let mut trace = Trace::new(vec![span], otlp);
         trace.attributes = Arc::new(string_attributes(&[(TAG_GIT_COMMIT_SHA, "")]));
-        let key = transform.build_payload_key(&trace, "", CONTAINER_VERSION);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
         assert_eq!(key.version, "container-v");
         assert_eq!(key.git_commit_sha, "container-sha");
         assert_eq!(key.image_tag, "container-image");
@@ -2580,7 +2625,12 @@ mod tests {
             let mut trace = Trace::new(vec![make_test_span("svc", "op", "res")], TraceIngestInfo::Datadog);
             trace.payload.env = MetaString::from(payload_env);
             transform
-                .build_payload_key(&trace, "", ContainerVersionData::default())
+                .build_payload_key(
+                    &trace,
+                    get_root_span(trace.spans()),
+                    "",
+                    ContainerVersionData::default(),
+                )
                 .env
                 .to_string()
         };
@@ -2628,7 +2678,7 @@ mod tests {
         };
         let hostname = |trace: &Trace| {
             transform
-                .build_payload_key(trace, "", ContainerVersionData::default())
+                .build_payload_key(trace, get_root_span(trace.spans()), "", ContainerVersionData::default())
                 .hostname
                 .to_string()
         };
@@ -2664,7 +2714,12 @@ mod tests {
                 receiver_sampling_rate: 1.0,
             },
         );
-        let key = transform.build_payload_key(&trace, "", ContainerVersionData::default());
+        let key = transform.build_payload_key(
+            &trace,
+            get_root_span(trace.spans()),
+            "",
+            ContainerVersionData::default(),
+        );
         assert_eq!(key.hostname.as_ref(), "agent-host");
     }
 
@@ -2703,7 +2758,12 @@ mod tests {
         )];
         trace.payload.receiver = Some(Arc::new(receiver));
 
-        let key = transform.build_payload_key(&trace, "", ContainerVersionData::default());
+        let key = transform.build_payload_key(
+            &trace,
+            get_root_span(trace.spans()),
+            "",
+            ContainerVersionData::default(),
+        );
 
         assert_eq!(key.version, "payload-version");
         assert_eq!(key.git_commit_sha, "payload-sha");
@@ -2886,6 +2946,68 @@ mod tests {
         let mut trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
         trace.payload.container_id = MetaString::from(container_id);
         transform.process_trace(&trace);
+    }
+
+    #[test]
+    fn legacy_otlp_container_tags_keep_stats_versions_separate_from_wire_tags() {
+        use crate::common::datadog::container_tags::test_util::ScriptedProvider;
+
+        for (legacy, buffered, expect_wire_tags, expected_version) in [
+            (false, false, true, "tagger"),
+            (true, false, false, "tagger"),
+            (true, true, true, "tagger"),
+        ] {
+            let provider = Arc::new(ScriptedProvider::default());
+            provider.set_tags("pod-fallback", &["version:tagger", "image_tag:1"]);
+            let (mut transform, at) = transform_waiting_for_container_tags(&provider);
+            if !buffered {
+                transform.waits_for_container_tags = false;
+                transform.tag_resolver =
+                    container_tags::resolver(Some(provider.clone()), None, &MetricsBuilder::default());
+            }
+            let span = make_top_level_span(at, 1, 100, 0, "svc", "resource", 0, None);
+            let mut trace = Trace::new(
+                vec![span],
+                TraceIngestInfo::Otlp {
+                    receiver_sampling_rate: 1.0,
+                },
+            );
+            trace.payload.container_id = "pod-fallback".into();
+            trace.payload.container_tags = Some(Arc::new(vec!["version:resource".into()]));
+            trace.payload.receiver = Some(Arc::new(ReceiverMetadata {
+                uses_legacy_otlp_container_tags: legacy,
+                ..ReceiverMetadata::new()
+            }));
+            transform.process_trace(&trace);
+            let mut stats = transform.flush_stats(false);
+            if buffered {
+                assert!(stats.is_empty());
+                assert!(transform.tag_resolver.has_pending());
+                provider.set_tags(
+                    "pod-fallback",
+                    &["version:refreshed", "image_tag:2", "kube_namespace:prod"],
+                );
+                stats = transform.retry_held_stats();
+                assert!(!transform.tag_resolver.has_pending());
+            }
+            let [stats] = stats.as_slice() else {
+                panic!("expected one stats payload: {stats:?}")
+            };
+            assert_eq!(stats.container_id(), "pod-fallback");
+            assert_eq!(stats.version(), expected_version);
+            assert_eq!(stats.image_tag(), "1");
+            assert_eq!(!stats.tags().is_empty(), expect_wire_tags);
+            if legacy {
+                assert_eq!(provider.last_cardinality(), Some(OriginTagCardinality::High));
+                assert_eq!(provider.lookups(), if buffered { 3 } else { 1 });
+                if buffered {
+                    assert_eq!(
+                        sorted_tags(stats),
+                        vec!["image_tag:2", "kube_namespace:prod", "version:refreshed"]
+                    );
+                }
+            }
+        }
     }
 
     #[test]

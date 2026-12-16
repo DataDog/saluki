@@ -49,6 +49,7 @@ use crate::common::datadog::{
     TAG_DECISION_MAKER, TAG_ORIGIN,
 };
 use crate::config::AgentEnv;
+use crate::transforms::ServiceRates;
 
 // Sampling priority constants (matching datadog-agent)
 /// The priority that the Agent reads as no priority at all (`PriorityNone`).
@@ -128,6 +129,9 @@ pub struct TraceSamplerConfiguration {
     /// configuration, the sampler uses its local setting.
     pub remote_sampling: TraceSamplingSubscription,
 
+    /// Where the priority sampler publishes its rates by service, which the trace intake answers tracers with.
+    pub service_rates: ServiceRates,
+
     /// Hostname the telemetry metrics carry, as the trace-agent's metrics carry the Agent's hostname.
     ///
     /// `None`, or an empty hostname, leaves the metrics without a host.
@@ -157,6 +161,7 @@ impl TraceSamplerConfiguration {
                 self.extra_sample_rate,
                 self.target_traces_per_second,
                 self.max_catalog_entries,
+                self.service_rates.clone(),
             ),
             no_priority_sampler: score_sampler::NoPrioritySampler::new(
                 self.target_traces_per_second,
@@ -225,7 +230,9 @@ impl MemoryBounds for TraceSamplerConfiguration {
             .with_map::<signature::ServiceSignature, signature::Signature>(
                 "priority sampler catalog entries",
                 catalog_capacity,
-            );
+            )
+            // Each cataloged service is published under its environment and possibly an empty one, plus the default.
+            .with_map::<String, (f64, bool)>("priority sampler published rates", 2 * catalog_capacity + 1);
 
         // Decision keys span the same (service, env) universe as the catalog, across a handful
         // of samplers. The window resets every ten seconds, so steady-state growth follows active
@@ -346,12 +353,6 @@ impl TraceSampler {
     fn process_buffer(&mut self, events: &mut EventsBuffer) {
         self.apply_remote_sampling();
         events.retain_events::<Trace, _>(|trace| self.process_trace(trace));
-    }
-
-    /// Find the root span index of a trace.
-    fn get_root_span_index(&self, trace: &Trace) -> Option<usize> {
-        // The shared root finder, so every consumer anchors metadata to identical root spans.
-        get_root_span_index(trace.spans())
     }
 
     /// Check for user-set sampling priority in trace
@@ -533,7 +534,7 @@ impl TraceSampler {
             return SamplerOutcome::new(false, PRIORITY_AUTO_DROP, "", None, sampler_name, false);
         }
 
-        let Some(root_span_idx) = self.get_root_span_index(trace) else {
+        let Some(root_span_idx) = get_root_span_index(trace.spans()) else {
             return SamplerOutcome::new(false, PRIORITY_AUTO_DROP, "", None, sampler_name, false);
         };
 
@@ -676,10 +677,20 @@ impl TraceSampler {
                 );
             }
 
-            // The OTLP rate decision is probabilistic: its keeps and its drops both record
-            // under the probabilistic sampler, never the no-priority bucket.
-            sampler_name = telemetry::SamplerName::Probabilistic;
-            if receiver_keeps {
+            // The receiver's decision is the chunk's priority, so the priority sampler counts the trace, and publishes
+            // a rate for its service, as the trace-agent's does for an OTLP chunk.
+            // The receiver marks only a keep with the probabilistic decision maker, so a drop records under the
+            // priority sampler, as in the trace-agent.
+            sampler_name = if receiver_keeps || Self::trace_chunk_contains_probability_sampling(trace) {
+                telemetry::SamplerName::Probabilistic
+            } else {
+                telemetry::SamplerName::Priority
+            };
+            let client_dropped_p0s_weight = trace.payload.receiver().client_dropped_p0s_weight;
+            if self
+                .priority_sampler
+                .sample(now, trace, root_span_idx, chunk_priority, client_dropped_p0s_weight)
+            {
                 return SamplerOutcome::new(
                     true,
                     chunk_priority,
@@ -972,6 +983,7 @@ pub(crate) fn sampler_configuration(agent_env: AgentEnv) -> TraceSamplerConfigur
         analyzed_rate_by_service: HashMap::new(),
         max_events_per_second: 0.0,
         remote_sampling: TraceSamplingSubscription::default(),
+        service_rates: ServiceRates::default(),
         default_hostname: None,
     }
 }
@@ -1007,7 +1019,13 @@ mod tests {
             probabilistic_sampler_enabled: true,
             probabilistic: probabilistic::ProbabilisticSampler::new(0, false),
             error_sampler: errors::ErrorsSampler::new(10.0, 1.0),
-            priority_sampler: priority_sampler::PrioritySampler::new(MetaString::from("agent-env"), 1.0, 10.0, 5000),
+            priority_sampler: priority_sampler::PrioritySampler::new(
+                MetaString::from("agent-env"),
+                1.0,
+                10.0,
+                5000,
+                ServiceRates::default(),
+            ),
             no_priority_sampler: score_sampler::NoPrioritySampler::new(10.0, 1.0),
             rare_sampler: rare_sampler::RareSampler::new(
                 false,
@@ -1151,7 +1169,7 @@ mod tests {
         let root = create_span_with_parent_and_service(1, 0, "svc", &[("_dd.origin", "lambda")]);
         let mut trace = create_test_trace(vec![child, root]);
 
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
         sampler.backfill_trace_metadata(&mut trace, root_idx);
 
         assert_eq!(trace.origin.as_ref(), "lambda");
@@ -1164,7 +1182,7 @@ mod tests {
         let child = create_span_with_parent_and_service(2, 1, "svc", &[("_dd.origin", "rum")]);
         let mut trace = create_test_trace(vec![root, child]);
 
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
         sampler.backfill_trace_metadata(&mut trace, root_idx);
 
         assert!(trace.origin.as_ref().is_empty());
@@ -1178,7 +1196,7 @@ mod tests {
         let late = create_span_with_parent_and_service(3, 1, "svc", &[("_dd.p.dm", "-9")]);
         let mut trace = create_test_trace(vec![root, early, late]);
 
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
         sampler.backfill_trace_metadata(&mut trace, root_idx);
 
         assert_eq!(
@@ -1368,6 +1386,42 @@ mod tests {
         }
     }
 
+    // In the trace-agent, the OTLP receiver's decision is the chunk's priority, which it hands to the priority sampler,
+    // so OTLP services take part in the rates it publishes.
+    #[test]
+    fn otlp_receiver_decisions_feed_the_priority_sampler() {
+        for trace_id in [OTLP_RECEIVER_KEPT_TRACE_ID, OTLP_RECEIVER_DROPPED_TRACE_ID] {
+            let mut sampler = TraceSampler {
+                probabilistic_sampler_enabled: false,
+                error_sampling_enabled: false,
+                ..create_test_sampler()
+            };
+            let mut trace =
+                create_otlp_test_trace(vec![create_test_span(1, 0)], OTLP_TEST_RECEIVER_SAMPLING_RATE, trace_id);
+
+            let outcome = sampler.run_samplers(&mut trace);
+
+            let kept = trace_id == OTLP_RECEIVER_KEPT_TRACE_ID;
+            assert_eq!(outcome.keep, kept);
+            // `_dd.p.dm:-9` marks only a kept chunk, so a drop records under the priority sampler.
+            let expected = if kept {
+                telemetry::SamplerName::Probabilistic
+            } else {
+                telemetry::SamplerName::Priority
+            };
+            assert_eq!(outcome.sampler, expected, "trace {trace_id}");
+            assert_eq!(
+                outcome.priority,
+                if kept { PRIORITY_AUTO_KEEP } else { PRIORITY_AUTO_DROP }
+            );
+            assert_eq!(
+                sampler.priority_sampler.test_total_seen_weight(),
+                1.0,
+                "trace {trace_id}"
+            );
+        }
+    }
+
     /// Builds an OTLP trace of unmarked spans for the rare sampler: a root and a child that enters another service.
     ///
     /// The receiver rate is 0, so the OTLP pre-sampling drops the trace unless the rare sampler keeps it.
@@ -1540,7 +1594,7 @@ mod tests {
         metrics.insert(SAMPLING_PRIORITY_METRIC_KEY.to_string(), 2.0);
         let span = create_test_span_with_metrics(1, metrics);
         let trace = create_test_trace(vec![span]);
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
 
         assert_eq!(sampler.get_user_priority(&trace, root_idx), Some(2));
 
@@ -1549,14 +1603,14 @@ mod tests {
         metrics.insert(SAMPLING_PRIORITY_METRIC_KEY.to_string(), -1.0);
         let span = create_test_span_with_metrics(1, metrics);
         let trace = create_test_trace(vec![span]);
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
 
         assert_eq!(sampler.get_user_priority(&trace, root_idx), Some(-1));
 
         // Test trace without user priority
         let span = create_test_span(1, 0);
         let trace = create_test_trace(vec![span]);
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
 
         assert_eq!(sampler.get_user_priority(&trace, root_idx), None);
     }
@@ -1576,7 +1630,7 @@ mod tests {
         let later_span = create_test_span_with_metrics(2, metrics_later).with_parent_id(1);
 
         let mut trace = create_test_trace(vec![root_span, later_span]);
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
 
         // Without trace-level priority, should get priority from root (0)
         assert_eq!(sampler.get_user_priority(&trace, root_idx), Some(0));
@@ -1591,7 +1645,7 @@ mod tests {
         let span_no_priority = create_test_span(3, 0);
         let mut trace_only_trace_level = create_test_trace(vec![span_no_priority]);
         trace_only_trace_level.priority = Some(1);
-        let root_idx = sampler.get_root_span_index(&trace_only_trace_level).unwrap();
+        let root_idx = get_root_span_index(trace_only_trace_level.spans()).unwrap();
 
         assert_eq!(sampler.get_user_priority(&trace_only_trace_level, root_idx), Some(1));
     }
@@ -1937,8 +1991,6 @@ mod tests {
 
     #[test]
     fn root_span_detection() {
-        let sampler = create_test_sampler();
-
         // Test 1: Root span with parent_id = 0 (common case)
         let root_span = DdSpan::new(
             MetaString::from("service"),
@@ -1964,7 +2016,7 @@ mod tests {
         );
         // Put root span second to test that we find it even when not first
         let trace = create_test_trace(vec![child_span.clone(), root_span.clone()]);
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
         assert_eq!(trace.spans()[root_idx].span_id(), 1);
 
         // Test 2: Orphaned span (parent not in trace)
@@ -1980,7 +2032,7 @@ mod tests {
             0,
         );
         let trace = create_test_trace(vec![orphan_span]);
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
         assert_eq!(trace.spans()[root_idx].span_id(), 3);
 
         // Test 3: Multiple root candidates: should return the last one found (index 1)
@@ -1988,7 +2040,7 @@ mod tests {
         let span2 = create_test_span(2, 0);
         let trace = create_test_trace(vec![span1, span2]);
         // Both have parent_id = 0, should return the last one found (span_id = 2)
-        let root_idx = sampler.get_root_span_index(&trace).unwrap();
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
         assert_eq!(trace.spans()[root_idx].span_id(), 2);
     }
 
@@ -2306,12 +2358,10 @@ mod tests {
         assert_eq!(priority, PRIORITY_AUTO_DROP);
     }
 
-    /// Rare sampler should catch OTLP traces without a sampling priority on their first occurrence,
-    /// matching the Go agent behavior: https://github.com/DataDog/datadog-agent/blob/main/pkg/trace/agent/agent.go#L1129-L1140
     #[test]
-    fn otlp_rate_decisions_record_under_the_probabilistic_sampler() {
-        // Keeps and drops from the OTLP rate decision both belong to the probabilistic sampler;
-        // the drop must not fall through to the no-priority bucket.
+    fn otlp_rate_drops_record_under_the_priority_sampler() {
+        // The drop is the chunk's priority, without the probabilistic decision maker, so it records under the
+        // priority sampler, as in the trace-agent, never under the no-priority bucket.
         let mut sampler = create_test_sampler();
         sampler.probabilistic_sampler_enabled = false;
         sampler.error_sampling_enabled = false;
@@ -2328,11 +2378,13 @@ mod tests {
 
         let decisions = sampler.telemetry.snapshot_decisions();
         let (key, counts) = decisions.iter().next().unwrap();
-        assert_eq!(key.sampler, telemetry::SamplerName::Probabilistic);
+        assert_eq!(key.sampler, telemetry::SamplerName::Priority);
         assert_eq!(counts.seen, 1);
         assert_eq!(counts.kept, 0);
     }
 
+    /// Rare sampler should catch OTLP traces without a sampling priority on their first occurrence,
+    /// matching the Go agent behavior: https://github.com/DataDog/datadog-agent/blob/main/pkg/trace/agent/agent.go#L1129-L1140
     #[test]
     fn rare_sampler_catches_otlp_no_priority_trace() {
         let mut sampler = create_sampler_with_rare_enabled();

@@ -43,6 +43,7 @@ struct GroupedStats {
     err_distribution: Option<Box<ApmDDSketch>>,
     peer_tags: Vec<MetaString>,
     additional_metric_tags: Vec<MetaString>,
+    allows_unbuffered_tag_lookup: bool,
 }
 
 impl GroupedStats {
@@ -57,6 +58,7 @@ impl GroupedStats {
             err_distribution: None,
             peer_tags: Vec::new(),
             additional_metric_tags: Vec::new(),
+            allows_unbuffered_tag_lookup: false,
         }
     }
 
@@ -146,7 +148,7 @@ impl RawBucket {
     /// only stores the hash as the key. This deduplicates keys across buckets.
     pub fn handle_span(
         &mut self, span: &StatSpan, weight: f64, origin: &str, payload_key: PayloadAggregationKey,
-        registry: &mut AggregationRegistry,
+        registry: &mut AggregationRegistry, allows_unbuffered_tag_lookup: bool,
     ) {
         if payload_key.env.is_empty() {
             error!("PayloadAggregationKey env should never be empty");
@@ -163,6 +165,8 @@ impl RawBucket {
             gs.additional_metric_tags = span.matching_additional_metric_tags.clone();
             gs
         });
+
+        gs.allows_unbuffered_tag_lookup |= allows_unbuffered_tag_lookup;
 
         if span.is_top_level {
             gs.top_level_hits += weight;
@@ -205,11 +209,13 @@ impl RawBucket {
             // Keys with zero references are automatically removed.
             registry.decrement(key_hash);
 
+            let allows_unbuffered_tag_lookup = gs.allows_unbuffered_tag_lookup;
             let grouped_stats = gs.export(bucket_agg_key);
 
-            let bucket = data
+            let (bucket, lookup) = data
                 .entry(payload_agg_key)
-                .or_insert_with(|| ClientStatsBucket::new(self.start, self.duration, Vec::new()));
+                .or_insert_with(|| (ClientStatsBucket::new(self.start, self.duration, Vec::new()), false));
+            *lookup |= allows_unbuffered_tag_lookup;
             bucket.stats_mut().push(grouped_stats);
         }
 
@@ -222,7 +228,7 @@ impl RawBucket {
 }
 
 pub struct ExportedBucket {
-    pub data: FastHashMap<PayloadAggregationKey, ClientStatsBucket>,
+    pub data: FastHashMap<PayloadAggregationKey, (ClientStatsBucket, bool)>,
     pub container_tags_by_id: FastHashMap<MetaString, TagSet>,
     pub process_tags_by_hash: PrehashedHashMap<u64, MetaString>,
 }

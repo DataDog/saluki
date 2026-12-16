@@ -14,7 +14,7 @@ use saluki_components::sources::{
     ApmConfiguration, InfoCacheObfuscation, InfoConfiguration, InfoJsonObfuscation, InfoObfuscation, InfoReplaceRule,
     InfoTagFilter, InfoTagFilters, TraceIntakeConfiguration, TracerFlareConfiguration,
 };
-use saluki_components::transforms::HistogramConfiguration;
+use saluki_components::transforms::{HistogramConfiguration, ServiceRates};
 use saluki_env::WorkloadProvider;
 use stringtheory::MetaString;
 
@@ -24,12 +24,13 @@ use super::{forwarder_configuration, trace_tag_replacer_configuration};
 const DEFAULT_SITE: &str = "datadoghq.com";
 
 /// Builds the source inputs with the effective listen host, the workload provider that finds a tracer's container, the
-/// API key tracer flares are sent with, and what `/info` reports.
+/// API key tracer flares are sent with, what `/info` reports, and the sampling rates the native intake sends back to
+/// tracers.
 pub(crate) fn apm_source_configuration(
     config: &SalukiConfiguration, containerized: bool,
     workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>, api_key: Live<String>,
     agent_client: Option<RemoteAgentClientConfiguration>, semantic_registry: SemanticRegistryProvider,
-    default_hostname: MetaString,
+    default_hostname: MetaString, service_rates: ServiceRates,
 ) -> ApmConfiguration {
     let apm = &config.domains.apm;
     let shared = &config.shared;
@@ -53,12 +54,14 @@ pub(crate) fn apm_source_configuration(
         validate_endpoint: validate_endpoint(&shared.endpoints),
         trace_intake: apm
             .native_trace_intake
-            .then(|| trace_intake_configuration(config, default_hostname)),
+            .then(|| trace_intake_configuration(config, default_hostname, service_rates)),
     }
 }
 
 /// Builds the native trace intake settings, with the receiver limits resolved as the trace-agent resolves them.
-fn trace_intake_configuration(config: &SalukiConfiguration, default_hostname: MetaString) -> TraceIntakeConfiguration {
+fn trace_intake_configuration(
+    config: &SalukiConfiguration, default_hostname: MetaString, service_rates: ServiceRates,
+) -> TraceIntakeConfiguration {
     let apm = &config.domains.apm;
     let parallelism = std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
     // The trace-agent sends its receiver histograms through DogStatsD, which summarizes them with these settings.
@@ -81,6 +84,7 @@ fn trace_intake_configuration(config: &SalukiConfiguration, default_hostname: Me
             .contains(&traces::ApmFeature::TooManyRequests),
         histogram,
         default_hostname,
+        service_rates,
     }
 }
 
@@ -241,6 +245,7 @@ mod tests {
             None,
             SemanticRegistryProvider::default(),
             MetaString::from_static("test-host"),
+            ServiceRates::default(),
         )
     }
 
@@ -262,6 +267,7 @@ mod tests {
             None,
             SemanticRegistryProvider::default(),
             MetaString::from_static("test-host"),
+            ServiceRates::default(),
         );
 
         assert_eq!(source.receiver_port, 9126);

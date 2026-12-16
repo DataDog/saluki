@@ -666,6 +666,7 @@ default values.
 | `skip_ssl_validation`                                           | Skip TLS cert validation                         |
 | `statsd_forward_host`                                           | UDP packet forwarding destination host           |
 | `telemetry.dogstatsd_origin`                                    | Per-origin processed metrics and context counts  |
+| `telemetry.offlinereporter.enabled`                             | Report DogStatsD offline time after a restart    |
 
 ### `additional_endpoints`
 
@@ -761,6 +762,8 @@ ADP recognizes these values:
   with the Agent's V1 logic.
 - `disable_receive_resource_spans_v2` converts OTLP spans the way the Agent's V1 receive path
   does.
+- `disable_otlp_container_tags_v2` keeps container-tag attributes on OTLP spans and uses
+  `k8s.pod.uid` when `container.id` is absent or empty. It affects only the V2 receive path.
 - `disable_otel_scope_convention` stops emitting the `otel.scope.*` tags on OTLP spans.
 - `429`: with the experimental native trace intake
   (`data_plane.experimental.apm.native_trace_intake`), a payload that waits longer than
@@ -1097,12 +1100,20 @@ longer controls the maximum number of concurrent requests per endpoint.
 
 The core Agent uses `forwarder_stop_timeout` as the shutdown grace period for the forwarder.
 
-ADP uses `forwarder_stop_timeout` together with `aggregator_stop_timeout` to configure its
-topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
+ADP uses `forwarder_stop_timeout` as the delivery grace of each endpoint of its Datadog
+forwarders. It starts when the endpoint's input closes. During the grace, the endpoint sends
+only payloads that wait for a first attempt, such as the final metrics flush. It does not retry
+failed payloads, and it does not wait for a backoff. When the grace elapses, the endpoint
+cancels its requests in flight and keeps their payloads in its retry queue. The retry queue is
+then persisted to disk if disk storage is enabled, unless the topology-wide timeout halts the
+forwarder first. A value of `0` gives no grace.
+
+ADP also uses `forwarder_stop_timeout` together with `aggregator_stop_timeout` to configure
+its topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
 `data_plane.stop_timeout` to override the combined timeout directly.
 
-Support is partial because ADP does not apply this timeout only to a forwarder component. It
-bounds graceful shutdown for the full Saluki topology.
+Support is partial because this timeout also bounds graceful shutdown for the full Saluki
+topology.
 
 ### `log_level`
 
@@ -1136,19 +1147,18 @@ handles natively, matching against the same content as the Agent. `exclude_trunc
 does nothing with them.
 
 Like the Agent, ADP only reads the rules when `logs_enabled` (or its deprecated spelling
-`log_enabled`) is `true`, and doesn't start when they're invalid. The rules can also be a
-string that holds a JSON array of rules, and an empty string means no rules. ADP differs in
-these ways:
+`log_enabled`) is `true`. When ADP builds its logs pipeline, invalid rules stop startup; an
+OTLP proxy-only topology doesn't build a logs pipeline. The rules can also be a string that
+holds a JSON array of rules, and an empty string means no rules. Patterns and placeholders
+follow Go's `regexp` syntax and expansion rules. ADP differs in these ways:
 
-- Patterns use the Rust `regex` crate rather than Go's `regexp` package. Their dialects
-  differ: for example, `\w`, `\d`, `\s`, and `\b` match Unicode characters in ADP, and only
-  ASCII characters in the Agent. A pattern that only Go accepts stops ADP from starting.
 - ADP doesn't check the patterns of `multi_line` rules, since it doesn't apply them. The Agent
   doesn't start when one of them is invalid.
-- Placeholders follow the `regex` crate's expansion rules, which differ from Go's for
-  unusual group references: `$01` and `${01}` refer to group 1 rather than expanding to
-  nothing, `${}` and `${ 1}` expand to nothing rather than being kept as they are, and `$é` is
-  kept as it is rather than expanding to nothing.
+- Unicode property and case-folding tables come from the Rust `regex` crate rather than Go's
+  standard library.
+- ADP limits the size of a pattern: its length to 1 MiB, its nesting depth to 250, where Go
+  allows 1000, and its compiled size to 10 MiB. A pattern that Go accepts can exceed these
+  limits, and then ADP doesn't start.
 - For OTLP logs, the Agent matches the rules against content that its JSON encoding escapes:
   `<` and `>`, for example, become `\u003c` and `\u003e`. ADP matches against the content as it
   is, so a pattern that relies on those escapes doesn't match in ADP.
@@ -1222,8 +1232,9 @@ ADP logs the OTLP metrics, logs, and traces it receives natively, at the level t
 The output stays off unless you set the key, and values are matched ignoring case. An unrecognized value
 leaves the output off and logs a warning. A configured `otlp_config.debug` section with no `verbosity`
 doesn't turn it on in ADP. ADP writes the output to its log at the `info` level, so a higher log level hides it.
-The format of the lines is ADP's own. `detailed` prints trace and span IDs as lists of numbers. Support is
-partial because of this format, and because ADP doesn't read the section's other settings, such as log sampling.
+The format of the lines is ADP's own. `detailed` prints trace and span IDs as hex, and prints a byte value as
+hex, or as its size when it's longer than 64 bytes. Support is partial because of this format, and because ADP
+doesn't read the section's other settings, such as log sampling.
 ADP doesn't honor this key for an OTLP signal that it proxies to the core Agent, because it doesn't decode that
 signal. Issue #3281 tracks this.
 
@@ -1305,6 +1316,25 @@ overflow. Each context keeps its original assignment until expiry, so an origin'
 while any of its contexts are counted in overflow; the total across all series is exact. An emptied group
 reports 0 briefly before its series is removed. This limit is separate from the DogStatsD source's
 per-origin processed-counter limit.
+
+### `telemetry.offlinereporter.enabled`
+
+When `telemetry.offlinereporter.enabled` is `true`, ADP reads the Unix time in
+`<run_path>/agent_data_plane_heartbeat` at startup. When its DogStatsD listeners accept traffic, ADP sends
+the time since that value, in seconds, as the gauge
+`datadog.agent.data_plane.dogstatsd.offline_duration_seconds` with ADP's hostname. ADP then writes the
+current time to the file, and again every `telemetry.offlinereporter.heartbeat_interval`. On the first run,
+when no previous value exists, ADP sends nothing.
+
+The core Agent writes its heartbeat from startup. ADP writes it only while DogStatsD accepts traffic, so a
+restart that fails before the listeners start doesn't shorten the next report.
+
+The core Agent does the same with `<run_path>/agent_heartbeat` and the gauge
+`datadog.agent.dogstatsd.offline_duration_seconds`. ADP uses its own file and metric name, so the two
+processes don't overwrite each other's heartbeat when they share `run_path`.
+
+ADP reports nothing when `run_path` is unset, when DogStatsD is disabled, or when the previous value is
+later than the current time.
 
 
 
@@ -1725,6 +1755,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `syslog_rfc`                                                                               | Use RFC-style syslog header                        |
 | `syslog_uri`                                                                               | Syslog destination URI                             |
 | `tags`                                                                                     | Global tags for EKS Fargate OTLP metrics           |
+| `telemetry.offlinereporter.heartbeat_interval`                                             | Heartbeat write interval for the offline reporter  |
 | `tls_handshake_timeout`                                                                    | HTTP TLS handshake timeout                         |
 | `use_proxy_for_cloud_metadata`                                                             | Proxy cloud metadata endpoints                     |
 | `use_v2_api.series`                                                                        | Send series via V2 protobuf endpoint               |
@@ -1993,6 +2024,17 @@ cannot obtain that PID from the socket.
 
 When neither `apm_config.env` nor `env` is set, the first `env:` entry in `tags`, then in
 `extra_tags`, supplies the trace environment.
+
+### `forwarder_stop_wait_for_inflight`
+
+When `true`, requests in flight when the forwarder's input closes can finish within the
+`forwarder_stop_timeout` delivery grace. When `false`, ADP cancels them at once and keeps their
+payloads in the retry queue. With a `forwarder_stop_timeout` of `0`, ADP cancels them at once
+in both cases.
+
+Unless this key is set, ADP uses `true`, while the core Agent default is `false`. With
+`false`, the shutdown cancels a final flush that is already in flight. The core Agent
+proposes the same default change in datadog-agent #59666.
 
 ### `hostname`
 
@@ -2286,6 +2328,11 @@ key logging. Protect the generated file as sensitive data.
 
 When neither `apm_config.env` nor `env` is set, the first `env:` entry in `tags`, then in
 `extra_tags`, supplies the trace environment.
+
+### `telemetry.offlinereporter.heartbeat_interval`
+
+ADP reads a Go duration, such as `5s`, or a bare integer count of nanoseconds, as the core Agent does. A
+value that can't be read counts as zero. A zero interval turns the offline reporter off, with a warning.
 
 ### `tls_handshake_timeout`
 
