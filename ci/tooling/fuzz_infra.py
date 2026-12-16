@@ -46,7 +46,7 @@ def upload_fuzz(
     directory,
     git_sha,
     fuzz_test,
-    team="agent-metric-pipelines",
+    team="agent-data-plane",
 ):
     """
     This builds and uploads fuzz targets to the internal fuzzing infrastructure.
