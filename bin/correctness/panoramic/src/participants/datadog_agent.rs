@@ -157,7 +157,8 @@ pub(super) const NOT_WINDOWS: &[Os] = &[Os::Linux, Os::Macos];
 /// The socket record the data-plane `sockets` script writes in the participant's log directory.
 pub(super) const ADP_SOCKETS_FILE: &str = "adp-sockets.txt";
 
-/// The s6 overlay, placed over the image's own services to record logs and diagnostics for the harness.
+/// The s6 overlay, placed over the image's own services to record logs and diagnostics for the harness. Each script is
+/// supervising.
 ///
 /// The scripts sit beside the image's own in `docker/`. No image is built with them.
 const S6_OVERLAY: [(&str, &str, &[u8]); 7] = [
