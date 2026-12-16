@@ -83,6 +83,9 @@ that copy, by the platform digests of the file. `ci/tooling/ci-agent-image.sh` p
 - `build-bundled-agent-adp-image` pushes an index of the `amd64` and `arm64` images to
   `registry.ddbuild.io/saluki/agent-nightly`, and builds on that index.
 
+The Agent CI doesn't keep every nightly forever. If it removes the copy of a pin, these builds fail with an unknown
+manifest. Update the pin to a newer nightly to fix it.
+
 Release candidates and stable releases come from `registry.datadoghq.com`, so CI uses their image unchanged. Local
 builds use the image of the file unchanged, so they pull a nightly from Docker Hub. [The `AGENT_NIGHTLY`
 pipeline](#the-agent_nightly-pipeline) uses its own floating image, which is on Docker Hub by default.
