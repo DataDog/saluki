@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    Fix how long the OTLP source remembers a cumulative series. Agent Data Plane now forgets a series exactly
+    ``otlp_config.metrics.delta_ttl`` seconds after its last accepted point, as the Datadog Agent does. Before, it could
+    remember a series for up to about twice that time. Also, a dropped out-of-order or duplicate point no longer keeps a
+    series alive.

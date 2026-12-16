@@ -13,7 +13,7 @@ use saluki_core::{
     components::{encoders::*, BuildContext},
     data_model::{
         event::{
-            metric::{Metric, MetricOrigin, MetricValues},
+            metric::{Histogram, Metric, MetricOrigin, MetricValues},
             EventType,
         },
         payload::{HttpPayload, Payload, PayloadMetadata, PayloadType},
@@ -26,6 +26,7 @@ use saluki_core::{
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use saluki_io::compression::{CompressionScheme, Compressor};
 use saluki_metrics::MetricsBuilder;
+use smallvec::SmallVec;
 use tokio::{
     io::AsyncWriteExt as _,
     select,
@@ -782,6 +783,7 @@ async fn run_request_builder(
     flush_timeout: Duration, log_payloads: bool,
 ) -> Result<(), GenericError> {
     let mut pending_flush = false;
+    let mut input_closed = false;
     let pending_flush_timeout = sleep(flush_timeout);
     tokio::pin!(pending_flush_timeout);
 
@@ -810,7 +812,14 @@ async fn run_request_builder(
 
     loop {
         select! {
-            Some(event_buffer) = events_rx.recv() => {
+            maybe_event_buffer = events_rx.recv(), if !input_closed => {
+                let Some(event_buffer) = maybe_event_buffer else {
+                    // Input has ended, so flush now rather than at the flush timeout.
+                    input_closed = true;
+                    pending_flush_timeout.as_mut().reset(tokio::time::Instant::now());
+                    continue;
+                };
+
                 for metric in event_buffer.into_events::<Metric>() {
 
                     if log_payloads {
@@ -840,12 +849,6 @@ async fn run_request_builder(
                         ),
                     };
                     let metric_point_count = metric.values().len();
-                    // Buffer before V2 encoding consumes the metric; roll back if V2 fails and is authoritative.
-                    if let Some(state) = maybe_v3_state.as_mut() {
-                        state.metrics.push(metric.clone());
-                        state.points += metric_point_count;
-                    }
-
                     // Attempt encoding the metric for V2 if configured.
                     //
                     // If the metric could not be encoded, remove its buffered V3 copy when this endpoint also requires
@@ -856,22 +859,26 @@ async fn run_request_builder(
                         }
                         MetricsEndpoint::Sketches => tag_sketches.then(MetricsPayloadInfo::v2_sketches),
                     };
-                    let _v2_flushed = if let Some(builder) = maybe_v2_builder {
+                    if let Some(builder) = maybe_v2_builder {
+                        if let Some(state) = maybe_v3_state.as_mut() {
+                            state.metrics.push(metric.clone());
+                            state.points += metric_point_count;
+                        }
                         let result = if endpoint == MetricsEndpoint::Sketches && sketch_shadow_state.is_enabled() {
                             sketch_shadow_state.encode(builder, metric, v3_sketch_flush_context, &mut payloads_tx).await?
                         } else {
                             encode_v2_metrics(builder, metric, &telemetry, &mut payloads_tx, v2_payload_info).await?
                         };
-                        if !result.encoded() && !matches!(endpoint_mode, MetricsEncoderMode::V3Enabled) {
+                        if !result && !matches!(endpoint_mode, MetricsEncoderMode::V3Enabled) {
                             if let Some(state) = maybe_v3_state.as_mut() {
                                 let _ = state.metrics.pop();
                                 state.points = state.points.saturating_sub(metric_point_count);
                             }
                         }
-                        result.flushed()
-                    } else {
-                        false
-                    };
+                    } else if let Some(state) = maybe_v3_state.as_mut() {
+                        state.metrics.push(metric);
+                        state.points += metric_point_count;
+                    }
 
                     let v3_payload_info = match endpoint {
                         MetricsEndpoint::SeriesV1 | MetricsEndpoint::SeriesV2 => {
@@ -1004,44 +1011,25 @@ async fn run_request_builder(
     Ok(())
 }
 
-struct EncodeResult {
-    encoded: bool,
-    flushed: bool,
-}
-
-impl EncodeResult {
-    pub const fn new(encoded: bool, flushed: bool) -> Self {
-        Self { encoded, flushed }
-    }
-
-    pub const fn encoded(&self) -> bool {
-        self.encoded
-    }
-
-    pub const fn flushed(&self) -> bool {
-        self.flushed
-    }
-}
-
 async fn encode_v2_metrics(
     request_builder: &mut RequestBuilder<v2::MetricsEndpointEncoder>, metric: Metric, telemetry: &ComponentTelemetry,
     payloads_tx: &mut mpsc::Sender<Payload>, payload_info: Option<MetricsPayloadInfo>,
-) -> Result<EncodeResult, GenericError> {
+) -> Result<bool, GenericError> {
     // Encode the metric. If we get it back, that means the current request is full, and we need to
     // flush it before we can try to encode the metric again... so we'll hold on to it in that case
     // before flushing and trying to encode it again.
     let metric_to_retry = match request_builder.encode(metric).await {
-        Ok(None) => return Ok(EncodeResult::new(true, false)),
+        Ok(None) => return Ok(true),
         Ok(Some(metric)) => metric,
         Err(RequestBuilderError::InvalidInput { input }) => {
             debug!(metric_name = %input.context().name(), "Dropping metric with no emittable values.");
             telemetry.events_dropped_encoder().increment(1);
-            return Ok(EncodeResult::new(false, false));
+            return Ok(false);
         }
         Err(e) => {
             error!(error = %e, "Failed to encode metric.");
             telemetry.events_dropped_encoder().increment(1);
-            return Ok(EncodeResult::new(false, false));
+            return Ok(false);
         }
     };
 
@@ -1051,14 +1039,14 @@ async fn encode_v2_metrics(
     // be possible to fail at this point, otherwise we would have already caught that the first
     // time.
     match request_builder.encode(metric_to_retry).await {
-        Ok(None) => Ok(EncodeResult::new(true, true)),
+        Ok(None) => Ok(true),
         Ok(Some(_)) => unreachable!(
             "failure to encode due to size should never occur after flush for metrics which aren't unencodable"
         ),
         Err(e) => {
             error!(error = %e, "Failed to encode metric.");
             telemetry.events_dropped_encoder().increment(1);
-            Ok(EncodeResult::new(false, true))
+            Ok(false)
         }
     }
 }
@@ -1095,7 +1083,7 @@ struct V3EncoderState<'a> {
     metrics: Vec<Metric>,
     points: usize,
     context: V3FlushContext<'a>,
-    ratio: V3CompressionRatio,
+    workspace: V3EncodingWorkspace,
 }
 
 impl<'a> V3EncoderState<'a> {
@@ -1104,7 +1092,23 @@ impl<'a> V3EncoderState<'a> {
             metrics: Vec::new(),
             points: 0,
             context,
+            workspace: V3EncodingWorkspace::default(),
+        }
+    }
+}
+
+struct V3EncodingWorkspace {
+    ratio: V3CompressionRatio,
+    writer: V3Writer,
+    promoted_tags_deduplicator: ReusableDeduplicator<str>,
+}
+
+impl Default for V3EncodingWorkspace {
+    fn default() -> Self {
+        Self {
             ratio: V3CompressionRatio::default(),
+            writer: V3Writer::new(),
+            promoted_tags_deduplicator: ReusableDeduplicator::new(),
         }
     }
 }
@@ -1146,18 +1150,18 @@ async fn encode_and_flush_v3_series_metrics(
     if state.metrics.is_empty() {
         return Ok(());
     }
-    let metrics_to_flush = std::mem::take(&mut state.metrics);
-
-    encode_and_flush_v3_payload_requests(
+    let result = encode_and_flush_v3_payload_requests(
         state.context.series_endpoint_uri,
-        &metrics_to_flush,
+        &state.metrics,
         state.context,
         "series",
-        &mut state.ratio,
+        &mut state.workspace,
         payloads_tx,
         payload_info,
     )
-    .await
+    .await;
+    state.metrics.clear();
+    result
 }
 
 async fn encode_and_flush_v3_sketch_metrics(
@@ -1167,18 +1171,18 @@ async fn encode_and_flush_v3_sketch_metrics(
     if state.metrics.is_empty() {
         return Ok(());
     }
-    let metrics_to_flush = std::mem::take(&mut state.metrics);
-
-    encode_and_flush_v3_payload_requests(
+    let result = encode_and_flush_v3_payload_requests(
         V3_SKETCHES_ENDPOINT_URI,
-        &metrics_to_flush,
+        &state.metrics,
         state.context,
         "sketches",
-        &mut state.ratio,
+        &mut state.workspace,
         payloads_tx,
         payload_info,
     )
-    .await
+    .await;
+    state.metrics.clear();
+    result
 }
 
 /// Smallest compression ratio used when translating the compressed size limit into an uncompressed byte target.
@@ -1248,10 +1252,9 @@ struct V3Batch {
 /// splitting, which is dominated by dictionary rebuilding on high-cardinality data
 fn build_v3_batch(
     metrics: &[Metric], idx: &mut usize, context: V3FlushContext<'_>, payload_kind: &'static str,
-    target_uncompressed_len: usize,
+    target_uncompressed_len: usize, workspace: &mut V3EncodingWorkspace,
 ) -> Option<V3Batch> {
-    let mut writer = V3Writer::new();
-    let mut tags_deduplicator = ReusableDeduplicator::new();
+    let writer = &mut workspace.writer;
     let additional_tags = context.endpoint_config.additional_tags();
     let mut data_point_count = 0usize;
     let mut cut_for_size = false;
@@ -1266,7 +1269,7 @@ fn build_v3_batch(
             continue;
         }
 
-        let metric_points = metric.values().len();
+        let metric_points = emittable_point_count(metric);
         if !context.payload_limits.point_count_fits(metric_points) {
             // This metric exceeds the point limit on its own, so it cannot fit in any payload.
             context.serializer_telemetry.record_item_too_big();
@@ -1302,7 +1305,12 @@ fn build_v3_batch(
             }
         }
 
-        write_metric_to_v3(&mut writer, metric, additional_tags, &mut tags_deduplicator);
+        write_metric_to_v3(
+            writer,
+            metric,
+            additional_tags,
+            &mut workspace.promoted_tags_deduplicator,
+        );
         data_point_count += metric_points;
         *idx += 1;
 
@@ -1328,7 +1336,7 @@ fn build_v3_batch(
         return None;
     }
 
-    match writer.finalize() {
+    match writer.finish() {
         Ok(encoded) => Some(V3Batch {
             encoded,
             event_count,
@@ -1348,20 +1356,25 @@ async fn create_v3_batch_request(
     ratio: &mut V3CompressionRatio,
 ) -> Option<V3PayloadRequest> {
     let V3Batch {
-        encoded,
+        mut encoded,
         event_count,
         data_point_count,
     } = batch;
 
-    let mut encoded_request =
-        match create_v3_request(endpoint_uri, encoded, context.endpoint_config.compression_scheme()).await {
-            Ok(request) => request,
-            Err(e) => {
-                error!(error = %e, payload_kind, events = event_count, "Failed to create V3 metrics request.");
-                context.record_dropped_metrics(event_count);
-                return None;
-            }
-        };
+    let encoded_request = match create_v3_request(
+        endpoint_uri,
+        &encoded.payload,
+        context.endpoint_config.compression_scheme(),
+    )
+    .await
+    {
+        Ok(request) => request,
+        Err(e) => {
+            error!(error = %e, payload_kind, events = event_count, "Failed to create V3 metrics request.");
+            context.record_dropped_metrics(event_count);
+            return None;
+        }
+    };
 
     // Feed the observation back even when the request is too big: an oversized batch is exactly the case where the
     // target needs correcting.
@@ -1374,13 +1387,16 @@ async fn create_v3_batch_request(
     // Per-column compressed sizes are measured only for requests we actually emit. Measuring them eagerly in
     // `create_v3_request` would compress every column of every oversized attempt that gets discarded, which is pure
     // waste.
-    if let Err(e) =
-        measure_v3_column_compressed_sizes(&mut encoded_request.stats, context.endpoint_config.compression_scheme())
-            .await
+    if let Err(e) = measure_v3_column_compressed_sizes(
+        &mut encoded.stats,
+        &encoded.payload,
+        context.endpoint_config.compression_scheme(),
+    )
+    .await
     {
         error!(error = %e, payload_kind, "Failed to measure V3 column compressed sizes.");
     } else {
-        record_v3_serializer_stats(context.serializer_telemetry, &encoded_request.stats);
+        record_v3_serializer_stats(context.serializer_telemetry, &encoded.stats);
     }
 
     Some(V3PayloadRequest {
@@ -1392,19 +1408,19 @@ async fn create_v3_batch_request(
 
 /// Re-encodes an oversized range as progressively smaller ranges until each one fits.
 ///
-/// This is the fallback for a batch that was sized against the byte target but still exceeded the real payload limits.
-/// It re-encodes and re-compresses at every level of splitting, so it is deliberately only reached when the target
-/// guessed wrong.
+/// The byte target is an estimate. Each split costs another encode and compression, so use this path only after
+/// a request attempt exceeds the endpoint limits.
 async fn split_and_encode_oversized_v3_range(
     endpoint_uri: &str, metrics: &[Metric], range: Range<usize>, context: V3FlushContext<'_>,
-    payload_kind: &'static str, ratio: &mut V3CompressionRatio,
+    payload_kind: &'static str, workspace: &mut V3EncodingWorkspace,
 ) -> Vec<V3PayloadRequest> {
     // `build_v3_batch` advances past metrics it drops. Preserve that decision when the accepted batch has to be
     // re-encoded: retrying the raw source range would otherwise resurrect those metrics.
     let accepted_metrics = metrics[range]
         .iter()
         .filter(|metric| {
-            metric_has_emittable_values(metric) && context.payload_limits.point_count_fits(metric.values().len())
+            metric_has_emittable_values(metric)
+                && context.payload_limits.point_count_fits(emittable_point_count(metric))
         })
         .collect::<Vec<_>>();
 
@@ -1419,12 +1435,20 @@ async fn split_and_encode_oversized_v3_range(
 
         let metrics_in_range = &accepted_metrics[range.clone()];
         let event_count = metrics_in_range.len();
-        let data_point_count = metrics_in_range.iter().map(|metric| metric.values().len()).sum();
+        let data_point_count = metrics_in_range
+            .iter()
+            .map(|metric| emittable_point_count(metric))
+            .sum();
 
-        let encoded = match encode_v3_metrics_batch(
-            metrics_in_range.iter().copied(),
-            context.endpoint_config.additional_tags(),
-        ) {
+        for metric in metrics_in_range {
+            write_metric_to_v3(
+                &mut workspace.writer,
+                metric,
+                context.endpoint_config.additional_tags(),
+                &mut workspace.promoted_tags_deduplicator,
+            );
+        }
+        let encoded = match workspace.writer.finish() {
             Ok(encoded) => encoded,
             Err(e) => {
                 error!(error = %e, payload_kind, events = event_count, "Failed to encode V3 metrics payload request.");
@@ -1438,7 +1462,9 @@ async fn split_and_encode_oversized_v3_range(
             data_point_count,
         };
 
-        if let Some(request) = create_v3_batch_request(endpoint_uri, batch, context, payload_kind, ratio).await {
+        if let Some(request) =
+            create_v3_batch_request(endpoint_uri, batch, context, payload_kind, &mut workspace.ratio).await
+        {
             requests.push(request);
             continue;
         }
@@ -1474,14 +1500,15 @@ async fn split_and_encode_oversized_v3_range(
 #[allow(clippy::too_many_arguments)]
 async fn encode_and_flush_v3_payload_requests(
     endpoint_uri: &str, metrics: &[Metric], context: V3FlushContext<'_>, payload_kind: &'static str,
-    ratio: &mut V3CompressionRatio, payloads_tx: &mut mpsc::Sender<Payload>, payload_info: Option<MetricsPayloadInfo>,
+    workspace: &mut V3EncodingWorkspace, payloads_tx: &mut mpsc::Sender<Payload>,
+    payload_info: Option<MetricsPayloadInfo>,
 ) -> Result<(), GenericError> {
     encode_v3_payload_requests(
         endpoint_uri,
         metrics,
         context,
         payload_kind,
-        ratio,
+        workspace,
         payloads_tx,
         payload_info,
         None,
@@ -1492,16 +1519,23 @@ async fn encode_and_flush_v3_payload_requests(
 #[allow(clippy::too_many_arguments)]
 async fn encode_v3_payload_requests(
     endpoint_uri: &str, metrics: &[Metric], context: V3FlushContext<'_>, payload_kind: &'static str,
-    ratio: &mut V3CompressionRatio, payloads_tx: &mut Sender<Payload>, payload_info: Option<MetricsPayloadInfo>,
+    workspace: &mut V3EncodingWorkspace, payloads_tx: &mut Sender<Payload>, payload_info: Option<MetricsPayloadInfo>,
     sampled_destinations: Option<Arc<[SketchShadowDestination]>>,
 ) -> Result<(), GenericError> {
     let mut shadow_requests = Vec::new();
-    let target_uncompressed_len = ratio.uncompressed_target(context.payload_limits);
+    let target_uncompressed_len = workspace.ratio.uncompressed_target(context.payload_limits);
     let mut idx = 0;
 
     while idx < metrics.len() {
         let batch_start = idx;
-        let Some(batch) = build_v3_batch(metrics, &mut idx, context, payload_kind, target_uncompressed_len) else {
+        let Some(batch) = build_v3_batch(
+            metrics,
+            &mut idx,
+            context,
+            payload_kind,
+            target_uncompressed_len,
+            workspace,
+        ) else {
             // `build_v3_batch` always consumes at least one metric when one is available, but guard against spinning
             // on a batch that somehow produced nothing.
             if idx == batch_start {
@@ -1515,23 +1549,23 @@ async fn encode_v3_payload_requests(
             continue;
         };
 
-        let requests = match create_v3_batch_request(endpoint_uri, batch, context, payload_kind, ratio).await {
-            Some(request) => vec![request],
-            // The batch we sized against the byte target still came out over the real limits, so fall back to
-            // re-encoding it as progressively smaller ranges. The target self-corrects from the ratio we record on
-            // every emitted payload, so this should be rare.
-            None => {
-                split_and_encode_oversized_v3_range(
-                    endpoint_uri,
-                    metrics,
-                    batch_start..idx,
-                    context,
-                    payload_kind,
-                    ratio,
-                )
-                .await
-            }
-        };
+        let requests =
+            match create_v3_batch_request(endpoint_uri, batch, context, payload_kind, &mut workspace.ratio).await {
+                Some(request) => vec![request],
+                // Split when the real request exceeds the limit despite sizing against the byte target. The target
+                // adjusts from the compression ratios of emitted payloads.
+                None => {
+                    split_and_encode_oversized_v3_range(
+                        endpoint_uri,
+                        metrics,
+                        batch_start..idx,
+                        context,
+                        payload_kind,
+                        workspace,
+                    )
+                    .await
+                }
+            };
 
         for payload_request in requests {
             if sampled_destinations.is_some() {
@@ -1584,7 +1618,7 @@ fn record_v3_serializer_stats(telemetry: &V3SerializerTelemetry, stats: &V3Encod
     telemetry.record_values_count(stats.value_encoding_stats);
 
     for column in &stats.columns {
-        let uncompressed_size = column.bytes.len() as u64;
+        let uncompressed_size = column.range.len() as u64;
         let compressed_size = column.compressed_len as u64;
         telemetry.record_column_size(column.field_number, uncompressed_size, compressed_size);
     }
@@ -1595,10 +1629,10 @@ fn record_v3_serializer_stats(telemetry: &V3SerializerTelemetry, stats: &V3Encod
 /// This is deliberately separate from building the request: it is only worth paying for columns belonging to a request
 /// that will actually be sent, since oversized requests are discarded and re-encoded as smaller ranges.
 async fn measure_v3_column_compressed_sizes(
-    stats: &mut V3EncoderStats, compression_scheme: CompressionScheme,
+    stats: &mut V3EncoderStats, payload: &[u8], compression_scheme: CompressionScheme,
 ) -> Result<(), GenericError> {
     for column in &mut stats.columns {
-        column.compressed_len = compressed_v3_len(&column.bytes, compression_scheme)
+        column.compressed_len = compressed_v3_len(&payload[column.range.clone()], compression_scheme)
             .await
             .error_context("Failed to measure V3 column compressed size.")?;
     }
@@ -1649,13 +1683,14 @@ async fn flush_payload(
 }
 
 // Encodes a batch of metrics to V3 columnar format.
+#[cfg(test)]
 fn encode_v3_metrics_batch<'a>(
     metrics: impl IntoIterator<Item = &'a Metric>, additional_tags: &SharedTagSet,
 ) -> Result<V3EncodedMetrics, GenericError> {
     let mut writer = V3Writer::new();
     let mut tags_deduplicator = ReusableDeduplicator::new();
 
-    for metric in metrics {
+    for metric in metrics.into_iter().filter(|metric| metric_has_emittable_values(metric)) {
         write_metric_to_v3(&mut writer, metric, additional_tags, &mut tags_deduplicator);
     }
 
@@ -1664,9 +1699,20 @@ fn encode_v3_metrics_batch<'a>(
         .map_err(|e| generic_error!("Failed to serialize V3 payload: {}", e))
 }
 
-/// Writes a single metric to the V3 writer.
+/// Returns `true` if the encoders can write `sketch` as a sketch point.
+///
+/// A sketch point needs a count or bins, and a finite summary. The wire formats have no way to leave out one summary
+/// field, and a zero in its place is a false value. So the encoders skip the whole point, as they skip a non-finite
+/// scalar point. The Agent writes a non-finite summary as it is.
 pub(super) fn sketch_has_emittable_values(sketch: &DDSketch) -> bool {
-    !sketch.is_empty() || !sketch.bins().is_empty()
+    let has_values = !sketch.is_empty() || !sketch.bins().is_empty();
+    let summary = [
+        sketch.stored_min(),
+        sketch.stored_max(),
+        sketch.stored_sum(),
+        sketch.stored_avg(),
+    ];
+    has_values && summary.into_iter().all(f64::is_finite)
 }
 
 pub(super) fn metric_has_emittable_values(metric: &Metric) -> bool {
@@ -1678,19 +1724,79 @@ pub(super) fn metric_has_emittable_values(metric: &Metric) -> bool {
         MetricValues::Distribution(sketches) => sketches
             .into_iter()
             .any(|(_, sketch)| sketch_has_emittable_values(sketch)),
-        MetricValues::Histogram(points) => points.into_iter().any(|(_, histogram)| !histogram.samples().is_empty()),
+        MetricValues::Histogram(points) => points
+            .into_iter()
+            .any(|(_, histogram)| histogram_has_emittable_values(histogram)),
     }
 }
 
+/// Returns the number of points of `metric` that the encoders write.
+pub(super) fn emittable_point_count(metric: &Metric) -> usize {
+    match metric.values() {
+        MetricValues::Counter(points) | MetricValues::Rate(points, _) | MetricValues::Gauge(points) => points
+            .into_iter()
+            .filter(|(_, value)| emittable_scalar_point(*value))
+            .count(),
+        MetricValues::Set(points) => points
+            .into_iter()
+            .filter(|(_, value)| emittable_scalar_point(*value))
+            .count(),
+        MetricValues::Distribution(sketches) => sketches
+            .into_iter()
+            .filter(|(_, sketch)| sketch_has_emittable_values(sketch))
+            .count(),
+        MetricValues::Histogram(points) => points
+            .into_iter()
+            .filter(|(_, histogram)| histogram_has_emittable_values(histogram))
+            .count(),
+    }
+}
+
+/// Converts `histogram` to the sketch that the encoders write for it.
+///
+/// Its samples are finite, but their sum can still overflow, so the sketch may not be emittable.
+pub(super) fn histogram_to_sketch(histogram: &Histogram) -> DDSketch {
+    let mut sketch = DDSketch::default();
+    for sample in histogram.samples() {
+        sketch.insert_n(sample.value.into_inner(), sample.weight.0 as u64);
+    }
+    sketch
+}
+
+/// Returns `sketch_has_emittable_values(&histogram_to_sketch(histogram))` without building the sketch.
+///
+/// This computes the sketch summary as `DDSketch::adjust_basic_stats` does, in the same order, so it gives the same
+/// non-finite results. The running average can overflow even when the sum does not: samples of `-1e308` and then
+/// `1e308` sum to zero, but the average steps by `(1e308 - -1e308) / 2`, which is infinite. Every sample adds at least
+/// one bin, so the sketch has values if the histogram has samples.
+fn histogram_has_emittable_values(histogram: &Histogram) -> bool {
+    let samples = histogram.samples();
+    let mut count = 0u64;
+    let mut min = f64::MAX;
+    let mut max = f64::MIN;
+    let mut sum = 0.0;
+    let mut avg = 0.0;
+    for sample in samples {
+        let v = sample.value.into_inner();
+        let n = sample.weight.0 as u64;
+        min = min.min(v);
+        max = max.max(v);
+        count += n;
+        sum += v * n as f64;
+        if n == 1 {
+            avg += (v - avg) / count as f64;
+        } else {
+            avg += (v - avg) * n as f64 / count as f64;
+        }
+    }
+    !samples.is_empty() && [min, max, sum, avg].into_iter().all(f64::is_finite)
+}
+
+/// Writes a single metric to the V3 writer.
 fn write_metric_to_v3(
     writer: &mut V3Writer, metric: &Metric, additional_tags: &SharedTagSet,
-    tags_deduplicator: &mut ReusableDeduplicator<str>,
+    promoted_tags_deduplicator: &mut ReusableDeduplicator<str>,
 ) {
-    if !metric_has_emittable_values(metric) {
-        debug!(metric_name = %metric.context().name(), "Dropping metric with no emittable values.");
-        return;
-    }
-
     let metric_type = match metric.values() {
         MetricValues::Counter(..) => V3MetricType::Count,
         MetricValues::Rate(..) => V3MetricType::Rate,
@@ -1699,42 +1805,41 @@ fn write_metric_to_v3(
     };
     let is_sketch = metric_type == V3MetricType::Sketch;
 
-    let mut builder = writer.write(metric_type, metric.context().name());
+    let context = metric.context();
+    let mut builder = writer.write(metric_type, context.name());
 
-    let all_tags = tags_deduplicator
-        .deduplicated(metric_tags(metric, additional_tags))
-        .filter(|tag| is_sketch || !is_v3_series_resource_tag(tag) && !is_v3_series_device_tag(tag));
-    builder.set_tags(all_tags);
+    let mut promoted_tags = SmallVec::<[(&str, bool); 4]>::new();
+    let tags = context
+        .tags()
+        .into_iter()
+        .map(|tag| (tag, false))
+        .chain(additional_tags.into_iter().map(|tag| (tag.as_str(), false)))
+        .chain(context.origin_tags().into_iter().map(|tag| (tag.as_str(), true)));
+    builder.set_unique_tags(tags.filter_map(|(tag, is_origin)| {
+        if !is_sketch && SeriesResources::is_reserved_tag(tag) {
+            promoted_tags.push((tag, is_origin));
+            None
+        } else {
+            Some(tag)
+        }
+    }));
 
-    // Resources - extract host and, for series, promoted resource tags.
-    let mut resources = Vec::new();
-    if let Some(host) = metric.context().host().filter(|host| !host.is_empty()) {
-        resources.push(("host", host));
-    }
-    if !is_sketch {
-        let mut device_resource = None;
-        let chained_tags = metric
-            .context()
-            .origin_tags()
-            .into_iter()
-            .map(Tag::as_str)
-            .chain(metric.context().tags())
-            .chain(additional_tags.into_iter().map(Tag::as_str));
-        for tag in tags_deduplicator.deduplicated(chained_tags) {
-            if let Some(device) = tag.strip_prefix("device:") {
-                device_resource = Some(device).filter(|device| !device.is_empty());
-            } else if let Some(resource) = tag.strip_prefix("dd.internal.resource:") {
-                if let Some((rtype, rname)) = resource.split_once(':') {
-                    if !rtype.is_empty() && !rname.is_empty() {
-                        resources.push((rtype, rname));
-                    }
-                }
-            }
+    let mut resources = if promoted_tags.is_empty() {
+        SmallVec::new()
+    } else {
+        // Tags use instrumented/additional/origin order, but resources give origin tags first position.
+        let (other, origin) = promoted_tags.split_at(promoted_tags.partition_point(|(_, is_origin)| !is_origin));
+        let tags = origin.iter().chain(other).map(|(tag, _)| *tag);
+        let SeriesResources {
+            device, mut resources, ..
+        } = SeriesResources::from_tags(tags, promoted_tags_deduplicator);
+        if let Some(device) = device {
+            resources.insert(0, ("device", device));
         }
-        if let Some(device) = device_resource {
-            let device_idx = usize::from(metric.context().host().is_some_and(|host| !host.is_empty()));
-            resources.insert(device_idx, ("device", device));
-        }
+        resources
+    };
+    if let Some(host) = context.host().filter(|host| !host.is_empty()) {
+        resources.insert(0, ("host", host));
     }
     builder.set_resources(&resources);
 
@@ -1818,12 +1923,8 @@ fn write_metric_to_v3(
         MetricValues::Histogram(histograms) => {
             for (ts, histogram) in histograms {
                 let timestamp = ts.map(|t| t.get() as i64).unwrap_or(0);
-                // Convert histogram to DDSketch
-                let mut sketch = DDSketch::default();
-                for sample in histogram.samples() {
-                    sketch.insert_n(sample.value.into_inner(), sample.weight.0 as u64);
-                }
-                if !sketch.is_empty() {
+                let sketch = histogram_to_sketch(histogram);
+                if sketch_has_emittable_values(&sketch) {
                     let bin_keys: Vec<i32> = sketch.bins().iter().map(|b| b.key()).collect();
                     let bin_counts: Vec<u32> = sketch.bins().iter().map(|b| b.count()).collect();
                     builder.add_sketch(
@@ -1848,19 +1949,121 @@ fn emittable_scalar_point(point: f64) -> bool {
     point.is_finite()
 }
 
-/// Returns `true` if `tag` is a `device:<value>` tag.
-///
-/// V3 series promote this tag to a `device` resource and remove it from the tag list. An empty value adds no resource.
-fn is_v3_series_device_tag(tag: &str) -> bool {
-    tag.strip_prefix("device:").is_some()
+/// The meaning of one tag for the resources of a series.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SeriesTagKind<'a> {
+    /// A tag that the series keeps in its tag list.
+    Plain,
+
+    /// A `device:<value>` tag. The value can be empty.
+    Device(&'a str),
+
+    /// A `dd.internal.resource:<type>:<name>` tag, with its type and name.
+    ///
+    /// `None` is a tag whose value has no `:`, an empty type, or an empty name. The encoders remove the tag and add no
+    /// resource.
+    Resource(Option<(&'a str, &'a str)>),
 }
 
-/// Returns `true` if `tag` is a `dd.internal.resource:<value>` tag.
+impl<'a> SeriesTagKind<'a> {
+    /// Classifies `tag` for the resources of a series.
+    ///
+    /// The prefixes are case-sensitive. A resource value splits at its first `:`, so the name of a resource can contain
+    /// `:`. A bare `device` or `dd.internal.resource` tag has no `:` after its name, so it is a `Plain` tag.
+    fn from_tag(tag: &'a str) -> Self {
+        if let Some(device) = tag.strip_prefix("device:") {
+            Self::Device(device)
+        } else if let Some(resource) = tag.strip_prefix("dd.internal.resource:") {
+            Self::Resource(
+                resource
+                    .split_once(':')
+                    .filter(|(resource_type, resource_name)| !resource_type.is_empty() && !resource_name.is_empty()),
+            )
+        } else {
+            Self::Plain
+        }
+    }
+}
+
+/// The resources of a series that come from its tags.
 ///
-/// V3 series promote this tag to a resource and remove it from the tag list. A value without both a type and a name
-/// adds no resource.
-fn is_v3_series_resource_tag(tag: &str) -> bool {
-    tag.strip_prefix("dd.internal.resource:").is_some()
+/// Series encoders remove reserved tags from the tag list, even if a tag adds no resource. Sketches keep every tag
+/// and have no resources other than the host.
+#[derive(Debug, Default, Eq, PartialEq)]
+struct SeriesResources<'a> {
+    /// The value of the last `device:` tag, or `None` if there is no such tag or its value is empty.
+    device: Option<&'a str>,
+
+    /// The type and name of each valid `dd.internal.resource:` tag, in tag order.
+    resources: SmallVec<[(&'a str, &'a str); 4]>,
+
+    /// `false` when no tag is a `device:` or `dd.internal.resource:` tag, so every tag stays.
+    ///
+    /// This is separate from `device` and `resources` because a malformed `dd.internal.resource:` tag adds no resource
+    /// but still leaves the tag list.
+    removes_tags: bool,
+}
+
+impl<'a> SeriesResources<'a> {
+    /// Reads the resources of a series from the tags of `metric` and from `additional_tags`.
+    ///
+    /// This method reads the origin tags of the context, then the instrumented tags, then `additional_tags`. A `device:`
+    /// tag replaces the value of each earlier one, so the last one wins. The Agent also reads the origin tags before the
+    /// tags of the metric.
+    ///
+    /// This method reads the tags through `tags_deduplicator`, which removes duplicate tags. The Agent keeps duplicates.
+    /// Thus, `device:a`, `device:b`, `device:a` gives `b`, not `a`. Two copies of one `dd.internal.resource:` tag give
+    /// one resource, not two.
+    fn from_metric(
+        metric: &'a Metric, additional_tags: &'a SharedTagSet, tags_deduplicator: &mut ReusableDeduplicator<str>,
+    ) -> Self {
+        let tags = || {
+            metric
+                .context()
+                .origin_tags()
+                .into_iter()
+                .map(Tag::as_str)
+                .chain(metric.context().tags())
+                .chain(additional_tags.into_iter().map(Tag::as_str))
+        };
+
+        // Most series have no `device:` or `dd.internal.resource:` tag. This check skips the deduplicator, which hashes
+        // each tag.
+        if !tags().any(Self::is_reserved_tag) {
+            return Self::default();
+        }
+
+        Self::from_tags(tags().filter(|tag| Self::is_reserved_tag(tag)), tags_deduplicator)
+    }
+
+    /// Reads resources from tags in precedence order. At least one tag must be reserved.
+    fn from_tags(tags: impl Iterator<Item = &'a str>, tags_deduplicator: &mut ReusableDeduplicator<str>) -> Self {
+        let mut device = None;
+        let mut resources = SmallVec::new();
+        for tag in tags_deduplicator.deduplicated(tags) {
+            match SeriesTagKind::from_tag(tag) {
+                SeriesTagKind::Plain | SeriesTagKind::Resource(None) => {}
+                SeriesTagKind::Device(value) => device = Some(value),
+                SeriesTagKind::Resource(Some(resource)) => resources.push(resource),
+            }
+        }
+
+        Self {
+            device: device.filter(|device| !device.is_empty()),
+            resources,
+            removes_tags: true,
+        }
+    }
+
+    /// Returns `true` if the series keeps `tag` in its tag list.
+    fn keeps_tag(&self, tag: &str) -> bool {
+        !self.removes_tags || !Self::is_reserved_tag(tag)
+    }
+
+    /// Returns `true` if a series removes `tag` from its tag list.
+    fn is_reserved_tag(tag: &str) -> bool {
+        !matches!(SeriesTagKind::from_tag(tag), SeriesTagKind::Plain)
+    }
 }
 
 /// Returns every tag of `metric` for the series and sketch encoders, in chain order.
@@ -1879,7 +2082,7 @@ fn metric_tags<'a>(metric: &'a Metric, additional_tags: &'a SharedTagSet) -> imp
 
 /// Creates a V3 HTTP request from encoded payload data.
 async fn create_v3_request(
-    endpoint_uri: &str, encoded: V3EncodedMetrics, compression_scheme: CompressionScheme,
+    endpoint_uri: &str, payload: &[u8], compression_scheme: CompressionScheme,
 ) -> Result<V3EncodedRequest, GenericError> {
     // Keep the wire payload as one continuous compressed stream. Per-column compressed sizes are measured
     // independently for telemetry.
@@ -1887,12 +2090,12 @@ async fn create_v3_request(
     let header_len = {
         let mut header_writer = CodedOutputStream::bytes(&mut header_buf);
         header_writer.write_tag(3, WireType::LengthDelimited)?;
-        header_writer.write_uint64_no_tag(encoded.payload.len() as u64)?;
+        header_writer.write_uint64_no_tag(payload.len() as u64)?;
         header_writer.flush()?;
         header_writer.total_bytes_written() as usize
     };
 
-    let uncompressed_len = header_len + encoded.payload.len();
+    let uncompressed_len = header_len + payload.len();
 
     let buffer = ChunkedBytesBuffer::new(RB_BUFFER_CHUNK_SIZE);
     let mut compressor = Compressor::from_scheme(compression_scheme, buffer);
@@ -1901,7 +2104,7 @@ async fn create_v3_request(
         .await
         .error_context("Failed to compress V3 payload.")?;
     compressor
-        .write_all(&encoded.payload)
+        .write_all(payload)
         .await
         .error_context("Failed to compress V3 payload.")?;
     compressor
@@ -1933,7 +2136,6 @@ async fn create_v3_request(
         request,
         compressed_len,
         uncompressed_len,
-        stats: encoded.stats,
     })
 }
 
@@ -1948,15 +2150,15 @@ fn content_encoding_for_scheme(compression_scheme: CompressionScheme) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, io::Cursor};
+    use std::{collections::HashMap, io::Cursor, num::NonZeroU64};
 
     use bytes::Bytes;
-    use datadog_protos::metrics::v3::MetricData as V3MetricData;
+    use datadog_protos::metrics::{v3::MetricData as V3MetricData, SketchPayload};
     use protobuf::Message as _;
     use saluki_core::components::test_util::TestComponentDriver;
     use saluki_core::data_model::{
         event::{
-            metric::{context::Context, MetricMetadata},
+            metric::{context::Context, MetricMetadata, SampleRate},
             Event,
         },
         payload::Payload,
@@ -1971,6 +2173,24 @@ mod tests {
         config::OpwMetricsSettings,
         test_util::{datadog_metrics_configuration, decompressed_bodies, default_series_config, incompressible_string},
     };
+
+    #[tokio::test]
+    async fn input_close_flushes_without_waiting_for_the_flush_timeout() {
+        let mut config = datadog_metrics_configuration();
+        config.flush_timeout = Duration::from_secs(60);
+        let (control, mut output) = TestComponentDriver::encoder(config).await.unwrap();
+        control
+            .send_events([Event::Metric(Metric::counter("final.flush", 1.0))])
+            .await;
+
+        let (result, payloads) = timeout(Duration::from_secs(5), async {
+            tokio::join!(control.shutdown(), output.collect())
+        })
+        .await
+        .expect("encoder should flush as soon as its input ends");
+        result.expect("encoder should stop cleanly");
+        assert_eq!(payloads.len(), 1);
+    }
 
     /// Returns a catalog built from the endpoints of `config`, the way the topology builds the one it shares.
     fn catalog_for(config: &DatadogMetricsConfiguration) -> Arc<RoutingTargetCatalog> {
@@ -2267,7 +2487,7 @@ mod tests {
         sketch.set_min(40.0);
         sketch.set_max(45.0);
         sketch.set_sum(123.0);
-        sketch.set_avg(f64::NAN);
+        sketch.set_avg(0.0);
 
         let metric = Metric::from_parts(
             Context::from_static_parts("zero.count.distribution", &[]),
@@ -2300,9 +2520,13 @@ mod tests {
     #[tokio::test]
     async fn create_v3_request_uses_configured_endpoint_uri() {
         let encoded = V3Writer::new().finalize().expect("empty V3 payload should encode");
-        let request = create_v3_request("/api/intake/metrics/custom/series", encoded, CompressionScheme::noop())
-            .await
-            .expect("request should be created");
+        let request = create_v3_request(
+            "/api/intake/metrics/custom/series",
+            &encoded.payload,
+            CompressionScheme::noop(),
+        )
+        .await
+        .expect("request should be created");
 
         assert_eq!("/api/intake/metrics/custom/series", request.request.uri());
     }
@@ -2310,18 +2534,19 @@ mod tests {
     #[tokio::test]
     async fn create_v3_request_uses_single_stream_body_and_column_telemetry() {
         let metrics = vec![Metric::counter("v3.single.stream", 42.0)];
-        let encoded = encode_v3_metrics_batch(&metrics, &SharedTagSet::default()).expect("metrics should encode to V3");
+        let mut encoded =
+            encode_v3_metrics_batch(&metrics, &SharedTagSet::default()).expect("metrics should encode to V3");
         let expected_payload = encoded.payload.clone();
 
-        let mut request = create_v3_request(METRICS_SERIES_V3_PATH, encoded, CompressionScheme::noop())
+        let request = create_v3_request(METRICS_SERIES_V3_PATH, &encoded.payload, CompressionScheme::noop())
             .await
             .expect("request should be created");
-        measure_v3_column_compressed_sizes(&mut request.stats, CompressionScheme::noop())
+        measure_v3_column_compressed_sizes(&mut encoded.stats, &encoded.payload, CompressionScheme::noop())
             .await
             .expect("column compressed sizes should be measured");
 
-        for column in &request.stats.columns {
-            assert_eq!(column.compressed_len, column.bytes.len());
+        for column in &encoded.stats.columns {
+            assert_eq!(column.compressed_len, column.range.len());
         }
 
         let mut expected_body = Vec::new();
@@ -2339,20 +2564,28 @@ mod tests {
     #[tokio::test]
     async fn create_v3_request_zstd_body_decodes_to_metric_payload() {
         let metrics = vec![Metric::counter("v3.single.stream.zstd", 42.0)];
-        let encoded = encode_v3_metrics_batch(&metrics, &SharedTagSet::default()).expect("metrics should encode to V3");
+        let mut encoded =
+            encode_v3_metrics_batch(&metrics, &SharedTagSet::default()).expect("metrics should encode to V3");
         let expected_payload = encoded.payload.clone();
 
-        let mut request = create_v3_request(METRICS_SERIES_V3_PATH, encoded, CompressionScheme::zstd_default())
-            .await
-            .expect("request should be created");
-        measure_v3_column_compressed_sizes(&mut request.stats, CompressionScheme::zstd_default())
+        let request = create_v3_request(
+            METRICS_SERIES_V3_PATH,
+            &encoded.payload,
+            CompressionScheme::zstd_default(),
+        )
+        .await
+        .expect("request should be created");
+        measure_v3_column_compressed_sizes(&mut encoded.stats, &encoded.payload, CompressionScheme::zstd_default())
             .await
             .expect("column compressed sizes should be measured");
 
-        for column in &request.stats.columns {
-            let expected_compressed_len = compressed_v3_len(&column.bytes, CompressionScheme::zstd_default())
-                .await
-                .expect("column compressed size should be measured");
+        for column in &encoded.stats.columns {
+            let expected_compressed_len = compressed_v3_len(
+                &encoded.payload[column.range.clone()],
+                CompressionScheme::zstd_default(),
+            )
+            .await
+            .expect("column compressed size should be measured");
             assert_eq!(column.compressed_len, expected_compressed_len);
         }
 
@@ -2404,7 +2637,7 @@ mod tests {
                 .columns
                 .iter()
                 .find(|column| column.field_number == field_number)
-                .map(|column| column.bytes.as_slice())
+                .map(|column| &encoded.payload[column.range.clone()])
         };
 
         assert_eq!(column(NUM_POINTS_FIELD_NUMBER), Some(&[2, 2, 1, 1][..]));
@@ -2441,6 +2674,184 @@ mod tests {
         }
     }
 
+    /// A sketch of two observations of 1.0, with a finite summary.
+    fn finite_sketch() -> DDSketch {
+        let mut sketch = DDSketch::default();
+        sketch.insert_n(1.0, 2);
+        sketch
+    }
+
+    /// Each sketch of two observations whose summary has one non-finite field, and the name of that field.
+    fn non_finite_summary_sketches() -> Vec<(String, DDSketch)> {
+        let mut sketches = Vec::new();
+        for field in ["min", "max", "sum", "avg"] {
+            for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                let mut sketch = finite_sketch();
+                match field {
+                    "min" => sketch.set_min(value),
+                    "max" => sketch.set_max(value),
+                    "sum" => sketch.set_sum(value),
+                    _ => sketch.set_avg(value),
+                }
+                sketches.push((format!("{field} {value}"), sketch));
+            }
+        }
+        sketches
+    }
+
+    /// A distribution of `sketches`, stamped in order starting at 1.
+    fn distribution(context: &Context, sketches: Vec<DDSketch>) -> Metric {
+        let points = (1..).zip(sketches).map(|(ts, sketch)| (NonZeroU64::new(ts), sketch));
+        Metric::from_parts(
+            context.clone(),
+            MetricValues::Distribution(points.collect()),
+            MetricMetadata::default(),
+        )
+    }
+
+    #[test]
+    fn a_sketch_is_emittable_with_values_and_a_finite_summary() {
+        assert!(sketch_has_emittable_values(&finite_sketch()));
+        assert!(!sketch_has_emittable_values(&DDSketch::default()));
+
+        // A count of zero with bins and a zero summary stays emittable.
+        let mut zero_count = finite_sketch();
+        zero_count.set_count(0);
+        zero_count.set_sum(0.0);
+        zero_count.set_avg(0.0);
+        zero_count.set_min(0.0);
+        zero_count.set_max(0.0);
+        assert!(sketch_has_emittable_values(&zero_count));
+
+        for (field, sketch) in non_finite_summary_sketches() {
+            assert!(!sketch_has_emittable_values(&sketch), "{field}");
+        }
+    }
+
+    // The Agent writes the summary of a sketch as it is, so it sends a NaN or an infinite minimum, maximum or sum. ADP
+    // skips the sketch point instead, as it skips a non-finite scalar point.
+    // https://github.com/DataDog/datadog-agent/blob/256236cec94fa81bcb902de3e559f3c33b094db8/pkg/serializer/internal/metrics/iterable_series_v3.go#L594-L658
+    #[test]
+    fn v3_skips_a_sketch_point_with_a_non_finite_summary() {
+        let context = Context::from_static_parts("v3.sketch.summary", &[]);
+        for (field, sketch) in non_finite_summary_sketches() {
+            let metric = distribution(&context, vec![finite_sketch(), sketch]);
+            let encoded =
+                encode_v3_metrics_batch(&[metric], &SharedTagSet::default()).expect("sketch should encode to V3");
+            let metric_data = V3MetricData::parse_from_bytes(&encoded.payload).expect("V3 metric data should decode");
+
+            assert_eq!(metric_data.numPoints, vec![1], "{field}");
+            assert_eq!(metric_data.timestamps, vec![1], "{field}");
+            assert_eq!(metric_data.sketchNumBins, vec![1], "{field}");
+        }
+    }
+
+    // A distribution of only sketch points with a non-finite summary is not written, and the finite distribution of
+    // the same context is, whatever the order.
+    #[test]
+    fn v3_drops_a_distribution_of_only_non_finite_summaries_and_writes_a_finite_one_of_the_same_context() {
+        let context = Context::from_static_parts("v3.sketch.summary", &[]);
+        let non_finite = distribution(
+            &context,
+            non_finite_summary_sketches()
+                .into_iter()
+                .map(|(_, sketch)| sketch)
+                .collect(),
+        );
+        let finite = distribution(&context, vec![finite_sketch()]);
+
+        for metrics in [[non_finite.clone(), finite.clone()], [finite, non_finite]] {
+            let encoded =
+                encode_v3_metrics_batch(&metrics, &SharedTagSet::default()).expect("sketches should encode to V3");
+            let metric_data = V3MetricData::parse_from_bytes(&encoded.payload).expect("V3 metric data should decode");
+
+            assert_eq!(metric_data.types.len(), 1);
+            assert_eq!(metric_data.numPoints, vec![1]);
+            assert_eq!(metric_data.sketchNumBins, vec![1]);
+        }
+    }
+
+    /// A histogram of two samples of `value`.
+    fn histogram_of(value: f64) -> Histogram {
+        let mut histogram = Histogram::default();
+        histogram.insert(value, SampleRate::unsampled());
+        histogram.insert(value, SampleRate::unsampled());
+        histogram
+    }
+
+    /// A histogram metric of `histograms`, stamped in order starting at 1.
+    fn histogram_metric(context: &Context, histograms: Vec<Histogram>) -> Metric {
+        let points = (1..)
+            .zip(histograms)
+            .map(|(ts, histogram)| (NonZeroU64::new(ts), histogram));
+        Metric::from_parts(
+            context.clone(),
+            MetricValues::Histogram(points.collect()),
+            MetricMetadata::default(),
+        )
+    }
+
+    // The samples of a histogram are finite, but their sum can overflow. A histogram whose every point overflows has no
+    // sketch point to write, so it is not written, and the finite histogram of the same context is, whatever the order.
+    #[test]
+    fn v3_drops_a_histogram_whose_every_sum_overflows_and_writes_a_finite_one_of_the_same_context() {
+        let context = Context::from_static_parts("v3.histogram.overflow", &[]);
+        let overflowing = histogram_metric(&context, vec![histogram_of(f64::MAX), histogram_of(f64::MAX)]);
+        let finite = histogram_metric(&context, vec![histogram_of(1.0)]);
+        assert!(!metric_has_emittable_values(&overflowing));
+
+        for metrics in [[overflowing.clone(), finite.clone()], [finite, overflowing]] {
+            let encoded =
+                encode_v3_metrics_batch(&metrics, &SharedTagSet::default()).expect("histograms should encode to V3");
+            let metric_data = V3MetricData::parse_from_bytes(&encoded.payload).expect("V3 metric data should decode");
+
+            assert_eq!(metric_data.types.len(), 1);
+            assert_eq!(metric_data.numPoints, vec![1]);
+        }
+    }
+
+    // The admission check of a histogram computes the summary of the sketch that the histogram converts to, without
+    // building the sketch, so it has to give the same answer as the sketch.
+    #[test]
+    fn a_histogram_is_emittable_exactly_when_its_sketch_is() {
+        let cases = [
+            ("empty", &[][..], false),
+            ("all finite", &[(-5.0, 1.0), (2.0, 1.0), (5.0, 1.0)][..], true),
+            ("all finite with weights", &[(1.0, 3.0), (2.0, 5.0)][..], true),
+            ("overflowing sum", &[(f64::MAX, 1.0), (f64::MAX, 1.0)][..], false),
+            ("overflowing weighted sum", &[(f64::MAX, 2.0)][..], false),
+            ("overflowing running average", &[(-1e308, 1.0), (1e308, 1.0)][..], false),
+            ("large finite samples", &[(1e308, 1.0), (-1e307, 1.0)][..], true),
+            ("weight under one", &[(1.0, 0.5)][..], false),
+        ];
+
+        for (name, samples, emittable) in cases {
+            let histogram = Histogram::from_weighted_samples(samples.iter().copied(), 1.0, true);
+            let sketch = histogram_to_sketch(&histogram);
+            assert_eq!(sketch_has_emittable_values(&sketch), emittable, "{name}");
+            assert_eq!(histogram_has_emittable_values(&histogram), emittable, "{name}");
+        }
+
+        // The running average overflows even though the sum does not.
+        let histogram = Histogram::from_weighted_samples([(-1e308, 1.0), (1e308, 1.0)], 1.0, false);
+        let sketch = histogram_to_sketch(&histogram);
+        assert_eq!(sketch.stored_sum(), 0.0);
+        assert_eq!(sketch.stored_avg(), f64::INFINITY);
+    }
+
+    #[test]
+    fn the_point_count_of_a_metric_leaves_out_skipped_points() {
+        let context = Context::from_static_parts("point.count", &[]);
+        let (_, non_finite) = non_finite_summary_sketches().remove(0);
+        let mixed_distribution = distribution(&context, vec![finite_sketch(), non_finite]);
+        let mixed_histogram = histogram_metric(&context, vec![histogram_of(f64::MAX), histogram_of(1.0)]);
+        let mixed_gauge = Metric::gauge(context.clone(), [(1u64, 1.0), (2u64, f64::NAN), (3u64, 2.0)]);
+
+        assert_eq!(emittable_point_count(&mixed_distribution), 1);
+        assert_eq!(emittable_point_count(&mixed_histogram), 1);
+        assert_eq!(emittable_point_count(&mixed_gauge), 2);
+    }
+
     #[test]
     fn v3_encodes_zero_interval_rate_without_scaling() {
         const NUM_POINTS_FIELD_NUMBER: u32 = 15;
@@ -2454,7 +2865,7 @@ mod tests {
                 .columns
                 .iter()
                 .find(|column| column.field_number == field_number)
-                .map(|column| column.bytes.as_slice())
+                .map(|column| &encoded.payload[column.range.clone()])
         };
 
         assert_eq!(column(NUM_POINTS_FIELD_NUMBER), Some(&[1][..]));
@@ -2474,24 +2885,22 @@ mod tests {
             Metric::gauge("v3.telemetry.float32", [(123, 1.5), (124, 2.25)]),
             Metric::gauge("v3.telemetry.float64", [(123, (1i64 << 30) as f64), (124, 1.5)]),
         ];
-        let encoded = encode_v3_metrics_batch(&metrics, &SharedTagSet::default()).expect("metrics should encode to V3");
-        let mut request = create_v3_request(METRICS_SERIES_V3_PATH, encoded, CompressionScheme::noop())
-            .await
-            .expect("request should be created");
-        measure_v3_column_compressed_sizes(&mut request.stats, CompressionScheme::noop())
+        let mut encoded =
+            encode_v3_metrics_batch(&metrics, &SharedTagSet::default()).expect("metrics should encode to V3");
+        measure_v3_column_compressed_sizes(&mut encoded.stats, &encoded.payload, CompressionScheme::noop())
             .await
             .expect("column compressed sizes should be measured");
 
-        let value_sint64_column = request
+        let value_sint64_column = encoded
             .stats
             .columns
             .iter()
             .find(|column| column.field_number == VALUE_SINT64_FIELD_NUMBER)
             .expect("sint64 value column should be present");
-        let value_sint64_len = value_sint64_column.bytes.len() as u64;
+        let value_sint64_len = value_sint64_column.range.len() as u64;
         assert_eq!(value_sint64_column.compressed_len as u64, value_sint64_len);
 
-        record_v3_serializer_stats(&serializer_telemetry, &request.stats);
+        record_v3_serializer_stats(&serializer_telemetry, &encoded.stats);
 
         assert_eq!(
             recorder.counter(("serializer.v3_values_count", &[("type", "zero")])),
@@ -2527,7 +2936,7 @@ mod tests {
 
     async fn create_v3_test_request(metrics: &[Metric]) -> V3EncodedRequest {
         let encoded = encode_v3_metrics_batch(metrics, &SharedTagSet::default()).expect("metrics should encode to V3");
-        create_v3_request(METRICS_SERIES_V3_PATH, encoded, CompressionScheme::noop())
+        create_v3_request(METRICS_SERIES_V3_PATH, &encoded.payload, CompressionScheme::noop())
             .await
             .expect("request should be created")
     }
@@ -2559,13 +2968,13 @@ mod tests {
     /// encoder's main task.
     async fn collect_v3_payload_requests(metrics: &[Metric], context: V3FlushContext<'_>) -> Vec<CollectedV3Payload> {
         let (mut payloads_tx, mut payloads_rx) = tokio::sync::mpsc::channel(64);
-        let mut ratio = V3CompressionRatio::default();
+        let mut workspace = V3EncodingWorkspace::default();
         encode_and_flush_v3_payload_requests(
             METRICS_SERIES_V3_PATH,
             metrics,
             context,
             "series",
-            &mut ratio,
+            &mut workspace,
             &mut payloads_tx,
             None,
         )
@@ -2615,6 +3024,31 @@ mod tests {
         assert!(requests
             .iter()
             .all(|request| request.request.body().len() <= limits.max_compressed_size));
+    }
+
+    // A distribution whose skipped point would take it over the point limit still fits, and the payload counts only the
+    // point that it writes.
+    #[tokio::test]
+    async fn v3_payload_requests_count_only_emittable_sketch_points() {
+        let context = Context::from_static_parts("v3.sketch.count", &[]);
+        let (_, non_finite) = non_finite_summary_sketches().remove(0);
+        let metrics = vec![distribution(&context, vec![finite_sketch(), non_finite])];
+
+        let limits = V3PayloadLimits::new(usize::MAX, usize::MAX, 10_000, 1);
+        let ep_config = EndpointConfiguration::new(CompressionScheme::noop(), 10_000, usize::MAX, None);
+        let telemetry = ComponentTelemetry::from_builder(&MetricsBuilder::default());
+        let serializer_telemetry = V3SerializerTelemetry::from_builder(&MetricsBuilder::default());
+
+        let context = test_v3_flush_context(&ep_config, limits, &serializer_telemetry, &telemetry);
+        let requests = collect_v3_payload_requests(&metrics, context).await;
+
+        assert_eq!(
+            vec![(1, 1)],
+            requests
+                .iter()
+                .map(|request| (request.event_count, request.data_point_count))
+                .collect::<Vec<_>>()
+        );
     }
 
     #[tokio::test]
@@ -2736,10 +3170,18 @@ mod tests {
         metrics: &[Metric], context: V3FlushContext<'_>, target_uncompressed_len: usize,
     ) -> Vec<(Range<usize>, usize)> {
         let mut batches = Vec::new();
+        let mut workspace = V3EncodingWorkspace::default();
         let mut idx = 0;
         while idx < metrics.len() {
             let start = idx;
-            match build_v3_batch(metrics, &mut idx, context, "series", target_uncompressed_len) {
+            match build_v3_batch(
+                metrics,
+                &mut idx,
+                context,
+                "series",
+                target_uncompressed_len,
+                &mut workspace,
+            ) {
                 Some(batch) => batches.push((start..idx, batch.event_count)),
                 None if idx == start => break,
                 None => {}
@@ -3388,6 +3830,126 @@ mod tests {
         harness.shutdown().await;
     }
 
+    #[test]
+    fn series_tag_kind_classifies_device_and_internal_resource_tags() {
+        let cases = [
+            ("env:prod", SeriesTagKind::Plain),
+            ("device", SeriesTagKind::Plain),
+            ("dd.internal.resource", SeriesTagKind::Plain),
+            ("Device:eth0", SeriesTagKind::Plain),
+            ("device:eth0", SeriesTagKind::Device("eth0")),
+            ("device:", SeriesTagKind::Device("")),
+            (
+                "dd.internal.resource:pod:pod-a",
+                SeriesTagKind::Resource(Some(("pod", "pod-a"))),
+            ),
+            (
+                "dd.internal.resource:t:n:with:colons",
+                SeriesTagKind::Resource(Some(("t", "n:with:colons"))),
+            ),
+            ("dd.internal.resource::n", SeriesTagKind::Resource(None)),
+            ("dd.internal.resource:t:", SeriesTagKind::Resource(None)),
+            ("dd.internal.resource:t", SeriesTagKind::Resource(None)),
+            ("dd.internal.resource:", SeriesTagKind::Resource(None)),
+        ];
+
+        for (tag, expected) in cases {
+            assert_eq!(SeriesTagKind::from_tag(tag), expected, "tag: {tag}");
+        }
+    }
+
+    #[test]
+    fn series_resources_keep_the_last_device_and_each_valid_resource_in_tag_order() {
+        struct Case {
+            origin: &'static [&'static str],
+            instrumented: &'static [&'static str],
+            additional: &'static [&'static str],
+            device: Option<&'static str>,
+            resources: &'static [(&'static str, &'static str)],
+            removes_tags: bool,
+        }
+
+        fn case(
+            origin: &'static [&'static str], instrumented: &'static [&'static str],
+            additional: &'static [&'static str], device: Option<&'static str>,
+            resources: &'static [(&'static str, &'static str)], removes_tags: bool,
+        ) -> Case {
+            Case {
+                origin,
+                instrumented,
+                additional,
+                device,
+                resources,
+                removes_tags,
+            }
+        }
+
+        let cases = [
+            case(&[], &["env:prod"], &[], None, &[], false),
+            case(&[], &["device:eth0"], &[], Some("eth0"), &[], true),
+            case(&[], &["device:eth0", "device:eth1"], &[], Some("eth1"), &[], true),
+            case(&[], &["device:"], &[], None, &[], true),
+            case(&[], &["device:", "device:eth0"], &[], Some("eth0"), &[], true),
+            case(&[], &["device:eth0", "device:"], &[], None, &[], true),
+            case(&[], &["device", "dd.internal.resource"], &[], None, &[], false),
+            // Origin tags come first, so an instrumented tag wins over an origin tag, and an additional tag wins over
+            // both.
+            case(&["device:origin"], &["device:metric"], &[], Some("metric"), &[], true),
+            case(
+                &[],
+                &["device:metric"],
+                &["device:endpoint"],
+                Some("endpoint"),
+                &[],
+                true,
+            ),
+            case(&["device:origin"], &[], &[], Some("origin"), &[], true),
+            // The Agent keeps `a`, the last of its three tags. The encoder removes the second `device:a` first.
+            case(&[], &["device:a", "device:b"], &["device:a"], Some("b"), &[], true),
+            case(
+                &["dd.internal.resource:pod:pod-a"],
+                &[
+                    "dd.internal.resource:container:container-a",
+                    "dd.internal.resource:malformed",
+                    "dd.internal.resource::name",
+                    "dd.internal.resource:type:",
+                    "dd.internal.resource:pod:pod-a",
+                ],
+                &["dd.internal.resource:t:n:with:colons"],
+                None,
+                &[("pod", "pod-a"), ("container", "container-a"), ("t", "n:with:colons")],
+                true,
+            ),
+        ];
+
+        let mut tags_deduplicator = ReusableDeduplicator::new();
+        for case in cases {
+            let origin_tags = case.origin.iter().copied().map(Tag::from_static).collect::<TagSet>();
+            let context =
+                Context::from_static_parts("series.resources", case.instrumented).with_origin_tags(origin_tags);
+            let metric = Metric::gauge(context, 1.0);
+            let additional_tags = SharedTagSet::from(
+                case.additional
+                    .iter()
+                    .copied()
+                    .map(Tag::from_static)
+                    .collect::<TagSet>(),
+            );
+
+            let actual = SeriesResources::from_metric(&metric, &additional_tags, &mut tags_deduplicator);
+            let expected = SeriesResources {
+                device: case.device,
+                resources: SmallVec::from_slice(case.resources),
+                removes_tags: case.removes_tags,
+            };
+            assert_eq!(
+                actual, expected,
+                "origin: {:?}, instrumented: {:?}, additional: {:?}",
+                case.origin, case.instrumented, case.additional
+            );
+        }
+    }
+
     fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
         haystack.windows(needle.len()).any(|window| window == needle)
     }
@@ -3455,6 +4017,108 @@ mod tests {
             total_points, 12_000,
             "all points should be emitted across the split payloads"
         );
+    }
+
+    /// Encodes `metrics` with the V2 sketches request builder, and returns the timestamps of the sketches that it
+    /// writes and the number of metrics that it rejects as invalid input.
+    async fn encode_v2_sketches(metrics: Vec<Metric>) -> (Vec<i64>, usize) {
+        let v2_endpoint_config = EndpointConfiguration::new(CompressionScheme::noop(), 10_000, 10_000, None);
+        let mut builder = v2::create_v2_request_builder(MetricsEndpoint::Sketches, &v2_endpoint_config)
+            .await
+            .expect("V2 request builder should be created");
+
+        let mut rejected = 0;
+        for metric in metrics {
+            match builder.encode(metric).await {
+                Ok(None) => {}
+                Ok(Some(_)) => panic!("the payload should hold every metric"),
+                Err(RequestBuilderError::InvalidInput { .. }) => rejected += 1,
+                Err(e) => panic!("encode should not error: {e}"),
+            }
+        }
+
+        let mut timestamps = Vec::new();
+        for request in builder.flush().await {
+            let (_, _, _, request) = request.expect("request should build");
+            let payload = SketchPayload::parse_from_bytes(&request.into_body().into_bytes())
+                .expect("sketch payload should decode");
+            for sketch in payload.sketches() {
+                for dogsketch in sketch.dogsketches() {
+                    assert!(
+                        [dogsketch.min(), dogsketch.max(), dogsketch.avg(), dogsketch.sum()]
+                            .iter()
+                            .all(|value| value.is_finite()),
+                        "{dogsketch:?}"
+                    );
+                    timestamps.push(dogsketch.ts());
+                }
+            }
+        }
+        (timestamps, rejected)
+    }
+
+    // The Agent writes the summary of a sketch as it is, so it sends a NaN or an infinite minimum, maximum, average or
+    // sum. ADP skips the sketch point instead, as it skips a non-finite scalar point.
+    // https://github.com/DataDog/datadog-agent/blob/256236cec94fa81bcb902de3e559f3c33b094db8/pkg/serializer/internal/metrics/sketch_series_list.go#L277-L296
+    #[tokio::test]
+    async fn v2_skips_a_sketch_point_with_a_non_finite_summary() {
+        let context = Context::from_static_parts("v2.sketch.summary", &[]);
+        for (field, sketch) in non_finite_summary_sketches() {
+            let metric = distribution(&context, vec![finite_sketch(), sketch]);
+            assert_eq!(encode_v2_sketches(vec![metric]).await, (vec![1], 0), "{field}");
+        }
+    }
+
+    // A distribution of only sketch points with a non-finite summary is invalid input, and the finite distribution of
+    // the same context is written, whatever the order.
+    #[tokio::test]
+    async fn v2_rejects_a_distribution_of_only_non_finite_summaries_and_writes_a_finite_one_of_the_same_context() {
+        let context = Context::from_static_parts("v2.sketch.summary", &[]);
+        let non_finite = distribution(
+            &context,
+            non_finite_summary_sketches()
+                .into_iter()
+                .map(|(_, sketch)| sketch)
+                .collect(),
+        );
+        let finite = distribution(&context, vec![finite_sketch()]);
+
+        for metrics in [vec![non_finite.clone(), finite.clone()], vec![finite, non_finite]] {
+            assert_eq!(encode_v2_sketches(metrics).await, (vec![1], 1));
+        }
+    }
+
+    // The payload counts only the sketch points that it writes.
+    #[tokio::test]
+    async fn v2_sketch_payload_counts_only_emittable_points() {
+        let context = Context::from_static_parts("v2.sketch.count", &[]);
+        let (_, non_finite) = non_finite_summary_sketches().remove(0);
+        let metric = distribution(&context, vec![finite_sketch(), non_finite]);
+
+        let v2_endpoint_config = EndpointConfiguration::new(CompressionScheme::noop(), 10_000, 10_000, None);
+        let mut builder = v2::create_v2_request_builder(MetricsEndpoint::Sketches, &v2_endpoint_config)
+            .await
+            .expect("V2 request builder should be created");
+        assert!(builder.encode(metric).await.expect("encode should not error").is_none());
+
+        let points = builder
+            .flush()
+            .await
+            .into_iter()
+            .map(|request| request.expect("request should build").1)
+            .collect::<Vec<_>>();
+        assert_eq!(points, vec![1]);
+    }
+
+    // A histogram whose every point overflows its sum is invalid input, and a histogram with one finite point is
+    // written with that point only.
+    #[tokio::test]
+    async fn v2_rejects_a_histogram_whose_every_sum_overflows() {
+        let context = Context::from_static_parts("v2.histogram.overflow", &[]);
+        let overflowing = histogram_metric(&context, vec![histogram_of(f64::MAX), histogram_of(f64::MAX)]);
+        let mixed = histogram_metric(&context, vec![histogram_of(f64::MAX), histogram_of(1.0)]);
+
+        assert_eq!(encode_v2_sketches(vec![overflowing, mixed]).await, (vec![2], 1));
     }
 
     /// Encodes `metrics` with the encoder set up for the V1 series endpoint, and returns the decompressed request

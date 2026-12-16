@@ -105,6 +105,7 @@ impl PrioritySampler {
     /// Publishes the rates of every cataloged service, as the trace-agent does.
     fn update_rates(&mut self) {
         let (rates, default_rate) = self.sampler.get_all_signature_sample_rates();
+        self.catalog.remove_unrated(&rates);
         let by_service = self.catalog.rates_by_service(&self.agent_env, &rates, default_rate);
         self.rate_by_service.set_all(
             by_service

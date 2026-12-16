@@ -1,131 +1,132 @@
 use super::RemapperRule;
+use crate::telemetry_names::internal_metric_name;
 
 pub fn get_dogstatsd_remappings() -> Vec<RemapperRule> {
     vec![
         // DogStatsD metrics.
         RemapperRule::by_name_and_tags(
-            "data_plane.metric_filterlist_size",
+            internal_metric_name!("metric_filterlist_size"),
             &["component_id:dsd_prefix_filter"],
             "filterlist.size",
         )
         .with_help_text("Metric filter list size"),
         RemapperRule::by_name_and_tags(
-            "data_plane.metric_filterlist_updates_total",
+            internal_metric_name!("metric_filterlist_updates_total"),
             &["component_id:dsd_prefix_filter"],
             "filterlist.updates",
         )
         .with_help_text("Incremented when a reconfiguration of the metric filterlist happened"),
         RemapperRule::by_name_and_tags(
-            "data_plane.dogstatsd_listener_filtered_points_total",
+            internal_metric_name!("dogstatsd_listener_filtered_points_total"),
             &["component_id:dsd_prefix_filter"],
             "dogstatsd.listener_filtered_points",
         )
         .with_help_text("How many points were filtered out"),
         RemapperRule::by_name_and_tags(
-            "data_plane.dogstatsd_post_aggregate_filtered_metrics_total",
+            internal_metric_name!("dogstatsd_post_aggregate_filtered_metrics_total"),
             &["component_id:dsd_post_agg_filter"],
             "aggregator.dogstatsd_filtered_metrics",
         )
         .with_help_text("How many metrics were filtered in the time samplers"),
         RemapperRule::by_name_and_tags(
-            "data_plane.tag_filterlist_size",
+            internal_metric_name!("tag_filterlist_size"),
             &["component_id:dsd_tag_filterlist"],
             "tag_filterlist.size",
         )
         .with_help_text("Tag filter list size"),
         RemapperRule::by_name_and_tags(
-            "data_plane.tag_filterlist_updates_total",
+            internal_metric_name!("tag_filterlist_updates_total"),
             &["component_id:dsd_tag_filterlist"],
             "tag_filterlist.updates",
         )
         .with_help_text("Incremented when a reconfiguration of the tag filterlist happened"),
         RemapperRule::by_name_and_tags(
-            "data_plane.tag_filterlist_tags_filtered_total",
+            internal_metric_name!("tag_filterlist_tags_filtered_total"),
             &["component_id:dsd_tag_filterlist"],
             "aggregator.filtered_tags",
         )
         .with_help_text("How many tags were filtered from a metric sample"),
         RemapperRule::by_name_and_tags(
-            "data_plane.cache_hits_total",
+            internal_metric_name!("cache_hits_total"),
             &["cache_id:tag_filterlist/context_cache"],
             "aggregator.filtered_tags_cache_hit",
         )
         .with_help_text("How many times we hit the cache on filtering tags"),
         RemapperRule::by_name_and_tags(
-            "data_plane.cache_misses_total",
+            internal_metric_name!("cache_misses_total"),
             &["cache_id:tag_filterlist/context_cache"],
             "aggregator.filtered_tags_cache_miss",
         )
         .with_help_text("How many times we missed the cache on filtering tags"),
         RemapperRule::by_name_and_tags(
-            "data_plane.cache_items_evicted_total",
+            internal_metric_name!("cache_items_evicted_total"),
             &["cache_id:tag_filterlist/context_cache"],
             "aggregator.filtered_tags_cache_evict",
         )
         .with_help_text("How many times an entry was evicted from the tag filter cache"),
         RemapperRule::by_name_and_tags(
-            "data_plane.object_pool_acquired",
+            internal_metric_name!("object_pool_acquired"),
             &["pool_name:dsd_packet_bufs"],
             "dogstatsd.packet_pool_get",
         )
         .with_help_text("Count of get done in the packet pool"),
         RemapperRule::by_name_and_tags(
-            "data_plane.object_pool_released",
+            internal_metric_name!("object_pool_released"),
             &["pool_name:dsd_packet_bufs"],
             "dogstatsd.packet_pool_put",
         )
         .with_help_text("Count of put done in the packet pool"),
         RemapperRule::by_name_and_tags(
-            "data_plane.object_pool_in_use",
+            internal_metric_name!("object_pool_in_use"),
             &["pool_name:dsd_packet_bufs"],
             "dogstatsd.packet_pool",
         )
         .with_help_text("Usage of the packet pool in dogstatsd"),
         RemapperRule::by_name_and_tags(
-            "data_plane.component_packets_received_total",
+            internal_metric_name!("component_packets_received_total"),
             &["component_id:dsd_in", "listener_type:udp"],
             "dogstatsd.udp_packets",
         )
         .with_original_tags(["state"]),
         RemapperRule::by_name_and_tags(
-            "data_plane.component_bytes_received_total",
+            internal_metric_name!("component_bytes_received_total"),
             &["component_id:dsd_in", "listener_type:udp"],
             "dogstatsd.udp_packets_bytes",
         ),
         RemapperRule::by_name_and_tags(
-            "data_plane.component_packets_received_total",
+            internal_metric_name!("component_packets_received_total"),
             &["component_id:dsd_in", "listener_type:unixgram"],
             "dogstatsd.uds_packets",
         )
         .with_remapped_tags([("listener_type", "transport")])
         .with_original_tags(["state"]),
         RemapperRule::by_name_and_tags(
-            "data_plane.component_bytes_received_total",
+            internal_metric_name!("component_bytes_received_total"),
             &["component_id:dsd_in", "listener_type:unixgram"],
             "dogstatsd.uds_packets_bytes",
         )
         .with_remapped_tags([("listener_type", "transport")]),
         RemapperRule::by_name_and_tags(
-            "data_plane.component_packets_received_total",
+            internal_metric_name!("component_packets_received_total"),
             &["component_id:dsd_in", "listener_type:unix"],
             "dogstatsd.uds_packets",
         )
         .with_remapped_tags([("listener_type", "transport")])
         .with_original_tags(["state"]),
         RemapperRule::by_name_and_tags(
-            "data_plane.component_bytes_received_total",
+            internal_metric_name!("component_bytes_received_total"),
             &["component_id:dsd_in", "listener_type:unix"],
             "dogstatsd.uds_packets_bytes",
         )
         .with_remapped_tags([("listener_type", "transport")]),
         RemapperRule::by_name_and_tags(
-            "data_plane.component_connections_active",
+            internal_metric_name!("component_connections_active"),
             &["component_id:dsd_in", "listener_type:unix"],
             "dogstatsd.uds_connections",
         )
         .with_remapped_tags([("listener_type", "transport")]),
         RemapperRule::by_name_and_tags(
-            "data_plane.component_events_received_total",
+            internal_metric_name!("component_events_received_total"),
             &["component_id:dsd_in"],
             "dogstatsd.processed",
         )
@@ -133,7 +134,7 @@ pub fn get_dogstatsd_remappings() -> Vec<RemapperRule> {
         .with_additional_tags(["state:ok"])
         .with_help_text("Count of service checks/events/metrics processed by dogstatsd"),
         RemapperRule::by_name_and_tags(
-            "data_plane.component_errors_total",
+            internal_metric_name!("component_errors_total"),
             &["component_id:dsd_in", "error_type:decode"],
             "dogstatsd.processed",
         )
@@ -141,7 +142,7 @@ pub fn get_dogstatsd_remappings() -> Vec<RemapperRule> {
         .with_additional_tags(["state:error"])
         .with_help_text("Count of service checks/events/metrics processed by dogstatsd"),
         RemapperRule::by_name_and_tags(
-            "data_plane.component_errors_total",
+            internal_metric_name!("component_errors_total"),
             &["component_id:dsd_in", "error_type:origin_detection"],
             "dogstatsd.uds_origin_detection_error",
         )
@@ -150,25 +151,25 @@ pub fn get_dogstatsd_remappings() -> Vec<RemapperRule> {
         // DogStatsD client byte telemetry. These counters mirror the post-aggregation metric stream and retain the
         // client library and transport dimensions supplied by the DogStatsD client.
         RemapperRule::by_name(
-            "data_plane.dogstatsd_client_telemetry_bytes_sent",
+            internal_metric_name!("dogstatsd_client_telemetry_bytes_sent"),
             "dogstatsd_client.bytes_sent",
         )
         .with_original_tags(["client", "client_transport"])
         .with_help_text("Total bytes sent by DogStatsD clients"),
         RemapperRule::by_name(
-            "data_plane.dogstatsd_client_telemetry_bytes_dropped",
+            internal_metric_name!("dogstatsd_client_telemetry_bytes_dropped"),
             "dogstatsd_client.bytes_dropped",
         )
         .with_original_tags(["client", "client_transport"])
         .with_help_text("Total bytes dropped by DogStatsD clients"),
         RemapperRule::by_name(
-            "data_plane.dogstatsd_client_telemetry_bytes_dropped_queue",
+            internal_metric_name!("dogstatsd_client_telemetry_bytes_dropped_queue"),
             "dogstatsd_client.bytes_dropped_queue",
         )
         .with_original_tags(["client", "client_transport"])
         .with_help_text("Total bytes dropped because the DogStatsD client sender queue is full"),
         RemapperRule::by_name(
-            "data_plane.dogstatsd_client_telemetry_bytes_dropped_writer",
+            internal_metric_name!("dogstatsd_client_telemetry_bytes_dropped_writer"),
             "dogstatsd_client.bytes_dropped_writer",
         )
         .with_original_tags(["client", "client_transport"])

@@ -8,10 +8,10 @@ mod metrics;
 pub use self::metrics::{DatadogMetricsConfiguration, MetricsRouting};
 
 mod logs;
-pub use self::logs::DatadogLogsConfiguration;
+pub use self::logs::{DatadogLogsConfiguration, LogsTagFilters, RejectedTagFilterPattern, TagFiltersReport};
 
 mod stats;
 pub use self::stats::DatadogApmStatsEncoderConfiguration;
 
 mod traces;
-pub use self::traces::DatadogTraceConfiguration;
+pub use self::traces::{ApmMode, DatadogTraceConfiguration};

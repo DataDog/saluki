@@ -13,37 +13,41 @@
 //!    the gRPC method as its types. The decoder that interprets the messages, its tests, and any fixtures go in the
 //!    same folder. If the message types are not already in a crate, put their `.proto` files in a `proto/` folder
 //!    there, and list them in the `build.rs` of the intake.
-//! 2. Declare `mod <name>;` below, and add `("<name>", register)` to [`PROTOCOLS`], where `register` is a function that
-//!    gives the state the method: `fn register(state: GrpcIntakeState) -> GrpcIntakeState { state.with_method(...) }`.
+//! 2. Declare `mod <name>;` in `grpc.rs`, where the folder is, and give the module a `register` function that adds the
+//!    method to the state and takes the intake's [`MetricsState`], which is where what it decodes goes. Then add
+//!    `("<name>", <name>::register)` to [`PROTOCOLS`] below.
 //! 3. Name it in a case: `with: {grpc: {methods: [<name>]}}`.
 //!
-//! No protocol is here yet. The first one comes with the pipeline that needs it.
+//! The protocols so far are `stateful_metrics`, for the metrics of the stateful encoding.
 
 use saluki_error::{generic_error, GenericError};
 
-use super::GrpcIntakeState;
+use super::{stateful_metrics, GrpcIntakeState};
+use crate::app::MetricsState;
 
 /// Adds the method of one protocol to the state.
-type Register = fn(GrpcIntakeState) -> GrpcIntakeState;
+type Register = fn(GrpcIntakeState, &MetricsState) -> GrpcIntakeState;
 
 /// The protocols that the intake knows, by name.
-const PROTOCOLS: &[(&str, Register)] = &[];
+const PROTOCOLS: &[(&str, Register)] = &[("stateful_metrics", stateful_metrics::register)];
 
 /// Registers the methods of the protocols called `names`, in the state.
 ///
 /// # Errors
 ///
 /// If a name is not the name of a protocol, an error that lists the names that are.
-pub fn register(state: GrpcIntakeState, names: &[String]) -> Result<GrpcIntakeState, GenericError> {
-    register_from(PROTOCOLS, state, names)
+pub fn register(
+    state: GrpcIntakeState, names: &[String], metrics: &MetricsState,
+) -> Result<GrpcIntakeState, GenericError> {
+    register_from(PROTOCOLS, state, names, metrics)
 }
 
 fn register_from(
-    protocols: &[(&str, Register)], state: GrpcIntakeState, names: &[String],
+    protocols: &[(&str, Register)], state: GrpcIntakeState, names: &[String], metrics: &MetricsState,
 ) -> Result<GrpcIntakeState, GenericError> {
     names.iter().try_fold(state, |state, name| {
         match protocols.iter().find(|(known, _)| *known == name.as_str()) {
-            Some((_, register)) => Ok(register(state)),
+            Some((_, register)) => Ok(register(state, metrics)),
             None => {
                 let known: Vec<_> = protocols.iter().map(|(known, _)| *known).collect();
                 let known = if known.is_empty() {
@@ -65,6 +69,7 @@ mod tests {
         super::method::{Headers, Method, TypedCall},
         *,
     };
+    use crate::app::RequestStates;
 
     #[derive(Clone, PartialEq, prost::Message)]
     struct Ping {}
@@ -97,11 +102,11 @@ mod tests {
     method!(First, "/example.First/Call");
     method!(Second, "/example.Second/Call");
 
-    fn add_first(state: GrpcIntakeState) -> GrpcIntakeState {
+    fn add_first(state: GrpcIntakeState, _: &MetricsState) -> GrpcIntakeState {
         state.with_method(First)
     }
 
-    fn add_second(state: GrpcIntakeState) -> GrpcIntakeState {
+    fn add_second(state: GrpcIntakeState, _: &MetricsState) -> GrpcIntakeState {
         state.with_method(Second)
     }
 
@@ -119,30 +124,47 @@ mod tests {
 
     #[test]
     fn registers_the_methods_of_the_protocols_that_are_named() {
-        let state = register_from(TABLE, GrpcIntakeState::new(), &names(&["second", "first"])).unwrap();
+        let state = register_from(
+            TABLE,
+            GrpcIntakeState::new(),
+            &names(&["second", "first"]),
+            &RequestStates::new().metrics,
+        )
+        .unwrap();
 
         assert_eq!(paths(&state), ["/example.First/Call", "/example.Second/Call"]);
     }
 
     #[test]
     fn registers_only_the_protocols_that_are_named() {
-        let state = register_from(TABLE, GrpcIntakeState::new(), &names(&["second"])).unwrap();
+        let state = register_from(
+            TABLE,
+            GrpcIntakeState::new(),
+            &names(&["second"]),
+            &RequestStates::new().metrics,
+        )
+        .unwrap();
 
         assert_eq!(paths(&state), ["/example.Second/Call"]);
     }
 
     #[test]
     fn registers_nothing_when_no_protocol_is_named() {
-        let state = register_from(TABLE, GrpcIntakeState::new(), &[]).unwrap();
+        let state = register_from(TABLE, GrpcIntakeState::new(), &[], &RequestStates::new().metrics).unwrap();
 
         assert!(paths(&state).is_empty());
     }
 
     #[test]
     fn refuses_a_name_that_is_not_a_protocol_and_lists_the_ones_that_are() {
-        let error = register_from(TABLE, GrpcIntakeState::new(), &names(&["first", "frist"]))
-            .err()
-            .expect("a name that is not a protocol should be refused");
+        let error = register_from(
+            TABLE,
+            GrpcIntakeState::new(),
+            &names(&["first", "frist"]),
+            &RequestStates::new().metrics,
+        )
+        .err()
+        .expect("a name that is not a protocol should be refused");
         let error = format!("{error}");
 
         assert!(error.contains("'frist'"), "{error}");
@@ -151,10 +173,36 @@ mod tests {
 
     #[test]
     fn says_so_when_there_are_no_protocols_at_all() {
-        let error = register(GrpcIntakeState::new(), &names(&["anything"]))
-            .err()
-            .expect("a name that is not a protocol should be refused");
+        let error = register_from(
+            &[],
+            GrpcIntakeState::new(),
+            &names(&["anything"]),
+            &RequestStates::new().metrics,
+        )
+        .err()
+        .expect("a name that is not a protocol should be refused");
 
         assert!(format!("{error}").contains("none yet"), "{error}");
+    }
+
+    #[test]
+    fn knows_the_stateful_metrics_protocol_by_its_name() {
+        let state = register(
+            GrpcIntakeState::new(),
+            &names(&["stateful_metrics"]),
+            &RequestStates::new().metrics,
+        )
+        .expect("stateful_metrics is a protocol");
+
+        assert_eq!(paths(&state), [stateful_metrics::STATEFUL_STREAM_PATH]);
+
+        let error = register(
+            GrpcIntakeState::new(),
+            &names(&["stateful"]),
+            &RequestStates::new().metrics,
+        )
+        .err()
+        .expect("a name that is not a protocol should be refused");
+        assert!(format!("{error}").contains("stateful_metrics"), "{error}");
     }
 }

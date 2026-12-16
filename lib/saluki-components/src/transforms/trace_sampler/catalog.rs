@@ -93,29 +93,37 @@ impl ServiceKeyCatalog {
         hash
     }
 
-    /// Returns the rate of every cataloged service, as the trace-agent does.
+    /// Drops every service whose signature has no rate left in `rates`.
     ///
-    /// A service whose signature has no rate left in `rates` is dropped from the catalog. A service in the agent's
-    /// environment is also given under an empty environment, and the default rate under the empty service and
-    /// environment.
+    /// The trace-agent does this as it lists the rates; this catalog does it as a separate step, before
+    /// [`rates_by_service`][Self::rates_by_service].
+    pub fn remove_unrated(&mut self, rates: &FastHashMap<Signature, f64>) {
+        let entries = &mut self.entries;
+        self.items.retain(|_, &mut slot| {
+            let rated = rates.contains_key(&entries.peek(slot).sig);
+            if !rated {
+                entries.remove(slot);
+            }
+            rated
+        });
+    }
+
+    /// Returns the rate of every cataloged service that has one in `rates`, as the trace-agent does.
+    ///
+    /// A service in the agent's environment is also given under an empty environment, and the default rate under the
+    /// empty service and environment.
     pub fn rates_by_service(
-        &mut self, agent_env: &str, rates: &FastHashMap<Signature, f64>, default_rate: f64,
+        &self, agent_env: &str, rates: &FastHashMap<Signature, f64>, default_rate: f64,
     ) -> FastHashMap<ServiceSignature, f64> {
-        let mut by_service = FastHashMap::with_capacity_and_hasher(rates.len() + 1, Default::default());
-        let mut stale = Vec::new();
+        let mut by_service = FastHashMap::with_capacity_and_hasher(self.items.len() + 1, Default::default());
         for (key, &slot) in &self.items {
             let Some(&rate) = rates.get(&self.entries.peek(slot).sig) else {
-                stale.push(slot);
                 continue;
             };
             if key.env() == agent_env {
                 by_service.insert(ServiceSignature::new(key.name().clone(), MetaString::empty()), rate);
             }
             by_service.insert(key.clone(), rate);
-        }
-        for slot in stale {
-            let removed = self.entries.remove(slot);
-            self.items.remove(&removed.key);
         }
         by_service.insert(ServiceSignature::default(), default_rate);
         by_service
@@ -201,7 +209,7 @@ mod tests {
     }
 
     #[test]
-    fn rates_by_service_drops_services_without_a_rate() {
+    fn rates_by_service_lists_rated_services() {
         let mut catalog = ServiceKeyCatalog::with_max_entries(0);
         let sig1 = catalog.register(ServiceSignature::new("service1", "testEnv"));
         let sig2 = catalog.register(ServiceSignature::new("service2", "testEnv"));
@@ -235,6 +243,7 @@ mod tests {
         );
 
         rates.remove(&sig1);
+        catalog.remove_unrated(&rates);
         assert_eq!(
             catalog.rates_by_service("", &rates, 0.2),
             expected(&[("service2", "testEnv", 0.7), ("", "", 0.2)])
@@ -243,6 +252,7 @@ mod tests {
         assert_eq!(catalog.entries.len(), 1);
 
         rates.remove(&sig2);
+        catalog.remove_unrated(&rates);
         assert_eq!(catalog.rates_by_service("", &rates, 0.2), expected(&[("", "", 0.2)]));
         assert!(catalog.items.is_empty());
     }

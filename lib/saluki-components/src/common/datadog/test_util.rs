@@ -116,6 +116,7 @@ pub(crate) fn forwarder_configuration() -> ForwarderConfiguration {
         http_protocol: ForwarderHttpProtocol::Auto,
         connection_reset_interval_secs: 0,
         stop_wait_for_inflight: false,
+        stop_timeout: Duration::from_secs(2),
         v3_api: V3ApiConfig {
             sketches: V3ApiSettings {
                 endpoints: Vec::new(),

@@ -118,8 +118,12 @@ fn new_version(now: SystemTime, counter: u64) -> HeaderValue {
     HeaderValue::from_str(&format!("{secs:x}-{counter:x}")).expect("hexadecimal digits and a dash are a valid header")
 }
 
-/// Encodes the rates as the trace-agent does: keys sorted, floats and strings formatted as its JSON encoder formats
-/// them, and a trailing newline.
+/// Encodes the rates as the trace-agent does: keys sorted, floats formatted as its JSON encoder formats them, and a
+/// trailing newline.
+///
+/// Keys are written as standard JSON strings. Go's encoder also escapes `<`, `>`, `&`, U+2028 and U+2029, but
+/// service and environment names are normalized, so none of those characters reach a key, and the JSON is
+/// equivalent either way.
 fn encode_rates(rates: &FastHashMap<String, Rate>) -> Bytes {
     let sorted: BTreeMap<&str, f64> = rates.iter().map(|(key, rate)| (key.as_str(), rate.rate)).collect();
     let mut body = String::from("{\"rate_by_service\":{");
@@ -127,35 +131,12 @@ fn encode_rates(rates: &FastHashMap<String, Rate>) -> Bytes {
         if i > 0 {
             body.push(',');
         }
-        write_go_json_string(&mut body, key);
+        body.push_str(&serde_json::to_string(key).expect("a string always encodes"));
         body.push(':');
         write_go_json_float(&mut body, rate);
     }
     body.push_str("}}\n");
     Bytes::from(body)
-}
-
-/// Writes a string as the trace-agent's JSON encoder does, with HTML escaping on.
-fn write_go_json_string(out: &mut String, value: &str) {
-    out.push('"');
-    for c in value.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c < ' ' || c == '<' || c == '>' || c == '&' => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
 }
 
 /// Writes a rate as `encoding/json` writes a float: the shortest form that round-trips, in exponent form below `1e-6`.
@@ -292,25 +273,6 @@ mod tests {
             let mut out = String::new();
             write_go_json_float(&mut out, value);
             assert_eq!(out, expected, "{value:e}");
-        }
-    }
-
-    #[test]
-    fn strings_are_escaped_as_go_encoding_json_escapes_them() {
-        // Expected strings are the trace-agent's JSON encoding of each string, without the trailing newline.
-        let cases = [
-            ("service:web,env:prod", r#""service:web,env:prod""#),
-            ("a\"b\\c", r#""a\"b\\c""#),
-            ("\n\r\t\u{8}\u{c}", r#""\n\r\t\b\f""#),
-            ("\u{1}\u{1f}", r#""\u0001\u001f""#),
-            ("<a&b>", r#""\u003ca\u0026b\u003e""#),
-            ("\u{2028}\u{2029}", r#""\u2028\u2029""#),
-            ("café", "\"café\""),
-        ];
-        for (value, expected) in cases {
-            let mut out = String::new();
-            write_go_json_string(&mut out, value);
-            assert_eq!(out, expected);
         }
     }
 }

@@ -31,12 +31,13 @@ use agent_data_plane_config::domains::otlp::{
     InitialCumulativeMonotonicValue, SummaryMode, DEFAULT_GRPC_KEEPALIVE_TIME, DEFAULT_GRPC_KEEPALIVE_TIMEOUT,
     DEFAULT_GRPC_MAX_RECV_MSG_SIZE_MIB,
 };
-use agent_data_plane_config::domains::traces::{ApmFeature, ReplaceRule, SqlObfuscationMode, TagFilter};
-use agent_data_plane_config::shared::{ForwarderHttpProtocol, V3SeriesMode};
+use agent_data_plane_config::domains::traces::{ApmFeature, ApmMode, ReplaceRule, SqlObfuscationMode, TagFilter};
+use agent_data_plane_config::shared::{EcsDeploymentMode, ForwarderHttpProtocol, V3SeriesMode};
 use agent_data_plane_config::{ConfigValue, Provenance, SalukiConfiguration};
 use bytesize::ByteSize;
 use datadog_agent_config::{
-    drive, parse_size_in_bytes, DatadogConfigWitness, DatadogConfiguration, TranslateError, TranslateErrors,
+    drive, env_decode::decode, parse_size_in_bytes, DatadogConfigWitness, DatadogConfiguration, EnvDecode,
+    TranslateError, TranslateErrors,
 };
 use tracing::warn;
 
@@ -81,11 +82,14 @@ impl<'a> DatadogTranslator<'a> {
     pub(crate) fn translate(mut self) -> (SalukiConfiguration, Option<TranslateErrors>) {
         let datadog = self.datadog;
         let errors = drive(datadog, &mut self).err();
+
+        // Apply values that need to be calculated from two or more inputs.
         self.apply_deprecated_max_tps_alias();
         self.detect_receiver_tls();
         self.resolve_v3_sketch_payload_limits();
         self.drop_regex_tag_filters_shadowed_by_exact_ones();
         self.warn_on_alternate_traces_intake_without_url();
+        self.resolve_otlp_metrics_infra_attributes_as_tags();
         (self.config, errors)
     }
 
@@ -175,6 +179,22 @@ impl<'a> DatadogTranslator<'a> {
         }
     }
 
+    /// Turns `otlp_config.metrics.infra_attributes.as_tags` off when `resource_attributes_as_tags` is on, with a warning.
+    ///
+    /// The Agent does the same in `comp/otelcol/otlp/config.go`: every resource attribute already becomes a tag, so a
+    /// `datadog.container.tag.` copy of each custom tag would also arrive as a raw tag.
+    fn resolve_otlp_metrics_infra_attributes_as_tags(&mut self) {
+        let metrics = &mut self.config.domains.otlp.metrics;
+        if metrics.infra_attributes_as_tags && metrics.resource_attributes_as_tags {
+            warn!(
+                "Both `otlp_config.metrics.infra_attributes.as_tags` and \
+                 `otlp_config.metrics.resource_attributes_as_tags` are `true`. Ignoring \
+                 `otlp_config.metrics.infra_attributes.as_tags`."
+            );
+            metrics.infra_attributes_as_tags = false;
+        }
+    }
+
     /// Records a translation error encountered while consuming.
     fn record_error(&mut self, error: TranslateError) {
         self.errors.push(error);
@@ -209,6 +229,9 @@ impl<'a> DatadogTranslator<'a> {
     }
 }
 
+/// Largest `apm_config.bucket_size_seconds` whose duration fits the trace-agent's `int64` of nanoseconds.
+const MAX_STATS_BUCKET_SECS: u64 = (i64::MAX / 1_000_000_000) as u64;
+
 /// Narrows a trace-agent count or duration for which `0` and negative values mean the same thing, such as no limit.
 ///
 /// A negative value reads as `0`, with a warning, and a value above `u32::MAX` saturates.
@@ -218,6 +241,29 @@ fn non_positive_as_zero(key: &'static str, value: i64) -> u32 {
         return 0;
     }
     u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+/// Reads `apm_config.bucket_size_seconds` as the duration of an APM stats bucket.
+///
+/// The Agent doesn't validate the value and crashes on `0`, a negative value, or one above [`MAX_STATS_BUCKET_SECS`]
+/// ([`loadDeprecatedValues`]). ADP warns and uses the schema default for these values instead.
+///
+/// [`loadDeprecatedValues`]: https://github.com/DataDog/datadog-agent/blob/f5d9c9d8366523235e0bbdae240078afba9b4e5b/comp/trace/config/impl/setup.go#L824-L827
+fn stats_bucket_duration(value: i64) -> Duration {
+    match u64::try_from(value) {
+        Ok(secs @ 1..=MAX_STATS_BUCKET_SECS) => Duration::from_secs(secs),
+        _ => {
+            let default = DatadogConfiguration::default().apm_config.bucket_size_seconds;
+            warn!(
+                config_key = "apm_config.bucket_size_seconds",
+                value,
+                max = MAX_STATS_BUCKET_SECS,
+                default,
+                "APM stats bucket size is out of range. Using the default bucket size."
+            );
+            Duration::from_secs(u64::try_from(default).unwrap_or_default())
+        }
+    }
 }
 
 /// Splits a `filter_tags` rule as the trace-agent does: at the first `:`, trimming both sides, and reading an empty
@@ -302,6 +348,25 @@ fn parse_byte_size(key: &str, value: &str) -> Result<u64> {
 }
 
 /// Returns `None` for an empty `s`; otherwise returns `Some(s)`.
+/// Casts a raw value to a boolean: a boolean as is, a nonzero number as `true`, a null or empty string as `false`, and
+/// the strings `1`, `t`, `T`, `TRUE`, `true` and `True` as `true` and `0`, `f`, `F`, `FALSE`, `false` and `False` as
+/// `false`.
+///
+/// Returns `None` for any other string, and for a list or a map.
+fn cast_to_bool(value: &serde_json::Value) -> Option<bool> {
+    match value {
+        serde_json::Value::Null => Some(false),
+        serde_json::Value::Bool(value) => Some(*value),
+        serde_json::Value::Number(number) => number.as_f64().map(|number| number != 0.0),
+        serde_json::Value::String(value) => match value.as_str() {
+            "" | "0" | "f" | "F" | "FALSE" | "false" | "False" => Some(false),
+            "1" | "t" | "T" | "TRUE" | "true" | "True" => Some(true),
+            _ => None,
+        },
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => None,
+    }
+}
+
 fn non_empty(s: String) -> Option<String> {
     if s.is_empty() {
         None
@@ -573,6 +638,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         ));
     }
 
+    fn consume_apm_config_bucket_size_seconds(&mut self, value: i64) {
+        self.config.domains.traces.stats_bucket_duration = stats_bucket_duration(value);
+    }
+
     fn consume_apm_config_compute_stats_by_span_kind(&mut self, value: bool) {
         self.config.domains.traces.compute_stats_by_span_kind = value;
     }
@@ -691,6 +760,23 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         // Applied to the target rate after the drive completes; see
         // `apply_deprecated_max_tps_alias`.
         self.max_traces_per_second = value;
+    }
+
+    fn consume_apm_config_mode(&mut self, value: serde_json::Value) {
+        // An empty value is the schema default, which an unset key can't be told from. A value that isn't a string must
+        // not fail the load, so the key is read as written and dropped here with the other unsupported values.
+        let mode = match &value {
+            serde_json::Value::String(mode) => ApmMode::parse(mode),
+            _ => None,
+        };
+        // The warning leaves out the value: it can be any structure, and a misplaced section could hold secrets.
+        if mode.is_none() && !matches!(value.as_str(), Some("")) && !value.is_null() {
+            warn!(
+                config_key = "apm_config.mode",
+                "Invalid value for `apm_config.mode`. Expected `edge`; dropping the value."
+            );
+        }
+        self.config.domains.traces.mode = mode;
     }
 
     fn consume_apm_config_obfuscation_credit_cards_enabled(&mut self, value: bool) {
@@ -861,6 +947,26 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         }
 
         self.config.domains.traces.replace_tags = rules;
+    }
+
+    fn consume_apm_config_span_derived_primary_tags(&mut self, value: serde_json::Value) {
+        // The trace-agent reads this setting as a string list only in a serverless context, so a value that isn't a
+        // list of strings must not fail translation outside it. Like the Agent's string-slice cast, a string is a JSON
+        // array of strings or else a list of its whitespace-separated words, and any other value is an empty list.
+        let value = match value {
+            serde_json::Value::String(tags) => decode(&tags, EnvDecode::StringList).unwrap_or_default(),
+            value => value,
+        };
+        self.config.domains.traces.span_derived_primary_tags = match value {
+            serde_json::Value::Array(items) => items
+                .into_iter()
+                .filter_map(|item| match item {
+                    serde_json::Value::String(tag) => Some(tag),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
     }
 
     fn consume_apm_config_sql_obfuscation_mode(&mut self, value: String) {
@@ -1286,6 +1392,14 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         }
     }
 
+    fn consume_ecs_deployment_mode(&mut self, value: String) {
+        // The Agent doesn't reject an unknown value. It reads it as no sidecar, as it reads `auto`.
+        self.config.shared.static_tags.ecs_deployment_mode = value.parse().unwrap_or_else(|error| {
+            warn!(%error, "Invalid `ecs_deployment_mode`; using `auto`.");
+            EcsDeploymentMode::Auto
+        });
+    }
+
     fn consume_enable_payloads_events(&mut self, value: bool) {
         self.config.domains.dogstatsd.enable_payloads.events = value;
     }
@@ -1457,7 +1571,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     }
 
     fn consume_forwarder_stop_wait_for_inflight(&mut self, value: bool) {
-        self.config.shared.endpoints.forwarder.stop_wait_for_inflight = value;
+        // Unless the key is set, ADP waits, as datadog-agent #59666 proposes for the Agent. Otherwise the shutdown
+        // cancels a final flush that is already in flight.
+        let explicit = self.sources.provenance("forwarder_stop_wait_for_inflight") == Provenance::Explicit;
+        self.config.shared.endpoints.forwarder.stop_wait_for_inflight = !explicit || value;
     }
 
     fn consume_forwarder_storage_max_disk_ratio(&mut self, value: f64) {
@@ -1581,6 +1698,14 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         }
     }
 
+    fn consume_logs_config_tag_filters(&mut self, value: serde_json::Value) {
+        // Like the processing rules, the Agent only reads the filters when its logs agent runs. ADP decodes them when it
+        // starts the logs pipeline, so that a value that doesn't decode is logged rather than failing translation.
+        if self.datadog.logs_enabled || self.datadog.log_enabled {
+            self.config.domains.logs.tag_filters = value;
+        }
+    }
+
     fn consume_logs_enabled(&mut self, value: bool) {
         // See `consume_log_enabled`.
         self.config.control.logs_enabled |= value;
@@ -1669,6 +1794,20 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.dogstatsd.origin.unified = value;
     }
 
+    fn consume_otelcollector_gateway_mode(&mut self, value: serde_json::Value) {
+        // A value that isn't a boolean must not stop ADP at startup, so the key is read as written and cast here: a
+        // value that can't be cast to a boolean reads as `false`. The warning leaves out the value: it can be any
+        // structure, and a misplaced section could hold secrets.
+        let mode = cast_to_bool(&value).unwrap_or_else(|| {
+            warn!(
+                config_key = "otelcollector.gateway.mode",
+                "Invalid value for `otelcollector.gateway.mode`. Expected a boolean; using `false`."
+            );
+            false
+        });
+        self.config.domains.traces.otel_gateway_mode = mode;
+    }
+
     fn consume_otlp_config_debug_verbosity(&mut self, value: String) {
         // The schema default is `basic`, which would turn the output on for every user, so only a configured value
         // counts. A section declared without a `verbosity` is indistinguishable from an unset one, and stays off.
@@ -1719,6 +1858,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
     fn consume_otlp_config_metrics_histograms_send_aggregation_metrics(&mut self, value: bool) {
         self.config.domains.otlp.metrics.send_histogram_aggregations = value;
+    }
+
+    fn consume_otlp_config_metrics_infra_attributes_as_tags(&mut self, value: bool) {
+        self.config.domains.otlp.metrics.infra_attributes_as_tags = value;
     }
 
     fn consume_otlp_config_metrics_resource_attributes_as_tags(&mut self, value: bool) {
@@ -2093,6 +2236,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         }
     }
 
+    fn consume_serverless_enabled(&mut self, value: bool) {
+        self.config.domains.traces.serverless_enabled = value;
+    }
+
     fn consume_site(&mut self, value: String) {
         let provenance = self.sources.provenance("site");
         self.config.shared.endpoints.site = ConfigValue::new(value, provenance);
@@ -2134,6 +2281,29 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
     fn consume_telemetry_dogstatsd_origin(&mut self, value: bool) {
         self.config.domains.dogstatsd.telemetry.origin_breakdown = value;
+    }
+
+    fn consume_telemetry_offlinereporter_enabled(&mut self, value: bool) {
+        self.config.domains.dogstatsd.telemetry.offline_reporter.enabled = value;
+    }
+
+    fn consume_telemetry_offlinereporter_heartbeat_interval(&mut self, value: String) {
+        // The Agent reads this key with `GetDuration`, which reads a value it can't parse as zero. A zero interval
+        // turns the offline reporter off.
+        let interval = go_duration::parse_duration_or_nanos(&value).unwrap_or_else(|error| {
+            warn!(
+                %value,
+                %error,
+                "Invalid `telemetry.offlinereporter.heartbeat_interval`. Treating it as zero."
+            );
+            Duration::ZERO
+        });
+        self.config
+            .domains
+            .dogstatsd
+            .telemetry
+            .offline_reporter
+            .heartbeat_interval = interval;
     }
 
     fn consume_use_proxy_for_cloud_metadata(&mut self, value: bool) {
@@ -2207,15 +2377,16 @@ mod tests {
             CumulativeMonotonicMode, DebugVerbosity, InitialCumulativeMonotonicValue, SummaryMode, DEFAULT_DELTA_TTL,
             DEFAULT_GRPC_MAX_RECV_MSG_SIZE_MIB,
         },
-        traces::{ApmFeature, SqlObfuscationMode, TagFilter},
+        traces::{ApmFeature, ApmMode, SqlObfuscationMode, TagFilter},
     };
-    use agent_data_plane_config::shared::V3SeriesMode;
+    use agent_data_plane_config::shared::{EcsDeploymentMode, V3SeriesMode};
     use agent_data_plane_config::{ConfigValue, SalukiConfiguration};
     use datadog_agent_config::{apply_datadog_env_vars, DatadogConfiguration, TranslateErrors};
     use saluki_config::dynamic::{ConfigSetting, Provenance as StreamProvenance};
     use serde_json::{json, Value};
 
     use super::{DatadogTranslator, DEFAULT_SKETCH_SHADOW_SAMPLE_RATE};
+    use crate::compatibility::log_capture;
     use crate::saluki_only::SalukiOnly;
     use crate::source::SourceTree;
 
@@ -2265,6 +2436,47 @@ mod tests {
                 config.shared.metrics_encoding.v3_api.sketches.shadow_sample_rate,
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn disable_rare_sampler_never_changes_enable_rare_sampler() {
+        let enable = "apm_config.enable_rare_sampler";
+        let disable = "apm_config.disable_rare_sampler";
+        let setting = |key, value| (key, json!(value), StreamProvenance::Explicit);
+
+        for enabled in [true, false] {
+            for disabled in [true, false] {
+                let enable_setting = setting(enable, enabled);
+                let disable_setting = setting(disable, disabled);
+
+                // Settings from a file, which has no order.
+                let (config, errors) = translate_explicit(
+                    json!({ "apm_config": { "enable_rare_sampler": enabled, "disable_rare_sampler": disabled } }),
+                );
+                assert!(errors.is_none(), "{errors:?}");
+                assert_eq!(config.domains.traces.enable_rare_sampler, enabled);
+
+                // Settings from a stream, in either order.
+                for settings in [
+                    [enable_setting.clone(), disable_setting.clone()],
+                    [disable_setting, enable_setting],
+                ] {
+                    let (config, errors) = translate_stream(&settings);
+                    assert!(errors.is_none(), "{errors:?}");
+                    assert_eq!(
+                        config.domains.traces.enable_rare_sampler, enabled,
+                        "enable_rare_sampler: {enabled}, disable_rare_sampler: {disabled}"
+                    );
+                }
+            }
+        }
+
+        // Alone, the deprecated key leaves the sampler off.
+        for disabled in [true, false] {
+            let (config, errors) = translate_explicit(json!({ "apm_config": { "disable_rare_sampler": disabled } }));
+            assert!(errors.is_none(), "{errors:?}");
+            assert!(!config.domains.traces.enable_rare_sampler);
         }
     }
 
@@ -2376,6 +2588,62 @@ mod tests {
             translate_explicit(json!({ "apm_config": { "obfuscation": { "remove_stack_traces": true } } }));
         assert!(errors.is_none(), "translation should succeed: {errors:?}");
         assert!(config.domains.traces.obfuscation.remove_stack_traces);
+    }
+
+    #[test]
+    fn otelcollector_gateway_mode_translates() {
+        let (config, errors) = translate_explicit(json!({}));
+        assert!(errors.is_none(), "translation should succeed: {errors:?}");
+        assert!(!config.domains.traces.otel_gateway_mode);
+
+        for mode in [true, false] {
+            let (config, errors) = translate_explicit(json!({ "otelcollector": { "gateway": { "mode": mode } } }));
+            assert!(errors.is_none(), "translation should succeed: {errors:?}");
+            assert_eq!(config.domains.traces.otel_gateway_mode, mode);
+        }
+    }
+
+    #[test]
+    fn otelcollector_gateway_mode_reads_a_value_that_is_not_a_boolean_as_false() {
+        let cases = [
+            (json!(true), true),
+            (json!("true"), true),
+            (json!(1), true),
+            (json!("1"), true),
+            (json!(false), false),
+            (json!("false"), false),
+            (json!(0), false),
+            (json!(null), false),
+            (json!(""), false),
+            (json!("disabled"), false),
+            (json!([true]), false),
+            (json!({ "a": true }), false),
+        ];
+        for (mode, expected) in cases {
+            let (config, errors) = translate_explicit(json!({ "otelcollector": { "gateway": { "mode": mode } } }));
+            assert!(errors.is_none(), "translation should succeed for {mode}: {errors:?}");
+            assert_eq!(config.domains.traces.otel_gateway_mode, expected, "for {mode}");
+        }
+    }
+
+    #[test]
+    fn apm_config_mode_keeps_only_edge_in_any_case() {
+        let cases = [
+            (json!({}), None),
+            (json!({ "apm_config": { "mode": "" } }), None),
+            (json!({ "apm_config": { "mode": "edge" } }), Some(ApmMode::Edge)),
+            (json!({ "apm_config": { "mode": "EdGe" } }), Some(ApmMode::Edge)),
+            (json!({ "apm_config": { "mode": "core" } }), None),
+            (json!({ "apm_config": { "mode": ["edge"] } }), None),
+            (json!({ "apm_config": { "mode": { "a": "b" } } }), None),
+            (json!({ "apm_config": { "mode": 1 } }), None),
+            (json!({ "apm_config": { "mode": true } }), None),
+        ];
+        for (sources, expected) in cases {
+            let (config, errors) = translate_explicit(sources.clone());
+            assert!(errors.is_none(), "translation should succeed for {sources}: {errors:?}");
+            assert_eq!(config.domains.traces.mode, expected, "for {sources}");
+        }
     }
 
     #[test]
@@ -2591,6 +2859,61 @@ mod tests {
     }
 
     #[test]
+    fn span_derived_primary_tags_and_serverless_enabled_translate_and_default_to_off() {
+        let (config, errors) = translate_explicit(json!({
+            "apm_config": { "span_derived_primary_tags": ["aas.site.name", "aas.resource.group"] },
+            "serverless": { "enabled": true }
+        }));
+        assert!(errors.is_none(), "translation should succeed: {errors:?}");
+
+        let traces = &config.domains.traces;
+        assert_eq!(
+            traces.span_derived_primary_tags,
+            ["aas.site.name".to_owned(), "aas.resource.group".to_owned()]
+        );
+        assert!(traces.serverless_enabled);
+
+        // Unset, both arrive at their schema defaults, and neither context applies the tags.
+        let (config, errors) = translate_explicit(json!({}));
+        assert!(errors.is_none());
+        let traces = &config.domains.traces;
+        assert!(traces.span_derived_primary_tags.is_empty());
+        assert!(!traces.serverless_enabled);
+        assert!(traces.effective_span_derived_primary_tags(true).is_empty());
+    }
+
+    #[test]
+    fn span_derived_primary_tags_that_are_not_a_list_never_fail_translation() {
+        // A deployment outside a serverless context ignores the setting, so a value that the trace-agent wouldn't read
+        // as a list must translate. The Agent reads a string from a file as a JSON array of strings, else as its words
+        // (`cast.ToStringSliceE`), and a value from the environment only as a JSON array (`ParseEnvJSON`).
+        for (file, env, expected) in [
+            (json!(["a.tag", "b.tag"]), "", vec!["a.tag", "b.tag"]),
+            (json!("a.tag  b.tag"), "", vec!["a.tag", "b.tag"]),
+            (json!(r#"["a.tag", "b.tag"]"#), "", vec!["a.tag", "b.tag"]),
+            (json!(null), r#"["a.tag", "b.tag"]"#, vec!["a.tag", "b.tag"]),
+            (json!(["file.tag"]), "a.tag b.tag", vec![]),
+            (json!(r#"{"a": "b"}"#), "", vec![r#"{"a":"#, r#""b"}"#]),
+            (json!({ "a": "b" }), "", vec![]),
+            (json!(["a.tag", 1, null]), "", vec!["a.tag"]),
+            (json!(null), "", vec![]),
+        ] {
+            let mut base = json!({ "apm_config": { "span_derived_primary_tags": file } });
+            if !env.is_empty() {
+                let vars = [("DD_APM_SPAN_DERIVED_PRIMARY_TAGS".to_string(), env.to_string())];
+                apply_datadog_env_vars(&mut base, vars, true).expect("environment variables decode");
+            }
+
+            let (config, errors) = translate_explicit(base);
+            assert!(errors.is_none(), "{file} {env:?}: {errors:?}");
+            assert_eq!(
+                config.domains.traces.span_derived_primary_tags, expected,
+                "{file} {env:?}"
+            );
+        }
+    }
+
+    #[test]
     fn apm_config_extra_sample_rate_passes_explicit_values_and_defaults_to_one() {
         // Unset, the schema default of 0 must not pass through: the effective default is 1.0,
         // leaving every computed rate unchanged.
@@ -2611,6 +2934,47 @@ mod tests {
         }));
         assert!(errors.is_none());
         assert_eq!(config.domains.traces.extra_sample_rate, 2.5);
+    }
+
+    #[test]
+    fn apm_config_bucket_size_seconds_sets_the_stats_bucket_duration() {
+        const MAX: i64 = super::MAX_STATS_BUCKET_SECS as i64;
+        let (explicit, default) = (StreamProvenance::Explicit, StreamProvenance::Default);
+
+        // A value that the Agent can't use, or that doesn't fit an `i64`, reads as the default of 10 seconds.
+        for (value, provenance, expected_secs) in [
+            (None, explicit, 10),
+            (Some(json!(10)), explicit, 10),
+            (Some(json!(5)), explicit, 5),
+            (Some(json!("30")), explicit, 30),
+            (Some(json!(10)), default, 10),
+            (Some(json!(0)), explicit, 10),
+            (Some(json!(-1)), explicit, 10),
+            (Some(json!(i64::MIN)), explicit, 10),
+            (Some(json!(MAX)), explicit, MAX as u64),
+            (Some(json!(MAX + 1)), explicit, 10),
+            (Some(json!(i64::MAX)), explicit, 10),
+            (Some(json!("9223372036854775808")), explicit, 10),
+            (Some(json!(9223372036854775808_u64)), explicit, 10),
+            (Some(json!(u64::MAX)), explicit, 10),
+            (Some(json!("18446744073709551615")), explicit, 10),
+            (Some(json!("-9223372036854775809")), explicit, 10),
+        ] {
+            let settings: Vec<_> = value
+                .iter()
+                .map(|value| ("apm_config.bucket_size_seconds", value.clone(), provenance))
+                .collect();
+            let (config, errors) = translate_stream(&settings);
+            assert!(
+                errors.is_none(),
+                "{value:?} should not be a translation error: {errors:?}"
+            );
+            assert_eq!(
+                config.domains.traces.stats_bucket_duration,
+                Duration::from_secs(expected_secs),
+                "{value:?}"
+            );
+        }
     }
 
     #[test]
@@ -2752,6 +3116,40 @@ mod tests {
         assert_explicit(&config.shared.endpoints.dd_url, "https://custom.example.com");
         // Seeded Saluki-only field.
         assert_eq!(config.domains.dogstatsd.listeners.tcp_port, 8126);
+    }
+
+    #[test]
+    fn offline_reporter_defaults_to_disabled_with_a_five_second_interval() {
+        let (config, errors) = translate_explicit(json!({}));
+        assert!(errors.is_none());
+
+        let reporter = &config.domains.dogstatsd.telemetry.offline_reporter;
+        assert!(!reporter.enabled);
+        assert_eq!(reporter.heartbeat_interval, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn offline_reporter_reads_the_agent_keys() {
+        let (config, errors) = translate_explicit(json!({
+            "telemetry": { "offlinereporter": { "enabled": true } },
+        }));
+        assert!(errors.is_none());
+        assert!(config.domains.dogstatsd.telemetry.offline_reporter.enabled);
+
+        // The interval is read like the Agent's `GetDuration`: bare nanoseconds work, and an invalid value is zero.
+        for (value, expected) in [
+            ("2m30s", Duration::from_secs(150)),
+            ("1000000000", Duration::from_secs(1)),
+            ("not a duration", Duration::ZERO),
+            ("-5s", Duration::ZERO),
+        ] {
+            let (config, errors) = translate_explicit(json!({
+                "telemetry": { "offlinereporter": { "heartbeat_interval": value } },
+            }));
+            assert!(errors.is_none());
+            let interval = config.domains.dogstatsd.telemetry.offline_reporter.heartbeat_interval;
+            assert_eq!(interval, expected, "{value}");
+        }
     }
 
     #[test]
@@ -3257,6 +3655,38 @@ mod tests {
             config.domains.logs.processing_rules,
             ProcessingRules::Entries(vec![processing_rule_entry("mask_sequences", "strip", "")])
         );
+    }
+
+    #[test]
+    fn logs_tag_filters_translate_as_they_are() {
+        // ADP decodes the filters when it starts the logs pipeline, so even a value that doesn't decode translates.
+        for filters in [
+            json!({ "include": ["env:prod"], "exclude": ["env:*"] }),
+            json!({ "exclude": ["env:*"], "bogus": 1 }),
+            json!(r#"{"exclude": ["env:*"]}"#),
+            json!("not json"),
+            json!(["env:*"]),
+        ] {
+            let (config, errors) =
+                translate_explicit(json!({ "logs_enabled": true, "logs_config": { "tag_filters": filters } }));
+            assert!(errors.is_none(), "unexpected errors for {filters}: {errors:?}");
+            assert_eq!(config.domains.logs.tag_filters, filters);
+        }
+    }
+
+    #[test]
+    fn logs_tag_filters_are_only_read_when_the_logs_agent_is_enabled() {
+        let filters = json!({ "exclude": ["env:*"] });
+        let (config, errors) = translate_explicit(json!({ "logs_config": { "tag_filters": filters } }));
+        assert!(errors.is_none(), "unexpected errors: {errors:?}");
+        assert_eq!(config.domains.logs.tag_filters, serde_json::Value::Null);
+
+        for enabling_key in ["logs_enabled", "log_enabled"] {
+            let (config, errors) =
+                translate_explicit(json!({ enabling_key: true, "logs_config": { "tag_filters": filters } }));
+            assert!(errors.is_none(), "unexpected errors for {enabling_key}: {errors:?}");
+            assert_eq!(config.domains.logs.tag_filters, filters, "{enabling_key}");
+        }
     }
 
     #[test]
@@ -3877,6 +4307,21 @@ mod tests {
             DEFAULT_ZSTD_COMPRESSOR_LEVEL,
             config.shared.endpoints.compression.effective_zstd_level()
         );
+    }
+
+    #[test]
+    fn forwarder_waits_for_inflight_requests_unless_set() {
+        let (config, errors) = translate_stream(&[(
+            "forwarder_stop_wait_for_inflight",
+            json!(false),
+            StreamProvenance::Default,
+        )]);
+        assert!(errors.is_none());
+        assert!(config.shared.endpoints.forwarder.stop_wait_for_inflight);
+
+        let (config, errors) = translate_explicit(json!({ "forwarder_stop_wait_for_inflight": false }));
+        assert!(errors.is_none());
+        assert!(!config.shared.endpoints.forwarder.stop_wait_for_inflight);
     }
 
     #[test]
@@ -4781,6 +5226,52 @@ mod tests {
     }
 
     #[test]
+    fn otlp_metrics_infra_attributes_as_tags_defaults_to_false() {
+        let (config, errors) = translate_explicit(json!({}));
+
+        assert!(errors.is_none());
+        assert!(!config.domains.otlp.metrics.infra_attributes_as_tags);
+    }
+
+    /// `resource_attributes_as_tags` turns `infra_attributes.as_tags` off with a warning, as in the Agent's
+    /// `comp/otelcol/otlp/config.go`.
+    #[test]
+    fn otlp_metrics_infra_attributes_as_tags_yields_to_resource_attributes_as_tags() {
+        for (as_tags, resource_attributes_as_tags, expected) in [
+            (false, false, false),
+            (true, false, true),
+            (false, true, false),
+            (true, true, false),
+        ] {
+            let ((config, errors), events) = log_capture::capture(|| {
+                translate_explicit(json!({
+                    "otlp_config": { "metrics": {
+                        "infra_attributes": { "as_tags": as_tags },
+                        "resource_attributes_as_tags": resource_attributes_as_tags,
+                    } }
+                }))
+            });
+            let case = format!("as_tags: {as_tags}, resource_attributes_as_tags: {resource_attributes_as_tags}");
+
+            assert!(errors.is_none(), "{case}: {errors:?}");
+            let metrics = &config.domains.otlp.metrics;
+            assert_eq!(metrics.infra_attributes_as_tags, expected, "{case}");
+            assert_eq!(
+                metrics.resource_attributes_as_tags, resource_attributes_as_tags,
+                "{case}"
+            );
+            let warnings = events
+                .iter()
+                .filter(|event| {
+                    event.level == tracing::Level::WARN
+                        && event.fields["message"].contains("otlp_config.metrics.infra_attributes.as_tags")
+                })
+                .count();
+            assert_eq!(warnings, usize::from(as_tags && resource_attributes_as_tags), "{case}");
+        }
+    }
+
+    #[test]
     fn otlp_metrics_delta_ttl_translates_explicit_value() {
         // An explicit integer (seconds) is carried through the witness as a `Duration`.
         let (config, errors) = translate_explicit(json!({
@@ -4880,5 +5371,23 @@ mod tests {
 
         assert_eq!(config.domains.otlp.debug.verbosity, DebugVerbosity::None);
         assert!(errors.is_none(), "an unknown verbosity must not fail the configuration");
+    }
+
+    #[test]
+    fn ecs_deployment_mode_translates_each_mode() {
+        for (configured, expected) in [
+            ("auto", EcsDeploymentMode::Auto),
+            ("", EcsDeploymentMode::Auto),
+            ("daemon", EcsDeploymentMode::Daemon),
+            ("sidecar", EcsDeploymentMode::Sidecar),
+            // The Agent compares the spelling exactly, so another case is no sidecar.
+            ("Sidecar", EcsDeploymentMode::Auto),
+            ("unknown", EcsDeploymentMode::Auto),
+        ] {
+            let (config, errors) = translate_explicit(json!({ "ecs_deployment_mode": configured }));
+
+            assert!(errors.is_none(), "`{configured}` must not fail the configuration");
+            assert_eq!(config.shared.static_tags.ecs_deployment_mode, expected, "{configured}");
+        }
     }
 }

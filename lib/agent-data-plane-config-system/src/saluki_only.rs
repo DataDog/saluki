@@ -81,6 +81,38 @@ use serde::{Deserialize, Deserializer};
 // The environment path recorder recognizes this serde newtype marker and decodes the leaf as JSON.
 pub(crate) const JSON_SEQUENCE_MARKER: &str = "SalukiJsonSequence";
 
+// The environment path recorder recognizes this serde newtype marker and decodes the leaf as a JSON array of
+// strings or, for any other value, as one string.
+pub(crate) const JSON_ARRAY_OR_SINGLE_STRING_MARKER: &str = "SalukiJsonArrayOrSingleString";
+
+/// Deserializes a string list that the environment writes as a JSON array or as one string.
+///
+/// Use it for a list whose items can contain spaces, such as OTTL conditions. The file and the Agent stream
+/// already give the list as a sequence, so only the environment form differs from a plain `Vec<String>`.
+fn deserialize_json_array_or_single_string<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct ListVisitor;
+
+    impl<'de> Visitor<'de> for ListVisitor {
+        type Value = Vec<String>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a list of strings")
+        }
+
+        fn visit_newtype_struct<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+        where
+            D: Deserializer<'de>,
+        {
+            Vec::deserialize(deserializer)
+        }
+    }
+
+    deserializer.deserialize_newtype_struct(JSON_ARRAY_OR_SINGLE_STRING_MARKER, ListVisitor)
+}
+
 /// Marks a structured sequence that environment configuration encodes as JSON rather than a string list.
 #[derive(Clone, Debug)]
 struct JsonSequence<T>(Vec<T>);
@@ -217,6 +249,8 @@ pub struct SalukiOnly {
     // ── nested sections ───────────────────────────────────────────────────────
     /// Cross-cutting data-plane knobs (`data_plane.*`).
     pub data_plane: DataPlane,
+    /// Experimental ADP feature gates (`experimental.*`).
+    pub experimental: Experimental,
     /// APM trace knobs (`apm_config.*`).
     pub apm_config: ApmConfig,
     /// OTLP receiver and trace knobs (`otlp_config.*`).
@@ -225,6 +259,25 @@ pub struct SalukiOnly {
     pub ottl_filter_config: Option<OttlFilterConfig>,
     /// OTTL span-transform processor (`ottl_transform_config`).
     pub ottl_transform_config: Option<OttlTransformConfig>,
+}
+
+/// `experimental.*`: experimental top-level ADP feature gates.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Experimental {
+    /// Experimental programmable metrics execution engine (`experimental.programmable_metrics.*`).
+    pub programmable_metrics: ExperimentalProgrammableMetrics,
+}
+
+/// `experimental.programmable_metrics.*`: boot-time switch for the single-region fused metric engine.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ExperimentalProgrammableMetrics {
+    /// Whether the single-region programmable metrics engine runs instead of the native transform chain
+    /// (`experimental.programmable_metrics.enabled`).
+    ///
+    /// Defaults to `false`.
+    pub enabled: Option<bool>,
 }
 
 /// `data_plane.*` Saluki-only knobs.
@@ -444,6 +497,9 @@ pub struct OttlFilterConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct OttlFilterTraces {
     /// OTTL span-drop conditions (`ottl_filter_config.traces.span`).
+    ///
+    /// The environment form is a JSON array of strings, or any other value as one condition.
+    #[serde(deserialize_with = "deserialize_json_array_or_single_string")]
     pub span: Vec<String>,
 }
 
@@ -455,6 +511,9 @@ pub struct OttlTransformConfig {
     /// `propagate`). Defaults to `propagate`; an unrecognized value is a configuration error.
     pub error_mode: OttlErrorModeSource,
     /// OTTL span-mutating statements (`ottl_transform_config.trace_statements`).
+    ///
+    /// The environment form is a JSON array of strings, or any other value as one statement.
+    #[serde(deserialize_with = "deserialize_json_array_or_single_string")]
     pub trace_statements: Vec<String>,
 }
 
@@ -525,6 +584,9 @@ impl SalukiOnly {
         }
         if let Some(v) = self.data_plane.experimental.apm.enabled {
             config.control.apm = v;
+        }
+        if let Some(v) = self.experimental.programmable_metrics.enabled {
+            config.control.programmable_metrics = v;
         }
         config.control.memory_limit = self.memory_limit.map(|v| v.as_u64());
         config.control.memory_slop_factor = self.memory_slop_factor.unwrap_or(DEFAULT_MEMORY_SLOP_FACTOR);
@@ -756,6 +818,12 @@ mod tests {
                     }
                 }
             },
+            // nested: experimental
+            "experimental": {
+                "programmable_metrics": {
+                    "enabled": true
+                }
+            },
             // nested: apm_config
             "apm_config": {
                 "max_resource_len": 1234,
@@ -792,6 +860,7 @@ mod tests {
         assert!(config.control.standalone_mode);
         assert!(config.control.checks);
         assert!(config.control.apm);
+        assert!(config.control.programmable_metrics);
         assert_eq!(config.control.memory_limit, Some(ByteSize::mb(512).as_u64()));
         assert_eq!(config.control.memory_slop_factor, 0.3);
         assert!(!config.control.enable_global_limiter);
@@ -1154,6 +1223,7 @@ mod tests {
         assert_eq!(traces.rare_sampler.cardinality, DEFAULT_RARE_SAMPLER_CARDINALITY);
 
         assert!(!config.control.apm);
+        assert!(!config.control.programmable_metrics);
         assert_eq!(config.domains.apm.proxy_destination, DEFAULT_APM_PROXY_DESTINATION);
         assert_eq!(config.domains.apm.native_trace_intake, DEFAULT_APM_NATIVE_TRACE_INTAKE);
         assert_eq!(

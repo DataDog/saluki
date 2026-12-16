@@ -3,6 +3,7 @@
 //! Aggregates traces into time-bucketed statistics, producing `TraceStats` events.
 
 use std::{
+    mem::size_of,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -15,7 +16,7 @@ use saluki_core::{
     components::{transforms::*, BuildContext},
     data_model::{
         event::{
-            trace::{AttributeValue, AttributeValueExt, Trace, TraceIngestInfo},
+            trace::{AttributeValue, AttributeValueExt, Span, Trace, TraceIngestInfo},
             trace_stats::{ClientStatsBucket, ClientStatsPayload, TraceStats},
             Event, EventType,
         },
@@ -28,7 +29,7 @@ use saluki_core::{
 use saluki_env::{
     host::providers::BoxedHostProvider, workload::EntityId, EnvironmentProvider, HostProvider, WorkloadProvider,
 };
-use saluki_error::{ErrorContext as _, GenericError};
+use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use saluki_metrics::MetricsBuilder;
 use stringtheory::MetaString;
 use tokio::{
@@ -38,8 +39,8 @@ use tokio::{
 use tracing::{debug, error};
 
 use crate::common::datadog::container_tags::{self, ContainerTagsResolver, Released, RETRY_INTERVAL};
-use crate::common::datadog::get_tracer_hostname;
 use crate::common::datadog::version_data::ContainerVersionData;
+use crate::common::datadog::{get_root_span, get_tracer_hostname};
 use crate::common::otlp::util::extract_trace_container_tags;
 use crate::common::traces::normalize::normalized_tag_value;
 use crate::common::traces::TAG_PROCESS_TAGS;
@@ -60,8 +61,9 @@ mod statsraw;
 mod weight;
 use self::weight::weight;
 
-/// Default flush interval for the APM stats transform.
-const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_secs(10);
+/// Default bucket duration for tests, 10 seconds.
+#[cfg(test)]
+const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_nanos(self::aggregation::BUCKET_DURATION_NS);
 
 /// Attribute key for the Git commit SHA, set on the tracer payload or in span meta.
 const TAG_GIT_COMMIT_SHA: &str = "_dd.git.commit.sha";
@@ -80,11 +82,22 @@ pub struct ApmStatsTransformConfiguration {
     /// Whether stats are computed separately per span kind.
     pub compute_stats_by_span_kind: bool,
 
+    /// Duration of a stats bucket, which is also the period between flushes.
+    ///
+    /// Building the transform fails unless this is between 1 and `u64::MAX` nanoseconds.
+    pub bucket_duration: Duration,
+
     /// Whether stats are aggregated by peer tags.
     pub peer_tags_aggregation: bool,
 
     /// Custom span tags promoted to peer tags, in addition to those from the semantic registry.
     pub peer_tags: Vec<MetaString>,
+
+    /// Span tags whose values become extra stats dimensions, from `apm_config.span_derived_primary_tags`.
+    ///
+    /// The list is empty unless the setting applies: the trace-agent honors it only in the Azure App Services
+    /// extension or with `serverless.enabled`. The stats carry the values of these tags as `additional_metric_tags`.
+    pub span_derived_primary_tags: Vec<MetaString>,
 
     /// Environment used for traces whose spans and payload carry none.
     pub agent_env: AgentEnv,
@@ -135,13 +148,24 @@ impl TransformBuilder for ApmStatsTransformConfiguration {
     async fn build(&self, context: BuildContext) -> Result<Box<dyn Transform + Send>, GenericError> {
         let metrics_builder = MetricsBuilder::from_component_context(context.component_context());
         let agent_hostname = MetaString::from(self.default_hostname.clone().unwrap_or_default());
-        let concentrator = SpanConcentrator::new(
+        let bucket_duration_ns = u64::try_from(self.bucket_duration.as_nanos())
+            .ok()
+            .filter(|&nanos| nanos > 0)
+            .ok_or_else(|| {
+                generic_error!(
+                    "The APM stats bucket duration {:?} is not between 1 and 2^64 - 1 nanoseconds.",
+                    self.bucket_duration
+                )
+            })?;
+        let concentrator = SpanConcentrator::new_with_bucket_duration(
             self.compute_stats_by_span_kind,
             self.peer_tags_aggregation,
             &self.peer_tags,
             self.semantic_registry.clone(),
+            bucket_duration_ns,
             now_nanos(),
-        );
+        )
+        .with_additional_metric_tag_keys(&self.span_derived_primary_tags);
 
         let tag_resolver = container_tags::resolver(
             self.workload_provider.clone(),
@@ -151,7 +175,7 @@ impl TransformBuilder for ApmStatsTransformConfiguration {
 
         Ok(Box::new(ApmStats {
             concentrator,
-            flush_interval: DEFAULT_FLUSH_INTERVAL,
+            flush_interval: self.bucket_duration,
             agent_env: self.agent_env.clone().into(),
             agent_hostname,
             workload_provider: self.workload_provider.clone(),
@@ -270,31 +294,20 @@ impl ApmStats {
             return;
         }
 
-        let root_span = trace
-            .spans()
-            .iter()
-            .find(|s| s.parent_id() == 0)
-            .or_else(|| trace.spans().first());
+        // The trace-agent weights the stats by the root span it finds with `GetRoot`.
+        let root_span = get_root_span(trace.spans());
 
         let trace_weight = root_span.map(weight).unwrap_or(1.0);
 
-        let process_tags = extract_process_tags(trace);
+        let process_tags = extract_process_tags(trace, root_span);
 
         let infra_tags = self.build_infra_tags(trace, &process_tags);
         let container_version = ContainerVersionData::from_tags(&infra_tags.container_tags);
-        let payload_key = self.build_payload_key(trace, &process_tags, container_version);
+        let payload_key = self.build_payload_key(trace, root_span, &process_tags, container_version);
 
-        // Datadog traces use the chunk origin, as the trace-agent does: v1.0 chunks carry it, and the decoders promote a
-        // v0.x root span's `_dd.origin` onto it. OTLP traces read the first span's `_dd.origin`.
-        let origin = match trace.ingest_info() {
-            TraceIngestInfo::Datadog => trace.origin.as_ref(),
-            TraceIngestInfo::Otlp { .. } => trace
-                .spans()
-                .first()
-                .and_then(|s| s.attributes.get("_dd.origin").and_then(AttributeValue::as_string))
-                .map(|s| s.as_ref())
-                .unwrap_or(""),
-        };
+        // The trace-agent reads the chunk origin, which it sets from the root span before sampling. The trace sampler
+        // backfills the chunk origin from the root, before it drops spans, for every trace that reaches the stats.
+        let origin = trace.origin.as_ref();
 
         for span in trace.spans() {
             if let Some(stat_span) = self.concentrator.new_stat_span_from_span(span, trace.ingest_info()) {
@@ -328,16 +341,11 @@ impl ApmStats {
 
     /// Builds the payload aggregation key of a trace.
     ///
-    /// `container_version` supplies the version data that the trace itself leaves empty.
+    /// `root_span` is the root span of the trace. `container_version` supplies the version data that the trace itself
+    /// leaves empty.
     fn build_payload_key(
-        &self, trace: &Trace, process_tags: &str, container_version: ContainerVersionData<'_>,
+        &self, trace: &Trace, root_span: Option<&Span>, process_tags: &str, container_version: ContainerVersionData<'_>,
     ) -> PayloadAggregationKey {
-        let root_span = trace
-            .spans()
-            .iter()
-            .find(|s| s.parent_id() == 0)
-            .or_else(|| trace.spans().first());
-
         let payload_env = || {
             // The trace encoder normalizes the payload's env, so stats do the same to keep both on one env.
             let payload_env = normalized_tag_value(&trace.payload.env);
@@ -414,9 +422,10 @@ impl ApmStats {
                 .unwrap_or_default()
         };
 
-        // For OTLP traces, the commit SHA set on the tracer payload wins over the root span's. Datadog traces carry their
-        // tracer payload attributes on the receiver metadata, and a payload SHA that's present wins even when empty, as
-        // in the trace-agent. The container's tag comes last.
+        // For OTLP traces, the commit SHA set on the tracer payload wins. Then the root span's applies, and then the first
+        // other span's, as in `GetGitCommitShaFromTrace` (version.go). Datadog traces carry their tracer payload
+        // attributes on the receiver metadata, and a payload SHA that's present wins even when empty, as in the
+        // trace-agent. The container's tag comes last.
         let git_commit_sha = if is_datadog {
             trace
                 .payload
@@ -431,14 +440,8 @@ impl ApmStats {
                 .get(TAG_GIT_COMMIT_SHA)
                 .and_then(AttributeValue::as_string)
                 .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    root_span.and_then(|s| {
-                        s.attributes
-                            .get(TAG_GIT_COMMIT_SHA)
-                            .and_then(AttributeValue::as_string)
-                            .filter(|s| !s.is_empty())
-                    })
-                })
+                .or_else(|| root_span.and_then(span_git_commit_sha))
+                .or_else(|| trace.spans().iter().find_map(span_git_commit_sha))
         }
         .cloned()
         .unwrap_or_else(|| MetaString::from(container_version.git_commit_sha));
@@ -681,8 +684,21 @@ async fn dispatch_stats(context: &TransformContext, events: Vec<TraceStats>) -> 
 }
 
 /// Estimates the bytes that a stats payload holds while it waits for the tags of its container.
+///
+/// Each grouped entry counts for the trace-agent's flat estimate, and the additional metric tags of the entry count on
+/// top of it, since a tag value is up to 200 bytes.
 fn estimated_size(payload: &ClientStatsPayload) -> usize {
-    (count_grouped_entries(payload) * BYTES_PER_STATS_ENTRY).max(BYTES_PER_STATS_ENTRY)
+    let additional_metric_tags_size: usize = payload
+        .stats()
+        .iter()
+        .flat_map(|bucket| bucket.stats())
+        .flat_map(|group| group.additional_metric_tags())
+        .map(|tag| size_of::<MetaString>().saturating_add(tag.len()))
+        .sum();
+    count_grouped_entries(payload)
+        .saturating_mul(BYTES_PER_STATS_ENTRY)
+        .saturating_add(additional_metric_tags_size)
+        .max(BYTES_PER_STATS_ENTRY)
 }
 
 /// Returns the current time as nanoseconds since Unix epoch.
@@ -693,19 +709,22 @@ fn now_nanos() -> u64 {
         .as_nanos() as u64
 }
 
+/// Returns the non-empty commit SHA of a span.
+fn span_git_commit_sha(span: &Span) -> Option<&MetaString> {
+    span.attributes
+        .get(TAG_GIT_COMMIT_SHA)
+        .and_then(AttributeValue::as_string)
+        .filter(|sha| !sha.is_empty())
+}
+
 /// Extracts the process tags of a trace.
 ///
 /// Datadog traces use the process tags the receiver resolved for their payload, as the trace-agent's V1 stats do. OTLP
-/// traces check the root span's attributes, then the trace attributes.
-fn extract_process_tags(trace: &Trace) -> MetaString {
+/// traces check the attributes of `root_span`, the root span of the trace, then the trace attributes.
+fn extract_process_tags(trace: &Trace, root_span: Option<&Span>) -> MetaString {
     if trace.ingest_info() == TraceIngestInfo::Datadog {
         return trace.payload.receiver().process_tags.clone();
     }
-    let root_span = trace
-        .spans()
-        .iter()
-        .find(|s| s.parent_id() == 0)
-        .or_else(|| trace.spans().first());
     if let Some(span) = root_span {
         if let Some(tags) = span
             .attributes
@@ -752,13 +771,49 @@ mod tests {
     fn stats_configuration(agent_env: AgentEnv) -> ApmStatsTransformConfiguration {
         ApmStatsTransformConfiguration {
             compute_stats_by_span_kind: false,
+            bucket_duration: DEFAULT_FLUSH_INTERVAL,
             peer_tags_aggregation: false,
             peer_tags: Vec::new(),
+            span_derived_primary_tags: Vec::new(),
             agent_env,
             default_hostname: None,
             workload_provider: None,
             container_tags_buffer: None,
             semantic_registry: SemanticRegistryProvider::default(),
+        }
+    }
+
+    #[test]
+    fn the_estimated_size_of_pending_stats_grows_with_the_additional_metric_tag_bytes() {
+        let group = |tags: &[&str]| {
+            ClientGroupedStats::new("svc", "op", "res")
+                .with_additional_metric_tags(tags.iter().map(|tag| MetaString::from(*tag)).collect())
+        };
+        let payload = |groups: Vec<ClientGroupedStats>| {
+            ClientStatsPayload::new("host", "env", "1.0").with_stats(vec![ClientStatsBucket::new(0, 1, groups)])
+        };
+        let long_tag = "k".repeat(205);
+        let tag_size = |len: usize| size_of::<MetaString>() + len;
+
+        for (name, payload, expected) in [
+            ("no stats", payload(vec![]), BYTES_PER_STATS_ENTRY),
+            (
+                "no tags",
+                payload(vec![group(&[]), group(&[])]),
+                2 * BYTES_PER_STATS_ENTRY,
+            ),
+            (
+                "tags of one group",
+                payload(vec![group(&["a:1", "b:22"])]),
+                BYTES_PER_STATS_ENTRY + tag_size(3) + tag_size(4),
+            ),
+            (
+                "four long tags",
+                payload(vec![group(&[&long_tag, &long_tag, &long_tag, &long_tag]), group(&[])]),
+                2 * BYTES_PER_STATS_ENTRY + 4 * tag_size(205),
+            ),
+        ] {
+            assert_eq!(estimated_size(&payload), expected, "{name}");
         }
     }
 
@@ -882,6 +937,87 @@ mod tests {
         assert_eq!(peer_tags, ["custom.remote.service:billing"]);
     }
 
+    /// Runs one trace per value through a transform built from `config`, and returns the additional metric tags of
+    /// the stats groups that come out, in sorted order.
+    async fn additional_metric_tags_of_stats(
+        config: ApmStatsTransformConfiguration, values: &[Option<&str>],
+    ) -> Vec<Vec<String>> {
+        use saluki_core::components::test_util::TestComponentDriver;
+
+        let (control, mut outputs) = TestComponentDriver::transform(config)
+            .await
+            .expect("the transform should start");
+        for (index, value) in values.iter().enumerate() {
+            let mut meta = FastHashMap::default();
+            if let Some(value) = value {
+                meta.insert(MetaString::from("aas.site.name"), MetaString::from(*value));
+            }
+            let span = make_top_level_span(
+                align_ts(now_nanos(), BUCKET_DURATION_NS),
+                index as u64 + 1,
+                100,
+                0,
+                "svc",
+                "resource",
+                0,
+                Some(meta),
+            );
+            control
+                .send_event(Event::Trace(Trace::new(vec![span], TraceIngestInfo::Datadog)))
+                .await;
+        }
+        control.shutdown().await.expect("run should succeed");
+
+        let mut tags = Vec::new();
+        for event in outputs.default_output().collect_events().await {
+            let Event::TraceStats(stats) = event else { continue };
+            for grouped in stats
+                .stats()
+                .iter()
+                .flat_map(|payload| payload.stats())
+                .flat_map(|bucket| bucket.stats())
+            {
+                tags.push(
+                    grouped
+                        .additional_metric_tags()
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect(),
+                );
+            }
+        }
+        tags.sort();
+        tags
+    }
+
+    #[tokio::test]
+    async fn span_derived_primary_tags_become_stats_dimensions_through_the_configuration() {
+        let config = ApmStatsTransformConfiguration {
+            span_derived_primary_tags: vec![MetaString::from("aas.site.name")],
+            ..stats_configuration(AgentEnv::resolve(None, Some("prod"), &[], &[]))
+        };
+
+        let tags = additional_metric_tags_of_stats(config, &[Some("site-a"), Some("site-b"), None]).await;
+
+        assert_eq!(
+            tags,
+            vec![
+                Vec::<String>::new(),
+                vec!["aas.site.name:site-a".to_string()],
+                vec!["aas.site.name:site-b".to_string()],
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn without_span_derived_primary_tags_the_stats_have_no_extra_dimensions() {
+        let config = stats_configuration(AgentEnv::resolve(None, Some("prod"), &[], &[]));
+
+        let tags = additional_metric_tags_of_stats(config, &[Some("site-a"), Some("site-b"), None]).await;
+
+        assert_eq!(tags, vec![Vec::<String>::new()], "the three spans share one group");
+    }
+
     #[tokio::test]
     async fn traces_without_an_env_aggregate_under_the_agent_env() {
         let agent_env = AgentEnv::resolve(None, Some("Prod"), &[], &[]);
@@ -977,26 +1113,91 @@ mod tests {
         assert!(stats.is_empty(), "client-computed stats must not be recomputed");
     }
 
-    #[test]
-    fn datadog_trace_stats_use_the_chunk_origin() {
-        let now = now_nanos();
+    /// Builds a measured span named `svc-{span_id}`, so that each span gets its own stats group.
+    fn measured_span(span_id: u64, parent_id: u64, attrs: &[(&str, AttributeValue)]) -> Span {
+        let mut attributes = FastHashMap::default();
+        attributes.insert(MetaString::from("_dd.measured"), AttributeValue::Float(1.0));
+        for (key, value) in attrs {
+            attributes.insert(MetaString::from(*key), value.clone());
+        }
+        let service = format!("svc-{span_id}");
+        Span::new(
+            service.as_str(),
+            "op",
+            "res",
+            "web",
+            span_id,
+            parent_id,
+            now_nanos(),
+            100_000_000,
+            0,
+        )
+        .with_attributes(attributes)
+    }
+
+    /// Processes the trace and returns the `(service, hits, synthetics)` of every flushed group, ordered by service.
+    fn flushed_groups(trace: &Trace) -> Vec<(String, u64, bool)> {
         let mut transform = test_transform("");
+        transform.process_trace(trace, now_nanos());
 
-        // The chunk origin marks the stats as synthetics even though no span carries `_dd.origin`.
-        let span = make_test_span("test-service", "test-operation", "test-resource");
-        let mut trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
-        trace.origin = MetaString::from("synthetics-browser");
-
-        transform.process_trace(&trace, now_nanos());
-
-        let payloads = transform.concentrator.flush(now + BUCKET_DURATION_NS * 3, true);
-        let synthetics: Vec<bool> = payloads
+        let payloads = transform.concentrator.flush(now_nanos() + BUCKET_DURATION_NS * 3, true);
+        let mut groups: Vec<_> = payloads
             .iter()
             .flat_map(|payload| payload.stats())
             .flat_map(|bucket| bucket.stats())
-            .map(|grouped| grouped.synthetics())
+            .map(|grouped| (grouped.service().to_string(), grouped.hits(), grouped.synthetics()))
             .collect();
-        assert_eq!(synthetics, [true]);
+        groups.sort();
+        groups
+    }
+
+    #[test]
+    fn stats_origin_is_the_chunk_origin() {
+        // The trace sampler copies the root span origin to the chunk before single-span sampling drops the root, so
+        // stats read the chunk origin only. A span `_dd.origin` never counts.
+        // (name, chunk origin, [(span_id, parent_id, span has a synthetics `_dd.origin`)], expected synthetics)
+        #[allow(clippy::type_complexity)]
+        let cases: [(&str, &str, &[(u64, u64, bool)], bool); 5] = [
+            ("no origin", "", &[(1, 0, false)], false),
+            ("chunk origin", "synthetics-browser", &[(1, 0, false)], true),
+            ("span origin is ignored", "", &[(1, 0, true)], false),
+            // Single-span sampling dropped the root and kept a child.
+            (
+                "chunk origin of a dropped root",
+                "synthetics-browser",
+                &[(2, 1, false)],
+                true,
+            ),
+            ("span origin of a kept child is ignored", "", &[(2, 1, true)], false),
+        ];
+
+        let otlp = TraceIngestInfo::Otlp {
+            receiver_sampling_rate: 1.0,
+        };
+        for (name, chunk_origin, spans, expected) in cases {
+            for ingest_info in [TraceIngestInfo::Datadog, otlp] {
+                let spans = spans
+                    .iter()
+                    .map(|(span_id, parent_id, synthetics)| {
+                        let origin = AttributeValue::String(MetaString::from("synthetics-browser"));
+                        let attrs = if *synthetics {
+                            vec![("_dd.origin", origin)]
+                        } else {
+                            vec![]
+                        };
+                        measured_span(*span_id, *parent_id, &attrs)
+                    })
+                    .collect();
+                let mut trace = Trace::new(spans, ingest_info);
+                trace.origin = MetaString::from(chunk_origin);
+
+                let groups = flushed_groups(&trace);
+                assert!(!groups.is_empty(), "{name} ({ingest_info:?}): no stats");
+                for (service, _, synthetics) in groups {
+                    assert_eq!(synthetics, expected, "{name} ({ingest_info:?}): {service}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -1014,7 +1215,12 @@ mod tests {
             let mut trace = Trace::new(vec![root_with_hostname()], ingest_info);
             trace.payload.hostname = MetaString::from(payload_hostname);
             transform
-                .build_payload_key(&trace, "", ContainerVersionData::default())
+                .build_payload_key(
+                    &trace,
+                    get_root_span(trace.spans()),
+                    "",
+                    ContainerVersionData::default(),
+                )
                 .hostname
         };
         let otlp = TraceIngestInfo::Otlp {
@@ -1076,6 +1282,45 @@ mod tests {
         let grouped = &bucket.stats()[0];
         // With stochastic rounding, hits could be 1 or 2, but with weight 2.0 it should round to 2
         assert!(grouped.hits() >= 1, "Expected weighted hits");
+    }
+
+    #[test]
+    fn stats_weight_comes_from_the_root_span_like_the_trace_agent() {
+        // (name, [(span_id, parent_id, sample rate)], expected hits of every span). A rate of 0.5 weighs 2, and 0.25
+        // weighs 4.
+        #[allow(clippy::type_complexity)]
+        let cases: [(&str, &[(u64, u64, f64)], u64); 7] = [
+            ("single root", &[(1, 0, 0.5)], 2),
+            ("non-root first span", &[(2, 1, 0.25), (1, 0, 0.5)], 2),
+            ("two roots use the last", &[(1, 0, 0.5), (2, 0, 0.25)], 4),
+            // The root is the span whose parent is not in the trace, not the first span.
+            ("no root uses the orphan span", &[(3, 2, 0.25), (2, 9, 0.5)], 2),
+            // The root is the same on every run, and the same as the trace sampler picks.
+            ("two orphans use the last", &[(1, 8, 0.5), (2, 9, 0.25)], 4),
+            // Every parent is in the trace, so the trace-agent falls back to the last span.
+            (
+                "no root and no orphan uses the last span",
+                &[(1, 2, 0.5), (2, 1, 0.25)],
+                4,
+            ),
+            ("a rate of 1 weighs 1", &[(1, 0, 1.0)], 1),
+        ];
+
+        for (name, spans, expected_hits) in cases {
+            let spans = spans
+                .iter()
+                .map(|(span_id, parent_id, rate)| {
+                    measured_span(*span_id, *parent_id, &[("_sample_rate", AttributeValue::Float(*rate))])
+                })
+                .collect();
+            let trace = Trace::new(spans, TraceIngestInfo::Datadog);
+
+            let groups = flushed_groups(&trace);
+            assert!(!groups.is_empty(), "{name}: no stats");
+            for (service, hits, _) in groups {
+                assert_eq!(hits, expected_hits, "{name}: {service}");
+            }
+        }
     }
 
     #[test]
@@ -1645,23 +1890,25 @@ mod tests {
             Span::default().with_attributes(attrs)
         };
 
+        let extract = |trace: &Trace| extract_process_tags(trace, get_root_span(trace.spans()));
+
         // OTLP: no process tags, then the root span's, then an empty value, then no spans.
-        assert!(extract_process_tags(&Trace::new(vec![Span::default()], otlp)).is_empty());
+        assert!(extract(&Trace::new(vec![Span::default()], otlp)).is_empty());
         assert_eq!(
-            extract_process_tags(&Trace::new(vec![span_with_process_tags("a:1,b:2,c:3")], otlp)),
+            extract(&Trace::new(vec![span_with_process_tags("a:1,b:2,c:3")], otlp)),
             "a:1,b:2,c:3"
         );
-        assert!(extract_process_tags(&Trace::new(vec![span_with_process_tags("")], otlp)).is_empty());
-        assert!(extract_process_tags(&Trace::new(vec![], otlp)).is_empty());
+        assert!(extract(&Trace::new(vec![span_with_process_tags("")], otlp)).is_empty());
+        assert!(extract(&Trace::new(vec![], otlp)).is_empty());
 
         // Datadog traces use the receiver's process tags, not the root span's, as the trace-agent's V1 stats do.
         let mut trace = Trace::new(vec![span_with_process_tags("from:span")], TraceIngestInfo::Datadog);
-        assert!(extract_process_tags(&trace).is_empty());
+        assert!(extract(&trace).is_empty());
         trace.payload.receiver = Some(Arc::new(ReceiverMetadata {
             process_tags: MetaString::from("from:receiver"),
             ..ReceiverMetadata::new()
         }));
-        assert_eq!(extract_process_tags(&trace), "from:receiver");
+        assert_eq!(extract(&trace), "from:receiver");
     }
 
     #[test]
@@ -1688,7 +1935,12 @@ mod tests {
             let mut trace = Trace::new(vec![Span::default().with_attributes(attrs.clone())], ingest_info);
             trace.payload.env = MetaString::from(payload_env);
             transform
-                .build_payload_key(&trace, "", ContainerVersionData::default())
+                .build_payload_key(
+                    &trace,
+                    get_root_span(trace.spans()),
+                    "",
+                    ContainerVersionData::default(),
+                )
                 .env
         };
         let otlp = TraceIngestInfo::Otlp {
@@ -2107,7 +2359,12 @@ mod tests {
         // Simulate OTLP resource extraction: payload.app_version comes from resource attrs only.
         trace.payload.app_version = MetaString::from("resource-v1");
 
-        let key = transform.build_payload_key(&trace, "", ContainerVersionData::default());
+        let key = transform.build_payload_key(
+            &trace,
+            get_root_span(trace.spans()),
+            "",
+            ContainerVersionData::default(),
+        );
 
         // The Go agent resolves version from root_span.meta["version"] first, which carries
         // span-over-resource precedence. The span attribute ("span-v2") must win.
@@ -2231,7 +2488,7 @@ mod tests {
         let transform = transform_with_workload_provider(None);
         let trace = Trace::new(vec![make_test_span("svc", "op", "res")], TraceIngestInfo::Datadog);
 
-        let key = transform.build_payload_key(&trace, "", CONTAINER_VERSION);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
         assert_eq!(key.version, "container-v");
         assert_eq!(key.git_commit_sha, "container-sha");
         assert_eq!(key.image_tag, "container-image");
@@ -2255,7 +2512,7 @@ mod tests {
                 .unwrap_or_default();
             trace.payload.receiver = Some(Arc::new(receiver));
             transform
-                .build_payload_key(&trace, "", CONTAINER_VERSION)
+                .build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION)
                 .git_commit_sha
         };
 
@@ -2279,15 +2536,27 @@ mod tests {
         ]));
         let mut trace = Trace::new(vec![span], otlp);
         trace.payload.app_version = MetaString::from("payload-v");
-        let key = transform.build_payload_key(&trace, "", CONTAINER_VERSION);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
         assert_eq!(key.version, "payload-v");
         assert_eq!(key.git_commit_sha, "span-sha");
         assert_eq!(key.image_tag, "span-image");
 
         // The commit SHA set on the tracer payload wins over the root span's.
         trace.attributes = Arc::new(string_attributes(&[(TAG_GIT_COMMIT_SHA, "payload-sha")]));
-        let key = transform.build_payload_key(&trace, "", CONTAINER_VERSION);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
         assert_eq!(key.git_commit_sha, "payload-sha");
+
+        // Without a payload or root span SHA, the first other span that has one supplies it.
+        let root = make_test_span("svc", "op", "res");
+        let child = |span_id: u64, sha: &str| {
+            make_test_span("svc", "op", "res")
+                .with_span_id(span_id)
+                .with_parent_id(1)
+                .with_attributes(string_attributes(&[(TAG_GIT_COMMIT_SHA, sha)]))
+        };
+        let trace = Trace::new(vec![child(2, ""), child(3, "child-sha"), root], otlp);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
+        assert_eq!(key.git_commit_sha, "child-sha");
 
         // Empty trace values don't hide the container's tags.
         let span = make_test_span("svc", "op", "res").with_attributes(string_attributes(&[
@@ -2297,7 +2566,7 @@ mod tests {
         ]));
         let mut trace = Trace::new(vec![span], otlp);
         trace.attributes = Arc::new(string_attributes(&[(TAG_GIT_COMMIT_SHA, "")]));
-        let key = transform.build_payload_key(&trace, "", CONTAINER_VERSION);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
         assert_eq!(key.version, "container-v");
         assert_eq!(key.git_commit_sha, "container-sha");
         assert_eq!(key.image_tag, "container-image");
@@ -2333,7 +2602,12 @@ mod tests {
             let mut trace = Trace::new(vec![make_test_span("svc", "op", "res")], TraceIngestInfo::Datadog);
             trace.payload.env = MetaString::from(payload_env);
             transform
-                .build_payload_key(&trace, "", ContainerVersionData::default())
+                .build_payload_key(
+                    &trace,
+                    get_root_span(trace.spans()),
+                    "",
+                    ContainerVersionData::default(),
+                )
                 .env
                 .to_string()
         };
@@ -2381,7 +2655,7 @@ mod tests {
         };
         let hostname = |trace: &Trace| {
             transform
-                .build_payload_key(trace, "", ContainerVersionData::default())
+                .build_payload_key(trace, get_root_span(trace.spans()), "", ContainerVersionData::default())
                 .hostname
                 .to_string()
         };
@@ -2417,7 +2691,12 @@ mod tests {
                 receiver_sampling_rate: 1.0,
             },
         );
-        let key = transform.build_payload_key(&trace, "", ContainerVersionData::default());
+        let key = transform.build_payload_key(
+            &trace,
+            get_root_span(trace.spans()),
+            "",
+            ContainerVersionData::default(),
+        );
         assert_eq!(key.hostname.as_ref(), "agent-host");
     }
 
@@ -2456,7 +2735,12 @@ mod tests {
         )];
         trace.payload.receiver = Some(Arc::new(receiver));
 
-        let key = transform.build_payload_key(&trace, "", ContainerVersionData::default());
+        let key = transform.build_payload_key(
+            &trace,
+            get_root_span(trace.spans()),
+            "",
+            ContainerVersionData::default(),
+        );
 
         assert_eq!(key.version, "payload-version");
         assert_eq!(key.git_commit_sha, "payload-sha");
@@ -2693,5 +2977,92 @@ mod tests {
                 .map(|payload| (payload.container_id(), sorted_tags(payload)))
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// A measured span that ends at `end`, after lasting 100 milliseconds.
+    fn measured_span_ending_at(end: u64) -> Span {
+        let mut attrs = FastHashMap::default();
+        attrs.insert(MetaString::from("_dd.measured"), AttributeValue::Float(1.0));
+        Span::new("svc", "op", "res", "web", 1, 0, end - 100_000_000, 100_000_000, 0).with_attributes(attrs)
+    }
+
+    /// The `(start, duration)` of every bucket in the stats events.
+    fn bucket_bounds(events: Vec<Event>) -> Vec<(u64, u64)> {
+        let mut bounds = Vec::new();
+        for event in events {
+            let Event::TraceStats(stats) = event else {
+                panic!("unexpected event: {event:?}");
+            };
+            for payload in stats.stats() {
+                bounds.extend(payload.stats().iter().map(|bucket| (bucket.start(), bucket.duration())));
+            }
+        }
+        bounds
+    }
+
+    #[tokio::test]
+    async fn a_configured_bucket_duration_sets_the_start_and_duration_of_the_stats_buckets() {
+        use saluki_core::components::test_util::TestComponentDriver;
+
+        const THREE_SECONDS: u64 = 3_000_000_000;
+
+        let config = ApmStatsTransformConfiguration {
+            bucket_duration: Duration::from_nanos(THREE_SECONDS),
+            ..stats_configuration(AgentEnv::resolve(None, None, &[], &[]))
+        };
+        let (control, mut outputs) = TestComponentDriver::transform(config)
+            .await
+            .expect("the transform should start");
+        let trace = Trace::new(vec![measured_span_ending_at(now_nanos())], TraceIngestInfo::Datadog);
+        control.send_event(Event::Trace(trace)).await;
+        control.shutdown().await.expect("the transform should stop cleanly");
+
+        let bounds = bucket_bounds(outputs.default_output().collect_events().await);
+        assert_eq!(bounds.len(), 1);
+        assert_eq!(bounds[0].0 % THREE_SECONDS, 0);
+        assert_eq!(bounds[0].1, THREE_SECONDS);
+    }
+
+    #[tokio::test]
+    async fn the_stats_flush_interval_is_the_configured_bucket_duration() {
+        use saluki_core::components::test_util::TestComponentDriver;
+
+        // A bucket flushes on the tick once the clock is two buckets past its start. With the default of 10
+        // seconds, nothing would leave within the 5 second wait.
+        let config = ApmStatsTransformConfiguration {
+            bucket_duration: Duration::from_millis(200),
+            ..stats_configuration(AgentEnv::resolve(None, None, &[], &[]))
+        };
+        let (control, mut outputs) = TestComponentDriver::options()
+            .with_wait_timeout(Duration::from_secs(5))
+            .transform(config)
+            .await
+            .expect("the transform should start");
+        let trace = Trace::new(vec![measured_span_ending_at(now_nanos())], TraceIngestInfo::Datadog);
+        control.send_event(Event::Trace(trace)).await;
+
+        outputs
+            .default_output()
+            .next()
+            .await
+            .expect("the transform should flush the bucket on a tick, before it stops");
+
+        control.shutdown().await.expect("the transform should stop cleanly");
+    }
+
+    #[tokio::test]
+    async fn building_the_transform_rejects_a_bucket_duration_of_zero_or_beyond_64_bit_nanoseconds() {
+        use saluki_core::components::test_util::TestComponentDriver;
+
+        for bucket_duration in [Duration::ZERO, Duration::from_secs(u64::MAX)] {
+            let config = ApmStatsTransformConfiguration {
+                bucket_duration,
+                ..stats_configuration(AgentEnv::resolve(None, None, &[], &[]))
+            };
+            assert!(
+                TestComponentDriver::transform(config).await.is_err(),
+                "{bucket_duration:?}"
+            );
+        }
     }
 }

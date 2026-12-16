@@ -19,7 +19,6 @@ use crate::common::otlp::value::{otlp_value_as_string, otlp_value_to_string};
 // Datadog attribute key constants shared across the encoder and translator
 // ============================================================================
 
-pub const KEY_DATADOG_CONTAINER_ID: &str = "datadog.container_id";
 pub const KEY_DATADOG_CONTAINER_CGROUP_INODE: &str = "datadog.container.cgroup_inode";
 pub const DEPLOYMENT_ENVIRONMENT_KEY: &str = "deployment.environment";
 
@@ -81,6 +80,9 @@ static CONTAINER_MAPPINGS: LazyLock<FastHashMap<&'static str, &'static str>> = L
     m.insert(AWS_ECS_CLUSTER_ARN, "ecs_cluster_name");
     m.insert(AWS_ECS_TASK_REVISION, "task_version");
     m.insert(AWS_ECS_CONTAINER_ARN, "ecs_container_name");
+
+    // EKS conventions
+    m.insert(AWS_EKS_CLUSTER_ARN, "eks_cluster_arn");
 
     // Kubernetes resource name (via semantic conventions)
     // https://github.com/DataDog/datadog-agent/blob/e081bed/pkg/util/kubernetes/const.go
@@ -430,10 +432,9 @@ fn is_recognized_tag_key(key: &str) -> bool {
 /// Returns `true` if `key` is one of the Agent's `knownConventionKeys`: a key or a Datadog name of its
 /// `ContainerMappings`.
 ///
-/// The Agent's mappings also have `container.image.tags` and `aws.eks.cluster.arn` (`eks_cluster_arn`), which
-/// `CONTAINER_MAPPINGS` handles separately or doesn't have.
+/// The Agent's mappings also have `container.image.tags`, which `CONTAINER_MAPPINGS` handles separately.
 pub fn is_known_convention_key(key: &str) -> bool {
-    is_recognized_tag_key(key) || matches!(key, CONTAINER_IMAGE_TAGS | "aws.eks.cluster.arn" | "eks_cluster_arn")
+    is_recognized_tag_key(key) || key == CONTAINER_IMAGE_TAGS
 }
 
 /// Returns `true` if `key` starts with the `datadog.container.tag.` prefix of custom container tags.
@@ -963,6 +964,54 @@ mod tests {
         for (name, attributes, expected) in cases {
             assert_eq!(resource_container_tags(attributes), expected, "{name}");
         }
+    }
+
+    #[test]
+    fn resource_extraction_maps_aws_eks_cluster_arn() {
+        const ARN: &str = "arn:aws:eks:us-east-1:123456789012:cluster/prod";
+        let custom = |value: &str| string_attribute("datadog.container.tag.eks_cluster_arn", value);
+        let expected = format!("eks_cluster_arn:{ARN}");
+
+        let cases: Vec<(&str, Vec<KeyValue>, Vec<&str>)> = vec![
+            (
+                "full ARN is kept whole",
+                vec![string_attribute(AWS_EKS_CLUSTER_ARN, ARN)],
+                vec![expected.as_str()],
+            ),
+            ("empty string", vec![string_attribute(AWS_EKS_CLUSTER_ARN, "")], vec![]),
+            (
+                "non-string value",
+                vec![attribute(AWS_EKS_CLUSTER_ARN, Value::IntValue(1))],
+                vec![],
+            ),
+            (
+                "semantic convention beats earlier custom",
+                vec![custom("custom"), string_attribute(AWS_EKS_CLUSTER_ARN, ARN)],
+                vec![expected.as_str()],
+            ),
+            (
+                "semantic convention beats later custom",
+                vec![string_attribute(AWS_EKS_CLUSTER_ARN, ARN), custom("custom")],
+                vec![expected.as_str()],
+            ),
+            (
+                "pre-mapped attribute gives no metric tag",
+                vec![string_attribute("eks_cluster_arn", ARN)],
+                vec![],
+            ),
+        ];
+
+        for (name, attributes, expected) in cases {
+            assert_eq!(resource_container_tags(attributes), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn known_convention_keys_include_eks_and_image_tags() {
+        assert!(is_known_convention_key(AWS_EKS_CLUSTER_ARN));
+        assert!(is_known_convention_key("eks_cluster_arn"));
+        assert!(is_known_convention_key(CONTAINER_IMAGE_TAGS));
+        assert!(!is_known_convention_key("not.a.convention.key"));
     }
 
     #[test]

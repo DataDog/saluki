@@ -318,7 +318,7 @@ pub fn compile_filters(entries: &[MetricTagFilterEntry]) -> CompiledFilters {
                 None => warn!(
                     setting = "metric_tag_filterlist",
                     metric_name = %entry.metric_name,
-                    tag = %tag,
+                    %tag,
                     "Ignoring tag key containing ':'. List the tag key only, without a value."
                 ),
             }

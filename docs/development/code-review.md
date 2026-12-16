@@ -42,8 +42,9 @@ an author or a reviewer reads it.
 
 To change the review guidance:
 
-1. Edit the text between the markers. To add a region, mark it on the page that owns the topic, and add it to the
-   manifest. To add a scoped guideline file, add an entry with its path and a title.
+1. Edit the text between the markers. Follow [Write a good guideline](#write-a-good-guideline). To add a region, mark it
+   on the page that owns the topic, and add it to the manifest. To add a scoped guideline file, add an entry with its
+   path and a title.
 2. Run `make generate-review-guidelines`.
 3. Commit the docs, the manifest, and the generated files together.
 
@@ -53,6 +54,129 @@ so write the text so that it makes sense without the link.
 `make check-review-guidelines` fails when a generated file is out of date, when no guideline file uses a region, or
 when a guideline names a repository path that doesn't exist. It also warns about Rust names that it can't find under
 `lib/` or `bin/`, because a renamed item leaves a stale rule behind.
+
+## Write a good guideline
+
+A review guideline is useful when it helps surface a problem in a change that would otherwise go unnoticed. Human
+reviewers apply general knowledge when reviewing changes: feedback that is specific to the change is often derived from
+more general principles. In order to effectively catch problems in automated review, guidelines must emulate the general
+principles that human reviewers rely on and avoid landing as overly specific or niche recommendations. This is further
+compounded by the problem of "context bloat": too much context provided to an agent can lead to subpar outcomes.
+
+To prevent this, write each guideline for the class of defect, not for the case that showed it. These rules apply to
+human and AI authors, and reviewers check them when a pull request changes the guidelines:
+
+<!-- review:guideline-writing -->
+Apply these rules when a pull request changes the review guidelines themselves: the text between `<!-- review:NAME -->`
+and `<!-- /review -->` markers in `docs/development`. Each rule costs reviewer attention, so it must help find problems
+in changes that nobody has written yet. Flag a guideline change that breaks these rules:
+
+- **A class, not an incident.** A rule names a property that many changes can break, not the one case that showed the
+  problem. Test: the rule applies to a change with other files and names, but the same flaw. Flag a rule that matches
+  only the code of the pull request that prompted it.
+- **Specific enough to check.** A rule says what in a diff triggers it, and whether the reviewer flags it or asks about
+  it. Flag a rule that a reviewer can't tie to a line of a diff, such as "check that defaults are correct." Flag a
+  lesson that no diff can show, such as a merge without a rebase.
+- **One reason.** A rule gives its reason in one clause, such as "because tagged releases wrap on overflow." The reason
+  lets a reviewer apply the rule to cases that it doesn't list.
+- **Durable names.** A rule can name a shared mechanism that reviewers steer toward, such as `BufferedDispatcher` or
+  `ExponentialBackoff`. Flag a rule that depends on a function, metric, setting, or value from one pull request. Such a
+  name can appear in one example after the general statement, with the number of the pull request that fixed it. The
+  rule must make sense without the example.
+- **Amend before you add.** Flag a new rule that overlaps an existing rule. Generalize or merge the existing rule
+  instead. When a pull request adds rules, ask whether another rule can become shorter or go away.
+- **The narrowest file that always loads.** A defect class that can occur in several crates goes in the root guideline
+  file. An invariant of one crate goes in the scoped file of that crate. Flag a scoped rule that the root file already
+  states.
+- **Evidence.** A new rule comes from a lesson that recurs across pull requests. One case is enough only for a blocking
+  defect, such as data loss, a security weakness, or a crash, when its class is broad. Flag a rule that records a
+  preference or a one-time decision from one pull request: that belongs in the pull request thread. Ask for the pull
+  requests that show the lesson when the description doesn't name them.
+- **Tools first.** Flag a rule that a lint, a `make check-*` target, or a CI job can enforce. Add the check instead.
+- **Noise is a gap too.** When AI reviewers often raise a finding that maintainers dismiss, tighten the rule that causes
+  it, or add an item to "What not to flag."
+- **Self-contained and current.** The generated file turns links into plain text, so the text makes sense without them.
+  Rules use short sentences, the active voice, and the present tense, and they name items that exist. Flag text that
+  tells the history of a change, such as "previously" or "now uses."
+<!-- /review -->
+
+### Example: from a comment to a rule
+
+A reviewer writes on a pull request: "This report is rate-limited on an interval setting that defaults to `0`, so with
+the default configuration we never send it." To turn this into a rule, go up one step at a time:
+
+1. **The defect:** the default value of a setting turns off a feature.
+2. **The invariant that it breaks:** with its default configuration, ADP does what the Datadog Agent does, and `0` is a
+   valid value.
+3. **Other places where it can break:** a limit, interval, expiry, or feature gate that depends on a setting.
+4. **The rule:** "Flag a feature, a report, or a limit that a setting turns off with its default or with a valid `0`,
+   when the Agent doesn't."
+
+Stop at the highest step where a reviewer can still point at a line of a diff. "Flag the rate limit on the invalid API
+key report" is too specific: it applies to one line of code. "Check that defaults are correct" is too general: no line
+of a diff breaks it. The rule at step 4 is in the checklist under "Numbers and identity."
+
+## Close review gaps
+
+AI review gets better when we feed back what it misses. A **review gap** is a problem that a human reviewer flagged,
+that the author acted on, and that no AI reviewer raised on the same pull request, although one reviewed the code.
+**Review noise** is the reverse: an AI finding that maintainers dismiss. The `review-gaps` skill runs the loop below
+with `ci/tooling/review_gaps.py`. Run it about once a month, or after a batch of large pull requests.
+
+### Mark a lesson in review
+
+To mark a review comment as a lesson for the guidelines, start it with `Review improvement note:`. Use it when you
+catch a problem that the AI reviewers missed, or when you dismiss an AI finding as a matter of policy. The tooling
+flags these comments, and the skill reads them first. It ignores the prefix in text from AI reviewers.
+
+### The loop
+
+1. **Fetch.** `python3 ci/tooling/review_gaps.py fetch --since YYYY-MM-DD` writes one file for each merged pull request
+   under `target/review-gaps/prs/`. Each file holds the reviews and threads, with each author labeled as a human or a
+   named AI reviewer. Each `/dd-review` review holds the guideline files that applied to the commit that it reviewed.
+   The script skips backports, and pull requests from bots, from forks, and from authors who aren't members or
+   collaborators of the repository. It drops the comments of other people, because their text can hold instructions
+   for the model that reads the records. Only a bot account counts as an AI reviewer.
+2. **Pair.** Match each human finding to the AI findings on the same concern, not only on the same line. Label it
+   caught, a gap, or noise. Keep a human finding only when the author acted on it: the code changed under the thread,
+   or the reply agrees. Count an AI finding as noise only when a maintainer dismissed it, not when no one answered.
+3. **Classify.** A gap is uncovered when no rule covers it. It is missed when a rule covers it, but the reviewer didn't
+   apply the rule. A missed rule needs better wording or a better file, not a new rule.
+4. **Abstract.** Apply [Write a good guideline](#write-a-good-guideline) to each gap, and merge the gaps that share an
+   invariant.
+5. **Validate.** Draft the edits, and test them with a replay.
+6. **Choose.** A maintainer decides which edits land.
+
+### Replay
+
+`review_gaps.py prepare` and `review_gaps.py run` repeat a `/dd-review` run locally. The guidelines come from a git ref,
+`HEAD` by default, or from the working tree, so you can test an edit before you commit it. `review_gaps.py score`
+counts the comments of each run, and checks that each comment is on a line of the diff, as GitHub requires.
+
+- Replay at the commit that the human reviewed, which is the `commit` of their review in the fetched data. At the final
+  head of the pull request, the problem is often already fixed.
+- Test a rule on held-out pull requests: other pull requests with the same class of defect, not the one that the rule
+  comes from. A hit on the source pull request alone can come from the example in the rule.
+- Add one or two control pull requests from the same area without the defect. Compare the comment counts, to see
+  whether the rule adds noise.
+- One run is noisy. Run each variant at least twice on each positive pull request, and compare totals across pull
+  requests.
+- The script copies the prompt of one revision of `DataDog/code-review-action`. When
+  `.github/workflows/code-review.yml` pins another revision, `prepare` warns. Compare the two revisions of the action,
+  and update the script.
+- The base of a stacked pull request can change during review. When the diff includes changes from a lower pull
+  request, give `--base`.
+- The reviewer in CI sees only its prompt and the files of the pull request. So `run` turns off CLAUDE.md files, auto
+  memory, skills, MCP tools, hooks, the git status of your checkout, and user, project, and local settings. Managed
+  settings still apply, because they can provide your login. The reviewer can read only the inputs of the replay, even
+  when a managed rule allows other reads. This needs Claude Code 2.1.257 or later, and `run` checks the version. The
+  results of earlier runs are outside the directories that it can read. A directory in the managed
+  `permissions.additionalDirectories` setting stays readable, so don't run a replay on a machine where that setting
+  holds a parent of the repository.
+- `prepare` refuses a pull request from a fork, or from an author who isn't a member or collaborator. It skips the
+  links in the checkout that point outside it, so that the reviewer can't read other files through them.
+- `run` checks each review as the action does. A review that the action would reject or withhold counts as a failed
+  run.
 
 ## General guidelines
 
