@@ -236,8 +236,9 @@ impl ApmStats {
     ///
     /// A payload that has no container ID has nothing to resolve. A payload that already has tags skips the lookup,
     /// unless the transform waits for container tags: then the tags that the container has now replace the older ones.
-    fn needs_container_tags(&self, payload: &ClientStatsPayload) -> bool {
-        let needs_updated_tags = self.waits_for_container_tags || payload.tags().is_empty();
+    fn needs_container_tags(&self, payload: &ClientStatsPayload, allows_unbuffered_tag_lookup: bool) -> bool {
+        let needs_updated_tags =
+            self.waits_for_container_tags || (allows_unbuffered_tag_lookup && payload.tags().is_empty());
         !payload.container_id().is_empty() && needs_updated_tags
     }
 
@@ -246,13 +247,13 @@ impl ApmStats {
     /// A payload whose container tags still need resolving goes to the resolver instead. On the final flush, the
     /// resolver releases every payload that it holds.
     fn flush_stats(&mut self, final_flush: bool) -> Vec<ClientStatsPayload> {
-        let payloads = self.concentrator.flush(now_nanos(), final_flush);
+        let payloads = self.concentrator.flush_with_lookup_policy(now_nanos(), final_flush);
         self.future_clamps.increment(self.concentrator.drain_future_clamps());
 
         let now = Instant::now().into_std();
         let mut ready = Vec::new();
-        for payload in payloads {
-            if self.needs_container_tags(&payload) {
+        for (payload, allows_unbuffered_tag_lookup) in payloads {
+            if self.needs_container_tags(&payload, allows_unbuffered_tag_lookup) {
                 let container_id = MetaString::from(payload.container_id());
                 self.tag_resolver
                     .submit(&container_id, payload, &estimated_size, now, &mut self.released);
@@ -302,7 +303,23 @@ impl ApmStats {
         let process_tags = extract_process_tags(trace, root_span);
 
         let infra_tags = self.build_infra_tags(trace, &process_tags);
-        let container_version = ContainerVersionData::from_tags(&infra_tags.container_tags);
+        // Trace wire tags are separate from the lookup that supplies stats version fields.
+        let legacy_version_tags = if infra_tags.buffered_container_tags_only {
+            self.workload_provider
+                .as_ref()
+                .and_then(|provider| {
+                    let id = &infra_tags.container_id;
+                    if id.is_empty() {
+                        return None;
+                    }
+                    provider.get_tags_for_entity(&EntityId::Container(id.clone()), OriginTagCardinality::High)
+                })
+                .map(TagSet::from)
+        } else {
+            None
+        };
+        let container_version =
+            ContainerVersionData::from_tags(legacy_version_tags.as_ref().unwrap_or(&infra_tags.container_tags));
         let payload_key = self.build_payload_key(trace, root_span, &process_tags, container_version);
 
         // The trace-agent reads the chunk origin, which it sets from the root span before sampling. The trace sampler
@@ -319,6 +336,12 @@ impl ApmStats {
 
     fn build_infra_tags(&self, trace: &Trace, process_tags: &str) -> InfraTags {
         let container_id = trace.payload.container_id.clone();
+        if trace.payload.receiver().uses_legacy_otlp_container_tags {
+            return InfraTags {
+                buffered_container_tags_only: true,
+                ..InfraTags::new(container_id, TagSet::default(), process_tags)
+            };
+        }
         let mut container_tags = if container_id.is_empty() {
             TagSet::default()
         } else {
@@ -2923,6 +2946,68 @@ mod tests {
         let mut trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
         trace.payload.container_id = MetaString::from(container_id);
         transform.process_trace(&trace, now_nanos());
+    }
+
+    #[test]
+    fn legacy_otlp_container_tags_keep_stats_versions_separate_from_wire_tags() {
+        use crate::common::datadog::container_tags::test_util::ScriptedProvider;
+
+        for (legacy, buffered, expect_wire_tags, expected_version) in [
+            (false, false, true, "tagger"),
+            (true, false, false, "tagger"),
+            (true, true, true, "tagger"),
+        ] {
+            let provider = Arc::new(ScriptedProvider::default());
+            provider.set_tags("pod-fallback", &["version:tagger", "image_tag:1"]);
+            let (mut transform, at) = transform_waiting_for_container_tags(&provider);
+            if !buffered {
+                transform.waits_for_container_tags = false;
+                transform.tag_resolver =
+                    container_tags::resolver(Some(provider.clone()), None, &MetricsBuilder::default());
+            }
+            let span = make_top_level_span(at, 1, 100, 0, "svc", "resource", 0, None);
+            let mut trace = Trace::new(
+                vec![span],
+                TraceIngestInfo::Otlp {
+                    receiver_sampling_rate: 1.0,
+                },
+            );
+            trace.payload.container_id = "pod-fallback".into();
+            trace.payload.container_tags = Some(Arc::new(vec!["version:resource".into()]));
+            trace.payload.receiver = Some(Arc::new(ReceiverMetadata {
+                uses_legacy_otlp_container_tags: legacy,
+                ..ReceiverMetadata::new()
+            }));
+            transform.process_trace(&trace);
+            let mut stats = transform.flush_stats(false);
+            if buffered {
+                assert!(stats.is_empty());
+                assert!(transform.tag_resolver.has_pending());
+                provider.set_tags(
+                    "pod-fallback",
+                    &["version:refreshed", "image_tag:2", "kube_namespace:prod"],
+                );
+                stats = transform.retry_held_stats();
+                assert!(!transform.tag_resolver.has_pending());
+            }
+            let [stats] = stats.as_slice() else {
+                panic!("expected one stats payload: {stats:?}")
+            };
+            assert_eq!(stats.container_id(), "pod-fallback");
+            assert_eq!(stats.version(), expected_version);
+            assert_eq!(stats.image_tag(), "1");
+            assert_eq!(!stats.tags().is_empty(), expect_wire_tags);
+            if legacy {
+                assert_eq!(provider.last_cardinality(), Some(OriginTagCardinality::High));
+                assert_eq!(provider.lookups(), if buffered { 3 } else { 1 });
+                if buffered {
+                    assert_eq!(
+                        sorted_tags(stats),
+                        vec!["image_tag:2", "kube_namespace:prod", "version:refreshed"]
+                    );
+                }
+            }
+        }
     }
 
     #[test]

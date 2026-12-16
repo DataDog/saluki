@@ -762,6 +762,8 @@ ADP recognizes these values:
   with the Agent's V1 logic.
 - `disable_receive_resource_spans_v2` converts OTLP spans the way the Agent's V1 receive path
   does.
+- `disable_otlp_container_tags_v2` keeps container-tag attributes on OTLP spans and uses
+  `k8s.pod.uid` when `container.id` is absent or empty. It affects only the V2 receive path.
 - `disable_otel_scope_convention` stops emitting the `otel.scope.*` tags on OTLP spans.
 - `429`: with the experimental native trace intake
   (`data_plane.experimental.apm.native_trace_intake`), a payload that waits longer than
@@ -1232,8 +1234,9 @@ ADP logs the OTLP metrics, logs, and traces it receives natively, at the level t
 The output stays off unless you set the key, and values are matched ignoring case. An unrecognized value
 leaves the output off and logs a warning. A configured `otlp_config.debug` section with no `verbosity`
 doesn't turn it on in ADP. ADP writes the output to its log at the `info` level, so a higher log level hides it.
-The format of the lines is ADP's own. `detailed` prints trace and span IDs as lists of numbers. Support is
-partial because of this format, and because ADP doesn't read the section's other settings, such as log sampling.
+The format of the lines is ADP's own. `detailed` prints trace and span IDs as hex, and prints a byte value as
+hex, or as its size when it's longer than 64 bytes. Support is partial because of this format, and because ADP
+doesn't read the section's other settings, such as log sampling.
 ADP doesn't honor this key for an OTLP signal that it proxies to the core Agent, because it doesn't decode that
 signal. Issue #3281 tracks this.
 

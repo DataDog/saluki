@@ -1,0 +1,6 @@
+---
+enhancements:
+  - |
+    ``otlp_config.debug.verbosity: detailed`` now writes OTLP metrics, logs, and traces in a readable layout. Trace and
+    span IDs print as hex, and enum fields print by name. A byte value longer than 64 bytes prints as its size instead
+    of one line per byte.
