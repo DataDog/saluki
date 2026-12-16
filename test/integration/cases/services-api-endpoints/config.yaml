@@ -12,6 +12,7 @@ participants:
       DD_DATA_PLANE_ENABLED: "true"
       DD_DATA_PLANE_EXPERIMENTAL_APM_ENABLED: "true"
       DD_APM_ENABLED: "true"
+      # Disable the Core Agent's receiver so only the relay binds the APM port.
       DD_APM_RECEIVER_ENABLED: "false"
       DD_APM_NON_LOCAL_TRAFFIC: "true"
 
