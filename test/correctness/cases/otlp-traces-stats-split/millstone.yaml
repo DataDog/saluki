@@ -16,6 +16,10 @@ corpus:
             - id: split
               span_name: otlpprobe.tstat.split
               attributes:
+                # Both sides take the operation name from this attribute. Without it, they name the span from its kind,
+                # `server.request`.
+                - key: operation.name
+                  value: otlpprobe.tstat.split
                 # Below the resource length that both sides truncate at, 5,000 bytes.
                 - key: resource.name
                   value: {random_string: {length: 4000}}
