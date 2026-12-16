@@ -20,7 +20,7 @@ use super::{
     delta_histogram, gauge, histogram, host_gauge, host_name, monotonic_sum, point, point_time, request, resource,
     resource_metrics, NOV_2023_NANOS, ONE_SECOND_NANOS,
 };
-use crate::common::{array, boolean, bytes, double, empty, int, kv, map, string};
+use crate::common::{array, boolean, bytes, double, empty, int, kv, map, string, EKS_CLUSTER_ARN};
 
 /// The name of a probe of the area `area`.
 fn name(area: &str, id: &str) -> String {
@@ -344,6 +344,17 @@ fn image_tags_probe() -> ResourceMetrics {
     )
 }
 
+/// The probe `map.eks`, which the default profile holds: a resource whose `aws.eks.cluster.arn` is
+/// `arn:aws:eks:us-east-1:123456789012:cluster/prod`. Both receivers add
+/// `eks_cluster_arn:arn:aws:eks:us-east-1:123456789012:cluster/prod`.
+fn eks_probe() -> ResourceMetrics {
+    probe(
+        &name("map", "eks"),
+        vec![kv("aws.eks.cluster.arn", string(EKS_CLUSTER_ARN))],
+        vec![],
+    )
+}
+
 /// The probes `map.device_series` and `map.device_sketch`, which the default profile holds: a gauge and a delta
 /// histogram whose data point has the attribute `device` of `eth0`. Both receivers move the tag `device:eth0` of the
 /// gauge to a `device` resource of its series. The comparison does not read that resource, so the series has no
@@ -367,33 +378,12 @@ fn device_probes() -> Vec<ResourceMetrics> {
     ]
 }
 
-/// The probes of the area `gap` in the default profile, a `resource_attributes_as_tags` of `false`. Each output below
-/// has a series for the Agent and a series for ADP, which differ in the tags.
-///
-/// - `eks`, with `aws.eks.cluster.arn` of `arn:aws:eks:us-east-1:123456789012:cluster/prod`. The Agent adds
-///   `eks_cluster_arn:arn:aws:eks:us-east-1:123456789012:cluster/prod`. ADP has no mapping for the attribute.
-fn default_gap_probes() -> Vec<ResourceMetrics> {
-    let gap = |id: &str, attributes: Vec<KeyValue>, point_attributes: Vec<KeyValue>| {
-        probe(&name("gap", id), attributes, point_attributes)
-    };
-
-    vec![gap(
-        "eks",
-        vec![kv(
-            "aws.eks.cluster.arn",
-            string("arn:aws:eks:us-east-1:123456789012:cluster/prod"),
-        )],
-        vec![],
-    )]
-}
-
-/// One request for `core_resource_attributes_fixture`: the mapping probes, `image_tags`, the device probes and the
-/// default gaps.
+/// One request for `core_resource_attributes_fixture`: the mapping probes, `image_tags`, `eks` and the device probes.
 pub fn core_resource_attributes_fixture() -> Vec<u8> {
     let mut resources = mapping_probes();
     resources.push(image_tags_probe());
+    resources.push(eks_probe());
     resources.extend(device_probes());
-    resources.extend(default_gap_probes());
     request(resources)
 }
 

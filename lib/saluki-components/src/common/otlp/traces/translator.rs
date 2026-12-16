@@ -1521,6 +1521,47 @@ mod tests {
     }
 
     #[test]
+    fn translate_spans_maps_aws_eks_cluster_arn_to_the_eks_cluster_arn_container_tag() {
+        const ARN: &str = "arn:aws:eks:us-east-1:123456789012:cluster/prod";
+        let expected = format!("eks_cluster_arn:{ARN}");
+
+        // The semantic convention is a container tag and stays in span meta.
+        let rs = build_resource_spans(
+            vec![string_kv("aws.eks.cluster.arn", ARN)],
+            vec![span([1u8; 16], [1u8; 8], vec![])],
+        );
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(span_attr(&traces[0], "aws.eks.cluster.arn").as_deref(), Some(ARN));
+        assert_eq!(traces[0].payload.resolved_container_tags().len(), 1);
+        assert_eq!(
+            container_tags(vec![string_kv("aws.eks.cluster.arn", ARN)]),
+            vec![expected.clone()]
+        );
+
+        // A pre-mapped attribute is a container tag and doesn't reach span meta.
+        let rs = build_resource_spans(
+            vec![string_kv("eks_cluster_arn", ARN)],
+            vec![span([1u8; 16], [1u8; 8], vec![])],
+        );
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(span_attr(&traces[0], "eks_cluster_arn"), None);
+        assert_eq!(
+            container_tags(vec![string_kv("eks_cluster_arn", ARN)]),
+            vec![expected.clone()]
+        );
+
+        // The semantic convention wins over the custom and pre-mapped sources.
+        let tags = container_tags(vec![
+            string_kv("eks_cluster_arn", "pre-mapped"),
+            string_kv("datadog.container.tag.eks_cluster_arn", "custom"),
+            string_kv("aws.eks.cluster.arn", ARN),
+        ]);
+        assert_eq!(tags, vec![expected]);
+    }
+
+    #[test]
     fn translate_spans_maps_container_image_tags_to_the_image_tag_container_tag() {
         let tags = container_tags(vec![
             string_array_kv("container.image.tags", &["v1", "latest"]),
