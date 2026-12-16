@@ -193,6 +193,17 @@ def is_fuzz_crate(cargo_toml_path) -> bool:
         return False
 
 
+def targets_with_required_features(cargo_root) -> dict[str, list[str]]:
+    """Return the fuzz targets of a crate that only build with non-default features, mapped to those features."""
+    with open(os.path.join(cargo_root, "Cargo.toml"), "rb") as f:
+        cargo_config = tomllib.load(f)
+    return {
+        target["name"]: target["required-features"]
+        for target in cargo_config.get("bin", [])
+        if target.get("required-features")
+    }
+
+
 def find_cargo_roots(directory) -> list[str]:
     print(f"Finding cargo roots in {directory}")
     cargo_roots = []
@@ -219,7 +230,14 @@ if __name__ == "__main__":
             print(f"No fuzz tests found in {cargo_root}, skipping...")
             continue
 
+        gated_targets = targets_with_required_features(cargo_root)
         for fuzz_test in fuzz_tests:
+            # We build with default features only, so we can't build a target that needs other features.
+            if fuzz_test in gated_targets:
+                features = ", ".join(gated_targets[fuzz_test])
+                print(f"Skipping {cargo_root}/{fuzz_test}: it requires the features {features}.")
+                continue
+
             print(f"Building fuzz for {cargo_root}/{fuzz_test} ({git_sha})")
             err = build_fuzz(cargo_root, fuzz_test)
             if not err:
