@@ -850,10 +850,11 @@ ifeq ($(shell command -v snouty >/dev/null || echo not-found), not-found)
 	$(error "snouty must be present to validate the Antithesis harness, see https://github.com/antithesishq/snouty")
 endif
 
+# SPIKE: AGENT_DEBUG_DEB_URL_OVERRIDE serves the same pinned bytes from elsewhere, such as a copy fetched from the archive.
 # Compose builds the scenarios for linux/amd64, so they take the amd64 debug package from .datadog-agent-version.json. Every recipe
 # that interpolates the Compose files needs these.
 ANTITHESIS_AGENT_DEBUG_DEB_ENV = \
-	AGENT_DEBUG_DEB_URL=$$($(PYTHON) ci/tooling/agent_version.py get integration.antithesis_debug_debs.amd64.url) && \
+	AGENT_DEBUG_DEB_URL=$${AGENT_DEBUG_DEB_URL_OVERRIDE:-$$($(PYTHON) ci/tooling/agent_version.py get integration.antithesis_debug_debs.amd64.url)} && \
 	AGENT_DEBUG_DEB_SHA256=$$($(PYTHON) ci/tooling/agent_version.py get integration.antithesis_debug_debs.amd64.sha256) && \
 	export AGENT_DEBUG_DEB_URL AGENT_DEBUG_DEB_SHA256 && \
 	echo "[*] Using the Agent debug package $$AGENT_DEBUG_DEB_URL"
