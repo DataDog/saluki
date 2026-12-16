@@ -55,12 +55,12 @@ fn attributed_histogram(name: &str, attributes: Vec<KeyValue>) -> Metric {
     )
 }
 
-/// A delta monotonic sum with the one point `value`, at `NOV_2023_NANOS`.
-fn delta_sum(name: &str, value: f64) -> Metric {
+/// A delta monotonic sum with the one point `value`, at `NOV_2023_NANOS`, whose data point has `attributes`.
+fn delta_sum(name: &str, value: f64, attributes: Vec<KeyValue>) -> Metric {
     monotonic_sum(
         name,
         AggregationTemporality::Delta,
-        vec![point(NOV_2023_NANOS, value, vec![])],
+        vec![point(NOV_2023_NANOS, value, attributes)],
     )
 }
 
@@ -163,7 +163,7 @@ pub fn kafka_parity_fixture() -> Vec<u8> {
         tagged("client-id", &["consumer-1"]),
     ));
     metrics.extend([
-        delta_sum("process.cpu.time", 12.0),
+        delta_sum("process.cpu.time", 12.0, vec![]),
         unit_gauge("process.memory.usage", 11.0),
         gauge(
             "system.cpu.utilization",
@@ -387,13 +387,32 @@ pub fn core_resource_attributes_fixture() -> Vec<u8> {
     request(resources)
 }
 
-/// A resource whose `datadog.metric.as_type` is `rate`, with a delta monotonic sum of 5.
-fn resource_as_type_probe() -> ResourceMetrics {
-    resource_metrics(
-        resource(vec![kv("datadog.metric.as_type", string("rate"))]),
-        None,
-        vec![delta_sum(&name("gap", "astype_resource"), 5.0)],
-    )
+/// The probes of the area `map` that only the profile with `resource_attributes_as_tags` of `true` holds. Each is a
+/// delta monotonic sum of 5, in a resource with a `datadog.metric.as_type` attribute. Both receivers read the
+/// attribute of the resource as one of the data point, and send the series below.
+///
+/// - `astype_resource`, in a resource whose `datadog.metric.as_type` is `rate`: a rate of 5, with
+///   `datadog.metric.as_type:rate`.
+/// - `astype_precedence`, in a resource whose `datadog.metric.as_type` is `count`, with a data point whose
+///   `datadog.metric.as_type` is `rate`: a count of 5, with only `datadog.metric.as_type:count`. The resource attribute
+///   replaces the data point attribute of its key.
+fn resource_as_type_probes() -> Vec<ResourceMetrics> {
+    vec![
+        resource_metrics(
+            resource(vec![kv("datadog.metric.as_type", string("rate"))]),
+            None,
+            vec![delta_sum(&name("map", "astype_resource"), 5.0, vec![])],
+        ),
+        resource_metrics(
+            resource(vec![kv("datadog.metric.as_type", string("count"))]),
+            None,
+            vec![delta_sum(
+                &name("map", "astype_precedence"),
+                5.0,
+                vec![kv("datadog.metric.as_type", string("rate"))],
+            )],
+        ),
+    ]
 }
 
 /// The probes of the area `gap` in the profile with `resource_attributes_as_tags` of `true`. Each output below has a
@@ -414,9 +433,6 @@ fn resource_as_type_probe() -> ResourceMetrics {
 ///   the Agent adds `workers:4`. ADP adds only the tag of a scope attribute that is a string.
 /// - `res_composite`, with the resource attributes `custom.list`, the array `a` and `b`, and `custom.map`, the map `k`
 ///   of `v`. The Agent adds `custom.list:["a","b"]` and `custom.map:{"k":"v"}`. ADP adds no tag.
-/// - `astype_resource`, a delta monotonic sum of 5 in a resource whose `datadog.metric.as_type` is `rate`. Both receivers
-///   add `datadog.metric.as_type:rate`. The Agent reads the attribute of the resource as one of the data point, so it
-///   sends a rate. ADP reads only the data point, so it sends a count.
 /// - `dd.internal.stats.payload`, a delta monotonic sum of 3 in a resource without attributes. The Agent reads a sum with
 ///   this name as a payload of APM stats, and sends no series. ADP sends it as a count like any other sum. The name has
 ///   no `otlpprobe.mlabel.` prefix, because the receiver acts on the name.
@@ -466,14 +482,14 @@ fn as_tags_gap_probes() -> Vec<ResourceMetrics> {
             ],
             vec![],
         ),
-        resource_as_type_probe(),
-        resource_metrics(None, None, vec![delta_sum("dd.internal.stats.payload", 3.0)]),
+        resource_metrics(None, None, vec![delta_sum("dd.internal.stats.payload", 3.0, vec![])]),
     ]
 }
 
-/// One request for `resource_attributes_fixture`: the mapping probes and the gaps of the profile.
+/// One request for `resource_attributes_fixture`: the mapping probes, the `as_type` probes and the gaps of the profile.
 pub fn resource_attributes_fixture() -> Vec<u8> {
     let mut resources = mapping_probes();
+    resources.extend(resource_as_type_probes());
     resources.extend(as_tags_gap_probes());
     request(resources)
 }
