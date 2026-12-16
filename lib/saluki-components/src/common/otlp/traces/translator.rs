@@ -1817,8 +1817,14 @@ mod tests {
 
     /// Returns the container tags of the only trace translated from a resource with `attributes`, sorted.
     fn container_tags(attributes: Vec<KeyValue>) -> Vec<String> {
+        container_tags_with_settings(translator_config(), attributes)
+    }
+
+    /// Returns the container tags of the only trace that `settings` translate from a resource with `attributes`,
+    /// sorted.
+    fn container_tags_with_settings(settings: OtlpTracesSettings, attributes: Vec<KeyValue>) -> Vec<String> {
         let rs = build_resource_spans(attributes, vec![span([1u8; 16], [1u8; 8], vec![])]);
-        let traces = translate(rs);
+        let traces = translate_with_settings(settings, rs);
         assert_eq!(traces.len(), 1);
         let mut tags: Vec<String> = traces[0]
             .payload
@@ -2280,6 +2286,14 @@ mod tests {
         let cluster = |value: &str| string_kv("aws.ecs.cluster.arn", value);
         let custom_arn = || string_kv("datadog.container.tag.cluster_arn", "custom");
         let split = vec![format!("cluster_arn:{ARN}"), "ecs_cluster_name:prod".to_string()];
+        // `disable_otlp_container_tags_v2` resolves container tags with the metrics rule, as the Agent does.
+        let legacy_container_tags = |attributes: Vec<KeyValue>| {
+            let settings = OtlpTracesSettings {
+                disable_otlp_container_tags_v2: true,
+                ..translator_config()
+            };
+            container_tags_with_settings(settings, attributes)
+        };
 
         if !SPLIT_ECS_CLUSTER_ARN {
             // An Agent before 7.88 keeps the full ARN on `ecs_cluster_name` and writes no `cluster_arn`.
@@ -2291,10 +2305,24 @@ mod tests {
                 container_tags(vec![cluster(ARN), custom_arn()]),
                 vec!["cluster_arn:custom".to_string(), format!("ecs_cluster_name:{ARN}")]
             );
+            assert_eq!(
+                legacy_container_tags(vec![cluster(ARN)]),
+                vec![format!("ecs_cluster_name:{ARN}")]
+            );
             return;
         }
 
         assert_eq!(container_tags(vec![cluster(ARN)]), split);
+        assert_eq!(legacy_container_tags(vec![cluster(ARN)]), split);
+        assert_eq!(legacy_container_tags(vec![custom_arn(), cluster(ARN)]), split);
+        assert_eq!(legacy_container_tags(vec![cluster(ARN), custom_arn()]), split);
+        // The legacy path keeps the last semantic-convention name and the last ARN, where the default path keeps
+        // the first.
+        assert_eq!(legacy_container_tags(vec![cluster("prod-bare"), cluster(ARN)]), split);
+        assert_eq!(
+            legacy_container_tags(vec![cluster(ARN), cluster("other")]),
+            vec![format!("cluster_arn:{ARN}"), "ecs_cluster_name:other".to_string()]
+        );
         assert_eq!(container_tags(vec![custom_arn(), cluster(ARN)]), split);
         assert_eq!(container_tags(vec![cluster(ARN), custom_arn()]), split);
         assert_eq!(container_tags(vec![cluster("prod")]), vec!["ecs_cluster_name:prod"]);
