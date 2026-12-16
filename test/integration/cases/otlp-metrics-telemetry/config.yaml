@@ -57,10 +57,10 @@ procedure:
   # depend on the telemetry. The entry after it counts the beacons, so a count never rests on a flush that has not
   # happened. The request holds one Go runtime metric. ADP, like the Agent, detects runtime languages only while it
   # remaps runtime metrics, so the request adds one `datadog.agent.otlp.metrics` beacon and one
-  # `datadog.otel.gateway.configured` beacon of 0, and no `datadog.agent.otlp.runtime_metrics`. The prefix
-  # `datadog.agent.otlp.` holds both beacon names, so its count equals the metrics beacon's only when no runtime beacon
-  # came; the prefix `datadog.otel.gateway` likewise shows that only the `configured` beacon came. The beacons carry
-  # the hostname of ADP, not the host of the resource. ADP logs a summary of the request at the verbosity `basic`.
+  # `datadog.otel.gateway.configured` beacon of 0, and no `datadog.agent.otlp.runtime_metrics`. Both beacon names
+  # start with the prefix `datadog.agent.otlp.`. So the prefix count equals the metrics beacon count only when no
+  # runtime beacon came. In the same way, the prefix `datadog.otel.gateway` shows that only the `configured` beacon
+  # came. The beacons carry the hostname of ADP, not the host of the resource. ADP logs a summary of the request at the verbosity `basic`.
   - step: http_request
     on: adp
     endpoint: otlp_http

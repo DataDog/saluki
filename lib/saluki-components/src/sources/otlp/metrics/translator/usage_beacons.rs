@@ -110,13 +110,6 @@ mod tests {
         assert_eq!(beacon.context().host(), Some("default-host"));
         let tags: Vec<String> = beacon.context().tags().into_iter().map(|t| t.to_string()).collect();
         assert!(tags.is_empty(), "gateway beacon should have no tags");
-        assert!(
-            !events
-                .iter()
-                .filter_map(|e| e.try_as_metric())
-                .any(|m| m.context().name() == "datadog.otel.gateway"),
-            "datadog.otel.gateway should never be emitted"
-        );
         assert_eq!(events.len(), 2);
     }
 
