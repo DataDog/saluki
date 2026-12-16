@@ -1232,6 +1232,10 @@ ADP logs the OTLP metrics, logs, and traces it receives natively, at the level t
 The output stays off unless you set the key, and values are matched ignoring case. An unrecognized value
 leaves the output off and logs a warning. A configured `otlp_config.debug` section with no `verbosity`
 doesn't turn it on in ADP. ADP writes the output to its log at the `info` level, so a higher log level hides it.
+
+In `normal` and `detailed`, ADP logs the summary and body as separate events. A body that exceeds the
+syslog datagram size limit can still be lost. ADP buffers the entire body and doesn't sample the output.
+
 The format of the lines is ADP's own. `detailed` prints trace and span IDs as hex, and prints a byte value as
 hex, or as its size when it's longer than 64 bytes. Support is partial because of this format, and because ADP
 doesn't read the section's other settings, such as log sampling.
