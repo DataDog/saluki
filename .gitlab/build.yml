@@ -13,7 +13,7 @@
     # upstream parent of that image.
     APP_IMAGE_BASE_NAME: ${APP_IMAGE}
   script:
-    - docker buildx create --name adp-builder --driver docker-container --use
+    - docker buildx create --name adp-builder --driver docker-container --driver-opt image=${BUILDKIT_IMAGE} --use
     - echo "Acquiring temporary AWS credentials..."
     - ci/tooling/get-temporary-aws-credentials.sh
     - 'echo "Building ADP image. (version: ${ADP_IMAGE_VERSION}, target: ${BUILD_TARGET}, profile: ${BUILD_PROFILE})"'
@@ -30,6 +30,7 @@
       echo "Compiling ADP with DD_AGENT_VERSION=${DD_AGENT_VERSION}"
     - docker buildx build
       --file ./docker/Dockerfile.agent-data-plane
+      --build-arg BUILDKIT_SYNTAX=${DOCKERFILE_FRONTEND_IMAGE}
       --output push-by-digest=true,type=image,push=true
       --metadata-file ./build-metadata.${BUILD_ARCH}
       --tag ${ADP_IMAGE_REPO_BASE}
