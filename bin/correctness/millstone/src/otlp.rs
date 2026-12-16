@@ -40,8 +40,8 @@ pub struct ResourceAttributes {
     /// attribute with this value.
     pub fixture_id: String,
 
-    /// The attributes, by key. A value replaces every attribute of the resource with the key, or is added after the
-    /// other attributes when the resource has none.
+    /// The attributes, by key. A value replaces every attribute of the resource with the key. If the resource has no
+    /// attribute with the key, the value is added after the other attributes.
     pub set: BTreeMap<String, String>,
 }
 
@@ -277,6 +277,18 @@ mod tests {
             resource_attributes: Vec::new(),
         };
         assert!(not_base64.build().is_err());
+
+        // A `resource_logs` field tag without its length.
+        let truncated = OtlpLogsPayload {
+            static_base64: "Cg==".to_string(),
+            resource_attributes: Vec::new(),
+        };
+        let error = truncated.build().expect_err("a truncated request should be rejected");
+        assert!(
+            error.to_string().contains("isn't an ExportLogsServiceRequest"),
+            "{}",
+            error
+        );
 
         let empty_request = OtlpLogsPayload {
             static_base64: String::new(),

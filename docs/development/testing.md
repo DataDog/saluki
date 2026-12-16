@@ -157,8 +157,9 @@ destination its own seed, such as one per protocol.
 
 A static request can't hold a value that exists only when the case runs. Examples are the pod UID and the container ID
 of the sender. For OTLP logs, write the payload as `otlp_logs` and set those values as resource attributes. The sender
-config gives them as references, which panoramic fills in. Millstone writes them into each resource that holds the logs
-of the fixture:
+config gives them as references, which panoramic fills in when the case places the config with `template: true`.
+The pod UID reference exists only for a participant in a Kubernetes pod. Millstone writes the values into each resource
+that holds the logs of the fixture:
 
 ```yaml
 payload:
