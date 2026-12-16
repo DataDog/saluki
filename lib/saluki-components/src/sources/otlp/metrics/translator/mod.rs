@@ -538,7 +538,7 @@ impl OtlpMetricsTranslator {
             warn!(
                 metric_name = name,
                 "Dropping OTLP metric points whose context could not be resolved: the context interner is full and \
-                 `otlp_allow_context_heap_allocs` is false. This warning is rate-limited."
+                 the context resolver doesn't allow heap allocations. This warning is rate-limited."
             );
         }
     }
