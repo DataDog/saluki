@@ -1,7 +1,7 @@
 #!/usr/bin/execlineb -P
 
-# The image's own run script, with standard error merged into the log. It first records the sockets of the network
-# namespace, which has a deadline and doesn't stop ADP from starting if it fails.
+# The image's own run script, with standard error merged into the log. Before it starts ADP, it records the sockets of
+# the network namespace. The record has a 2-second deadline, and a failure of the record doesn't stop ADP from starting.
 fdmove -c 2 1
 foreground { /initlog.sh "starting agent-data-plane" }
 foreground { timeout 2 /etc/services.d/data-plane/sockets start }
