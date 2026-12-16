@@ -48,11 +48,6 @@ procedure:
   - parallel:
       - {step: intake_settled, on: intake-adp, telemetry: dogstatsd, sender: adp, timeout: 2m}
       - {step: intake_settled, on: intake-agent, telemetry: dogstatsd, sender: agent, timeout: 2m}
-  # A timestamped point goes out at once, so the settle step can end before ADP's 60-second window closes. A
-  # timestamped distribution that ADP aggregates must reach its intake before `compare` checks that it is absent. The
-  # wait covers ADP's 60-second window, up to 15 seconds until the next flush, and the time to encode and deliver the
-  # payload. The load keeps running while they flush.
-  - {step: process_stable_for, on: load, duration: 90s}
   - step: compare
     telemetry: metrics
     comparison: intake-adp
@@ -68,6 +63,7 @@ procedure:
       series:
         - {name: timestamp.probe.count, metric_type: rate, timestamp: 1656582003, value: 2.0}
         - {name: timestamp.probe.gauge, metric_type: gauge, timestamp: 1656582017, value: 7.0}
-      # Each side drops a timestamped distribution.
-      absent:
-        - {name: timestamp.probe.distribution}
+      # This case does not check that each side drops the probe's timestamped distribution. ADP drops it before the
+      # aggregator, so the window does not change the drop, and dsd-timestamp-extension checks it. Here, a distribution
+      # that ADP aggregates by mistake reaches its intake only when the 60-second window closes, after the intakes
+      # settle.
