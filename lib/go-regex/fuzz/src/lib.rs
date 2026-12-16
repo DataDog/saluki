@@ -367,6 +367,17 @@ const REPL_TOKENS: &[&str] = &[
 /// Maximum number of terms emitted in a single structured pattern.
 const MAX_TERMS: usize = 24;
 
+/// Returns true when `pattern` contains Go's `\B`.
+///
+/// `go_regex` emits Go's `\B` as `(?-u:\B)`. A bug in the `regex` crate makes `is_match` return false when an empty
+/// `(?-u:\B)` match splits a multi-byte character before a real match ends, although `find` finds that match. Go
+/// correctly reports a match. The bug doesn't affect matches, captures, or replacements, so the fuzz targets skip
+/// only their `is_match` checks for these patterns. Remove this skip when
+/// <https://github.com/rust-lang/regex/issues/1425> is fixed.
+pub fn has_not_word_boundary(pattern: &str) -> bool {
+    pattern.contains(r"\B")
+}
+
 /// Generated fuzz input containing a Go pattern, haystack, and replacement template.
 #[derive(Debug)]
 pub struct FuzzCase {

@@ -14,21 +14,22 @@
 use std::borrow::Cow;
 
 use go_regex::{ErrorKind, Regex};
-use go_regex_fuzz::FuzzCase;
+use go_regex_fuzz::{has_not_word_boundary, FuzzCase};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|case: FuzzCase| {
     match Regex::new(&case.pattern) {
         Ok(re) => {
-            let matched = re.is_match(&case.input);
             let find_count = re.find_iter(&case.input).count();
-            assert_eq!(
-                matched,
-                find_count > 0,
-                "is_match/find_iter mismatch for pattern={:?} input={:?}",
-                case.pattern,
-                case.input
-            );
+            if !has_not_word_boundary(&case.pattern) {
+                assert_eq!(
+                    re.is_match(&case.input),
+                    find_count > 0,
+                    "is_match/find_iter mismatch for pattern={:?} input={:?}",
+                    case.pattern,
+                    case.input
+                );
+            }
 
             let mut cap_count = 0usize;
             for caps in re.captures_iter(&case.input) {
@@ -47,7 +48,7 @@ fuzz_target!(|case: FuzzCase| {
             );
 
             let replaced = re.replace_all(&case.input, &case.replacement);
-            if !matched {
+            if find_count == 0 {
                 assert!(
                     matches!(replaced, Cow::Borrowed(_)),
                     "replace_all allocated on non-matching input for pattern={:?} input={:?}",

@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Once};
 
 use go_regex::{Error, ErrorKind, Regex};
-use go_regex_fuzz::FuzzCase;
+use go_regex_fuzz::{has_not_word_boundary, FuzzCase};
 use libfuzzer_sys::fuzz_target;
 
 extern "C" {
@@ -213,16 +213,6 @@ fn has_unicode_16_unassigned(pattern: &str, input: &str) -> bool {
 /// match them. Go correctly doesn't. Remove this skip when <https://github.com/rust-lang/regex/issues/1397> is fixed.
 fn has_surrogate_gap_neighbor(input: &str) -> bool {
     input.contains(['\u{D7FF}', '\u{E000}'])
-}
-
-/// Returns true when `pattern` contains Go's `\B`.
-///
-/// `go_regex` emits Go's `\B` as `(?-u:\B)`. A bug in the `regex` crate makes `is_match` return false when an empty
-/// `(?-u:\B)` match splits a multi-byte character before a real match ends, although `find` finds that match. Go
-/// correctly reports a match. The bug doesn't affect matches, captures, or replacements, so only the `is_match`
-/// comparison skips these patterns. Remove this skip when <https://github.com/rust-lang/regex/issues/1425> is fixed.
-fn has_not_word_boundary(pattern: &str) -> bool {
-    pattern.contains(r"\B")
 }
 
 /// Returns true only when `err` corresponds to a documented `Limits` boundary.
