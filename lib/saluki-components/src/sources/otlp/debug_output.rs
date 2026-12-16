@@ -440,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn none_and_info_filtering_suppress_debug_events() {
+    fn nothing_is_logged_when_off_or_hidden_by_the_log_level() {
         for (level, verbosity) in [
             (LevelFilter::INFO, OtlpDebugVerbosity::None),
             (LevelFilter::WARN, OtlpDebugVerbosity::Detailed),
