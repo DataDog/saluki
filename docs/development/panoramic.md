@@ -604,7 +604,9 @@ flushes, merges sketches and takes the latest gauge value. Ask for the total: a 
 
 When several points of a gauge share its latest timestamp, `intake_has_metric` and `compare` take the largest value,
 not the one that arrived last. The Agent and ADP each send requests concurrently, so neither side orders the points of
-one timestamp across requests, and a case can't check which point arrives last.
+one timestamp across requests, and a case can't check which point arrives last. The largest value does not show a
+smaller point that one side drops, so `compare` also checks that both sides hold the same number of points at the latest
+timestamp of each gauge. A known value difference can't cover a difference in that number.
 
 With the default `tags_match: subset`, the series can have more tags than the case names. Use `exact` to compare the
 full tag sets, without regard to order or duplicates. With `exact`, `tags: []` means no tags and no host. Even an

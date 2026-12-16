@@ -96,7 +96,9 @@ impl fmt::Display for NormalizedMetricContext {
 ///
 /// "Last" means the latest timestamp, not the latest arrival. Two points with the same timestamp can arrive in either
 /// order, because neither SUT orders its concurrent requests. So when several gauge values share the latest timestamp,
-/// we take the largest of them, and the result is the same in any arrival order.
+/// we take the largest of them, and the result is the same in any arrival order. The largest value alone does not show
+/// a smaller value that one SUT drops, so the comparison also checks
+/// [`NormalizedMetric::gauge_points_at_latest_timestamp`].
 ///
 /// We apply a similar approach for counters/rates/sketches (they're aggregations, so we just aggregate further) and
 /// this leaves us with a single value, regardless of metric type, that represents the latest view of the metric after a
@@ -153,6 +155,18 @@ impl NormalizedMetric {
     /// More information about normalization can be found in the comments for [`NormalizedMetric`] itself.
     pub fn normalized_value(&self) -> &MetricValue {
         &self.value
+    }
+
+    /// Returns the number of gauge values at the latest timestamp, or `None` if the metric is not a gauge.
+    ///
+    /// The normalized value of a gauge keeps only the largest of these values. So if one side drops a smaller value at
+    /// the latest timestamp, the normalized values still match, and only this number shows the difference.
+    pub fn gauge_points_at_latest_timestamp(&self) -> Option<usize> {
+        if !matches!(self.value, MetricValue::Gauge { .. }) {
+            return None;
+        }
+        let (latest, _) = self.raw_values.last()?;
+        Some(self.raw_values.iter().rev().take_while(|(ts, _)| ts == latest).count())
     }
 }
 

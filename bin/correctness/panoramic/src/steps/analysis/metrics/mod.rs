@@ -576,6 +576,8 @@ fn compare_metric_contexts(
     ))
 }
 
+/// Compares the series that both sides hold by normalized value, and for a gauge, also by the number of points at the
+/// latest timestamp.
 fn compare_metric_values(
     baseline_metrics: &NormalizedMetrics, comparison_metrics: &NormalizedMetrics,
 ) -> Result<(), (GenericError, Vec<String>)> {
@@ -597,8 +599,10 @@ fn compare_metric_values(
         };
         let baseline_value = baseline_metric.normalized_value();
         let comparison_value = comparison_metric.normalized_value();
+        let baseline_points = baseline_metric.gauge_points_at_latest_timestamp();
+        let comparison_points = comparison_metric.gauge_points_at_latest_timestamp();
 
-        if baseline_value != comparison_value {
+        if baseline_value != comparison_value || baseline_points != comparison_points {
             mismatched_count += 1;
 
             error!("Found mismatched metric '{}':", baseline_metric.context());
@@ -611,12 +615,25 @@ fn compare_metric_values(
                 get_formatted_metric_values(comparison_metric, comparison_value)
             );
 
-            let detail = format!(
+            let mut detail = format!(
                 "  {}\n    baseline:    {}\n    comparison:  {}",
                 baseline_metric.context(),
                 get_formatted_metric_values(baseline_metric, baseline_value),
                 get_formatted_metric_values(comparison_metric, comparison_value),
             );
+            if let (Some(baseline_points), Some(comparison_points)) = (baseline_points, comparison_points) {
+                if baseline_points != comparison_points {
+                    warn!(
+                        "  Gauge points at the latest timestamp: {} in the baseline, {} in the comparison.",
+                        baseline_points, comparison_points
+                    );
+                    let _ = write!(
+                        detail,
+                        "\n    gauge points at the latest timestamp: {} in the baseline, {} in the comparison",
+                        baseline_points, comparison_points
+                    );
+                }
+            }
             all_details.push(detail.clone());
             if samples.len() < SAMPLE_MISMATCH_LIMIT {
                 samples.push(detail);
@@ -938,6 +955,54 @@ mod tests {
     const STALE_VALUE_DIFFERENCE: &str = "Known difference for gap/count-differs (#2) no longer occurs: the value of \
         `value.series`, with baseline 15 and comparison 16 (the comparison counts one more). Update its values if the \
         difference changed, or remove it from the case.";
+
+    /// Builds one gauge from its points, each a timestamp and a value.
+    fn gauge_points(points: &[(u64, f64)]) -> NormalizedMetrics {
+        let metric = serde_json::from_value::<Metric>(json!({
+            "context": {"name": "tied.gauge", "tags": []},
+            "values": points
+                .iter()
+                .map(|(ts, value)| json!([ts, {"mtype": "Gauge", "value": value}]))
+                .collect::<Vec<_>>(),
+        }))
+        .expect("metric should deserialize");
+        NormalizedMetrics::try_from_stele_metrics(&[metric]).expect("metrics should normalize")
+    }
+
+    #[test]
+    fn a_gauge_compares_the_number_of_points_at_its_latest_timestamp() {
+        let baseline = || gauge_points(&[(10, 9.0), (20, 1.0), (20, 2.0)]);
+
+        // The tied points arrive in the other order, and the comparison passes.
+        assert_eq!(
+            analyze(
+                baseline(),
+                gauge_points(&[(20, 2.0), (20, 1.0), (10, 9.0)]),
+                "{min_series: 1}"
+            ),
+            Ok(())
+        );
+
+        // The comparison drops the smaller tied point. Both sides normalize to 2, but the point count differs.
+        let (error, details) =
+            analyze(baseline(), gauge_points(&[(10, 9.0), (20, 2.0)]), "{min_series: 1}").unwrap_err();
+        assert!(
+            error.starts_with("1 metrics from baseline and comparison did not match."),
+            "{}",
+            error
+        );
+        assert!(
+            details[0].contains("gauge points at the latest timestamp: 2 in the baseline, 1 in the comparison"),
+            "{}",
+            details[0]
+        );
+
+        // A point dropped at an earlier timestamp does not change the count.
+        assert_eq!(
+            analyze(baseline(), gauge_points(&[(20, 1.0), (20, 2.0)]), "{min_series: 1}"),
+            Ok(())
+        );
+    }
 
     #[test]
     fn a_value_difference_fails_unless_a_known_difference_pins_it() {
