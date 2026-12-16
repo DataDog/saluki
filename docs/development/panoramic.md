@@ -716,18 +716,19 @@ non-finite value in it.
 
 A histogram that a case sends as a distribution reaches an intake as a sketch, next to its `.count` and `.sum` series.
 The series share the name prefix of the sketch, so a step that selects `<name>` with `name_prefix` also selects
-`<name>.count`. Two classes of `points` on `intake_from` read the sketches only:
+`<name>.count`. These classes of `points` on `intake_from` read the sketches only:
 
 - `sketch`: the points that are sketches. A scalar point of a selected item does not count.
 - `zero_count_sketch`: the sketches that have a count of zero and at least one bin that holds an observation. The
   Agent sends such a sketch for an OTLP histogram point that reports no observations and has populated buckets.
+- `non_finite_sketch`: the sketches whose minimum, maximum, sum or average is NaN or an infinity. The Agent sends such
+  a sketch for an OTLP histogram point with a NaN or an infinite minimum, for example. ADP drops it.
 
-Both classes look at the count and the bins of each sketch, and not at its summary. The average of a zero-count sketch
-of the Agent is NaN, and a sketch is not a scalar point, so it does not make a step error. A scalar class returns an
-error for a selected sketch.
+A sketch is not a scalar point, so a non-finite summary does not make a step without `points` error. The average of a
+zero-count sketch of the Agent is NaN, for example. A scalar class returns an error for a selected sketch.
 
 An absence of sketches follows the same rule as an absence of other points. It needs an earlier step with the same
-`select` that expects sketches or zero-count sketches from a sender, at any intake. A `.count` series of the same name
+`select` that expects sketches, or a class of sketches, from a sender, at any intake. A `.count` series of the same name
 does not satisfy it, because the series is not a sketch.
 
 `test/correctness/cases/otlp-metrics-zerobins` is an example. The Agent sends a zero-count sketch for each

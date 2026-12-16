@@ -97,6 +97,7 @@ dependencies = [
  "datadog-agent-runtime",
  "datadog-protos",
  "futures",
+ "go-duration",
  "prost-types",
  "saluki-antithesis",
  "saluki-common",
@@ -3159,6 +3160,15 @@ name = "go-duration"
 version = "0.1.0"
 
 [[package]]
+name = "go-regex"
+version = "0.1.0"
+dependencies = [
+ "regex",
+ "regex-syntax",
+ "snafu",
+]
+
+[[package]]
 name = "granit-parser"
 version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6022,6 +6032,7 @@ dependencies = [
  "saluki-error",
  "saluki-io",
  "saluki-metadata",
+ "saluki-metric-plan",
  "saluki-metrics",
  "saluki-tls",
  "saluki-transform-kernels",

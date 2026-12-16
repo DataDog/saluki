@@ -376,9 +376,6 @@ The image pipeline doesn't cover everything yet. Each gap below is a follow-up.
 CI jobs still download these at run time:
 
 - Images from Docker Hub:
-  - the `docker/dockerfile:1.29` frontend, which the `# syntax=` line of `docker/Dockerfile.agent-data-plane`,
-    `docker/Dockerfile.correctness-tools`, and `docker/Dockerfile.datadog-agent` names;
-  - the `moby/buildkit` image of each builder that `docker buildx create --driver docker-container` makes;
   - the `kindest/node` image of each kind cluster that a test makes;
   - the `datadog/agent-dev` images of `build-bundled-agent-adp-image` and the Windows jobs.
 - The tools that the macOS and Windows jobs install.

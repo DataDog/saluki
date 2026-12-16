@@ -29,8 +29,8 @@ use tracing::{debug, error, info, trace, warn};
 
 use super::{
     build_metrics, get_adjusted_buffer_size, get_framer, BufferDecodeContext, DecodeOutcome, DecoderContext,
-    DogStatsDDecoder, DogStatsDReplayControl, DsdFramer, EolRequired, ForwarderMetrics, Metrics, PacketForwarder,
-    PacketForwarderTarget, ProcessOrigin, REPLAY_CREDENTIALS_GID,
+    DogStatsDDecoder, DogStatsDListening, DogStatsDReplayControl, DsdFramer, EolRequired, ForwarderMetrics, Metrics,
+    PacketForwarder, PacketForwarderTarget, ProcessOrigin, REPLAY_CREDENTIALS_GID,
 };
 
 /// DogStatsD source.
@@ -45,6 +45,7 @@ pub struct DogStatsD {
     pub(super) workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
     pub(super) packet_forwarder_target: Option<PacketForwarderTarget>,
     pub(super) replay_control: DogStatsDReplayControl,
+    pub(super) listening: DogStatsDListening,
 }
 
 /// How a listener's sockets deliver data.
@@ -252,6 +253,7 @@ impl Source for DogStatsD {
         // Spawn all configured listeners.
         //
         // In some cases, such as `dogstatsd_require_listener: false`, there may be no listeners that are spawned.
+        let has_listeners = !self.listeners.is_empty();
         for listener in self.listeners {
             let task_name = format!("listener_{}", listener.listen_address().listener_type());
             let listener_source_context = context.clone();
@@ -295,6 +297,12 @@ impl Source for DogStatsD {
         // The capture and replay APIs reject requests until the listeners and decoders run.
         decoder_context.traffic_capture.set_ready(true);
         self.replay_control.set_ready(true);
+
+        // The build bound every listener, so the kernel already queues traffic for them, and each one now has a task
+        // that accepts it.
+        if has_listeners {
+            self.listening.mark_listening();
+        }
 
         health.mark_ready();
         debug!("DogStatsD source started.");
