@@ -8,8 +8,9 @@ use datadog_protos::traces::{
     ClientGroupedStats as ProtoClientGroupedStats, ClientStatsBucket as ProtoClientStatsBucket,
     ClientStatsPayload as ProtoClientStatsPayload, StatsPayload as ProtoStatsPayload, Trilean,
 };
-use http::{uri::PathAndQuery, HeaderValue, Method, Uri};
+use http::{uri::PathAndQuery, HeaderValue, Method, Request, Uri};
 use metrics::Counter;
+use saluki_common::buf::FrozenChunkedBytesBuffer;
 use saluki_core::accounting::{MemoryBounds, MemoryBoundsBuilder};
 use saluki_core::runtime;
 use saluki_core::{
@@ -275,93 +276,170 @@ impl Encoder for DatadogStats {
 ///
 /// Like the Agent, we send one `StatsPayload` per request: a reader decodes one MessagePack value from the body and
 /// ignores the rest.
-///
-/// Stats that exceed a request size limit go into two pieces with half of the groups each, and each piece gets another
-/// try. A piece with one group that exceeds a limit is dropped.
 async fn run_request_builder(
-    mut stats_request_builder: RequestBuilder<StatsEndpointEncoder>, telemetry: ComponentTelemetry,
+    request_builder: RequestBuilder<StatsEndpointEncoder>, telemetry: ComponentTelemetry,
     payload_telemetry: StatsPayloadTelemetry, mut events_rx: Receiver<EventsBuffer>,
     payloads_tx: Sender<PayloadsBuffer>,
 ) -> Result<(), GenericError> {
+    let mut sender = StatsRequestSender {
+        request_builder,
+        telemetry,
+        payload_telemetry,
+        payloads_tx,
+    };
+
     while let Some(event_buffer) = events_rx.recv().await {
         for trace_stats in event_buffer.into_events::<TraceStats>() {
-            // The last piece is the next to encode, so the pieces go out in the order of their groups.
-            let mut pieces = vec![trace_stats];
-            let mut groups_dropped = 0;
-            let mut first_size_error = None;
-            // The event counts as dropped once, no matter how many of its pieces are dropped.
-            let mut event_dropped = false;
-
-            while let Some(piece) = pieces.pop() {
-                // The request builder lets go of its reference when the piece exceeds a size limit, so we get the
-                // piece back without a copy.
-                let piece = Arc::new(piece);
-                let stats_counts = StatsCounts::from_trace_stats(&piece);
-
-                // The request builder is empty here, so it only gives the stats back if they can never fit in a request.
-                let size_error = match stats_request_builder.encode(Arc::clone(&piece)).await {
-                    Ok(None) => {
-                        let mut size_error = None;
-                        for maybe_request in stats_request_builder.flush().await {
-                            match maybe_request {
-                                Ok((events, _data_points, uncompressed_len, request)) => {
-                                    payload_telemetry.track_stats(stats_counts);
-                                    payload_telemetry.track_payload(uncompressed_len);
-                                    let payload_meta = PayloadMetadata::from_event_count(events);
-                                    let http_payload = HttpPayload::new(payload_meta, request);
-                                    let payload = Payload::Http(http_payload);
-
-                                    payloads_tx
-                                        .send(payload)
-                                        .await
-                                        .map_err(|_| generic_error!("Failed to send payload to encoder."))?;
-                                }
-                                Err(e @ RequestBuilderError::PayloadTooLarge { .. }) => size_error = Some(e),
-                                Err(e) => return Err(GenericError::from(e).context("Failed to flush request.")),
-                            }
-                        }
-                        size_error
-                    }
-                    Ok(Some(_)) => {
-                        error!("Stats do not fit in a request; dropping them.");
-                        event_dropped = true;
-                        continue;
-                    }
-                    Err(e @ RequestBuilderError::InputExceedsUncompressedLimit { .. }) => Some(e),
-                    Err(e) => {
-                        error!(error = %e, "Failed to encode stats.");
-                        event_dropped = true;
-                        continue;
-                    }
-                };
-
-                let Some(size_error) = size_error else {
-                    continue;
-                };
-                let piece = Arc::unwrap_or_clone(piece);
-                if stats_counts.entries > 1 {
-                    let (first, second) = split_trace_stats(piece, (stats_counts.entries / 2) as usize);
-                    pieces.push(second);
-                    pieces.push(first);
-                } else {
-                    event_dropped = true;
-                    groups_dropped += stats_counts.entries;
-                    first_size_error.get_or_insert(size_error);
-                }
-            }
-
-            if let Some(e) = first_size_error {
-                error!(groups_dropped, error = %e, "Stats groups do not fit in a request on their own; dropping them.");
-            }
-            if event_dropped {
-                telemetry.events_dropped_encoder().increment(1);
-            }
+            sender.send(trace_stats).await?;
         }
 
         debug!("Processed event buffer.");
     }
 
     Ok(())
+}
+
+/// Encodes stats into requests and sends them to the encoder task.
+///
+/// Stats that exceed a request size limit go into two pieces with half of the groups each, and each piece gets another
+/// try. A piece with one group that exceeds a limit is dropped.
+struct StatsRequestSender {
+    request_builder: RequestBuilder<StatsEndpointEncoder>,
+    telemetry: ComponentTelemetry,
+    payload_telemetry: StatsPayloadTelemetry,
+    payloads_tx: Sender<PayloadsBuffer>,
+}
+
+impl StatsRequestSender {
+    /// Sends stats in as many requests as they need.
+    async fn send(&mut self, trace_stats: TraceStats) -> Result<(), GenericError> {
+        let mut pieces = TraceStatsPieces::new(trace_stats);
+        while let Some(piece) = pieces.remaining.pop() {
+            self.send_piece(piece, &mut pieces).await?;
+        }
+
+        if let Some(e) = pieces.first_size_error {
+            error!(
+                groups_dropped = pieces.groups_dropped,
+                error = %e,
+                "Stats groups do not fit in a request on their own; dropping them."
+            );
+        }
+        // The event counts as dropped once, no matter how many of its pieces are dropped.
+        if pieces.dropped {
+            self.telemetry.events_dropped_encoder().increment(1);
+        }
+
+        Ok(())
+    }
+
+    /// Encodes a piece of stats into a request and sends it.
+    ///
+    /// A piece that exceeds a size limit goes back to `pieces` to split.
+    async fn send_piece(&mut self, piece: TraceStats, pieces: &mut TraceStatsPieces) -> Result<(), GenericError> {
+        // The request builder lets go of its reference when the piece exceeds a size limit, so we get the piece back
+        // without a copy.
+        let piece = Arc::new(piece);
+        let stats_counts = StatsCounts::from_trace_stats(&piece);
+
+        // The request builder is empty here, so it only gives the stats back if they can never fit in a request.
+        match self.request_builder.encode(Arc::clone(&piece)).await {
+            Ok(None) => {
+                if let Some(size_error) = self.flush(stats_counts).await? {
+                    pieces.split_or_drop(piece, stats_counts, size_error);
+                }
+            }
+            Ok(Some(_)) => {
+                error!("Stats do not fit in a request; dropping them.");
+                pieces.dropped = true;
+            }
+            Err(e @ RequestBuilderError::InputExceedsUncompressedLimit { .. }) => {
+                pieces.split_or_drop(piece, stats_counts, e);
+            }
+            Err(e) => {
+                error!(error = %e, "Failed to encode stats.");
+                pieces.dropped = true;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Flushes the request builder and sends each request that it builds.
+    ///
+    /// `stats_counts` are the counts of the stats in the request builder. Returns the error for a request that is too
+    /// large once compressed, if any.
+    async fn flush(
+        &mut self, stats_counts: StatsCounts,
+    ) -> Result<Option<RequestBuilderError<StatsEndpointEncoder>>, GenericError> {
+        let mut size_error = None;
+        for maybe_request in self.request_builder.flush().await {
+            match maybe_request {
+                Ok((events, _data_points, uncompressed_len, request)) => {
+                    self.send_request(stats_counts, events, uncompressed_len, request)
+                        .await?;
+                }
+                Err(e @ RequestBuilderError::PayloadTooLarge { .. }) => size_error = Some(e),
+                Err(e) => return Err(GenericError::from(e).context("Failed to flush request.")),
+            }
+        }
+
+        Ok(size_error)
+    }
+
+    /// Tracks a request that carries stats, and sends it to the encoder task.
+    async fn send_request(
+        &self, stats_counts: StatsCounts, events: usize, uncompressed_len: usize,
+        request: Request<FrozenChunkedBytesBuffer>,
+    ) -> Result<(), GenericError> {
+        self.payload_telemetry.track_stats(stats_counts);
+        self.payload_telemetry.track_payload(uncompressed_len);
+        let payload_meta = PayloadMetadata::from_event_count(events);
+        let http_payload = HttpPayload::new(payload_meta, request);
+        let payload = Payload::Http(http_payload);
+
+        self.payloads_tx
+            .send(payload)
+            .await
+            .map_err(|_| generic_error!("Failed to send payload to encoder."))
+    }
+}
+
+/// The pieces of one `TraceStats` that are left to send, and a record of the pieces that are dropped.
+struct TraceStatsPieces {
+    /// The last piece is the next to send, so the pieces go out in the order of their groups.
+    remaining: Vec<TraceStats>,
+    groups_dropped: u64,
+    first_size_error: Option<RequestBuilderError<StatsEndpointEncoder>>,
+    dropped: bool,
+}
+
+impl TraceStatsPieces {
+    fn new(trace_stats: TraceStats) -> Self {
+        Self {
+            remaining: vec![trace_stats],
+            groups_dropped: 0,
+            first_size_error: None,
+            dropped: false,
+        }
+    }
+
+    /// Splits a piece that exceeds a size limit into two pieces to send, or drops it if it has one group.
+    fn split_or_drop(
+        &mut self, piece: Arc<TraceStats>, stats_counts: StatsCounts,
+        size_error: RequestBuilderError<StatsEndpointEncoder>,
+    ) {
+        let piece = Arc::unwrap_or_clone(piece);
+        if stats_counts.entries > 1 {
+            let (first, second) = split_trace_stats(piece, (stats_counts.entries / 2) as usize);
+            self.remaining.push(second);
+            self.remaining.push(first);
+        } else {
+            self.dropped = true;
+            self.groups_dropped += stats_counts.entries;
+            self.first_size_error.get_or_insert(size_error);
+        }
+    }
 }
 
 /// Splits stats into two pieces: the first `first_groups` groups, and the rest.
