@@ -9,7 +9,7 @@
   retry: 2
   timeout: 25m
   script:
-    - docker buildx create --name correctness-tools-builder --driver docker-container --use
+    - docker buildx create --name correctness-tools-builder --driver docker-container --driver-opt image=${BUILDKIT_IMAGE} --use
     - docker buildx build
       --platform linux/${TEST_ARCH}
       --file ./docker/Dockerfile.correctness-tools
