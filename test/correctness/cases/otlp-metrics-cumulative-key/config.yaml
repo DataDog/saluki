@@ -17,8 +17,8 @@ participants:
       DD_DATA_PLANE_ENABLED: "true"
       DD_DATA_PLANE_STANDALONE_MODE: "false"
       DD_DATA_PLANE_OTLP_ENABLED: "true"
-      # ADP and the Agent read this. The endpoint is the harness's, not the default one. ADP handles OTLP metrics itself,
-      # because it proxies none of them to the Agent by default.
+      # ADP and the Agent read this. The endpoint is the harness's, not the default one. ADP handles OTLP metrics
+      # itself, because it proxies none of them to the Agent by default.
       DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
     files:
       datadog.yaml: {from: datadog.yaml, template: true}
@@ -70,8 +70,9 @@ procedure:
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/first-agent.yaml], timeout: 2m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/second-adp.yaml], timeout: 2m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/second-agent.yaml], timeout: 2m}
-  # ADP keeps the two swapped series apart: `swap.x` 15 - 10 and `swap.y` 130 - 100. The Agent gives `swap.x` and `swap.y` one series. `swap.y` reports 100 - 10 and 130 - 15, and `swap.x`
-  # reports nothing, because 15 after 100 is a reset.
+  # ADP keeps the two swapped series apart: `swap.x` 15 - 10 and `swap.y` 130 - 100. The Agent gives `swap.x` and
+  # `swap.y` one series. `swap.y` reports 100 - 10 and 130 - 15, and `swap.x` reports nothing, because 15 after 100 is
+  # a reset.
   - parallel:
       - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mck.swap.x"}, sender: adp, path: /api/v2/series, count: 1, timeout: 2m}
       - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mck.swap.y"}, sender: adp, path: /api/v2/series, count: 1, timeout: 2m}
