@@ -68,6 +68,8 @@ pub struct ReceiverMetadata {
     pub client_computed_stats: bool,
     /// Whether the client already marked top-level spans, so the agent must not compute them.
     pub client_computed_top_level: bool,
+    /// Whether the OTLP receiver extracts trace wire tags without consuming resource attributes.
+    pub uses_legacy_otlp_container_tags: bool,
     /// Comma-separated container tags (`_dd.tags.container`) resolved for the payload's container ID.
     ///
     /// Only Datadog traces use this field. OTLP traces carry theirs in [`PayloadFields::container_tags`] and the
@@ -114,6 +116,7 @@ impl ReceiverMetadata {
             client_dropped_p0s_weight: 0.0,
             client_computed_stats: false,
             client_computed_top_level: false,
+            uses_legacy_otlp_container_tags: false,
             container_tags: MetaString::empty(),
             process_tags: MetaString::empty(),
             sdk_otlp_export: MetaString::empty(),

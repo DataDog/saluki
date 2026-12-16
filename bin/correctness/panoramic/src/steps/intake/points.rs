@@ -8,8 +8,8 @@
 //! only if its case asks for them with `points`. Without `points`, a step errors when it decodes a non-finite value in
 //! any metric of the intake, see [`first_non_finite`].
 //!
-//! A sketch is not a scalar point: a NaN or an infinity in its summary does not make it non-finite. Two classes count
-//! sketches instead, by their count and their bins.
+//! A sketch is not a scalar point: a NaN or an infinity in its summary does not make it non-finite. Separate classes
+//! count sketches instead, by their count, their bins or their summary.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -36,6 +36,8 @@ pub(crate) enum Points {
     Sketch,
     /// The sketches that have a count of zero and at least one bin that holds an observation.
     ZeroCountSketch,
+    /// The sketches whose minimum, maximum, sum or average is NaN or an infinity.
+    NonFiniteSketch,
 }
 
 /// The kind of the value of a scalar point.
@@ -96,6 +98,7 @@ impl Points {
             Self::NegativeInfinity => "negative_infinity",
             Self::Sketch => "sketch",
             Self::ZeroCountSketch => "zero_count_sketch",
+            Self::NonFiniteSketch => "non_finite_sketch",
         }
     }
 
@@ -109,6 +112,7 @@ impl Points {
             Self::NegativeInfinity => "negative-infinity",
             Self::Sketch => "sketch",
             Self::ZeroCountSketch => "zero-count sketch",
+            Self::NonFiniteSketch => "non-finite sketch",
         }
     }
 
@@ -116,7 +120,7 @@ impl Points {
     pub(crate) fn wider(self) -> &'static [Points] {
         match self {
             Self::Nan | Self::PositiveInfinity | Self::NegativeInfinity => &[Self::NonFinite],
-            Self::ZeroCountSketch => &[Self::Sketch],
+            Self::ZeroCountSketch | Self::NonFiniteSketch => &[Self::Sketch],
             Self::Finite | Self::NonFinite | Self::Sketch => &[],
         }
     }
@@ -142,6 +146,16 @@ impl Points {
             Self::ZeroCountSketch => {
                 sketch.is_some_and(|sketch| sketch.count() == 0 && sketch.bins().iter().any(|bin| bin.count() > 0))
             }
+            Self::NonFiniteSketch => sketch.is_some_and(|sketch| {
+                [
+                    sketch.stored_min(),
+                    sketch.stored_max(),
+                    sketch.stored_sum(),
+                    sketch.stored_avg(),
+                ]
+                .iter()
+                .any(|value| !value.is_finite())
+            }),
         })
     }
 
@@ -259,7 +273,7 @@ fn sketch_error(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::steps::intake::fixtures::{count, gauge, metric, rate, sketch, sketch_of};
+    use crate::steps::intake::fixtures::{count, gauge, metric, rate, sketch, sketch_of, sketch_with_summary};
 
     /// Every class of scalar points.
     const SCALAR: [Points; 5] = [
@@ -330,6 +344,34 @@ mod tests {
         assert_eq!(Points::ZeroCountSketch.count_in(&metrics, "fx.").unwrap(), 1);
         assert_eq!(Points::ZeroCountSketch.count_in(&metrics, "fx.valid").unwrap(), 0);
         assert_eq!(Points::Sketch.count_in(&metrics, "absent.").unwrap(), 0);
+    }
+
+    #[test]
+    fn a_non_finite_sketch_class_counts_the_sketches_with_a_non_finite_summary_field() {
+        let mut metrics = vec![
+            metric("fx.finite", &[], &[sketch_with_summary(1.0, 2.0, 3.0, 1.5)]),
+            metric("fx.zero", &[], &[sketch_of(0, &[(3, 2)], 0.0)]),
+            metric("fx.count", &[], &[count(f64::NAN)]),
+            // A sketch of a metric that the prefix does not select does not count.
+            metric("other", &[], &[sketch_with_summary(f64::NAN, 2.0, 3.0, 1.5)]),
+        ];
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            metrics.push(metric("fx.min", &[], &[sketch_with_summary(value, 2.0, 3.0, 1.5)]));
+            metrics.push(metric("fx.max", &[], &[sketch_with_summary(1.0, value, 3.0, 1.5)]));
+            metrics.push(metric("fx.sum", &[], &[sketch_with_summary(1.0, 2.0, value, 1.5)]));
+            metrics.push(metric("fx.avg", &[], &[sketch_with_summary(1.0, 2.0, 3.0, value)]));
+        }
+
+        let counted = |prefix: &str| Points::NonFiniteSketch.count_in(&metrics, prefix).unwrap();
+
+        assert_eq!(counted("fx."), 12);
+        for field in ["min", "max", "sum", "avg"] {
+            assert_eq!(counted(&format!("fx.{field}")), 3, "{field}");
+        }
+        assert_eq!(counted("fx.finite"), 0);
+        assert_eq!(counted("fx.zero"), 0);
+        assert_eq!(Points::Sketch.count_in(&metrics, "fx.").unwrap(), 14);
+        assert_eq!(Points::NonFiniteSketch.wider(), &[Points::Sketch]);
     }
 
     #[test]

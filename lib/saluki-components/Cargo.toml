@@ -31,6 +31,7 @@ float-cmp = { workspace = true, features = ["ratio"] }
 fnv = { workspace = true }
 foldhash = { workspace = true }
 futures = { workspace = true }
+go-regex = { workspace = true }
 hashbrown = { workspace = true }
 headers = { workspace = true }
 http = { workspace = true }
@@ -138,4 +139,8 @@ harness = false
 [[test]]
 name = "dd_trace_normalizer_allocations"
 path = "tests/dd_trace_normalizer_allocations.rs"
+harness = false
+
+[[bench]]
+name = "v04_decoder"
 harness = false

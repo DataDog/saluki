@@ -1,5 +1,7 @@
 //! Translation of OTLP exponential histogram data points.
 
+use std::time::Instant;
+
 use ddsketch::DDSketch;
 use otlp_protos::opentelemetry::proto::metrics::v1::{
     DataPointFlags, ExponentialHistogramDataPoint as OtlpExponentialHistogramDataPoint,
@@ -53,6 +55,7 @@ impl OtlpMetricsTranslator {
                 .resource_attributes_as_tags
                 .then_some(context.resource_attributes);
             let point_dims = base_dims.with_attribute_map(&dp.attributes, shadowing_resource_attributes);
+            let now = Instant::now();
 
             let mut hist_info = HistogramInfo {
                 ok: true,
@@ -66,7 +69,7 @@ impl OtlpMetricsTranslator {
             if delta {
                 hist_info.count = dp.count;
             } else {
-                let (delta, ok) = self.prev_pts.diff(&count_dims, start_ts, ts, count_val);
+                let (delta, ok) = self.prev_pts.diff(&count_dims, start_ts, ts, count_val, now);
 
                 if ok {
                     hist_info.count = delta as u64;
@@ -83,9 +86,9 @@ impl OtlpMetricsTranslator {
                 if delta {
                     hist_info.sum = sum;
                 } else {
-                    let (delta, ok) = self
-                        .prev_pts
-                        .diff(&sum_dims, dp.start_time_unix_nano, dp.time_unix_nano, sum);
+                    let (delta, ok) =
+                        self.prev_pts
+                            .diff(&sum_dims, dp.start_time_unix_nano, dp.time_unix_nano, sum, now);
 
                     if ok {
                         hist_info.sum = delta;
@@ -481,6 +484,26 @@ mod tests {
         let sketch = distribution_sketch(metric_by_name(&events, "otlp.exphist"));
         assert!(sketch.min().unwrap().is_nan());
         assert_eq!(sketch.max(), Some(3.0));
+    }
+
+    // Like the Agent, the translator sets the minimum and the maximum of a delta exponential histogram point on its
+    // sketch without a check, so a NaN minimum reaches the sketch summary. The encoders skip the sketch point. This
+    // test pins the parity with the Agent.
+    // https://github.com/DataDog/datadog-agent/blob/256236cec94fa81bcb902de3e559f3c33b094db8/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L320-L341
+    #[test]
+    fn delta_exponential_histogram_keeps_a_nan_minimum_in_its_sketch() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+
+        let dp = exp_histogram_dp(2, 4.0, Some(f64::NAN), Some(3.0));
+        let events = run_exponential_histogram(&mut translator, "otlp.exphist", vec![dp], true, &metrics);
+
+        assert_eq!(events.len(), 1, "distributions mode emits a single sketch");
+        let sketch = distribution_sketch(metric_by_name(&events, "otlp.exphist"));
+        assert!(sketch.stored_min().is_nan());
+        assert_eq!(sketch.stored_max(), 3.0);
+        assert_eq!(sketch.stored_sum(), 4.0);
+        assert_eq!(sketch.stored_avg(), 2.0);
     }
 
     fn dropped_histogram_conversions(recorder: &TestRecorder) -> Option<u64> {

@@ -1,5 +1,7 @@
 //! Translation of OTLP explicit-bucket histogram data points.
 
+use std::time::Instant;
+
 use ddsketch::{Bucket, DDSketch};
 use otlp_protos::opentelemetry::proto::metrics::v1::{DataPointFlags, HistogramDataPoint as OtlpHistogramDataPoint};
 use saluki_core::data_model::event::Event;
@@ -56,7 +58,7 @@ fn check_bucket_lengths(point_dims: &Dimensions, p: &OtlpHistogramDataPoint) -> 
 impl OtlpMetricsTranslator {
     fn get_sketch_buckets(
         &mut self, context: &TranslationContext, point_dims: Dimensions, p: &OtlpHistogramDataPoint, delta: bool,
-        events: &mut Vec<Event>, hist_info: HistogramInfo,
+        events: &mut Vec<Event>, hist_info: HistogramInfo, now: Instant,
     ) -> Result<(), GenericError> {
         check_bucket_lengths(&point_dims, p)?;
 
@@ -95,7 +97,7 @@ impl OtlpMetricsTranslator {
                 format!("upper_bound:{}", GoFloat(upper_bound)),
             ]);
 
-            let (dx, ok) = self.prev_pts.diff(&bucket_dims, start_ts, ts, count as f64);
+            let (dx, ok) = self.prev_pts.diff(&bucket_dims, start_ts, ts, count as f64, now);
 
             let non_zero_bucket: bool;
             if delta {
@@ -194,7 +196,7 @@ impl OtlpMetricsTranslator {
 
     fn get_legacy_buckets(
         &mut self, context: &TranslationContext, point_dims: Dimensions, p: OtlpHistogramDataPoint, delta: bool,
-        events: &mut Vec<Event>,
+        events: &mut Vec<Event>, now: Instant,
     ) -> Result<(), GenericError> {
         check_bucket_lengths(&point_dims, &p)?;
 
@@ -210,7 +212,7 @@ impl OtlpMetricsTranslator {
                 format!("upper_bound:{}", GoFloat(upper_bound)),
             ]);
             let count = p.bucket_counts[idx];
-            let (dx, ok) = self.prev_pts.diff(&bucket_dims, start_ts, ts, count as f64);
+            let (dx, ok) = self.prev_pts.diff(&bucket_dims, start_ts, ts, count as f64, now);
             if delta {
                 self.record_metric_event(&bucket_dims, count as f64, ts, DataType::Count, events, context);
             } else if ok {
@@ -236,6 +238,7 @@ impl OtlpMetricsTranslator {
                 .resource_attributes_as_tags
                 .then_some(context.resource_attributes);
             let point_dims = base_dims.with_attribute_map(&dp.attributes, shadowing_resource_attributes);
+            let now = Instant::now();
 
             let mut hist_info = HistogramInfo {
                 ok: true,
@@ -255,7 +258,7 @@ impl OtlpMetricsTranslator {
             } else {
                 let (delta, ok) =
                     self.prev_pts
-                        .diff(&count_dims, dp.start_time_unix_nano, dp.time_unix_nano, count_val);
+                        .diff(&count_dims, dp.start_time_unix_nano, dp.time_unix_nano, count_val, now);
 
                 // A count that goes down is a reset and leaves no delta to report. The `as u64` cast would turn
                 // the negative delta into a zero, which the zero-count guard in `get_sketch_buckets` would take
@@ -275,9 +278,9 @@ impl OtlpMetricsTranslator {
                 if delta {
                     hist_info.sum = sum;
                 } else {
-                    let (delta, ok) = self
-                        .prev_pts
-                        .diff(&sum_dims, dp.start_time_unix_nano, dp.time_unix_nano, sum);
+                    let (delta, ok) =
+                        self.prev_pts
+                            .diff(&sum_dims, dp.start_time_unix_nano, dp.time_unix_nano, sum, now);
 
                     if ok {
                         hist_info.sum = delta;
@@ -294,14 +297,14 @@ impl OtlpMetricsTranslator {
                 hist_info.has_min_from_last_time_window = delta
                     || self
                         .prev_pts
-                        .put_and_check_min(&min_dims, dp.start_time_unix_nano, dp.time_unix_nano, min);
+                        .put_and_check_min(&min_dims, dp.start_time_unix_nano, dp.time_unix_nano, min, now);
             }
 
             if let Some(max) = dp.max {
                 hist_info.has_max_from_last_time_window = delta
                     || self
                         .prev_pts
-                        .put_and_check_max(&max_dims, dp.start_time_unix_nano, dp.time_unix_nano, max);
+                        .put_and_check_max(&max_dims, dp.start_time_unix_nano, dp.time_unix_nano, max, now);
             }
 
             // Only proceed if both sum and count were processed correctly.
@@ -333,13 +336,15 @@ impl OtlpMetricsTranslator {
                     continue;
                 }
                 HistogramMode::Counters => {
-                    if let Err(e) = self.get_legacy_buckets(context, point_dims, dp, delta, &mut events) {
+                    if let Err(e) = self.get_legacy_buckets(context, point_dims, dp, delta, &mut events, now) {
                         warn!(error = %e, "Failed to convert histogram buckets to counters, dropping the buckets of the data point.");
                         self.translator_metrics.dropped_histogram_conversion().increment(1);
                     }
                 }
                 HistogramMode::Distributions => {
-                    if let Err(e) = self.get_sketch_buckets(context, point_dims, &dp, delta, &mut events, hist_info) {
+                    if let Err(e) =
+                        self.get_sketch_buckets(context, point_dims, &dp, delta, &mut events, hist_info, now)
+                    {
                         warn!(error = %e, "Failed to convert histogram buckets to sketch, dropping the sketch of the data point.");
                         self.translator_metrics.dropped_histogram_conversion().increment(1);
                     }
@@ -695,6 +700,7 @@ mod tests {
                 false,
                 &mut events,
                 HistogramInfo::default(),
+                Instant::now(),
             )
             .expect("seeding cumulative bucket state should succeed");
         assert!(events.is_empty());
@@ -723,6 +729,7 @@ mod tests {
                     sum: 0.0,
                     ..Default::default()
                 },
+                Instant::now(),
             )
             .expect("translating cumulative bucket deltas should succeed");
 
@@ -759,6 +766,7 @@ mod tests {
                     sum: 30.0,
                     ..Default::default()
                 },
+                Instant::now(),
             )
             .expect("translating cumulative bucket deltas should succeed");
 
@@ -1176,6 +1184,93 @@ mod tests {
         assert_eq!(scalars[2], ("otlp.histogram.count", 1.0));
         assert_eq!(scalars[3].0, "otlp.histogram.sum");
         assert!((scalars[3].1 - 5e307).abs() < 1e293, "{}", scalars[3].1);
+    }
+
+    // Like the Agent, the translator sets the minimum and the maximum of a delta histogram point on its sketch without
+    // a finiteness check, so a NaN or an infinity reaches the sketch summary. The encoders skip the sketch point. The
+    // `(+Inf, -Inf)` case differs from the Agent, which swaps a minimum above the maximum and sends +Inf for both. ADP
+    // keeps the values as they are. The encoders drop the point either way.
+    #[test]
+    fn delta_histogram_keeps_non_finite_extrema_in_its_sketch() {
+        // A minimum above the maximum collapses to the point's minimum, as in
+        // `a_sketch_minimum_above_its_maximum_collapses_like_the_agent`.
+        let cases = [
+            (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY),
+            (f64::NAN, 2.0, 2.0),
+            (1.0, f64::NAN, f64::NAN),
+        ];
+        for (min, max, expected_max) in cases {
+            let metrics = Metrics::for_tests();
+            let mut translator = OtlpMetricsTranslator::for_tests();
+
+            let dp = OtlpHistogramDataPoint {
+                count: 2,
+                sum: Some(3.0),
+                min: Some(min),
+                max: Some(max),
+                bucket_counts: vec![1, 1],
+                explicit_bounds: vec![1.5],
+                time_unix_nano: nanos_from_seconds(1),
+                ..Default::default()
+            };
+
+            let events = run_histogram(&mut translator, "otlp.histogram", vec![dp], true, &metrics);
+
+            assert_eq!(distribution_names(&events), vec!["otlp.histogram"]);
+            let sketch = distribution_sketch(metric_by_name(&events, "otlp.histogram"));
+            assert_eq!(sketch.stored_min().to_bits(), min.to_bits(), "min {min}, max {max}");
+            assert_eq!(
+                sketch.stored_max().to_bits(),
+                expected_max.to_bits(),
+                "min {min}, max {max}"
+            );
+            assert_eq!(sketch.stored_sum(), 3.0);
+            assert_eq!(sketch.stored_avg(), 1.5);
+        }
+    }
+
+    // Like the Agent, the translator checks the sum of a cumulative histogram point and not the difference of two sums.
+    // So the sketch of an overflowing difference has the sum and the average +Inf, and the next sketch is finite. The
+    // encoders skip the first sketch point. This test pins the parity with the Agent.
+    // https://github.com/DataDog/datadog-agent/blob/256236cec94fa81bcb902de3e559f3c33b094db8/pkg/opentelemetry-mapping-go/otlp/metrics/default_mapper.go#L469-L474
+    #[test]
+    fn cumulative_histogram_sum_difference_that_overflows_gives_an_infinite_sketch_sum_and_then_a_finite_sketch() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+
+        // The values are finite, and the difference of the first two does not fit in an `f64`.
+        let points = [-1e308, 1e308, 1.5e308]
+            .into_iter()
+            .zip(1..)
+            .map(|(sum, number)| OtlpHistogramDataPoint {
+                count: number,
+                sum: Some(sum),
+                bucket_counts: vec![number],
+                start_time_unix_nano: nanos_from_seconds(1),
+                time_unix_nano: nanos_from_seconds(1 + number),
+                ..Default::default()
+            })
+            .collect();
+
+        let events = run_histogram(&mut translator, "otlp.histogram", points, false, &metrics);
+
+        // The first point reports nothing, and the other two report one sketch each.
+        assert_eq!(distribution_names(&events), vec!["otlp.histogram", "otlp.histogram"]);
+        let sketches: Vec<&DDSketch> = events
+            .iter()
+            .map(|event| distribution_sketch(event.try_as_metric().expect("event should be a metric")))
+            .collect();
+        assert_eq!(sketches[0].count(), 1);
+        assert_eq!(sketches[0].stored_sum(), f64::INFINITY);
+        assert_eq!(sketches[0].stored_avg(), f64::INFINITY);
+        assert_eq!(sketches[1].count(), 1);
+        assert!(sketches[1].stored_sum().is_finite(), "{}", sketches[1].stored_sum());
+        assert!(
+            (sketches[1].stored_sum() - 5e307).abs() < 1e293,
+            "{}",
+            sketches[1].stored_sum()
+        );
+        assert_eq!(sketches[1].stored_avg(), sketches[1].stored_sum());
     }
 
     #[test]
