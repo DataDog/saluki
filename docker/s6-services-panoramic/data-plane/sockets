@@ -1,0 +1,65 @@
+#!/bin/sh
+
+[ -n "${PANORAMIC_LOG_DIR:-}" ] || exit 0
+record=$PANORAMIC_LOG_DIR/adp-sockets.txt
+case ${1-} in
+    start)
+        [ ! -e "$record" ] || exit 0
+        why='before ADP starts'
+        ;;
+    exit) why="after ADP exits with code $2, signal $3" ;;
+    *) exit 2 ;;
+esac
+
+exec >> "$record" 2>&1
+printf '=== %s, at %s\n' "$why" "$(date +%s.%N)"
+printf 'net.ipv4.ip_local_port_range: %s\n' "$(cat /proc/sys/net/ipv4/ip_local_port_range)"
+
+for table in /proc/net/tcp /proc/net/tcp6; do
+    [ -r "$table" ] || continue
+    printf '\n%s: local port, remote port, state, inode, local address, remote address\n' "$table"
+    {
+        read -r _
+        while read -r _ local_addr remote_addr state _ _ _ _ _ inode _; do
+            case $state in
+                01) state=ESTABLISHED ;;
+                02) state=SYN_SENT ;;
+                03) state=SYN_RECV ;;
+                04) state=FIN_WAIT1 ;;
+                05) state=FIN_WAIT2 ;;
+                06) state=TIME_WAIT ;;
+                07) state=CLOSE ;;
+                08) state=CLOSE_WAIT ;;
+                09) state=LAST_ACK ;;
+                0A) state=LISTEN ;;
+                0B) state=CLOSING ;;
+                0C) state=NEW_SYN_RECV ;;
+                0D) state=BOUND_INACTIVE ;;
+            esac
+            printf '%s %s %s %s %s %s\n' \
+                "$((0x${local_addr##*:}))" "$((0x${remote_addr##*:}))" "$state" "$inode" "$local_addr" "$remote_addr"
+        done
+    } < "$table"
+done
+
+printf '\nProcesses: PID PPID [ socket inodes ] command line\n'
+for dir in /proc/[0-9]*; do
+    # POSIX.1-2024 specifies -ef. The builtin avoids a fork for each PID on the node.
+    # shellcheck disable=SC3013
+    [ "$dir/ns/net" -ef /proc/self/ns/net ] || continue
+    read -r stat < "$dir/stat" || continue
+    # The parent PID follows the state after the process name, which can contain spaces and parentheses.
+    stat=${stat##*) }
+    ppid=${stat#* }
+    ppid=${ppid%% *}
+    # The directory has numeric names, and socket links have targets in the form socket:[inode].
+    # shellcheck disable=SC2012
+    inodes=$(ls -l "$dir/fd" | sed -n 's/.* -> socket:\[\([0-9][0-9]*\)\]$/\1/p' | tr '\n' ' ')
+    cmdline=$(tr '\000\n' '  ' < "$dir/cmdline")
+    printf '%s %s [ %s ] %s\n' "${dir##*/}" "$ppid" "${inodes% }" "$cmdline"
+done
+
+if command -v ss >/dev/null 2>&1; then
+    printf '\nss -tanp:\n'
+    ss -tanp || :
+fi

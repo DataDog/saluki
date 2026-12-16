@@ -291,6 +291,8 @@ another image with `image:`. Both take the default environment from `DEFAULT_ENV
 `bin/correctness/panoramic/src/participants/datadog_agent.rs`. That environment moves every listener off its default
 port. A port that a case binds must be below 49152, because
 macOS hands out the ports above it to outbound connections.
+Linux containers and pods give outbound connections ports 60000–65535 (`LINUX_SYSCTLS` in
+`bin/correctness/panoramic/src/core/backends/mod.rs`).
 
 A case that sets a key of `datadog.yaml` hides the default environment entry of the same setting. The default entry
 is withdrawn, and the case must wire the endpoint itself. Panoramic says so when it does not. The same holds when the
@@ -321,6 +323,9 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
   and in a Linux container or pod of `agent`. `agent` also has `otel-config.yaml`. Other realizations take a
   destination. See [Files](#files).
 - *Processes.* `agent-adp` has `adp` and `agent`. `agent` has `agent`.
+- *Socket record.* For an `agent-adp` Linux container or pod, the harness keeps `adp-sockets.txt` when the case does
+  not pass. The file records the network namespace's TCP sockets and processes before ADP first starts and after its
+  first exit with an error. A case that sets `collect` replaces this entry.
 - *Commands.* `agent-adp` names `adp` and `agent`. `agent` names `agent`.
 - *Operations.* `agent-adp` offers `config_dump`, `config_set`, `dogstatsd_capture`, `dogstatsd_replay`,
   `dogstatsd_stats`, `workload_tags` and `workload_external_data`. `agent` offers `workload_tags`. See
