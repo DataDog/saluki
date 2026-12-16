@@ -2978,7 +2978,7 @@ mod tests {
                 uses_legacy_otlp_container_tags: legacy,
                 ..ReceiverMetadata::new()
             }));
-            transform.process_trace(&trace);
+            transform.process_trace(&trace, now_nanos());
             let mut stats = transform.flush_stats(false);
             if buffered {
                 assert!(stats.is_empty());
