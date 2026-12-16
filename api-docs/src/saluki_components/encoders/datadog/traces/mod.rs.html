@@ -2536,7 +2536,7 @@
 <a href=#2536 id=2536 data-nosnippet>2536</a>            OtlpOriginTagResolver::new(Arc::new(provider)),
 <a href=#2537 id=2537 data-nosnippet>2537</a>        );
 <a href=#2538 id=2538 data-nosnippet>2538</a>        <span class="kw">let </span><span class="kw-2">mut </span>traces: Vec&lt;Trace&gt; = translator
-<a href=#2539 id=2539 data-nosnippet>2539</a>            .translate_spans(resource_spans, <span class="kw-2">&amp;</span>Metrics::for_tests())
+<a href=#2539 id=2539 data-nosnippet>2539</a>            .translate_spans(resource_spans, <span class="kw-2">&amp;</span>Metrics::for_tests(), <span class="bool-val">false</span>)
 <a href=#2540 id=2540 data-nosnippet>2540</a>            .filter_map(Event::try_into_trace)
 <a href=#2541 id=2541 data-nosnippet>2541</a>            .collect();
 <a href=#2542 id=2542 data-nosnippet>2542</a>        <span class="macro">assert_eq!</span>(traces.len(), <span class="number">1</span>);
@@ -2780,7 +2780,7 @@
 <a href=#2780 id=2780 data-nosnippet>2780</a>            OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
 <a href=#2781 id=2781 data-nosnippet>2781</a>        );
 <a href=#2782 id=2782 data-nosnippet>2782</a>        <span class="kw">let </span>trace = translator
-<a href=#2783 id=2783 data-nosnippet>2783</a>            .translate_spans(resource_spans, <span class="kw-2">&amp;</span>Metrics::for_tests())
+<a href=#2783 id=2783 data-nosnippet>2783</a>            .translate_spans(resource_spans, <span class="kw-2">&amp;</span>Metrics::for_tests(), <span class="bool-val">false</span>)
 <a href=#2784 id=2784 data-nosnippet>2784</a>            .find_map(Event::try_into_trace)
 <a href=#2785 id=2785 data-nosnippet>2785</a>            .expect(<span class="string">"the span should translate into a trace"</span>);
 <a href=#2786 id=2786 data-nosnippet>2786</a>

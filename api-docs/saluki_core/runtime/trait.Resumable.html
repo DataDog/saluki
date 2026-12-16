@@ -2,7 +2,7 @@
     // Required method
     fn <a href="#tymethod.run" class="fn">run</a>(
         &amp;mut self,
-        stop: <a class="struct" href="../../saluki_common/sync/shutdown/struct.ShutdownHandle.html" title="struct saluki_common::sync::shutdown::ShutdownHandle">ShutdownHandle</a>,
+        stop: ShutdownHandle,
     ) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/nightly/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, GenericError&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/nightly/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + '_;
 
     // Provided method
@@ -12,7 +12,7 @@
 whatever the previous call left in <code>self</code>.</p>
 </div></details><h2 id="required-methods" class="section-header">Required Methods<a href="#required-methods" class="anchor">§</a></h2><div class="methods"><details class="toggle method-toggle" open><summary><section id="tymethod.run" class="method"><a class="src rightside" href="../../src/saluki_core/runtime/resumable.rs.html#57">Source</a><h4 class="code-header">fn <a href="#tymethod.run" class="fn">run</a>(
     &amp;mut self,
-    stop: <a class="struct" href="../../saluki_common/sync/shutdown/struct.ShutdownHandle.html" title="struct saluki_common::sync::shutdown::ShutdownHandle">ShutdownHandle</a>,
+    stop: ShutdownHandle,
 ) -&gt; impl <a class="trait" href="https://doc.rust-lang.org/nightly/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="enum" href="https://doc.rust-lang.org/nightly/core/result/enum.Result.html" title="enum core::result::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.unit.html">()</a>, GenericError&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/nightly/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + '_</h4></section></summary><div class="docblock"><p>Runs the work until <code>stop</code> resolves.</p>
 <p>Once <code>stop</code> resolves, return at the next point where stopping loses no work. A call can also be dropped at any
 await point, when its owner halts it or it is cancelled before supervision, so every await point must leave
