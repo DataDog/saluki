@@ -33,6 +33,7 @@ extern "C" {
 static COMPARED: AtomicU64 = AtomicU64::new(0);
 static SKIPPED_UNICODE17_PROP: AtomicU64 = AtomicU64::new(0);
 static SKIPPED_UNICODE17_TEXT: AtomicU64 = AtomicU64::new(0);
+static SKIPPED_SURROGATE_GAP: AtomicU64 = AtomicU64::new(0);
 static SKIPPED_RESOURCE_LIMIT: AtomicU64 = AtomicU64::new(0);
 static REGISTER_STATS: Once = Once::new();
 
@@ -44,10 +45,12 @@ fn print_stats(label: &str) {
     let compared = COMPARED.load(Ordering::Relaxed);
     let skipped_u17 = SKIPPED_UNICODE17_PROP.load(Ordering::Relaxed);
     let skipped_u17_text = SKIPPED_UNICODE17_TEXT.load(Ordering::Relaxed);
+    let skipped_gap = SKIPPED_SURROGATE_GAP.load(Ordering::Relaxed);
     let skipped_limit = SKIPPED_RESOURCE_LIMIT.load(Ordering::Relaxed);
     eprintln!(
         "diff_go [{label}]: compared={compared} skipped_unicode17_prop={skipped_u17} \
-         skipped_unicode17_text={skipped_u17_text} skipped_resource_limit={skipped_limit}"
+         skipped_unicode17_text={skipped_u17_text} skipped_surrogate_gap={skipped_gap} \
+         skipped_resource_limit={skipped_limit}"
     );
 }
 
@@ -63,6 +66,7 @@ fn record_and_maybe_report(counter: &AtomicU64) {
     let total = COMPARED.load(Ordering::Relaxed)
         + SKIPPED_UNICODE17_PROP.load(Ordering::Relaxed)
         + SKIPPED_UNICODE17_TEXT.load(Ordering::Relaxed)
+        + SKIPPED_SURROGATE_GAP.load(Ordering::Relaxed)
         + SKIPPED_RESOURCE_LIMIT.load(Ordering::Relaxed);
     if total.is_multiple_of(100_000) {
         print_stats("progress");
@@ -199,6 +203,14 @@ fn has_unicode_16_unassigned(pattern: &str, input: &str) -> bool {
     UNICODE_16_UNASSIGNED.is_match(pattern) || UNICODE_16_UNASSIGNED.is_match(input)
 }
 
+/// Returns true when `input` contains U+D7FF or U+E000, the code points on either side of the surrogate gap.
+///
+/// A bug in the `regex` crate makes a negated class that contains both, such as Go's `[^\x{D7FF}-\x{E000}]`, still
+/// match them. Go correctly doesn't. Remove this skip when <https://github.com/rust-lang/regex/issues/1397> is fixed.
+fn has_surrogate_gap_neighbor(input: &str) -> bool {
+    input.contains(['\u{D7FF}', '\u{E000}'])
+}
+
 /// Returns true only when `err` corresponds to a documented `Limits` boundary.
 fn is_documented_resource_limit(err: &Error) -> bool {
     if err.kind() != ErrorKind::ResourceLimit {
@@ -278,6 +290,10 @@ fuzz_target!(|case: FuzzCase| {
 
             if has_unicode_16_unassigned(&case.pattern, &case.input) {
                 record_and_maybe_report(&SKIPPED_UNICODE17_TEXT);
+                return;
+            }
+            if has_surrogate_gap_neighbor(&case.input) {
+                record_and_maybe_report(&SKIPPED_SURROGATE_GAP);
                 return;
             }
 
