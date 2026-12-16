@@ -10,11 +10,12 @@ use saluki_core::data_model::{
     tags::SharedTagSet,
 };
 use saluki_error::GenericError;
-use tracing::warn;
+use tracing::debug;
 
 use super::{
+    emittable_point_count,
     endpoint::{EndpointConfiguration, MetricsEndpoint},
-    metric_has_emittable_values, metric_tags, sketch_has_emittable_values, v1, SeriesResources,
+    histogram_to_sketch, metric_has_emittable_values, metric_tags, sketch_has_emittable_values, v1, SeriesResources,
 };
 use crate::common::datadog::{
     io::RB_BUFFER_CHUNK_SIZE,
@@ -149,7 +150,7 @@ impl EndpointEncoder for MetricsEndpointEncoder {
     }
 
     fn input_data_point_count(&self, input: &Self::Input) -> usize {
-        input.values().len()
+        emittable_point_count(input)
     }
 
     fn is_valid_input(&self, input: &Self::Input) -> bool {
@@ -410,12 +411,7 @@ fn encode_sketch_metric(
         }
         MetricValues::Histogram(points) => {
             for (timestamp, histogram) in points {
-                // We convert histograms to sketches to be able to write them out in the payload.
-                let mut ddsketch = DDSketch::default();
-                for sample in histogram.samples() {
-                    ddsketch.insert_n(sample.value.into_inner(), sample.weight.0 as u64);
-                }
-
+                let ddsketch = histogram_to_sketch(histogram);
                 write_dogsketch(output_stream, scratch_buf, packed_scratch_buf, timestamp, &ddsketch)?;
             }
         }
@@ -497,7 +493,8 @@ fn write_dogsketch(
     timestamp: Option<NonZeroU64>, sketch: &DDSketch,
 ) -> Result<(), protobuf::Error> {
     if !sketch_has_emittable_values(sketch) {
-        warn!("Attempted to write an empty sketch to sketches payload, skipping.");
+        // `is_valid_input` has already admitted the metric, so this is one skipped point of a metric that has others.
+        debug!("Skipping a sketch point with no emittable values.");
         return Ok(());
     }
 
