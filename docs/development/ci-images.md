@@ -375,9 +375,7 @@ The image pipeline doesn't cover everything yet. Each gap below is a follow-up.
 
 CI jobs still download these at run time:
 
-- Images from Docker Hub:
-  - the `kindest/node` image of each kind cluster that a test makes;
-  - the `datadog/agent-dev` images of `build-bundled-agent-adp-image` and the Windows jobs.
+- The `datadog/agent-dev` images of `build-bundled-agent-adp-image` and the Windows jobs, from Docker Hub.
 - The tools that the macOS and Windows jobs install.
 - Crates from crates.io, the advisory database of `cargo deny`, and files from GitHub. These include the `-Zbuild-std`
   dependencies of `check-aix-cross`. Each ADP image build also downloads its crates, because each build job makes a new

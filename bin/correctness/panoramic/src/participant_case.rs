@@ -289,6 +289,8 @@ impl Test for ParticipantCase {
 pub(crate) struct KindSetup {
     /// The cluster's name.
     pub(crate) cluster: String,
+    /// The node image for a new cluster, or `None` to use kind's default.
+    pub(crate) node_image: Option<String>,
     /// How long setup may take: creating the cluster, pulling the images, and loading them.
     pub(crate) timeout: Duration,
     /// Where setup reports its progress, for the run's display.
@@ -497,13 +499,17 @@ pub(crate) async fn check_before_the_first_case(
         let images = pod_images.keys().map(|image| image.to_string()).collect();
         let KindSetup {
             cluster,
+            node_image,
             timeout,
             events,
         } = kind;
         *kind_state = KindState::Started;
-        let ensured = tokio::time::timeout(timeout, KindLifecycle::ensure(cluster.clone(), images, events))
-            .await
-            .unwrap_or_else(|_| Err(generic_error!("Setup took longer than {:?}.", timeout)));
+        let ensured = tokio::time::timeout(
+            timeout,
+            KindLifecycle::ensure(cluster.clone(), node_image.as_deref(), images, events),
+        )
+        .await
+        .unwrap_or_else(|_| Err(generic_error!("Setup took longer than {:?}.", timeout)));
         match ensured {
             Ok(ready) => *kind_state = KindState::Ready(ready),
             Err(e) => {
