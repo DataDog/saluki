@@ -1,0 +1,58 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Go-compatible regular expressions backed by Rust’s `regex` crate."><title>go_regex - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../static.files/rustdoc-17e0aaed.css"><meta name="rustdoc-vars" data-root-path="../" data-static-root-path="../static.files/" data-current-crate="go_regex" data-themes="" data-resource-suffix="" data-rustdoc-version="1.96.0-nightly (02c7f9bec 2026-04-10)" data-channel="nightly" data-search-js="search-b5634cc7.js" data-stringdex-js="stringdex-2da4960a.js" data-settings-js="settings-170eb4bf.js" ><script src="../static.files/storage-41dd4d93.js"></script><script defer src="../crates.js"></script><script defer src="../static.files/main-5013f961.js"></script><noscript><link rel="stylesheet" href="../static.files/noscript-f7c3ffd8.css"></noscript><link rel="alternate icon" type="image/png" href="../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../static.files/favicon-044be391.svg"></head><body class="rustdoc mod crate"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Crate go_regex</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../go_regex/index.html">go_<wbr>regex</a><span class="version">0.1.0</span></h2></div><div class="sidebar-elems"><ul class="block"><li><a id="all-types" href="all.html">All Items</a></li></ul><section id="rustdoc-toc"><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#usage" title="Usage">Usage</a></li><li><a href="#how-it-works" title="How it works">How it works</a></li><li><a href="#caveats-and-scope" title="Caveats and scope">Caveats and scope</a></li></ul><h3><a href="#structs">Crate Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#enums" title="Enums">Enums</a></li></ul></section><div id="rustdoc-modnav"></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1>Crate <span>go_<wbr>regex</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../src/go_regex/lib.rs.html#1-271">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Go-compatible regular expressions backed by Rust’s <code>regex</code> crate.</p>
+<p>This crate compiles patterns written in Go’s <code>regexp/syntax</code> Perl dialect into <a href="https://docs.rs/regex/1.13.2/regex/regex/string/struct.Regex.html" title="struct regex::regex::string::Regex"><code>regex::Regex</code></a> instances.
+It also expands replacement templates using Go’s <code>regexp.Regexp.ReplaceAll</code> rules.</p>
+<h2 id="usage"><a class="doc-anchor" href="#usage">§</a>Usage</h2>
+<p>Compile a Go pattern with <a href="struct.Regex.html#method.new" title="associated function go_regex::Regex::new"><code>Regex::new</code></a>, then match with <a href="struct.Regex.html#method.is_match" title="method go_regex::Regex::is_match"><code>Regex::is_match</code></a> or rewrite with
+<a href="struct.Regex.html#method.replace_all" title="method go_regex::Regex::replace_all"><code>Regex::replace_all</code></a>:</p>
+
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>go_regex::Regex;
+
+<span class="kw">let </span>re = Regex::new(<span class="string">r"\b(?P&lt;key&gt;token|secret)\s*=\s*\w+"</span>).unwrap();
+<span class="macro">assert!</span>(re.is_match(<span class="string">"user=alice token=abc123"</span>));
+
+<span class="kw">let </span>masked = re.replace_all(<span class="string">"user=alice token=abc123"</span>, <span class="string">"$key=[REDACTED]"</span>);
+<span class="macro">assert_eq!</span>(masked, <span class="string">"user=alice token=[REDACTED]"</span>);</code></pre></div><h2 id="how-it-works"><a class="doc-anchor" href="#how-it-works">§</a>How it works</h2>
+<p><a href="struct.RegexBuilder.html#method.build" title="method go_regex::RegexBuilder::build"><code>RegexBuilder::build</code></a> compiles a Go pattern in four stages:</p>
+<ol>
+<li><strong>Lexical translation (<code>lexer</code>)</strong>: Scans the Go pattern in one pass. It translates flat character classes,
+octal and hex escapes, <code>\Q...\E</code> quotes, flag directives, literal braces, and named capture groups into syntax
+that <code>regex-syntax</code> accepts. It rejects Rust-only features and invalid Go syntax, and records Go’s capture
+name table (<code>subexp_names</code>).</li>
+<li><strong>AST parsing (<code>regex-syntax</code>)</strong>: Parses the translated pattern into a <code>regex_syntax::ast::Ast</code>. If parsing
+fails, the lexer replays into a span map to report the error against the original UTF-8 pattern.</li>
+<li><strong>AST validation and normalization (<code>ast</code>)</strong>: Walks the AST iteratively to enforce <a href="struct.Limits.html#structfield.ast_nodes" title="field go_regex::Limits::ast_nodes"><code>Limits::ast_nodes</code></a>,
+<a href="struct.Limits.html#structfield.nesting" title="field go_regex::Limits::nesting"><code>Limits::nesting</code></a>, and Go’s 1000 repetition limit. It then rewrites <code>\d</code>, <code>\w</code>, <code>\s</code>, <code>\b</code>, and their
+negations to Go’s ASCII definitions, and rewrites <code>{0}</code> repetitions that contain captures so capture slots
+keep Go’s numbering and never match. Last, it counts the runes of the character classes against
+<a href="struct.Limits.html#structfield.class_runes" title="field go_regex::Limits::class_runes"><code>Limits::class_runes</code></a>, as Go’s parser does.</li>
+<li><strong>Engine compilation (<code>regex</code>)</strong>: Formats the normalized AST and compiles it with <code>regex::RegexBuilder</code>,
+enforcing <a href="struct.Limits.html#structfield.emitted_bytes" title="field go_regex::Limits::emitted_bytes"><code>Limits::emitted_bytes</code></a> and <a href="struct.Limits.html#structfield.compiled_bytes" title="field go_regex::Limits::compiled_bytes"><code>Limits::compiled_bytes</code></a>.</li>
+</ol>
+<p>For example, a masking rule pattern translates as follows before <code>regex</code> compiles it:</p>
+<div class="example-wrap"><pre class="language-text"><code>Go input:    \b(?P&lt;key&gt;token|secret)\s*=\s*\w+
+Translated:  (?-u:\b)(token|secret)[\t\n\f\r ]*=[\t\n\f\r ]*[A-Za-z0-9_]+</code></pre></div>
+<p>At replacement time, <a href="struct.Regex.html#method.replace_all" title="method go_regex::Regex::replace_all"><code>Regex::replace_all</code></a> expands <code>$</code> references using Go’s rules and resolves named groups
+against the crate’s <code>subexp_names</code> table.</p>
+<h2 id="caveats-and-scope"><a class="doc-anchor" href="#caveats-and-scope">§</a>Caveats and scope</h2>
+<ul>
+<li><strong>Go version</strong>: The crate follows Go 1.27.4. The Datadog Agent can build with an older Go version, which then
+rejects some patterns that this crate accepts. Go 1.26, for example, doesn’t accept loose script names such as
+<code>\p{old_italic}</code>, and its Unicode 15.0 tables don’t have the scripts that Unicode 16.0 adds, such as <code>\p{Garay}</code>.</li>
+<li><strong>Unicode version</strong>: Unicode property and case-folding tables come from <code>regex-syntax</code> (Unicode 16.0 in
+<code>regex-syntax 0.8.12</code>), while Go 1.27.4 ships Unicode 17.0. Go’s tables also change between Go versions.
+Properties can match different code points, and <code>\p{...}</code> and <code>\P{...}</code> reject the script names that a newer
+Unicode version adds.</li>
+<li><strong>UTF-8 input only</strong>: Matching operates on valid UTF-8 <code>&amp;str</code> slices. Matching raw Go <code>[]byte</code> slices with
+invalid UTF-8 decoded as <code>U+FFFD</code> is out of scope.</li>
+<li><strong>Leftmost-first mode only</strong>: Matches follow Go’s default Perl leftmost-first semantics (<code>regexp.Compile</code>).
+Go’s POSIX leftmost-longest mode (<code>regexp.CompilePOSIX</code> and <code>Regexp.Longest</code>) is out of scope.</li>
+<li><strong>Default nesting limit</strong>: <a href="struct.Limits.html#structfield.nesting" title="field go_regex::Limits::nesting"><code>Limits::nesting</code></a> approximates Go’s expression height, where non-capturing groups
+add zero height. It defaults to <code>250</code> rather than Go’s <code>1000</code> because <code>regex-automata</code>’s Thompson NFA compiler
+recurses on the call stack, which can overflow a 2 MiB thread stack at deeper nesting. Callers with larger
+stacks can raise it via <a href="struct.RegexBuilder.html#method.limits" title="method go_regex::RegexBuilder::limits"><code>RegexBuilder::limits</code></a>. Non-capturing groups also count against the parser limit of
+<code>2 * nesting + 16</code> levels of syntactic nesting.</li>
+<li><strong>Capture name lookup</strong>: Use <a href="struct.Regex.html#method.subexp_index" title="method go_regex::Regex::subexp_index"><code>Regex::subexp_index</code></a> instead of <a href="https://docs.rs/regex/1.13.2/regex/regex/string/struct.Captures.html#method.name" title="method regex::regex::string::Captures::name"><code>regex::Captures::name</code></a>. The emitted pattern
+leaves every capture group unnamed, since Go allows duplicate and digit-leading names that Rust’s <code>regex</code>
+rejects, and since <code>regex-syntax</code> parses many names in quadratic time.</li>
+</ul>
+</div></details><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.Error.html" title="struct go_regex::Error">Error</a></dt><dd>Error returned when a Go regular expression fails to compile.</dd><dt><a class="struct" href="struct.Limits.html" title="struct go_regex::Limits">Limits</a></dt><dd>Resource limits enforced while compiling a Go regular expression.</dd><dt><a class="struct" href="struct.Regex.html" title="struct go_regex::Regex">Regex</a></dt><dd>A compiled Go-compatible regular expression.</dd><dt><a class="struct" href="struct.RegexBuilder.html" title="struct go_regex::RegexBuilder">Regex<wbr>Builder</a></dt><dd>Configurable builder for a <a href="struct.Regex.html" title="struct go_regex::Regex"><code>Regex</code></a>.</dd></dl><h2 id="enums" class="section-header">Enums<a href="#enums" class="anchor">§</a></h2><dl class="item-table"><dt><a class="enum" href="enum.ErrorKind.html" title="enum go_regex::ErrorKind">Error<wbr>Kind</a></dt><dd>Category of an error returned while compiling a Go regular expression.</dd></dl></section></div></main></body></html>
