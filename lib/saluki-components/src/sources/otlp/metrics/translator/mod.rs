@@ -1700,19 +1700,6 @@ mod tests {
         OtlpMetricsTranslatorMetrics::from_component_context(&ComponentContext::test_source("otlp_test"))
     }
 
-    /// The number of points that the translator of `test_translator_metrics` dropped with the reason
-    /// `histogram_conversion`.
-    pub(super) fn histogram_conversion_drops(recorder: &TestRecorder) -> u64 {
-        let tags: &[(&str, &str)] = &[
-            ("component_id", "otlp_test"),
-            ("component_type", "source"),
-            ("reason", "histogram_conversion"),
-        ];
-        recorder
-            .counter(("component_events_dropped_total", tags))
-            .unwrap_or_default()
-    }
-
     /// Default tags attached to every metric registered via `ComponentContext::test_source("otlp_test")`.
     const TELEMETRY_DEFAULT_TAGS: &[(&str, &str)] = &[("component_id", "otlp_test"), ("component_type", "source")];
 
@@ -1902,7 +1889,7 @@ mod tests {
             let _ = translator.translate_metrics(resource_metrics_with_metric(metric), &metrics);
         }
 
-        assert_eq!(histogram_conversion_drops(&recorder), 2);
+        assert_eq!(dropped_points(&recorder, "histogram_conversion"), 2);
     }
 
     #[test]
@@ -1945,7 +1932,7 @@ mod tests {
     // APM stats payload sums.
 
     /// The number of points that the translator of `test_translator_metrics` dropped with the reason `reason`.
-    fn dropped_points(recorder: &TestRecorder, reason: &'static str) -> u64 {
+    pub(super) fn dropped_points(recorder: &TestRecorder, reason: &'static str) -> u64 {
         let tags: &[(&str, &str)] = &[
             ("component_id", "otlp_test"),
             ("component_type", "source"),

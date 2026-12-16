@@ -364,8 +364,7 @@ mod tests {
     use saluki_metrics::test::TestRecorder;
 
     use super::super::tests::{
-        distribution_sketch, histogram_conversion_drops, metric_by_name, nanos_from_seconds, scalar_value,
-        test_translator_metrics,
+        distribution_sketch, dropped_points, metric_by_name, nanos_from_seconds, scalar_value, test_translator_metrics,
     };
     use super::*;
     use crate::sources::otlp::Metrics;
@@ -381,7 +380,7 @@ mod tests {
         let mut translator = translator_with_aggregations(&recorder);
         translator.config.hist_mode = mode;
         let events = run_histogram(&mut translator, "malformed.histogram", points, true, &metrics);
-        (events, histogram_conversion_drops(&recorder))
+        (events, dropped_points(&recorder, "histogram_conversion"))
     }
 
     /// The names of the events, with `(sketch)` after the name of a distribution.
@@ -738,7 +737,7 @@ mod tests {
             "the point has no observations by count and some by bucket"
         );
         assert_eq!(
-            histogram_conversion_drops(&recorder),
+            dropped_points(&recorder, "histogram_conversion"),
             1,
             "the zero-count guard dropped the distribution"
         );
@@ -774,7 +773,7 @@ mod tests {
         let sketch = distribution_sketch(events[0].try_as_metric().expect("event should be a metric"));
         assert_eq!(sketch.count(), 5);
         assert_eq!(bin_total(sketch), 5);
-        assert_eq!(histogram_conversion_drops(&recorder), 1);
+        assert_eq!(dropped_points(&recorder, "histogram_conversion"), 1);
     }
 
     fn run_histogram(
@@ -849,7 +848,7 @@ mod tests {
         assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.count")), 0.0);
         assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.sum")), 0.0);
         assert_eq!(
-            histogram_conversion_drops(&recorder),
+            dropped_points(&recorder, "histogram_conversion"),
             1,
             "the zero-count guard dropped the distribution"
         );
@@ -863,7 +862,7 @@ mod tests {
         assert_eq!(sketch.count(), 3);
         assert_eq!(sketch.sum(), Some(30.0));
         assert_eq!(bin_total(sketch), 3);
-        assert_eq!(histogram_conversion_drops(&recorder), 1);
+        assert_eq!(dropped_points(&recorder, "histogram_conversion"), 1);
     }
 
     #[test]
@@ -882,7 +881,7 @@ mod tests {
         ];
         let events = run_histogram(&mut translator, "otlp.histogram", points, false, &metrics);
 
-        assert_eq!(histogram_conversion_drops(&recorder), 0);
+        assert_eq!(dropped_points(&recorder, "histogram_conversion"), 0);
         assert_eq!(events.len(), 1, "a reset has no count or sum, only the sketch");
         let sketch = distribution_sketch(metric_by_name(&events, "otlp.histogram"));
         assert_eq!(
@@ -908,7 +907,7 @@ mod tests {
         assert_eq!(events.len(), 2, "expected the count and the reported sum");
         assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.count")), 0.0);
         assert_eq!(scalar_value(metric_by_name(&events, "otlp.histogram.sum")), 12.5);
-        assert_eq!(histogram_conversion_drops(&recorder), 1);
+        assert_eq!(dropped_points(&recorder, "histogram_conversion"), 1);
     }
 
     #[test]
@@ -939,7 +938,7 @@ mod tests {
             assert_eq!(scalar_value(metric_by_name(&events, name)), 0.0);
         }
         assert_eq!(
-            histogram_conversion_drops(&recorder),
+            dropped_points(&recorder, "histogram_conversion"),
             0,
             "a valid empty point is not a drop"
         );
@@ -974,7 +973,7 @@ mod tests {
             .map(scalar_value)
             .collect();
         assert_eq!(counts, vec![0.0, 6.0]);
-        assert_eq!(histogram_conversion_drops(&recorder), 1);
+        assert_eq!(dropped_points(&recorder, "histogram_conversion"), 1);
     }
 
     #[test]
