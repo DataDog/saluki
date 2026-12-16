@@ -1,0 +1,3 @@
+fixes:
+  - |
+    Fix an issue in metric aggregation where newly arrived counters could emit synthetic ``0.0`` rate buckets for timestamps earlier than their first sample when other metric contexts remained retained across a flush, including when counter keep-alive expiration was disabled.
