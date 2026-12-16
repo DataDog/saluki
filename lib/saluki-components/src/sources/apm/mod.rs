@@ -1432,6 +1432,9 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn traces_accepted_before_shutdown_are_dispatched() {
+        // A port released by the test could be taken by another process before the source binds it, and the source
+        // can't bind an OS-assigned port because `receiver_port = 0` turns TCP off. A private socket path can't be
+        // taken.
         let dir = tempdir().expect("temp dir should be created");
         let socket_path = dir.path().join("apm.sock");
         let mut config = test_config(None, false, 0);
