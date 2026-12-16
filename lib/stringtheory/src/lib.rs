@@ -24,8 +24,12 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 mod clone;
+mod pattern;
+mod views;
 
 pub use self::clone::CheapMetaString;
+pub use self::pattern::StringPattern;
+use self::views::TaggedRange;
 
 pub mod interning;
 use self::interning::{InternedString, InternedStringState, Interner};
@@ -157,17 +161,19 @@ impl StaticUnion {
 #[repr(C)]
 struct InternedUnion {
     state: InternedStateUnion, // Fields one and two.
-    _cap: Tag,                 // Field three.
+    range: TaggedRange,        // Field three.
 }
 
 impl Drop for InternedUnion {
     fn drop(&mut self) {
-        match self._cap {
-            Tag::InternedFixedSize => {
+        match self.range.tag() {
+            UNION_TYPE_TAG_VALUE_INTERNED_FIXED_SIZE => {
+                // SAFETY: The tag selects the initialized state, and this owner is being dropped.
                 let state = unsafe { ManuallyDrop::take(&mut self.state.fixed_size) };
                 drop(state);
             }
-            Tag::InternedGenericMap => {
+            UNION_TYPE_TAG_VALUE_INTERNED_GENERIC_MAP => {
+                // SAFETY: The tag selects the initialized state, and this owner is being dropped.
                 let state = unsafe { ManuallyDrop::take(&mut self.state.generic_map) };
                 drop(state);
             }
@@ -178,21 +184,24 @@ impl Drop for InternedUnion {
 
 impl Clone for InternedUnion {
     fn clone(&self) -> Self {
-        // SAFETY: We use our tag (stored in `_cap`) to determine which field to access and clone, which
+        // SAFETY: We use our tag to determine which field to access and clone, which
         // ensures we only access fields which are initialized.
         let state = unsafe {
-            match self._cap {
-                Tag::InternedFixedSize => InternedStateUnion {
+            match self.range.tag() {
+                UNION_TYPE_TAG_VALUE_INTERNED_FIXED_SIZE => InternedStateUnion {
                     fixed_size: self.state.fixed_size.clone(),
                 },
-                Tag::InternedGenericMap => InternedStateUnion {
+                UNION_TYPE_TAG_VALUE_INTERNED_GENERIC_MAP => InternedStateUnion {
                     generic_map: self.state.generic_map.clone(),
                 },
                 _ => unreachable!(),
             }
         };
 
-        Self { state, _cap: self._cap }
+        Self {
+            state,
+            range: self.range,
+        }
     }
 }
 
@@ -204,15 +213,15 @@ union InternedStateUnion {
 
 #[repr(C)]
 struct SharedUnion {
-    ptr: NonNull<str>, // Fields one and two
-    _cap: Tag,         // Field three.
+    ptr: NonNull<str>,  // Fields one and two
+    range: TaggedRange, // Field three.
 }
 
 impl SharedUnion {
     #[inline]
-    const fn as_str(&self) -> &str {
+    fn as_str(&self) -> &str {
         // SAFETY: The pointee is still live by virtue of being held in an `Arc`.
-        unsafe { self.ptr.as_ref() }
+        self.range.as_str(unsafe { self.ptr.as_ref() })
     }
 }
 
@@ -264,7 +273,7 @@ impl DiscriminantUnion {
     const fn get_union_type(&self) -> UnionType {
         // At a high level, we encode the type of the union into one byte of the struct, which overlaps with the
         // high byte of the third machine word: the capacity of owned strings, the length of an inlined string,
-        // and the unused/tag field of other string types.
+        // and the tag/range field of other string types.
         //
         // Our logic is simple here:
         //
@@ -274,8 +283,8 @@ impl DiscriminantUnion {
         //   top-most bit of the length byte for any string type would never be used
         // - Inlined strings can only ever be as long as the endian-specific inline capacity, which means that the
         //   top-most bit of the length byte for an inlined string would never be used.
-        // - Static strings and interned strings only occupy the first two fields, which means their capacity should not
-        //   be used.
+        // - Static, shared, and interned owners occupy the first two words. The third word holds their tag and, for
+        //   shared and interned views, a packed range in its lower 56 bits.
         //
         // As such, we encode the possible string types as follows:
         //
@@ -288,7 +297,7 @@ impl DiscriminantUnion {
         //   interned, etc)
         //
         // The tag byte is the byte where the upper-most bits of the third machine word are stored. This overlaps the
-        // high byte of an owned string's capacity, the length byte of an inlined string, and the unused/tag field of
+        // high byte of an owned string's capacity, the length byte of an inlined string, and the tag/range field of
         // static, interned, and shared strings. The actual byte index differs by endianness: little-endian uses the
         // last byte of the layout, while big-endian uses the first byte of the third machine word.
         //
@@ -449,7 +458,10 @@ impl Inner {
                 };
 
                 Self {
-                    interned: ManuallyDrop::new(InternedUnion { state, _cap: tag }),
+                    interned: ManuallyDrop::new(InternedUnion {
+                        state,
+                        range: TaggedRange::full(tag),
+                    }),
                 }
             }
         }
@@ -462,7 +474,7 @@ impl Inner {
                 shared: ManuallyDrop::new(SharedUnion {
                     // SAFETY: We know `ptr` is non-null because `Arc::into_raw` is called on a valid `Arc<str>`.
                     ptr: unsafe { NonNull::new_unchecked(Arc::into_raw(value).cast_mut()) },
-                    _cap: Tag::Shared,
+                    range: TaggedRange::full(Tag::Shared),
                 }),
             },
         }
@@ -505,12 +517,14 @@ impl Inner {
                 static_.as_str()
             }
             UnionType::InternedFixedSize => {
-                let interned = unsafe { &self.interned.state.fixed_size };
-                interned.as_str()
+                // SAFETY: The discriminant selects the initialized interner state.
+                let (range, owner) = unsafe { (self.interned.range, self.interned.state.fixed_size.as_str()) };
+                range.as_str(owner)
             }
             UnionType::InternedGenericMap => {
-                let interned = unsafe { &self.interned.state.generic_map };
-                interned.as_str()
+                // SAFETY: The discriminant selects the initialized interner state.
+                let (range, owner) = unsafe { (self.interned.range, self.interned.state.generic_map.as_str()) };
+                range.as_str(owner)
             }
             UnionType::Shared => {
                 let shared = unsafe { &self.shared };
@@ -540,26 +554,7 @@ impl Inner {
 
                 owned.into_owned()
             }
-            UnionType::Static => {
-                let static_ = unsafe { self.static_ };
-                static_.as_str().to_owned()
-            }
-            UnionType::InternedFixedSize => {
-                let interned = unsafe { &self.interned.state.fixed_size };
-                interned.as_str().to_owned()
-            }
-            UnionType::InternedGenericMap => {
-                let interned = unsafe { &self.interned.state.generic_map };
-                interned.as_str().to_owned()
-            }
-            UnionType::Shared => {
-                let shared = unsafe { &self.shared };
-                shared.as_str().to_owned()
-            }
-            UnionType::Inlined => {
-                let inlined = unsafe { self.inlined };
-                inlined.as_str().to_owned()
-            }
+            _ => self.as_str().to_owned(),
         }
     }
 }
@@ -642,7 +637,7 @@ impl Clone for Inner {
                 Self {
                     shared: ManuallyDrop::new(SharedUnion {
                         ptr: shared.ptr,
-                        _cap: Tag::Shared,
+                        range: shared.range,
                     }),
                 }
             }
@@ -714,6 +709,16 @@ unsafe impl Sync for Inner {}
 ///
 /// As `MetaString` utilizes such a layout, we can provide a small string optimization that allows for strings up to 23
 /// bytes in length on little-endian platforms, and up to 16 bytes in length on big-endian platforms.
+///
+/// ### String views
+///
+/// Methods such as [`Self::get`], [`Self::strip_prefix`], and [`Self::trim`] return independently owned `MetaString`
+/// views. Shared and interned views keep the original owner alive and track the visible byte range without growing
+/// `MetaString`. Small results can be inlined. Owned sources copy the selected bytes; use [`Self::make_shared`] to
+/// share an owned source across repeated operations. See [`Self::get`] for range limits and retention behavior.
+///
+/// These methods take precedence over borrowed string methods reached through `Deref`. Use `self.as_ref()` to call
+/// the borrowed `str` methods instead.
 ///
 /// ## Conversion methods
 ///

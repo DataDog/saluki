@@ -303,7 +303,7 @@ fn resolve_container_tags_from_attributes_map(
         }
 
         // Custom (datadog.container.tag namespace)
-        if let Some(custom_key) = key.strip_prefix(CUSTOM_CONTAINER_TAG_PREFIX) {
+        if let Some(custom_key) = key.as_ref().strip_prefix(CUSTOM_CONTAINER_TAG_PREFIX) {
             if !custom_key.is_empty() {
                 insert_winning_tag(&mut resolved, custom_key, TAG_SOURCE_CUSTOM, str_val.as_ref(), false);
             }
