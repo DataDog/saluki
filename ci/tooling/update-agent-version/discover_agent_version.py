@@ -48,7 +48,7 @@ RELEASE_REPOSITORY = "agent"
 WINDOWS_PIPELINE_TAG = "nightly-main-{sha8}-{pipeline_id}-py3-jmx-win-servercore"
 # The first Agent `main` nightly pipeline that published WINDOWS_PIPELINE_TAG. Older nightlies have only a floating
 # Windows tag, so discovery can't find their Windows image; recover one with `--windows-digest`.
-FIRST_WINDOWS_PIPELINE_TAG = 160605523
+FIRST_PIPELINE_WITH_WINDOWS_TAG = 160605523
 LINUX_NIGHTLY_TAG = "nightly-full-main-{sha8}-jmx"
 LINUX_RELEASE_TAG = "{version}-full"
 WINDOWS_RELEASE_TAG = "{version}-servercore-ltsc2022-jmx"
@@ -658,9 +658,9 @@ def supplied_windows_version(windows, windows_labels):
 def resolve_pipeline_windows(hub, github, version):
     """Return `(windows section, revision)` for a nightly version, from its per-pipeline Windows tag."""
     pipeline_id = pipeline_of(version)
-    if pipeline_id < FIRST_WINDOWS_PIPELINE_TAG:
+    if pipeline_id < FIRST_PIPELINE_WITH_WINDOWS_TAG:
         raise Skip(
-            f"it predates the per-pipeline Windows tags, which start at pipeline {FIRST_WINDOWS_PIPELINE_TAG}; "
+            f"it predates the per-pipeline Windows tags, which start at pipeline {FIRST_PIPELINE_WITH_WINDOWS_TAG}; "
             "recover it with --windows-digest"
         )
     revision = github.full_revision(agent_version.NIGHTLY_VERSION_RE.fullmatch(version).group(5))

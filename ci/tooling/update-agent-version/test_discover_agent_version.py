@@ -320,7 +320,7 @@ class NightlyDiscoveryTest(DiscoveryTest):
         self.assertEqual([url for _, url in self.web.requests], [*tags, listing_url("7.87")])
 
     def test_skips_nightlies_that_predate_the_windows_pipeline_tags(self):
-        old = nightly_version(45, "0123456", subject.FIRST_WINDOWS_PIPELINE_TAG - 1)
+        old = nightly_version(45, "0123456", subject.FIRST_PIPELINE_WITH_WINDOWS_TAG - 1)
         list_dmgs(self.web, old)
         with self.assertRaisesRegex(subject.Skip, "predates the per-pipeline Windows tags.*--windows-digest"):
             self.nightly(make_version_file())
@@ -518,7 +518,7 @@ class SuppliedWindowsDigestTest(DiscoveryTest):
         self.assertEqual(self.nightly(windows_digest=windows_child)["integration"]["version"], VERSION)
 
     def test_recovers_a_nightly_that_predates_the_windows_pipeline_tags(self):
-        old = nightly_version(45, "89abcde", subject.FIRST_WINDOWS_PIPELINE_TAG - 1)
+        old = nightly_version(45, "89abcde", subject.FIRST_PIPELINE_WITH_WINDOWS_TAG - 1)
         windows_child = publish_nightly(self.web, old)
         self.assertEqual(self.nightly(make_version_file(), windows_digest=windows_child)["integration"]["version"], old)
 
