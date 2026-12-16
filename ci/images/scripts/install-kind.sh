@@ -25,7 +25,7 @@ case "${TARGETARCH:-$(uname -m)}" in
   *) echo "Unsupported architecture: ${TARGETARCH:-$(uname -m)}" >&2; exit 1 ;;
 esac
 
-curl -sSLo /tmp/kind \
+curl -sSL --retry 3 --retry-connrefused --max-time 60 -o /tmp/kind \
     "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-${ARCH}"
 echo "${KIND_SHA256}  /tmp/kind" | sha256sum --check
 install -m 755 /tmp/kind /usr/local/bin/kind

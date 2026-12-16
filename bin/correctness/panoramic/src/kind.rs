@@ -41,7 +41,13 @@ impl KindLifecycle {
         if cluster_exists(&cluster_name).await? {
             status_line(&format!("Reusing existing kind cluster '{}'.", cluster_name));
         } else {
-            status_line(&format!("Creating kind cluster '{}'...", cluster_name));
+            match node_image {
+                Some(image) => status_line(&format!(
+                    "Creating kind cluster '{}' with node image '{}'...",
+                    cluster_name, image
+                )),
+                None => status_line(&format!("Creating kind cluster '{}'...", cluster_name)),
+            }
             create_cluster(&cluster_name, node_image).await?;
         }
 
