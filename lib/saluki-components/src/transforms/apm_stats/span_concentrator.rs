@@ -1059,10 +1059,12 @@ mod tests {
                 ..Default::default()
             };
 
-            // One span ends in the current bucket. The other ends in the next bucket, so it goes into the current one.
+            // One span ends in the current bucket. The other ends at the start of the next bucket, so it goes into the
+            // current one. Its end stays below `i64::MAX`: the trace-agent's `int64` end of a later span wraps, and
+            // puts the span in the oldest bucket.
             for span in [
                 measured_span("current", now - 1_000_000_000),
-                measured_span("next", aligned + bucket),
+                measured_span("next", aligned + bucket - 1_000_000_000),
             ] {
                 let stat_span = concentrator
                     .new_stat_span_from_span(&span, TraceIngestInfo::Datadog)
