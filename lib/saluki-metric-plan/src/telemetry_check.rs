@@ -189,8 +189,14 @@ pub fn analyze_telemetry_contracts(
                 filter,
                 histogram_aggregates,
                 histogram_percentiles,
+                histogram_copy_to_distribution,
             } => {
-                let kernel = PostAggregateFilterKernel::new(filter, histogram_aggregates, histogram_percentiles);
+                let kernel = PostAggregateFilterKernel::new(
+                    filter,
+                    histogram_aggregates,
+                    histogram_percentiles,
+                    *histogram_copy_to_distribution,
+                );
                 for (contract_idx, series) in probes {
                     let probe = Metric::gauge(Context::from_parts(series.clone(), TagSet::default()), 1.0);
                     if !kernel.should_keep(&probe) {
@@ -326,6 +332,7 @@ mod tests {
                     },
                     histogram_aggregates: vec!["avg".to_string()],
                     histogram_percentiles: vec![],
+                    histogram_copy_to_distribution: false,
                 },
             )
             .node(

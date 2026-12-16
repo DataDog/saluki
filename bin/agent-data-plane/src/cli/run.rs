@@ -1114,6 +1114,7 @@ async fn add_dsd_pipeline_to_blueprint(
             .map(metric_name_filter),
         &histogram.aggregates,
         &histogram.percentiles,
+        histogram.copy_to_distribution,
     );
     let events_enrich_config = ChainedConfiguration::default().with_transform_builder(
         "host_enrichment",

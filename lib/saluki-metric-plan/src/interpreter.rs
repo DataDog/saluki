@@ -144,10 +144,12 @@ impl ReferenceInterpreter {
                     filter,
                     histogram_aggregates,
                     histogram_percentiles,
+                    histogram_copy_to_distribution,
                 } => RuntimeNode::HistogramSuffixFilter(PostAggregateFilterKernel::new(
                     filter,
                     histogram_aggregates,
                     histogram_percentiles,
+                    *histogram_copy_to_distribution,
                 )),
                 Op::EnrichHostTags { binding } => RuntimeNode::EnrichHostTags {
                     binding: binding.clone(),

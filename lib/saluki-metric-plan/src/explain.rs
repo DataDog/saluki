@@ -158,8 +158,9 @@ fn summarize_op(op: &Op) -> String {
             filter,
             histogram_aggregates,
             histogram_percentiles,
+            histogram_copy_to_distribution,
         } => format!(
-            "filter_values={} agg_suffixes={} pct_suffixes={}",
+            "filter_values={} agg_suffixes={} pct_suffixes={} copy_to_dist={histogram_copy_to_distribution}",
             filter.values.len(),
             histogram_aggregates.len(),
             histogram_percentiles.len()

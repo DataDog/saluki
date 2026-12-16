@@ -203,8 +203,14 @@ impl FusedMetricEngine {
                     filter,
                     histogram_aggregates,
                     histogram_percentiles,
+                    histogram_copy_to_distribution,
                 } => CompiledOp::HistogramSuffixFilter {
-                    kernel: PostAggregateFilterKernel::new(filter, histogram_aggregates, histogram_percentiles),
+                    kernel: PostAggregateFilterKernel::new(
+                        filter,
+                        histogram_aggregates,
+                        histogram_percentiles,
+                        *histogram_copy_to_distribution,
+                    ),
                     next: default_next,
                 },
                 Op::EnrichHostTags { binding } => {
@@ -1086,6 +1092,288 @@ mod tests {
                     actual.entry(target_names[t_idx].clone()).or_default().push(m);
                 });
                 assert_step_eq(now + 1, expected, actual)?;
+            }
+        }
+    }
+
+    mod filterlist_invariant_sim {
+        use proptest::prelude::*;
+        use saluki_transform_kernels::{
+            filterlist::{compile_metric_filter, MetricNameFilter, MetricPrefixRule},
+            histogram::HistogramConfiguration,
+        };
+
+        use super::*;
+        use crate::ir::{SPLIT_TIMESTAMPED_PORT, SPLIT_UNTIMESTAMPED_PORT};
+
+        const VOCAB: &[&str] = &[
+            "a", "b", "a.b", "a-b", "a b", "1a.b", "a.b.avg", "d.a", "d.a.b", "ns.a", "ns.a.b",
+        ];
+        const PREFIX_VOCAB: &[&str] = &["a.", "a.b.", "a_b.", "d.", "ns."];
+
+        #[derive(Clone, Debug)]
+        enum Kind {
+            Counter(bool),
+            Gauge(bool),
+            Histogram,
+            Distribution,
+            Set,
+        }
+
+        #[derive(Clone, Debug)]
+        struct InputMetric {
+            name: &'static str,
+            kind: Kind,
+        }
+
+        fn input_metric_strategy() -> impl Strategy<Value = InputMetric> {
+            (
+                prop::sample::select(VOCAB),
+                prop_oneof![
+                    any::<bool>().prop_map(Kind::Counter),
+                    any::<bool>().prop_map(Kind::Gauge),
+                    Just(Kind::Histogram),
+                    Just(Kind::Distribution),
+                    Just(Kind::Set),
+                ],
+            )
+                .prop_map(|(name, kind)| InputMetric { name, kind })
+        }
+
+        fn prefix_rule_strategy() -> impl Strategy<Value = MetricPrefixRule> {
+            (
+                prop::sample::select(PREFIX_VOCAB),
+                prop::collection::vec(prop::sample::select(PREFIX_VOCAB), 0..2),
+                prop::collection::vec(prop::sample::select(VOCAB), 0..2),
+            )
+                .prop_map(|(prefix, except_prefix, except_exact)| MetricPrefixRule {
+                    prefix: prefix.to_string(),
+                    except_prefix: except_prefix.into_iter().map(str::to_string).collect(),
+                    except_exact: except_exact.into_iter().map(str::to_string).collect(),
+                })
+        }
+
+        fn filter_strategy() -> impl Strategy<Value = MetricNameFilter> {
+            (
+                prop::collection::vec(prop::sample::select(VOCAB), 0..3),
+                any::<bool>(),
+                prop::collection::vec(prefix_rule_strategy(), 0..2),
+            )
+                .prop_map(|(values, match_prefix, prefix_rules)| MetricNameFilter {
+                    values: values.into_iter().map(str::to_string).collect(),
+                    match_prefix,
+                    prefix_rules,
+                })
+        }
+
+        fn materialize(spec: &InputMetric) -> Metric {
+            let ctx = Context::from_parts(spec.name.to_string(), saluki_core::data_model::tags::TagSet::default());
+            match spec.kind {
+                Kind::Counter(true) => Metric::counter(ctx, (1_700_000_000u64, 1.0)),
+                Kind::Counter(false) => Metric::counter(ctx, 1.0),
+                Kind::Gauge(true) => Metric::gauge(ctx, (1_700_000_000u64, 1.0)),
+                Kind::Gauge(false) => Metric::gauge(ctx, 1.0),
+                Kind::Histogram => Metric::histogram(ctx, 1.0),
+                Kind::Distribution => Metric::distribution(ctx, 1.0),
+                Kind::Set => Metric::set(ctx, "v"),
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(1024))]
+
+            /// Invariant: no metric emitted by a DogStatsD pipeline may match the compiled metric filterlist.
+            #[test]
+            fn invariant_no_blocked_metric_is_ever_emitted(
+                metric_prefix in prop_oneof![Just(""), Just("ns.")],
+                filter in filter_strategy(),
+                copy_to_dist in any::<bool>(),
+                copy_prefix in prop_oneof![Just(""), Just("d.")],
+                no_agg in any::<bool>(),
+                inputs in prop::collection::vec(input_metric_strategy(), 1..8),
+            ) {
+                let agg_stats = vec!["avg".to_string()];
+                let pcts: Vec<String> = vec![];
+                let hist = HistogramConfiguration::new(&agg_stats, &pcts, copy_to_dist, copy_prefix.to_string());
+
+                let mut b = MetricPlan::builder()
+                    .node("src", Op::Source { stream: STREAM_INGRESS.to_string() })
+                    .node(
+                        "prefix_filter",
+                        Op::PrefixFilter {
+                            metric_prefix: metric_prefix.to_string(),
+                            metric_prefix_blocklist: vec![],
+                            filter: filter.clone(),
+                        },
+                    )
+                    .node(
+                        "agg",
+                        Op::Aggregate {
+                            window_duration_secs: NonZeroU64::new(10).unwrap(),
+                            context_limit: 1000,
+                            counter_expiry_secs: 0,
+                            flush_open_windows: true,
+                            histogram: hist,
+                        },
+                    )
+                    .node(
+                        "post_filter",
+                        Op::HistogramSuffixFilter {
+                            filter: filter.clone(),
+                            histogram_aggregates: agg_stats,
+                            histogram_percentiles: pcts,
+                            histogram_copy_to_distribution: copy_to_dist,
+                        },
+                    )
+                    .node("out", Op::Emit { target: "primary".to_string() })
+                    .edge("src", "prefix_filter");
+
+                if no_agg {
+                    b = b
+                        .node("split", Op::TimestampSplit)
+                        .node("rejoin", Op::Merge)
+                        .edge("prefix_filter", "split")
+                        .edge_port("split", SPLIT_UNTIMESTAMPED_PORT, "agg")
+                        .edge("agg", "rejoin")
+                        .edge_port("split", SPLIT_TIMESTAMPED_PORT, "rejoin")
+                        .edge("rejoin", "post_filter");
+                } else {
+                    b = b.edge("prefix_filter", "agg").edge("agg", "post_filter");
+                }
+                let plan = b.edge("post_filter", "out").build();
+
+                let validated = validate_plan(&plan).unwrap();
+                let mut engine = FusedMetricEngine::compile(&validated, RuntimeBindings::default()).unwrap();
+                let s_idx = engine.stream_index(STREAM_INGRESS).unwrap();
+
+                let (oracle_blocklist, _) = compile_metric_filter(&filter);
+
+                let batch: Vec<Metric> = inputs.iter().map(materialize).collect();
+                let mut emitted = Vec::new();
+                engine.ingest(s_idx, 1_700_000_005, batch, |_, m| emitted.push(m));
+                engine.flush(1_700_000_020, true, |_, m| emitted.push(m));
+
+                for m in &emitted {
+                    prop_assert!(
+                        !oracle_blocklist.contains(m.context().name()),
+                        "leaked blocked metric `{}` ({:?})!",
+                        m.context().name(),
+                        m.values()
+                    );
+                }
+            }
+
+            /// Invariant: `optimize_plan` preserves exact semantics of `ReferenceInterpreter` across randomized
+            /// branching/merging/filtering plans and live binding updates.
+            #[test]
+            fn invariant_optimize_plan_preserves_semantics(
+                drop_branch_a in any::<bool>(),
+                drop_branch_b in any::<bool>(),
+                mirror_enabled in any::<bool>(),
+                mirror_has_binding in any::<bool>(),
+                mirror_allow_empty in any::<bool>(),
+                toggle_mrf in any::<bool>(),
+                noop_prefix in any::<bool>(),
+                noop_tag in any::<bool>(),
+                inputs in prop::collection::vec(input_metric_strategy(), 1..8),
+            ) {
+                use crate::optimize::optimize_plan;
+
+                let b = MetricPlan::builder()
+                    .node("src", Op::Source { stream: STREAM_INGRESS.to_string() })
+                    .node(
+                        "pf",
+                        Op::PrefixFilter {
+                            metric_prefix: if noop_prefix { String::new() } else { "p.".to_string() },
+                            metric_prefix_blocklist: vec![],
+                            filter: MetricNameFilter::default(),
+                        },
+                    )
+                    .node(
+                        "tf",
+                        Op::TagFilter {
+                            entries: if noop_tag { vec![] } else { vec![] },
+                            value_allowlists: vec![],
+                        },
+                    )
+                    .node("tee", Op::Tee)
+                    .node(
+                        "rf_a",
+                        Op::RouteFilter {
+                            kind: RouteFilterKind::Allowlist {
+                                names: if drop_branch_a { vec![] } else { vec!["a".to_string(), "p.a".to_string()] },
+                                prefixes: vec![],
+                            },
+                        },
+                    )
+                    .node(
+                        "rf_b",
+                        Op::RouteFilter {
+                            kind: RouteFilterKind::SeriesAllowlist {
+                                enabled: !drop_branch_b,
+                                metrics: if drop_branch_b { vec![] } else { vec!["a".to_string(), "p.a".to_string()] },
+                            },
+                        },
+                    )
+                    .node(
+                        "rf_m",
+                        Op::RouteFilter {
+                            kind: RouteFilterKind::Mirroring {
+                                enabled: mirror_enabled,
+                                policy: MetricMirroring {
+                                    enabled: mirror_enabled,
+                                    allowlist: if mirror_allow_empty { vec![] } else { vec!["a".to_string()] },
+                                },
+                                signal_binding: mirror_has_binding.then(|| MIRROR_SIGNAL_BINDING.to_string()),
+                            },
+                        },
+                    )
+                    .node("out_a", Op::Emit { target: "a".to_string() })
+                    .node("out_b", Op::Emit { target: "b".to_string() })
+                    .node("out_m", Op::Emit { target: "m".to_string() })
+                    .edge("src", "pf")
+                    .edge("pf", "tf")
+                    .edge("tf", "tee")
+                    .edge("tee", "rf_a")
+                    .edge("rf_a", "out_a")
+                    .edge("tee", "rf_b")
+                    .edge("rf_b", "out_b")
+                    .edge("tee", "rf_m")
+                    .edge("rf_m", "out_m");
+
+                let validated = validate_plan(&b.build()).unwrap();
+                let (optimized, _) = optimize_plan(&validated);
+
+                let mut bindings = RuntimeBindings::default();
+                let mut raw_interp = ReferenceInterpreter::new(&validated, bindings.clone()).unwrap();
+                let mut opt_engine = FusedMetricEngine::compile(&optimized, bindings.clone()).unwrap();
+                let opt_targets = opt_engine.target_names().to_vec();
+                let s_idx = opt_engine.stream_index(STREAM_INGRESS).unwrap();
+
+                if toggle_mrf {
+                    bindings.mirroring_signals.insert(
+                        MIRROR_SIGNAL_BINDING.to_string(),
+                        MetricMirroring {
+                            enabled: !mirror_enabled,
+                            allowlist: vec![],
+                        },
+                    );
+                    raw_interp.set_bindings(bindings.clone());
+                    opt_engine.set_bindings(bindings);
+                }
+
+                let batch: Vec<Metric> = inputs.iter().map(materialize).collect();
+                let raw_out = raw_interp.ingest(STREAM_INGRESS, 1_700_000_005, batch.clone()).unwrap();
+                let mut opt_out: BTreeMap<String, Vec<Metric>> = BTreeMap::new();
+                opt_engine.ingest(s_idx, 1_700_000_005, batch, |t_idx, m| {
+                    opt_out.entry(opt_targets[t_idx].clone()).or_default().push(m);
+                });
+
+                for target in ["a", "b", "m"] {
+                    let raw_m = raw_out.get(target).cloned().unwrap_or_default();
+                    let opt_m = opt_out.get(target).cloned().unwrap_or_default();
+                    prop_assert_eq!(opt_m, raw_m, "optimizer mismatch on target `{}`", target);
+                }
             }
         }
     }

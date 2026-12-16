@@ -121,6 +121,7 @@ pub(crate) mod test_plans {
                     filter: spec.metric_filter.clone(),
                     histogram_aggregates: vec![],
                     histogram_percentiles: vec![],
+                    histogram_copy_to_distribution: false,
                 },
             )
             .edge("src", "mapper")
