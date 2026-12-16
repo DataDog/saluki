@@ -324,8 +324,10 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
   destination. See [Files](#files).
 - *Processes.* `agent-adp` has `adp` and `agent`. `agent` has `agent`.
 - *Socket record.* For an `agent-adp` Linux container or pod, the harness keeps `adp-sockets.txt` when the case does
-  not pass. The file records the network namespace's TCP sockets and processes before ADP first starts and after its
-  first exit, if that exit is an error. A case that sets `collect` replaces this entry.
+  not pass. ADP listens on fixed ports, and when another socket holds one, ADP fails to start with "Address already in
+  use". The record shows what held the port: the network namespace's TCP sockets, the processes that own them, and
+  the port range for outbound connections. It is written before ADP first starts and after its first exit, if that
+  exit is an error. A case that sets `collect` replaces this entry.
 - *Commands.* `agent-adp` names `adp` and `agent`. `agent` names `agent`.
 - *Operations.* `agent-adp` offers `config_dump`, `config_set`, `dogstatsd_capture`, `dogstatsd_replay`,
   `dogstatsd_stats`, `workload_tags` and `workload_external_data`. `agent` offers `workload_tags`. See
