@@ -45,7 +45,7 @@ use saluki_io::net::dns::resolve_host;
 use saluki_io::net::server::http::HttpServer;
 use saluki_io::net::{ConnectionAddress, ListenAddress};
 use saluki_metrics::static_metrics;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::time::MissedTickBehavior;
 use tokio::{pin, select};
 use tracing::{debug, error, warn};
@@ -405,10 +405,21 @@ impl Source for Apm {
         // The dispatcher stops once the servers exit and drop the intake's senders, so that the traces of every
         // payload already accepted reach the pipeline. Thus, it has no timeout of its own, and is halted with the source
         // if the component's shutdown timeout expires.
+        //
+        // The receiver telemetry has its own worker, so that a blocked `metrics` output can't stall the traces. It
+        // reports its last window once the dispatcher stops, when every payload is counted.
         if let Some((traces_rx, telemetry)) = traces_rx {
+            let (dispatcher_done_tx, dispatcher_done_rx) = oneshot::channel();
             runtime::worker(
                 "traces_dispatcher",
-                dispatch_traces(traces_rx, telemetry, context.clone()),
+                dispatch_traces(traces_rx, dispatcher_done_tx, context.clone()),
+            )
+            .with_shutdown_timeout(Duration::MAX)
+            .needed()
+            .spawn();
+            runtime::worker(
+                "receiver_telemetry_dispatcher",
+                dispatch_receiver_telemetry_windows(telemetry, dispatcher_done_rx, context.clone()),
             )
             .with_shutdown_timeout(Duration::MAX)
             .needed()
@@ -460,39 +471,48 @@ impl Source for Apm {
     }
 }
 
-/// Dispatches the traces of each accepted payload on the `traces` output, and the receiver telemetry of each window on
-/// the `metrics` output, until every sender is gone.
+/// Dispatches the traces of each accepted payload on the `traces` output until every sender is gone.
+///
+/// Drops `_done` when it stops, which tells the receiver telemetry worker that every payload is counted.
 async fn dispatch_traces(
-    mut traces_rx: mpsc::Receiver<Vec<Trace>>, telemetry: Arc<ReceiverTelemetry>, context: SourceContext,
+    mut traces_rx: mpsc::Receiver<Vec<Trace>>, _done: oneshot::Sender<()>, context: SourceContext,
+) -> Result<(), GenericError> {
+    while let Some(traces) = traces_rx.recv().await {
+        let mut dispatcher = context
+            .dispatcher()
+            .buffered_named("traces")
+            .error_context("The traces output should exist.")?;
+        for trace in traces {
+            if let Err(error) = dispatcher.push(Event::Trace(trace)).await {
+                // The output is gone, so the rest of the payload would fail the same way: log once per payload.
+                error!(%error, "Failed to dispatch trace events.");
+                break;
+            }
+        }
+        if let Err(error) = dispatcher.flush().await {
+            error!(%error, "Failed to flush trace events.");
+        }
+    }
+    debug!("Traces dispatcher stopped.");
+    Ok(())
+}
+
+/// Dispatches the receiver telemetry of each window on the `metrics` output until the traces dispatcher stops.
+async fn dispatch_receiver_telemetry_windows(
+    telemetry: Arc<ReceiverTelemetry>, mut dispatcher_done: oneshot::Receiver<()>, context: SourceContext,
 ) -> Result<(), GenericError> {
     // A dispatch that blocks past a tick delays the next window rather than bursting short ones.
     let mut window = tokio::time::interval_at(tokio::time::Instant::now() + WINDOW, WINDOW);
     window.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         select! {
-            maybe_traces = traces_rx.recv() => {
-                let Some(traces) = maybe_traces else { break };
-                let mut dispatcher = context
-                    .dispatcher()
-                    .buffered_named("traces")
-                    .error_context("The traces output should exist.")?;
-                for trace in traces {
-                    if let Err(error) = dispatcher.push(Event::Trace(trace)).await {
-                        // The output is gone, so the rest of the payload would fail the same way: log once per payload.
-                        error!(%error, "Failed to dispatch trace events.");
-                        break;
-                    }
-                }
-                if let Err(error) = dispatcher.flush().await {
-                    error!(%error, "Failed to flush trace events.");
-                }
-            },
+            _ = &mut dispatcher_done => break,
             _ = window.tick() => dispatch_receiver_telemetry(&telemetry, &context).await?,
         }
     }
-    // The servers are gone, so the last window is complete.
+    // The servers and the traces dispatcher are gone, so the last window is complete.
     dispatch_receiver_telemetry(&telemetry, &context).await?;
-    debug!("Traces dispatcher stopped.");
+    debug!("Receiver telemetry dispatcher stopped.");
     Ok(())
 }
 
@@ -739,6 +759,8 @@ impl APIHandler for ApmAPIHandler {
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;
+    #[cfg(unix)]
+    use std::path::Path;
     use std::sync::OnceLock;
     use std::time::Duration;
 
@@ -1548,7 +1570,8 @@ mod tests {
     }
 
     /// Sends one single-chunk v1.0 payload over HTTP/1.1 and returns the response status line.
-    async fn send_v1_payload(port: u16) -> String {
+    #[cfg(unix)]
+    async fn send_v1_payload(socket_path: &Path) -> String {
         // A tracer payload with one chunk of one span, whose service is `svc` (fields 11, 4 and 1).
         let mut body = Vec::new();
         rmp::encode::write_map_len(&mut body, 1).unwrap();
@@ -1561,7 +1584,7 @@ mod tests {
         rmp::encode::write_uint(&mut body, 1).unwrap();
         rmp::encode::write_str(&mut body, "service-with-a-long-enough-name").unwrap();
 
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.expect("should connect");
+        let mut stream = UnixStream::connect(socket_path).await.expect("should connect");
         let head = format!(
             "PUT /v1.0/traces HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
@@ -1577,13 +1600,16 @@ mod tests {
             .to_string()
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn traces_accepted_before_shutdown_are_dispatched() {
-        let port = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("should bind an ephemeral port");
-            listener.local_addr().unwrap().port()
-        };
-        let mut config = test_config(None, false, port);
+        // A port released by the test could be taken by another process before the source binds it, and the source
+        // can't bind an OS-assigned port because `receiver_port = 0` turns TCP off. A private socket path can't be
+        // taken.
+        let dir = tempdir().expect("temp dir should be created");
+        let socket_path = dir.path().join("apm.sock");
+        let mut config = test_config(None, false, 0);
+        config.receiver_socket = socket_path.display().to_string();
         config.trace_intake = Some(TraceIntakeConfiguration {
             max_request_bytes: 1024,
             decoders: std::num::NonZeroUsize::new(2).unwrap(),
@@ -1605,15 +1631,15 @@ mod tests {
         let mut accepted = 0;
         let mut listening = false;
         for _ in 0..50 {
-            if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            if UnixStream::connect(&socket_path).await.is_ok() {
                 listening = true;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(listening, "the source should listen on port {port}");
+        assert!(listening, "the source should listen on {}", socket_path.display());
         for _ in 0..3 {
-            assert_eq!(send_v1_payload(port).await, "HTTP/1.1 200 OK");
+            assert_eq!(send_v1_payload(&socket_path).await, "HTTP/1.1 200 OK");
             accepted += 1;
         }
 

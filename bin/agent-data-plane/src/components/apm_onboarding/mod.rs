@@ -77,6 +77,10 @@ impl ApmOnboarding {
         }
 
         // Find the root span of the trace.
+        //
+        // TODO: Replace `get_root_span_from_trace_mut` with a mutable wrapper over `get_root_span_index` in
+        // `saluki-components` once that crate exports one. This copy picks an arbitrary span among several orphan spans,
+        // where `get_root_span_index` picks the one with the highest index, so the two can select different roots.
         let root_span = match get_root_span_from_trace_mut(trace) {
             Some(root_span) => root_span,
             None => {

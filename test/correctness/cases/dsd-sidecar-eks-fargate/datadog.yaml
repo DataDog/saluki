@@ -1,0 +1,16 @@
+# No `hostname`: an EKS Fargate sidecar has none, and the Agent exits without one anywhere else.
+api_key: dummy-api-key-correctness-testing
+health_port: 5555
+eks_fargate: true
+kubernetes_kubelet_nodename: dsdaws-fargate-ip-10-231-84-17
+# A valid cluster name, but not an RFC 1123 one: in the `kube_cluster_name` tag, each `_` becomes `-`.
+cluster_name: dsdaws_prod
+
+# Turn off UDP and listen on a UDS socket instead.
+dogstatsd_port: 0
+dogstatsd_socket: "{{ self.endpoints.dogstatsd_uds.path }}"
+dogstatsd_origin_detection: false
+
+# A sidecar has no host tags, so each side adds these to every DogStatsD metric, with the EKS Fargate tags.
+tags:
+  - dsdaws_team:eks

@@ -52,7 +52,7 @@ const MIN_BYTES_PER_TRACE_CHUNK: u32 = 22;
 /// Plausible minimum average wire size of a span containing a random span ID and epoch-nanosecond start time.
 const MIN_BYTES_PER_SPAN: u32 = 21;
 
-/// A decoded tracer payload, from the v1.0 format or from the v0.4 format by [`decode_v04_payload`].
+/// A decoded v1.0 tracer payload.
 #[derive(Debug)]
 pub struct DecodedV1 {
     /// One trace per trace chunk. Each trace's attributes are its chunk's attributes only.

@@ -132,9 +132,8 @@ pub fn ttl_idle_second_fixture() -> Vec<u8> {
 /// receiver drops the points of a resend, because they are not newer than the last point of the series. With the
 /// setting `keep`, each new sequence reports the first value 1 and the difference 2, so its total is 3.
 ///
-/// The Agent forgets a series when the time to live has passed since its last accepted point, and a dropped point does
-/// not count. So a resend starts a new sequence after each time to live. ADP forgets a series when nothing has read or
-/// written it for the time to live, and a dropped point reads it. So ADP reports one sequence.
+/// A receiver forgets a series when the time to live has passed since its last accepted point, and a dropped point does
+/// not count. So a resend starts a new sequence after each time to live.
 pub fn ttl_resend_fixture() -> Vec<u8> {
     ttl_request("ttl.resend", &[(1, 1.0), (2, 3.0)])
 }

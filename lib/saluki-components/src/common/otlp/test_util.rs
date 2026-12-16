@@ -186,37 +186,49 @@ pub(super) fn proxy_to(grpc: &FakeUpstream, http: &FakeUpstream) -> OtlpProxy {
     OtlpProxy::new(&destinations, MetricsBuilder::default()).expect("proxy should build")
 }
 
-/// An OTLP handler that records which signals it handled.
+/// An OTLP handler that records the signal and the body of each request that it handled.
 #[derive(Clone, Default)]
 pub(super) struct RecordingHandler {
-    handled: Arc<Mutex<Vec<Signal>>>,
+    handled: Arc<Mutex<Vec<(Signal, Bytes)>>>,
 }
 
 impl RecordingHandler {
     /// Returns how many requests of `signal` the handler handled.
     pub(super) fn count(&self, signal: Signal) -> usize {
-        let handled = self.handled.lock().expect("lock should not be poisoned");
-        handled.iter().filter(|handled| **handled == signal).count()
+        self.bodies(signal).len()
     }
 
-    fn record(&self, signal: Signal) -> Result<(), GenericError> {
-        self.handled.lock().expect("lock should not be poisoned").push(signal);
+    /// Returns the bodies of the requests of `signal` that the handler handled, in order.
+    pub(super) fn bodies(&self, signal: Signal) -> Vec<Bytes> {
+        let handled = self.handled.lock().expect("lock should not be poisoned");
+        handled
+            .iter()
+            .filter(|(handled, _)| *handled == signal)
+            .map(|(_, body)| body.clone())
+            .collect()
+    }
+
+    fn record(&self, signal: Signal, body: Bytes) -> Result<(), GenericError> {
+        self.handled
+            .lock()
+            .expect("lock should not be poisoned")
+            .push((signal, body));
         Ok(())
     }
 }
 
 #[async_trait]
 impl OtlpHandler for RecordingHandler {
-    async fn handle_metrics(&self, _body: Bytes) -> Result<(), GenericError> {
-        self.record(Signal::Metrics)
+    async fn handle_metrics(&self, body: Bytes) -> Result<(), GenericError> {
+        self.record(Signal::Metrics, body)
     }
 
-    async fn handle_logs(&self, _body: Bytes) -> Result<(), GenericError> {
-        self.record(Signal::Logs)
+    async fn handle_logs(&self, body: Bytes) -> Result<(), GenericError> {
+        self.record(Signal::Logs, body)
     }
 
-    async fn handle_traces(&self, _body: Bytes) -> Result<(), GenericError> {
-        self.record(Signal::Traces)
+    async fn handle_traces(&self, body: Bytes) -> Result<(), GenericError> {
+        self.record(Signal::Traces, body)
     }
 }
 

@@ -16,7 +16,7 @@ use saluki_core::data_model::origin::OriginTagCardinality;
 use stringtheory::interning::GenericMapInterner;
 use stringtheory::MetaString;
 
-use crate::common::datadog::{get_root_span_index, SAMPLING_PRIORITY_METRIC_KEY};
+use crate::common::datadog::{get_root_span, SAMPLING_PRIORITY_METRIC_KEY};
 use crate::common::otlp::infra_attributes::ContainerTagPromotion;
 use crate::common::otlp::origin::OtlpOriginTagResolver;
 use crate::common::otlp::source::resolve_source_from_attributes;
@@ -89,7 +89,7 @@ impl OtlpResourceMeta {
     /// of its first other span that has one. The application version always comes from the spans in this way: a span's
     /// `version` is its own, and else the resource's, so it is the most specific value.
     fn payload_env_and_app_version(&self, spans: &[DdSpan]) -> (MetaString, MetaString) {
-        let root = get_root_span_index(spans);
+        let root = get_root_span(spans);
         let span_attribute = |key: &str| root.and_then(|root| root_or_first_span_attribute(spans, root, key));
         let env = if self.env.is_empty() {
             span_attribute("env").unwrap_or_default()
@@ -100,18 +100,12 @@ impl OtlpResourceMeta {
     }
 }
 
-/// Returns the string value of an attribute of the root span, or else of the first other span that has the attribute.
+/// Returns the string value of an attribute of the root span, or else of the first span that has the attribute.
 ///
 /// A root span that has the attribute with an empty value gives that empty value.
-fn root_or_first_span_attribute(spans: &[DdSpan], root: usize, key: &str) -> Option<MetaString> {
+fn root_or_first_span_attribute(spans: &[DdSpan], root: &DdSpan, key: &str) -> Option<MetaString> {
     let attribute = |span: &DdSpan| span.attributes.get(key).and_then(|value| value.as_string()).cloned();
-    attribute(&spans[root]).or_else(|| {
-        spans
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| *index != root)
-            .find_map(|(_, span)| attribute(span))
-    })
+    attribute(root).or_else(|| spans.iter().find_map(attribute))
 }
 
 /// Extracts unified trace-level fields from OTLP resource attributes.
@@ -1524,6 +1518,47 @@ mod tests {
             .collect();
         tags.sort();
         tags
+    }
+
+    #[test]
+    fn translate_spans_maps_aws_eks_cluster_arn_to_the_eks_cluster_arn_container_tag() {
+        const ARN: &str = "arn:aws:eks:us-east-1:123456789012:cluster/prod";
+        let expected = format!("eks_cluster_arn:{ARN}");
+
+        // The semantic convention is a container tag and stays in span meta.
+        let rs = build_resource_spans(
+            vec![string_kv("aws.eks.cluster.arn", ARN)],
+            vec![span([1u8; 16], [1u8; 8], vec![])],
+        );
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(span_attr(&traces[0], "aws.eks.cluster.arn").as_deref(), Some(ARN));
+        assert_eq!(traces[0].payload.resolved_container_tags().len(), 1);
+        assert_eq!(
+            container_tags(vec![string_kv("aws.eks.cluster.arn", ARN)]),
+            vec![expected.clone()]
+        );
+
+        // A pre-mapped attribute is a container tag and doesn't reach span meta.
+        let rs = build_resource_spans(
+            vec![string_kv("eks_cluster_arn", ARN)],
+            vec![span([1u8; 16], [1u8; 8], vec![])],
+        );
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(span_attr(&traces[0], "eks_cluster_arn"), None);
+        assert_eq!(
+            container_tags(vec![string_kv("eks_cluster_arn", ARN)]),
+            vec![expected.clone()]
+        );
+
+        // The semantic convention wins over the custom and pre-mapped sources.
+        let tags = container_tags(vec![
+            string_kv("eks_cluster_arn", "pre-mapped"),
+            string_kv("datadog.container.tag.eks_cluster_arn", "custom"),
+            string_kv("aws.eks.cluster.arn", ARN),
+        ]);
+        assert_eq!(tags, vec![expected]);
     }
 
     #[test]

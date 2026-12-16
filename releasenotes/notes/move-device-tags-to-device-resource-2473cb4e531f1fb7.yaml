@@ -1,0 +1,13 @@
+fixes:
+  - |
+    In V2 series payloads, Agent Data Plane now moves the ``device:<value>`` tag of a series to a ``device``
+    resource, as the Datadog Agent does. Previously the series kept ``device:<value>`` as a tag. This applies to
+    DogStatsD and OTLP metrics. When a series has more than one ``device:`` tag, the last one gives the resource.
+    Sketches keep ``device:<value>`` as a tag, as in the Datadog Agent.
+  - |
+    In V1 series payloads (``use_v2_api.series: false``), the ``device`` field now holds the value of the last
+    ``device:`` tag, and Agent Data Plane removes every ``device:`` tag from the series, as the Datadog Agent does.
+    Previously the first ``device:`` tag gave the field, and the series kept the later ones as tags.
+  - |
+    In V1 and V2 series payloads, Agent Data Plane now keeps a ``dd.internal.resource`` tag that has no value, as
+    the Datadog Agent does. Previously it dropped the tag.

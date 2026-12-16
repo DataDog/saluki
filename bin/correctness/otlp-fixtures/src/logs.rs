@@ -12,7 +12,7 @@ use otlp_protos::opentelemetry::proto::{
 };
 use prost::Message as _;
 
-use crate::common::{array, boolean, bytes, double, empty, int, kv, map, string, LAMBDA_ARN};
+use crate::common::{array, boolean, bytes, double, empty, int, kv, map, string, EKS_CLUSTER_ARN, LAMBDA_ARN};
 
 /// 2026-10-29T10:00:00Z, in nanoseconds.
 const BASE_TIME_NANOS: u64 = 1_793_268_000_000_000_000;
@@ -28,24 +28,6 @@ fn record(index: u64, id: &str, mut attributes: Vec<KeyValue>) -> LogRecord {
         attributes,
         ..Default::default()
     }
-}
-
-fn request(resource_attributes: Vec<KeyValue>, scope: InstrumentationScope, records: Vec<LogRecord>) -> Vec<u8> {
-    ExportLogsServiceRequest {
-        resource_logs: vec![ResourceLogs {
-            resource: Some(Resource {
-                attributes: resource_attributes,
-                ..Default::default()
-            }),
-            scope_logs: vec![ScopeLogs {
-                scope: Some(scope),
-                log_records: records,
-                ..Default::default()
-            }],
-            ..Default::default()
-        }],
-    }
-    .encode_to_vec()
 }
 
 /// Nests `leaf` under `depth` levels of single-key maps, alternating with single-element arrays.
@@ -482,16 +464,36 @@ pub fn severity_body_fixture() -> Vec<u8> {
     for record in &mut records {
         record.attributes.push(kv("marker", string("keep")));
     }
-    records.extend(processing_rule_records(index));
+    let processing_rules = processing_rule_records(index);
+    let tag_filter_start = index + processing_rules.len() as u64;
+    records.extend(processing_rules);
 
-    request(
-        vec![
-            kv("service.name", string("fixture-severity-body")),
-            kv("host.name", string("fixture-host")),
+    // The tag filter records have their own resource, so that the resource tags that the filters match are only on
+    // them.
+    ExportLogsServiceRequest {
+        resource_logs: vec![
+            resource_logs(
+                vec![
+                    kv("service.name", string("fixture-severity-body")),
+                    kv("host.name", string("fixture-host")),
+                ],
+                vec![scope_logs(InstrumentationScope::default(), records)],
+            ),
+            resource_logs(
+                vec![
+                    kv("service.name", string("tf-service")),
+                    kv("deployment.environment", string("prod")),
+                    kv("app.kubernetes.io/name", string("app-a,app-b")),
+                    kv("host.name", string("fixture-host")),
+                ],
+                vec![scope_logs(
+                    InstrumentationScope::default(),
+                    tag_filter_records(tag_filter_start),
+                )],
+            ),
         ],
-        InstrumentationScope::default(),
-        records,
-    )
+    }
+    .encode_to_vec()
 }
 
 fn resource_logs(resource_attributes: Vec<KeyValue>, scope_logs: Vec<ScopeLogs>) -> ResourceLogs {
@@ -796,7 +798,8 @@ pub fn resource_host_fixture() -> Vec<u8> {
         )],
     ));
 
-    // Resource attributes that become tags: `service.namespace`, and `container.image.tags` values and precedence.
+    // Resource attributes that become tags: `service.namespace`, `container.image.tags` values and precedence, and
+    // `aws.eks.cluster.arn`, which both sides map to `eks_cluster_arn`.
     let tag_cases: Vec<(&str, Vec<KeyValue>)> = vec![
         ("tags-service-namespace", vec![kv("service.namespace", string("shop"))]),
         (
@@ -854,6 +857,10 @@ pub fn resource_host_fixture() -> Vec<u8> {
                 kv("datadog.container.tag.image_tag", string("custom")),
                 kv("container.image.tags", array(vec![string("v1")])),
             ],
+        ),
+        (
+            "tags-eks-cluster-arn",
+            vec![kv("aws.eks.cluster.arn", string(EKS_CLUSTER_ARN))],
         ),
     ];
     for (index, (id, mut attributes)) in tag_cases.into_iter().enumerate() {
@@ -976,9 +983,9 @@ fn processing_rule_records(start_index: u64) -> Vec<LogRecord> {
         record(6, "keep-attr-exclude", vec![kv("probe", string("healthcheck"))]),
         // Dropped by the include rule.
         record(7, "drop-no-marker", vec![]),
-        // gap/regex-dialect: `\w` matches only ASCII letters in Go, so the Agent leaves the `é` unmasked.
+        // `\w` matches only ASCII letters in Go, so both sides leave the `é` unmasked.
         with_body(8, "keep-regex-dialect", "ordered word=café today", vec![]),
-        // gap/placeholder-expansion: Go expands `$01` to nothing, where ADP expands it to the first group.
+        // Go expands the `$01` of a placeholder to nothing, and so does ADP.
         with_body(9, "keep-placeholder-expansion", "linked ref=abc today", vec![]),
         // gap/json-encoding: the Agent's content escapes `<` and `>` as `\u003c` and `\u003e`, which the pattern
         // matches, while ADP's content holds them as they are.
@@ -1081,4 +1088,46 @@ pub fn enrichment_fixture() -> Vec<u8> {
         resource_logs: resources,
     }
     .encode_to_vec()
+}
+
+/// Logs for the tag filters in the `otlp-logs-severity-body` case's `datadog.yaml`.
+///
+/// Their resource's attributes become the `env`, `service`, and `kube_app_name` tags of every record, and each record
+/// adds tags through its `ddtags` attribute. The tag filters remove some of them. Each record has the `marker` property
+/// that the case's include rule keeps.
+fn tag_filter_records(start_index: u64) -> Vec<LogRecord> {
+    let cases: Vec<(&str, Option<&str>)> = vec![
+        // Only the resource tags. `env:prod` is kept by an include pattern, `service:tf-service` is removed although
+        // the log's service stays, and only the `app-b` part of `kube_app_name:app-a,app-b` is kept.
+        ("tf-resource-tags", None),
+        // A key that an exclude pattern matches with a wildcard value, and a key that no pattern matches.
+        ("tf-exclude-key", Some("team:core,owner:alice")),
+        // An include pattern keeps a tag that an exclude pattern matches.
+        ("tf-include-exception", Some("env:dev,team:keep-me")),
+        // Matching ignores the case of ASCII letters in keys and values.
+        ("tf-key-case", Some("TEAM:Infra,Team:core,team:KEEP-ME")),
+        // The Agent doesn't trim the parts of `ddtags`: a leading space is part of the key, so `team:*` doesn't match
+        // ` team:spaced`, and a trailing space is part of the value, so the exact `pad:trailing` doesn't match
+        // `pad:trailing `.
+        ("tf-whitespace", Some("owner:bob, team:spaced,pad:trailing ")),
+        // A tag without a colon matches no pattern.
+        ("tf-valueless", Some("team,url")),
+        // The value is everything after the first colon.
+        (
+            "tf-colon-in-value",
+            Some("url:http://example.com/a,url:ftp://example.com/b"),
+        ),
+        // In `glob:a*a`, the head and the tail can't share a character.
+        ("tf-glob-overlap", Some("glob:a,glob:aa,glob:aba")),
+    ];
+
+    cases
+        .into_iter()
+        .enumerate()
+        .map(|(index, (id, ddtags))| {
+            let mut attributes = vec![kv("marker", string("keep"))];
+            attributes.extend(ddtags.map(|ddtags| kv("ddtags", string(ddtags))));
+            record(start_index + index as u64, id, attributes)
+        })
+        .collect()
 }
