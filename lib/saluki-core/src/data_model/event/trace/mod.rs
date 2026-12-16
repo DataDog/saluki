@@ -165,6 +165,11 @@ pub struct Trace {
     pub trace_id_low: u64,
     /// Trace origin string (for example, `"lambda"`, `"rum"`).
     pub origin: MetaString,
+    /// The root span from before the sampler pruned the spans of this trace, or `None` when it pruned nothing.
+    ///
+    /// The stats run after the sampler and read this copy instead of the local root that survived. It is boxed and
+    /// optional because it is set only on the rare pruning paths, which keeps every event small.
+    pub original_root: Option<Box<Span>>,
     /// Payload-level metadata (promoted from the tracer payload or OTLP resource).
     pub payload: PayloadFields,
     /// Trace chunk-level or resource-level attributes.
@@ -192,6 +197,7 @@ impl Trace {
             trace_id_high: 0,
             trace_id_low: 0,
             origin: MetaString::empty(),
+            original_root: None,
             payload: PayloadFields::default(),
             attributes: Arc::new(FastHashMap::default()),
             priority: None,

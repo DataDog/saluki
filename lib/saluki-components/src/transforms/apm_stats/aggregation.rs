@@ -16,7 +16,9 @@ use stringtheory::MetaString;
 pub const BUCKET_DURATION_NS: u64 = 10_000_000_000;
 pub const TAG_SYNTHETICS: &str = "synthetics";
 pub const TAG_SPAN_KIND: &str = "span.kind";
-pub const TAG_BASE_SERVICE: &str = "_dd.base_service";
+pub use crate::common::datadog::TAG_BASE_SERVICE;
+/// The span attribute that says where the service name of a span came from.
+pub const TAG_SERVICE_SOURCE: &str = "_dd.svc_src";
 const TAG_STATUS_CODE: &str = "http.status_code";
 
 /// Span kind.
@@ -343,6 +345,8 @@ pub struct BucketsAggregationKey {
     pub grpc_status_code: GrpcStatusCode,
     pub http_method: HttpMethod,
     pub http_endpoint: MetaString,
+    /// Where the service name came from, from the span's `_dd.svc_src`. Empty when the span has none.
+    pub service_source: MetaString,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -355,6 +359,9 @@ pub struct PayloadAggregationKey {
     pub image_tag: MetaString,
     pub lang: MetaString,
     pub process_tags_hash: u64,
+    /// The base service of the local root span. It separates payloads, and no payload carries it: the stats protocol
+    /// has no field for it. Empty when the root span has none.
+    pub base_service: MetaString,
 }
 
 /// A registry that stores aggregation keys with reference counting.

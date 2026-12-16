@@ -319,6 +319,16 @@ impl SamplerOutcome {
     }
 }
 
+/// Saves a copy of the root span before the sampler prunes the spans of `trace`, unless it already holds one.
+///
+/// The stats run after the sampler, so they read this copy instead of a root that may have been pruned or that no
+/// longer anchors the surviving spans.
+fn keep_original_root(trace: &mut Trace) {
+    if trace.original_root.is_none() {
+        trace.original_root = get_root_span_index(trace.spans()).map(|idx| Box::new(trace.spans()[idx].clone()));
+    }
+}
+
 impl TraceSampler {
     /// Applies the latest accepted remote sampling configuration, if it has changed.
     ///
@@ -450,6 +460,7 @@ impl TraceSampler {
             .filter_map(|&index| trace.spans().get(index).cloned())
             .collect();
         if !events.is_empty() {
+            keep_original_root(trace);
             trace.set_spans(events);
             trace.dropped_trace = true;
             trace.priority = Some(priority);
@@ -475,20 +486,27 @@ impl TraceSampler {
     ///
     /// A span asks for it with a numeric `_dd.span_sampling.mechanism`. The Agent reads the key as a metric, so a
     /// string or a bool does not ask for it.
+    ///
+    /// When it prunes the trace, a copy of the root span moves to `trace.original_root`, which the stats read.
     fn single_span_sampling(&self, trace: &mut Trace) -> bool {
-        let retained = trace.retain_spans(|_, span| {
+        let is_sampled = |span: &Span| {
             span.attributes
                 .get(KEY_SPAN_SAMPLING_MECHANISM)
                 .and_then(AttributeValue::as_num)
                 .is_some()
-        });
-        if retained > 0 {
-            trace.dropped_trace = false;
-            trace.priority = Some(PRIORITY_USER_KEEP);
-            true
-        } else {
-            false
+        };
+        let sampled = trace.spans().iter().filter(|span| is_sampled(span)).count();
+        if sampled == 0 {
+            return false;
         }
+        if sampled < trace.spans().len() {
+            keep_original_root(trace);
+        }
+
+        trace.retain_spans(|_, span| is_sampled(span));
+        trace.dropped_trace = false;
+        trace.priority = Some(PRIORITY_USER_KEEP);
+        true
     }
 
     /// Evaluates the given trace against all configured samplers.
@@ -3349,6 +3367,118 @@ mod tests {
         assert!(sampler.process_trace(&mut trace));
         assert_eq!(trace.spans().len(), 1);
         assert_eq!(trace.origin.as_ref(), "synthetics-browser");
+    }
+
+    /// The stats run after the sampler, so the sampler keeps a copy of the root whenever single span sampling prunes
+    /// the trace, even when the root survives, and keeps none when it prunes nothing.
+    #[test]
+    fn single_span_sampling_keeps_a_copy_of_the_root_only_when_it_prunes_the_trace() {
+        let sampled = |span_id, parent_id, base: &[(&str, &str)]| {
+            let mut span = create_span_with_parent_and_service(span_id, parent_id, "svc", base);
+            span.attributes.insert(
+                MetaString::from(KEY_SPAN_SAMPLING_MECHANISM),
+                AttributeValue::Float(8.0),
+            );
+            span
+        };
+        let plain = |span_id, parent_id, base: &[(&str, &str)]| {
+            create_span_with_parent_and_service(span_id, parent_id, "svc", base)
+        };
+        let base = [("_dd.base_service", "base")];
+        let child = [("_dd.base_service", "child")];
+
+        // Each row holds the spans, whether the trace is modified, how many spans survive, and whether a copy is kept.
+        let cases = [
+            (
+                "root pruned",
+                vec![plain(1, 0, &base), sampled(2, 1, &child)],
+                true,
+                1,
+                true,
+            ),
+            (
+                "root pruned without a base service",
+                vec![plain(1, 0, &[]), sampled(2, 1, &child)],
+                true,
+                1,
+                true,
+            ),
+            (
+                "root kept and a child pruned",
+                vec![sampled(1, 0, &base), plain(2, 1, &child)],
+                true,
+                1,
+                true,
+            ),
+            (
+                "root and a grandchild kept with the span between them pruned",
+                vec![sampled(1, 0, &base), plain(2, 1, &child), sampled(3, 2, &child)],
+                true,
+                2,
+                true,
+            ),
+            (
+                "every span sampled",
+                vec![sampled(1, 0, &base), sampled(2, 1, &child)],
+                true,
+                2,
+                false,
+            ),
+            (
+                "no span sampled",
+                vec![plain(1, 0, &base), plain(2, 1, &child)],
+                false,
+                2,
+                false,
+            ),
+        ];
+        for (name, spans, modified, surviving, copied) in cases {
+            let original_root = spans[0].clone();
+            let sampler = create_test_sampler();
+            let mut trace = create_test_trace(spans);
+
+            assert_eq!(sampler.single_span_sampling(&mut trace), modified, "{name}");
+            assert_eq!(trace.spans().len(), surviving, "{name}");
+            match (trace.original_root.as_deref(), copied) {
+                (Some(copy), true) => {
+                    assert_eq!(copy.span_id(), original_root.span_id(), "{name}");
+                    assert_eq!(copy.attributes, original_root.attributes, "{name}");
+                }
+                (None, false) => {}
+                (copy, _) => panic!("{name}: unexpected original root {copy:?}"),
+            }
+        }
+    }
+
+    /// Forwarding the event spans of a rejected trace replaces its spans, so the sampler keeps a copy of the root
+    /// first, and keeps none when no span is forwarded.
+    #[test]
+    fn forwarding_event_spans_keeps_a_copy_of_the_root_only_when_it_forwards_spans() {
+        let base = [("_dd.base_service", "base")];
+        let child = [("_dd.base_service", "child")];
+
+        // Each row holds the indices of the event spans, whether spans are forwarded, and how many spans survive.
+        let cases = [
+            ("a child forwarded", vec![1], true, 1),
+            ("the root forwarded", vec![0], true, 1),
+            ("no span forwarded", vec![], false, 2),
+        ];
+        for (name, event_span_indices, forwarded, surviving) in cases {
+            let sampler = create_test_sampler();
+            let root = create_span_with_parent_and_service(1, 0, "svc", &base);
+            let mut trace = create_test_trace(vec![
+                root.clone(),
+                create_span_with_parent_and_service(2, 1, "svc", &child),
+            ]);
+
+            assert_eq!(
+                sampler.forward_analyzed_spans(&mut trace, PRIORITY_AUTO_DROP, &event_span_indices),
+                forwarded,
+                "{name}"
+            );
+            assert_eq!(trace.spans().len(), surviving, "{name}");
+            assert_eq!(trace.original_root.as_deref(), forwarded.then_some(&root), "{name}");
+        }
     }
 
     #[test]
