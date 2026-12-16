@@ -112,8 +112,9 @@ adp_sha="$("${script_dir}/compute-smp-sha.sh" "${role}")"
 
 # Both sides run the Agent from the pipeline commit's `.datadog-agent-version.json`, so the comparison
 # measures only the ADP change. The baseline commit can predate the file, so the script reads it from
-# the pipeline checkout.
-agent_image="$(jq -er '.integration.linux.image' .datadog-agent-version.json)"
+# the pipeline checkout. SMP runs on amd64, and a nightly comes from the copy that the Agent CI
+# keeps in registry.ddbuild.io, not from Docker Hub.
+agent_image="$("${script_dir}/ci-agent-image.sh" amd64)"
 
 build_image="${SMP_BUILD_IMAGE}"
 spdx_image="${SPDX_LICENSES_IMAGE}"
