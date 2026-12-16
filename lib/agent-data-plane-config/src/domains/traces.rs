@@ -46,6 +46,9 @@ pub enum ApmFeature {
     /// tracer-provided name.
     Component2Name,
 
+    /// `big_resource`: span resources are truncated at 15,000 bytes, rather than at `apm_config.max_resource_len`.
+    BigResource,
+
     /// Selects the `sqllexer` SQL obfuscator when no SQL obfuscation mode is configured.
     Sqllexer,
 
@@ -87,6 +90,7 @@ impl ApmFeature {
             ApmFeature::TooManyRequests => "429",
             ApmFeature::DisableConvertTraces => "disable-convert-traces",
             ApmFeature::Component2Name => "component2name",
+            ApmFeature::BigResource => "big_resource",
             ApmFeature::Sqllexer => "sqllexer",
             ApmFeature::TableNames => "table_names",
             ApmFeature::QuantizeSqlTables => "quantize_sql_tables",
@@ -111,6 +115,7 @@ impl From<&str> for ApmFeature {
             "429" => ApmFeature::TooManyRequests,
             "disable-convert-traces" => ApmFeature::DisableConvertTraces,
             "component2name" => ApmFeature::Component2Name,
+            "big_resource" => ApmFeature::BigResource,
             "sqllexer" => ApmFeature::Sqllexer,
             "table_names" => ApmFeature::TableNames,
             "quantize_sql_tables" => ApmFeature::QuantizeSqlTables,
@@ -753,6 +758,7 @@ mod tests {
             ("429", ApmFeature::TooManyRequests),
             ("disable-convert-traces", ApmFeature::DisableConvertTraces),
             ("component2name", ApmFeature::Component2Name),
+            ("big_resource", ApmFeature::BigResource),
             ("sqllexer", ApmFeature::Sqllexer),
             ("table_names", ApmFeature::TableNames),
             ("quantize_sql_tables", ApmFeature::QuantizeSqlTables),
