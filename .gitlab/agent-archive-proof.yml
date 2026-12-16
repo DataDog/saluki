@@ -1,0 +1,32 @@
+# SPIKE ONLY (PR-pregate proof). Archives the pinned Agent artifacts into a scratch OCI bundle and reads them back.
+# Every Agent consumer in this branch takes its Agent from the references this job writes, with no upstream fallback.
+agent-archive:
+  stage: test
+  image: ${SALUKI_GENERAL_CI_IMAGE}
+  tags: ["arch:amd64"]
+  needs: []
+  timeout: 45m
+  variables:
+    AGENT_ARCHIVE_REPO: ${SALUKI_IMAGE_REPO_BASE}/agent-archive-proof
+    AGENT_ARCHIVE_TAG_SUFFIX: "-spike1"
+  script:
+    - ci/tooling/agent-archive-proof.sh ensure agent-archive.env
+  artifacts:
+    reports:
+      dotenv: agent-archive.env
+
+# macOS runners get no registry credentials, so a Linux job fetches both DMGs from the bundle and hands them on.
+agent-macos-packages:
+  stage: test
+  image: ${SALUKI_GENERAL_CI_IMAGE}
+  tags: ["arch:amd64"]
+  needs: [agent-archive]
+  timeout: 20m
+  script:
+    - test -n "${AGENT_ARCHIVE_REPO}"
+    - ci/tooling/agent-archive-proof.sh fetch macos/arm64 agent-packages/datadog-agent-arm64.dmg
+    - ci/tooling/agent-archive-proof.sh fetch macos/x86_64 agent-packages/datadog-agent-x86_64.dmg
+    - ls -l agent-packages/
+  artifacts:
+    expire_in: 1 day
+    paths: [agent-packages/]

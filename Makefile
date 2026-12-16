@@ -763,7 +763,8 @@ provision-macos-test-env: ## Installs the macOS Datadog Agent named in .datadog-
 		echo "provision-macos-test-env only runs on macOS hosts" >&2; exit 1; \
 	fi
 	@$(PYTHON) ci/tooling/install_macos_agent.py \
-		--install-dir "$(MACOS_TEST_AGENT_INSTALL_DIR)" --cache-dir "$(MACOS_TEST_AGENT_DMG_DIR)"
+		--install-dir "$(MACOS_TEST_AGENT_INSTALL_DIR)" --cache-dir "$(MACOS_TEST_AGENT_DMG_DIR)" \
+		$(if $(MACOS_TEST_AGENT_DMG),--dmg "$(MACOS_TEST_AGENT_DMG)")
 	@if [ ! -f $(MACOS_TEST_AGENT_INSTALL_DIR)/etc/ipc_cert.pem ] || [ ! -f $(MACOS_TEST_AGENT_INSTALL_DIR)/etc/auth_token ]; then \
 		echo "[*] Bootstrapping IPC cert + auth_token by running the Agent briefly..."; \
 		mkdir -p $(MACOS_TEST_AGENT_INSTALL_DIR)/etc $(MACOS_TEST_AGENT_INSTALL_DIR)/run; \

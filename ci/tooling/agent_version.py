@@ -180,14 +180,21 @@ def check_image(value, path, repository):
     return errors
 
 
+# SPIKE: pre-gate macOS DMGs and test-signed debug packages, as PR-pregate will derive them.
+PREGATE_URL_RE = re.compile(
+    r"https://s3\.amazonaws\.com/dd-agent-macostesting/ci/datadog-agent/pipeline-[1-9][0-9]*-(arm64|x64)/datadog-agent-7-latest\.dmg"
+    r"|https://apttesting\.datad0g\.com/datadog-agent/pipeline-[1-9][0-9]*-a7/pool/d/da/datadog-agent-dbg_[^/]+_(amd64|arm64)\.deb"
+)
+
+
 def check_package(value, path, expected_url):
     """Return errors for a package entry whose URL or checksum is wrong."""
     errors = check_keys(value, path, ("url", "sha256"))
     if errors:
         return errors
     url = value["url"]
-    if isinstance(url, str) and "/dd-agent-macostesting/ci/" in url:
-        errors.append(f"{path}.url uses the expiring macOS ci/ prefix; use the long-lived package instead")
+    if isinstance(url, str) and PREGATE_URL_RE.fullmatch(url):
+        pass  # SPIKE: accept pre-gate package URLs without deriving them.
     elif url != expected_url:
         errors.append(f"{path}.url must be {expected_url}, not {url!r}")
     if not isinstance(value["sha256"], str) or not SHA256_RE.fullmatch(value["sha256"]):

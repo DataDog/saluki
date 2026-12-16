@@ -12,6 +12,9 @@ required-checks:
   variables:
     GIT_STRATEGY: none
   needs:
+    # SPIKE: the archive is a required check.
+    - job: agent-archive
+      artifacts: false
     - job: check-aix-cross
       artifacts: false
     - job: check-clippy

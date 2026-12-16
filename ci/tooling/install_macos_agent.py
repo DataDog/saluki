@@ -141,14 +141,25 @@ def install(dmg, install_dir, marker, run=subprocess.run, mount_root="/tmp"):
     (install_dir / MARKER_NAME).write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8")
 
 
-def provision(version_file, arch, install_dir, cache_dir, fetch=download, run=subprocess.run, mount_root="/tmp"):
+def provision(version_file, arch, install_dir, cache_dir, fetch=download, run=subprocess.run, mount_root="/tmp",
+              handed_off=None):
     """Install the Agent in the version file for `arch` unless a matching install already exists."""
     marker = expected_marker(version_file, arch)
+    if handed_off:
+        # SPIKE: a handed-off DMG gets its own marker, so an install from the public URL isn't reused for it.
+        marker["source"] = "archive-handoff"
     print(f"[*] Agent {marker['version']}: {marker['url']} (SHA-256 {marker['sha256']})")
     if is_installed(install_dir, marker):
         print(f"[*] Datadog Agent {marker['version']} is already installed in {install_dir}")
         return False
-    dmg = fetch_verified(marker["url"], marker["sha256"], cache_dir, fetch)
+    if handed_off:
+        actual = sha256_file(handed_off)
+        if actual != marker["sha256"]:
+            raise InstallError(f"handed-off {handed_off} has SHA-256 {actual}, but the version file expects {marker['sha256']}")
+        print(f"[*] Using the handed-off DMG {handed_off} (SHA-256 verified); not downloading {marker['url']}")
+        dmg = Path(handed_off)
+    else:
+        dmg = fetch_verified(marker["url"], marker["sha256"], cache_dir, fetch)
     print(f"[*] Installing Datadog Agent {marker['version']} into {install_dir}...")
     install(dmg, install_dir, marker, run, mount_root)
     return True
@@ -159,6 +170,7 @@ def main(argv=None):
     parser.add_argument("--file", default=agent_version.VERSION_FILE)
     parser.add_argument("--install-dir", required=True)
     parser.add_argument("--cache-dir", required=True)
+    parser.add_argument("--dmg", help="SPIKE: install this DMG, after checking its SHA-256, instead of downloading")
     arguments = parser.parse_args(argv)
 
     arch = platform.machine()
@@ -167,7 +179,8 @@ def main(argv=None):
         return 1
     try:
         version_file = agent_version.load_version_file(arguments.file)
-        provision(version_file, arch, Path(arguments.install_dir), Path(arguments.cache_dir))
+        provision(version_file, arch, Path(arguments.install_dir), Path(arguments.cache_dir),
+                  handed_off=arguments.dmg)
     except (agent_version.VersionFileError, InstallError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

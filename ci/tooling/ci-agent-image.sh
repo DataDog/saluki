@@ -15,7 +15,6 @@
 
 set -euo pipefail
 
-NIGHTLY_REPOSITORY="registry.ddbuild.io/ci/datadog-agent/agent-nightly"
 VERSION_FILE=".datadog-agent-version.json"
 
 die() {
@@ -26,12 +25,17 @@ die() {
 image="$(jq -er '.integration.linux.image' "${VERSION_FILE}")" || die "no integration.linux.image in ${VERSION_FILE}"
 kind="$(jq -er '.integration.kind' "${VERSION_FILE}")" || die "no integration.kind in ${VERSION_FILE}"
 
-# Print the internal image of one architecture of the nightly.
+# SPIKE: print the archive image of one architecture of the nightly, from the references that the agent-archive job
+# wrote. There is no fallback to the Agent CI copy or Docker Hub.
 nightly_platform_image() {
-    local digest
+    local digest variable reference
     digest="$(jq -er --arg arch "$1" '.integration.linux.platform_digests[$arch]' "${VERSION_FILE}")" ||
         die "no integration.linux.platform_digests.$1 in ${VERSION_FILE}"
-    echo "${NIGHTLY_REPOSITORY}@${digest}"
+    variable="AGENT_ARCHIVE_LINUX_$(echo "$1" | tr '[:lower:]' '[:upper:]')"
+    reference="${!variable:-}"
+    [[ -n "${reference}" ]] || die "${variable} is not set; the job needs agent-archive"
+    [[ "${reference}" == *"@${digest}" ]] || die "${variable}=${reference} is not the pinned ${digest}"
+    echo "${reference}"
 }
 
 case "${1:-}" in
