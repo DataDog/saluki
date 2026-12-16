@@ -30,3 +30,27 @@ agent-macos-packages:
   artifacts:
     expire_in: 1 day
     paths: [agent-packages/]
+
+# SPIKE: diagnoses why the CI runners can't download the test-signed debug packages from apttesting.
+agent-archive-deb-probe:
+  stage: test
+  image: ${SALUKI_GENERAL_CI_IMAGE}
+  tags: ["arch:amd64"]
+  needs: []
+  allow_failure: true
+  timeout: 5m
+  script:
+    - |
+      deb="datadog-agent-dbg_7.88.0~devel.git.946.4e79f22.pipeline.161584503-1_amd64.deb"
+      for url in \
+        "https://apttesting.datad0g.com/datadog-agent/pipeline-161584503-a7/pool/d/da/${deb}" \
+        "https://apttesting.datad0g.com/datadog-agent/pipeline-161584503-a7/pool/d/da/${deb/\~/%7E}" \
+        "https://apttesting.datad0g.com/datadog-agent/pipeline-161584503-a7/dists/stable/Release" \
+        "https://s3.amazonaws.com/apttesting.datad0g.com/datadog-agent/pipeline-161584503-a7/pool/d/da/${deb}" \
+        "https://apt.datad0g.com/pool/d/da/datadog-agent-dbg_7.88.0~devel.git.182.34beb40.pipeline.157281651-1_amd64.deb" \
+        "https://s3.amazonaws.com/dd-agent-macostesting/ci/datadog-agent/pipeline-161584503-arm64/datadog-agent-7-latest.dmg"; do
+        echo "=== ${url}"
+        curl -sS -I -m 30 "${url}" | grep -iE '^(HTTP|server|x-cache|x-amz-cf-pop|content-length|x-amz-error|content-type)' || true
+        curl -sS -m 30 -r 0-300 "${url}" | head -c 300 | tr -c '[:print:]\n' '.'; echo
+      done
+      echo "=== egress"; curl -sS -m 10 https://checkip.amazonaws.com || true
