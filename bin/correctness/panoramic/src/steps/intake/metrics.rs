@@ -94,11 +94,10 @@ impl fmt::Display for NormalizedMetricContext {
 /// gauge between two SUTs boils down to comparing the last value seen for that gauge by both SUTs. We don't need to
 /// care about any prior values, as they would have been overwritten by the latest value.
 ///
-/// "Last" means the latest timestamp, not the latest arrival. Two points with the same timestamp can arrive in either
-/// order, because neither SUT orders its concurrent requests. So when several gauge values share the latest timestamp,
-/// we take the largest of them, and the result is the same in any arrival order. The largest value alone does not show
-/// a smaller value that one SUT drops, so the comparison also checks
-/// [`NormalizedMetric::gauge_points_at_latest_timestamp`].
+/// "Last" means the latest timestamp, not the latest arrival. Neither SUT orders its concurrent requests, so points with
+/// the same timestamp can arrive in either order. When several gauge values share the latest timestamp, normalization
+/// takes the largest value. The result does not depend on arrival order. The largest value does not show a change in
+/// the other values, so the comparison also checks [`NormalizedMetric::gauge_values_at_latest_timestamp`].
 ///
 /// We apply a similar approach for counters/rates/sketches (they're aggregations, so we just aggregate further) and
 /// this leaves us with a single value, regardless of metric type, that represents the latest view of the metric after a
@@ -157,16 +156,22 @@ impl NormalizedMetric {
         &self.value
     }
 
-    /// Returns the number of gauge values at the latest timestamp, or `None` if the metric is not a gauge.
+    /// Returns the gauge values at the latest timestamp in ascending order, or `None` if the metric is not a gauge.
     ///
-    /// The normalized value of a gauge keeps only the largest of these values. So if one side drops a smaller value at
-    /// the latest timestamp, the normalized values still match, and only this number shows the difference.
-    pub fn gauge_points_at_latest_timestamp(&self) -> Option<usize> {
-        if !matches!(self.value, MetricValue::Gauge { .. }) {
-            return None;
-        }
+    /// The normalized value of a gauge keeps only the largest of these values. If one side drops or changes a smaller
+    /// value at the latest timestamp, the normalized values still match. These values show the difference. Their order
+    /// does not depend on arrival order.
+    pub fn gauge_values_at_latest_timestamp(&self) -> Option<Vec<f64>> {
         let (latest, _) = self.raw_values.last()?;
-        Some(self.raw_values.iter().rev().take_while(|(ts, _)| ts == latest).count())
+        let mut values = Vec::new();
+        for (_, value) in self.raw_values.iter().rev().take_while(|(ts, _)| ts == latest) {
+            match value {
+                MetricValue::Gauge { value } => values.push(*value),
+                _ => return None,
+            }
+        }
+        values.sort_by(f64::total_cmp);
+        Some(values)
     }
 }
 
