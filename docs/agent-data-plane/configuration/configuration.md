@@ -1232,8 +1232,9 @@ ADP logs the OTLP metrics, logs, and traces it receives natively, at the level t
 The output stays off unless you set the key, and values are matched ignoring case. An unrecognized value
 leaves the output off and logs a warning. A configured `otlp_config.debug` section with no `verbosity`
 doesn't turn it on in ADP. ADP writes the output to its log at the `info` level, so a higher log level hides it.
-The format of the lines is ADP's own. `detailed` prints trace and span IDs as lists of numbers. Support is
-partial because of this format, and because ADP doesn't read the section's other settings, such as log sampling.
+The format of the lines is ADP's own. `detailed` prints trace and span IDs as hex, and prints a byte value as
+hex, or as its size when it's longer than 64 bytes. Support is partial because of this format, and because ADP
+doesn't read the section's other settings, such as log sampling.
 ADP doesn't honor this key for an OTLP signal that it proxies to the core Agent, because it doesn't decode that
 signal. Issue #3281 tracks this.
 
