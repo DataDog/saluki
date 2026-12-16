@@ -869,3 +869,42 @@ fn indexed_path_access_calls_get() {
         "get should be called for path with indexes and return 12345"
     );
 }
+
+// ============================================================================
+// Expression kind
+// ============================================================================
+
+#[test]
+fn expression_kind_tells_a_statement_from_a_condition_and_a_math_expression() {
+    use crate::ExpressionKind::{BooleanExpression, EditorStatement, MathExpression};
+
+    let mut editors = CallbackMap::new();
+    editors.insert("set".to_string(), Arc::new(|_| Ok(Value::Nil)));
+    let converters = CallbackMap::new();
+    let enums = EnumMap::new();
+    let path_resolvers = empty_path_resolver_map();
+
+    let cases = [
+        ("set(1, 2)", EditorStatement),
+        ("set(1, 2) where 1 == 1", EditorStatement),
+        ("true", BooleanExpression),
+        ("1 == 1", BooleanExpression),
+        ("[1] == [1]", BooleanExpression),
+        ("not (1 == 1 or 2 == 2) and true", BooleanExpression),
+        ("1 + 2", MathExpression),
+        ("5", MathExpression),
+        (r#""text""#, MathExpression),
+        ("[1, 2]", MathExpression),
+        ("[1, 2, ]", MathExpression),
+        (r#"["a", "b"]"#, MathExpression),
+    ];
+    for (expression, expected) in cases {
+        let parser = Parser::<UnitFamily>::new(&editors, &converters, &enums, &path_resolvers, expression);
+        assert!(parser.is_error().is_ok(), "`{expression}` must parse");
+        assert_eq!(parser.expression_kind(), Some(expected), "`{expression}`");
+    }
+
+    let parser = parse_with_empty_maps("1 < < 2");
+    assert!(parser.is_error().is_err());
+    assert_eq!(parser.expression_kind(), None, "a parse error has no kind");
+}

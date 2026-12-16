@@ -673,6 +673,17 @@ fn unknown_fields_and_trailing_bytes_are_skipped() {
 }
 
 #[test]
+fn unknown_field_nesting_is_bounded() {
+    // The trace-agent allows a nesting depth of 100,000 here. See `docs/development/agent-differences.md`.
+    let mut nested = V::Int(0);
+    for _ in 0..70 {
+        nested = V::Arr(vec![nested]);
+    }
+    let error = decode_err(vec![vec![obj(vec![("unknown", nested), ("service", s("svc"))])]]);
+    assert!(matches!(error, DecodeError::DepthExceeded { max: 64 }), "{error:?}");
+}
+
+#[test]
 fn short_input_is_distinguishable() {
     let full = payload(vec![vec![obj(reference_span(REFERENCE_META, REFERENCE_METRICS, 1))]]);
     let cases: &[(&str, &[u8])] = &[

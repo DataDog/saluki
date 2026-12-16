@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Agent Data Plane no longer logs the warning ``Unhandled internal entity ID: internal://infra-tags-entity-id``
+    when it runs alongside Datadog Agent 7.86 or later. This entity holds the ``infra_mode`` tag of the Datadog Agent,
+    which the Datadog Agent keeps off metrics. Agent Data Plane now ignores the entity on purpose.

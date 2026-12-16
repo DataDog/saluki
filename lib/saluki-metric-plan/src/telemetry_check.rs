@@ -30,15 +30,25 @@ pub struct TelemetryContract {
 
     /// Representative metric names that must not be dropped or renamed unexpectedly.
     pub expected_series: Vec<String>,
+
+    /// Optional logical source stream name to scope this contract to. When `None`, probes are seeded at every source.
+    pub source_stream: Option<String>,
 }
 
 impl TelemetryContract {
-    /// Creates a new `TelemetryContract`.
+    /// Creates a new `TelemetryContract` evaluated across all source streams.
     pub fn new(contract_name: impl Into<String>, expected_series: Vec<String>) -> Self {
         Self {
             contract_name: contract_name.into(),
             expected_series,
+            source_stream: None,
         }
+    }
+
+    /// Scopes this contract so its probes are only seeded at the named [`Op::Source`] stream.
+    pub fn for_stream(mut self, stream: impl Into<String>) -> Self {
+        self.source_stream = Some(stream.into());
+        self
     }
 }
 
@@ -113,9 +123,12 @@ pub fn analyze_telemetry_contracts(
         };
 
         let probes: BTreeSet<(usize, String)> = match &node.op {
-            Op::Source { .. } => {
+            Op::Source { stream } => {
                 let mut initial = BTreeSet::new();
                 for (contract_idx, contract) in contracts.iter().enumerate() {
+                    if contract.source_stream.as_deref().is_some_and(|s| s != stream) {
+                        continue;
+                    }
                     for series in &contract.expected_series {
                         initial.insert((contract_idx, series.clone()));
                     }

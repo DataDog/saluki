@@ -38,6 +38,7 @@ mod parser;
 mod tests;
 
 // Re-export from submodules
+pub use parser::ExpressionKind;
 pub use parser::Field;
 pub use parser::IndexExpr;
 pub use parser::Parser;

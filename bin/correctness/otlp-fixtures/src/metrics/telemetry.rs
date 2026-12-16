@@ -75,8 +75,8 @@ fn second_fixture() -> Vec<u8> {
 /// - `drops.nonfinite` is a gauge of two points, a NaN and an infinity. ADP drops both, and counts `invalid_value` 2.
 /// - `drops.temporality` is a monotonic sum of `UNSPECIFIED_POINTS` points with an unspecified temporality. ADP drops
 ///   every point, and counts `unsupported_temporality` 5.
-/// - `drops.bad_lengths` is a delta histogram of three bucket counts and one bound. ADP drops its point, and counts
-///   `histogram_conversion` 1.
+/// - `drops.bad_lengths` is a delta histogram of three bucket counts and one bound. ADP drops its sketch, and counts
+///   `histogram_conversion` 1. ADP sends no aggregation metrics by default, so nothing of it reaches the intake.
 /// - `drops.sibling` is a gauge of the value 1. ADP translates it, so the intake shows that the request got through the
 ///   translator.
 fn drops_fixture() -> Vec<u8> {

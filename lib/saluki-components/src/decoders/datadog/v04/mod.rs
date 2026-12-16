@@ -53,7 +53,8 @@
 //! - Short input maps to [`DecodeError::ShortBytes`] wherever the trace-agent reports short input, including a
 //!   collection header that declares more entries than bytes remain.
 //!
-//! Unknown fields are skipped with a nesting limit of 64, where the trace-agent allows 100,000.
+//! Unknown fields are skipped with a nesting limit of 64, where the trace-agent allows 100,000. See
+//! `docs/development/agent-differences.md`.
 //!
 //! # Performance
 //!

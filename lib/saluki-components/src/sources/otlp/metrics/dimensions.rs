@@ -1,10 +1,7 @@
 //! OTLP metric dimensions.
 
 use otlp_protos::opentelemetry::proto::common::v1 as otlp_common;
-use saluki_core::data_model::{
-    event::metric::context::{hash_context_with_host, ContextKey},
-    tags::{SharedTagSet, Tag, TagSet},
-};
+use saluki_core::data_model::tags::{SharedTagSet, Tag, TagSet};
 use stringtheory::MetaString;
 
 use super::internal::utils::format_key_value_tag;
@@ -116,16 +113,6 @@ impl Dimensions {
         // Join with a null character separator.
         dimensions.join("\0")
     }
-
-    /// Creates a compact context key for the dimension set.
-    ///
-    /// The host remains a distinct scalar dimension, while the origin ID is hashed as an origin tag.
-    pub fn context_key(&self) -> ContextKey {
-        let (context_key, _) =
-            hash_context_with_host(&self.name, self.host.as_deref(), &self.tags, self.origin_id.as_deref());
-
-        context_key
-    }
 }
 
 #[cfg(test)]
@@ -184,14 +171,6 @@ mod tests {
         let second = dims_with_tags("http.request.duration", &["env:prod", "service:web"]);
 
         assert_eq!(first.get_cache_key(), second.get_cache_key());
-    }
-
-    #[test]
-    fn context_key_is_independent_of_tag_order() {
-        let first = dims_with_tags("http.request.duration", &["service:web", "env:prod"]);
-        let second = dims_with_tags("http.request.duration", &["env:prod", "service:web"]);
-
-        assert_eq!(first.context_key(), second.context_key());
     }
 
     #[test]

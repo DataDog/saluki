@@ -3,7 +3,7 @@ description: >-
   The sums cover the reset and the order of the points of a cumulative series, the sums that a receiver reports as a
   gauge of their rate, the first value of a series that starts before or after the receiver, and delta and
   non-monotonic sums. A gauge, a summary and a histogram control the other types.
-  One sum differs in type, and the other sums are compared by value.
+  The intakes must hold the same type and value for every series.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -39,30 +39,16 @@ participants:
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they aggregated. The delivery checks take no count, and do not wait for the series of the Kafka
-  # and JVM names. Waiting slightly longer than an aggregation bucket, with the load running, lets the Agent and ADP flush
-  # every point that `compare` reads.
-  - {step: process_stable_for, on: load, duration: 32s}
-  # ADP sends the fixture's metrics itself, and does not proxy them to the Agent.
+  # Each intake holds everything once its side has sent no metrics for a few seconds. The delivery checks take no count,
+  # and do not wait for the series of the Kafka and JVM names. ADP sends the fixture's metrics itself, and does not
+  # proxy them to the Agent.
   - parallel:
-      # The known difference takes the gauge sum out of the comparison, so each side's value is checked here. The
-      # Agent counts the difference of the two points, and ADP reports its rate over the ten seconds between them.
-      - step: intake_has_metric
-        on: intake-agent
-        name: raymond.test.cumulative.as.gauge
-        metric_type: count
-        value: 30
-        timeout: 1m
-      - step: intake_has_metric
-        on: intake-adp
-        name: raymond.test.cumulative.as.gauge
-        metric_type: gauge
-        value: 3
-        timeout: 1m
+      - {step: intake_settled, on: intake-adp, telemetry: otlp_metrics, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: otlp_metrics, sender: agent, timeout: 2m}
       - step: intake_from
         on: intake-adp
         telemetry: metrics
-        select: {name_prefix: "otlp.cumulative.monotonic"}
+        select: {name_prefix: "otlp.cumulative."}
         sender: adp
         timeout: 1m
       # Each side sends the probes itself. The steps have no count, because a receiver can split or merge the points of
@@ -87,9 +73,9 @@ procedure:
     # Each probe sets a total that fails if a receiver reports a point that it must drop, or drops a point that it
     # must report. The first point of a cumulative series reports nothing unless the series starts after the
     # receiver started, so a total is the sum of the differences, except for `first.future`.
-    # `otlp.cumulative.monotonic` counts the difference of its two points.
+    # `otlp.cumulative.monotonic` and `otlp.cumulative.second` count the difference of their two points.
     #
-    # The series are the 2 sums of the type gap, the 18 probes of the sums and gauges, the 14 sums that become a
+    # The series are the 2 plain sums, the 18 probes of the sums and gauges, the 14 sums that become a
     # gauge of their rate, the 5 series of the summary (`.count`, `.sum` and 3 quantiles), and the sketch of the
     # histogram: 2 + 18 + 14 + 5 + 1 = 40. The sum with an unspecified temporality has no series on either side, so
     # `compare` fails if only one side sends one.
@@ -97,7 +83,7 @@ procedure:
       min_series: 40
       series:
         - {name: otlp.cumulative.monotonic, metric_type: count, value: 15}
-        - {name: raymond.test.cumulative.as.gauge}
+        - {name: otlp.cumulative.second, metric_type: count, value: 30}
         # The differences 1, 2 and 4.
         - {name: otlpprobe.msum.cum.basic, metric_type: count, value: 7}
         # The fall to 4 is a reset. The differences are 8 and 16.
@@ -155,9 +141,3 @@ procedure:
         - {name: otlpprobe.msum.summary.quantile, metric_type: gauge, value: 31, tags: ["quantile:1.0"]}
         # The default mode sends the sketch of a delta histogram, and no `.count` or `.sum` series.
         - {name: otlpprobe.msum.histogram, metric_type: sketch}
-      known_differences:
-        - gap: gap/otlp-rate-as-gauge-test-name
-          issue: 3406
-          names: [raymond.test.cumulative.as.gauge]
-          difference: type
-          reason: ADP reports this sum as a gauge of its rate, and the Agent reports it as a count

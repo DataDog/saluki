@@ -45,19 +45,20 @@ procedure:
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   - {step: log_contains, on: control, process: comparison, pattern: Millstone finished sending, timeout: 1m}
   - {step: log_contains, on: control, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Both sides flush what they aggregated. The delivery check waits only for the control gauges at ADP, and `compare`
-  # reads the random load of both sides. Waiting slightly longer than an aggregation bucket, with the load running, lets
-  # the Agent and ADP flush the load.
-  - {step: process_stable_for, on: load, duration: 32s}
-  # ADP sends the control gauges itself, and does not proxy them to the Agent.
-  - step: intake_from
-    on: intake-adp
-    telemetry: metrics
-    select: {name_prefix: "otlpprobe.ctl."}
-    sender: adp
-    count: 3
-    timeout: 1m
-  # `compare` reads each intake once, so it runs only after the intake of ADP holds the control gauges.
+  # Both intakes hold everything once their side has sent no metrics for a while. `compare` reads the random load of
+  # both sides, which has no known names. ADP sends the control gauges and the load itself, and does not proxy them to
+  # the Agent.
+  - parallel:
+      - {step: intake_settled, on: intake-adp, telemetry: otlp_metrics, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: otlp_metrics, sender: agent, timeout: 2m}
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.ctl."}
+        sender: adp
+        count: 3
+        timeout: 1m
+  # `compare` reads each intake once, so it runs only after both intakes hold everything.
   - step: compare
     telemetry: metrics
     comparison: intake-adp

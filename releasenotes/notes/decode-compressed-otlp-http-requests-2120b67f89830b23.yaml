@@ -1,0 +1,9 @@
+fixes:
+  - |
+    Decode the body of an OTLP HTTP request that has a ``Content-Encoding``, as the OpenTelemetry Collector does.
+    Agent Data Plane decodes ``gzip``, ``zstd``, ``zlib``, ``deflate``, ``snappy``, ``x-snappy-framed``, and ``lz4``.
+    It refuses other encodings with status ``400``. Before, it ignored the header, so it refused a compressed body,
+    such as the ``gzip`` body that the Collector's ``otlphttp`` exporter sends by default.
+  - |
+    Apply ``otlp_config.receiver.protocols.http.max_request_body_size`` to the decoded body of an OTLP HTTP request,
+    too. Answer a body over the limit with status ``400`` instead of ``413``, as the OpenTelemetry Collector does.

@@ -1,0 +1,118 @@
+description: >-
+  ADP and the Agent each receive the same OTLP histograms over HTTP, as distributions, with the aggregations. A point
+  with bounds and no bucket counts is bucketless, and a point of an exponential histogram flagged with no recorded value
+  is skipped. Both sides agree on these. A point whose bucket counts and bounds have mismatched lengths differs on
+  purpose. The Agent fails the export of the whole batch that holds it, and retries it. ADP drops the sketch of the
+  point and keeps its aggregations and every other point. Each side is asserted against the numbers of the fixture, on
+  its own intake. The case has no `compare` step, because the two sides differ on purpose. See
+  docs/development/agent-differences.md#otlp-histogram-with-mismatched-bucket-arrays.
+timeout: 8m
+subject_os: [linux]
+
+participants:
+  adp:
+    type: agent-adp
+    subject: true
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      # ADP and the Agent read this. The endpoint is the harness's, not the default one. ADP handles OTLP metrics itself,
+      # because it proxies none of them to the Agent by default.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-adp.api}
+  # The Agent on its own, with the receiver that its default environment binds at `agent_otlp_http`.
+  agent:
+    type: agent
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-agent.api}
+  intake-adp: {type: datadog-intake}
+  intake-agent: {type: datadog-intake}
+  # The sender waits idle. The procedure runs millstone in it once the receivers of ADP and of the Agent listen.
+  sender:
+    image: saluki-images/correctness-tools:latest
+    command: [sleep, infinity]
+    files:
+      /etc/millstone/paired-adp.yaml: {from: millstone-paired-adp.yaml, template: true}
+      /etc/millstone/paired-agent.yaml: {from: millstone-paired-agent.yaml, template: true}
+      /etc/millstone/length-adp.yaml: {from: millstone-length-adp.yaml, template: true}
+      /etc/millstone/length-agent.yaml: {from: millstone-length-agent.yaml, template: true}
+    connect: {adp: adp.otlp_http, agent: agent.agent_otlp_http}
+
+procedure:
+  # ADP listens, and its Agent leaves OTLP to ADP. The independent Agent starts its own OTLP pipeline.
+  - parallel:
+      - step: log_contains
+        on: adp
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp.endpoints.otlp_http.port }}",tls_enabled:false | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: adp
+        process: agent
+        pattern: "Not starting the OTLP ingest pipeline because the data plane handles OTLP ingest"
+        timeout: 60s
+      - step: log_contains
+        on: agent
+        process: agent
+        pattern: "Everything is ready. Begin running and processing data."
+        timeout: 60s
+  # Both sides get the same paired request.
+  - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/paired-adp.yaml], timeout: 2m}
+  - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/paired-agent.yaml], timeout: 2m}
+  # Each side delivers the outputs of the paired request before the length request goes out, so the two requests
+  # cannot share a batch of the Agent. A step that reads sketches selects the sketch of a probe by its name, and does
+  # not count the series that share its prefix. The flagged point of `flagged_exp` adds nothing to its series.
+  - parallel:
+      # ADP sends the aggregations and the sketch of each probe.
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mhb.empty_counts"}, points: sketch, sender: adp, path: /api/beta/sketches, count: 1, timeout: 2m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mhb.flagged_exp"}, points: sketch, sender: adp, path: /api/beta/sketches, count: 1, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mhb.empty_counts.count, metric_type: count, value: 4, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mhb.empty_counts.sum, metric_type: count, value: 9, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mhb.empty_counts.min, metric_type: gauge, value: 1, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mhb.empty_counts.max, metric_type: gauge, value: 8, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mhb.flagged_exp.count, metric_type: count, value: 2, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mhb.flagged_exp.sum, metric_type: count, value: 3, timeout: 2m}
+      # The Agent sends the aggregations and the sketch of each probe.
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mhb.empty_counts"}, points: sketch, sender: agent, path: /api/beta/sketches, count: 1, timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mhb.flagged_exp"}, points: sketch, sender: agent, path: /api/beta/sketches, count: 1, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mhb.empty_counts.count, metric_type: count, value: 4, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mhb.empty_counts.sum, metric_type: count, value: 9, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mhb.empty_counts.min, metric_type: gauge, value: 1, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mhb.empty_counts.max, metric_type: gauge, value: 8, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mhb.flagged_exp.count, metric_type: count, value: 2, timeout: 2m}
+      - {step: intake_has_metric, on: intake-agent, name: otlpprobe.mhb.flagged_exp.sum, metric_type: count, value: 3, timeout: 2m}
+  # The length request goes last to each side. The Agent retries the failed batch for longer than the case runs, so
+  # no request follows it.
+  - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/length-adp.yaml], timeout: 2m}
+  - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/length-agent.yaml], timeout: 2m}
+  # ADP keeps the aggregations of `lenreq.bad` and drops only its sketch. The sketch of `lenreq.sibling` shows that ADP
+  # translated the rest of the request.
+  - parallel:
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.mhb.lenreq"}, points: sketch, sender: adp, path: /api/beta/sketches, count: 1, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mhb.lenreq.bad.count, metric_type: count, value: 3, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mhb.lenreq.bad.sum, metric_type: count, value: 12, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mhb.lenreq.sibling.count, metric_type: count, value: 7, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.mhb.lenreq.sibling.sum, metric_type: count, value: 30, timeout: 2m}
+  # The Agent sends nothing for the length request, and logs the error of the failed export. The ADP steps above
+  # show that the fixture produces the sketch, so this absence does not hold because the fixture failed.
+  - parallel:
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: "otlpprobe.mhb.lenreq"}, points: sketch, count: 0, settle: 15s, timeout: 2m}
+      - {step: log_contains, on: agent, process: agent, pattern: "has 2 bucket counts but 2 explicit bounds", timeout: 2m}
+  # Neither process crashes, and neither intake fails to decode a payload, which tells that failure apart from a drop
+  # of ADP.
+  - parallel:
+      - {step: process_stable_for, on: adp, duration: 10s}
+      - {step: process_stable_for, on: agent, duration: 10s}
+      - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: agent, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: intake-adp, pattern: "Failed to (parse|merge)", regex: true, during: 10s}
+      - {step: log_not_contains, on: intake-agent, pattern: "Failed to (parse|merge)", regex: true, during: 10s}
