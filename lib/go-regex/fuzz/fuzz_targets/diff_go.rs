@@ -15,7 +15,7 @@
 use std::ffi::c_char;
 use std::slice;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Once;
+use std::sync::{LazyLock, Once};
 
 use go_regex::{Error, ErrorKind, Regex};
 use go_regex_fuzz::FuzzCase;
@@ -32,6 +32,7 @@ extern "C" {
 
 static COMPARED: AtomicU64 = AtomicU64::new(0);
 static SKIPPED_UNICODE17_PROP: AtomicU64 = AtomicU64::new(0);
+static SKIPPED_UNICODE17_TEXT: AtomicU64 = AtomicU64::new(0);
 static SKIPPED_RESOURCE_LIMIT: AtomicU64 = AtomicU64::new(0);
 static REGISTER_STATS: Once = Once::new();
 
@@ -42,9 +43,11 @@ extern "C" fn print_final_stats() {
 fn print_stats(label: &str) {
     let compared = COMPARED.load(Ordering::Relaxed);
     let skipped_u17 = SKIPPED_UNICODE17_PROP.load(Ordering::Relaxed);
+    let skipped_u17_text = SKIPPED_UNICODE17_TEXT.load(Ordering::Relaxed);
     let skipped_limit = SKIPPED_RESOURCE_LIMIT.load(Ordering::Relaxed);
     eprintln!(
-        "diff_go [{label}]: compared={compared} skipped_unicode17_prop={skipped_u17} skipped_resource_limit={skipped_limit}"
+        "diff_go [{label}]: compared={compared} skipped_unicode17_prop={skipped_u17} \
+         skipped_unicode17_text={skipped_u17_text} skipped_resource_limit={skipped_limit}"
     );
 }
 
@@ -59,6 +62,7 @@ fn record_and_maybe_report(counter: &AtomicU64) {
     counter.fetch_add(1, Ordering::Relaxed);
     let total = COMPARED.load(Ordering::Relaxed)
         + SKIPPED_UNICODE17_PROP.load(Ordering::Relaxed)
+        + SKIPPED_UNICODE17_TEXT.load(Ordering::Relaxed)
         + SKIPPED_RESOURCE_LIMIT.load(Ordering::Relaxed);
     if total.is_multiple_of(100_000) {
         print_stats("progress");
@@ -184,6 +188,17 @@ fn is_unicode_17_property_error(pattern: &str, err: &Error) -> bool {
     matches!(&canonical[..len], b"beriaerfe" | b"sidetic" | b"taiyo" | b"tolongsiki")
 }
 
+/// Matches the code points that `regex-syntax 0.8.12` (Unicode 16.0) leaves unassigned.
+///
+/// Go 1.27+ uses Unicode 17.0, which assigns some of these code points. Classes such as `\pL` and case folding can match
+/// them in Go but not in `go_regex`.
+static UNICODE_16_UNASSIGNED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Cn}").expect(r"`\p{Cn}` compiles"));
+
+/// Returns true when `pattern` or `input` contains a code point that Unicode 16.0 leaves unassigned.
+fn has_unicode_16_unassigned(pattern: &str, input: &str) -> bool {
+    UNICODE_16_UNASSIGNED.is_match(pattern) || UNICODE_16_UNASSIGNED.is_match(input)
+}
+
 /// Returns true only when `err` corresponds to a documented `Limits` boundary.
 fn is_documented_resource_limit(err: &Error) -> bool {
     if err.kind() != ErrorKind::ResourceLimit {
@@ -260,6 +275,11 @@ fuzz_target!(|case: FuzzCase| {
                 "subexp_names mismatch for pattern {:?}",
                 case.pattern
             );
+
+            if has_unicode_16_unassigned(&case.pattern, &case.input) {
+                record_and_maybe_report(&SKIPPED_UNICODE17_TEXT);
+                return;
+            }
 
             let rust_matches: Vec<Vec<i32>> = re
                 .captures_iter(&case.input)
