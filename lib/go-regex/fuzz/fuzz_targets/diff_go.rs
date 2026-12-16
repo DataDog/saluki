@@ -34,6 +34,8 @@ static COMPARED: AtomicU64 = AtomicU64::new(0);
 static SKIPPED_UNICODE17_PROP: AtomicU64 = AtomicU64::new(0);
 static SKIPPED_UNICODE17_TEXT: AtomicU64 = AtomicU64::new(0);
 static SKIPPED_SURROGATE_GAP: AtomicU64 = AtomicU64::new(0);
+// Counts the compared cases whose `is_match` comparison was skipped. These cases also count in `COMPARED`.
+static SKIPPED_IS_MATCH_NOT_WORD_BOUNDARY: AtomicU64 = AtomicU64::new(0);
 static SKIPPED_RESOURCE_LIMIT: AtomicU64 = AtomicU64::new(0);
 static REGISTER_STATS: Once = Once::new();
 
@@ -46,10 +48,12 @@ fn print_stats(label: &str) {
     let skipped_u17 = SKIPPED_UNICODE17_PROP.load(Ordering::Relaxed);
     let skipped_u17_text = SKIPPED_UNICODE17_TEXT.load(Ordering::Relaxed);
     let skipped_gap = SKIPPED_SURROGATE_GAP.load(Ordering::Relaxed);
+    let skipped_is_match = SKIPPED_IS_MATCH_NOT_WORD_BOUNDARY.load(Ordering::Relaxed);
     let skipped_limit = SKIPPED_RESOURCE_LIMIT.load(Ordering::Relaxed);
     eprintln!(
         "diff_go [{label}]: compared={compared} skipped_unicode17_prop={skipped_u17} \
          skipped_unicode17_text={skipped_u17_text} skipped_surrogate_gap={skipped_gap} \
+         skipped_is_match_not_word_boundary={skipped_is_match} \
          skipped_resource_limit={skipped_limit}"
     );
 }
@@ -211,6 +215,16 @@ fn has_surrogate_gap_neighbor(input: &str) -> bool {
     input.contains(['\u{D7FF}', '\u{E000}'])
 }
 
+/// Returns true when `pattern` contains Go's `\B`.
+///
+/// `go_regex` emits Go's `\B` as `(?-u:\B)`. A bug in the `regex` crate makes `is_match` return false when an empty
+/// `(?-u:\B)` match splits a multi-byte character before a real match ends, although `find` finds that match. Go
+/// correctly reports a match. The bug doesn't affect matches, captures, or replacements, so only the `is_match`
+/// comparison skips these patterns. Remove this skip when <https://github.com/rust-lang/regex/issues/1425> is fixed.
+fn has_not_word_boundary(pattern: &str) -> bool {
+    pattern.contains(r"\B")
+}
+
 /// Returns true only when `err` corresponds to a documented `Limits` boundary.
 fn is_documented_resource_limit(err: &Error) -> bool {
     if err.kind() != ErrorKind::ResourceLimit {
@@ -322,6 +336,18 @@ fuzz_target!(|case: FuzzCase| {
                 "MATCH MISMATCH for pattern={:?} input={:?}",
                 case.pattern, case.input
             );
+
+            if has_not_word_boundary(&case.pattern) {
+                SKIPPED_IS_MATCH_NOT_WORD_BOUNDARY.fetch_add(1, Ordering::Relaxed);
+            } else {
+                assert_eq!(
+                    re.is_match(&case.input),
+                    !go_matches.is_empty(),
+                    "IS_MATCH MISMATCH for pattern={:?} input={:?}",
+                    case.pattern,
+                    case.input
+                );
+            }
 
             let rust_replaced = re.replace_all(&case.input, &case.replacement);
             assert_eq!(
