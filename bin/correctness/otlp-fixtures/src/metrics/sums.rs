@@ -314,14 +314,12 @@ pub fn sums_probes() -> Vec<ResourceMetrics> {
     resources
 }
 
-/// The two sums of the case that compares the types of cumulative sums: the resource `service.name: otlp-test`, with
-/// ten seconds between the two points of each sum.
+/// The two plain sums of the cumulative monotonic sums case: the resource `service.name: otlp-test`,
+/// with ten seconds between the two points of each sum.
 ///
-/// The Agent reports `raymond.test.cumulative.as.gauge` as a count of the difference, 30. ADP reports it as a gauge of
-/// the rate, 3, because its list of sums to report as a gauge of their rate has a name that the Agent's list does not.
-/// Both receivers report `otlp.cumulative.monotonic` as the count 15. The points are one second and eleven seconds
-/// after the epoch, and have no start time.
-fn type_gap_sums() -> ResourceMetrics {
+/// Both receivers report each sum as a count of the difference of its points, 15 and 30. The points are one second and
+/// eleven seconds after the epoch, and have no start time.
+fn plain_sums() -> ResourceMetrics {
     let sum = |name, first, second| {
         monotonic_sum(
             name,
@@ -337,14 +335,14 @@ fn type_gap_sums() -> ResourceMetrics {
         None,
         vec![
             sum("otlp.cumulative.monotonic", 10.0, 25.0),
-            sum("raymond.test.cumulative.as.gauge", 100.0, 130.0),
+            sum("otlp.cumulative.second", 100.0, 130.0),
         ],
     )
 }
 
-/// One request with the two sums of `type_gap_sums` and the probes of `sums_probes`.
+/// One request with the two sums of `plain_sums` and the probes of `sums_probes`.
 pub fn cumulative_monotonic_fixture() -> Vec<u8> {
-    let mut resources = vec![type_gap_sums()];
+    let mut resources = vec![plain_sums()];
     resources.extend(sums_probes());
     request(resources)
 }
@@ -510,7 +508,7 @@ mod tests {
             assert!(
                 probe_name.starts_with("otlpprobe.msum.")
                     || RATE_AS_GAUGE_NAMES.contains(&probe_name.as_str())
-                    || ["otlp.cumulative.monotonic", "raymond.test.cumulative.as.gauge"].contains(&probe_name.as_str()),
+                    || ["otlp.cumulative.monotonic", "otlp.cumulative.second"].contains(&probe_name.as_str()),
                 "{probe_name} is not a name of the corpus"
             );
         }
@@ -636,12 +634,11 @@ mod tests {
     }
 
     #[test]
-    fn the_rate_as_gauge_probes_are_cumulative_monotonic_sums_that_rise_and_not_the_raymond_name() {
+    fn the_rate_as_gauge_probes_are_cumulative_monotonic_sums_that_rise() {
         let mut names = RATE_AS_GAUGE_NAMES.to_vec();
         names.sort();
         names.dedup();
         assert_eq!(names.len(), RATE_AS_GAUGE_NAMES.len());
-        assert!(!names.contains(&"raymond.test.cumulative.as.gauge"));
 
         for rate_name in RATE_AS_GAUGE_NAMES {
             let sum = sum_of(rate_name);

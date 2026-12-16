@@ -72,6 +72,11 @@ pub fn is_ecs_fargate() -> bool {
     is_env_var_present("ECS_FARGATE") || get_env_var_or_empty("AWS_EXECUTION_ENV") == "AWS_ECS_FARGATE"
 }
 
+/// Returns whether the process runs in an Amazon ECS Managed Instances environment.
+pub fn is_ecs_managed_instances() -> bool {
+    get_env_var_or_empty("AWS_EXECUTION_ENV") == "AWS_ECS_MANAGED_INSTANCES"
+}
+
 /// Returns whether the process runs in a Kubernetes cluster.
 ///
 /// Kubernetes injects `KUBERNETES_SERVICE_PORT` into each container. `KUBERNETES` is the variable that Datadog

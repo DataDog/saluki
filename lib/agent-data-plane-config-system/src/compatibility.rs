@@ -454,7 +454,7 @@ mod tests {
 
 /// Captures the tracing events that a closure emits, with each event's target, level, and fields.
 #[cfg(test)]
-mod log_capture {
+pub(crate) mod log_capture {
     use std::collections::HashMap;
     use std::fmt;
     use std::sync::{Arc, Mutex};
@@ -465,10 +465,10 @@ mod log_capture {
 
     /// One captured event. Each field value is its `Display` form, or its `Debug` form when the field
     /// has no `Display` form.
-    pub(super) struct CapturedEvent {
-        pub(super) target: String,
-        pub(super) level: Level,
-        pub(super) fields: HashMap<String, String>,
+    pub(crate) struct CapturedEvent {
+        pub(crate) target: String,
+        pub(crate) level: Level,
+        pub(crate) fields: HashMap<String, String>,
     }
 
     #[derive(Clone, Default)]
@@ -500,7 +500,7 @@ mod log_capture {
     }
 
     /// Runs `f` with a subscriber that captures every event, and returns `f`'s result and the events.
-    pub(super) fn capture<T>(f: impl FnOnce() -> T) -> (T, Vec<CapturedEvent>) {
+    pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, Vec<CapturedEvent>) {
         let layer = CaptureLayer::default();
         let subscriber = tracing_subscriber::registry().with(layer.clone());
         let result = tracing::subscriber::with_default(subscriber, f);

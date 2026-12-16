@@ -152,8 +152,13 @@ That's by design.
 
 <!-- review:telemetry -->
 - `agent-data-plane` adds the `data_plane.` prefix to internal metric names at bootstrap, through
-  `AppBootstrapper::with_metrics_prefix`. Flag a metric that code registers with the prefix in its name. Remap rules
-  match the prefixed name, which is correct.
+  `AppBootstrapper::with_metrics_prefix`. Flag a metric that code registers with the prefix in its name. Code that
+  finds a metric in the registry, such as a remap rule or a status section, uses the prefixed name, which is correct.
+  It makes the name with the `internal_metric_name!` macro. Flag a hand-written `data_plane.` name.
+- Metrics and service checks that `agent-data-plane` puts directly into its data pipelines, such as the liveness
+  signals, don't get a prefix. Their names start with `datadog.agent.data_plane.`, and code makes them with the
+  `data_plane_telemetry_name!` macro. Flag a hand-written full name, in tests too, and flag the retired `adp.` and
+  `datadog.agent_data_plane.` prefixes. The tests in `telemetry_names.rs` pin what the macros expand to.
 - A metric measures what its name says, in that unit, and its type fits. A counter of events doesn't count payloads.
 - Components emit the standard `component_*_total` metrics with a tag for the cause, such as
   `component_events_dropped_total` with `drop_reason`. Flag a component-specific name for the same thing.

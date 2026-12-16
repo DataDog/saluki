@@ -36,6 +36,9 @@ const EXIT_POLL: Duration = Duration::from_millis(250);
 /// How long [`Handle::wait_for_exit`] gives each read of an exit record.
 pub(crate) const RECORD_READ_TIME: Duration = Duration::from_secs(5);
 
+/// The most of a command's standard output or error that [`quoted`] keeps: the last bytes of each.
+const MAX_QUOTED_OUTPUT_BYTES: usize = 4096;
+
 /// Why a handle operation failed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum HandleError {
@@ -59,6 +62,31 @@ pub(crate) struct Exited {
     pub(crate) code: i64,
     pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: Vec<u8>,
+}
+
+impl Exited {
+    /// `message`, then what the command wrote to each stream, as [`quoted`] gives it. An empty stream is left out.
+    pub(crate) fn with_output(&self, mut message: String) -> String {
+        for (label, output) in [("standard output", &self.stdout), ("standard error", &self.stderr)] {
+            let output = quoted(output);
+            if !output.is_empty() {
+                message.push_str(&format!("\n{}:\n{}", label, output));
+            }
+        }
+        message
+    }
+}
+
+/// The last [`MAX_QUOTED_OUTPUT_BYTES`] of `output`, trimmed. When it drops the start of `output`, a note that says how
+/// many bytes it dropped comes first.
+pub(crate) fn quoted(output: &[u8]) -> String {
+    let dropped = output.len().saturating_sub(MAX_QUOTED_OUTPUT_BYTES);
+    let tail = String::from_utf8_lossy(&output[dropped..]).trim().to_string();
+    if dropped == 0 || tail.is_empty() {
+        tail
+    } else {
+        format!("[the first {} bytes are not shown]\n{}", dropped, tail)
+    }
 }
 
 /// An HTTP request as [`Handle::http_request`] sends it.
@@ -696,6 +724,47 @@ procedure: []
         let registry = Registry::default();
         let case = case::load(&dir, &registry).unwrap();
         plan(&case, Os::Linux, &registry, &BTreeMap::new()).unwrap()
+    }
+
+    #[test]
+    fn quoted_output_keeps_the_end_and_says_how_much_it_drops() {
+        assert_eq!(quoted(b"  short  \n"), "short");
+        assert_eq!(quoted(b" \n "), "");
+
+        // The start of the output is cut, and its end, where a command writes its error, is kept.
+        let long = [
+            vec![b'a'; 11],
+            vec![b'b'; MAX_QUOTED_OUTPUT_BYTES - 6],
+            b"error\n".to_vec(),
+        ]
+        .concat();
+        let shown = quoted(&long);
+        let (note, kept) = shown.split_once('\n').unwrap();
+        assert_eq!(note, "[the first 11 bytes are not shown]");
+        assert_eq!(kept.len(), MAX_QUOTED_OUTPUT_BYTES - 1);
+        assert!(kept.starts_with('b') && kept.ends_with("berror"));
+    }
+
+    #[test]
+    fn with_output_labels_each_stream_that_is_not_empty() {
+        let exited = Exited {
+            code: 1,
+            stdout: b"progress\n".to_vec(),
+            stderr: Vec::new(),
+        };
+        assert_eq!(
+            exited.with_output("failed".to_string()),
+            "failed\nstandard output:\nprogress"
+        );
+
+        let exited = Exited {
+            stderr: b"error\n".to_vec(),
+            ..exited
+        };
+        assert_eq!(
+            exited.with_output("failed".to_string()),
+            "failed\nstandard output:\nprogress\nstandard error:\nerror"
+        );
     }
 
     #[tokio::test]

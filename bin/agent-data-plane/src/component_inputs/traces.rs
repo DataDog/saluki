@@ -14,9 +14,10 @@ use libdd_trace_obfuscation::{
 };
 use saluki_components::{
     config::{AgentEnv, ContainerTagsBuffer},
-    encoders::DatadogTraceConfiguration,
+    encoders::{ApmMode, DatadogTraceConfiguration},
     transforms::{
-        ApmStatsTransformConfiguration, ReplaceRule, TraceSamplerConfiguration, TraceTagReplacerConfiguration,
+        ApmStatsTransformConfiguration, ReplaceRule, ServiceRates, TraceSamplerConfiguration,
+        TraceTagReplacerConfiguration,
     },
 };
 use stringtheory::MetaString;
@@ -44,6 +45,10 @@ pub(crate) fn trace_configuration(
         rare_sampler_enabled: traces.enable_rare_sampler,
         remote_sampling,
         error_tracking_standalone: traces.error_tracking_standalone_enabled,
+        otel_gateway: traces.otel_gateway_mode,
+        apm_mode: traces.mode.map(|mode| match mode {
+            traces::ApmMode::Edge => ApmMode::Edge,
+        }),
         default_hostname: None,
         workload_provider: None,
         container_tags_buffer: None,
@@ -54,9 +59,10 @@ pub(crate) fn trace_configuration(
     }
 }
 
-/// Builds the trace sampler settings.
+/// Builds the trace sampler settings, without a default hostname.
 pub(crate) fn trace_sampler_configuration(
     traces: &traces::Domain, agent_env: AgentEnv, remote_sampling: TraceSamplingSubscription,
+    service_rates: ServiceRates,
 ) -> TraceSamplerConfiguration {
     TraceSamplerConfiguration {
         probabilistic_sampler_enabled: traces.probabilistic_sampler.enabled,
@@ -80,6 +86,8 @@ pub(crate) fn trace_sampler_configuration(
         analyzed_rate_by_service: traces.analyzed_rate_by_service.clone(),
         max_events_per_second: traces.max_events_per_second,
         remote_sampling,
+        service_rates,
+        default_hostname: None,
     }
 }
 
@@ -271,6 +279,8 @@ mod tests {
             max_catalog_entries: 11,
             features: vec![traces::ApmFeature::ProbabilisticSamplerFullTraceId],
             enable_rare_sampler: true,
+            otel_gateway_mode: true,
+            mode: Some(traces::ApmMode::Edge),
             rare_sampler: traces::RareSampler {
                 cardinality: 12,
                 cooldown: 5.5,
@@ -319,6 +329,8 @@ mod tests {
         assert_eq!(1.5, config.errors_per_second);
         assert!(config.rare_sampler_enabled);
         assert!(config.error_tracking_standalone);
+        assert!(config.otel_gateway);
+        assert_eq!(Some(ApmMode::Edge), config.apm_mode);
         assert_eq!(None, config.default_hostname);
         assert!(config.workload_provider.is_none());
         assert!(config.container_tags_buffer.is_none());
@@ -423,7 +435,12 @@ mod tests {
 
     #[test]
     fn trace_sampler_configuration_comes_from_resolved_configuration() {
-        let config = trace_sampler_configuration(&distinct_traces(), agent_env(), TraceSamplingSubscription::default());
+        let config = trace_sampler_configuration(
+            &distinct_traces(),
+            agent_env(),
+            TraceSamplingSubscription::default(),
+            ServiceRates::default(),
+        );
 
         assert!(config.probabilistic_sampler_enabled);
         assert_eq!(13, config.probabilistic_hash_seed);
@@ -461,7 +478,12 @@ mod tests {
             features: vec![traces::ApmFeature::TableNames],
             ..Default::default()
         };
-        let config = trace_sampler_configuration(&traces, agent_env(), TraceSamplingSubscription::default());
+        let config = trace_sampler_configuration(
+            &traces,
+            agent_env(),
+            TraceSamplingSubscription::default(),
+            ServiceRates::default(),
+        );
 
         assert!(!config.probabilistic_full_trace_id);
     }

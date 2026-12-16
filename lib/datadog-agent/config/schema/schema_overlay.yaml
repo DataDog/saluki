@@ -325,6 +325,8 @@ inventory:
         with the Agent's V1 logic.
       - `disable_receive_resource_spans_v2` converts OTLP spans the way the Agent's V1 receive path
         does.
+      - `disable_otlp_container_tags_v2` keeps container-tag attributes on OTLP spans and uses
+        `k8s.pod.uid` when `container.id` is absent or empty. It affects only the V2 receive path.
       - `disable_otel_scope_convention` stops emitting the `otel.scope.*` tags on OTLP spans.
       - `429`: with the experimental native trace intake
         (`data_plane.experimental.apm.native_trace_intake`), a payload that waits longer than
@@ -447,6 +449,11 @@ inventory:
     support: full
     pipelines: [traces]
     description: "Deprecated alias for target_traces_per_second"
+
+  apm_config.mode:
+    support: full
+    pipelines: [traces]
+    description: "Tag trace payloads with the APM mode"
 
   apm_config.obfuscation.credit_cards.enabled:
     support: full
@@ -1667,6 +1674,16 @@ inventory:
       workers. Connection-oriented listeners continue to use one decoder per connection.
     issue: "#2079"
 
+  ecs_deployment_mode:
+    support: partial
+    pipelines: [dogstatsd, otlp, traces]
+    description: "ECS Managed Instances sidecar mode"
+    documentation: |-
+      In an ECS Managed Instances sidecar, ADP adds the configured `tags` and `extra_tags` to
+      DogStatsD data and OTLP metrics, as the core Agent does. ADP doesn't set the
+      `ecs_managed_instances` origin on traces, which the trace-agent does.
+    issue: "#2398"
+
   eks_fargate:
     support: full
     pipelines: [dogstatsd, otlp]
@@ -2085,18 +2102,35 @@ inventory:
     documentation: |-
       The core Agent uses `forwarder_stop_timeout` as the shutdown grace period for the forwarder.
 
-      ADP uses `forwarder_stop_timeout` together with `aggregator_stop_timeout` to configure its
-      topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
+      ADP uses `forwarder_stop_timeout` as the delivery grace of each endpoint of its Datadog
+      forwarders. It starts when the endpoint's input closes. During the grace, the endpoint sends
+      only payloads that wait for a first attempt, such as the final metrics flush. It does not retry
+      failed payloads, and it does not wait for a backoff. When the grace elapses, the endpoint
+      cancels its requests in flight and keeps their payloads in its retry queue. The retry queue is
+      then persisted to disk if disk storage is enabled, unless the topology-wide timeout halts the
+      forwarder first. A value of `0` gives no grace.
+
+      ADP also uses `forwarder_stop_timeout` together with `aggregator_stop_timeout` to configure
+      its topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
       `data_plane.stop_timeout` to override the combined timeout directly.
 
-      Support is partial because ADP does not apply this timeout only to a forwarder component. It
-      bounds graceful shutdown for the full Saluki topology.
+      Support is partial because this timeout also bounds graceful shutdown for the full Saluki
+      topology.
     issue: "#1754"
 
   forwarder_stop_wait_for_inflight:
     support: full
     pipelines: [cross_cutting]
     description: "Wait for in-flight forwarder requests"
+    documentation: |-
+      When `true`, requests in flight when the forwarder's input closes can finish within the
+      `forwarder_stop_timeout` delivery grace. When `false`, ADP cancels them at once and keeps their
+      payloads in the retry queue. With a `forwarder_stop_timeout` of `0`, ADP cancels them at once
+      in both cases.
+
+      Unless this key is set, ADP uses `true`, while the core Agent default is `false`. With
+      `false`, the shutdown cancels a final flush that is already in flight. The core Agent
+      proposes the same default change in datadog-agent #59666.
 
   forwarder_storage_max_disk_ratio:
     support: full
@@ -2140,22 +2174,22 @@ inventory:
 
   histogram_aggregates:
     support: full
-    pipelines: [dogstatsd, checks]
+    pipelines: [dogstatsd, checks, traces]
     description: "Histogram aggregate statistics"
 
   histogram_copy_to_distribution:
     support: full
-    pipelines: [dogstatsd, checks]
+    pipelines: [dogstatsd, checks, traces]
     description: "Copy histograms to distributions"
 
   histogram_copy_to_distribution_prefix:
     support: full
-    pipelines: [dogstatsd, checks]
+    pipelines: [dogstatsd, checks, traces]
     description: "Prefix for hist-to-dist copies"
 
   histogram_percentiles:
     support: full
-    pipelines: [checks, dogstatsd]
+    pipelines: [checks, dogstatsd, traces]
     description: "Histogram percentile aggregates"
 
   hostname:
@@ -2224,18 +2258,12 @@ inventory:
     description: "Kubernetes node name for EKS Fargate static tags"
 
   log_enabled:
-    support: partial
+    support: full
     pipelines: [otlp]
     description: "Deprecated name for `logs_enabled`"
     documentation: |-
       The core Agent treats `log_enabled` as a deprecated spelling of `logs_enabled`: the logs agent
-      runs when either key is `true`, and the Agent logs a deprecation warning when `log_enabled` is
-      `true`. ADP reads it the same way, but doesn't log the warning.
-
-      Like the core Agent, ADP only accepts OTLP logs when the logs agent is enabled. ADP doesn't yet
-      apply the Agent's check that starts no OTLP receiver at all when `otlp_config.logs.enabled` is
-      `true` but the logs agent isn't enabled: ADP still serves OTLP metrics and traces then.
-    issue: "#2969"
+      runs when either key is `true`. ADP reads it the same way.
 
   log_file_max_rolls:
     support: full
@@ -2785,19 +2813,18 @@ inventory:
       does nothing with them.
 
       Like the Agent, ADP only reads the rules when `logs_enabled` (or its deprecated spelling
-      `log_enabled`) is `true`, and doesn't start when they're invalid. The rules can also be a
-      string that holds a JSON array of rules, and an empty string means no rules. ADP differs in
-      these ways:
+      `log_enabled`) is `true`. When ADP builds its logs pipeline, invalid rules stop startup; an
+      OTLP proxy-only topology doesn't build a logs pipeline. The rules can also be a string that
+      holds a JSON array of rules, and an empty string means no rules. Patterns and placeholders
+      follow Go's `regexp` syntax and expansion rules. ADP differs in these ways:
 
-      - Patterns use the Rust `regex` crate rather than Go's `regexp` package. Their dialects
-        differ: for example, `\w`, `\d`, `\s`, and `\b` match Unicode characters in ADP, and only
-        ASCII characters in the Agent. A pattern that only Go accepts stops ADP from starting.
       - ADP doesn't check the patterns of `multi_line` rules, since it doesn't apply them. The Agent
         doesn't start when one of them is invalid.
-      - Placeholders follow the `regex` crate's expansion rules, which differ from Go's for
-        unusual group references: `$01` and `${01}` refer to group 1 rather than expanding to
-        nothing, `${}` and `${ 1}` expand to nothing rather than being kept as they are, and `$é` is
-        kept as it is rather than expanding to nothing.
+      - Unicode property and case-folding tables come from the Rust `regex` crate rather than Go's
+        standard library.
+      - ADP limits the size of a pattern: its length to 1 MiB, its nesting depth to 250, where Go
+        allows 1000, and its compiled size to 10 MiB. A pattern that Go accepts can exceed these
+        limits, and then ADP doesn't start.
       - For OTLP logs, the Agent matches the rules against content that its JSON encoding escapes:
         `<` and `>`, for example, become `\u003c` and `\u003e`. ADP matches against the content as it
         is, so a pattern that relies on those escapes doesn't match in ADP.
@@ -3018,7 +3045,7 @@ inventory:
       logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
 
   logs_enabled:
-    support: partial
+    support: full
     pipelines: [otlp]
     description: "Enable the logs agent"
     documentation: |-
@@ -3027,10 +3054,8 @@ inventory:
       `otlp_config.logs.enabled` is `true` but the logs agent isn't enabled, the Agent logs an error
       and starts no OTLP receiver at all, so OTLP metrics and traces stop too.
 
-      Like the core Agent, ADP only accepts OTLP logs when the logs agent is enabled. It doesn't yet
-      apply the check that starts no OTLP receiver at all: ADP still serves OTLP metrics and traces
-      then.
-    issue: "#2969"
+      ADP applies the same check, in native and proxy mode: it logs the error and starts no OTLP
+      receiver, while its other pipelines keep running.
 
   metric_filterlist:
     support: full
@@ -3405,6 +3430,11 @@ inventory:
     pipelines: [dogstatsd]
     description: "Unified origin detection mode"
 
+  otelcollector.gateway.mode:
+    support: full
+    pipelines: [traces]
+    description: "Tag trace payloads as sent by an OTel gateway"
+
   otlp_config.debug.verbosity:
     support: partial
     pipelines: [otlp]
@@ -3420,8 +3450,9 @@ inventory:
       The output stays off unless you set the key, and values are matched ignoring case. An unrecognized value
       leaves the output off and logs a warning. A configured `otlp_config.debug` section with no `verbosity`
       doesn't turn it on in ADP. ADP writes the output to its log at the `info` level, so a higher log level hides it.
-      The format of the lines is ADP's own. `detailed` prints trace and span IDs as lists of numbers. Support is
-      partial because of this format, and because ADP doesn't read the section's other settings, such as log sampling.
+      The format of the lines is ADP's own. `detailed` prints trace and span IDs as hex, and prints a byte value as
+      hex, or as its size when it's longer than 64 bytes. Support is partial because of this format, and because ADP
+      doesn't read the section's other settings, such as log sampling.
       ADP doesn't honor this key for an OTLP signal that it proxies to the core Agent, because it doesn't decode that
       signal. Issue #3281 tracks this.
 
@@ -3483,19 +3514,17 @@ inventory:
       logs is revisited with OTLP signal gating (#2969).
 
   otlp_config.logs.enabled:
-    support: partial
+    support: full
     pipelines: [otlp]
     description: "Enable OTLP logs ingestion"
     documentation: |-
       The core Agent serves OTLP logs only when `otlp_config.logs.enabled` is `true`. Otherwise its
       OTLP receiver doesn't serve the logs service, so clients get gRPC `Unimplemented` or HTTP 404.
-      When it's `true` but `logs_enabled` isn't, the Agent logs an error and starts no OTLP
-      receiver at all.
+      When it's `true` but the logs agent isn't enabled (neither `logs_enabled` nor its deprecated
+      spelling `log_enabled` is `true`), the Agent logs an error and starts no OTLP receiver at all.
 
-      Like the core Agent, ADP serves OTLP logs only when `otlp_config.logs.enabled` and `logs_enabled`
-      are both `true`. ADP doesn't yet apply the Agent's check that starts no OTLP receiver at all when
-      `logs_enabled` isn't `true`: ADP still serves OTLP metrics and traces then.
-    issue: "#2969"
+      ADP applies the same check, in native and proxy mode: it logs the error and starts no OTLP
+      receiver, while its other pipelines keep running.
 
   otlp_config.logs.infra_attributes.tags_as_ddtags:
     support: full
@@ -3569,15 +3598,20 @@ inventory:
     description: "Emit OTLP histogram aggregation metrics."
 
   otlp_config.metrics.infra_attributes.as_tags:
-    support: none
-    severity: low
-    planned: true
-    issue: "#2559"
+    support: full
     pipelines: [otlp]
     description: "Promote infrastructure attributes to tags"
     documentation: |-
-      ADP always adds resolved workload and global tags to native OTLP metrics. It does not currently honor this
-      setting's control over custom tag promotion. In proxy mode, the downstream core Agent owns this processing.
+      Controls whether custom infrastructure tags become tags on OTLP metrics. ADP writes the entity and global tags
+      of each resource into its resource attributes. The default `false` keeps a custom tag, such as a Kubernetes
+      label that the tagger adds, as a resource attribute only, so it isn't a metric tag. When `true`, custom tags
+      also become metric tags. Unified service tags, Kubernetes Datadog tag keys, and keys with the
+      `datadog.container.tag.` prefix become metric tags in both cases.
+
+      When `otlp_config.metrics.resource_attributes_as_tags` is `true`, ADP logs a warning and turns this setting
+      off. Every resource attribute, including each custom tag, then becomes a metric tag.
+
+      ADP resolves these tags at the cardinality that `otlp_config.metrics.tag_cardinality` sets.
 
   otlp_config.metrics.instrumentation_scope_metadata_as_tags:
     support: full
@@ -3619,9 +3653,10 @@ inventory:
     pipelines: [otlp]
     description: "Tag cardinality for OTLP metric entity enrichment."
     documentation: |-
-      Controls the cardinality of entity and global tags added to OTLP metrics. The default `low` adds
-      low-cardinality workload tags. Set this to `orchestrator` or `high` only when the resulting additional metric
-      series are acceptable. Set it to `none` to disable entity and global tag enrichment.
+      Controls the cardinality of the entity and global tags that ADP adds to OTLP metrics. The default `low` adds
+      low-cardinality workload tags. Set this to `orchestrator` or `high` only when the additional metric series are
+      acceptable. The value `none` adds no entity or global tags. A metric from a detected container still gets the
+      `container_id` tag, so each container still has its own series.
 
   otlp_config.metrics.tags:
     support: full
@@ -3958,8 +3993,17 @@ inventory:
       Setting `write_buffer_size` has no effect in ADP.
 
   otlp_config.receiver.protocols.http.compression_algorithms:
-    support: unknown
+    support: none
+    severity: low
+    planned: false
+    pipelines: [otlp]
     description: "HTTP compression algorithms"
+    documentation: |-
+      The Datadog Agent uses `compression_algorithms` to choose which `Content-Encoding` values the
+      OTLP HTTP receiver decodes. When it is unset, the Agent decodes all of them: `gzip`, `zstd`,
+      `zlib`, `deflate`, `snappy`, `x-snappy-framed`, and `lz4`.
+
+      ADP always decodes this default set and ignores the setting.
 
   otlp_config.receiver.protocols.http.cors.allowed_headers:
     support: full
@@ -4553,6 +4597,36 @@ inventory:
       reports 0 briefly before its series is removed. This limit is separate from the DogStatsD source's
       per-origin processed-counter limit.
 
+  telemetry.offlinereporter.enabled:
+    support: partial
+    pipelines: [dogstatsd]
+    description: "Report DogStatsD offline time after a restart"
+    documentation: |-
+      When `telemetry.offlinereporter.enabled` is `true`, ADP reads the Unix time in
+      `<run_path>/agent_data_plane_heartbeat` at startup. When its DogStatsD listeners accept traffic, ADP sends
+      the time since that value, in seconds, as the gauge
+      `datadog.agent.data_plane.dogstatsd.offline_duration_seconds` with ADP's hostname. ADP then writes the
+      current time to the file, and again every `telemetry.offlinereporter.heartbeat_interval`. On the first run,
+      when no previous value exists, ADP sends nothing.
+
+      The core Agent writes its heartbeat from startup. ADP writes it only while DogStatsD accepts traffic, so a
+      restart that fails before the listeners start doesn't shorten the next report.
+
+      The core Agent does the same with `<run_path>/agent_heartbeat` and the gauge
+      `datadog.agent.dogstatsd.offline_duration_seconds`. ADP uses its own file and metric name, so the two
+      processes don't overwrite each other's heartbeat when they share `run_path`.
+
+      ADP reports nothing when `run_path` is unset, when DogStatsD is disabled, or when the previous value is
+      later than the current time.
+
+  telemetry.offlinereporter.heartbeat_interval:
+    support: full
+    pipelines: [dogstatsd]
+    description: "Heartbeat write interval for the offline reporter"
+    documentation: |-
+      ADP reads a Go duration, such as `5s`, or a bare integer count of nanoseconds, as the core Agent does. A
+      value that can't be read counts as zero. A zero interval turns the offline reporter off, with a warning.
+
   tls_handshake_timeout:
     support: full
     pipelines: [cross_cutting]
@@ -4980,7 +5054,6 @@ excluded:
   apm_config.max_catalog_services: "ignored in initial audit 2026-04-23"
   apm_config.max_connections: "ignored in initial audit 2026-04-23"
   apm_config.max_remote_traces_per_second: "ignored in initial audit 2026-04-23"
-  apm_config.mode: "ignored in initial audit 2026-04-23"
   apm_config.obfuscation.cache.enabled: "ignored in initial audit 2026-04-23"
   apm_config.obfuscation.cache.max_size: "ignored in initial audit 2026-04-23"
   apm_config.obfuscation.sql_exec_plan.keep_values: "ignored in initial audit 2026-04-23"
@@ -5455,7 +5528,6 @@ excluded:
   ecs_agent_container_name: "ignored in initial audit 2026-04-23"
   ecs_agent_url: "ignored in initial audit 2026-04-23"
   ecs_collect_resource_tags_ec2: "ignored in initial audit 2026-04-23"
-  ecs_deployment_mode: "ignored in initial audit 2026-04-23"
   ecs_metadata_retry_initial_interval: "ignored in initial audit 2026-04-23"
   ecs_metadata_retry_max_elapsed_time: "ignored in initial audit 2026-04-23"
   ecs_metadata_retry_timeout_factor: "ignored in initial audit 2026-04-23"
@@ -6171,7 +6243,6 @@ excluded:
   otelcollector.extension_url: "ignored in initial audit 2026-04-23"
   otelcollector.flare.timeout: "ignored in initial audit 2026-04-23"
   otelcollector.gateway.daemonset: "2026-11-05: ADP does not currently run or configure the embedded OpenTelemetry Collector (DDOT)."
-  otelcollector.gateway.mode: "ignored in initial audit 2026-04-23"
   otelcollector.installation_method: "ignored in initial audit 2026-04-23"
   otelcollector.opamp.endpoint: "2026-11-05: ADP does not currently run or configure the embedded OpenTelemetry Collector (DDOT)."
   otelcollector.opamp.reports_raw_config: "2026-11-05: ADP does not currently run or configure the embedded OpenTelemetry Collector (DDOT)."
@@ -6573,8 +6644,6 @@ excluded:
   tag_value_split_separator: "ignored in initial audit 2026-04-23"
   telemetry.checks: "ignored in initial audit 2026-04-23"
   telemetry.enabled: "ignored in second bulk edit 2026-05-06"
-  telemetry.offlinereporter.enabled: "2026-06-10 Agent lifecycle heartbeat/gap reporter (comp/offlinereporter); no ADP equivalent."
-  telemetry.offlinereporter.heartbeat_interval: "2026-06-10 Heartbeat write interval for offline reporter; same excluded subsystem."
   telemetry.python_memory: "ignored in initial audit 2026-04-23"
   trace_agent_host_socket_path: "ignored in initial audit 2026-04-23"
   tracemalloc_blacklist: "ignored in initial audit 2026-04-23"

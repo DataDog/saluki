@@ -42,6 +42,11 @@ impl Workspace {
     pub fn member(&self, name: &str) -> Result<PackageMetadata<'_>, guppy::Error> {
         self.graph.workspace().member_by_name(name)
     }
+
+    /// Returns every workspace member, sorted by path.
+    pub fn members(&self) -> impl Iterator<Item = PackageMetadata<'_>> {
+        self.graph.workspace().iter()
+    }
 }
 
 /// Dependency kinds included by [`Dependencies`], without feature or platform filtering.

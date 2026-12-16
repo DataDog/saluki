@@ -10,6 +10,8 @@
 //! The text of a request is written straight into one buffer, field by field. Nothing builds a line, or joins lines,
 //! before it reaches that buffer, so a request costs its output once and not once more per line and per join.
 
+mod detailed;
+
 use std::borrow::Cow;
 use std::fmt::{self, Display, Write as _};
 
@@ -20,6 +22,7 @@ use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value as AnyValue
 use otlp_protos::opentelemetry::proto::metrics::v1::{metric::Data as MetricData, Metric};
 use tracing::{enabled, info, Level};
 
+use self::detailed::{write_logs, write_metrics, write_traces};
 use super::logs::transform::derive_status;
 use crate::common::otlp::traces::transform::bytes_to_hex_lowercase;
 use crate::common::otlp::value::otlp_value_to_string;
@@ -99,7 +102,7 @@ impl OtlpDebugOutput {
         self.render_request(
             || summarize_metrics(request),
             |output| write_normal_metrics(output, request),
-            |output| write_detailed(output, request),
+            |output| write_metrics(output, request),
         )
     }
 
@@ -108,7 +111,7 @@ impl OtlpDebugOutput {
         self.render_request(
             || summarize_logs(request),
             |output| write_normal_logs(output, request),
-            |output| write_detailed(output, request),
+            |output| write_logs(output, request),
         )
     }
 
@@ -117,7 +120,7 @@ impl OtlpDebugOutput {
         self.render_request(
             || summarize_traces(request),
             |output| write_normal_traces(output, request),
-            |output| write_detailed(output, request),
+            |output| write_traces(output, request),
         )
     }
 
@@ -247,13 +250,6 @@ fn write_normal_traces(output: &mut String, request: &ExportTraceServiceRequest)
         line.attributes(&span.attributes)?;
     }
     Ok(())
-}
-
-/// Writes every field of a received request, through its `Debug` implementation.
-///
-/// Byte fields such as trace and span IDs print as lists of numbers rather than hex.
-fn write_detailed(output: &mut String, request: &impl fmt::Debug) -> fmt::Result {
-    write!(output, "\n{request:#?}")
 }
 
 /// One line of `normal` output, written field by field.
@@ -594,44 +590,27 @@ mod tests {
     }
 
     #[test]
-    fn detailed_traces_log_every_field_of_the_request_after_the_summary() {
-        let request = ExportTraceServiceRequest {
-            resource_spans: vec![ResourceSpans {
-                scope_spans: vec![ScopeSpans {
-                    spans: vec![Span {
-                        name: "query".to_string(),
-                        attributes: vec![string_attribute("peer.service", "db")],
-                        ..Default::default()
-                    }],
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }],
-        };
+    fn detailed_logs_the_summary_then_the_fields_of_each_resource() {
+        let detailed = output(OtlpDebugVerbosity::Detailed);
+        let cases = [
+            (
+                detailed.render_traces(&traces_request(&[1])),
+                "Traces: resource spans: 1, spans: 1\nresource_spans[0]:\n  resource: none\n",
+            ),
+            (
+                detailed.render_logs(&logs_request(&[1])),
+                "Logs: resource logs: 1, log records: 1\nresource_logs[0]:\n  resource: none\n",
+            ),
+            (
+                detailed.render_metrics(&metrics_request()),
+                "Metrics: resource metrics: 2, metrics: 3, data points: 5\nresource_metrics[0]:\n  resource: none\n",
+            ),
+        ];
 
-        let rendered = output(OtlpDebugVerbosity::Detailed)
-            .render_traces(&request)
-            .expect("detailed verbosity logs every request");
-
-        assert!(rendered.starts_with("Traces: resource spans: 1, spans: 1\n"));
-        assert!(rendered.contains("name: \"query\""));
-        assert!(rendered.contains("peer.service"));
-        assert!(rendered.contains("trace_id"));
-    }
-
-    #[test]
-    fn detailed_logs_and_metrics_log_every_field_after_the_summary() {
-        let logs = output(OtlpDebugVerbosity::Detailed)
-            .render_logs(&logs_request(&[1]))
-            .expect("detailed verbosity logs every request");
-        let metrics = output(OtlpDebugVerbosity::Detailed)
-            .render_metrics(&metrics_request())
-            .expect("detailed verbosity logs every request");
-
-        assert!(logs.starts_with("Logs: resource logs: 1, log records: 1\n"));
-        assert!(logs.contains("severity_number"));
-        assert!(metrics.starts_with("Metrics: resource metrics: 2, metrics: 3, data points: 5\n"));
-        assert!(metrics.contains("name: \"cpu.usage\""));
+        for (rendered, expected_start) in cases {
+            let rendered = rendered.expect("detailed verbosity logs every request");
+            assert!(rendered.starts_with(expected_start), "unexpected start of:\n{rendered}");
+        }
     }
 
     #[test]
@@ -664,17 +643,5 @@ mod tests {
             .unwrap();
 
         assert_eq!(rendered.lines().count(), 10_001);
-    }
-
-    #[test]
-    fn detailed_output_is_never_truncated() {
-        let mut request = traces_request(&[1]);
-        request.resource_spans[0].scope_spans[0].spans[0].trace_id = vec![7; 10_000];
-
-        let rendered = output(OtlpDebugVerbosity::Detailed).render_traces(&request).unwrap();
-
-        // Pretty-printing writes a line for each byte, and every one of them is there.
-        assert!(rendered.lines().filter(|line| line.trim() == "7,").count() >= 10_000);
-        assert!(rendered.ends_with('}'));
     }
 }

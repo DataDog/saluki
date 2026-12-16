@@ -56,7 +56,7 @@ apm_config:
       keep_values: [payment.kept]
     remove_stack_traces: true
 
-# Only the core agent reads this one. It adds a tag to the payload.
+# Both sides read this one. It adds the tag `_dd.otel.gateway` to the payload.
 otelcollector:
   gateway:
     mode: true

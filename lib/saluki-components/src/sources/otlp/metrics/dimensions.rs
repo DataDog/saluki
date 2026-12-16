@@ -1,13 +1,11 @@
 //! OTLP metric dimensions.
 
 use otlp_protos::opentelemetry::proto::common::v1 as otlp_common;
-use saluki_core::data_model::{
-    event::metric::context::{hash_context_with_host, ContextKey},
-    tags::{SharedTagSet, Tag, TagSet},
-};
+use saluki_core::data_model::tags::{SharedTagSet, Tag, TagSet};
 use stringtheory::MetaString;
 
 use super::internal::utils::format_key_value_tag;
+use crate::common::otlp::value::otlp_value_as_string;
 
 /// A helper struct for building the identity of a metric.
 #[derive(Clone, Debug, Default)]
@@ -53,6 +51,8 @@ impl Dimensions {
 
     /// Creates a new `Dimensions` with tags from an OTLP attribute map.
     ///
+    /// Every attribute value becomes a tag, as [`otlp_value_as_string`] renders it.
+    ///
     /// When `shadowing_resource_attributes` is `Some`, any data-point attribute whose key also
     /// appears in the resource attributes is skipped. This matches the Agent, where resource
     /// attributes overwrite colliding data-point attributes when they are added as tags.
@@ -71,18 +71,10 @@ impl Dimensions {
                 }
             }
 
-            if let Some(value) = kv.value.as_ref().and_then(|v| v.value.as_ref()) {
-                let v_str = match value {
-                    otlp_common::any_value::Value::StringValue(s) => s.clone(),
-                    otlp_common::any_value::Value::BoolValue(b) => b.to_string(),
-                    otlp_common::any_value::Value::IntValue(i) => i.to_string(),
-                    otlp_common::any_value::Value::DoubleValue(d) => d.to_string(),
-                    // Bytes, arrays, and key-value lists are not converted to tags.
-                    _ => continue,
-                };
-                // Empty values render as `n/a`, matching the Agent's `FormatKeyValueTag`.
-                tag_set.insert_tag(format_key_value_tag(&kv.key, &v_str));
-            }
+            let value = kv.value.as_ref().and_then(|v| v.value.as_ref());
+            // Every value type becomes a tag, written as the Agent's `pcommon.Value.AsString` writes it. Empty values,
+            // including unset ones, render as `n/a`, matching the Agent's `FormatKeyValueTag`.
+            tag_set.insert_tag(format_key_value_tag(&kv.key, &otlp_value_as_string(value)));
         }
 
         let mut tags = tag_set.into_shared();
@@ -116,23 +108,22 @@ impl Dimensions {
         // Join with a null character separator.
         dimensions.join("\0")
     }
-
-    /// Creates a compact context key for the dimension set.
-    ///
-    /// The host remains a distinct scalar dimension, while the origin ID is hashed as an origin tag.
-    pub fn context_key(&self) -> ContextKey {
-        let (context_key, _) =
-            hash_context_with_host(&self.name, self.host.as_deref(), &self.tags, self.origin_id.as_deref());
-
-        context_key
-    }
 }
 
 #[cfg(test)]
 mod tests {
+    use otlp_common::{any_value::Value, AnyValue, KeyValue};
+    use saluki_common::collections::FastHashSet;
     use saluki_core::data_model::tags::{Tag, TagSet};
 
     use super::*;
+
+    fn attr(key: &str, value: Value) -> KeyValue {
+        KeyValue {
+            key: key.to_string(),
+            value: Some(AnyValue { value: Some(value) }),
+        }
+    }
 
     fn dims_with_tags(name: &str, tags: &[&str]) -> Dimensions {
         let tag_set: TagSet = tags.iter().map(|t| Tag::from(*t)).collect();
@@ -187,14 +178,6 @@ mod tests {
     }
 
     #[test]
-    fn context_key_is_independent_of_tag_order() {
-        let first = dims_with_tags("http.request.duration", &["service:web", "env:prod"]);
-        let second = dims_with_tags("http.request.duration", &["env:prod", "service:web"]);
-
-        assert_eq!(first.context_key(), second.context_key());
-    }
-
-    #[test]
     fn add_tags_preserves_canonical_cache_key() {
         let base = dims_with_tags("http.request.duration", &["service:web", "env:prod"]);
         let extended = base.add_tags(["lower_bound:1.0".to_string(), "upper_bound:2.0".to_string()]);
@@ -208,5 +191,36 @@ mod tests {
         ]
         .join("\0");
         assert_eq!(extended.get_cache_key(), expected);
+    }
+
+    #[test]
+    fn with_attribute_map_writes_every_value_as_the_agent_does() {
+        let attributes = vec![
+            attr("blob", Value::BytesValue(vec![1, 2, 3])),
+            attr("small", Value::DoubleValue(1e-7)),
+            KeyValue {
+                key: "none".to_string(),
+                value: None,
+            },
+        ];
+
+        let dimensions = Dimensions::default().with_attribute_map(&attributes, None);
+
+        let tags: FastHashSet<&str> = dimensions.tags.into_iter().map(|tag| tag.as_str()).collect();
+        assert_eq!(tags, FastHashSet::from_iter(["blob:AQID", "small:1e-7", "none:n/a"]));
+    }
+
+    #[test]
+    fn with_attribute_map_skips_an_attribute_shadowed_by_an_unset_resource_attribute() {
+        let attributes = [attr("k", Value::IntValue(1)), attr("other", Value::BoolValue(true))];
+        let resource_attributes = [KeyValue {
+            key: "k".to_string(),
+            value: None,
+        }];
+
+        let dimensions = Dimensions::default().with_attribute_map(&attributes, Some(&resource_attributes));
+
+        let tags: Vec<&str> = dimensions.tags.into_iter().map(|tag| tag.as_str()).collect();
+        assert_eq!(tags, vec!["other:true"]);
     }
 }

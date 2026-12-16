@@ -178,6 +178,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Float,
     },
     EnvKey {
+        env_vars: &["DD_APM_MODE"],
+        path: &["apm_config", "mode"],
+        decode: EnvDecode::RawString,
+    },
+    EnvKey {
         env_vars: &["DD_APM_OBFUSCATION_CREDIT_CARDS_ENABLED"],
         path: &["apm_config", "obfuscation", "credit_cards", "enabled"],
         decode: EnvDecode::Bool,
@@ -725,6 +730,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Integer,
     },
     EnvKey {
+        env_vars: &["DD_ECS_DEPLOYMENT_MODE"],
+        path: &["ecs_deployment_mode"],
+        decode: EnvDecode::RawString,
+    },
+    EnvKey {
         env_vars: &["DD_EKS_FARGATE"],
         path: &["eks_fargate"],
         decode: EnvDecode::Bool,
@@ -1078,6 +1088,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_OTELCOLLECTOR_GATEWAY_MODE"],
+        path: &["otelcollector", "gateway", "mode"],
+        decode: EnvDecode::RawString,
+    },
+    EnvKey {
         env_vars: &["DD_OTLP_CONFIG_DEBUG_VERBOSITY"],
         path: &["otlp_config", "debug", "verbosity"],
         decode: EnvDecode::RawString,
@@ -1110,6 +1125,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
     EnvKey {
         env_vars: &["DD_OTLP_CONFIG_METRICS_HISTOGRAMS_SEND_AGGREGATION_METRICS"],
         path: &["otlp_config", "metrics", "histograms", "send_aggregation_metrics"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_OTLP_CONFIG_METRICS_INFRA_ATTRIBUTES_AS_TAGS"],
+        path: &["otlp_config", "metrics", "infra_attributes", "as_tags"],
         decode: EnvDecode::Bool,
     },
     EnvKey {
@@ -1531,6 +1551,16 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         env_vars: &["DD_TELEMETRY_DOGSTATSD_ORIGIN"],
         path: &["telemetry", "dogstatsd_origin"],
         decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_TELEMETRY_OFFLINEREPORTER_ENABLED"],
+        path: &["telemetry", "offlinereporter", "enabled"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_TELEMETRY_OFFLINEREPORTER_HEARTBEAT_INTERVAL"],
+        path: &["telemetry", "offlinereporter", "heartbeat_interval"],
+        decode: EnvDecode::RawString,
     },
     EnvKey {
         env_vars: &["DD_TLS_HANDSHAKE_TIMEOUT"],

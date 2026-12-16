@@ -357,10 +357,16 @@ fn durationize(file: &mut syn::File, durations: &BTreeMap<String, u64>) {
 ///   string list only in a serverless context. The Agent decodes its environment value as a JSON array, and reads any
 ///   other value as an empty list. It keeps a file value as written, so a deployment outside that context runs with any
 ///   value.
+/// - `apm_config.mode` is a string, and ADP drops a value of another type with a warning. Reading it as a string would
+///   fail the load on a list or a map.
+/// - `otelcollector.gateway.mode` is a boolean, and ADP reads a value that isn't a boolean as `false` with a warning.
+///   Casting it here would fail the load, and so stop ADP at startup, on a value like `disabled`.
 pub(crate) const RAW_KEYS: &[(&str, &str)] = &[
     ("logs_config.processing_rules", "EnvDecode::JsonArrayOrRawString"),
     ("logs_config.tag_filters", "EnvDecode::JsonObjectOrEmpty"),
     ("apm_config.span_derived_primary_tags", "EnvDecode::JsonArrayOrEmpty"),
+    ("apm_config.mode", "EnvDecode::RawString"),
+    ("otelcollector.gateway.mode", "EnvDecode::RawString"),
 ];
 
 /// Retype every key in [`RAW_KEYS`] to `serde_json::Value`, with no decoder.

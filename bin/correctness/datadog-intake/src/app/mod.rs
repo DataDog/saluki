@@ -23,12 +23,14 @@ mod service_checks;
 mod test_util;
 mod traces;
 
-pub use self::dogstatsd_forwarding::DogStatsDForwardingState;
-use self::requests::{handle_requests_latest, Arrival, RequestStates};
+use self::requests::{handle_requests_latest, Arrival};
+pub use self::{dogstatsd_forwarding::DogStatsDForwardingState, metrics::MetricsState, requests::RequestStates};
 
-pub fn initialize_app_router(dogstatsd_forwarding_state: DogStatsDForwardingState) -> Router {
-    let states = RequestStates::new();
-
+/// Builds the routes of the intake, which keep what they receive in `states`.
+///
+/// The states are given, so that something that does not arrive through these routes, such as a gRPC protocol, can
+/// write to the same places that the dumps read from.
+pub fn initialize_app_router(dogstatsd_forwarding_state: DogStatsDForwardingState, states: RequestStates) -> Router {
     Router::new()
         .route("/ready", get(ready_handler))
         .route(

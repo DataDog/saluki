@@ -101,7 +101,6 @@ tracking.
 | `otlp_config.logs.batch.flush_timeout`                          | OTLP logs exporter batch flush timeout            | [#2973] |
 | `otlp_config.logs.batch.max_size`                               | OTLP logs exporter batch max size                 | [#2973] |
 | `otlp_config.logs.batch.min_size`                               | OTLP logs exporter batch min size                 | [#2973] |
-| `otlp_config.metrics.infra_attributes.as_tags`                  | Promote infrastructure attributes to tags         | [#2559] |
 | `use_v3_api.distributions.enabled`                              | Send sketches using the V3 API                    | [#3091] |
 | `use_v3_api.distributions.endpoints`                            | Per-endpoint V3 sketches mode                     | [#3091] |
 | `vector.logs.dual_ship`                                         | Also send logs to OPW, keep Datadog primary       | [#2973] |
@@ -190,6 +189,7 @@ architecture is fundamentally different or the feature is platform-specific.
 | `otlp_config.receiver.protocols.grpc.tls.tpm.owner_auth`                                 | gRPC TLS TPM owner auth                            |                                                                                                                                                                                                                                                                           |
 | `otlp_config.receiver.protocols.grpc.tls.tpm.path`                                       | gRPC TLS TPM path                                  |                                                                                                                                                                                                                                                                           |
 | `otlp_config.receiver.protocols.grpc.write_buffer_size`                                  | gRPC write buffer size (not supported)             | See below                                                                                                                                                                                                                                                                 |
+| `otlp_config.receiver.protocols.http.compression_algorithms`                             | HTTP compression algorithms                        | See below                                                                                                                                                                                                                                                                 |
 | `otlp_config.receiver.protocols.http.include_metadata`                                   | HTTP metadata propagation (not supported)          | See below                                                                                                                                                                                                                                                                 |
 | `otlp_config.receiver.protocols.http.tls.ca_pem`                                         | HTTP TLS CA PEM                                    | Not supported. Use `ca_file` to provide CA certificates for client verification on the OTLP HTTP receiver.                                                                                                                                                                |
 | `otlp_config.receiver.protocols.http.tls.cert_pem`                                       | HTTP TLS cert PEM                                  | Not supported. Use `cert_file` to provide the certificate chain for the OTLP HTTP receiver.                                                                                                                                                                               |
@@ -578,6 +578,14 @@ sizing and is not surfaced by Tonic.
 
 Setting `write_buffer_size` has no effect in ADP.
 
+### `otlp_config.receiver.protocols.http.compression_algorithms`
+
+The Datadog Agent uses `compression_algorithms` to choose which `Content-Encoding` values the
+OTLP HTTP receiver decodes. When it is unset, the Agent decodes all of them: `gzip`, `zstd`,
+`zlib`, `deflate`, `snappy`, `x-snappy-framed`, and `lz4`.
+
+ADP always decodes this default set and ignores the setting.
+
 ### `otlp_config.receiver.protocols.http.include_metadata`
 
 The Datadog Agent uses `include_metadata` to control whether incoming HTTP request headers
@@ -637,6 +645,7 @@ default values.
 | `dogstatsd_mapper_cache_size`                                   | Mapper result LRU cache size                     |
 | `dogstatsd_queue_size`                                          | Packet channel buffer size                       |
 | `dogstatsd_workers_count`                                       | Number of DSD processing workers                 |
+| `ecs_deployment_mode`                                           | ECS Managed Instances sidecar mode               |
 | `env`                                                           | Agent environment name                           |
 | `experimental.metrics_endpoint_routing.metric_allowlist`        | Per-endpoint metric allow lists                  |
 | `experimental.metrics_endpoint_routing.metric_prefix_allowlist` | Per-endpoint metric-prefix allow lists           |
@@ -644,15 +653,12 @@ default values.
 | `forwarder_high_prio_buffer_size`                               | High-priority request queue size                 |
 | `forwarder_num_workers`                                         | Concurrent forwarder workers                     |
 | `forwarder_stop_timeout`                                        | Timeout (s) for forwarder graceful stop          |
-| `log_enabled`                                                   | Deprecated name for `logs_enabled`               |
 | `log_level`                                                     | Log verbosity directives                         |
 | `logs_config.processing_rules`                                  | Global logs processing rules                     |
 | `logs_config.tag_filters`                                       | Include/exclude filters on log tags              |
-| `logs_enabled`                                                  | Enable the logs agent                            |
 | `min_tls_version`                                               | Minimum TLS version for HTTPS connections        |
 | `multi_region_failover.enabled`                                 | Enable multi-region failover mode                |
 | `otlp_config.debug.verbosity`                                   | Verbosity of OTLP debug logging                  |
-| `otlp_config.logs.enabled`                                      | Enable OTLP logs ingestion                       |
 | `secret_backend_command`                                        | Path to the Agent secret-fetch executable        |
 | `secret_refresh_on_api_key_failure_interval`                    | Minutes between secret refreshes after a 403     |
 | `serializer_zstd_compressor_level`                              | Zstd compression level (Agent)                   |
@@ -660,6 +666,7 @@ default values.
 | `skip_ssl_validation`                                           | Skip TLS cert validation                         |
 | `statsd_forward_host`                                           | UDP packet forwarding destination host           |
 | `telemetry.dogstatsd_origin`                                    | Per-origin processed metrics and context counts  |
+| `telemetry.offlinereporter.enabled`                             | Report DogStatsD offline time after a restart    |
 
 ### `additional_endpoints`
 
@@ -755,6 +762,8 @@ ADP recognizes these values:
   with the Agent's V1 logic.
 - `disable_receive_resource_spans_v2` converts OTLP spans the way the Agent's V1 receive path
   does.
+- `disable_otlp_container_tags_v2` keeps container-tag attributes on OTLP spans and uses
+  `k8s.pod.uid` when `container.id` is absent or empty. It affects only the V2 receive path.
 - `disable_otel_scope_convention` stops emitting the `otel.scope.*` tags on OTLP spans.
 - `429`: with the experimental native trace intake
   (`data_plane.experimental.apm.native_trace_intake`), a payload that waits longer than
@@ -939,6 +948,12 @@ UDP and UDS datagram listeners. When this setting is `0`, ADP matches the core A
 pipeline settings: one listener worker, one aggregation pipeline, and at least two decoder
 workers. Connection-oriented listeners continue to use one decoder per connection.
 
+### `ecs_deployment_mode`
+
+In an ECS Managed Instances sidecar, ADP adds the configured `tags` and `extra_tags` to
+DogStatsD data and OTLP metrics, as the core Agent does. ADP doesn't set the
+`ecs_managed_instances` origin on traces, which the trace-agent does.
+
 ### `env`
 
 The core Agent defaults `env` to an empty string and attaches the configured environment to
@@ -1085,22 +1100,20 @@ longer controls the maximum number of concurrent requests per endpoint.
 
 The core Agent uses `forwarder_stop_timeout` as the shutdown grace period for the forwarder.
 
-ADP uses `forwarder_stop_timeout` together with `aggregator_stop_timeout` to configure its
-topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
+ADP uses `forwarder_stop_timeout` as the delivery grace of each endpoint of its Datadog
+forwarders. It starts when the endpoint's input closes. During the grace, the endpoint sends
+only payloads that wait for a first attempt, such as the final metrics flush. It does not retry
+failed payloads, and it does not wait for a backoff. When the grace elapses, the endpoint
+cancels its requests in flight and keeps their payloads in its retry queue. The retry queue is
+then persisted to disk if disk storage is enabled, unless the topology-wide timeout halts the
+forwarder first. A value of `0` gives no grace.
+
+ADP also uses `forwarder_stop_timeout` together with `aggregator_stop_timeout` to configure
+its topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
 `data_plane.stop_timeout` to override the combined timeout directly.
 
-Support is partial because ADP does not apply this timeout only to a forwarder component. It
-bounds graceful shutdown for the full Saluki topology.
-
-### `log_enabled`
-
-The core Agent treats `log_enabled` as a deprecated spelling of `logs_enabled`: the logs agent
-runs when either key is `true`, and the Agent logs a deprecation warning when `log_enabled` is
-`true`. ADP reads it the same way, but doesn't log the warning.
-
-Like the core Agent, ADP only accepts OTLP logs when the logs agent is enabled. ADP doesn't yet
-apply the Agent's check that starts no OTLP receiver at all when `otlp_config.logs.enabled` is
-`true` but the logs agent isn't enabled: ADP still serves OTLP metrics and traces then.
+Support is partial because this timeout also bounds graceful shutdown for the full Saluki
+topology.
 
 ### `log_level`
 
@@ -1134,19 +1147,18 @@ handles natively, matching against the same content as the Agent. `exclude_trunc
 does nothing with them.
 
 Like the Agent, ADP only reads the rules when `logs_enabled` (or its deprecated spelling
-`log_enabled`) is `true`, and doesn't start when they're invalid. The rules can also be a
-string that holds a JSON array of rules, and an empty string means no rules. ADP differs in
-these ways:
+`log_enabled`) is `true`. When ADP builds its logs pipeline, invalid rules stop startup; an
+OTLP proxy-only topology doesn't build a logs pipeline. The rules can also be a string that
+holds a JSON array of rules, and an empty string means no rules. Patterns and placeholders
+follow Go's `regexp` syntax and expansion rules. ADP differs in these ways:
 
-- Patterns use the Rust `regex` crate rather than Go's `regexp` package. Their dialects
-  differ: for example, `\w`, `\d`, `\s`, and `\b` match Unicode characters in ADP, and only
-  ASCII characters in the Agent. A pattern that only Go accepts stops ADP from starting.
 - ADP doesn't check the patterns of `multi_line` rules, since it doesn't apply them. The Agent
   doesn't start when one of them is invalid.
-- Placeholders follow the `regex` crate's expansion rules, which differ from Go's for
-  unusual group references: `$01` and `${01}` refer to group 1 rather than expanding to
-  nothing, `${}` and `${ 1}` expand to nothing rather than being kept as they are, and `$é` is
-  kept as it is rather than expanding to nothing.
+- Unicode property and case-folding tables come from the Rust `regex` crate rather than Go's
+  standard library.
+- ADP limits the size of a pattern: its length to 1 MiB, its nesting depth to 250, where Go
+  allows 1000, and its compiled size to 10 MiB. A pattern that Go accepts can exceed these
+  limits, and then ADP doesn't start.
 - For OTLP logs, the Agent matches the rules against content that its JSON encoding escapes:
   `<` and `>`, for example, become `\u003c` and `\u003e`. ADP matches against the content as it
   is, so a pattern that relies on those escapes doesn't match in ADP.
@@ -1166,17 +1178,6 @@ ADP decodes a string that holds a JSON object as the Agent decodes one from its 
 file: like a map, with weakly typed patterns, and with an error for an unknown field. The Agent
 decodes a string that a secret resolves to more strictly, with `encoding/json`: it ignores an
 unknown field, and rejects a pattern that isn't a JSON string.
-
-### `logs_enabled`
-
-The core Agent runs its logs agent when `logs_enabled` (or its deprecated spelling
-`log_enabled`) is `true`. Its OTLP receiver needs the logs agent for OTLP logs: when
-`otlp_config.logs.enabled` is `true` but the logs agent isn't enabled, the Agent logs an error
-and starts no OTLP receiver at all, so OTLP metrics and traces stop too.
-
-Like the core Agent, ADP only accepts OTLP logs when the logs agent is enabled. It doesn't yet
-apply the check that starts no OTLP receiver at all: ADP still serves OTLP metrics and traces
-then.
 
 ### `min_tls_version`
 
@@ -1231,21 +1232,11 @@ ADP logs the OTLP metrics, logs, and traces it receives natively, at the level t
 The output stays off unless you set the key, and values are matched ignoring case. An unrecognized value
 leaves the output off and logs a warning. A configured `otlp_config.debug` section with no `verbosity`
 doesn't turn it on in ADP. ADP writes the output to its log at the `info` level, so a higher log level hides it.
-The format of the lines is ADP's own. `detailed` prints trace and span IDs as lists of numbers. Support is
-partial because of this format, and because ADP doesn't read the section's other settings, such as log sampling.
+The format of the lines is ADP's own. `detailed` prints trace and span IDs as hex, and prints a byte value as
+hex, or as its size when it's longer than 64 bytes. Support is partial because of this format, and because ADP
+doesn't read the section's other settings, such as log sampling.
 ADP doesn't honor this key for an OTLP signal that it proxies to the core Agent, because it doesn't decode that
 signal. Issue #3281 tracks this.
-
-### `otlp_config.logs.enabled`
-
-The core Agent serves OTLP logs only when `otlp_config.logs.enabled` is `true`. Otherwise its
-OTLP receiver doesn't serve the logs service, so clients get gRPC `Unimplemented` or HTTP 404.
-When it's `true` but `logs_enabled` isn't, the Agent logs an error and starts no OTLP
-receiver at all.
-
-Like the core Agent, ADP serves OTLP logs only when `otlp_config.logs.enabled` and `logs_enabled`
-are both `true`. ADP doesn't yet apply the Agent's check that starts no OTLP receiver at all when
-`logs_enabled` isn't `true`: ADP still serves OTLP metrics and traces then.
 
 ### `secret_backend_command`
 
@@ -1326,6 +1317,25 @@ while any of its contexts are counted in overflow; the total across all series i
 reports 0 briefly before its series is removed. This limit is separate from the DogStatsD source's
 per-origin processed-counter limit.
 
+### `telemetry.offlinereporter.enabled`
+
+When `telemetry.offlinereporter.enabled` is `true`, ADP reads the Unix time in
+`<run_path>/agent_data_plane_heartbeat` at startup. When its DogStatsD listeners accept traffic, ADP sends
+the time since that value, in seconds, as the gauge
+`datadog.agent.data_plane.dogstatsd.offline_duration_seconds` with ADP's hostname. ADP then writes the
+current time to the file, and again every `telemetry.offlinereporter.heartbeat_interval`. On the first run,
+when no previous value exists, ADP sends nothing.
+
+The core Agent writes its heartbeat from startup. ADP writes it only while DogStatsD accepts traffic, so a
+restart that fails before the listeners start doesn't shorten the next report.
+
+The core Agent does the same with `<run_path>/agent_heartbeat` and the gauge
+`datadog.agent.dogstatsd.offline_duration_seconds`. ADP uses its own file and metric name, so the two
+processes don't overwrite each other's heartbeat when they share `run_path`.
+
+ADP reports nothing when `run_path` is unset, when DogStatsD is disabled, or when the previous value is
+later than the current time.
+
 
 
 ---
@@ -1337,20 +1347,19 @@ per-origin processed-counter limit.
 The following settings need further investigation. ADP behavior may differ from the core agent in
 ways that are not yet fully characterized.
 
-| Config Key                                                   | Description                     | Issue   |
-| ------------------------------------------------------------ | ------------------------------- | ------- |
-| `forwarder_low_prio_buffer_size`                             | Low-priority request queue size | [#1362] |
-| `otlp_config.receiver.protocols.grpc.dialer.timeout`         | gRPC dialer timeout             |         |
-| `otlp_config.receiver.protocols.http.compression_algorithms` | HTTP compression algorithms     |         |
-| `otlp_config.receiver.protocols.http.idle_timeout`           | HTTP idle timeout               |         |
-| `otlp_config.receiver.protocols.http.keep_alives_enabled`    | HTTP keep-alives enabled        |         |
-| `otlp_config.receiver.protocols.http.logs_url_path`          | HTTP logs URL path              |         |
-| `otlp_config.receiver.protocols.http.metrics_url_path`       | HTTP metrics URL path           |         |
-| `otlp_config.receiver.protocols.http.read_header_timeout`    | HTTP read header timeout        |         |
-| `otlp_config.receiver.protocols.http.read_timeout`           | HTTP read timeout               |         |
-| `otlp_config.receiver.protocols.http.response_headers`       | HTTP response headers           |         |
-| `otlp_config.receiver.protocols.http.traces_url_path`        | HTTP traces URL path            |         |
-| `otlp_config.receiver.protocols.http.write_timeout`          | HTTP write timeout              |         |
+| Config Key                                                | Description                     | Issue   |
+| --------------------------------------------------------- | ------------------------------- | ------- |
+| `forwarder_low_prio_buffer_size`                          | Low-priority request queue size | [#1362] |
+| `otlp_config.receiver.protocols.grpc.dialer.timeout`      | gRPC dialer timeout             |         |
+| `otlp_config.receiver.protocols.http.idle_timeout`        | HTTP idle timeout               |         |
+| `otlp_config.receiver.protocols.http.keep_alives_enabled` | HTTP keep-alives enabled        |         |
+| `otlp_config.receiver.protocols.http.logs_url_path`       | HTTP logs URL path              |         |
+| `otlp_config.receiver.protocols.http.metrics_url_path`    | HTTP metrics URL path           |         |
+| `otlp_config.receiver.protocols.http.read_header_timeout` | HTTP read header timeout        |         |
+| `otlp_config.receiver.protocols.http.read_timeout`        | HTTP read timeout               |         |
+| `otlp_config.receiver.protocols.http.response_headers`    | HTTP response headers           |         |
+| `otlp_config.receiver.protocols.http.traces_url_path`     | HTTP traces URL path            |         |
+| `otlp_config.receiver.protocols.http.write_timeout`       | HTTP write timeout              |         |
 
 
 ---
@@ -1519,6 +1528,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `apm_config.max_catalog_entries`                                                           | Priority sampler service-signature catalog cap     |
 | `apm_config.max_events_per_second`                                                         | Upper bound on sampled APM events per second       |
 | `apm_config.max_traces_per_second`                                                         | Deprecated alias for target_traces_per_second      |
+| `apm_config.mode`                                                                          | Tag trace payloads with the APM mode               |
 | `apm_config.obfuscation.credit_cards.enabled`                                              | apm_config.obfuscation.credit_cards.enabled        |
 | `apm_config.obfuscation.credit_cards.keep_values`                                          | apm_config.obfuscation.credit_cards.keep_values    |
 | `apm_config.obfuscation.credit_cards.luhn`                                                 | apm_config.obfuscation.credit_cards.luhn           |
@@ -1648,6 +1658,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `ipc_address`                                                                              | Deprecated `cmd_host`; takes precedence when set   |
 | `ipc_cert_file_path`                                                                       | Agent IPC certificate file path                    |
 | `kubernetes_kubelet_nodename`                                                              | Kubernetes node name for EKS Fargate static tags   |
+| `log_enabled`                                                                              | Deprecated name for `logs_enabled`                 |
 | `log_file_max_rolls`                                                                       | Max rolled log files to retain                     |
 | `log_file_max_size`                                                                        | Max log file size before rolling                   |
 | `log_format_json`                                                                          | Emit logs as JSON                                  |
@@ -1655,6 +1666,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `log_payloads`                                                                             | Debug-log decoded payload contents before encoding |
 | `log_to_console`                                                                           | Write logs to the console                          |
 | `log_to_syslog`                                                                            | Write logs to syslog                               |
+| `logs_enabled`                                                                             | Enable the logs agent                              |
 | `metric_filterlist`                                                                        | Metric name blocklist                              |
 | `metric_filterlist_match_prefix`                                                           | Blocklist uses prefix matching                     |
 | `metric_filterlist_prefix`                                                                 | Per-entry metric prefix blocklist rules            |
@@ -1671,11 +1683,14 @@ The following settings work in ADP with the same behavior as the core agent.
 | `observability_pipelines_worker.traces.enabled`                                            | Route traces and stats to OPW                      |
 | `observability_pipelines_worker.traces.url`                                                | OPW traces intake URL                              |
 | `origin_detection_unified`                                                                 | Unified origin detection mode                      |
+| `otelcollector.gateway.mode`                                                               | Tag trace payloads as sent by an OTel gateway      |
+| `otlp_config.logs.enabled`                                                                 | Enable OTLP logs ingestion                         |
 | `otlp_config.logs.infra_attributes.tags_as_ddtags`                                         | Write infra tags as `ddtags` on OTLP logs          |
 | `otlp_config.metrics.delta_ttl`                                                            | TTL (seconds) for cached delta-conversion points   |
 | `otlp_config.metrics.enabled`                                                              | Accept OTLP metrics                                |
 | `otlp_config.metrics.histograms.mode`                                                      | OTLP histogram bucket reporting mode               |
 | `otlp_config.metrics.histograms.send_aggregation_metrics`                                  | Emit OTLP histogram aggregation metrics.           |
+| `otlp_config.metrics.infra_attributes.as_tags`                                             | Promote infrastructure attributes to tags          |
 | `otlp_config.metrics.instrumentation_scope_metadata_as_tags`                               | Add instrumentation scope metadata as metric tags. |
 | `otlp_config.metrics.resource_attributes_as_tags`                                          | Add scalar resource attributes as raw tags.        |
 | `otlp_config.metrics.summaries.mode`                                                       | OTLP summary quantile reporting mode.              |
@@ -1740,6 +1755,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `syslog_rfc`                                                                               | Use RFC-style syslog header                        |
 | `syslog_uri`                                                                               | Syslog destination URI                             |
 | `tags`                                                                                     | Global tags for EKS Fargate OTLP metrics           |
+| `telemetry.offlinereporter.heartbeat_interval`                                             | Heartbeat write interval for the offline reporter  |
 | `tls_handshake_timeout`                                                                    | HTTP TLS handshake timeout                         |
 | `use_proxy_for_cloud_metadata`                                                             | Proxy cloud metadata endpoints                     |
 | `use_v2_api.series`                                                                        | Send series via V2 protobuf endpoint               |
@@ -2009,11 +2025,27 @@ cannot obtain that PID from the socket.
 When neither `apm_config.env` nor `env` is set, the first `env:` entry in `tags`, then in
 `extra_tags`, supplies the trace environment.
 
+### `forwarder_stop_wait_for_inflight`
+
+When `true`, requests in flight when the forwarder's input closes can finish within the
+`forwarder_stop_timeout` delivery grace. When `false`, ADP cancels them at once and keeps their
+payloads in the retry queue. With a `forwarder_stop_timeout` of `0`, ADP cancels them at once
+in both cases.
+
+Unless this key is set, ADP uses `true`, while the core Agent default is `false`. With
+`false`, the shutdown cancels a final flush that is already in flight. The core Agent
+proposes the same default change in datadog-agent #59666.
+
 ### `hostname`
 
 ADP uses this only in standalone mode, where the fixed host provider reports it as-is. When
 it's unset or empty, ADP sends data without a host, as the Agent does in sidecar deployments
 such as ECS Fargate. In connected mode the hostname comes from the Datadog Agent.
+
+### `log_enabled`
+
+The core Agent treats `log_enabled` as a deprecated spelling of `logs_enabled`: the logs agent
+runs when either key is `true`. ADP reads it the same way.
 
 ### Payload debug logging (`log_payloads`)
 
@@ -2036,6 +2068,16 @@ To enable syslog logging, set `log_to_syslog: true`. Console logging remains con
 empty while syslog logging is enabled, ADP uses the platform default local syslog socket:
 `unixgram:///dev/log` on Linux and `unixgram:///var/run/syslog` on macOS. Set
 `syslog_rfc: true` when the receiving syslog daemon expects the Agent's RFC-style header.
+
+### `logs_enabled`
+
+The core Agent runs its logs agent when `logs_enabled` (or its deprecated spelling
+`log_enabled`) is `true`. Its OTLP receiver needs the logs agent for OTLP logs: when
+`otlp_config.logs.enabled` is `true` but the logs agent isn't enabled, the Agent logs an error
+and starts no OTLP receiver at all, so OTLP metrics and traces stop too.
+
+ADP applies the same check, in native and proxy mode: it logs the error and starts no OTLP
+receiver, while its other pipelines keep running.
 
 ### DogStatsD metric blocklists
 
@@ -2092,6 +2134,16 @@ and no longer matches `env`. Tags that are kept are sent unchanged. See
 `SPEC.md` in the `datadog-agent-tag-normalization` crate (`lib/datadog-agent/tag-normalization/`)
 for the rules.
 
+### `otlp_config.logs.enabled`
+
+The core Agent serves OTLP logs only when `otlp_config.logs.enabled` is `true`. Otherwise its
+OTLP receiver doesn't serve the logs service, so clients get gRPC `Unimplemented` or HTTP 404.
+When it's `true` but the logs agent isn't enabled (neither `logs_enabled` nor its deprecated
+spelling `log_enabled` is `true`), the Agent logs an error and starts no OTLP receiver at all.
+
+ADP applies the same check, in native and proxy mode: it logs the error and starts no OTLP
+receiver, while its other pipelines keep running.
+
 ### `otlp_config.logs.infra_attributes.tags_as_ddtags`
 
 Controls whether custom infrastructure tags on OTLP logs become the `ddtags` of each log record instead of
@@ -2112,6 +2164,19 @@ Raise this for high-cardinality or low-frequency series that report infrequently
 trip spurious "initial value" resets; lower it to bound memory use when many short-lived
 series are seen.
 
+### `otlp_config.metrics.infra_attributes.as_tags`
+
+Controls whether custom infrastructure tags become tags on OTLP metrics. ADP writes the entity and global tags
+of each resource into its resource attributes. The default `false` keeps a custom tag, such as a Kubernetes
+label that the tagger adds, as a resource attribute only, so it isn't a metric tag. When `true`, custom tags
+also become metric tags. Unified service tags, Kubernetes Datadog tag keys, and keys with the
+`datadog.container.tag.` prefix become metric tags in both cases.
+
+When `otlp_config.metrics.resource_attributes_as_tags` is `true`, ADP logs a warning and turns this setting
+off. Every resource attribute, including each custom tag, then becomes a metric tag.
+
+ADP resolves these tags at the cardinality that `otlp_config.metrics.tag_cardinality` sets.
+
 ### `otlp_config.metrics.summaries.mode`
 
 Controls how summary quantiles are reported. The default `gauges` emits one gauge metric per quantile. Set this
@@ -2130,9 +2195,10 @@ or `keep` to always report it.
 
 ### `otlp_config.metrics.tag_cardinality`
 
-Controls the cardinality of entity and global tags added to OTLP metrics. The default `low` adds
-low-cardinality workload tags. Set this to `orchestrator` or `high` only when the resulting additional metric
-series are acceptable. Set it to `none` to disable entity and global tag enrichment.
+Controls the cardinality of the entity and global tags that ADP adds to OTLP metrics. The default `low` adds
+low-cardinality workload tags. Set this to `orchestrator` or `high` only when the additional metric series are
+acceptable. The value `none` adds no entity or global tags. A metric from a detected container still gets the
+`container_id` tag, so each container still has its own series.
 
 ### `otlp_config.receiver.protocols.grpc.endpoint`
 
@@ -2263,6 +2329,11 @@ key logging. Protect the generated file as sensitive data.
 When neither `apm_config.env` nor `env` is set, the first `env:` entry in `tags`, then in
 `extra_tags`, supplies the trace environment.
 
+### `telemetry.offlinereporter.heartbeat_interval`
+
+ADP reads a Go duration, such as `5s`, or a bare integer count of nanoseconds, as the core Agent does. A
+value that can't be read counts as zero. A zero interval turns the offline reporter off, with a warning.
+
 ### `tls_handshake_timeout`
 
 ADP applies `tls_handshake_timeout` to the TLS handshake step of outbound Datadog intake connections,
@@ -2306,11 +2377,10 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#1754]: https://github.com/DataDog/saluki/issues/1754
 [#1755]: https://github.com/DataDog/saluki/issues/1755
 [#2079]: https://github.com/DataDog/saluki/issues/2079
+[#2398]: https://github.com/DataDog/saluki/issues/2398
 [#2425]: https://github.com/DataDog/saluki/issues/2425
 [#2557]: https://github.com/DataDog/saluki/issues/2557
 [#2558]: https://github.com/DataDog/saluki/issues/2558
-[#2559]: https://github.com/DataDog/saluki/issues/2559
-[#2969]: https://github.com/DataDog/saluki/issues/2969
 [#2973]: https://github.com/DataDog/saluki/issues/2973
 [#2974]: https://github.com/DataDog/saluki/issues/2974
 [#2975]: https://github.com/DataDog/saluki/issues/2975

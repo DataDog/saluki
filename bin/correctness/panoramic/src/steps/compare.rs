@@ -8,7 +8,8 @@
 //! as `intake_from`, and not in the same `parallel` block as them.
 //!
 //! Two intakes that hold nothing, or the same unrelated records, are equal. A case sets the `metrics` or `traces`
-//! section to say what each intake must hold, and the step checks each side against it before it compares the sides.
+//! section, or the `records` of the `logs` section, to say what each intake must hold, and the step checks each side
+//! against it before it compares the sides.
 //!
 //! A criterion of `metrics.series` can leave out `name`, so that a series of any name meets it, as with random load.
 //! It must then set `tags`, such as a tag that origin detection adds, which two sides that both leave it out agree on.
@@ -819,6 +820,64 @@ mod tests {
             "{}",
             report.message
         );
+    }
+
+    #[tokio::test]
+    async fn a_series_that_holds_an_absent_key_fails_though_another_lacks_it() {
+        const EXPECTING_NO_POD: &str = "{telemetry: metrics, comparison: app, baseline: peer, metrics: {series: \
+            [{name: tagfilter.exclude, absent_tag_keys: [pod]}]}}";
+        let filtered = with_internal(&[
+            metric_json("tagfilter.exclude", &["env:prod"], &[count(1.0)]),
+            metric_json("tagfilter.exclude", &["service:api"], &[count(1.0)]),
+        ]);
+        let unfiltered = with_internal(&[
+            metric_json("tagfilter.exclude", &["env:prod"], &[count(1.0)]),
+            metric_json("tagfilter.exclude", &["pod:pod-a", "service:api"], &[count(1.0)]),
+        ]);
+
+        let report = compare(EXPECTING_NO_POD, &filtered, &filtered).await;
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
+
+        let report = compare(EXPECTING_NO_POD, &unfiltered, &filtered).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report.message.contains(
+                "The comparison holds 1 series that meet `series[0]` (name=tagfilter.exclude, tags_match=subset, \
+                 absent_tag_keys=[pod]) but for `absent_tag_keys`: tagfilter.exclude[pod:pod-a, service:api] (count) \
+                 fails absent_tag_keys: holds [pod:pod-a]."
+            ),
+            "{}",
+            report.message
+        );
+        assert!(!report.message.contains("The baseline holds"), "{}", report.message);
+    }
+
+    #[tokio::test]
+    async fn a_series_that_meets_an_absent_entry_fails_its_side() {
+        const EXPECTING_DROPS: &str = "{telemetry: metrics, comparison: app, baseline: peer, metrics: {series: \
+            [{name: kept.metric}], absent: [{name: blocked.metric}, {name_prefix: dropped.}]}}";
+        let dropped = with_internal(&[metric_json("kept.metric", &[], &[count(1.0)])]);
+        let leaked = with_internal(&[
+            metric_json("kept.metric", &[], &[count(1.0)]),
+            metric_json("blocked.metric", &["env:a"], &[count(1.0)]),
+            metric_json("dropped.a", &[], &[count(1.0)]),
+            metric_json("dropped.b", &[], &[gauge(1.0)]),
+        ]);
+
+        let report = compare(EXPECTING_DROPS, &dropped, &dropped).await;
+        assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
+
+        let report = compare(EXPECTING_DROPS, &dropped, &leaked).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        for line in [
+            "The baseline holds 1 series that meet `absent[0]` (name=blocked.metric), but it must hold none: \
+             blocked.metric[env:a] (count).",
+            "The baseline holds 2 series that meet `absent[1]` (name_prefix=dropped.), but it must hold none: \
+             dropped.a (count); dropped.b (gauge).",
+        ] {
+            assert!(report.message.contains(line), "{}", report.message);
+        }
+        assert!(!report.message.contains("The comparison holds"), "{}", report.message);
     }
 
     #[tokio::test]

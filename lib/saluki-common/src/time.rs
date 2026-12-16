@@ -395,6 +395,51 @@ fn write_date_time(f: &mut fmt::Formatter<'_>, dt: &jiff::civil::DateTime) -> fm
     )
 }
 
+/// A clock source.
+pub trait Clock: Send + Sync {
+    /// Returns the current time.
+    fn now(&self) -> SystemTime;
+}
+
+/// The system's wall clock.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> SystemTime {
+        SystemTime::now()
+    }
+}
+
+/// Clock that returns a time the caller sets, for tests.
+#[cfg(any(test, feature = "test-util"))]
+#[derive(Debug)]
+pub struct ManualClock {
+    time: std::sync::Mutex<SystemTime>,
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl ManualClock {
+    /// Creates a clock that returns `time`.
+    pub fn new(time: SystemTime) -> Self {
+        Self {
+            time: std::sync::Mutex::new(time),
+        }
+    }
+
+    /// Sets the time the clock returns.
+    pub fn set(&self, time: SystemTime) {
+        *self.time.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = time;
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl Clock for ManualClock {
+    fn now(&self) -> SystemTime {
+        *self.time.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
 /// Writes a year with at least four digits, and a sign only when it's negative.
 fn write_year(f: &mut fmt::Formatter<'_>, year: i16) -> fmt::Result {
     if year < 0 {
@@ -408,6 +453,17 @@ mod tests {
     use std::{thread::sleep, time::Duration};
 
     use super::*;
+
+    #[test]
+    fn manual_clock_returns_the_time_it_is_set_to() {
+        let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let clock = ManualClock::new(start);
+        assert_eq!(clock.now(), start);
+
+        let later = start + Duration::from_secs(42);
+        clock.set(later);
+        assert_eq!(clock.now(), later);
+    }
 
     // 2024-12-31T23:59:59Z
     const SECS: i64 = 1_735_689_599;
@@ -678,10 +734,10 @@ mod tests {
         assert_eq!(Timestamp::from_unix_seconds(253_402_207_201), None);
         assert_eq!(Timestamp::from_unix_seconds(i64::MIN), None);
         assert_eq!(
-            Timestamp::from_unix_millis(253_402_207_200_000),
-            Some(at(253_402_207_200, 0))
+            Timestamp::from_unix_millis(253_402_207_200_999),
+            Some(at(253_402_207_200, 999_000_000))
         );
-        assert_eq!(Timestamp::from_unix_millis(253_402_207_200_001), None);
+        assert_eq!(Timestamp::from_unix_millis(253_402_207_201_000), None);
         assert_eq!(Timestamp::from_unix_nanos(-1), Some(at(0, -1)));
         assert_eq!(Timestamp::from_unix_nanos(i128::MAX), None);
 

@@ -5,7 +5,7 @@ pub use self::buffered_incremental::BufferedIncrementalConfiguration;
 
 mod datadog;
 pub use self::datadog::{
-    DatadogApmStatsEncoderConfiguration, DatadogEventsConfiguration, DatadogLogsConfiguration,
+    ApmMode, DatadogApmStatsEncoderConfiguration, DatadogEventsConfiguration, DatadogLogsConfiguration,
     DatadogMetricsConfiguration, DatadogServiceChecksConfiguration, DatadogTraceConfiguration, LogsTagFilters,
     MetricsRouting, RejectedTagFilterPattern, TagFiltersReport,
 };
