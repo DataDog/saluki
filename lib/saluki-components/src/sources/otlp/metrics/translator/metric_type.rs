@@ -25,21 +25,27 @@ pub(super) enum MetricTypeOverrideWarningKind {
 ///
 /// The zero-interval notice is not a rejected override and repeats for every data point of a continuously reporting
 /// metric, so its limiter never refills and it warns once per translator.
-pub(super) struct MetricTypeOverrideWarnLimiters([TokenBucket; 3]);
+pub(super) struct MetricTypeOverrideWarnLimiters {
+    invalid_type: TokenBucket,
+    zero_interval: TokenBucket,
+    unsupported_value: TokenBucket,
+}
 
 impl MetricTypeOverrideWarnLimiters {
     pub(super) fn new(rate: f64, burst: usize) -> Self {
-        Self(std::array::from_fn(|kind| {
-            if kind == MetricTypeOverrideWarningKind::ZeroInterval as usize {
-                TokenBucket::new(0.0, 1)
-            } else {
-                TokenBucket::new(rate, burst)
-            }
-        }))
+        Self {
+            invalid_type: TokenBucket::new(rate, burst),
+            zero_interval: TokenBucket::new(0.0, 1),
+            unsupported_value: TokenBucket::new(rate, burst),
+        }
     }
 
     fn allow(&mut self, kind: MetricTypeOverrideWarningKind) -> bool {
-        self.0[kind as usize].allow()
+        match kind {
+            MetricTypeOverrideWarningKind::InvalidType => self.invalid_type.allow(),
+            MetricTypeOverrideWarningKind::ZeroInterval => self.zero_interval.allow(),
+            MetricTypeOverrideWarningKind::UnsupportedValue => self.unsupported_value.allow(),
+        }
     }
 }
 
