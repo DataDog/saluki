@@ -58,7 +58,7 @@ use saluki_core::{
     topology::{EdgeCondition, TopologyBlueprint},
 };
 use saluki_env::{
-    features::{self, Feature, FeatureDetector},
+    features::{Feature, FeatureDetector},
     EnvironmentProvider as _, HostProvider as _,
 };
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
@@ -191,6 +191,7 @@ async fn create_topology(
 
     let remote_agent_client_config = agent.client_configuration();
     let env_provider = agent.env_provider();
+    let features = env_provider.features();
 
     // Create our baseline pipelines if necessary.
     //
@@ -271,6 +272,7 @@ async fn create_topology(
             &mut blueprint,
             config_system,
             env_provider,
+            features,
             trace_sampling,
             semantic_registry.clone(),
             service_rates.clone(),
@@ -300,7 +302,7 @@ async fn create_topology(
     }
 
     let dogstatsd_api = if dp.dogstatsd_enabled() {
-        Some(add_dsd_pipeline_to_blueprint(&mut blueprint, config_system, env_provider).await?)
+        Some(add_dsd_pipeline_to_blueprint(&mut blueprint, config_system, env_provider, features).await?)
     } else {
         None
     };
@@ -310,6 +312,7 @@ async fn create_topology(
             &mut blueprint,
             config_system,
             env_provider,
+            features,
             semantic_registry.clone(),
             otlp,
         )
@@ -778,8 +781,9 @@ fn add_baseline_service_checks_pipeline_to_blueprint(
 
 async fn add_baseline_traces_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
-    env_provider: &RemoteAgentEnvironmentProvider, trace_sampling: Option<TraceSamplingSubscription>,
-    semantic_registry: SemanticRegistryProvider, service_rates: ServiceRates,
+    env_provider: &RemoteAgentEnvironmentProvider, features: &FeatureDetector,
+    trace_sampling: Option<TraceSamplingSubscription>, semantic_registry: SemanticRegistryProvider,
+    service_rates: ServiceRates,
 ) -> Result<(), GenericError> {
     let config = config_system.config();
     let agent_env = AgentEnv::resolve(
@@ -795,8 +799,7 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     let trace_sampling = trace_sampling.unwrap_or_default();
     // The Azure App Services extension adds function tags to trace payloads, and makes the span-derived primary tags
     // apply.
-    let azure_app_services_extension = FeatureDetector::for_feature(None, Feature::AzureAppServicesExtension)
-        .is_feature_available(Feature::AzureAppServicesExtension);
+    let azure_app_services_extension = features.is_feature_available(Feature::AzureAppServicesExtension);
     let mut dd_traces_config = trace_configuration(
         &config.domains.traces,
         &config.shared,
@@ -812,7 +815,7 @@ async fn add_baseline_traces_pipeline_to_blueprint(
         &config.domains.traces,
         &config.domains.apm,
         datadog_agent_config::is_containerized(),
-        features::is_kubernetes(),
+        features.is_feature_available(Feature::Kubernetes),
         config.shared.static_tags.eks_fargate,
     );
     dd_traces_config.container_tags_buffer = container_tags_buffer.clone();
@@ -904,7 +907,8 @@ fn dogstatsd_capture_path(capture_path: &Path, run_path: &Option<PathBuf>) -> Pa
 /// The configuration carries the capture and replay control handles, which the caller clones to serve the capture
 /// and replay APIs, and the listening signal, which the caller clones for the offline reporter.
 fn dogstatsd_source_configuration(
-    config: &SalukiConfiguration, env_provider: &RemoteAgentEnvironmentProvider, default_hostname: MetaString,
+    config: &SalukiConfiguration, env_provider: &RemoteAgentEnvironmentProvider, features: &FeatureDetector,
+    default_hostname: MetaString,
 ) -> DogStatsDConfiguration {
     let dogstatsd = &config.domains.dogstatsd;
     let listeners = &dogstatsd.listeners;
@@ -915,7 +919,7 @@ fn dogstatsd_source_configuration(
     additional_tags.extend(resolve_static_tags(
         &config.shared.static_tags,
         &config.shared.tags,
-        EcsEnvironment::detect(),
+        EcsEnvironment::from_features(features),
     ));
 
     let workload_provider = Arc::new(env_provider.workload().clone());
@@ -1014,7 +1018,7 @@ fn offline_reporter_settings(config: &SalukiConfiguration) -> Option<(&Path, Dur
 
 async fn add_dsd_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
-    env_provider: &RemoteAgentEnvironmentProvider,
+    env_provider: &RemoteAgentEnvironmentProvider, features: &FeatureDetector,
 ) -> Result<DogStatsDAPIWorker, GenericError> {
     // We're creating the "front half" of the DogStatsD pipeline, which deals solely with accepting DogStatsD payloads,
     // and enriching/processing them in DSD-specific ways, relevant to how the Datadog Agent is expected to behave.
@@ -1058,7 +1062,7 @@ async fn add_dsd_pipeline_to_blueprint(
         .error_context("Failed to get default hostname for DogStatsD source.")?;
     let typed = config_system.config();
     let default_hostname = MetaString::from(default_hostname);
-    let dsd_config = dogstatsd_source_configuration(&typed, env_provider, default_hostname.clone());
+    let dsd_config = dogstatsd_source_configuration(&typed, env_provider, features, default_hostname.clone());
     let offline_reporter_config = offline_reporter_settings(&typed).map(|(run_path, heartbeat_interval)| {
         OfflineReporterConfiguration::new(
             default_hostname,
@@ -1327,7 +1331,8 @@ fn otlp_traces_enrich_configuration(traces: &TracesDomain) -> ChainedConfigurati
 
 async fn add_otlp_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
-    env_provider: &RemoteAgentEnvironmentProvider, semantic_registry: SemanticRegistryProvider, otlp_plan: &OtlpPlan,
+    env_provider: &RemoteAgentEnvironmentProvider, features: &FeatureDetector,
+    semantic_registry: SemanticRegistryProvider, otlp_plan: &OtlpPlan,
 ) -> Result<(), GenericError> {
     let config = config_system.config();
     let otlp = &config.domains.otlp;
@@ -1354,7 +1359,7 @@ async fn add_otlp_pipeline_to_blueprint(
     let static_tags = resolve_static_tags(
         &config.shared.static_tags,
         &config.shared.tags,
-        EcsEnvironment::detect(),
+        EcsEnvironment::from_features(features),
     );
     let otlp_config = OtlpConfiguration {
         default_hostname: default_hostname.into(),
