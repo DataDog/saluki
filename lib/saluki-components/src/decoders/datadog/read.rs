@@ -12,8 +12,10 @@
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::hash::{BuildHasher, Hash};
+use std::sync::Arc;
 
 use rmp::decode::{bytes::BytesReadError, DecodeStringError, NumValueReadError, ValueReadError};
+use stringtheory::MetaString;
 
 use super::error::DecodeError;
 
@@ -36,6 +38,13 @@ pub const MAX_PREALLOCATED_ELEMENTS: usize = 1024;
 /// Returns the capacity to pre-allocate for a collection whose header declares `count` elements.
 pub fn preallocation(count: u32) -> usize {
     (count as usize).min(MAX_PREALLOCATED_ELEMENTS)
+}
+
+/// Converts a string, inlining it when it is short enough and sharing one allocation otherwise.
+///
+/// Cloning an owned [`MetaString`] copies it, so a string that many values reference needs the shared form.
+pub(crate) fn shared(value: &str) -> MetaString {
+    MetaString::try_inline(value).unwrap_or_else(|| MetaString::from(Arc::<str>::from(value)))
 }
 
 /// Releases the capacity a map reserved with [`preallocation`] when far fewer entries decoded.
