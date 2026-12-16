@@ -602,6 +602,10 @@ In the [DogStatsD example](#steps), one metric series must match all the criteri
 flushes, merges sketches and takes the latest gauge value. Ask for the total: a partial sum can match an early poll.
 `value` uses approximate equality and is not valid for sketches.
 
+When several points of a gauge share its latest timestamp, `intake_has_metric` and `compare` take the largest value,
+not the one that arrived last. The Agent and ADP each send requests concurrently, so neither side orders the points of
+one timestamp across requests, and a case can't check which point arrives last.
+
 With the default `tags_match: subset`, the series can have more tags than the case names. Use `exact` to compare the
 full tag sets, without regard to order or duplicates. With `exact`, `tags: []` means no tags and no host. Even an
 exact match does not rule out other series. A mismatch message shows the series with that name, or other names it found.

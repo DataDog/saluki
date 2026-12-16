@@ -78,7 +78,7 @@ impl fmt::Display for NormalizedMetricContext {
 /// - Tag sorting/deduplication is case-sensitive.
 /// - Raw values are sorted by timestamp in ascending order.
 /// - Normalized value is the latest seen value for gauges, the accumulated sum of values for counters, rates, and
-///   sketches.
+///   sketches. When several gauge values share the latest timestamp, the largest one wins.
 ///
 /// # Raw values vs normalized value
 ///
@@ -164,7 +164,10 @@ impl NormalizedMetric {
 /// - Raw values for the same group, split across multiple metric entries, are combined. Values with the same timestamp
 ///   are all kept.
 /// - Raw values are sorted by timestamp in ascending order. The sort is stable, so values with the same timestamp stay
-///   in dump order, and a gauge resolves them by taking the one dumped last.
+///   in dump order.
+/// - When several gauge values share the latest timestamp, the normalized value is the largest of them, not the one
+///   dumped last. Neither side orders the points of one timestamp across requests, because each sends requests
+///   concurrently. So a case can't check which point lands last.
 /// - Normalized value is the latest seen value for gauges, the accumulated sum of values for counters, rates, and
 ///   sketches.
 /// - A group fails to normalize if it mixes value types (including within one entry) or holds rates with different
@@ -298,10 +301,11 @@ fn try_normalize_values(raw_values: &[(u64, MetricValue)]) -> Result<MetricValue
     let mut values = raw_values.iter();
 
     // We take the first value as the initial value, and then keep merging subsequent values into it.
-    let (_, first_value) = values.next().unwrap();
+    let (first_ts, first_value) = values.next().unwrap();
+    let mut current_ts = *first_ts;
     let mut current_value = first_value.clone();
 
-    for (_, new_value) in values {
+    for (new_ts, new_value) in values {
         match (&mut current_value, new_value) {
             (MetricValue::Count { value: value_a }, MetricValue::Count { value: value_b }) => {
                 *value_a += value_b;
@@ -323,13 +327,18 @@ fn try_normalize_values(raw_values: &[(u64, MetricValue)]) -> Result<MetricValue
                 *value_a += value_b;
             }
             (MetricValue::Gauge { value: value_a }, MetricValue::Gauge { value: value_b }) => {
-                *value_a = *value_b;
+                // A later timestamp replaces the value. At a tied timestamp, the largest value wins, so the result
+                // does not depend on dump order.
+                if *new_ts != current_ts || value_b.total_cmp(value_a).is_gt() {
+                    *value_a = *value_b;
+                }
             }
             (MetricValue::Sketch { sketch: sketch_a }, MetricValue::Sketch { sketch: sketch_b }) => {
                 sketch_a.merge(sketch_b);
             }
             _ => return Err(generic_error!("Cannot normalize values of different types.")),
         }
+        current_ts = *new_ts;
     }
 
     Ok(current_value)
@@ -494,7 +503,7 @@ mod tests {
     }
 
     #[test]
-    fn a_gauge_takes_its_latest_timestamp_and_resolves_ties_by_dump_order() {
+    fn a_gauge_takes_its_latest_timestamp_and_resolves_ties_by_the_largest_value() {
         let normalized_value = |entries: &[(u64, f64)]| {
             let metrics = entries
                 .iter()
@@ -513,15 +522,52 @@ mod tests {
             MetricValue::Gauge { value: 2.0 }
         );
 
-        // Equal timestamps are all kept, and the one dumped last wins.
+        // Equal timestamps are all kept, and the largest value wins in either dump order.
         assert_eq!(
             normalized_value(&[(10, 1.0), (10, 2.0)]),
             MetricValue::Gauge { value: 2.0 }
         );
         assert_eq!(
             normalized_value(&[(10, 2.0), (10, 1.0)]),
+            MetricValue::Gauge { value: 2.0 }
+        );
+        assert_eq!(
+            normalized_value(&[(10, 1.0), (10, 3.0), (10, 2.0)]),
+            MetricValue::Gauge { value: 3.0 }
+        );
+
+        // A tie at an earlier timestamp does not matter: the untied latest value wins, even when it is smaller.
+        assert_eq!(
+            normalized_value(&[(10, 5.0), (10, 4.0), (20, 1.0)]),
             MetricValue::Gauge { value: 1.0 }
         );
+        assert_eq!(
+            normalized_value(&[(20, 1.0), (10, 4.0), (10, 5.0)]),
+            MetricValue::Gauge { value: 1.0 }
+        );
+
+        // A larger value at an earlier timestamp does not carry over into a tie at the latest timestamp.
+        assert_eq!(
+            normalized_value(&[(10, 9.0), (20, 1.0), (20, 2.0)]),
+            MetricValue::Gauge { value: 2.0 }
+        );
+    }
+
+    #[test]
+    fn a_gauge_tie_from_the_timestamp_extension_flake_resolves_the_same_on_both_sides() {
+        // Two points of one gauge with the same `|T` timestamp, dumped in send order by one side and in reverse order
+        // by the other.
+        let normalized_value = |values: &[(u64, f64)]| {
+            let values = values.iter().map(|(ts, value)| gauge(*ts, *value)).collect::<Vec<_>>();
+            normalize_all(&[metric_with_values("g", &[], &values)]).metrics()[0]
+                .normalized_value()
+                .clone()
+        };
+
+        let send_order = normalized_value(&[(1656584984, 46473.0), (1656584984, 2912181.0)]);
+        let reverse_order = normalized_value(&[(1656584984, 2912181.0), (1656584984, 46473.0)]);
+        assert_eq!(send_order, MetricValue::Gauge { value: 2912181.0 });
+        assert_eq!(send_order, reverse_order);
     }
 
     #[test]
