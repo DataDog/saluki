@@ -51,6 +51,6 @@ agent-archive-deb-probe:
         "https://s3.amazonaws.com/dd-agent-macostesting/ci/datadog-agent/pipeline-161584503-arm64/datadog-agent-7-latest.dmg"; do
         echo "=== ${url}"
         curl -sS -I -m 30 "${url}" | grep -iE '^(HTTP|server|x-cache|x-amz-cf-pop|content-length|x-amz-error|content-type)' || true
-        curl -sS -m 30 -r 0-300 "${url}" | head -c 300 | tr -c '[:print:]\n' '.'; echo
+        (curl -sS -m 30 -r 0-300 "${url}" | head -c 300 | tr -c "[:print:]\n" "."; echo) || true
       done
       echo "=== egress"; curl -sS -m 10 https://checkip.amazonaws.com || true

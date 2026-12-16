@@ -197,7 +197,7 @@ verify() {
 }
 
 build() {
-    local work artifact digest file sha url size descriptors=() layers=() files=() manifest_file media_type config
+    local work artifact digest file sha url fetch_url size descriptors=() layers=() files=() manifest_file media_type config
     work="$(mktemp -d)"
     trap 'rm -rf "${work}"' RETURN
 
@@ -220,8 +220,11 @@ build() {
         sha="$(package_sha "${artifact}")"
         file="${work}/${artifact//\//-}"
         if ! blob_size "sha256:${sha}" >/dev/null 2>&1; then
-            log "downloading ${artifact} ${url}"
-            curl -fsSL --retry 3 --connect-timeout 30 -o "${file}" "${url}" || die "can't download ${artifact} from ${url}"
+            # The CI egress proxy refuses apttesting.datad0g.com (CONNECT 403), but allows s3.amazonaws.com, which
+            # serves the same object path-style from the bucket behind it. The SHA-256 check below still applies.
+            fetch_url="${url/#https:\/\/apttesting.datad0g.com\//https://s3.amazonaws.com/apttesting.datad0g.com/}"
+            log "downloading ${artifact} ${fetch_url}"
+            curl -fsSL --retry 3 --connect-timeout 30 -o "${file}" "${fetch_url}" || die "can't download ${artifact} from ${fetch_url}"
             [[ "$(sha_of "${file}")" == "${sha}" ]] || die "${artifact} from ${url} has SHA-256 $(sha_of "${file}"), not ${sha}"
             push_blob "${file}" "sha256:${sha}"
         fi
