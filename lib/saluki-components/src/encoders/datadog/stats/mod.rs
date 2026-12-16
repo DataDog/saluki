@@ -342,7 +342,9 @@ impl StatsRequestSender {
         let piece = Arc::new(piece);
         let stats_counts = StatsCounts::from_trace_stats(&piece);
 
-        // The request builder is empty here, so it only gives the stats back if they can never fit in a request.
+        // `encode` returns `Ok(None)` when the stats were written to the current request, and `Ok(Some(stats))`,
+        // handing the stats back, when the current request has no room left for them. The request builder is empty
+        // here, so `Ok(Some(_))` means the stats cannot fit even in a request of their own.
         match self.request_builder.encode(Arc::clone(&piece)).await {
             Ok(None) => {
                 if let Some(size_error) = self.flush(stats_counts).await? {
