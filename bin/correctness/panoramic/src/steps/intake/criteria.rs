@@ -1,11 +1,9 @@
 //! What a metric must look like to count as received by an intake.
 
-use std::collections::BTreeSet;
-
 use serde::Deserialize;
 use stele::MetricValue;
 
-use super::metrics::{try_normalize_values, MetricType, NormalizedMetric, NormalizedMetrics};
+use super::metrics::{get_formatted_metric_value, MetricType, NormalizedMetric, NormalizedMetrics};
 use crate::core::template::Template;
 
 /// How the expected tags of a [`MetricCriteria`] must relate to an observed context's normalized tags.
@@ -24,7 +22,8 @@ pub enum TagMatch {
 pub enum Mismatch {
     Tags,
     Type,
-    Timestamp,
+    /// The context does not hold exactly the expected points.
+    Points,
     Value,
     /// The context meets every other criterion, but holds a tag with an absent key.
     AbsentTagKeys,
@@ -35,17 +34,60 @@ pub enum Mismatch {
 /// ignores them, so that a check cannot meet it in place of the tags that it is meant to check.
 const AGENT_CHECK_PREFIXES: [&str; 2] = ["kubernetes.", "containerd."];
 
-/// The number of point timestamps that a timestamp mismatch lists.
-const MAX_LISTED_TIMESTAMPS: usize = 5;
+/// The number of observed points that a points mismatch lists.
+const MAX_LISTED_POINTS: usize = 5;
 
-/// A name, tags, and optionally a type, a point timestamp and a value, that one normalized metric context must meet by
+/// A point that a context must hold: a timestamp in seconds since the Unix epoch, a value and, for a rate, optionally
+/// its interval in seconds.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedPoint {
+    timestamp: u64,
+    value: f64,
+    #[serde(default)]
+    interval: Option<u64>,
+}
+
+impl ExpectedPoint {
+    /// Creates a point with `timestamp` and `value`, and for a rate, optionally `interval`.
+    #[cfg(test)]
+    pub fn new(timestamp: u64, value: f64, interval: Option<u64>) -> Self {
+        Self {
+            timestamp,
+            value,
+            interval,
+        }
+    }
+
+    /// Returns whether the observed point `(timestamp, value)` is this point.
+    fn matches(&self, timestamp: u64, value: &MetricValue) -> bool {
+        if timestamp != self.timestamp {
+            return false;
+        }
+        let interval_holds = match value {
+            MetricValue::Rate { interval, .. } => self.interval.is_none_or(|expected| expected == *interval),
+            _ => self.interval.is_none(),
+        };
+        interval_holds && value_matches(value, self.value)
+    }
+
+    fn describe(&self) -> String {
+        match self.interval {
+            Some(interval) => format!("({} => {} over {}s)", self.timestamp, self.value, interval),
+            None => format!("({} => {})", self.timestamp, self.value),
+        }
+    }
+}
+
+/// A name, tags, and optionally a type, the exact points or a value, that one normalized metric context must meet by
 /// itself.
 ///
 /// Contexts are never combined: a criterion met by one context and another met by a second do not add up. Criteria
 /// without a name are met by a context of any name, so they must name at least one tag.
 ///
-/// With a timestamp, the context must hold a point with that timestamp, and the value applies to the points with that
-/// timestamp alone, resolved like the points of a whole context.
+/// With points, the raw points of the context must be exactly the expected points, whatever their order and the requests
+/// that carried them. A missing, extra or duplicate point fails, and so does a wrong timestamp, value or interval. Raw
+/// points are not normalized, so two gauge points with one timestamp both count.
 ///
 /// Absent tag keys apply to every context that meets the other criteria, not to one: one such context without the key
 /// shows nothing when another one holds it.
@@ -56,15 +98,15 @@ pub struct MetricCriteria {
     tags: Vec<String>,
     tags_match: TagMatch,
     metric_type: Option<MetricType>,
-    /// The timestamp of a point that the context must hold, in seconds since the Unix epoch.
-    timestamp: Option<u64>,
+    /// The exact raw points of the context, or empty if the criteria don't check the points.
+    points: Vec<ExpectedPoint>,
     value: Option<f64>,
     /// Tag keys that no context that meets the other criteria may hold, sorted and deduplicated.
     absent_tag_keys: Vec<String>,
 }
 
-/// [`MetricCriteria`] as a case writes them, as a map of `name`, `tags`, `tags_match`, `metric_type`, `timestamp`,
-/// `value` and `absent_tag_keys`.
+/// [`MetricCriteria`] as a case writes them, as a map of `name`, `tags`, `tags_match`, `metric_type`, `points`, `value`
+/// and `absent_tag_keys`.
 ///
 /// A tag may hold references to the endpoint or the identity of a participant, which the step fills in when it runs.
 /// Until then, `criteria` holds the tags as written.
@@ -88,7 +130,7 @@ struct CriteriaFields {
     #[serde(default)]
     metric_type: Option<MetricType>,
     #[serde(default)]
-    timestamp: Option<u64>,
+    points: Vec<ExpectedPoint>,
     #[serde(default)]
     value: Option<f64>,
     #[serde(default)]
@@ -107,7 +149,7 @@ impl TryFrom<CriteriaFields> for WrittenCriteria {
             fields.value,
             fields.absent_tag_keys,
         )?
-        .with_timestamp(fields.timestamp);
+        .with_points(fields.points)?;
         Ok(Self {
             criteria,
             tags: fields.tags,
@@ -176,16 +218,45 @@ impl MetricCriteria {
             tags,
             tags_match,
             metric_type,
-            timestamp: None,
+            points: Vec::new(),
             value,
             absent_tag_keys,
         })
     }
 
-    /// These criteria with `timestamp` as the timestamp of a point that a context must hold, in seconds since the Unix
-    /// epoch.
-    pub fn with_timestamp(self, timestamp: Option<u64>) -> Self {
-        Self { timestamp, ..self }
+    /// These criteria with `points` as the exact raw points that a context must hold.
+    ///
+    /// # Errors
+    ///
+    /// An error is returned if `points` is combined with `value`, which would apply a second rule to the same points, or
+    /// with a sketch `metric_type`, whose points have no single value, or if a point sets `interval` and `metric_type`
+    /// is not `rate`.
+    pub fn with_points(self, points: Vec<ExpectedPoint>) -> Result<Self, String> {
+        if !points.is_empty() {
+            let label = self
+                .name
+                .as_deref()
+                .map_or("a criterion without a name".to_string(), |name| format!("`{}`", name));
+            if self.value.is_some() {
+                return Err(format!(
+                    "{} can't combine `points` with `value`: give each point its value",
+                    label
+                ));
+            }
+            if self.metric_type == Some(MetricType::Sketch) {
+                return Err(format!(
+                    "{} can't combine `points` with `metric_type: sketch`: a sketch point has no single value",
+                    label
+                ));
+            }
+            if points.iter().any(|point| point.interval.is_some()) && self.metric_type != Some(MetricType::Rate) {
+                return Err(format!(
+                    "{} sets the `interval` of a point, which needs `metric_type: rate`",
+                    label
+                ));
+            }
+        }
+        Ok(Self { points, ..self })
     }
 
     /// The expected name, or `None` if a context of any name can meet the criteria.
@@ -241,7 +312,7 @@ impl MetricCriteria {
         })
     }
 
-    /// Returns the first criterion `metric` fails, checking tags, then type, then timestamp, then value, then absent tag
+    /// Returns the first criterion `metric` fails, checking tags, then type, then points, then value, then absent tag
     /// keys. The name isn't checked.
     pub fn mismatch(&self, metric: &NormalizedMetric) -> Option<Mismatch> {
         let observed_tags = metric.context().tags();
@@ -257,24 +328,11 @@ impl MetricCriteria {
             return Some(Mismatch::Type);
         }
 
-        let value = match self.timestamp {
-            None => Some(metric.normalized_value().clone()),
-            Some(timestamp) => {
-                let points = metric
-                    .raw_values()
-                    .iter()
-                    .filter(|(point_timestamp, _)| *point_timestamp == timestamp)
-                    .cloned()
-                    .collect::<Vec<_>>();
-                if points.is_empty() {
-                    return Some(Mismatch::Timestamp);
-                }
-                // The points of the context normalize, so the points with one timestamp do too.
-                try_normalize_values(&points).ok()
-            }
-        };
+        if !self.points.is_empty() && !self.holds_exactly_the_points(metric.raw_values()) {
+            return Some(Mismatch::Points);
+        }
         if let Some(expected) = self.value {
-            if !value.is_some_and(|value| value_matches(&value, expected)) {
+            if !value_matches(metric.normalized_value(), expected) {
                 return Some(Mismatch::Value);
             }
         }
@@ -284,6 +342,22 @@ impl MetricCriteria {
         }
 
         None
+    }
+
+    /// Returns whether `observed` holds exactly the expected points, in any order.
+    fn holds_exactly_the_points(&self, observed: &[(u64, MetricValue)]) -> bool {
+        if observed.len() != self.points.len() {
+            return false;
+        }
+        // A point matches only an equal point, so taking the first free match never blocks a later expected point.
+        let mut taken = vec![false; observed.len()];
+        self.points.iter().all(|expected| {
+            let found = observed
+                .iter()
+                .enumerate()
+                .position(|(index, (timestamp, value))| !taken[index] && expected.matches(*timestamp, value));
+            found.map(|index| taken[index] = true).is_some()
+        })
     }
 
     /// Returns the tags of `metric` whose key is an absent tag key.
@@ -326,36 +400,25 @@ impl MetricCriteria {
                 "type: expected {}",
                 self.metric_type.map(|t| t.to_string()).unwrap_or_default()
             ),
-            Mismatch::Timestamp => {
-                let held = metric
-                    .raw_values()
-                    .iter()
-                    .map(|(timestamp, _)| *timestamp)
-                    .collect::<BTreeSet<_>>();
+            Mismatch::Points => {
+                let held = metric.raw_values();
                 let listed = held
                     .iter()
-                    .take(MAX_LISTED_TIMESTAMPS)
-                    .map(u64::to_string)
+                    .take(MAX_LISTED_POINTS)
+                    .map(|(timestamp, value)| format!("({} => {})", timestamp, get_formatted_metric_value(value)))
                     .collect::<Vec<_>>();
                 format!(
-                    "timestamp: expected {}, holds [{}{}]",
-                    self.timestamp.unwrap_or_default(),
+                    "points: expected [{}], holds [{}{}]",
+                    self.points
+                        .iter()
+                        .map(ExpectedPoint::describe)
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     listed.join(", "),
-                    if held.len() > MAX_LISTED_TIMESTAMPS {
-                        ", ..."
-                    } else {
-                        ""
-                    }
+                    if held.len() > MAX_LISTED_POINTS { ", ..." } else { "" }
                 )
             }
-            Mismatch::Value => match self.timestamp {
-                Some(timestamp) => format!(
-                    "value: expected {} at timestamp {}",
-                    self.value.unwrap_or_default(),
-                    timestamp
-                ),
-                None => format!("value: expected {}", self.value.unwrap_or_default()),
-            },
+            Mismatch::Value => format!("value: expected {}", self.value.unwrap_or_default()),
             Mismatch::AbsentTagKeys => format!(
                 "absent_tag_keys: holds [{}]",
                 self.absent_tags(metric).cloned().collect::<Vec<_>>().join(", ")
@@ -363,7 +426,7 @@ impl MetricCriteria {
         }
     }
 
-    /// Writes the criteria as `name=..., metric_type=..., timestamp=..., value=..., tags=[..], tags_match=...,
+    /// Writes the criteria as `name=..., metric_type=..., points=[..], value=..., tags=[..], tags_match=...,
     /// absent_tag_keys=[..]`, leaving out each optional field that they don't set.
     pub fn describe(&self) -> String {
         let mut parts = Vec::new();
@@ -373,8 +436,15 @@ impl MetricCriteria {
         if let Some(metric_type) = self.metric_type {
             parts.push(format!("metric_type={}", metric_type));
         }
-        if let Some(timestamp) = self.timestamp {
-            parts.push(format!("timestamp={}", timestamp));
+        if !self.points.is_empty() {
+            parts.push(format!(
+                "points=[{}]",
+                self.points
+                    .iter()
+                    .map(ExpectedPoint::describe)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
         }
         if let Some(value) = self.value {
             parts.push(format!("value={}", value));
@@ -698,56 +768,99 @@ mod tests {
             .expect("metric should deserialize")
     }
 
-    fn at(name: &str, timestamp: u64, value: Option<f64>) -> MetricCriteria {
-        subset(name, None, value, &[]).with_timestamp(Some(timestamp))
+    fn with_points(name: &str, metric_type: Option<MetricType>, points: &[(u64, f64, Option<u64>)]) -> MetricCriteria {
+        subset(name, metric_type, None, &[])
+            .with_points(
+                points
+                    .iter()
+                    .map(|(timestamp, value, interval)| ExpectedPoint::new(*timestamp, *value, *interval))
+                    .collect(),
+            )
+            .expect("criteria should build")
     }
 
     #[test]
-    fn a_timestamp_needs_a_point_with_that_timestamp() {
-        let observed = normalized(&[stamped("m", &[(1_656_582_000, rate(2.0)), (1_656_582_010, rate(1.0))])]);
+    fn points_must_be_exactly_the_raw_points_in_any_order() {
+        let gauges = normalized(&[stamped("g", &[(100, gauge(3.0)), (100, gauge(7.0))])]);
+        let both = with_points("g", Some(MetricType::Gauge), &[(100, 7.0, None), (100, 3.0, None)]);
+        assert!(both.is_met_by(&gauges));
 
-        assert!(at("m", 1_656_582_000, None).is_met_by(&observed));
-        assert!(at("m", 1_656_582_010, None).is_met_by(&observed));
-        assert!(!at("m", 1_656_582_005, None).is_met_by(&observed));
+        // The other dump order meets the same points.
+        let reversed = normalized(&[stamped("g", &[(100, gauge(7.0)), (100, gauge(3.0))])]);
+        assert!(both.is_met_by(&reversed));
 
-        let metric = &observed.metrics()[0];
-        let shifted = at("m", 1_656_582_005, Some(2.0));
-        assert_eq!(shifted.mismatch(metric), Some(Mismatch::Timestamp));
+        // An aggregator keeps one gauge point at a timestamp, so one point fails.
+        let collapsed = normalized(&[stamped("g", &[(100, gauge(7.0))])]);
+        assert!(!both.is_met_by(&collapsed));
+        let metric = &collapsed.metrics()[0];
+        assert_eq!(both.mismatch(metric), Some(Mismatch::Points));
         assert_eq!(
-            shifted.describe_mismatch(Mismatch::Timestamp, metric),
-            "timestamp: expected 1656582005, holds [1656582000, 1656582010]"
+            both.describe_mismatch(Mismatch::Points, metric),
+            "points: expected [(100 => 7), (100 => 3)], holds [(100 => gauge(7))]"
         );
         assert_eq!(
-            shifted.describe(),
-            "name=m, timestamp=1656582005, value=2, tags_match=subset"
+            both.describe(),
+            "name=g, metric_type=gauge, points=[(100 => 7), (100 => 3)], tags_match=subset"
         );
     }
 
     #[test]
-    fn with_a_timestamp_the_value_applies_to_the_points_with_that_timestamp() {
-        let counts = normalized(&[
-            stamped("c", &[(100, count(2.0)), (110, count(5.0))]),
-            stamped("c", &[(100, count(3.0))]),
-        ]);
-        assert!(at("c", 100, Some(5.0)).is_met_by(&counts));
-        assert!(at("c", 110, Some(5.0)).is_met_by(&counts));
-        // The total of the context is not the value at one timestamp.
-        assert!(!at("c", 100, Some(10.0)).is_met_by(&counts));
-        assert!(subset("c", None, Some(10.0), &[]).is_met_by(&counts));
+    fn a_missing_extra_duplicate_shifted_or_wrong_point_fails() {
+        let expected = with_points("g", None, &[(100, 3.0, None), (100, 7.0, None)]);
+        for (case, points) in [
+            ("missing", vec![(100, gauge(3.0))]),
+            ("extra", vec![(100, gauge(3.0)), (100, gauge(7.0)), (110, gauge(1.0))]),
+            (
+                "duplicate",
+                vec![(100, gauge(3.0)), (100, gauge(7.0)), (100, gauge(7.0))],
+            ),
+            (
+                "duplicate in place of another",
+                vec![(100, gauge(7.0)), (100, gauge(7.0))],
+            ),
+            ("shifted", vec![(100, gauge(3.0)), (101, gauge(7.0))]),
+            ("wrong value", vec![(100, gauge(3.0)), (100, gauge(8.0))]),
+        ] {
+            let observed = normalized(&[stamped("g", &points)]);
+            assert!(!expected.is_met_by(&observed), "{} point should fail", case);
+        }
+    }
 
-        let metric = &counts.metrics()[0];
-        let wrong = at("c", 100, Some(2.0));
-        assert_eq!(wrong.mismatch(metric), Some(Mismatch::Value));
-        assert_eq!(
-            wrong.describe_mismatch(Mismatch::Value, metric),
-            "value: expected 2 at timestamp 100"
-        );
+    #[test]
+    fn the_interval_of_a_rate_point_is_checked_when_set() {
+        let observed = normalized(&[stamped("r", &[(100, rate(2.0))])]);
+        assert!(with_points("r", Some(MetricType::Rate), &[(100, 2.0, Some(10))]).is_met_by(&observed));
+        assert!(with_points("r", Some(MetricType::Rate), &[(100, 2.0, None)]).is_met_by(&observed));
+        assert!(!with_points("r", Some(MetricType::Rate), &[(100, 2.0, Some(60))]).is_met_by(&observed));
+        assert!(!with_points("r", Some(MetricType::Rate), &[(100, 0.5, Some(10))]).is_met_by(&observed));
+    }
 
-        // Gauges with one timestamp resolve to the value dumped last.
-        let gauges = normalized(&[stamped("g", &[(100, gauge(1.0)), (100, gauge(7.0)), (90, gauge(9.0))])]);
-        assert!(at("g", 100, Some(7.0)).is_met_by(&gauges));
-        assert!(!at("g", 100, Some(1.0)).is_met_by(&gauges));
-        assert!(!at("g", 90, Some(7.0)).is_met_by(&gauges));
+    #[test]
+    fn points_that_conflict_with_other_fields_are_rejected() {
+        let point = || vec![ExpectedPoint::new(100, 2.0, None)];
+        for (criteria, expected) in [
+            (
+                subset("m", None, Some(2.0), &[]).with_points(point()),
+                "combine `points` with `value`",
+            ),
+            (
+                subset("m", Some(MetricType::Sketch), None, &[]).with_points(point()),
+                "combine `points` with `metric_type: sketch`",
+            ),
+            (
+                subset("m", Some(MetricType::Gauge), None, &[]).with_points(vec![ExpectedPoint::new(
+                    100,
+                    2.0,
+                    Some(10),
+                )]),
+                "needs `metric_type: rate`",
+            ),
+        ] {
+            let Err(error) = criteria else {
+                panic!("criteria should be rejected: {}", expected);
+            };
+            assert!(error.contains(expected), "{}", error);
+        }
     }
 
     #[test]
@@ -776,11 +889,13 @@ mod tests {
             "name=m, tags_match=subset, absent_tag_keys=[pod]"
         );
 
-        let written: WrittenCriteria = serde_saphyr::from_str("{name: m, metric_type: rate, timestamp: 1656582000}")
-            .expect("criteria should parse");
+        let written: WrittenCriteria = serde_saphyr::from_str(
+            "{name: m, metric_type: rate, points: [{timestamp: 1656582003, value: 2.0, interval: 10}]}",
+        )
+        .expect("criteria should parse");
         assert_eq!(
             written.criteria.describe(),
-            "name=m, metric_type=rate, timestamp=1656582000, tags_match=subset"
+            "name=m, metric_type=rate, points=[(1656582003 => 2 over 10s)], tags_match=subset"
         );
     }
 }

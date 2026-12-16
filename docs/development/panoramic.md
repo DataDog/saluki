@@ -931,7 +931,7 @@ declares a known difference or `absent`:
   a series of any name can meet it. See
   [Check a tag when the names are random](#check-a-tag-when-the-names-are-random). A criterion can also set
   `absent_tag_keys`. See [Check that a tag is absent](#check-that-a-tag-is-absent). A criterion can also set
-  `timestamp`. See [Check the timestamp of a point](#check-the-timestamp-of-a-point).
+  `points`. See [Check the exact points of a series](#check-the-exact-points-of-a-series).
 - `absent`: series that neither side may hold, by `name` or `name_prefix`. See
   [Check that a side drops a series](#check-that-a-side-drops-a-series).
 
@@ -1040,26 +1040,33 @@ If a side holds a series that meets the rest of a criterion and holds an absent 
 and their tags with that key. `intake_has_metric` has no `absent_tag_keys`: it passes on the first poll that meets
 its criteria, so a series that arrives later could hold the key.
 
-#### Check the timestamp of a point
+#### Check the exact points of a series
 
-If both sides drop or shift a timestamp that a client sets, they agree. `timestamp` names the timestamp of a point, in
-seconds since the Unix epoch. The series must hold a point with that timestamp. With `timestamp`, `value` applies to
-the points with that timestamp only: `compare` sums their counts and rates, and takes the last gauge. Without
-`timestamp`, `value` applies to all the points of the series.
+`compare` resolves each series to one value, without its timestamps, so two sides that both drop or shift a timestamp
+that a client sets agree. `points` lists the exact raw points that the series must hold. Each point has a `timestamp`,
+in seconds since the Unix epoch, and a `value`. A rate point can also set `interval`, in seconds, which needs
+`metric_type: rate`. The points of the series must be the listed points, in any order and in any requests. A missing,
+extra or duplicate point fails, and so does a wrong timestamp, value or interval. The raw points are not resolved to
+one value, so two gauge points with one timestamp both count. `points` can't be combined with `value`.
 
-`test/correctness/cases/dsd-timestamp-extension` sends a count with a sample rate of 0.5 and a gauge, each with a fixed
-`|T` timestamp. The Agent sends each timestamped sample without aggregation, and ignores the sample rate of the count.
-So the count of 20 arrives as a rate of 2 per second at its own timestamp:
+`test/correctness/cases/dsd-timestamp-extension` sends a count with a sample rate of 0.5, and two gauge samples with one
+timestamp, each with a fixed `|T` timestamp. The Agent sends each timestamped sample without aggregation, and ignores
+the sample rate of the count. So the count of 20 arrives as one rate of 2 per second over 10 seconds, and both gauge
+samples arrive as points. An aggregator keeps one gauge point at a timestamp, so the gauge criterion also shows that the
+gauge skipped aggregation:
 
 ```yaml
 metrics:
   series:
-    - {name: timestamp.probe.count, metric_type: rate, timestamp: 1656582003, value: 2.0}
-    - {name: timestamp.probe.gauge, metric_type: gauge, timestamp: 1656582017, value: 7.0}
+    - name: timestamp.probe.count
+      metric_type: rate
+      points: [{timestamp: 1656582003, value: 2.0, interval: 10}]
+    - name: timestamp.probe.gauge
+      metric_type: gauge
+      points: [{timestamp: 1656582017, value: 3.0}, {timestamp: 1656582017, value: 7.0}]
 ```
 
-If a side drops or changes the timestamp of the sample, the series holds no point with the expected timestamp, and the
-criterion fails. The failure lists the timestamps that the series holds.
+If the points differ, the failure lists the expected points and up to five points that the series holds.
 
 #### Check that a side drops a series
 

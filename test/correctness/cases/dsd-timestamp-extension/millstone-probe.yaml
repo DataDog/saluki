@@ -8,8 +8,10 @@ corpus:
   payload:
     # The Agent sends a timestamped count or gauge without aggregation, at its own timestamp, and ignores the sample rate
     # of the count. It drops a timestamped sample of any other type. It accepts any timestamp above zero, so fixed
-    # timestamps stay valid.
+    # timestamps stay valid. The two gauge samples share a timestamp: without aggregation, both arrive as points, and an
+    # aggregator keeps one.
     static: |
       timestamp.probe.count:20|c|@0.5|#probe:timestamp|T1656582003
+      timestamp.probe.gauge:3|g|#probe:timestamp|T1656582017
       timestamp.probe.gauge:7|g|#probe:timestamp|T1656582017
       timestamp.probe.distribution:5|d|#probe:timestamp|T1656582023
