@@ -171,6 +171,9 @@ payload:
         set: {k8s.pod.uid: "{{ self.pod_uid }}"}
 ```
 
+An entry sets the attributes of the whole resource, so they apply to every log of that resource, whatever its fixture.
+When two entries set the same key in one resource, the later entry wins.
+
 Create the config with the empty `static_base64` placeholder, then generate the request as for any other static
 fixture. Millstone refuses an empty request. It also refuses an entry whose fixture has no log record in the request, so
 a typo fails the case before it sends.
