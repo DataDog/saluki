@@ -155,7 +155,8 @@ and list the other sites. This replaces the usual rule for repeated issues, so d
 
 Logic that only the Datadog Agent needs belongs in `bin/agent-data-plane`, `lib/datadog-agent/`, or
 `lib/agent-data-plane-config*`. Flag an option, a special case, or a workaround that a `lib/saluki-*` crate adds for
-one caller. Report it in a comment of its own.
+one caller. Report it in a comment of its own. Detection of the environment that the process runs in is an exception: it
+belongs in `lib/saluki-env` as a `Feature` variant or a provider, even when only one binary uses it.
 <!-- /review -->
 
 In any crate, a test or a comment can link to upstream source pinned to a commit, to show where a behavior comes from.
@@ -626,7 +627,7 @@ blocking:":
   states its default.
 - Docs that give implementation details that callers don't need.
 
-Also check the wording of new and changed text against these rules:
+Also check the wording of new and changed text outside tests and test cases against these rules:
 
 - A sentence has 25 words or fewer, and a paragraph has six sentences or fewer.
 - The active voice names who or what acts. Passive voice is a problem only when the reader can't tell who acts.

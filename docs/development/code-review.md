@@ -249,6 +249,11 @@ tags, not an error.
 - Unbounded growth of metadata can occur rapidly, so all metadata operations that store state should either be bounded
   in time (such as by using a cache with an expiration/TTL) or have matching/paired code paths that clean up the state
   at the earliest opportunity.
+- Other crates reach the environment through a type that tests can replace, because a direct read, such as of an
+  environment variable, is hard to override in a test. A yes-or-no check of the platform is a `Feature` variant that
+  `FeatureDetector` detects. A value, such as the hostname, comes from a provider trait, such as `HostProvider` or
+  `EnvironmentProvider`. Flag a new public free function that reads environment variables, files, or sockets, and ask
+  which of these it belongs in.
 <!-- /review -->
 
 ### Agent Data Plane
