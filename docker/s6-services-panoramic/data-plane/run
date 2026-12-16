@@ -1,6 +1,8 @@
 #!/usr/bin/execlineb -P
 
-# The image's own run script, with standard error merged into the log.
+# The image's own run script, with standard error merged into the log. It first records the sockets of the network
+# namespace, which has a deadline and doesn't stop ADP from starting if it fails.
 fdmove -c 2 1
 foreground { /initlog.sh "starting agent-data-plane" }
+foreground { timeout 2 /etc/services.d/data-plane/sockets start }
 s6-envdir -I /run/adp/env agent-data-plane --config /etc/datadog-agent/datadog.yaml run
