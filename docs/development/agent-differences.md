@@ -60,3 +60,18 @@ depth that it accepts in a skipped value.
 The v0.4 decoder follows the trace-agent's v0.4 decoding in every other way. Its module documentation, in
 `lib/saluki-components/src/decoders/datadog/v04/mod.rs`, lists how that decoding differs from the trace-agent's other
 v0.x conversion, and the trace-agent behaviors that it keeps.
+
+## OTLP cumulative point expiry reads the clock once per point
+
+A cumulative histogram or summary point keeps several series in the delta cache, such as its count, its sum and each
+bucket. This entry covers how those series expire after `delta_ttl`.
+
+- **Agent:** reads the clock on each cache lookup, and on each write. The series of one point can expire apart when the
+  point arrives `delta_ttl` after the previous one, give or take the time it takes to translate a point. The point then
+  mixes deltas and first values, for example a count of 10 and a sketch that holds 5 of them.
+- **ADP:** reads the clock once per point, and uses it for every lookup and write of that point. The series of one point
+  expire together.
+- **Why:** a point shouldn't report a count and buckets that disagree. Outside that short window, ADP and the Agent
+  expire the same points.
+- **Decided in:** [#3858](https://github.com/DataDog/saluki/pull/3858).
+- **Pinned by:** no test. The window is too short for a correctness case to hit.

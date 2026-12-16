@@ -12,3 +12,7 @@ workspace = true
 regex = { workspace = true, features = ["std", "perf", "unicode"] }
 regex-syntax = { workspace = true, features = ["std", "unicode-gencat"] }
 snafu = { workspace = true }
+
+[dev-dependencies]
+# The `default` feature selects the pure-Rust `libbz2-rs-sys` backend.
+bzip2 = { workspace = true, features = ["default"] }
