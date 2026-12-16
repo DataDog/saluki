@@ -1,5 +1,7 @@
 //! Translation of OTLP exponential histogram data points.
 
+use std::time::Instant;
+
 use ddsketch::DDSketch;
 use otlp_protos::opentelemetry::proto::metrics::v1::{
     DataPointFlags, ExponentialHistogramDataPoint as OtlpExponentialHistogramDataPoint,
@@ -53,6 +55,7 @@ impl OtlpMetricsTranslator {
                 .resource_attributes_as_tags
                 .then_some(context.resource_attributes);
             let point_dims = base_dims.with_attribute_map(&dp.attributes, shadowing_resource_attributes);
+            let now = Instant::now();
 
             let mut hist_info = HistogramInfo {
                 ok: true,
@@ -66,7 +69,7 @@ impl OtlpMetricsTranslator {
             if delta {
                 hist_info.count = dp.count;
             } else {
-                let (delta, ok) = self.prev_pts.diff(&count_dims, start_ts, ts, count_val);
+                let (delta, ok) = self.prev_pts.diff(&count_dims, start_ts, ts, count_val, now);
 
                 if ok {
                     hist_info.count = delta as u64;
@@ -83,9 +86,9 @@ impl OtlpMetricsTranslator {
                 if delta {
                     hist_info.sum = sum;
                 } else {
-                    let (delta, ok) = self
-                        .prev_pts
-                        .diff(&sum_dims, dp.start_time_unix_nano, dp.time_unix_nano, sum);
+                    let (delta, ok) =
+                        self.prev_pts
+                            .diff(&sum_dims, dp.start_time_unix_nano, dp.time_unix_nano, sum, now);
 
                     if ok {
                         hist_info.sum = delta;

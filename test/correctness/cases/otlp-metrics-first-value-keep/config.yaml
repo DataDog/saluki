@@ -2,7 +2,7 @@ description: >-
   ADP's OTLP receiver and the Agent's each receive OTLP metrics over gRPC with the setting that keeps the first value of
   a cumulative monotonic sum, a `delta_ttl` of 15 seconds, the histogram aggregations in distributions mode, no scope
   tags, and a `provider_kind`, and their intakes must hold the same metrics. Two probes forget a series after the
-  `delta_ttl`: one that stays idle, and one that a resend keeps alive on one side only.
+  `delta_ttl`: one that stays idle, and one that gets resends of points that the receiver drops.
 timeout: 12m
 subject_os: [linux]
 participants:
@@ -68,17 +68,16 @@ procedure:
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/main-adp.yaml], timeout: 2m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/main-agent.yaml], timeout: 2m}
   # `ttl.idle` has a point in each of two requests. A side that forgets a series after the `delta_ttl` of 15 seconds
-  # forgets it during the pause between them. ADP forgets it between 15 and about 30 seconds after its last point,
-  # because it sweeps its cache every 7.5 seconds, so the pause is longer.
+  # forgets it during the pause between them. The pause ends 5 seconds after the `delta_ttl`.
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/idle-first-adp.yaml], timeout: 2m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/idle-first-agent.yaml], timeout: 2m}
-  - {step: exec, on: sender, command: [sleep, "40"], timeout: 1m}
+  - {step: exec, on: sender, command: [sleep, "20"], timeout: 1m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/idle-second-adp.yaml], timeout: 2m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/idle-second-agent.yaml], timeout: 2m}
-  # `ttl.resend` has two points, which millstone sends 3 times, 10 seconds apart. The Agent drops the second send and
+  # `ttl.resend` has two points, which millstone sends 3 times, 10 seconds apart. Each side drops the second send and
   # does not refresh the series with it, so the series expires 15 seconds after the first send, and the third send
-  # starts a new sequence: 2 sequences of 1 + 2. ADP reads the series with the second send, so it keeps it: 1 sequence
-  # of 1 + 2. Each send is 5 seconds from the expiry of the Agent, so a late or early send does not change the totals.
+  # starts a new sequence: 2 sequences of 1 + 2. Each send is 5 seconds from the expiry, so a late or early send does
+  # not change the totals.
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/resend-adp.yaml], timeout: 2m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/resend-agent.yaml], timeout: 2m}
   # Each intake holds everything once its side has sent no metrics for a few seconds. The delivery checks take no count,
@@ -200,11 +199,5 @@ procedure:
         # The series of `ttl.idle` has a first point in each request, and the receiver forgot the series between
         # them: 4 + 12. A receiver that kept the series for the default hour would hold 4 + 8.
         - {name: otlpprobe.msum.ttl.idle, metric_type: count, value: 16, tags: ["provider_kind:otlpprobe-kind"]}
-        # The two sides differ in the total of `ttl.resend`, which the known difference below covers.
-        - {name: otlpprobe.msum.ttl.resend, metric_type: count, tags: ["provider_kind:otlpprobe-kind"]}
-      known_differences:
-        - gap: gap/otlp-delta-ttl-resend-refresh
-          issue: 3565
-          names: [otlpprobe.msum.ttl.resend]
-          difference: {value: {baseline: 6, comparison: 3}}
-          reason: ADP reads a series for each dropped point, and that keeps it alive. The Agent forgets a series 15 seconds after its last accepted point, so each resend after that starts a new sequence.
+        # The series of `ttl.resend` holds two sequences of 1 + 2, because a dropped resend does not keep the series.
+        - {name: otlpprobe.msum.ttl.resend, metric_type: count, value: 6, tags: ["provider_kind:otlpprobe-kind"]}

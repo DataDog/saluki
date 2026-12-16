@@ -1,5 +1,7 @@
 //! Translation of OTLP explicit-bucket histogram data points.
 
+use std::time::Instant;
+
 use ddsketch::{Bucket, DDSketch};
 use otlp_protos::opentelemetry::proto::metrics::v1::{DataPointFlags, HistogramDataPoint as OtlpHistogramDataPoint};
 use saluki_core::data_model::event::Event;
@@ -56,7 +58,7 @@ fn check_bucket_lengths(point_dims: &Dimensions, p: &OtlpHistogramDataPoint) -> 
 impl OtlpMetricsTranslator {
     fn get_sketch_buckets(
         &mut self, context: &TranslationContext, point_dims: Dimensions, p: &OtlpHistogramDataPoint, delta: bool,
-        events: &mut Vec<Event>, hist_info: HistogramInfo,
+        events: &mut Vec<Event>, hist_info: HistogramInfo, now: Instant,
     ) -> Result<(), GenericError> {
         check_bucket_lengths(&point_dims, p)?;
 
@@ -95,7 +97,7 @@ impl OtlpMetricsTranslator {
                 format!("upper_bound:{}", GoFloat(upper_bound)),
             ]);
 
-            let (dx, ok) = self.prev_pts.diff(&bucket_dims, start_ts, ts, count as f64);
+            let (dx, ok) = self.prev_pts.diff(&bucket_dims, start_ts, ts, count as f64, now);
 
             let non_zero_bucket: bool;
             if delta {
@@ -194,7 +196,7 @@ impl OtlpMetricsTranslator {
 
     fn get_legacy_buckets(
         &mut self, context: &TranslationContext, point_dims: Dimensions, p: OtlpHistogramDataPoint, delta: bool,
-        events: &mut Vec<Event>,
+        events: &mut Vec<Event>, now: Instant,
     ) -> Result<(), GenericError> {
         check_bucket_lengths(&point_dims, &p)?;
 
@@ -210,7 +212,7 @@ impl OtlpMetricsTranslator {
                 format!("upper_bound:{}", GoFloat(upper_bound)),
             ]);
             let count = p.bucket_counts[idx];
-            let (dx, ok) = self.prev_pts.diff(&bucket_dims, start_ts, ts, count as f64);
+            let (dx, ok) = self.prev_pts.diff(&bucket_dims, start_ts, ts, count as f64, now);
             if delta {
                 self.record_metric_event(&bucket_dims, count as f64, ts, DataType::Count, events, context);
             } else if ok {
@@ -236,6 +238,7 @@ impl OtlpMetricsTranslator {
                 .resource_attributes_as_tags
                 .then_some(context.resource_attributes);
             let point_dims = base_dims.with_attribute_map(&dp.attributes, shadowing_resource_attributes);
+            let now = Instant::now();
 
             let mut hist_info = HistogramInfo {
                 ok: true,
@@ -255,7 +258,7 @@ impl OtlpMetricsTranslator {
             } else {
                 let (delta, ok) =
                     self.prev_pts
-                        .diff(&count_dims, dp.start_time_unix_nano, dp.time_unix_nano, count_val);
+                        .diff(&count_dims, dp.start_time_unix_nano, dp.time_unix_nano, count_val, now);
 
                 // A count that goes down is a reset and leaves no delta to report. The `as u64` cast would turn
                 // the negative delta into a zero, which the zero-count guard in `get_sketch_buckets` would take
@@ -275,9 +278,9 @@ impl OtlpMetricsTranslator {
                 if delta {
                     hist_info.sum = sum;
                 } else {
-                    let (delta, ok) = self
-                        .prev_pts
-                        .diff(&sum_dims, dp.start_time_unix_nano, dp.time_unix_nano, sum);
+                    let (delta, ok) =
+                        self.prev_pts
+                            .diff(&sum_dims, dp.start_time_unix_nano, dp.time_unix_nano, sum, now);
 
                     if ok {
                         hist_info.sum = delta;
@@ -294,14 +297,14 @@ impl OtlpMetricsTranslator {
                 hist_info.has_min_from_last_time_window = delta
                     || self
                         .prev_pts
-                        .put_and_check_min(&min_dims, dp.start_time_unix_nano, dp.time_unix_nano, min);
+                        .put_and_check_min(&min_dims, dp.start_time_unix_nano, dp.time_unix_nano, min, now);
             }
 
             if let Some(max) = dp.max {
                 hist_info.has_max_from_last_time_window = delta
                     || self
                         .prev_pts
-                        .put_and_check_max(&max_dims, dp.start_time_unix_nano, dp.time_unix_nano, max);
+                        .put_and_check_max(&max_dims, dp.start_time_unix_nano, dp.time_unix_nano, max, now);
             }
 
             // Only proceed if both sum and count were processed correctly.
@@ -333,13 +336,15 @@ impl OtlpMetricsTranslator {
                     continue;
                 }
                 HistogramMode::Counters => {
-                    if let Err(e) = self.get_legacy_buckets(context, point_dims, dp, delta, &mut events) {
+                    if let Err(e) = self.get_legacy_buckets(context, point_dims, dp, delta, &mut events, now) {
                         warn!(error = %e, "Failed to convert histogram buckets to counters, dropping the buckets of the data point.");
                         self.translator_metrics.dropped_histogram_conversion().increment(1);
                     }
                 }
                 HistogramMode::Distributions => {
-                    if let Err(e) = self.get_sketch_buckets(context, point_dims, &dp, delta, &mut events, hist_info) {
+                    if let Err(e) =
+                        self.get_sketch_buckets(context, point_dims, &dp, delta, &mut events, hist_info, now)
+                    {
                         warn!(error = %e, "Failed to convert histogram buckets to sketch, dropping the sketch of the data point.");
                         self.translator_metrics.dropped_histogram_conversion().increment(1);
                     }
@@ -695,6 +700,7 @@ mod tests {
                 false,
                 &mut events,
                 HistogramInfo::default(),
+                Instant::now(),
             )
             .expect("seeding cumulative bucket state should succeed");
         assert!(events.is_empty());
@@ -723,6 +729,7 @@ mod tests {
                     sum: 0.0,
                     ..Default::default()
                 },
+                Instant::now(),
             )
             .expect("translating cumulative bucket deltas should succeed");
 
@@ -759,6 +766,7 @@ mod tests {
                     sum: 30.0,
                     ..Default::default()
                 },
+                Instant::now(),
             )
             .expect("translating cumulative bucket deltas should succeed");
 

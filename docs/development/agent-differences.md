@@ -43,3 +43,18 @@ sum and average. The sum of a DogStatsD distribution can also overflow.
   [#1970](https://github.com/DataDog/saluki/pull/1970) for scalar points, and
   [#3537](https://github.com/DataDog/saluki/issues/3537) for sketch summaries.
 - **Pinned by:** the `otlp-metrics-nonfinite-sketch` correctness case.
+
+## OTLP cumulative point expiry reads the clock once per point
+
+A cumulative histogram or summary point keeps several series in the delta cache, such as its count, its sum and each
+bucket. This entry covers how those series expire after `delta_ttl`.
+
+- **Agent:** reads the clock on each cache lookup, and on each write. The series of one point can expire apart when the
+  point arrives `delta_ttl` after the previous one, give or take the time it takes to translate a point. The point then
+  mixes deltas and first values, for example a count of 10 and a sketch that holds 5 of them.
+- **ADP:** reads the clock once per point, and uses it for every lookup and write of that point. The series of one point
+  expire together.
+- **Why:** a point shouldn't report a count and buckets that disagree. Outside that short window, ADP and the Agent
+  expire the same points.
+- **Decided in:** [#3858](https://github.com/DataDog/saluki/pull/3858).
+- **Pinned by:** no test. The window is too short for a correctness case to hit.
