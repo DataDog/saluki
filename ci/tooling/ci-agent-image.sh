@@ -51,8 +51,9 @@ index)
     fi
     # The tag names the pin by the digest of the Docker Hub index.
     tag="${repository}:nightly-${image##*@sha256:}"
-    docker buildx imagetools create --tag "${tag}" \
-        "$(nightly_platform_image amd64)" "$(nightly_platform_image arm64)" >&2
+    amd64_image="$(nightly_platform_image amd64)"
+    arm64_image="$(nightly_platform_image arm64)"
+    docker buildx imagetools create --tag "${tag}" "${amd64_image}" "${arm64_image}" >&2
     digest="$(docker buildx imagetools inspect "${tag}" --format '{{.Manifest.Digest}}')"
     [[ "${digest}" == sha256:* ]] || die "can't read the digest of ${tag}"
     echo "${repository}@${digest}"
