@@ -1,0 +1,3 @@
+fixes:
+  - |
+    Fix an issue where distributions created by ``histogram_copy_to_distribution`` bypassed ``metric_tag_filterlist`` and ``metric_tag_value_allowlist`` rules and did not merge contexts across filtered tags.
