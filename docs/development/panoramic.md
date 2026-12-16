@@ -606,7 +606,8 @@ When several points of a gauge share its latest timestamp, `intake_has_metric` a
 not the one that arrived last. The Agent and ADP send concurrent requests. Points with the same timestamp can arrive in
 either order, so a case can't check which point arrives last. The largest value does not show a change in the other
 points, so `compare` also checks that both sides hold the same gauge values at the latest timestamp, in any order. A
-known value difference covers the whole series, including these values.
+known value difference covers a series only when the largest values differ. A difference in the other values alone
+always fails `compare`.
 
 With the default `tags_match: subset`, the series can have more tags than the case names. Use `exact` to compare the
 full tag sets, without regard to order or duplicates. With `exact`, `tags: []` means no tags and no host. Even an

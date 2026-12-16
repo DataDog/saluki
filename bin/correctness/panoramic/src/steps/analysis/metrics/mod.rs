@@ -658,11 +658,16 @@ fn compare_metric_values(
     }
 }
 
-/// Returns whether two sorted lists of gauge values are the same. The comparison uses the bits of each value, so a NaN
-/// matches the same NaN.
+/// Returns whether two sorted lists of gauge values are the same. Each pair of values uses the approximate equality of
+/// [`MetricValue`].
 fn same_values(a: Option<&[f64]>, b: Option<&[f64]>) -> bool {
     match (a, b) {
-        (Some(a), Some(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits()),
+        (Some(a), Some(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(a, b)| MetricValue::Gauge { value: *a } == MetricValue::Gauge { value: *b })
+        }
         (a, b) => a.is_none() && b.is_none(),
     }
 }
@@ -1021,6 +1026,16 @@ mod tests {
                 details[0]
             );
         }
+
+        // A tied value within the tolerance of the value comparison matches.
+        assert_eq!(
+            analyze(
+                baseline(),
+                gauge_points(&[(10, 9.0), (20, 1.0 + 1e-12), (20, 2.0)]),
+                "{min_series: 1}"
+            ),
+            Ok(())
+        );
 
         // A point dropped at an earlier timestamp does not matter.
         assert_eq!(
