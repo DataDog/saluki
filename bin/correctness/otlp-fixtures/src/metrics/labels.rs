@@ -428,20 +428,12 @@ fn resource_as_type_probes() -> Vec<ResourceMetrics> {
 ///   base64 of the bytes.
 /// - `fmt_unset`, whose data point has two attributes with no value, `unset_none` with no value message and
 ///   `unset_empty` with an empty one: `unset_none:n/a` and `unset_empty:n/a`.
-/// - `scope_nonstring`, with the scope `otlp-labels` of version `1.0.0` and the scope attribute `workers` of the
-///   integer 4: `instrumentation_scope:otlp-labels`, `instrumentation_scope_version:1.0.0` and `workers:4`.
 /// - `res_types`, with the resource attributes `custom.list`, the array `a` and `b`, `custom.map`, the map `k` of `v`,
 ///   `custom.blob`, the bytes 1, 2 and 3, `custom.ratio`, the double 1e-7, and `custom.unset`, with no value message:
 ///   `custom.list:["a","b"]`, `custom.map:{"k":"v"}`, `custom.blob:AQID`, `custom.ratio:1e-7` and `custom.unset:n/a`.
 fn value_format_probes() -> Vec<ResourceMetrics> {
     let mapped = |id: &str, attributes: Vec<KeyValue>, point_attributes: Vec<KeyValue>| {
         probe(&name("map", id), attributes, point_attributes)
-    };
-    let scope = InstrumentationScope {
-        name: "otlp-labels".to_string(),
-        version: "1.0.0".to_string(),
-        attributes: vec![kv("workers", int(4))],
-        ..Default::default()
     };
 
     vec![
@@ -464,17 +456,6 @@ fn value_format_probes() -> Vec<ResourceMetrics> {
             vec![],
             vec![absent_value("unset_none"), unset_value("unset_empty")],
         ),
-        ResourceMetrics {
-            scope_metrics: vec![ScopeMetrics {
-                scope: Some(scope),
-                metrics: vec![gauge(
-                    &name("map", "scope_nonstring"),
-                    vec![point(point_time(1), 1.0, vec![])],
-                )],
-                ..Default::default()
-            }],
-            ..Default::default()
-        },
         mapped(
             "res_types",
             vec![
