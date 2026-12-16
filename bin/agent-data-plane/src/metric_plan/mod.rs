@@ -329,11 +329,15 @@ mod tests {
             (after_prefix, Vec::new())
         };
 
-        // 4. Tag filterlist.
+        // 4. Tag filterlist (also copies histograms into distributions before tag filtering).
         let tag_cfg = TagFilterlistConfiguration::new(
             Live::new_fixed(tag_filter_entries(&dsd.tag_filterlist)),
             &tag_value_allowlist(&dsd.tag_value_allowlist),
             1024,
+        )
+        .with_histogram_copy_to_distribution(
+            histogram.copy_to_distribution,
+            histogram.copy_to_distribution_prefix.clone(),
         );
         let (control, mut outputs) = TestComponentDriver::options()
             .with_component_id("dsd_tag_filterlist")
@@ -355,8 +359,8 @@ mod tests {
             hist_config: HistogramConfiguration::new(
                 &histogram.aggregates,
                 &histogram.percentiles,
-                histogram.copy_to_distribution,
-                histogram.copy_to_distribution_prefix.clone(),
+                false,
+                String::new(),
             ),
             origin_telemetry_enabled: false,
             context_snapshot_receiver: snap_rx,
@@ -548,6 +552,111 @@ mod tests {
         assert_eq!(
             region_out, native_out,
             "single-region MetricRegionTransform must match native DogStatsD transform chain"
+        );
+    }
+
+    #[tokio::test]
+    async fn histogram_copy_to_distribution_applies_tag_filters_and_merges_contexts() {
+        let mut config = SalukiConfiguration::default();
+        config.control.dogstatsd = true;
+        config.domains.dogstatsd.aggregation.flush_open_windows = true;
+        config.domains.dogstatsd.aggregation.counter_expiry_seconds = None;
+        config.domains.dogstatsd.tag_filterlist = vec![ConfigTagFilterEntry {
+            metric_name: "dist.latency".to_string(),
+            action: ConfigFilterAction::Exclude,
+            tags: vec!["user_id".to_string()],
+        }];
+        config.domains.dogstatsd.tag_value_allowlist = vec![ConfigTagValueAllowlistEntry {
+            metric_prefix: "dist.".to_string(),
+            tag_name: "tier".to_string(),
+            values: vec!["gold".to_string()],
+            on_miss: ConfigTagValueMismatchAction::Replace,
+            replacement: "other".to_string(),
+        }];
+        config.shared.metrics_encoding.histogram.aggregates = vec!["avg".to_string()];
+        config.shared.metrics_encoding.histogram.percentiles = vec![];
+        config.shared.metrics_encoding.histogram.copy_to_distribution = true;
+        config.shared.metrics_encoding.histogram.copy_to_distribution_prefix = "dist.".to_string();
+
+        // Two histogram samples differing only in `user_id` and disallowed `tier`:
+        // - Scalar aggregates (`latency.avg`) keep original tags (two separate contexts).
+        // - Copied distributions (`dist.latency`) strip `user_id`, replace `tier`, and merge into ONE sketch context.
+        let input = vec![
+            Metric::histogram(
+                Context::from_static_parts("latency", &["env:prod", "tier:bronze", "user_id:1"]),
+                10.0,
+            ),
+            Metric::histogram(
+                Context::from_static_parts("latency", &["env:prod", "tier:silver", "user_id:2"]),
+                20.0,
+            ),
+        ];
+
+        let native_out = run_native_dogstatsd_chain(&config, input.clone()).await;
+
+        let dp = DataPlaneConfiguration::from_configuration(&config);
+        let otlp = OtlpPlan::without_loop_check(&dp);
+        let plan = lower_from_saluki_config(&config, &otlp).expect("lowering should succeed");
+        let validated = validate_plan(&plan).expect("lowered plan must validate");
+        let mut interp = ReferenceInterpreter::new(&validated, RuntimeBindings::default()).expect("interpreter init");
+        let mut plan_metrics = Vec::new();
+        let immediate = interp
+            .ingest(STREAM_DOGSTATSD, 1_700_000_012, input.clone())
+            .expect("ingest should succeed");
+        if let Some(m) = immediate.get(TARGET_PRIMARY) {
+            plan_metrics.extend(m.iter().cloned());
+        }
+        let flushed = interp.flush(1_700_000_012, true);
+        if let Some(m) = flushed.get(TARGET_PRIMARY) {
+            plan_metrics.extend(m.iter().cloned());
+        }
+        let plan_out = canonicalize_metrics(plan_metrics);
+        assert_eq!(plan_out, native_out);
+
+        let mut standalone_config = config.clone();
+        standalone_config.control.standalone_mode = true;
+        let dp = DataPlaneConfiguration::from_configuration(&standalone_config);
+        let otlp = OtlpPlan::without_loop_check(&dp);
+        let region_cfg = build_metric_region_configuration(&standalone_config, &otlp, RuntimeBindings::default())
+            .expect("metric region config");
+        let (control, mut outputs) = TestComponentDriver::options()
+            .with_component_id("metrics_region")
+            .transform(region_cfg)
+            .await
+            .expect("region driver");
+        control.send(buffer_from_metrics(input)).await;
+        control.shutdown().await.expect("region shutdown");
+        let region_out = canonicalize_metrics(collect_all_metrics(outputs.default_output()).await);
+        assert_eq!(region_out, native_out);
+
+        // Expect 1 merged distribution (`env:prod`, `tier:other`) + 2 scalar gauges with original tags.
+        assert_eq!(
+            native_out,
+            vec![
+                (
+                    "dist.latency".to_string(),
+                    vec!["env:prod".to_string(), "tier:other".to_string()],
+                    "distribution".to_string(),
+                ),
+                (
+                    "latency.avg".to_string(),
+                    vec![
+                        "env:prod".to_string(),
+                        "tier:bronze".to_string(),
+                        "user_id:1".to_string()
+                    ],
+                    "gauge".to_string(),
+                ),
+                (
+                    "latency.avg".to_string(),
+                    vec![
+                        "env:prod".to_string(),
+                        "tier:silver".to_string(),
+                        "user_id:2".to_string()
+                    ],
+                    "gauge".to_string(),
+                ),
+            ]
         );
     }
 

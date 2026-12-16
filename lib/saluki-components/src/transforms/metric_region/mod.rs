@@ -346,6 +346,8 @@ mod tests {
                         tags: vec!["drop".to_string()],
                     }],
                     value_allowlists: vec![],
+                    histogram_copy_to_distribution: false,
+                    histogram_copy_to_distribution_prefix: String::new(),
                 },
             )
             .node(

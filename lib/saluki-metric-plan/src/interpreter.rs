@@ -58,7 +58,11 @@ enum RuntimeNode {
     Map(MapperKernel),
     PrefixFilter(PrefixFilterKernel),
     TimestampSplit,
-    TagFilter(TagFilterKernel),
+    TagFilter {
+        kernel: TagFilterKernel,
+        histogram_copy_to_distribution: bool,
+        histogram_copy_to_distribution_prefix: String,
+    },
     Aggregate {
         core: Box<AggregateCore<()>>,
         flush_open_windows: bool,
@@ -120,7 +124,13 @@ impl ReferenceInterpreter {
                 Op::TagFilter {
                     entries,
                     value_allowlists,
-                } => RuntimeNode::TagFilter(TagFilterKernel::new(entries, value_allowlists)),
+                    histogram_copy_to_distribution,
+                    histogram_copy_to_distribution_prefix,
+                } => RuntimeNode::TagFilter {
+                    kernel: TagFilterKernel::new(entries, value_allowlists),
+                    histogram_copy_to_distribution: *histogram_copy_to_distribution,
+                    histogram_copy_to_distribution_prefix: histogram_copy_to_distribution_prefix.clone(),
+                },
                 Op::Aggregate {
                     window_duration_secs,
                     context_limit,
@@ -343,10 +353,30 @@ impl ReferenceInterpreter {
                     self.route_out(node_id, SPLIT_TIMESTAMPED_PORT, timestamped, inboxes);
                 }
             }
-            RuntimeNode::TagFilter(kernel) => {
+            RuntimeNode::TagFilter {
+                kernel,
+                histogram_copy_to_distribution,
+                histogram_copy_to_distribution_prefix,
+            } => {
                 let mut out = incoming;
-                for metric in &mut out {
-                    kernel.apply(metric);
+                if *histogram_copy_to_distribution {
+                    let mut extra = Vec::new();
+                    for metric in &mut out {
+                        if let Some(mut dist) = saluki_transform_kernels::histogram::copy_histogram_to_distribution(
+                            metric,
+                            histogram_copy_to_distribution_prefix,
+                        ) {
+                            kernel.apply(&mut dist);
+                            extra.push(dist);
+                        } else {
+                            kernel.apply(metric);
+                        }
+                    }
+                    out.extend(extra);
+                } else {
+                    for metric in &mut out {
+                        kernel.apply(metric);
+                    }
                 }
                 self.route_out(node_id, DEFAULT_OUT_PORT, out, inboxes);
             }
@@ -592,6 +622,8 @@ mod tests {
                         tags: vec!["noisy".to_string()],
                     }],
                     value_allowlists: vec![],
+                    histogram_copy_to_distribution: false,
+                    histogram_copy_to_distribution_prefix: String::new(),
                 },
             )
             .node(

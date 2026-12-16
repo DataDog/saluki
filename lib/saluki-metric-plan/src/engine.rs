@@ -46,6 +46,8 @@ enum CompiledOp {
     },
     TagFilter {
         kernel: TagFilterKernel,
+        histogram_copy_to_distribution: bool,
+        histogram_copy_to_distribution_prefix: String,
         next: Option<StepIdx>,
     },
     Aggregate {
@@ -173,8 +175,12 @@ impl FusedMetricEngine {
                 Op::TagFilter {
                     entries,
                     value_allowlists,
+                    histogram_copy_to_distribution,
+                    histogram_copy_to_distribution_prefix,
                 } => CompiledOp::TagFilter {
                     kernel: TagFilterKernel::new(entries, value_allowlists),
+                    histogram_copy_to_distribution: *histogram_copy_to_distribution,
+                    histogram_copy_to_distribution_prefix: histogram_copy_to_distribution_prefix.clone(),
                     next: default_next,
                 },
                 Op::Aggregate {
@@ -468,9 +474,30 @@ impl FusedMetricEngine {
                     self.inboxes[next_idx].extend(timestamped);
                 }
             }
-            CompiledOp::TagFilter { kernel, next } => {
-                for metric in &mut batch {
-                    kernel.apply(metric);
+            CompiledOp::TagFilter {
+                kernel,
+                histogram_copy_to_distribution,
+                histogram_copy_to_distribution_prefix,
+                next,
+            } => {
+                if *histogram_copy_to_distribution {
+                    let mut extra = Vec::new();
+                    for metric in &mut batch {
+                        if let Some(mut dist) = saluki_transform_kernels::histogram::copy_histogram_to_distribution(
+                            metric,
+                            histogram_copy_to_distribution_prefix,
+                        ) {
+                            kernel.apply(&mut dist);
+                            extra.push(dist);
+                        } else {
+                            kernel.apply(metric);
+                        }
+                    }
+                    batch.extend(extra);
+                } else {
+                    for metric in &mut batch {
+                        kernel.apply(metric);
+                    }
                 }
                 if let Some(next_idx) = *next {
                     self.inboxes[next_idx].extend(batch);
@@ -1086,6 +1113,114 @@ mod tests {
                     actual.entry(target_names[t_idx].clone()).or_default().push(m);
                 });
                 assert_step_eq(now + 1, expected, actual)?;
+            }
+
+            /// Invariant: every `Distribution` emitted by a DogStatsD pipeline (including distributions copied from
+            /// histograms) must satisfy `metric_tag_filterlist` and `metric_tag_value_allowlist` rules matching its
+            /// emitted name.
+            #[test]
+            fn property_test_emitted_distributions_satisfy_tag_filters(
+                metric_prefix in prop_oneof![Just(""), Just("ns.")],
+                copy_to_dist in any::<bool>(),
+                copy_prefix in prop_oneof![Just(""), Just("d.")],
+                exclude_target in prop::sample::select(&["a", "d.a", "ns.a", "d.ns.a"][..]),
+                allowlist_prefix in prop::sample::select(&["a", "d.", "ns."][..]),
+                events in prop::collection::vec((0usize..2, 0u8..5), 1..8),
+            ) {
+                let agg_stats = vec!["avg".to_string()];
+                let pcts: Vec<String> = vec![];
+                let hist = saluki_transform_kernels::histogram::HistogramConfiguration::new(
+                    &agg_stats,
+                    &pcts,
+                    false,
+                    String::new(),
+                );
+
+                let plan = MetricPlan::builder()
+                    .node("src", Op::Source { stream: STREAM_INGRESS.to_string() })
+                    .node(
+                        "prefix_filter",
+                        Op::PrefixFilter {
+                            metric_prefix: metric_prefix.to_string(),
+                            metric_prefix_blocklist: vec![],
+                            filter: MetricNameFilter::default(),
+                        },
+                    )
+                    .node(
+                        "tag_filter",
+                        Op::TagFilter {
+                            entries: vec![MetricTagFilterEntry {
+                                metric_name: exclude_target.to_string(),
+                                action: FilterAction::Exclude,
+                                tags: vec!["secret".to_string()],
+                            }],
+                            value_allowlists: vec![MetricTagValueAllowlistEntry {
+                                metric_prefix: allowlist_prefix.to_string(),
+                                tag_name: "tier".to_string(),
+                                values: vec!["gold".to_string()],
+                                on_miss: TagValueMismatchAction::Remove,
+                                replacement: String::new(),
+                            }],
+                            histogram_copy_to_distribution: copy_to_dist,
+                            histogram_copy_to_distribution_prefix: copy_prefix.to_string(),
+                        },
+                    )
+                    .node(
+                        "agg",
+                        Op::Aggregate {
+                            window_duration_secs: NonZeroU64::new(10).unwrap(),
+                            context_limit: 1000,
+                            counter_expiry_secs: 0,
+                            flush_open_windows: true,
+                            histogram: hist,
+                        },
+                    )
+                    .node("out", Op::Emit { target: "primary".to_string() })
+                    .edge("src", "prefix_filter")
+                    .edge("prefix_filter", "tag_filter")
+                    .edge("tag_filter", "agg")
+                    .edge("agg", "out")
+                    .build();
+
+                let validated = validate_plan(&plan).unwrap();
+                let mut engine = FusedMetricEngine::compile(&validated, RuntimeBindings::default()).unwrap();
+                let s_idx = engine.stream_index(STREAM_INGRESS).unwrap();
+
+                let batch: Vec<Metric> = events
+                    .iter()
+                    .map(|&(name_idx, kind_idx)| {
+                        let name = if name_idx == 0 { "a" } else { "a.b" };
+                        let mut tags = saluki_core::data_model::tags::TagSet::default();
+                        tags.insert_tag("secret:leaked");
+                        tags.insert_tag("tier:bronze");
+                        tags.insert_tag("keep:yes");
+                        let ctx = Context::from_parts(name.to_string(), tags);
+                        match kind_idx {
+                            0 => Metric::histogram(ctx, 1.0),
+                            1 => Metric::distribution(ctx, 1.0),
+                            2 => Metric::counter(ctx, 1.0),
+                            3 => Metric::gauge(ctx, 1.0),
+                            _ => Metric::set(ctx, "v"),
+                        }
+                    })
+                    .collect();
+
+                let mut emitted = Vec::new();
+                engine.ingest(s_idx, 1_700_000_005, batch, |_, m| emitted.push(m));
+                engine.flush(1_700_000_020, true, |_, m| emitted.push(m));
+
+                for m in &emitted {
+                    if !m.values().is_sketch() {
+                        continue;
+                    }
+                    let name = m.context().name();
+                    if name == exclude_target {
+                        prop_assert!(!m.context().tags().into_iter().any(|t| t.starts_with("secret:")));
+                    }
+                    if name.starts_with(allowlist_prefix) {
+                        prop_assert!(!m.context().tags().into_iter().any(|t| t == "tier:bronze"));
+                    }
+                }
             }
         }
     }

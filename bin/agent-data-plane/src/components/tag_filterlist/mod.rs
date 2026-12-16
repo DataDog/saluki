@@ -38,13 +38,14 @@ use saluki_core::{
             context::{Context, TagSetMutViewState},
             Metric,
         },
-        EventType,
+        Event, EventType,
     },
     observability::ComponentMetricsExt,
     topology::OutputDefinition,
 };
 use saluki_error::GenericError;
 use saluki_metrics::MetricsBuilder;
+use saluki_transform_kernels::histogram::copy_histogram_to_distribution;
 #[cfg(test)]
 use saluki_transform_kernels::tag_filter::filter_metric_tags;
 use saluki_transform_kernels::tag_filter::{
@@ -83,6 +84,12 @@ pub struct TagFilterlistConfiguration {
     /// stream. High-throughput deployments with many unique metric contexts may benefit from
     /// increasing this value to reduce cache churn.
     context_cache_capacity: usize,
+
+    /// Whether histograms are copied into distribution metrics before tag filtering.
+    histogram_copy_to_distribution: bool,
+
+    /// Prefix prepended when copying histograms into distribution metrics.
+    histogram_copy_to_distribution_prefix: String,
 }
 
 impl TagFilterlistConfiguration {
@@ -99,7 +106,16 @@ impl TagFilterlistConfiguration {
             entries,
             value_prefix_filters,
             context_cache_capacity,
+            histogram_copy_to_distribution: false,
+            histogram_copy_to_distribution_prefix: String::new(),
         }
+    }
+
+    /// Configures copying histograms into distribution metrics before tag filtering.
+    pub fn with_histogram_copy_to_distribution(mut self, enabled: bool, prefix: String) -> Self {
+        self.histogram_copy_to_distribution = enabled;
+        self.histogram_copy_to_distribution_prefix = prefix;
+        self
     }
 }
 
@@ -127,6 +143,8 @@ impl TransformBuilder for TagFilterlistConfiguration {
             telemetry,
             context_cache: build_context_cache(self.context_cache_capacity),
             context_cache_capacity: self.context_cache_capacity,
+            histogram_copy_to_distribution: self.histogram_copy_to_distribution,
+            histogram_copy_to_distribution_prefix: self.histogram_copy_to_distribution_prefix.clone(),
         }))
     }
 }
@@ -148,6 +166,8 @@ struct TagFilterlist {
     telemetry: Telemetry,
     context_cache: Cache<Context, Option<(Context, usize)>>,
     context_cache_capacity: usize,
+    histogram_copy_to_distribution: bool,
+    histogram_copy_to_distribution_prefix: String,
 }
 
 fn build_context_cache(capacity: usize) -> Cache<Context, Option<(Context, usize)>> {
@@ -204,13 +224,42 @@ impl Transform for TagFilterlist {
                 _ = health.live() => continue,
                 maybe_events = context.events().next() => match maybe_events {
                     Some(mut events) => {
-                        for metric in events.events_mut::<Metric>() {
-                            if is_tag_filter_eligible(metric) {
-                                self.telemetry.record(self.filter_cached(metric, &mut view_state));
+                        if self.histogram_copy_to_distribution {
+                            let mut buffered = context
+                                .dispatcher()
+                                .buffered()
+                                .expect("default output must always exist");
+                            for event in events {
+                                let Some(mut metric) = event.try_into_metric() else {
+                                    continue;
+                                };
+                                if let Some(mut dist) = copy_histogram_to_distribution(
+                                    &metric,
+                                    &self.histogram_copy_to_distribution_prefix,
+                                ) {
+                                    self.telemetry.record(self.filter_cached(&mut dist, &mut view_state));
+                                    if let Err(e) = buffered.push(Event::Metric(dist)).await {
+                                        error!(error = %e, "Failed to dispatch copied distribution metric.");
+                                    }
+                                } else if is_tag_filter_eligible(&metric) {
+                                    self.telemetry.record(self.filter_cached(&mut metric, &mut view_state));
+                                }
+                                if let Err(e) = buffered.push(Event::Metric(metric)).await {
+                                    error!(error = %e, "Failed to dispatch metric.");
+                                }
                             }
-                        }
-                        if let Err(e) = context.dispatcher().dispatch(events).await {
-                            error!(error = %e, "Failed to dispatch events.");
+                            if let Err(e) = buffered.flush().await {
+                                error!(error = %e, "Failed to flush events.");
+                            }
+                        } else {
+                            for metric in events.events_mut::<Metric>() {
+                                if is_tag_filter_eligible(metric) {
+                                    self.telemetry.record(self.filter_cached(metric, &mut view_state));
+                                }
+                            }
+                            if let Err(e) = context.dispatcher().dispatch(events).await {
+                                error!(error = %e, "Failed to dispatch events.");
+                            }
                         }
                     }
                     None => break,

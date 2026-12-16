@@ -152,12 +152,19 @@ pub enum Op {
     /// 10-second rates, rates) leave on `"timestamped"`. Unsupported timestamped types are dropped.
     TimestampSplit,
 
-    /// Filters or rewrites tags on counter and sketch-backed metrics.
+    /// Filters or rewrites tags on counter and sketch-backed metrics, optionally copying histograms into
+    /// distributions first so copied distributions are tag-filtered before aggregation.
     TagFilter {
         /// Whole-tag include/exclude rules.
         entries: Vec<MetricTagFilterEntry>,
         /// Per-prefix tag value allowlist rules.
         value_allowlists: Vec<MetricTagValueAllowlistEntry>,
+        /// Whether histograms are copied into distribution metrics before tag filtering.
+        #[serde(default)]
+        histogram_copy_to_distribution: bool,
+        /// Prefix prepended when copying histograms into distribution metrics.
+        #[serde(default)]
+        histogram_copy_to_distribution_prefix: String,
     },
 
     /// Stateful time-windowed metric aggregation.

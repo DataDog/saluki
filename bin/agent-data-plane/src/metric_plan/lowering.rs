@@ -222,11 +222,13 @@ pub fn lower_native_pipeline(config: &NativePipelineConfig) -> MetricPlan {
         b.add_edge(cursor, prefix_filter.clone());
         cursor = prefix_filter;
 
+        // Histograms are copied into distributions in `dsd_tag_filterlist` so copied distributions receive tag
+        // filtering and context merging before aggregation.
         let histogram = HistogramConfiguration::new(
             &config.histogram_aggregates,
             &config.histogram_percentiles,
-            config.histogram_copy_to_distribution,
-            config.histogram_copy_to_distribution_prefix.clone(),
+            false,
+            String::new(),
         );
 
         let tag_filter = b.add_node(
@@ -234,6 +236,8 @@ pub fn lower_native_pipeline(config: &NativePipelineConfig) -> MetricPlan {
             Op::TagFilter {
                 entries: config.tag_filter_entries.clone(),
                 value_allowlists: config.tag_value_allowlists.clone(),
+                histogram_copy_to_distribution: config.histogram_copy_to_distribution,
+                histogram_copy_to_distribution_prefix: config.histogram_copy_to_distribution_prefix.clone(),
             },
         );
 

@@ -103,6 +103,8 @@ pub(crate) mod test_plans {
                 Op::TagFilter {
                     entries: spec.tag_filter_entries.clone(),
                     value_allowlists: spec.tag_value_allowlists.clone(),
+                    histogram_copy_to_distribution: false,
+                    histogram_copy_to_distribution_prefix: String::new(),
                 },
             )
             .node(

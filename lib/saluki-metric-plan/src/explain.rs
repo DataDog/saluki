@@ -142,7 +142,13 @@ fn summarize_op(op: &Op) -> String {
         Op::TagFilter {
             entries,
             value_allowlists,
-        } => format!("key_rules={} value_rules={}", entries.len(), value_allowlists.len()),
+            histogram_copy_to_distribution,
+            ..
+        } => format!(
+            "key_rules={} value_rules={} copy_to_dist={histogram_copy_to_distribution}",
+            entries.len(),
+            value_allowlists.len()
+        ),
         Op::Aggregate {
             window_duration_secs,
             context_limit,

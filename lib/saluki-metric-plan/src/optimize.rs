@@ -148,7 +148,9 @@ fn is_passthrough_noop(op: &Op) -> bool {
         Op::TagFilter {
             entries,
             value_allowlists,
-        } => entries.is_empty() && value_allowlists.is_empty(),
+            histogram_copy_to_distribution,
+            ..
+        } => entries.is_empty() && value_allowlists.is_empty() && !histogram_copy_to_distribution,
         Op::HistogramSuffixFilter { filter, .. } => filter.is_empty(),
         Op::RouteFilter {
             kind:

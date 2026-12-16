@@ -1,6 +1,7 @@
 //! Histogram aggregate statistics and percentile suffix calculation.
 
-use saluki_core::data_model::event::metric::HistogramSummary;
+use ddsketch::DDSketch;
+use saluki_core::data_model::event::metric::{HistogramSummary, Metric, MetricValues, SketchPoints};
 use serde::{Deserialize, Serialize};
 use stringtheory::MetaString;
 use tracing::error;
@@ -182,6 +183,41 @@ impl HistogramConfiguration {
     pub fn copy_to_distribution_prefix(&self) -> &str {
         &self.copy_to_distribution_prefix
     }
+}
+
+/// Copies a histogram metric into a distribution metric, prepending `prefix` when non-empty.
+///
+/// Returns `None` if `metric` is not a histogram.
+pub fn copy_histogram_to_distribution(metric: &Metric, prefix: &str) -> Option<Metric> {
+    let MetricValues::Histogram(points) = metric.values() else {
+        return None;
+    };
+
+    let sketch_points = points
+        .into_iter()
+        .map(|(ts, hist)| {
+            let mut sketch = DDSketch::default();
+            for sample in hist.samples() {
+                sketch.insert_n(sample.value.into_inner(), sample.weight.0 as u64);
+            }
+            (ts, sketch)
+        })
+        .collect::<SketchPoints>();
+
+    let distribution_values = MetricValues::distribution(sketch_points);
+    let metric_context = if !prefix.is_empty() {
+        metric
+            .context()
+            .with_name(format!("{}{}", prefix, metric.context().name()))
+    } else {
+        metric.context().clone()
+    };
+
+    Some(Metric::from_parts(
+        metric_context,
+        distribution_values,
+        metric.metadata().clone(),
+    ))
 }
 
 impl Default for HistogramConfiguration {

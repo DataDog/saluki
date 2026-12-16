@@ -1081,21 +1081,23 @@ async fn add_dsd_pipeline_to_blueprint(
         DogStatsDMapperConfiguration::new(mapper.string_interner_size_bytes, mapper.cache_size, mapper_profiles);
     let dsd_enrich_config =
         ChainedConfiguration::default().with_transform_builder("dogstatsd_mapper", dsd_mapper_config);
+    let aggregation = &typed.domains.dogstatsd.aggregation;
+    let histogram = &typed.shared.metrics_encoding.histogram;
     let dsd_tag_filterlist_config = TagFilterlistConfiguration::new(
         config_system
             .live(|config| &config.domains.dogstatsd.tag_filterlist)
             .map(|entries| tag_filter_entries(entries)),
         &tag_value_allowlist(&typed.domains.dogstatsd.tag_value_allowlist),
-        typed.domains.dogstatsd.aggregation.aggregator_tag_filter_cache_capacity,
-    );
-    let aggregation = &typed.domains.dogstatsd.aggregation;
-    let histogram = &typed.shared.metrics_encoding.histogram;
-    let dsd_hist_config = HistogramConfiguration::new(
-        &histogram.aggregates,
-        &histogram.percentiles,
+        aggregation.aggregator_tag_filter_cache_capacity,
+    )
+    .with_histogram_copy_to_distribution(
         histogram.copy_to_distribution,
         histogram.copy_to_distribution_prefix.clone(),
     );
+    // Histograms are copied into distributions in `dsd_tag_filterlist` so copied distributions receive tag filtering
+    // and context merging before aggregation.
+    let dsd_hist_config =
+        HistogramConfiguration::new(&histogram.aggregates, &histogram.percentiles, false, String::new());
     let (dsd_context_snapshot_handle, dsd_context_snapshot_receiver) = aggregate_context_snapshot_channel();
     let dsd_agg_config = AggregateConfiguration {
         window_duration_seconds: aggregation.window_duration_seconds,
