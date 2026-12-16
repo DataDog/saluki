@@ -20,7 +20,7 @@ pub mod util;
 pub mod value;
 
 #[cfg(test)]
-mod test_util;
+pub(crate) mod test_util;
 
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -30,7 +30,7 @@ use ::metrics::Counter;
 use async_trait::async_trait;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{HeaderName, Method, StatusCode};
+use axum::http::{HeaderMap, HeaderName, Method, StatusCode};
 use axum::middleware::from_fn_with_state;
 use axum::response;
 use axum::routing::post;
@@ -62,6 +62,7 @@ use saluki_metrics::MetricsBuilder;
 use saluki_tls::ServerTLSConfigBuilder;
 use stringtheory::MetaString;
 use tokio::runtime::Handle;
+use tonic::metadata::MetadataMap;
 use tonic::{Code, Request as TonicRequest, Response, Status};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tracing::{error, warn};
@@ -72,6 +73,7 @@ use self::decompression::Decompression;
 use self::encoding::Encoding;
 use self::proxy::OtlpProxy;
 use self::unavailable::UnavailableError;
+use crate::common::datadog::headers::{header_str, is_header_true, COMPUTED_STATS_HEADER};
 
 const IMPLICIT_HEADERS: [HeaderName; 4] = [
     HeaderName::from_static("accept"),
@@ -271,7 +273,12 @@ pub fn build_metrics(component_context: &ComponentContext) -> Metrics {
 pub trait OtlpHandler: Send + Sync + 'static {
     async fn handle_metrics(&self, body: Bytes) -> Result<(), GenericError>;
     async fn handle_logs(&self, body: Bytes) -> Result<(), GenericError>;
-    async fn handle_traces(&self, body: Bytes) -> Result<(), GenericError>;
+
+    /// Handles a traces export request.
+    ///
+    /// `client_computed_stats` reports that the request carried a true `Datadog-Client-Computed-Stats` header, as an
+    /// HTTP header or as gRPC metadata.
+    async fn handle_traces(&self, body: Bytes, client_computed_stats: bool) -> Result<(), GenericError>;
 }
 
 /// CORS settings for an OTLP HTTP server.
@@ -839,12 +846,13 @@ async fn http_logs_handler<H: OtlpHandler>(
 
 /// HTTP handler for OTLP traces requests.
 async fn http_traces_handler<H: OtlpHandler>(
-    State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, body: Bytes,
+    State((handler, metrics)): State<(Arc<H>, Arc<Metrics>)>, headers: HeaderMap, body: Bytes,
 ) -> response::Response {
     let encoding = Encoding::Protobuf;
     metrics.bytes_received().increment(body.len() as u64);
+    let client_computed_stats = is_header_true(header_str(&headers, &COMPUTED_STATS_HEADER));
 
-    match handler.handle_traces(body).await {
+    match handler.handle_traces(body, client_computed_stats).await {
         Ok(()) => encoding.export_response(Signal::Traces),
         Err(e) => http_failure(Signal::Traces, encoding, &e),
     }
@@ -911,6 +919,16 @@ fn grpc_failure(signal: Signal, error: &GenericError) -> Status {
         Some(unavailable) => Status::unavailable(unavailable.to_string()),
         None => Status::internal("Internal processing error"),
     }
+}
+
+/// Returns whether gRPC request metadata carries a true `Datadog-Client-Computed-Stats` header.
+///
+/// gRPC metadata keys are lowercase, which is how the header's name is spelled.
+fn grpc_client_computed_stats(metadata: &MetadataMap) -> bool {
+    let value = metadata
+        .get(COMPUTED_STATS_HEADER.as_str())
+        .and_then(|value| simdutf8::basic::from_utf8(value.as_bytes()).ok());
+    is_header_true(value)
 }
 
 /// gRPC service implementation that delegates to the handler.
@@ -981,10 +999,15 @@ impl<H: OtlpHandler> TraceService for GrpcServiceImpl<H> {
     ) -> Result<Response<ExportTraceServiceResponse>, Status> {
         self.memory_limiter.wait_for_capacity().await;
 
+        let client_computed_stats = grpc_client_computed_stats(request.metadata());
         let raw_bytes = request.into_inner().encode_to_vec();
         self.metrics.bytes_received().increment(raw_bytes.len() as u64);
 
-        match self.handler.handle_traces(Bytes::from(raw_bytes)).await {
+        match self
+            .handler
+            .handle_traces(Bytes::from(raw_bytes), client_computed_stats)
+            .await
+        {
             Ok(()) => Ok(Response::new(ExportTraceServiceResponse { partial_success: None })),
             Err(e) => Err(grpc_traces_failure(&e)),
         }
@@ -1034,7 +1057,7 @@ mod tests {
             Ok(())
         }
 
-        async fn handle_traces(&self, _body: Bytes) -> Result<(), GenericError> {
+        async fn handle_traces(&self, _body: Bytes, _client_computed_stats: bool) -> Result<(), GenericError> {
             Ok(())
         }
     }
@@ -1078,7 +1101,7 @@ mod tests {
             Err(self.error())
         }
 
-        async fn handle_traces(&self, _body: Bytes) -> Result<(), GenericError> {
+        async fn handle_traces(&self, _body: Bytes, _client_computed_stats: bool) -> Result<(), GenericError> {
             Err(self.error())
         }
     }
@@ -1762,7 +1785,7 @@ mod tests {
                 Err(generic_error!("Unexpected logs request."))
             }
 
-            async fn handle_traces(&self, _body: Bytes) -> Result<(), GenericError> {
+            async fn handle_traces(&self, _body: Bytes, _client_computed_stats: bool) -> Result<(), GenericError> {
                 Err(generic_error!("Unexpected traces request."))
             }
         }

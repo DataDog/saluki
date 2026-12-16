@@ -49,6 +49,7 @@ use tracing::debug;
 
 use super::container_tags::ContainerTagsHasher;
 use super::receiver_telemetry::{DropReason, ReceiverTags, ReceiverTelemetry};
+use crate::common::datadog::headers::{header_str, is_header_true, COMPUTED_STATS_HEADER};
 use crate::common::traces::normalize::{truncate_utf8_str, MAX_SERVICE_LEN};
 use crate::decoders::datadog::{decode_v1_payload, first_span, resolve_process_tags, resolve_sdk_otlp_export};
 use crate::transforms::{HistogramConfiguration, ServiceRates};
@@ -61,7 +62,6 @@ const TRACER_VERSION_HEADER: HeaderName = HeaderName::from_static("datadog-meta-
 const LANG_INTERPRETER_HEADER: HeaderName = HeaderName::from_static("datadog-meta-lang-interpreter");
 const LANG_INTERPRETER_VENDOR_HEADER: HeaderName = HeaderName::from_static("datadog-meta-lang-interpreter-vendor");
 const COMPUTED_TOP_LEVEL_HEADER: HeaderName = HeaderName::from_static("datadog-client-computed-top-level");
-const COMPUTED_STATS_HEADER: HeaderName = HeaderName::from_static("datadog-client-computed-stats");
 const DROPPED_P0_TRACES_HEADER: HeaderName = HeaderName::from_static("datadog-client-dropped-p0-traces");
 const DROPPED_P0_SPANS_HEADER: HeaderName = HeaderName::from_static("datadog-client-dropped-p0-spans");
 const TRACE_COUNT_HEADER: HeaderName = HeaderName::from_static("x-datadog-trace-count");
@@ -398,26 +398,6 @@ fn connection_type(connection: Option<&ConnectInfo<ConnectionAddress>>) -> MetaS
         Some(ConnectInfo(ConnectionAddress::ProcessLike(_))) => "uds",
         None => "unknown",
     })
-}
-
-/// Returns a header's value, if it is valid UTF-8.
-///
-/// Go reads header values as raw bytes, so a value with non-ASCII bytes isn't rejected as `HeaderValue::to_str` would.
-fn header_str<'a>(headers: &'a HeaderMap, name: &HeaderName) -> Option<&'a str> {
-    headers
-        .get(name)
-        .and_then(|value| simdutf8::basic::from_utf8(value.as_bytes()).ok())
-}
-
-/// Returns whether a header value is set and not false, as the trace-agent reads boolean headers.
-///
-/// The false values are the ones the trace-agent parses as false. A value it can't parse is true.
-fn is_header_true(value: Option<&str>) -> bool {
-    match value {
-        None | Some("") => false,
-        Some("0" | "f" | "F" | "false" | "FALSE" | "False") => false,
-        Some(_) => true,
-    }
 }
 
 /// Truncates a `Datadog-Meta-*` value to [`MAX_META_VALUE_LEN`] bytes, on a character boundary.

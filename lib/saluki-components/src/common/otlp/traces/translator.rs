@@ -272,14 +272,14 @@ fn resolve_hostname(
 /// Resource attribute reporting that APM stats were already computed for the resource's spans.
 const KEY_STATS_COMPUTED: &str = "_dd.stats_computed";
 
-/// Returns whether APM stats were already computed for a resource, as the trace-agent's OTLP receiver decides it.
+/// Returns whether APM stats were already computed for a resource.
 ///
-/// Any non-empty value other than `false`, in any case, means computed. The trace-agent falls back to the
-/// `Datadog-Client-Computed-Stats` header when the attribute is absent; the OTLP source doesn't read that header, so
-/// absence means not computed.
-fn resolve_client_computed_stats(attributes: &[otlp_common::KeyValue]) -> bool {
+/// The `_dd.stats_computed` attribute decides when the resource has it, even when its value is empty or false. Any
+/// non-empty value other than `false`, in any case, means computed. A resource without the attribute is computed
+/// when `header_computed` is set: the request carried a true `Datadog-Client-Computed-Stats` header.
+fn resolve_client_computed_stats(attributes: &[otlp_common::KeyValue], header_computed: bool) -> bool {
     let Some(kv) = attributes.iter().find(|kv| kv.key == KEY_STATS_COMPUTED) else {
-        return false;
+        return header_computed;
     };
     match kv.value.as_ref().and_then(|v| v.value.as_ref()) {
         None => false,
@@ -593,7 +593,13 @@ impl OtlpTracesTranslator {
         self
     }
 
-    pub fn translate_spans(&mut self, resource_spans: ResourceSpans, metrics: &Metrics) -> impl Iterator<Item = Event> {
+    /// Translates a `ResourceSpans` into trace events.
+    ///
+    /// `client_computed_stats_header` reports that the request carried a true `Datadog-Client-Computed-Stats` header.
+    /// It marks the stats as computed for a resource without the `_dd.stats_computed` attribute.
+    pub fn translate_spans(
+        &mut self, resource_spans: ResourceSpans, metrics: &Metrics, client_computed_stats_header: bool,
+    ) -> impl Iterator<Item = Event> {
         let mut resource: OtlpResource = resource_spans.resource.unwrap_or_default();
         let receive_v1 = self.config.disable_receive_resource_spans_v2;
         let legacy_container_tags = self.conversion.keep_custom_container_tags;
@@ -763,7 +769,10 @@ impl OtlpTracesTranslator {
             // The trace-agent's OTLP receiver reports top-level spans as client-computed exactly when it marks them by
             // span kind.
             receiver: Arc::new(ReceiverMetadata {
-                client_computed_stats: resolve_client_computed_stats(&resource.attributes),
+                client_computed_stats: resolve_client_computed_stats(
+                    &resource.attributes,
+                    client_computed_stats_header,
+                ),
                 client_computed_top_level: conversion.compute_top_level_by_span_kind,
                 uses_legacy_otlp_container_tags: legacy_container_tags,
                 ..ReceiverMetadata::new()
@@ -872,7 +881,7 @@ pub(crate) fn translate_custom_status_code(translator: &mut OtlpTracesTranslator
         ..Default::default()
     };
     let traces: Vec<Trace> = translator
-        .translate_spans(resource_spans, metrics)
+        .translate_spans(resource_spans, metrics, false)
         .filter_map(Event::try_into_trace)
         .collect();
     traces[0].spans()[0]
@@ -990,6 +999,11 @@ mod tests {
     }
 
     fn translate(resource_spans: ResourceSpans) -> Vec<Trace> {
+        translate_with_header(resource_spans, false)
+    }
+
+    /// Translates a request whose `Datadog-Client-Computed-Stats` header is true when `client_computed_stats_header`.
+    fn translate_with_header(resource_spans: ResourceSpans, client_computed_stats_header: bool) -> Vec<Trace> {
         let mut translator = OtlpTracesTranslator::new(
             OtlpTracesSettings {
                 string_interner_size: std::num::NonZeroUsize::new(64 * 1024).unwrap(),
@@ -1002,7 +1016,7 @@ mod tests {
         );
         let metrics = Metrics::for_tests();
         translator
-            .translate_spans(resource_spans, &metrics)
+            .translate_spans(resource_spans, &metrics, client_computed_stats_header)
             .filter_map(Event::try_into_trace)
             .collect()
     }
@@ -1023,7 +1037,7 @@ mod tests {
         );
         let metrics = Metrics::for_tests();
         translator
-            .translate_spans(resource_spans, &metrics)
+            .translate_spans(resource_spans, &metrics, false)
             .filter_map(Event::try_into_trace)
             .collect()
     }
@@ -1064,7 +1078,7 @@ mod tests {
                 OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
             );
             let mut traces: Vec<Trace> = translator
-                .translate_spans(resource_spans, &Metrics::for_tests())
+                .translate_spans(resource_spans, &Metrics::for_tests(), false)
                 .filter_map(Event::try_into_trace)
                 .collect();
             assert_eq!(traces.len(), 1);
@@ -1121,7 +1135,7 @@ mod tests {
                 span([2; 16], [2; 8], vec![string_kv("http.status_code", "99x")]),
             ];
             let traces: Vec<Trace> = translator
-                .translate_spans(build_resource_spans(vec![], spans), &Metrics::for_tests())
+                .translate_spans(build_resource_spans(vec![], spans), &Metrics::for_tests(), false)
                 .filter_map(Event::try_into_trace)
                 .collect();
 
@@ -1154,7 +1168,7 @@ mod tests {
                 vec![span([1u8; 16], [1u8; 8], vec![int_kv("custom.status_code", 418)])],
             );
             let traces: Vec<Trace> = translator
-                .translate_spans(rs, &metrics)
+                .translate_spans(rs, &metrics, false)
                 .filter_map(Event::try_into_trace)
                 .collect();
             traces[0].spans()[0]
@@ -1207,7 +1221,7 @@ mod tests {
                 vec![span([1u8; 16], [1u8; 8], vec![string_kv("custom.peer", "Checkouts")])],
             );
             let traces: Vec<Trace> = translator
-                .translate_spans(rs, &metrics)
+                .translate_spans(rs, &metrics, false)
                 .filter_map(Event::try_into_trace)
                 .collect();
             traces[0].spans()[0]
@@ -1266,7 +1280,7 @@ mod tests {
                 vec![span([0xAA; 16], [1u8; 8], vec![]), span([0xBB; 16], [2u8; 8], vec![])],
             );
             let traces: Vec<Trace> = translator
-                .translate_spans(rs, &Metrics::for_tests())
+                .translate_spans(rs, &Metrics::for_tests(), false)
                 .filter_map(Event::try_into_trace)
                 .collect();
 
@@ -1315,7 +1329,7 @@ mod tests {
             .collect();
         let rs = build_resource_spans(resource_attrs, spans);
         let traces: Vec<Trace> = translator
-            .translate_spans(rs, &Metrics::for_tests())
+            .translate_spans(rs, &Metrics::for_tests(), false)
             .filter_map(Event::try_into_trace)
             .collect();
         assert_eq!(traces.len(), 1);
@@ -2126,25 +2140,33 @@ mod tests {
     }
 
     #[test]
-    fn translate_spans_sets_client_computed_flags() {
-        let translate_stats_computed = |attrs: Vec<KeyValue>| {
-            let traces = translate(build_resource_spans(attrs, vec![span([1u8; 16], [1u8; 8], vec![])]));
+    fn translate_spans_resolves_client_computed_stats_from_the_attribute_then_the_header() {
+        let stats_computed = |value: &str| string_kv("_dd.stats_computed", value);
+        // The attribute decides when present, even if it's false or empty. The header decides when it's absent.
+        let cases = [
+            (vec![], false, false),
+            (vec![], true, true),
+            (vec![stats_computed("true")], false, true),
+            (vec![stats_computed("true")], true, true),
+            (vec![stats_computed("False")], false, false),
+            (vec![stats_computed("False")], true, false),
+            (vec![stats_computed("")], true, false),
+            (vec![int_kv("_dd.stats_computed", 1)], false, true),
+        ];
+
+        for (attributes, header, expected) in cases {
+            let resource_spans = build_resource_spans(attributes.clone(), vec![span([1u8; 16], [1u8; 8], vec![])]);
+            let traces = translate_with_header(resource_spans, header);
             let receiver = traces[0].payload.receiver();
+            assert_eq!(
+                receiver.client_computed_stats, expected,
+                "attributes: {attributes:?}, header: {header}"
+            );
             assert!(
                 receiver.client_computed_top_level,
                 "top-level follows the span-kind setting"
             );
-            receiver.client_computed_stats
-        };
-
-        assert!(!translate_stats_computed(vec![]));
-        assert!(translate_stats_computed(vec![string_kv("_dd.stats_computed", "true")]));
-        assert!(translate_stats_computed(vec![int_kv("_dd.stats_computed", 1)]));
-        assert!(!translate_stats_computed(vec![string_kv(
-            "_dd.stats_computed",
-            "False"
-        )]));
-        assert!(!translate_stats_computed(vec![string_kv("_dd.stats_computed", "")]));
+        }
     }
 
     /// Returns a provider holding one convention tag and one custom tag for the given container.
@@ -2211,7 +2233,7 @@ mod tests {
             OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
         );
         translator
-            .translate_spans(resource_spans, &Metrics::for_tests())
+            .translate_spans(resource_spans, &Metrics::for_tests(), false)
             .filter_map(Event::try_into_trace)
             .collect()
     }
@@ -2388,7 +2410,7 @@ mod tests {
         );
 
         let traces: Vec<Trace> = translator
-            .translate_spans(rs, &metrics)
+            .translate_spans(rs, &metrics, false)
             .filter_map(Event::try_into_trace)
             .collect();
         assert!(
@@ -2444,7 +2466,7 @@ mod tests {
             resource_attrs,
             vec![span(trace, [1u8; 8], vec![]), span(trace, [2u8; 8], vec![])],
         );
-        let _ = translator.translate_spans(rs, &metrics).count();
+        let _ = translator.translate_spans(rs, &metrics, false).count();
 
         recorder.counter(("component_events_received_total", client_tags))
     }
@@ -2502,7 +2524,7 @@ mod tests {
             ],
             vec![span(trace, [1u8; 8], vec![]), span(trace, [2u8; 8], vec![])],
         );
-        let _ = translator.translate_spans(rs, &metrics).count();
+        let _ = translator.translate_spans(rs, &metrics, false).count();
 
         let sender: &[(&str, &str)] = &[
             ("component_id", "otlp_test"),
@@ -2977,7 +2999,7 @@ mod tests {
             );
 
             let traces: Vec<Trace> = translator
-                .translate_spans(rs, &metrics)
+                .translate_spans(rs, &metrics, false)
                 .filter_map(Event::try_into_trace)
                 .collect();
             let length = raw_span_id.len();
@@ -3098,7 +3120,11 @@ mod tests {
             .map(|(attributes, id)| span([1u8; 16], [id; 8], attributes))
             .collect();
         let mut traces: Vec<Trace> = translator
-            .translate_spans(build_resource_spans(resource_attributes, spans), &Metrics::for_tests())
+            .translate_spans(
+                build_resource_spans(resource_attributes, spans),
+                &Metrics::for_tests(),
+                false,
+            )
             .filter_map(Event::try_into_trace)
             .collect();
         assert_eq!(traces.len(), 1);
