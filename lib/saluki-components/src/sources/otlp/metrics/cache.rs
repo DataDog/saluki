@@ -60,6 +60,11 @@ pub struct Extrema {
 /// the Agent, which stores each point with a fixed expiration time and checks it on each read:
 /// <https://github.com/patrickmn/go-cache/blob/a3647f8e31d79543b2d0f0ae2fe5c379d72cedc0/cache.go#L120-L136>
 ///
+/// Each call takes `now`, the time that the translator reads the point. A histogram or summary point stores several
+/// series, such as its count, sum and buckets. The translator passes one `now` for all of them, so they expire
+/// together. The Agent reads the clock on each lookup instead, so the series of one point can expire apart when the
+/// point arrives very close to `delta_ttl` after the previous one. See `docs/development/agent-differences.md`.
+///
 /// The shared caches only bound memory. Their idle period is longer than `ttl`, so they do not remove a series that
 /// has not expired.
 ///
@@ -101,9 +106,9 @@ impl PointsCache {
     // Returns the difference with the last submitted value (ordered by timestamp),
     // whether this is a first point and whether it should be dropped.
     pub fn monotonic_diff(
-        &mut self, dims: &Dimensions, start_timestamp: u64, timestamp: u64, value: f64,
+        &mut self, dims: &Dimensions, start_timestamp: u64, timestamp: u64, value: f64, now: Instant,
     ) -> (f64, bool, bool) {
-        self.put_and_get_monotonic(dims, start_timestamp, timestamp, value, false, Instant::now())
+        self.put_and_get_monotonic(dims, start_timestamp, timestamp, value, false, now)
     }
 
     // Submits a new value for a given monotonic metric
@@ -111,23 +116,29 @@ impl PointsCache {
     // Returns the rate per second since the last submitted value (ordered by timestamp),
     // whether this is a first point and whether it should be dropped.
     pub fn monotonic_rate(
-        &mut self, dims: &Dimensions, start_timestamp: u64, timestamp: u64, value: f64,
+        &mut self, dims: &Dimensions, start_timestamp: u64, timestamp: u64, value: f64, now: Instant,
     ) -> (f64, bool, bool) {
-        self.put_and_get_monotonic(dims, start_timestamp, timestamp, value, true, Instant::now())
+        self.put_and_get_monotonic(dims, start_timestamp, timestamp, value, true, now)
     }
 
     // Diff submits a new value for a given non-monotonic metric and returns the difference with the
     // last submitted value (ordered by timestamp). The diff value is only valid if `ok` is true.
-    pub fn diff(&mut self, dims: &Dimensions, start_timestamp: u64, timestamp: u64, value: f64) -> (f64, bool) {
-        self.put_and_get_diff(dims, start_timestamp, timestamp, value, Instant::now())
+    pub fn diff(
+        &mut self, dims: &Dimensions, start_timestamp: u64, timestamp: u64, value: f64, now: Instant,
+    ) -> (f64, bool) {
+        self.put_and_get_diff(dims, start_timestamp, timestamp, value, now)
     }
 
-    pub fn put_and_check_min(&mut self, dims: &Dimensions, start_timestamp: u64, timestamp: u64, value: f64) -> bool {
-        self.put_and_check_extrema(dims, start_timestamp, timestamp, value, true, Instant::now())
+    pub fn put_and_check_min(
+        &mut self, dims: &Dimensions, start_timestamp: u64, timestamp: u64, value: f64, now: Instant,
+    ) -> bool {
+        self.put_and_check_extrema(dims, start_timestamp, timestamp, value, true, now)
     }
 
-    pub fn put_and_check_max(&mut self, dims: &Dimensions, start_timestamp: u64, timestamp: u64, value: f64) -> bool {
-        self.put_and_check_extrema(dims, start_timestamp, timestamp, value, false, Instant::now())
+    pub fn put_and_check_max(
+        &mut self, dims: &Dimensions, start_timestamp: u64, timestamp: u64, value: f64, now: Instant,
+    ) -> bool {
+        self.put_and_check_extrema(dims, start_timestamp, timestamp, value, false, now)
     }
 
     /// Returns `true` if a point that the cache stored at `written_at` has expired at `now`.
@@ -321,7 +332,8 @@ mod tests {
     fn run_monotonic_diff(cache: &mut PointsCache, dims: &Dimensions, points: &[Point]) -> f64 {
         let mut dx = 0.0;
         for point in points {
-            let (result_dx, first_point, drop_point) = cache.monotonic_diff(dims, point.start_ts, point.ts, point.val);
+            let (result_dx, first_point, drop_point) =
+                cache.monotonic_diff(dims, point.start_ts, point.ts, point.val, Instant::now());
             assert_eq!(point.expect_first_point, first_point, "{}", point.message);
             assert_eq!(point.expect_drop_point, drop_point, "{}", point.message);
             if !drop_point {
@@ -377,10 +389,22 @@ mod tests {
         let mut cache = PointsCache::for_tests();
 
         assert_ne!(cache_key(&first), cache_key(&second));
-        assert_eq!(cache.monotonic_diff(&first, 100, 100, 10.0), (0.0, true, false));
-        assert_eq!(cache.monotonic_diff(&second, 100, 100, 10.0), (0.0, true, false));
-        assert_eq!(cache.monotonic_diff(&first, 100, 200, 15.0), (5.0, false, false));
-        assert_eq!(cache.monotonic_diff(&second, 100, 200, 12.0), (2.0, false, false));
+        assert_eq!(
+            cache.monotonic_diff(&first, 100, 100, 10.0, Instant::now()),
+            (0.0, true, false)
+        );
+        assert_eq!(
+            cache.monotonic_diff(&second, 100, 100, 10.0, Instant::now()),
+            (0.0, true, false)
+        );
+        assert_eq!(
+            cache.monotonic_diff(&first, 100, 200, 15.0, Instant::now()),
+            (5.0, false, false)
+        );
+        assert_eq!(
+            cache.monotonic_diff(&second, 100, 200, 12.0, Instant::now()),
+            (2.0, false, false)
+        );
     }
 
     // These tests check the series expiry against the Agent. The Agent forgets a series when a read comes more than
@@ -765,17 +789,17 @@ mod tests {
         let mut prev_pts = PointsCache::for_tests();
         let dims = test_dims();
 
-        let (_, ok) = prev_pts.diff(&dims, start_ts, 1, 5.0);
+        let (_, ok) = prev_pts.diff(&dims, start_ts, 1, 5.0, Instant::now());
         assert!(!ok, "expected no diff: first point");
 
-        let (_, ok) = prev_pts.diff(&dims, start_ts, 0, 0.0);
+        let (_, ok) = prev_pts.diff(&dims, start_ts, 0, 0.0, Instant::now());
         assert!(!ok, "expected no diff: old point");
 
-        let (dx, ok) = prev_pts.diff(&dims, start_ts, 2, 2.0);
+        let (dx, ok) = prev_pts.diff(&dims, start_ts, 2, 2.0, Instant::now());
         assert!(ok, "expected diff: no startTs, not monotonic");
         assert_eq!(-3.0, dx, "expected diff -3.0 with (0,1,5) value");
 
-        let (dx, ok) = prev_pts.diff(&dims, start_ts, 3, 4.0);
+        let (dx, ok) = prev_pts.diff(&dims, start_ts, 3, 4.0, Instant::now());
         assert!(ok, "expected diff: no startTs, old >= new");
         assert_eq!(2.0, dx, "expected diff 2.0 with (0,2,2) value");
     }
@@ -786,33 +810,33 @@ mod tests {
         let mut prev_pts = PointsCache::for_tests();
         let dims = test_dims();
 
-        let (_, ok) = prev_pts.diff(&dims, start_ts, 1, 5.0);
+        let (_, ok) = prev_pts.diff(&dims, start_ts, 1, 5.0, Instant::now());
         assert!(!ok, "expected no diff: first point");
 
-        let (_, ok) = prev_pts.diff(&dims, start_ts, 0, 0.0);
+        let (_, ok) = prev_pts.diff(&dims, start_ts, 0, 0.0, Instant::now());
         assert!(!ok, "expected no diff: old point");
 
-        let (dx, ok) = prev_pts.diff(&dims, start_ts, 2, 2.0);
+        let (dx, ok) = prev_pts.diff(&dims, start_ts, 2, 2.0, Instant::now());
         assert!(ok, "expected diff: same startTs, not monotonic");
         assert_eq!(-3.0, dx, "expected diff -3.0 with (1,1,5) point");
 
-        let (dx, ok) = prev_pts.diff(&dims, start_ts, 3, 4.0);
+        let (dx, ok) = prev_pts.diff(&dims, start_ts, 3, 4.0, Instant::now());
         assert!(ok, "expected diff: same startTs, not monotonic");
         assert_eq!(2.0, dx, "expected diff 2.0 with (0,2,2) value");
 
         // simulate reset with startTs = ts
         start_ts = 4;
-        let (_, ok) = prev_pts.diff(&dims, start_ts, start_ts, 8.0);
+        let (_, ok) = prev_pts.diff(&dims, start_ts, start_ts, 8.0, Instant::now());
         assert!(!ok, "expected no diff: reset with unknown start");
-        let (dx, ok) = prev_pts.diff(&dims, start_ts, 5, 9.0);
+        let (dx, ok) = prev_pts.diff(&dims, start_ts, 5, 9.0, Instant::now());
         assert!(ok, "expected diff: same startTs, not monotonic");
         assert_eq!(1.0, dx, "expected diff 1.0 with (4,4,8) value");
 
         // simulate reset with known start
         start_ts = 6;
-        let (_, ok) = prev_pts.diff(&dims, start_ts, 7, 1.0);
+        let (_, ok) = prev_pts.diff(&dims, start_ts, 7, 1.0, Instant::now());
         assert!(!ok, "expected no diff: reset with known start");
-        let (dx, ok) = prev_pts.diff(&dims, start_ts, 8, 10.0);
+        let (dx, ok) = prev_pts.diff(&dims, start_ts, 8, 10.0, Instant::now());
         assert!(ok, "expected diff: same startTs, not monotonic");
         assert_eq!(9.0, dx, "expected diff 9.0 with (6,7,1) value");
     }
@@ -830,7 +854,7 @@ mod tests {
     #[track_caller]
     fn run_min(cache: &mut PointsCache, dims: &Dimensions, cases: &[ExtremaCase]) {
         for case in cases {
-            let result = cache.put_and_check_min(dims, case.start_ts, case.ts, case.val);
+            let result = cache.put_and_check_min(dims, case.start_ts, case.ts, case.val, Instant::now());
             assert_eq!(case.expected, result, "{}", case.message);
         }
     }
@@ -838,7 +862,7 @@ mod tests {
     #[track_caller]
     fn run_max(cache: &mut PointsCache, dims: &Dimensions, cases: &[ExtremaCase]) {
         for case in cases {
-            let result = cache.put_and_check_max(dims, case.start_ts, case.ts, case.val);
+            let result = cache.put_and_check_max(dims, case.start_ts, case.ts, case.val, Instant::now());
             assert_eq!(case.expected, result, "{}", case.message);
         }
     }

@@ -1,6 +1,7 @@
 //! Translation of OTLP cumulative monotonic sum data points into deltas or rates.
 
 use std::sync::LazyLock;
+use std::time::Instant;
 
 use otlp_protos::opentelemetry::proto::metrics::v1::{DataPointFlags, NumberDataPoint as OtlpNumberDataPoint};
 use saluki_common::collections::FastHashSet;
@@ -58,9 +59,13 @@ impl OtlpMetricsTranslator {
             }
 
             if RATE_AS_GAUGE_METRICS.contains(point_dims.name.as_str()) {
-                let (rate, is_first_point, should_drop_point) =
-                    self.prev_pts
-                        .monotonic_rate(&point_dims, dp.start_time_unix_nano, dp.time_unix_nano, value);
+                let (rate, is_first_point, should_drop_point) = self.prev_pts.monotonic_rate(
+                    &point_dims,
+                    dp.start_time_unix_nano,
+                    dp.time_unix_nano,
+                    value,
+                    Instant::now(),
+                );
 
                 if should_drop_point {
                     // debug!(
@@ -84,9 +89,13 @@ impl OtlpMetricsTranslator {
             }
 
             // Default behavior: calculate delta and consume as a Counter.
-            let (delta, is_first_point, should_drop_point) =
-                self.prev_pts
-                    .monotonic_diff(&point_dims, dp.start_time_unix_nano, dp.time_unix_nano, value);
+            let (delta, is_first_point, should_drop_point) = self.prev_pts.monotonic_diff(
+                &point_dims,
+                dp.start_time_unix_nano,
+                dp.time_unix_nano,
+                value,
+                Instant::now(),
+            );
 
             if should_drop_point {
                 // debug!(
@@ -966,7 +975,7 @@ mod tests {
         };
         translator
             .prev_pts
-            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0);
+            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0, Instant::now());
 
         let slice = vec![
             OtlpNumberDataPoint {
@@ -1015,7 +1024,7 @@ mod tests {
         };
         translator
             .prev_pts
-            .monotonic_rate(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0);
+            .monotonic_rate(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0, Instant::now());
 
         let slice = vec![
             OtlpNumberDataPoint {
@@ -1117,7 +1126,7 @@ mod tests {
         // Pre-populate the cache with a previous point.
         translator
             .prev_pts
-            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(1), 1.0);
+            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(1), 1.0, Instant::now());
 
         let slice = build_test_cumulative_monotonic_int_points(&translator, &[10, 15, 20], false);
         let start_ts_s = slice[0].start_time_unix_nano / 1_000_000_000;
@@ -1161,7 +1170,7 @@ mod tests {
         // Pre-populate the cache with a previous point.
         translator
             .prev_pts
-            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(1), 1.0);
+            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(1), 1.0, Instant::now());
 
         let slice = build_test_cumulative_monotonic_int_points(&translator, &[10, 15, 20], false);
         let start_ts_s = slice[0].start_time_unix_nano / 1_000_000_000;
@@ -1260,7 +1269,7 @@ mod tests {
         };
         translator
             .prev_pts
-            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0);
+            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0, Instant::now());
 
         let slice = vec![
             OtlpNumberDataPoint {
@@ -1305,7 +1314,7 @@ mod tests {
         };
         translator
             .prev_pts
-            .monotonic_rate(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0);
+            .monotonic_rate(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0, Instant::now());
 
         let slice = vec![
             OtlpNumberDataPoint {
@@ -1347,7 +1356,7 @@ mod tests {
         };
         translator
             .prev_pts
-            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0);
+            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0, Instant::now());
 
         let slice = vec![
             OtlpNumberDataPoint {
@@ -1389,7 +1398,7 @@ mod tests {
         };
         translator
             .prev_pts
-            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(3), 10.0);
+            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(3), 10.0, Instant::now());
 
         let slice = vec![
             OtlpNumberDataPoint {
@@ -1471,7 +1480,7 @@ mod tests {
         let start_ts = translator.process_start_time_ns + 1;
         translator
             .prev_pts
-            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(1), 1.0);
+            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(1), 1.0, Instant::now());
         let slice = build_test_cumulative_monotonic_double_points(&translator, &[10.0, 15.0, 20.0], false);
         let start_ts_s = slice[0].start_time_unix_nano / 1_000_000_000;
         let events = run_monotonic(&mut translator, "metric.example", slice, &metrics);
@@ -1496,7 +1505,7 @@ mod tests {
         let start_ts = translator.process_start_time_ns + 1;
         translator
             .prev_pts
-            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(1), 1.0);
+            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(1), 1.0, Instant::now());
         let slice = build_test_cumulative_monotonic_double_points(&translator, &[10.0, 15.0, 20.0], false);
         let start_ts_s = slice[0].start_time_unix_nano / 1_000_000_000;
         let events = run_monotonic(&mut translator, "kafka.net.bytes_out.rate", slice, &metrics);
