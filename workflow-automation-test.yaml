@@ -1,8 +1,8 @@
 purpose: "Throwaway Workflow Automation test; do not merge."
 entries:
   alpha:
-    issue: "#tbd"
+    issue: "#3934"
   beta:
-    issue: "#tbd"
+    issue: "#3935"
   gamma:
-    issue: "#tbd"
+    issue: "#3936"
