@@ -44,6 +44,10 @@ In both cases, we either include or exclude property tests based on their name, 
 (`ci/tooling/property-test-targets.sh`) to figure out precisely _which_ packages have property tests to avoid
 building any crates that would be excluded once they're filtered at the point of calling `cargo nextest run ...`.
 
+Some tests aren't property tests, but take minutes in a debug build, such as the replay of Go's exhaustive RE2 corpus
+in `lib/go-regex`. Give them the `property_test_` prefix too, so that `make test` skips them and `make test-property`
+runs them in a release build. They can be in a crate's library, binary, or `tests/` directory.
+
 CI runs `make test-property` on Linux: arm64 on development pushes, and amd64 and arm64 on `main`.
 
 ### FIPS unit tests
