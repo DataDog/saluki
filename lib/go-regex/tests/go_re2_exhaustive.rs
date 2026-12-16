@@ -5,7 +5,8 @@
 //!
 //! `common::replay` runs the corpus and asserts parity with Go's `regexp` package.
 //!
-//! The replay takes minutes in a debug build, so `make test` skips it. `make test-slow` runs it in a release build.
+//! The replay takes minutes in a debug build, so it has the `property_test_` prefix: `make test` skips it, and
+//! `make test-property` runs it in a release build.
 
 mod common;
 
@@ -14,8 +15,7 @@ use std::io::BufReader;
 const RE2_EXHAUSTIVE_BZ2: &[u8] = include_bytes!("fixtures/re2-exhaustive.txt.bz2");
 
 #[test]
-#[ignore = "slow in debug builds; `make test-slow` runs it"]
-fn go_re2_exhaustive_perl_leftmost_first_matches() {
+fn property_test_go_re2_exhaustive_perl_leftmost_first_matches() {
     let decoder = bzip2::read::BzDecoder::new(RE2_EXHAUSTIVE_BZ2);
     let counts = common::replay("re2-exhaustive.txt", BufReader::with_capacity(64 * 1024, decoder));
 

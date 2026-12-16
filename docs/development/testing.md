@@ -44,6 +44,10 @@ In both cases, we either include or exclude property tests based on their name, 
 (`ci/tooling/property-test-targets.sh`) to figure out precisely _which_ packages have property tests to avoid
 building any crates that would be excluded once they're filtered at the point of calling `cargo nextest run ...`.
 
+Some tests aren't property tests, but take minutes in a debug build, such as the replay of Go's exhaustive RE2 corpus
+in `lib/go-regex`. Give them the `property_test_` prefix too, so that `make test` skips them and `make test-property`
+runs them in a release build. They can be in a crate's library, binary, or `tests/` directory.
+
 CI runs `make test-property` on Linux: arm64 on development pushes, and amd64 and arm64 on `main`.
 
 ### FIPS unit tests
@@ -52,13 +56,6 @@ CI runs `make test-property` on Linux: arm64 on development pushes, and amd64 an
 FIPS module. Those crates are the ones that have FIPS-only code, or that build TLS configurations and check them for
 FIPS compliance. Building the FIPS module needs Go and CMake, so `make test-all` doesn't include this target. CI runs it
 on Linux (amd64). Run it when you change TLS configuration or FIPS-specific code.
-
-### Slow tests
-
-`make test` skips the unit tests that take minutes in a debug build, so it stays fast. `make test-slow` builds them
-with the `release` profile and runs them. `SLOW_TEST_PACKAGES` in the `Makefile` lists the crates that have them. CI
-runs `make test-slow` on Linux amd64 for pushes to `main` and release branches, for tags, and for scheduled pipelines.
-Pushes to development and merge queue branches skip it, so run it by hand when you change those crates.
 
 ### Tests that need a Docker daemon
 
