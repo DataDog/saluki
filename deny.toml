@@ -35,9 +35,6 @@ deny = [
   { crate = "aws-lc-fips-sys:>=0.15", reason = "expected to bundle the AWS-LC FIPS 5 branch, which has no certified release; see aws-lc-rs in Cargo.toml" },
   { crate = "chrono-tz", reason = "unmaintained (RUSTSEC-2026-0555); use saluki_common::time for time zones" },
   { crate = "chrono", wrappers = ["lading-payload"], reason = "unmaintained (RUSTSEC-2026-0543); use saluki_common::time" },
-  # Older jiff versions come in through third-party crates, so the ban only covers 1.x. `gix-date` uses jiff 1.x in the
-  # `panoramic` build script, through `vergen-gix`.
-  { crate = "jiff:>=1", wrappers = ["saluki-common", "gix-date"], reason = "date and time code goes through saluki_common::time" },
 ]
 
 [licenses]

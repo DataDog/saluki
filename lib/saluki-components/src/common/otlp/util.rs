@@ -81,6 +81,9 @@ static CONTAINER_MAPPINGS: LazyLock<FastHashMap<&'static str, &'static str>> = L
     m.insert(AWS_ECS_TASK_REVISION, "task_version");
     m.insert(AWS_ECS_CONTAINER_ARN, "ecs_container_name");
 
+    // EKS conventions
+    m.insert(AWS_EKS_CLUSTER_ARN, "eks_cluster_arn");
+
     // Kubernetes resource name (via semantic conventions)
     // https://github.com/DataDog/datadog-agent/blob/e081bed/pkg/util/kubernetes/const.go
     m.insert(K8S_CONTAINER_NAME, "kube_container_name");
@@ -141,6 +144,15 @@ pub fn get_string_attribute<'a>(attributes: &'a [otlp_common::KeyValue], key: &s
 /// semantic-convention attribute replaces an earlier one that maps to the same tag, while the first
 /// custom attribute for a tag wins.
 pub fn extract_container_tags_from_resource_attributes(attributes: &[otlp_common::KeyValue], tags: &mut TagSet) {
+    extract_non_consuming_container_tags(attributes, tags, false);
+}
+
+/// Extracts legacy trace container tags without promoting pre-mapped resource attributes.
+pub fn extract_legacy_trace_container_tags(attributes: &[otlp_common::KeyValue], tags: &mut TagSet) {
+    extract_non_consuming_container_tags(attributes, tags, true);
+}
+
+fn extract_non_consuming_container_tags(attributes: &[otlp_common::KeyValue], tags: &mut TagSet, legacy_trace: bool) {
     let mut resolved: FastHashMap<&str, (u8, &str)> = FastHashMap::default();
 
     for kv in attributes {
@@ -153,6 +165,9 @@ pub fn extract_container_tags_from_resource_attributes(attributes: &[otlp_common
         let mapped = match CONTAINER_MAPPINGS.get(kv.key.as_str()) {
             Some(datadog_key) => non_empty_string(value).map(|s_val| (*datadog_key, s_val)),
             None if kv.key == CONTAINER_IMAGE_TAGS => first_element_or_string(value).map(|s_val| ("image_tag", s_val)),
+            None if legacy_trace && kv.key == "aws.eks.cluster.arn" => {
+                non_empty_string(value).map(|s_val| ("eks_cluster_arn", s_val))
+            }
             None => None,
         };
         if let Some((datadog_key, s_val)) = mapped {
@@ -348,12 +363,11 @@ fn insert_winning_tag<'a>(
 /// `promotion`. Writes replace existing entries with the same key, except for generated prefixed
 /// copies, which never replace a value the sender provided. Valueless tags are skipped.
 ///
-/// Returns the unprefixed custom tags written as-is (`off` and `duplicate` modes). The Agent leaves
-/// these on the resource, where span conversion maps them onto every span; recognized and prefixed
-/// keys are consumed as container tags and are not returned.
+/// Returns the attributes to copy onto spans: unprefixed custom tags, plus recognized and prefixed tags
+/// when `keep_container_tag_attributes` is set.
 pub fn write_infra_tag_attributes<I: Interner>(
     tags: SharedTagSet, promotion: ContainerTagPromotion, interner: &I,
-    attributes: &mut FastHashMap<MetaString, AttributeValue>,
+    attributes: &mut FastHashMap<MetaString, AttributeValue>, keep_container_tag_attributes: bool,
 ) -> Vec<otlp_common::KeyValue> {
     let mut span_attributes = Vec::new();
 
@@ -368,8 +382,14 @@ pub fn write_infra_tag_attributes<I: Interner>(
             );
         };
 
-        if key.starts_with(CUSTOM_CONTAINER_TAG_PREFIX) || is_recognized_tag_key(key) {
+        if key.starts_with(CUSTOM_CONTAINER_TAG_PREFIX)
+            || is_recognized_tag_key(key)
+            || (keep_container_tag_attributes && is_known_convention_key(key))
+        {
             write_attribute(attributes, key);
+            if keep_container_tag_attributes {
+                span_attributes.push(string_key_value(key, value));
+            }
             continue;
         }
 
@@ -380,11 +400,25 @@ pub fn write_infra_tag_attributes<I: Interner>(
             }
             ContainerTagPromotion::Duplicate => {
                 write_attribute(attributes, key);
-                write_prefixed_if_absent(attributes, key, value, interner);
+                write_prefixed_if_absent(
+                    attributes,
+                    key,
+                    value,
+                    interner,
+                    keep_container_tag_attributes,
+                    &mut span_attributes,
+                );
                 span_attributes.push(string_key_value(key, value));
             }
             ContainerTagPromotion::Rename => {
-                write_prefixed_if_absent(attributes, key, value, interner);
+                write_prefixed_if_absent(
+                    attributes,
+                    key,
+                    value,
+                    interner,
+                    keep_container_tag_attributes,
+                    &mut span_attributes,
+                );
             }
         }
     }
@@ -413,13 +447,17 @@ fn string_key_value(key: &str, value: &str) -> otlp_common::KeyValue {
 /// Writes the prefixed copy of a custom tag without replacing an entry the sender provided.
 fn write_prefixed_if_absent<I: Interner>(
     attributes: &mut FastHashMap<MetaString, AttributeValue>, key: &str, value: &str, interner: &I,
+    keep_container_tag_attributes: bool, span_attributes: &mut Vec<otlp_common::KeyValue>,
 ) {
+    let prefixed_key = format!("{CUSTOM_CONTAINER_TAG_PREFIX}{key}");
     attributes
-        .entry(MetaString::from_interner(
-            &format!("{CUSTOM_CONTAINER_TAG_PREFIX}{key}"),
-            interner,
-        ))
-        .or_insert_with(|| AttributeValue::String(MetaString::from_interner(value, interner)));
+        .entry(MetaString::from_interner(&prefixed_key, interner))
+        .or_insert_with(|| {
+            if keep_container_tag_attributes {
+                span_attributes.push(string_key_value(&prefixed_key, value));
+            }
+            AttributeValue::String(MetaString::from_interner(value, interner))
+        });
 }
 
 fn is_recognized_tag_key(key: &str) -> bool {
@@ -429,10 +467,9 @@ fn is_recognized_tag_key(key: &str) -> bool {
 /// Returns `true` if `key` is one of the Agent's `knownConventionKeys`: a key or a Datadog name of its
 /// `ContainerMappings`.
 ///
-/// The Agent's mappings also have `container.image.tags` and `aws.eks.cluster.arn` (`eks_cluster_arn`), which
-/// `CONTAINER_MAPPINGS` handles separately or doesn't have.
+/// The Agent's mappings also have `container.image.tags`, which `CONTAINER_MAPPINGS` handles separately.
 pub fn is_known_convention_key(key: &str) -> bool {
-    is_recognized_tag_key(key) || matches!(key, CONTAINER_IMAGE_TAGS | "aws.eks.cluster.arn" | "eks_cluster_arn")
+    is_recognized_tag_key(key) || key == CONTAINER_IMAGE_TAGS
 }
 
 /// Returns `true` if `key` starts with the `datadog.container.tag.` prefix of custom container tags.
@@ -757,7 +794,13 @@ mod tests {
         let tags = shared_tags(&["kube_namespace:payments", "team:checkout"]);
 
         let mut off = FastHashMap::default();
-        write_infra_tag_attributes(tags.clone(), ContainerTagPromotion::Off, &test_interner(), &mut off);
+        write_infra_tag_attributes(
+            tags.clone(),
+            ContainerTagPromotion::Off,
+            &test_interner(),
+            &mut off,
+            false,
+        );
         assert_eq!(
             written_attributes(&off),
             vec!["kube_namespace=payments", "team=checkout"]
@@ -769,6 +812,7 @@ mod tests {
             ContainerTagPromotion::Duplicate,
             &test_interner(),
             &mut duplicate,
+            false,
         );
         assert_eq!(
             written_attributes(&duplicate),
@@ -780,7 +824,13 @@ mod tests {
         );
 
         let mut rename = FastHashMap::default();
-        write_infra_tag_attributes(tags, ContainerTagPromotion::Rename, &test_interner(), &mut rename);
+        write_infra_tag_attributes(
+            tags,
+            ContainerTagPromotion::Rename,
+            &test_interner(),
+            &mut rename,
+            false,
+        );
         assert_eq!(
             written_attributes(&rename),
             vec!["datadog.container.tag.team=checkout", "kube_namespace=payments"]
@@ -791,10 +841,16 @@ mod tests {
     fn write_infra_tag_attributes_returns_only_unprefixed_custom_tags_for_spans() {
         let tags = shared_tags(&["kube_namespace:payments", "team:checkout"]);
         let span_keys = |promotion| {
-            write_infra_tag_attributes(tags.clone(), promotion, &test_interner(), &mut FastHashMap::default())
-                .into_iter()
-                .map(|kv| kv.key)
-                .collect::<Vec<_>>()
+            write_infra_tag_attributes(
+                tags.clone(),
+                promotion,
+                &test_interner(),
+                &mut FastHashMap::default(),
+                false,
+            )
+            .into_iter()
+            .map(|kv| kv.key)
+            .collect::<Vec<_>>()
         };
 
         assert_eq!(span_keys(ContainerTagPromotion::Off), vec!["team"]);
@@ -829,6 +885,7 @@ mod tests {
             ContainerTagPromotion::Duplicate,
             &test_interner(),
             &mut attributes,
+            false,
         );
 
         assert!(attributes.is_empty());
@@ -839,7 +896,13 @@ mod tests {
         let tags = shared_tags(&["datadog.container.tag.env:prod"]);
 
         let mut attributes = FastHashMap::default();
-        write_infra_tag_attributes(tags, ContainerTagPromotion::Rename, &test_interner(), &mut attributes);
+        write_infra_tag_attributes(
+            tags,
+            ContainerTagPromotion::Rename,
+            &test_interner(),
+            &mut attributes,
+            false,
+        );
 
         assert_eq!(written_attributes(&attributes), vec!["datadog.container.tag.env=prod"]);
     }
@@ -965,6 +1028,54 @@ mod tests {
     }
 
     #[test]
+    fn resource_extraction_maps_aws_eks_cluster_arn() {
+        const ARN: &str = "arn:aws:eks:us-east-1:123456789012:cluster/prod";
+        let custom = |value: &str| string_attribute("datadog.container.tag.eks_cluster_arn", value);
+        let expected = format!("eks_cluster_arn:{ARN}");
+
+        let cases: Vec<(&str, Vec<KeyValue>, Vec<&str>)> = vec![
+            (
+                "full ARN is kept whole",
+                vec![string_attribute(AWS_EKS_CLUSTER_ARN, ARN)],
+                vec![expected.as_str()],
+            ),
+            ("empty string", vec![string_attribute(AWS_EKS_CLUSTER_ARN, "")], vec![]),
+            (
+                "non-string value",
+                vec![attribute(AWS_EKS_CLUSTER_ARN, Value::IntValue(1))],
+                vec![],
+            ),
+            (
+                "semantic convention beats earlier custom",
+                vec![custom("custom"), string_attribute(AWS_EKS_CLUSTER_ARN, ARN)],
+                vec![expected.as_str()],
+            ),
+            (
+                "semantic convention beats later custom",
+                vec![string_attribute(AWS_EKS_CLUSTER_ARN, ARN), custom("custom")],
+                vec![expected.as_str()],
+            ),
+            (
+                "pre-mapped attribute gives no metric tag",
+                vec![string_attribute("eks_cluster_arn", ARN)],
+                vec![],
+            ),
+        ];
+
+        for (name, attributes, expected) in cases {
+            assert_eq!(resource_container_tags(attributes), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn known_convention_keys_include_eks_and_image_tags() {
+        assert!(is_known_convention_key(AWS_EKS_CLUSTER_ARN));
+        assert!(is_known_convention_key("eks_cluster_arn"));
+        assert!(is_known_convention_key(CONTAINER_IMAGE_TAGS));
+        assert!(!is_known_convention_key("not.a.convention.key"));
+    }
+
+    #[test]
     fn resource_extraction_keeps_last_duplicate_semantic_convention_and_first_custom() {
         let attributes = vec![
             string_attribute(CONTAINER_ID, "first"),
@@ -994,6 +1105,7 @@ mod tests {
             ContainerTagPromotion::Duplicate,
             &test_interner(),
             &mut attributes,
+            false,
         );
 
         // The unprefixed form is written with replace semantics; the prefixed copy is not.
@@ -1013,7 +1125,13 @@ mod tests {
         );
 
         let tags = shared_tags(&["team:tagger-value"]);
-        write_infra_tag_attributes(tags, ContainerTagPromotion::Rename, &test_interner(), &mut attributes);
+        write_infra_tag_attributes(
+            tags,
+            ContainerTagPromotion::Rename,
+            &test_interner(),
+            &mut attributes,
+            false,
+        );
 
         assert_eq!(
             attr_str(&attributes, "datadog.container.tag.team"),

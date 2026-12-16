@@ -1036,8 +1036,8 @@ check-review-guidelines: ## Checks that the codereview_guideline.md files match 
 	@$(PYTHON) ci/tooling/review_guidelines.py check
 
 .PHONY: test-review-guidelines
-test-review-guidelines: ## Runs unit tests for the review guideline generator
-	@$(PYTHON) -m unittest ci/tooling/test_review_guidelines.py -v
+test-review-guidelines: ## Runs unit tests for the review guideline generator and the review gap tooling
+	@$(PYTHON) -m unittest ci/tooling/test_review_guidelines.py ci/tooling/test_review_gaps.py -v
 
 .PHONY: check-release-notes
 check-release-notes: ## Validates committed Reno release-note files

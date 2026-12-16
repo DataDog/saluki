@@ -47,6 +47,7 @@ pub trait DatadogConfigWitness {
     fn consume_apm_config_max_memory(&mut self, value: f64);
     fn consume_apm_config_max_payload_size(&mut self, value: i64);
     fn consume_apm_config_max_traces_per_second(&mut self, value: f64);
+    fn consume_apm_config_mode(&mut self, value: ::serde_json::Value);
     fn consume_apm_config_obfuscation_credit_cards_enabled(&mut self, value: bool);
     fn consume_apm_config_obfuscation_credit_cards_keep_values(&mut self, value: Vec<String>);
     fn consume_apm_config_obfuscation_credit_cards_luhn(&mut self, value: bool);
@@ -227,7 +228,7 @@ pub trait DatadogConfigWitness {
     fn consume_observability_pipelines_worker_traces_enabled(&mut self, value: bool);
     fn consume_observability_pipelines_worker_traces_url(&mut self, value: String);
     fn consume_origin_detection_unified(&mut self, value: bool);
-    fn consume_otelcollector_gateway_mode(&mut self, value: bool);
+    fn consume_otelcollector_gateway_mode(&mut self, value: ::serde_json::Value);
     fn consume_otlp_config_debug_verbosity(&mut self, value: String);
     fn consume_otlp_config_logs_enabled(&mut self, value: bool);
     fn consume_otlp_config_logs_infra_attributes_tags_as_ddtags(&mut self, value: bool);
@@ -315,6 +316,8 @@ pub trait DatadogConfigWitness {
     fn consume_syslog_uri(&mut self, value: String);
     fn consume_tags(&mut self, value: Vec<String>);
     fn consume_telemetry_dogstatsd_origin(&mut self, value: bool);
+    fn consume_telemetry_offlinereporter_enabled(&mut self, value: bool);
+    fn consume_telemetry_offlinereporter_heartbeat_interval(&mut self, value: String);
     fn consume_tls_handshake_timeout(&mut self, value: std::time::Duration);
     fn consume_use_proxy_for_cloud_metadata(&mut self, value: bool);
     fn consume_use_v2_api_series(&mut self, value: bool);
@@ -376,6 +379,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_apm_config_max_memory(config.apm_config.max_memory.clone());
     consumer.consume_apm_config_max_payload_size(config.apm_config.max_payload_size.clone());
     consumer.consume_apm_config_max_traces_per_second(config.apm_config.max_traces_per_second.clone());
+    consumer.consume_apm_config_mode(config.apm_config.mode.clone());
     consumer.consume_apm_config_obfuscation_credit_cards_enabled(
         config.apm_config.obfuscation.credit_cards.enabled.clone(),
     );
@@ -868,6 +872,10 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_syslog_uri(config.syslog_uri.clone());
     consumer.consume_tags(config.tags.clone());
     consumer.consume_telemetry_dogstatsd_origin(config.telemetry.dogstatsd_origin.clone());
+    consumer.consume_telemetry_offlinereporter_enabled(config.telemetry.offlinereporter.enabled.clone());
+    consumer.consume_telemetry_offlinereporter_heartbeat_interval(
+        config.telemetry.offlinereporter.heartbeat_interval.clone(),
+    );
     consumer.consume_tls_handshake_timeout(config.tls_handshake_timeout.clone());
     consumer.consume_use_proxy_for_cloud_metadata(config.use_proxy_for_cloud_metadata.clone());
     consumer.consume_use_v2_api_series(config.use_v2_api.series.clone());

@@ -18,7 +18,7 @@ use stele::{Log, Span};
 use tracing::error;
 
 use crate::steps::intake::metrics::NormalizedMetrics;
-use crate::steps::intake::MetricCriteria;
+use crate::steps::intake::{tag_key, MetricCriteria, Mismatch};
 
 /// What an unmet expectation calls the side that holds the baseline's data.
 pub(super) const BASELINE: &str = "baseline";
@@ -44,8 +44,11 @@ pub struct MetricsExpectations {
 
     /// Criteria that one series of each side must meet, one entry for each. A criterion names a metric, and it can add
     /// tags, a type and a value, as `intake_has_metric` does. A criterion without a name sets tags, and a series of any
-    /// name can meet it.
+    /// name can meet it. A criterion can also set absent tag keys, which no series that meets the rest of it may hold.
     pub series: Vec<MetricCriteria>,
+
+    /// Series that neither side may hold, one entry for each. No series of a side may meet an entry.
+    pub absent: Vec<AbsentSeries>,
 }
 
 impl MetricsExpectations {
@@ -75,7 +78,29 @@ impl MetricsExpectations {
         }
 
         for (idx, criteria) in self.series.iter().enumerate() {
-            if !criteria.is_met_by(series) {
+            if criteria.is_met_by(series) {
+                continue;
+            }
+            let holding = criteria.holding_absent_keys(series);
+            if !holding.is_empty() {
+                let listed = holding
+                    .iter()
+                    .take(MAX_LISTED)
+                    .map(|metric| {
+                        let failure = criteria.describe_mismatch(Mismatch::AbsentTagKeys, metric);
+                        format!("{} ({}) fails {}", metric.context(), metric.value_type(), failure)
+                    })
+                    .collect::<Vec<_>>();
+                unmet.push(format!(
+                    "The {} holds {} series that meet `series[{}]` ({}) but for `absent_tag_keys`: {}{}.",
+                    side,
+                    holding.len(),
+                    idx,
+                    criteria.describe(),
+                    listed.join("; "),
+                    if holding.len() > MAX_LISTED { "; and more" } else { "" }
+                ));
+            } else {
                 unmet.push(format!(
                     "The {} holds no series that meets `series[{}]` ({}): {}.",
                     side,
@@ -86,7 +111,93 @@ impl MetricsExpectations {
             }
         }
 
+        for (idx, unexpected) in self.absent.iter().enumerate() {
+            let held = series
+                .metrics()
+                .iter()
+                .filter(|metric| unexpected.is_met_by(metric.context().name()))
+                .collect::<Vec<_>>();
+            if held.is_empty() {
+                continue;
+            }
+            let listed = held
+                .iter()
+                .take(MAX_LISTED)
+                .map(|metric| format!("{} ({})", metric.context(), metric.value_type()))
+                .collect::<Vec<_>>();
+            unmet.push(format!(
+                "The {} holds {} series that meet `absent[{}]` ({}), but it must hold none: {}{}.",
+                side,
+                held.len(),
+                idx,
+                unexpected.describe(),
+                listed.join("; "),
+                if held.len() > MAX_LISTED { "; and more" } else { "" }
+            ));
+        }
+
         unmet
+    }
+}
+
+/// A series that neither side may hold, by its full name or by a prefix of its name.
+///
+/// A case writes the map `{name: ...}` or `{name_prefix: ...}`. The entry looks at the name alone, so it covers every
+/// series of the name, whatever its tags and type.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(try_from = "AbsentSeriesFields")]
+pub enum AbsentSeries {
+    /// A series with this name.
+    Name(String),
+
+    /// A series whose name starts with this prefix.
+    NamePrefix(String),
+}
+
+/// The fields of [`AbsentSeries`].
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AbsentSeriesFields {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    name_prefix: Option<String>,
+}
+
+impl TryFrom<AbsentSeriesFields> for AbsentSeries {
+    type Error = String;
+
+    fn try_from(fields: AbsentSeriesFields) -> Result<Self, Self::Error> {
+        match (fields.name, fields.name_prefix) {
+            (Some(name), None) if !name.is_empty() => Ok(Self::Name(name)),
+            (None, Some(prefix)) if !prefix.is_empty() => Ok(Self::NamePrefix(prefix)),
+            _ => Err("an `absent` series needs one of `name` and `name_prefix`, and it must not be empty".to_string()),
+        }
+    }
+}
+
+impl AbsentSeries {
+    /// Returns the name or the prefix that the entry sets.
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Name(text) | Self::NamePrefix(text) => text,
+        }
+    }
+
+    /// Returns whether a series named `name` meets the entry.
+    fn is_met_by(&self, name: &str) -> bool {
+        match self {
+            Self::Name(expected) => name == expected,
+            Self::NamePrefix(prefix) => name.starts_with(prefix.as_str()),
+        }
+    }
+
+    /// Writes the entry as `name=...` or `name_prefix=...`.
+    fn describe(&self) -> String {
+        match self {
+            Self::Name(name) => format!("name={}", name),
+            Self::NamePrefix(prefix) => format!("name_prefix={}", prefix),
+        }
     }
 }
 
@@ -1004,8 +1115,7 @@ fn describe_held(criteria: &MetricCriteria, series: &NormalizedMetrics) -> Strin
 
 /// Lists, for each expected tag of `criteria`, the tags of `series` with the same key.
 fn describe_keys(criteria: &MetricCriteria, series: &NormalizedMetrics) -> String {
-    let key_of = |tag: &str| tag.split_once(':').map_or(tag, |(key, _)| key).to_string();
-    let keys = criteria.tags().iter().map(|tag| key_of(tag)).collect::<BTreeSet<_>>();
+    let keys = criteria.tags().iter().map(|tag| tag_key(tag)).collect::<BTreeSet<_>>();
     let candidates = criteria.candidates(series).collect::<Vec<_>>();
     let described = keys
         .iter()
@@ -1013,7 +1123,7 @@ fn describe_keys(criteria: &MetricCriteria, series: &NormalizedMetrics) -> Strin
             let held = candidates
                 .iter()
                 .flat_map(|metric| metric.context().tags())
-                .filter(|tag| key_of(tag) == *key)
+                .filter(|tag| tag_key(tag) == *key)
                 .map(|tag| abbreviate(tag))
                 .collect::<BTreeSet<_>>();
             if held.is_empty() {

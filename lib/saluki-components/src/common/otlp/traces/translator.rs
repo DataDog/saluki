@@ -3,6 +3,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use datadog_agent_apm::semantics::{Registry, SemanticRegistryProvider};
+use opentelemetry_semantic_conventions::resource::{CONTAINER_ID, K8S_POD_UID};
 use otlp_protos::opentelemetry::proto::common::v1::{self as otlp_common, any_value::Value as OtlpValue};
 use otlp_protos::opentelemetry::proto::resource::v1::Resource as OtlpResource;
 use otlp_protos::opentelemetry::proto::trace::v1::ResourceSpans;
@@ -12,25 +13,27 @@ use saluki_core::data_model::event::trace::{
     AttributeValue, AttributeValueExt, ReceiverMetadata, Span as DdSpan, Trace, TraceIngestInfo,
 };
 use saluki_core::data_model::event::Event;
-use saluki_core::data_model::origin::OriginTagCardinality;
+use saluki_core::data_model::{origin::OriginTagCardinality, tags::TagSet};
 use stringtheory::interning::GenericMapInterner;
 use stringtheory::MetaString;
 
-use crate::common::datadog::{get_root_span_index, SAMPLING_PRIORITY_METRIC_KEY};
+use crate::common::datadog::{get_root_span, SAMPLING_PRIORITY_METRIC_KEY};
 use crate::common::otlp::infra_attributes::ContainerTagPromotion;
 use crate::common::otlp::origin::OtlpOriginTagResolver;
 use crate::common::otlp::source::resolve_source_from_attributes;
 use crate::common::otlp::traces::transform::{
     bytes_to_hex_lowercase, get_otel_container_id, get_otel_env, get_otel_resource_tag_value,
-    normalize_http_status_code_tag, normalize_peer_service_tags, otel_span_to_dd_span, otel_span_to_dd_span_v1,
-    SpanConversion, SpanNaming,
+    get_resource_container_id_v1, get_resource_env_v1, normalize_http_status_code_tag, normalize_peer_service_tags,
+    otel_span_to_dd_span, otel_span_to_dd_span_v1, SpanConversion, SpanNaming, INTERNAL_DD_HOSTNAME_KEY,
 };
 use crate::common::otlp::util::{
-    get_string_attribute, is_datadog_container_tag_attribute, resolve_otlp_trace_container_tags,
-    set_resource_attributes, write_infra_tag_attributes, SourceKind,
+    extract_legacy_trace_container_tags, first_attribute, get_string_attribute, is_datadog_container_tag_attribute,
+    resolve_otlp_trace_container_tags, set_resource_attributes, write_infra_tag_attributes, SourceKind,
 };
-use crate::common::otlp::value::otlp_value_to_string;
+use crate::common::otlp::value::{otlp_value_as_string, otlp_value_to_string};
 use crate::common::otlp::Metrics;
+use crate::common::traces::normalize::normalized_tag_value;
+use crate::config::AgentEnv;
 
 const TELEMETRY_SDK_LANGUAGE: &str = "telemetry.sdk.language";
 const TELEMETRY_SDK_VERSION: &str = "telemetry.sdk.version";
@@ -68,6 +71,11 @@ struct OtlpResourceMeta {
     env: MetaString,
     /// Resolved hostname.
     hostname: MetaString,
+    /// Whether the first span that has a `_dd.hostname` tag still sets the hostname.
+    ///
+    /// Only the V1 receive path asks the spans, and only when neither the resource's source nor its `_dd.hostname`
+    /// attribute gave a hostname.
+    hostname_from_spans: bool,
     /// Resolved container ID.
     container_id: MetaString,
     /// Resolved tracer language name.
@@ -89,7 +97,7 @@ impl OtlpResourceMeta {
     /// of its first other span that has one. The application version always comes from the spans in this way: a span's
     /// `version` is its own, and else the resource's, so it is the most specific value.
     fn payload_env_and_app_version(&self, spans: &[DdSpan]) -> (MetaString, MetaString) {
-        let root = get_root_span_index(spans);
+        let root = get_root_span(spans);
         let span_attribute = |key: &str| root.and_then(|root| root_or_first_span_attribute(spans, root, key));
         let env = if self.env.is_empty() {
             span_attribute("env").unwrap_or_default()
@@ -100,18 +108,12 @@ impl OtlpResourceMeta {
     }
 }
 
-/// Returns the string value of an attribute of the root span, or else of the first other span that has the attribute.
+/// Returns the string value of an attribute of the root span, or else of the first span that has the attribute.
 ///
 /// A root span that has the attribute with an empty value gives that empty value.
-fn root_or_first_span_attribute(spans: &[DdSpan], root: usize, key: &str) -> Option<MetaString> {
+fn root_or_first_span_attribute(spans: &[DdSpan], root: &DdSpan, key: &str) -> Option<MetaString> {
     let attribute = |span: &DdSpan| span.attributes.get(key).and_then(|value| value.as_string()).cloned();
-    attribute(&spans[root]).or_else(|| {
-        spans
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| *index != root)
-            .find_map(|(_, span)| attribute(span))
-    })
+    attribute(root).or_else(|| spans.iter().find_map(attribute))
 }
 
 /// Extracts unified trace-level fields from OTLP resource attributes.
@@ -122,7 +124,7 @@ fn root_or_first_span_attribute(spans: &[DdSpan], root: usize, key: &str) -> Opt
 /// All known fields are also inserted into the returned `attributes` map so that downstream code
 /// can use a single map lookup regardless of whether a field is explicitly modelled on `Trace`.
 fn extract_resource_meta(
-    attributes: &[otlp_common::KeyValue], default_hostname: &MetaString, receive_v1: bool,
+    attributes: &[otlp_common::KeyValue], default_hostname: &MetaString, receive_v1: bool, legacy_container_tags: bool,
     infra_attributes: Option<(&OtlpOriginTagResolver, ContainerTagPromotion)>, interner: &GenericMapInterner,
     string_builder: &mut StringBuilder<GenericMapInterner>,
 ) -> OtlpResourceMeta {
@@ -130,9 +132,12 @@ fn extract_resource_meta(
     let empty: &[otlp_common::KeyValue] = &[];
 
     let env = get_otel_env(attributes, empty, interner, string_builder);
-    let container_id = get_otel_container_id(attributes, empty, interner, string_builder);
+    let mut container_id = get_otel_container_id(attributes, empty, interner, string_builder);
+    if legacy_container_tags && container_id.is_empty() {
+        container_id = get_otel_resource_tag_value(attributes, K8S_POD_UID, interner, string_builder);
+    }
 
-    let hostname = resolve_hostname(attributes, default_hostname, interner);
+    let (hostname, hostname_from_spans) = resolve_hostname(attributes, default_hostname, receive_v1, interner);
 
     // The SDK language and version are normalized as tag values, so `JAVA` and `1.2+build.5` become `java` and
     // `1.2_build.5`. The V1 receive path sends them as they are.
@@ -189,17 +194,20 @@ fn extract_resource_meta(
     let mut span_attributes = Vec::new();
     if let Some((resolver, promotion)) = infra_attributes {
         let infra_tags = resolver.resolve_trace_resource_tags(attributes, OriginTagCardinality::Low);
-        span_attributes = write_infra_tag_attributes(infra_tags, promotion, interner, &mut attr_map);
+        span_attributes =
+            write_infra_tag_attributes(infra_tags, promotion, interner, &mut attr_map, legacy_container_tags);
     }
 
     // Container tags need the order and the arrays of the sender's attributes, which `attr_map` has lost.
-    let container_tags = Some(resolve_otlp_trace_container_tags(attributes, &attr_map))
+    let container_tags = (!legacy_container_tags)
+        .then(|| resolve_otlp_trace_container_tags(attributes, &attr_map))
         .filter(|tags| !tags.is_empty())
         .map(Arc::new);
 
     OtlpResourceMeta {
         env,
         hostname,
+        hostname_from_spans,
         container_id,
         language_name,
         tracer_version,
@@ -209,17 +217,55 @@ fn extract_resource_meta(
     }
 }
 
-/// Resolves the payload hostname from the resource's source.
+/// Resolves trace wire tags without consuming attributes that still belong on spans.
+fn resolve_legacy_container_tags(
+    attributes: &[otlp_common::KeyValue], container_id: &MetaString, resolver: &OtlpOriginTagResolver,
+) -> Option<Arc<Vec<MetaString>>> {
+    let mut tags = TagSet::default();
+    extract_legacy_trace_container_tags(attributes, &mut tags);
+    let mut tags: Vec<_> = tags.into_iter().map(|tag| tag.into_inner()).collect();
+    tags.sort_unstable();
+    let workload_tags = if container_id.is_empty() {
+        Default::default()
+    } else {
+        resolver.lookup_container_tags(container_id)
+    };
+    // A source tag is a fallback for the tagger, not for the resource attributes.
+    if workload_tags.is_empty() {
+        if let Some(source) =
+            resolve_source_from_attributes(attributes).filter(|source| source.kind == SourceKind::AwsEcsFargate)
+        {
+            tags.push(MetaString::from(format!("task_arn:{}", source.identifier)));
+        }
+    } else {
+        tags.extend(workload_tags.into_iter().map(|tag| tag.clone().into_inner()));
+    }
+    (!tags.is_empty()).then(|| Arc::new(tags))
+}
+
+/// Resolves the payload hostname from the resource, and whether the spans can still set it.
 ///
 /// A hostname source gives its identifier, a serverless source gives no hostname, and a resource with no source gets
-/// `default_hostname`.
+/// `default_hostname`. The V1 receive path first looks for a `_dd.hostname` attribute on the resource, and then for a
+/// `_dd.hostname` tag on the spans, before it uses `default_hostname`. The second element of the result is `true` when
+/// the spans can still set the hostname.
+///
+/// An empty `_dd.hostname` attribute on the resource ends the lookup with an empty payload hostname. Like any trace with
+/// an empty payload hostname, it then reports the `_dd.hostname` tag of its root span, if it has one.
 fn resolve_hostname(
-    attributes: &[otlp_common::KeyValue], default_hostname: &MetaString, interner: &GenericMapInterner,
-) -> MetaString {
+    attributes: &[otlp_common::KeyValue], default_hostname: &MetaString, receive_v1: bool,
+    interner: &GenericMapInterner,
+) -> (MetaString, bool) {
     match resolve_source_from_attributes(attributes) {
-        Some(source) if source.kind == SourceKind::Hostname => MetaString::from_interner(&source.identifier, interner),
-        Some(_) => MetaString::default(),
-        None => default_hostname.clone(),
+        Some(source) if source.kind == SourceKind::Hostname => {
+            (MetaString::from_interner(&source.identifier, interner), false)
+        }
+        Some(_) => (MetaString::default(), false),
+        None if receive_v1 => match first_attribute(attributes, INTERNAL_DD_HOSTNAME_KEY) {
+            Some(value) => (MetaString::from_interner(&otlp_value_as_string(value), interner), false),
+            None => (default_hostname.clone(), true),
+        },
+        None => (default_hostname.clone(), false),
     }
 }
 
@@ -242,6 +288,58 @@ fn resolve_client_computed_stats(attributes: &[otlp_common::KeyValue]) -> bool {
         Some(OtlpValue::BytesValue(b)) => !b.is_empty(),
         // Numbers, arrays, and maps always render as a non-empty string.
         Some(_) => true,
+    }
+}
+
+/// The payload environment and container ID of the V1 receive path.
+///
+/// The resource sets them as sent, without normalizing them. A payload whose resource sets none takes them from the
+/// first converted span that sets one, and a payload with no environment at all gets the default environment. Last, the
+/// environment is normalized as a tag value. [`Self::apply`] replaces the values that [`extract_resource_meta`] derives
+/// from the resource.
+struct V1PayloadValues {
+    env: String,
+    container_id: String,
+}
+
+impl V1PayloadValues {
+    fn from_resource(attributes: &[otlp_common::KeyValue]) -> Self {
+        Self {
+            env: get_resource_env_v1(attributes),
+            container_id: get_resource_container_id_v1(attributes),
+        }
+    }
+
+    /// Takes the environment and the container ID of a converted span, for each one that no earlier source set.
+    ///
+    /// A span names its container with `container.id`, or else with `k8s.pod.uid`.
+    fn observe(&mut self, span: &DdSpan) {
+        let tag = |key: &str| {
+            span.attributes
+                .get(key)
+                .and_then(AttributeValue::as_string)
+                .filter(|value| !value.is_empty())
+        };
+        if self.env.is_empty() {
+            if let Some(env) = tag("env") {
+                self.env = env.to_string();
+            }
+        }
+        if self.container_id.is_empty() {
+            if let Some(container_id) = tag(CONTAINER_ID).or_else(|| tag(K8S_POD_UID)) {
+                self.container_id = container_id.to_string();
+            }
+        }
+    }
+
+    fn apply(self, agent_env: &AgentEnv, resource_meta: &mut OtlpResourceMeta, interner: &GenericMapInterner) {
+        let env = if self.env.is_empty() {
+            agent_env.as_str()
+        } else {
+            &self.env
+        };
+        resource_meta.env = normalized_tag_value(&MetaString::from_interner(env, interner));
+        resource_meta.container_id = MetaString::from_interner(&self.container_id, interner);
     }
 }
 
@@ -402,8 +500,14 @@ pub struct OtlpTracesSettings {
     /// Whether spans are converted on the V1 receive path.
     pub disable_receive_resource_spans_v2: bool,
 
+    /// Whether the V2 receive path uses non-consuming container tags and a pod UID fallback.
+    pub disable_otlp_container_tags_v2: bool,
+
     /// Whether the `otel.scope.*` tags are left off spans.
     pub disable_otel_scope_convention: bool,
+
+    /// Environment of a payload on the V1 receive path when neither its resource nor a span sets one.
+    pub agent_env: AgentEnv,
 }
 
 /// Returns trace translation settings carrying the configuration defaults.
@@ -419,7 +523,9 @@ pub(crate) fn traces_settings() -> OtlpTracesSettings {
         span_name_remappings: HashMap::new(),
         disable_operation_and_resource_name_logic_v2: false,
         disable_receive_resource_spans_v2: false,
+        disable_otlp_container_tags_v2: false,
         disable_otel_scope_convention: false,
+        agent_env: AgentEnv::resolve(None, None, &[], &[]),
     }
 }
 
@@ -464,6 +570,8 @@ impl OtlpTracesTranslator {
                 config.disable_operation_and_resource_name_logic_v2,
             ),
             emit_otel_scope: !config.disable_otel_scope_convention,
+            keep_custom_container_tags: !config.disable_receive_resource_spans_v2
+                && config.disable_otlp_container_tags_v2,
         };
         Self {
             config,
@@ -488,6 +596,7 @@ impl OtlpTracesTranslator {
     pub fn translate_spans(&mut self, resource_spans: ResourceSpans, metrics: &Metrics) -> impl Iterator<Item = Event> {
         let mut resource: OtlpResource = resource_spans.resource.unwrap_or_default();
         let receive_v1 = self.config.disable_receive_resource_spans_v2;
+        let legacy_container_tags = self.conversion.keep_custom_container_tags;
         let conversion = &self.conversion;
         let interner = &self.interner;
         let string_builder = &mut self.string_builder;
@@ -503,15 +612,20 @@ impl OtlpTracesTranslator {
             &resource.attributes,
             &self.default_hostname,
             receive_v1,
+            legacy_container_tags,
             infra_attributes,
             interner,
             string_builder,
         );
 
+        // The V1 receive path takes the payload environment and container ID from the resource as sent, and then from
+        // the first span that has them.
+        let mut v1_payload = receive_v1.then(|| V1PayloadValues::from_resource(&resource.attributes));
+
         // Datadog-convention container tag keys, such as `kube_namespace`, are consumed as container tags before span
         // conversion, so they never reach span meta. `resource_meta` already holds them for the trace's container
         // tags, so only the resource that span conversion sees drops them. The V1 receive path doesn't consume them.
-        if !receive_v1 {
+        if !receive_v1 && !legacy_container_tags {
             resource
                 .attributes
                 .retain(|attribute| !is_datadog_container_tag_attribute(attribute));
@@ -522,6 +636,14 @@ impl OtlpTracesTranslator {
             &mut resource.attributes,
             std::mem::take(&mut resource_meta.span_attributes),
         );
+
+        if legacy_container_tags {
+            resource_meta.container_tags = resolve_legacy_container_tags(
+                &resource.attributes,
+                &resource_meta.container_id,
+                &self.origin_tag_resolver,
+            );
+        }
 
         let trace_count_hint = resource_spans.scope_spans.len();
         let mut trace_groups = TraceGroups::with_capacity(trace_count_hint);
@@ -570,6 +692,20 @@ impl OtlpTracesTranslator {
                     )
                 };
 
+                if resource_meta.hostname_from_spans {
+                    if let Some(hostname) = dd_span
+                        .attributes
+                        .get(INTERNAL_DD_HOSTNAME_KEY)
+                        .and_then(AttributeValue::as_string)
+                    {
+                        resource_meta.hostname = hostname.clone();
+                        resource_meta.hostname_from_spans = false;
+                    }
+                }
+                if let Some(v1_payload) = v1_payload.as_mut() {
+                    v1_payload.observe(&dd_span);
+                }
+
                 // Malformed self-parented spans (parent == span == trace ID) get their parent
                 // cleared so root selection treats them as roots.
                 let mut dd_span =
@@ -616,6 +752,10 @@ impl OtlpTracesTranslator {
             }
         }
 
+        if let Some(v1_payload) = v1_payload {
+            v1_payload.apply(&self.config.agent_env, &mut resource_meta, interner);
+        }
+
         OtlpTraceEventsIter {
             ingest_info: TraceIngestInfo::Otlp {
                 receiver_sampling_rate: self.receiver_sampling_rate,
@@ -625,6 +765,7 @@ impl OtlpTracesTranslator {
             receiver: Arc::new(ReceiverMetadata {
                 client_computed_stats: resolve_client_computed_stats(&resource.attributes),
                 client_computed_top_level: conversion.compute_top_level_by_span_kind,
+                uses_legacy_otlp_container_tags: legacy_container_tags,
                 ..ReceiverMetadata::new()
             }),
             resource_meta,
@@ -763,6 +904,7 @@ mod tests {
     use saluki_metrics::test::TestRecorder;
 
     use super::*;
+    use crate::common::datadog::get_tracer_hostname;
     use crate::common::otlp::origin::OtlpOriginTagResolver;
     use crate::common::otlp::util::extract_container_tags_from_attributes_map;
     use crate::common::otlp::{build_metrics, Metrics};
@@ -1142,6 +1284,23 @@ mod tests {
     }
 
     fn translate_hostname(settings: OtlpTracesSettings, resource_attrs: Vec<KeyValue>) -> String {
+        translate_hostname_of_spans(settings, resource_attrs, vec![vec![]])
+    }
+
+    /// Translates one trace with a span per entry of `span_attrs`, and returns the hostname of its payload.
+    fn translate_hostname_of_spans(
+        settings: OtlpTracesSettings, resource_attrs: Vec<KeyValue>, span_attrs: Vec<Vec<KeyValue>>,
+    ) -> String {
+        translate_trace_of_spans(settings, resource_attrs, span_attrs)
+            .payload
+            .hostname
+            .to_string()
+    }
+
+    /// Translates one trace with a span per entry of `span_attrs`.
+    fn translate_trace_of_spans(
+        settings: OtlpTracesSettings, resource_attrs: Vec<KeyValue>, span_attrs: Vec<Vec<KeyValue>>,
+    ) -> Trace {
         let mut translator = OtlpTracesTranslator::new(
             settings,
             MAX_RESOURCE_LEN,
@@ -1149,13 +1308,18 @@ mod tests {
             OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
         )
         .with_default_hostname(MetaString::from("agent-host"));
-        let rs = build_resource_spans(resource_attrs, vec![span([1u8; 16], [1u8; 8], vec![])]);
+        let spans = span_attrs
+            .into_iter()
+            .zip(1u8..)
+            .map(|(attributes, id)| span([1u8; 16], [id; 8], attributes))
+            .collect();
+        let rs = build_resource_spans(resource_attrs, spans);
         let traces: Vec<Trace> = translator
             .translate_spans(rs, &Metrics::for_tests())
             .filter_map(Event::try_into_trace)
             .collect();
         assert_eq!(traces.len(), 1);
-        traces[0].payload.hostname.to_string()
+        traces.into_iter().next().expect("one trace")
     }
 
     #[test]
@@ -1208,6 +1372,132 @@ mod tests {
         // Loopback names are not valid hostnames.
         let hostname = translate_hostname(traces_settings(), vec![string_kv("host.name", "localhost")]);
         assert_eq!(hostname, "agent-host");
+    }
+
+    #[test]
+    fn translate_spans_v1_falls_back_to_dd_hostname_when_the_resource_has_no_source() {
+        let v1 = |disable_receive_resource_spans_v2| OtlpTracesSettings {
+            disable_receive_resource_spans_v2,
+            ..traces_settings()
+        };
+        let dd_hostname = |value: &str| vec![string_kv("_dd.hostname", value)];
+        let lambda = vec![
+            string_kv("cloud.provider", "aws"),
+            string_kv("cloud.platform", "aws_lambda"),
+            string_kv("faas.id", "arn:aws:lambda:us-east-1:123456789012:function:orders"),
+        ];
+        let cases = [
+            (
+                "a hostname source beats the resource and the spans",
+                v1(true),
+                [
+                    string_kv("host.name", "node"),
+                    string_kv("_dd.hostname", "from-resource"),
+                ]
+                .to_vec(),
+                vec![dd_hostname("from-span")],
+                "node",
+            ),
+            (
+                "a serverless source gives no hostname",
+                v1(true),
+                [lambda, dd_hostname("from-resource")].concat(),
+                vec![dd_hostname("from-span")],
+                "",
+            ),
+            (
+                "the resource beats the spans",
+                v1(true),
+                dd_hostname("from-resource"),
+                vec![dd_hostname("from-span")],
+                "from-resource",
+            ),
+            (
+                "an empty value on the resource still counts",
+                v1(true),
+                dd_hostname(""),
+                vec![dd_hostname("from-span")],
+                "",
+            ),
+            (
+                "a loopback host name is no source",
+                v1(true),
+                [
+                    string_kv("host.name", "localhost"),
+                    string_kv("_dd.hostname", "from-resource"),
+                ]
+                .to_vec(),
+                vec![vec![]],
+                "from-resource",
+            ),
+            (
+                "the first span with a tag wins",
+                v1(true),
+                vec![],
+                vec![vec![], dd_hostname("first"), dd_hostname("second")],
+                "first",
+            ),
+            (
+                "no hostname anywhere",
+                v1(true),
+                vec![],
+                vec![vec![], vec![]],
+                "agent-host",
+            ),
+            (
+                "the default path ignores `_dd.hostname`",
+                v1(false),
+                dd_hostname("from-resource"),
+                vec![dd_hostname("from-span")],
+                "agent-host",
+            ),
+        ];
+        for (name, settings, resource_attrs, span_attrs, expected) in cases {
+            let hostname = translate_hostname_of_spans(settings, resource_attrs, span_attrs);
+            assert_eq!(hostname, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn translate_spans_v1_reports_the_root_span_hostname_when_the_resource_hostname_is_empty() {
+        let settings = || OtlpTracesSettings {
+            disable_receive_resource_spans_v2: true,
+            ..traces_settings()
+        };
+        let dd_hostname = |value: &str| vec![string_kv("_dd.hostname", value)];
+        // (name, resource attributes, root span attributes, payload hostname, reported hostname)
+        let cases = [
+            (
+                "an empty resource value leaves the root span to report",
+                dd_hostname(""),
+                dd_hostname("from-span"),
+                "",
+                Some("from-span"),
+            ),
+            (
+                "an empty resource value and no root span value reports none",
+                dd_hostname(""),
+                vec![],
+                "",
+                None,
+            ),
+            (
+                "a resource value beats the root span",
+                dd_hostname("from-resource"),
+                dd_hostname("from-span"),
+                "from-resource",
+                Some("from-resource"),
+            ),
+        ];
+        for (name, resource_attrs, span_attrs, payload_hostname, reported) in cases {
+            let trace = translate_trace_of_spans(settings(), resource_attrs, vec![span_attrs]);
+            assert_eq!(trace.payload.hostname.as_ref(), payload_hostname, "{name}");
+            assert_eq!(
+                get_tracer_hostname(&trace).map(|hostname| hostname.as_ref()),
+                reported,
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -1524,6 +1814,47 @@ mod tests {
             .collect();
         tags.sort();
         tags
+    }
+
+    #[test]
+    fn translate_spans_maps_aws_eks_cluster_arn_to_the_eks_cluster_arn_container_tag() {
+        const ARN: &str = "arn:aws:eks:us-east-1:123456789012:cluster/prod";
+        let expected = format!("eks_cluster_arn:{ARN}");
+
+        // The semantic convention is a container tag and stays in span meta.
+        let rs = build_resource_spans(
+            vec![string_kv("aws.eks.cluster.arn", ARN)],
+            vec![span([1u8; 16], [1u8; 8], vec![])],
+        );
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(span_attr(&traces[0], "aws.eks.cluster.arn").as_deref(), Some(ARN));
+        assert_eq!(traces[0].payload.resolved_container_tags().len(), 1);
+        assert_eq!(
+            container_tags(vec![string_kv("aws.eks.cluster.arn", ARN)]),
+            vec![expected.clone()]
+        );
+
+        // A pre-mapped attribute is a container tag and doesn't reach span meta.
+        let rs = build_resource_spans(
+            vec![string_kv("eks_cluster_arn", ARN)],
+            vec![span([1u8; 16], [1u8; 8], vec![])],
+        );
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(span_attr(&traces[0], "eks_cluster_arn"), None);
+        assert_eq!(
+            container_tags(vec![string_kv("eks_cluster_arn", ARN)]),
+            vec![expected.clone()]
+        );
+
+        // The semantic convention wins over the custom and pre-mapped sources.
+        let tags = container_tags(vec![
+            string_kv("eks_cluster_arn", "pre-mapped"),
+            string_kv("datadog.container.tag.eks_cluster_arn", "custom"),
+            string_kv("aws.eks.cluster.arn", ARN),
+        ]);
+        assert_eq!(tags, vec![expected]);
     }
 
     #[test]
@@ -2745,5 +3076,225 @@ mod tests {
 
         let child = spans.iter().find(|s| s.span_id() == 2).expect("child is present");
         assert_eq!(child.parent_id(), 1, "the child's parent is untouched");
+    }
+
+    /// Translates the spans of one resource into its single trace. Each entry of `span_attributes` is one span.
+    fn translate_one_trace(
+        settings: OtlpTracesSettings, provider: TestWorkloadProvider, resource_attributes: Vec<KeyValue>,
+        span_attributes: Vec<Vec<KeyValue>>,
+    ) -> Trace {
+        let mut translator = OtlpTracesTranslator::new(
+            OtlpTracesSettings {
+                infra_attributes_enabled: false,
+                ..settings
+            },
+            MAX_RESOURCE_LEN,
+            SemanticRegistryProvider::default(),
+            OtlpOriginTagResolver::new(Arc::new(provider)),
+        );
+        let spans = span_attributes
+            .into_iter()
+            .zip(1u8..)
+            .map(|(attributes, id)| span([1u8; 16], [id; 8], attributes))
+            .collect();
+        let mut traces: Vec<Trace> = translator
+            .translate_spans(build_resource_spans(resource_attributes, spans), &Metrics::for_tests())
+            .filter_map(Event::try_into_trace)
+            .collect();
+        assert_eq!(traces.len(), 1);
+        traces.remove(0)
+    }
+
+    fn v1_settings() -> OtlpTracesSettings {
+        OtlpTracesSettings {
+            disable_receive_resource_spans_v2: true,
+            ..translator_config()
+        }
+    }
+
+    #[test]
+    fn translate_spans_v1_container_id_follows_the_resource_then_the_first_span_with_one() {
+        let container_id = |value: &str| string_kv("container.id", value);
+        let pod_uid = |value: &str| string_kv("k8s.pod.uid", value);
+        let cases = [
+            (
+                "the resource's container id",
+                vec![container_id("cid"), pod_uid("pod")],
+                vec![vec![]],
+                "cid",
+            ),
+            ("the resource's pod uid", vec![pod_uid("pod")], vec![vec![]], "pod"),
+            (
+                "an empty container id gives way to the pod uid",
+                vec![container_id(""), pod_uid("pod")],
+                vec![vec![]],
+                "pod",
+            ),
+            (
+                "a span's container id",
+                vec![],
+                vec![vec![], vec![container_id("span-cid")]],
+                "span-cid",
+            ),
+            ("a span's pod uid", vec![], vec![vec![pod_uid("span-pod")]], "span-pod"),
+            (
+                "a span's container id beats its pod uid",
+                vec![],
+                vec![vec![pod_uid("span-pod"), container_id("span-cid")]],
+                "span-cid",
+            ),
+            (
+                "the first span with an id wins",
+                vec![],
+                vec![vec![pod_uid("first")], vec![container_id("second")]],
+                "first",
+            ),
+            (
+                "the resource beats the spans",
+                vec![container_id("res")],
+                vec![vec![container_id("span")]],
+                "res",
+            ),
+            (
+                "the resource's pod uid beats a span's container id",
+                vec![pod_uid("res-pod")],
+                vec![vec![container_id("span")]],
+                "res-pod",
+            ),
+            (
+                "the id is not normalized",
+                vec![container_id("Container-ABC")],
+                vec![vec![]],
+                "Container-ABC",
+            ),
+            (
+                "a number is rendered as a string",
+                vec![int_kv("container.id", 42)],
+                vec![vec![]],
+                "42",
+            ),
+            ("no id anywhere", vec![], vec![vec![]], ""),
+        ];
+        for (name, resource_attributes, span_attributes, expected) in cases {
+            let trace = translate_one_trace(
+                v1_settings(),
+                TestWorkloadProvider::new(),
+                resource_attributes,
+                span_attributes,
+            );
+            assert_eq!(trace.payload.container_id.as_ref(), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn translate_spans_v1_env_follows_the_resource_then_the_first_span_then_the_default() {
+        let env_name = |value: &str| string_kv("deployment.environment.name", value);
+        let env_old = |value: &str| string_kv("deployment.environment", value);
+        let env_tag = |value: &str| string_kv("env", value);
+        let staging_default = AgentEnv::resolve(Some("staging"), None, &[], &[]);
+        let cases = [
+            (
+                "the resource's environment",
+                vec![env_name("prod")],
+                vec![vec![]],
+                None,
+                "prod",
+            ),
+            (
+                "the older environment key",
+                vec![env_old("prod")],
+                vec![vec![]],
+                None,
+                "prod",
+            ),
+            (
+                "the current key beats the older one",
+                vec![env_old("old"), env_name("current")],
+                vec![vec![]],
+                None,
+                "current",
+            ),
+            (
+                "the resource's environment is normalized",
+                vec![env_name("Prod Env")],
+                vec![vec![]],
+                None,
+                "prod_env",
+            ),
+            (
+                "a leading digit stays in the resource's environment",
+                vec![env_name("1prod")],
+                vec![vec![]],
+                None,
+                "1prod",
+            ),
+            (
+                "an env attribute of the resource",
+                vec![env_tag("res-tag")],
+                vec![vec![]],
+                None,
+                "res-tag",
+            ),
+            (
+                "a span's env",
+                vec![],
+                vec![vec![env_tag("Staging Env")]],
+                None,
+                "staging_env",
+            ),
+            (
+                "a span's environment attribute",
+                vec![],
+                vec![vec![env_name("span-env")]],
+                None,
+                "span-env",
+            ),
+            (
+                "the first span with an env wins",
+                vec![],
+                vec![vec![], vec![env_tag("first")], vec![env_tag("second")]],
+                None,
+                "first",
+            ),
+            (
+                "the resource beats the spans",
+                vec![env_name("res")],
+                vec![vec![env_tag("span")]],
+                None,
+                "res",
+            ),
+            ("no environment gets the default", vec![], vec![vec![]], None, "none"),
+            (
+                "the configured environment is the default",
+                vec![],
+                vec![vec![]],
+                Some(staging_default),
+                "staging",
+            ),
+            (
+                "an environment that normalizes to nothing is not replaced",
+                vec![env_name("!!!")],
+                vec![vec![]],
+                None,
+                "",
+            ),
+        ];
+        for (name, resource_attributes, span_attributes, agent_env, expected) in cases {
+            let settings = OtlpTracesSettings {
+                agent_env: agent_env.unwrap_or_else(|| AgentEnv::resolve(None, None, &[], &[])),
+                ..v1_settings()
+            };
+            let trace = translate_one_trace(
+                settings,
+                TestWorkloadProvider::new(),
+                resource_attributes,
+                span_attributes,
+            );
+            assert_eq!(trace.payload.env.as_ref(), expected, "{name}");
+        }
+
+        // The other receive path leaves a payload without an environment as it is.
+        let trace = translate_one_trace(translator_config(), TestWorkloadProvider::new(), vec![], vec![vec![]]);
+        assert_eq!(trace.payload.env.as_ref(), "");
     }
 }

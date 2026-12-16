@@ -42,6 +42,8 @@ pub struct InfraTags {
     pub container_id: MetaString,
     /// Container tags resolved from the container runtime.
     pub container_tags: TagSet,
+    /// Whether to leave container tags off the stats payload unless the buffer resolves them.
+    pub buffered_container_tags_only: bool,
     /// Hash of the process tags string.
     pub process_tags_hash: u64,
     /// Process tags string from the tracer payload.
@@ -57,6 +59,7 @@ impl InfraTags {
         Self {
             container_id: container_id.into(),
             container_tags,
+            buffered_container_tags_only: false,
             process_tags_hash,
             process_tags,
         }
@@ -230,8 +233,18 @@ impl SpanConcentrator {
         &self.registry_snapshot
     }
 
+    #[cfg(test)]
     pub fn flush(&mut self, now: u64, force: bool) -> Vec<ClientStatsPayload> {
-        let mut m = FastHashMap::<PayloadAggregationKey, Vec<ClientStatsBucket>>::default();
+        self.flush_with_lookup_policy(now, force)
+            .into_iter()
+            .map(|(payload, _)| payload)
+            .collect()
+    }
+
+    /// Flushes stats and indicates whether each payload can resolve its tags without the buffer.
+    /// Mixed groups keep the ordinary lookup.
+    pub fn flush_with_lookup_policy(&mut self, now: u64, force: bool) -> Vec<(ClientStatsPayload, bool)> {
+        let mut m = FastHashMap::<PayloadAggregationKey, (Vec<ClientStatsBucket>, bool)>::default();
         let mut container_tags_by_id = FastHashMap::<MetaString, TagSet>::default();
         let mut process_tags_by_hash = FastHashMap::<u64, MetaString>::default();
 
@@ -246,14 +259,16 @@ impl SpanConcentrator {
                 // Export bucket data, which also decrements reference counts for keys inline
                 let exported = bucket.export(&mut self.key_registry);
 
-                for (k, b) in exported.data {
+                for (k, (b, lookup)) in exported.data {
                     if let Some(ctags) = exported.container_tags_by_id.get(&k.container_id) {
                         container_tags_by_id.insert(k.container_id.clone(), ctags.clone());
                     }
                     if let Some(ptags) = exported.process_tags_by_hash.get(&k.process_tags_hash) {
                         process_tags_by_hash.insert(k.process_tags_hash, ptags.clone());
                     }
-                    m.entry(k).or_default().push(b);
+                    let (buckets, allows_unbuffered_tag_lookup) = m.entry(k).or_default();
+                    buckets.push(b);
+                    *allows_unbuffered_tag_lookup |= lookup;
                 }
             }
         }
@@ -263,11 +278,17 @@ impl SpanConcentrator {
             self.oldest_ts = new_oldest_ts;
         }
 
-        let mut sb: Vec<ClientStatsPayload> = Vec::with_capacity(m.len());
-        for (k, s) in m {
+        let mut sb = Vec::with_capacity(m.len());
+        for (k, (s, allows_unbuffered_tag_lookup)) in m {
             let p = ClientStatsPayload::new(k.hostname, k.env, k.version)
                 .with_stats(s)
-                .with_tags(container_tags_by_id.get(&k.container_id).cloned().unwrap_or_default())
+                .with_tags(
+                    container_tags_by_id
+                        .get(&k.container_id)
+                        .filter(|_| allows_unbuffered_tag_lookup)
+                        .cloned()
+                        .unwrap_or_default(),
+                )
                 .with_container_id(k.container_id)
                 .with_git_commit_sha(k.git_commit_sha)
                 .with_image_tag(k.image_tag)
@@ -279,7 +300,7 @@ impl SpanConcentrator {
                         .unwrap_or_default(),
                 )
                 .with_process_tags_hash(k.process_tags_hash);
-            sb.push(p);
+            sb.push((p, allows_unbuffered_tag_lookup));
         }
         sb
     }
@@ -466,7 +487,14 @@ impl SpanConcentrator {
             b.set_container_tags(tags.container_id.clone(), tags.container_tags.clone());
         }
 
-        b.handle_span(s, weight, origin, agg_key.clone(), &mut self.key_registry);
+        b.handle_span(
+            s,
+            weight,
+            origin,
+            agg_key.clone(),
+            &mut self.key_registry,
+            !tags.buffered_container_tags_only,
+        );
     }
 }
 

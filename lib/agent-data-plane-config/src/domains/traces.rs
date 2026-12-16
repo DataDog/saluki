@@ -29,6 +29,9 @@ pub enum ApmFeature {
     /// Converts OTLP spans on the V1 receive path instead of V2.
     DisableReceiveResourceSpansV2,
 
+    /// Uses non-consuming container tags on the V2 OTLP receive path.
+    DisableOtlpContainerTagsV2,
+
     /// Stops emitting the `otel.scope.*` tags on OTLP spans. The deprecated `otel.library.*` tags remain.
     DisableOtelScopeConvention,
     /// `429`: the trace receiver answers `429 Too Many Requests`, rather than `200 OK`, to a payload it rejects because
@@ -79,6 +82,7 @@ impl ApmFeature {
             ApmFeature::ProbabilisticSamplerFullTraceId => "probabilistic_sampler_full_trace_id",
             ApmFeature::DisableOperationAndResourceNameLogicV2 => "disable_operation_and_resource_name_logic_v2",
             ApmFeature::DisableReceiveResourceSpansV2 => "disable_receive_resource_spans_v2",
+            ApmFeature::DisableOtlpContainerTagsV2 => "disable_otlp_container_tags_v2",
             ApmFeature::DisableOtelScopeConvention => "disable_otel_scope_convention",
             ApmFeature::TooManyRequests => "429",
             ApmFeature::DisableConvertTraces => "disable-convert-traces",
@@ -102,6 +106,7 @@ impl From<&str> for ApmFeature {
             "probabilistic_sampler_full_trace_id" => ApmFeature::ProbabilisticSamplerFullTraceId,
             "disable_operation_and_resource_name_logic_v2" => ApmFeature::DisableOperationAndResourceNameLogicV2,
             "disable_receive_resource_spans_v2" => ApmFeature::DisableReceiveResourceSpansV2,
+            "disable_otlp_container_tags_v2" => ApmFeature::DisableOtlpContainerTagsV2,
             "disable_otel_scope_convention" => ApmFeature::DisableOtelScopeConvention,
             "429" => ApmFeature::TooManyRequests,
             "disable-convert-traces" => ApmFeature::DisableConvertTraces,
@@ -125,6 +130,21 @@ impl Serialize for ApmFeature {
         S: Serializer,
     {
         serializer.serialize_str(self.as_str())
+    }
+}
+
+/// APM mode of the trace payloads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApmMode {
+    /// The `edge` mode, the only supported value.
+    Edge,
+}
+
+impl ApmMode {
+    /// Parses a configured mode, case-insensitively. Only `edge` is accepted.
+    pub fn parse(value: &str) -> Option<Self> {
+        value.eq_ignore_ascii_case("edge").then_some(Self::Edge)
     }
 }
 
@@ -256,6 +276,12 @@ pub struct Domain {
     /// Whether the rare-span sampler is enabled.
     pub enable_rare_sampler: bool,
 
+    /// APM mode of the trace payloads (`apm_config.mode`).
+    ///
+    /// `None` when the key is empty, or holds a value other than `edge`. When set, each trace request carries the
+    /// payload tag `_dd.apm_mode`.
+    pub mode: Option<ApmMode>,
+
     /// Whether the trace payloads carry the `_dd.otel.gateway` tag (`otelcollector.gateway.mode`).
     ///
     /// ADP applies the key whether or not it runs an OpenTelemetry Collector. The core agent does the same: its
@@ -355,6 +381,7 @@ impl Default for Domain {
             features: Vec::new(),
             enable_container_tags_buffer: false,
             enable_rare_sampler: false,
+            mode: None,
             otel_gateway_mode: false,
             probabilistic_sampler: ProbabilisticSampler::default(),
             obfuscation: Obfuscation::default(),
@@ -721,6 +748,7 @@ mod tests {
                 "disable_receive_resource_spans_v2",
                 ApmFeature::DisableReceiveResourceSpansV2,
             ),
+            ("disable_otlp_container_tags_v2", ApmFeature::DisableOtlpContainerTagsV2),
             ("disable_otel_scope_convention", ApmFeature::DisableOtelScopeConvention),
             ("429", ApmFeature::TooManyRequests),
             ("disable-convert-traces", ApmFeature::DisableConvertTraces),
@@ -761,6 +789,7 @@ mod tests {
             ApmFeature::ProbabilisticSamplerFullTraceId,
             ApmFeature::DisableOperationAndResourceNameLogicV2,
             ApmFeature::DisableReceiveResourceSpansV2,
+            ApmFeature::DisableOtlpContainerTagsV2,
             ApmFeature::DisableOtelScopeConvention,
             ApmFeature::TooManyRequests,
             ApmFeature::DisableConvertTraces,

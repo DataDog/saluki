@@ -12,7 +12,7 @@ use otlp_protos::opentelemetry::proto::{
 };
 use prost::Message as _;
 
-use crate::common::{array, boolean, bytes, double, empty, int, kv, map, string, LAMBDA_ARN};
+use crate::common::{array, boolean, bytes, double, empty, int, kv, map, string, EKS_CLUSTER_ARN, LAMBDA_ARN};
 
 /// 2026-10-29T10:00:00Z, in nanoseconds.
 const BASE_TIME_NANOS: u64 = 1_793_268_000_000_000_000;
@@ -798,7 +798,8 @@ pub fn resource_host_fixture() -> Vec<u8> {
         )],
     ));
 
-    // Resource attributes that become tags: `service.namespace`, and `container.image.tags` values and precedence.
+    // Resource attributes that become tags: `service.namespace`, `container.image.tags` values and precedence, and
+    // `aws.eks.cluster.arn`, which both sides map to `eks_cluster_arn`.
     let tag_cases: Vec<(&str, Vec<KeyValue>)> = vec![
         ("tags-service-namespace", vec![kv("service.namespace", string("shop"))]),
         (
@@ -856,6 +857,10 @@ pub fn resource_host_fixture() -> Vec<u8> {
                 kv("datadog.container.tag.image_tag", string("custom")),
                 kv("container.image.tags", array(vec![string("v1")])),
             ],
+        ),
+        (
+            "tags-eks-cluster-arn",
+            vec![kv("aws.eks.cluster.arn", string(EKS_CLUSTER_ARN))],
         ),
     ];
     for (index, (id, mut attributes)) in tag_cases.into_iter().enumerate() {
@@ -978,9 +983,9 @@ fn processing_rule_records(start_index: u64) -> Vec<LogRecord> {
         record(6, "keep-attr-exclude", vec![kv("probe", string("healthcheck"))]),
         // Dropped by the include rule.
         record(7, "drop-no-marker", vec![]),
-        // gap/regex-dialect: `\w` matches only ASCII letters in Go, so the Agent leaves the `é` unmasked.
+        // `\w` matches only ASCII letters in Go, so both sides leave the `é` unmasked.
         with_body(8, "keep-regex-dialect", "ordered word=café today", vec![]),
-        // gap/placeholder-expansion: Go expands `$01` to nothing, where ADP expands it to the first group.
+        // Go expands the `$01` of a placeholder to nothing, and so does ADP.
         with_body(9, "keep-placeholder-expansion", "linked ref=abc today", vec![]),
         // gap/json-encoding: the Agent's content escapes `<` and `>` as `\u003c` and `\u003e`, which the pattern
         // matches, while ADP's content holds them as they are.

@@ -26,7 +26,6 @@ use saluki_core::{
     topology::{interconnect::BufferedDispatcher, EventsBuffer, OutputDefinition},
 };
 use saluki_env::WorkloadProvider;
-use saluki_error::ErrorContext as _;
 use saluki_error::{generic_error, GenericError};
 use saluki_io::net::{server::http::Http2Config, ListenAddress};
 use saluki_metrics::MetricsBuilder;
@@ -43,6 +42,7 @@ use crate::common::otlp::{
     proxy::{OtlpProxy, OtlpProxyDestinations},
     receiver::OtlpReceiver,
     traces::{translator::OtlpTracesSettings, validate::validate_trace_ids},
+    unavailable::UnavailableError,
     CorsConfiguration, Metrics, OtlpHandler, OtlpRoute, OtlpRoutes, OtlpServerConfiguration, OtlpTlsConfiguration,
 };
 
@@ -449,9 +449,9 @@ impl OtlpHandler for SourceHandler {
         // Send the entire request as a single channel message so the converter processes it
         // atomically. This preserves the request boundary for usage beacon emission without
         // needing control markers or shared state across concurrent requests.
-        self.tx.send(OtlpSignal::Metrics(request)).await.map_err(|e| {
+        self.tx.send(OtlpSignal::Metrics(request)).await.map_err(|_| {
             self.metrics.metrics_errors_channel().increment(1);
-            generic_error!("Failed to send metrics request to converter: channel is closed: {}", e)
+            UnavailableError::ConverterClosed
         })?;
         Ok(())
     }
@@ -464,7 +464,7 @@ impl OtlpHandler for SourceHandler {
             self.tx
                 .send(OtlpSignal::Logs(resource_logs))
                 .await
-                .error_context("Failed to send resource logs to converter: channel is closed.")?;
+                .map_err(|_| UnavailableError::ConverterClosed)?;
         }
         Ok(())
     }
@@ -477,7 +477,7 @@ impl OtlpHandler for SourceHandler {
             self.tx
                 .send(OtlpSignal::Traces(resource_spans))
                 .await
-                .error_context("Failed to send resource spans to converter: channel is closed.")?;
+                .map_err(|_| UnavailableError::ConverterClosed)?;
         }
         Ok(())
     }
@@ -667,6 +667,7 @@ mod tests {
     use crate::common::otlp::traces::translator::{
         custom_status_code_registry, traces_settings, translate_custom_status_code,
     };
+    use crate::common::otlp::unavailable::UnavailableError;
     use crate::common::otlp::{build_metrics, Metrics, OtlpHandler, OtlpRoute, OtlpRoutes};
     use crate::common::proxy::Destination;
 
@@ -1109,8 +1110,11 @@ mod tests {
         // A valid (empty) request that decodes fine but can't be sent because the channel is closed.
         let request = otlp_protos::opentelemetry::proto::collector::metrics::v1::ExportMetricsServiceRequest::default();
         let body = bytes::Bytes::from(request.encode_to_vec());
-        let result = handler.handle_metrics(body).await;
-        assert!(result.is_err());
+        let error = handler.handle_metrics(body).await.expect_err("the send should fail");
+        assert!(matches!(
+            error.downcast_ref::<UnavailableError>(),
+            Some(UnavailableError::ConverterClosed)
+        ));
 
         let tags: &[(&str, &str)] = &[
             ("component_id", "otlp_test"),

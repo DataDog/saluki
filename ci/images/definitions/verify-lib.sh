@@ -100,11 +100,14 @@ glibc_floor() {
 
 # Builds a small image with the `docker-container` driver, as the image build jobs do. It pushes nothing.
 buildx_smoke_build() {
-    local dir builder="verify-${CI_JOB_ID:-local}" status=0
+    local dir builder="verify-${CI_JOB_ID:-local}" status=0 opts=()
     dir="$(mktemp -d)" || return 1
     printf 'verify\n' > "${dir}/verify.txt"
     printf 'FROM scratch\nCOPY verify.txt /verify.txt\n' > "${dir}/Dockerfile"
-    if docker buildx create --name "${builder}" --driver docker-container; then
+    if [[ -n "${BUILDKIT_IMAGE:-}" ]]; then
+        opts=(--driver-opt "image=${BUILDKIT_IMAGE}")
+    fi
+    if docker buildx create --name "${builder}" --driver docker-container "${opts[@]}"; then
         docker buildx build --builder "${builder}" --progress plain "${dir}" || status=1
         docker buildx rm "${builder}" || true
     else

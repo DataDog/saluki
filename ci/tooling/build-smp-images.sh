@@ -192,6 +192,9 @@ build_and_push() {
     if [[ "${key}" == "none" ]]; then
         labels+=("git.branch=${CI_COMMIT_REF_NAME}" "ci.pipeline_id=${CI_PIPELINE_ID}" "ci.job_id=${CI_JOB_ID}")
     fi
+    if [[ -n "${DOCKERFILE_FRONTEND_IMAGE:-}" ]]; then
+        flags+=(--build-arg "BUILDKIT_SYNTAX=${DOCKERFILE_FRONTEND_IMAGE}")
+    fi
     for arg in "$@"; do
         flags+=(--build-arg "${arg}")
     done
