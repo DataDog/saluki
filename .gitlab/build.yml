@@ -66,12 +66,31 @@
   stage: build
   image: ${SALUKI_GENERAL_CI_IMAGE}
   script:
-    # Collect the manifest list digests for our AMD64 and ARM64 images, and then build a multi-arch manifest from them.
-    - export AMD64_DIGEST=$(jq -r '."containerimage.digest"' build-metadata.amd64)
-    - export ARM64_DIGEST=$(jq -r '."containerimage.digest"' build-metadata.arm64)
-    - docker buildx imagetools create --tag ${IMAGE_TAG}
-      ${ADP_IMAGE_REPO_BASE}@${AMD64_DIGEST}
-      ${ADP_IMAGE_REPO_BASE}@${ARM64_DIGEST}
+    # Collect the per-arch digests, push the OCI index, and export all three immutable digests
+    # keyed by tag so downstream signing never resolves a mutable tag.
+    - |
+      set -euo pipefail
+      AMD64_DIGEST="$(jq -er '."containerimage.digest"' build-metadata.amd64)"
+      ARM64_DIGEST="$(jq -er '."containerimage.digest"' build-metadata.arm64)"
+      for d in "${AMD64_DIGEST}" "${ARM64_DIGEST}"; do
+        [[ "${d}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "invalid child digest: ${d}" >&2; exit 1; }
+      done
+      INDEX_REF="$(crane index append \
+        -m "${ADP_IMAGE_REPO_BASE}@${AMD64_DIGEST}" \
+        -m "${ADP_IMAGE_REPO_BASE}@${ARM64_DIGEST}" \
+        -t "${IMAGE_TAG}")"
+      INDEX_DIGEST="${INDEX_REF##*@}"
+      [[ "${INDEX_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "invalid index digest: ${INDEX_DIGEST}" >&2; exit 1; }
+      TAG_SUFFIX="${IMAGE_TAG##*:}"
+      jq -n \
+        --arg index "${INDEX_DIGEST}" \
+        --arg amd64 "${AMD64_DIGEST}" \
+        --arg arm64 "${ARM64_DIGEST}" \
+        '{index_digest: $index, amd64_digest: $amd64, arm64_digest: $arm64}' \
+        > "image-digests-${TAG_SUFFIX}.json"
+  artifacts:
+    paths:
+      - image-digests-*.json
 
 calculate-build-metadata:
   stage: build
@@ -216,17 +235,24 @@ build-adp-image-fips-internal:
     DDSIGN_ID_TOKEN:
       aud: image-integrity
   script:
-    # Sign the multi-arch index and each per-arch child manifest; keep lookups separate so failures fail the job.
+    # Sign the multi-arch index and per-arch child manifests using the immutable digests
+    # emitted by the multi-arch assembly job (no mutable-tag lookup).
     - |
       set -euo pipefail
-      DIGEST=$(crane digest "${IMAGE_TAG}")
-      SIGNED_IMAGE="${IMAGE_TAG}@${DIGEST}"
-      ddsign sign "${SIGNED_IMAGE}"
+      TAG_SUFFIX="${IMAGE_TAG##*:}"
+      DIGEST_FILE="image-digests-${TAG_SUFFIX}.json"
+      [[ -f "${DIGEST_FILE}" ]] || { echo "missing digest artifact: ${DIGEST_FILE}" >&2; exit 1; }
+      INDEX_DIGEST="$(jq -er '.index_digest' "${DIGEST_FILE}")"
+      AMD64_DIGEST="$(jq -er '.amd64_digest' "${DIGEST_FILE}")"
+      ARM64_DIGEST="$(jq -er '.arm64_digest' "${DIGEST_FILE}")"
+      for d in "${INDEX_DIGEST}" "${AMD64_DIGEST}" "${ARM64_DIGEST}"; do
+        [[ "${d}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "invalid digest: ${d}" >&2; exit 1; }
+      done
       IMAGE_REPO="${IMAGE_TAG%:*}"
-      CHILDREN=$(crane manifest "${SIGNED_IMAGE}" | jq -er '.manifests[] | select((.platform.architecture // "") != "unknown") | .digest')
-      while IFS= read -r child; do
-        ddsign sign "${IMAGE_REPO}@${child}"
-      done <<< "${CHILDREN}"
+      SIGNED_IMAGE="${IMAGE_TAG}@${INDEX_DIGEST}"
+      ddsign sign "${SIGNED_IMAGE}"
+      ddsign sign "${IMAGE_REPO}@${AMD64_DIGEST}"
+      ddsign sign "${IMAGE_REPO}@${ARM64_DIGEST}"
       # Public publishing requires this report, which we write only after signing succeeds.
       echo "SIGNED_IMAGE=${SIGNED_IMAGE}" > signed-image.env
   artifacts:
