@@ -70,6 +70,9 @@ variables:
   # The BuildKit image of each `docker-container` buildx builder. It is the mirror of the image that buildx uses by
   # default, so that builders don't pull from Docker Hub.
   BUILDKIT_IMAGE: "${IMAGE_REGISTRY}/images/mirror/moby/buildkit:buildx-stable-1"
+  # The Dockerfile frontend of the image builds. `BUILDKIT_SYNTAX` overrides the `# syntax=` line of each Dockerfile with
+  # it, so that builds don't pull the frontend from Docker Hub.
+  DOCKERFILE_FRONTEND_IMAGE: "${IMAGE_REGISTRY}/images/mirror/docker/dockerfile:1"
 
   # Disable Git caching across the board since apparently it's an old, fragile "feature" that does
   # more harm than good but hasn't yet been able to be removed at the Gitlab CI level itself.

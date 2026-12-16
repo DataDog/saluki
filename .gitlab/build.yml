@@ -30,6 +30,7 @@
       echo "Compiling ADP with DD_AGENT_VERSION=${DD_AGENT_VERSION}"
     - docker buildx build
       --file ./docker/Dockerfile.agent-data-plane
+      --build-arg BUILDKIT_SYNTAX=${DOCKERFILE_FRONTEND_IMAGE}
       --output push-by-digest=true,type=image,push=true
       --metadata-file ./build-metadata.${BUILD_ARCH}
       --tag ${ADP_IMAGE_REPO_BASE}

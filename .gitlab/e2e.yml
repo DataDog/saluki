@@ -13,6 +13,7 @@
     - docker buildx build
       --platform linux/${TEST_ARCH}
       --file ./docker/Dockerfile.correctness-tools
+      --build-arg BUILDKIT_SYNTAX=${DOCKERFILE_FRONTEND_IMAGE}
       --tag ${SALUKI_IMAGE_REPO_BASE}/correctness-tools:${CI_COMMIT_SHA}-${TEST_ARCH}
       --build-arg BUILD_IMAGE=${ADP_BUILD_IMAGE}
       --build-arg BUILD_BASE=build-prepped
@@ -65,6 +66,7 @@ build-bundled-agent-adp-image:
     - docker buildx build
       --platform linux/amd64,linux/arm64
       --file ./docker/Dockerfile.datadog-agent
+      --build-arg BUILDKIT_SYNTAX=${DOCKERFILE_FRONTEND_IMAGE}
       --tag ${SALUKI_IMAGE_REPO_BASE}/bundled-agent-adp:${CI_COMMIT_SHA}-${CI_PIPELINE_ID}
       --build-arg DD_AGENT_IMAGE="${DD_AGENT_IMAGE}"
       --build-arg ADP_IMAGE=${ADP_FULL_IMAGE_TAG}
