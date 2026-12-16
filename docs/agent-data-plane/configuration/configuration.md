@@ -762,6 +762,8 @@ ADP recognizes these values:
   with the Agent's V1 logic.
 - `disable_receive_resource_spans_v2` converts OTLP spans the way the Agent's V1 receive path
   does.
+- `disable_otlp_container_tags_v2` keeps container-tag attributes on OTLP spans and uses
+  `k8s.pod.uid` when `container.id` is absent or empty. It affects only the V2 receive path.
 - `disable_otel_scope_convention` stops emitting the `otel.scope.*` tags on OTLP spans.
 - `429`: with the experimental native trace intake
   (`data_plane.experimental.apm.native_trace_intake`), a payload that waits longer than
