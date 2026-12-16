@@ -3,12 +3,8 @@
 //! Operators turn this on to confirm that data is arriving and to see what it looks like. It's a view into what was
 //! received and doesn't change what the source processes or sends.
 //!
-//! Each signal has a `render_*` method that decides what to log for one export request, and a `log_*` method that
-//! writes it. Rendering is a pure function of the verbosity and the request, so tests can check it without capturing
-//! logs.
-//!
-//! The text of a request is written straight into one buffer, field by field. Nothing builds a line, or joins lines,
-//! before it reaches that buffer, so a request costs its output once and not once more per line and per join.
+//! The summary is a separate event, so an oversized body doesn't prevent the summary from reaching syslog.
+//! The body is written straight into one buffer, field by field, without building or joining individual lines.
 
 use std::borrow::Cow;
 use std::fmt::{self, Display, Write as _};
@@ -55,93 +51,55 @@ impl OtlpDebugOutput {
 
     /// Logs a received metrics export request.
     pub fn log_metrics(&self, request: &ExportMetricsServiceRequest) {
-        if !self.is_logging() {
-            return;
-        }
-
-        if let Some(message) = self.render_metrics(request) {
-            info!("{message}");
-        }
-    }
-
-    /// Logs a received logs export request.
-    pub fn log_logs(&self, request: &ExportLogsServiceRequest) {
-        if !self.is_logging() {
-            return;
-        }
-
-        if let Some(message) = self.render_logs(request) {
-            info!("{message}");
-        }
-    }
-
-    /// Logs a received traces export request.
-    pub fn log_traces(&self, request: &ExportTraceServiceRequest) {
-        if !self.is_logging() {
-            return;
-        }
-
-        if let Some(message) = self.render_traces(request) {
-            info!("{message}");
-        }
-    }
-
-    /// Returns whether anything would be logged right now.
-    ///
-    /// Checked before a request is rendered, so a deployment that leaves the output off, or whose log level hides it,
-    /// doesn't pay to render requests that nobody will see.
-    fn is_logging(&self) -> bool {
-        self.verbosity != OtlpDebugVerbosity::None && enabled!(Level::INFO)
-    }
-
-    /// Returns what to log for a metrics export request, or `None` when nothing should be logged.
-    fn render_metrics(&self, request: &ExportMetricsServiceRequest) -> Option<String> {
-        self.render_request(
+        self.log_request(
             || summarize_metrics(request),
             |output| write_normal_metrics(output, request),
             |output| write_detailed(output, request),
         )
     }
 
-    /// Returns what to log for a logs export request, or `None` when nothing should be logged.
-    fn render_logs(&self, request: &ExportLogsServiceRequest) -> Option<String> {
-        self.render_request(
+    /// Logs a received logs export request.
+    pub fn log_logs(&self, request: &ExportLogsServiceRequest) {
+        self.log_request(
             || summarize_logs(request),
             |output| write_normal_logs(output, request),
             |output| write_detailed(output, request),
         )
     }
 
-    /// Returns what to log for a traces export request, or `None` when nothing should be logged.
-    fn render_traces(&self, request: &ExportTraceServiceRequest) -> Option<String> {
-        self.render_request(
+    /// Logs a received traces export request.
+    pub fn log_traces(&self, request: &ExportTraceServiceRequest) {
+        self.log_request(
             || summarize_traces(request),
             |output| write_normal_traces(output, request),
             |output| write_detailed(output, request),
         )
     }
 
-    /// Writes a request's summary, then the body its verbosity calls for, into one buffer.
-    ///
-    /// Each part is a closure that only runs at the verbosity that needs it, so a lower verbosity never pays to
-    /// summarize or format what it won't log.
-    fn render_request(
+    /// Logs the summary before rendering the optional body.
+    fn log_request(
         &self, summary: impl FnOnce() -> String, normal_body: impl FnOnce(&mut String) -> fmt::Result,
         detailed_body: impl FnOnce(&mut String) -> fmt::Result,
-    ) -> Option<String> {
-        let mut output = match self.verbosity {
-            OtlpDebugVerbosity::None => return None,
-            OtlpDebugVerbosity::Basic | OtlpDebugVerbosity::Normal | OtlpDebugVerbosity::Detailed => summary(),
-        };
+    ) {
+        if self.verbosity == OtlpDebugVerbosity::None || !enabled!(Level::INFO) {
+            return;
+        }
 
+        info!("{}", summary());
+
+        let mut body = String::new();
         // Writing to a `String` can't fail, so the results carry nothing.
         let _ = match self.verbosity {
-            OtlpDebugVerbosity::Normal => normal_body(&mut output),
-            OtlpDebugVerbosity::Detailed => detailed_body(&mut output),
-            OtlpDebugVerbosity::None | OtlpDebugVerbosity::Basic => Ok(()),
+            OtlpDebugVerbosity::Normal => normal_body(&mut body),
+            OtlpDebugVerbosity::Detailed => detailed_body(&mut body),
+            OtlpDebugVerbosity::None | OtlpDebugVerbosity::Basic => return,
         };
 
-        Some(output)
+        // Skip the leading separator without changing the line breaks between items.
+        let message = body.strip_prefix('\n').unwrap_or(&body);
+        if !message.is_empty() {
+            info!("{message}");
+        }
     }
 }
 
@@ -372,14 +330,39 @@ fn count_data_points(metric: &Metric) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use otlp_protos::opentelemetry::proto::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
     use otlp_protos::opentelemetry::proto::metrics::v1::{Gauge, NumberDataPoint, ResourceMetrics, ScopeMetrics, Sum};
     use otlp_protos::opentelemetry::proto::trace::v1::{ResourceSpans, ScopeSpans, Span};
+    use tracing::{field::Field, subscriber::with_default, Event, Subscriber};
+    use tracing_subscriber::filter::LevelFilter;
+    use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 
     use super::*;
 
-    fn output(verbosity: OtlpDebugVerbosity) -> OtlpDebugOutput {
-        OtlpDebugOutput::new(verbosity)
+    #[derive(Clone, Default)]
+    struct CapturedMessages(Arc<Mutex<Vec<String>>>);
+
+    impl<S: Subscriber> Layer<S> for CapturedMessages {
+        fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+            assert_eq!(*event.metadata().level(), Level::INFO);
+            let mut message = String::new();
+            event.record(&mut |field: &Field, value: &dyn fmt::Debug| {
+                if field.name() == "message" {
+                    message = format!("{value:?}");
+                }
+            });
+            self.0.lock().unwrap().push(message);
+        }
+    }
+
+    fn capture(level: LevelFilter, log: impl FnOnce()) -> Vec<String> {
+        let messages = CapturedMessages::default();
+        let subscriber = tracing_subscriber::registry().with(level).with(messages.clone());
+        with_default(subscriber, log);
+        let mut messages = messages.0.lock().unwrap();
+        std::mem::take(&mut *messages)
     }
 
     /// Builds a traces request with one resource for each entry, carrying that many spans.
@@ -457,43 +440,39 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_rendered_when_the_verbosity_is_none() {
-        let output = output(OtlpDebugVerbosity::None);
-
-        assert_eq!(output.render_metrics(&metrics_request()), None);
-        assert_eq!(output.render_logs(&logs_request(&[1])), None);
-        assert_eq!(output.render_traces(&traces_request(&[1])), None);
+    fn none_and_info_filtering_suppress_debug_events() {
+        for (level, verbosity) in [
+            (LevelFilter::INFO, OtlpDebugVerbosity::None),
+            (LevelFilter::WARN, OtlpDebugVerbosity::Detailed),
+        ] {
+            let output = OtlpDebugOutput::new(verbosity);
+            let events = capture(level, || {
+                output.log_metrics(&metrics_request());
+                output.log_logs(&logs_request(&[1]));
+                output.log_traces(&traces_request(&[1]));
+            });
+            assert!(events.is_empty());
+        }
     }
 
     #[test]
-    fn traces_summary_counts_the_resources_and_spans_of_the_request() {
-        let rendered = output(OtlpDebugVerbosity::Basic).render_traces(&traces_request(&[2, 3]));
-
-        assert_eq!(rendered.as_deref(), Some("Traces: resource spans: 2, spans: 5"));
-    }
-
-    #[test]
-    fn logs_summary_counts_the_resources_and_log_records_of_the_request() {
-        let rendered = output(OtlpDebugVerbosity::Basic).render_logs(&logs_request(&[1, 4]));
-
-        assert_eq!(rendered.as_deref(), Some("Logs: resource logs: 2, log records: 5"));
-    }
-
-    #[test]
-    fn metrics_summary_counts_resources_metrics_and_data_points() {
-        let rendered = output(OtlpDebugVerbosity::Basic).render_metrics(&metrics_request());
-
+    fn basic_logs_one_count_summary_per_request() {
+        let output = OtlpDebugOutput::new(OtlpDebugVerbosity::Basic);
+        let events = capture(LevelFilter::INFO, || {
+            output.log_traces(&traces_request(&[2, 3]));
+            output.log_logs(&logs_request(&[1, 4]));
+            output.log_metrics(&metrics_request());
+            output.log_traces(&ExportTraceServiceRequest::default());
+        });
         assert_eq!(
-            rendered.as_deref(),
-            Some("Metrics: resource metrics: 2, metrics: 3, data points: 5")
+            events,
+            [
+                "Traces: resource spans: 2, spans: 5",
+                "Logs: resource logs: 2, log records: 5",
+                "Metrics: resource metrics: 2, metrics: 3, data points: 5",
+                "Traces: resource spans: 0, spans: 0",
+            ]
         );
-    }
-
-    #[test]
-    fn an_empty_request_still_renders_a_summary() {
-        let rendered = output(OtlpDebugVerbosity::Basic).render_traces(&ExportTraceServiceRequest::default());
-
-        assert_eq!(rendered.as_deref(), Some("Traces: resource spans: 0, spans: 0"));
     }
 
     fn string_attribute(key: &str, value: &str) -> KeyValue {
@@ -524,15 +503,17 @@ mod tests {
             }],
         };
 
-        let rendered = output(OtlpDebugVerbosity::Normal).render_traces(&request);
+        let events = capture(LevelFilter::INFO, || {
+            OtlpDebugOutput::new(OtlpDebugVerbosity::Normal).log_traces(&request);
+        });
 
         assert_eq!(
-            rendered.as_deref(),
-            Some(
-                "Traces: resource spans: 1, spans: 2\n\
-                 query abababababababababababababababab 0101010101010101 peer.service=db\n\
-                 fetch abababababababababababababababab 0202020202020202 peer.service=db"
-            )
+            events,
+            [
+                "Traces: resource spans: 1, spans: 2",
+                "query abababababababababababababababab 0101010101010101 peer.service=db\n\
+                 fetch abababababababababababababababab 0202020202020202 peer.service=db",
+            ]
         );
     }
 
@@ -556,41 +537,63 @@ mod tests {
             }],
         };
 
-        let rendered = output(OtlpDebugVerbosity::Normal).render_logs(&request);
+        let events = capture(LevelFilter::INFO, || {
+            OtlpDebugOutput::new(OtlpDebugVerbosity::Normal).log_logs(&request);
+        });
 
         assert_eq!(
-            rendered.as_deref(),
-            Some("Logs: resource logs: 1, log records: 2\nERROR disk full host=a\nUNSPECIFIED")
+            events,
+            [
+                "Logs: resource logs: 1, log records: 2",
+                "ERROR disk full host=a\nUNSPECIFIED"
+            ]
         );
     }
 
     #[test]
     fn normal_metrics_log_one_line_for_each_metric_after_the_summary() {
-        let rendered = output(OtlpDebugVerbosity::Normal).render_metrics(&metrics_request());
+        let events = capture(LevelFilter::INFO, || {
+            OtlpDebugOutput::new(OtlpDebugVerbosity::Normal).log_metrics(&metrics_request());
+        });
 
         assert_eq!(
-            rendered.as_deref(),
-            Some(
-                "Metrics: resource metrics: 2, metrics: 3, data points: 5\n\
-                 cpu.usage (gauge, unit: 1) data points: 2\n\
+            events,
+            [
+                "Metrics: resource metrics: 2, metrics: 3, data points: 5",
+                "cpu.usage (gauge, unit: 1) data points: 2\n\
                  requests (sum) data points: 3\n\
-                 pending (empty) data points: 0"
-            )
+                 pending (empty) data points: 0",
+            ]
         );
     }
 
     #[test]
-    fn normal_omits_the_body_for_a_request_with_no_records() {
-        let rendered = output(OtlpDebugVerbosity::Normal).render_traces(&ExportTraceServiceRequest::default());
+    fn normal_omits_empty_bodies_but_detailed_prints_the_empty_request() {
+        let output = OtlpDebugOutput::new(OtlpDebugVerbosity::Normal);
+        let events = capture(LevelFilter::INFO, || {
+            output.log_metrics(&ExportMetricsServiceRequest::default());
+            output.log_logs(&ExportLogsServiceRequest::default());
+            output.log_traces(&ExportTraceServiceRequest::default());
+        });
+        assert_eq!(
+            events,
+            [
+                "Metrics: resource metrics: 0, metrics: 0, data points: 0",
+                "Logs: resource logs: 0, log records: 0",
+                "Traces: resource spans: 0, spans: 0",
+            ]
+        );
 
-        assert_eq!(rendered.as_deref(), Some("Traces: resource spans: 0, spans: 0"));
-    }
-
-    #[test]
-    fn basic_does_not_log_individual_records() {
-        let rendered = output(OtlpDebugVerbosity::Basic).render_traces(&traces_request(&[2]));
-
-        assert_eq!(rendered.as_deref(), Some("Traces: resource spans: 1, spans: 2"));
+        let events = capture(LevelFilter::INFO, || {
+            OtlpDebugOutput::new(OtlpDebugVerbosity::Detailed).log_traces(&ExportTraceServiceRequest::default());
+        });
+        assert_eq!(
+            events,
+            [
+                "Traces: resource spans: 0, spans: 0",
+                "ExportTraceServiceRequest {\n    resource_spans: [],\n}",
+            ]
+        );
     }
 
     #[test]
@@ -609,41 +612,58 @@ mod tests {
             }],
         };
 
-        let rendered = output(OtlpDebugVerbosity::Detailed)
-            .render_traces(&request)
-            .expect("detailed verbosity logs every request");
+        let events = capture(LevelFilter::INFO, || {
+            OtlpDebugOutput::new(OtlpDebugVerbosity::Detailed).log_traces(&request);
+        });
 
-        assert!(rendered.starts_with("Traces: resource spans: 1, spans: 1\n"));
-        assert!(rendered.contains("name: \"query\""));
-        assert!(rendered.contains("peer.service"));
-        assert!(rendered.contains("trace_id"));
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0], "Traces: resource spans: 1, spans: 1");
+        assert!(events[1].starts_with("ExportTraceServiceRequest {\n"));
+        assert!(events[1].contains("name: \"query\""));
+        assert!(events[1].contains("peer.service"));
+        assert!(events[1].contains("trace_id"));
     }
 
     #[test]
     fn detailed_logs_and_metrics_log_every_field_after_the_summary() {
-        let logs = output(OtlpDebugVerbosity::Detailed)
-            .render_logs(&logs_request(&[1]))
-            .expect("detailed verbosity logs every request");
-        let metrics = output(OtlpDebugVerbosity::Detailed)
-            .render_metrics(&metrics_request())
-            .expect("detailed verbosity logs every request");
+        let output = OtlpDebugOutput::new(OtlpDebugVerbosity::Detailed);
+        let events = capture(LevelFilter::INFO, || {
+            output.log_logs(&logs_request(&[1]));
+            output.log_metrics(&metrics_request());
+        });
 
-        assert!(logs.starts_with("Logs: resource logs: 1, log records: 1\n"));
-        assert!(logs.contains("severity_number"));
-        assert!(metrics.starts_with("Metrics: resource metrics: 2, metrics: 3, data points: 5\n"));
-        assert!(metrics.contains("name: \"cpu.usage\""));
+        assert_eq!(events.len(), 4);
+        assert_eq!(events[0], "Logs: resource logs: 1, log records: 1");
+        assert!(events[1].starts_with("ExportLogsServiceRequest {\n"));
+        assert!(events[1].contains("severity_number"));
+        assert_eq!(events[2], "Metrics: resource metrics: 2, metrics: 3, data points: 5");
+        assert!(events[3].starts_with("ExportMetricsServiceRequest {\n"));
+        assert!(events[3].contains("name: \"cpu.usage\""));
     }
 
     #[test]
     fn a_verbosity_renders_only_the_parts_it_logs() {
         let renders_nothing = || -> String { panic!("this part must not be rendered") };
         let writes_nothing = |_: &mut String| -> fmt::Result { panic!("this part must not be rendered") };
-        let writes_ok = |_: &mut String| -> fmt::Result { Ok(()) };
+        let writes_ok = |body: &mut String| body.write_str("\nbody");
+        let summary = || "summary".to_string();
 
-        output(OtlpDebugVerbosity::None).render_request(renders_nothing, writes_nothing, writes_nothing);
-        output(OtlpDebugVerbosity::Basic).render_request(String::new, writes_nothing, writes_nothing);
-        output(OtlpDebugVerbosity::Normal).render_request(String::new, writes_ok, writes_nothing);
-        output(OtlpDebugVerbosity::Detailed).render_request(String::new, writes_nothing, writes_ok);
+        let events = capture(LevelFilter::INFO, || {
+            OtlpDebugOutput::new(OtlpDebugVerbosity::None).log_request(renders_nothing, writes_nothing, writes_nothing);
+            OtlpDebugOutput::new(OtlpDebugVerbosity::Basic).log_request(summary, writes_nothing, writes_nothing);
+            OtlpDebugOutput::new(OtlpDebugVerbosity::Normal).log_request(summary, writes_ok, writes_nothing);
+            OtlpDebugOutput::new(OtlpDebugVerbosity::Detailed).log_request(summary, writes_nothing, writes_ok);
+        });
+        assert_eq!(events, ["summary", "summary", "body", "summary", "body"]);
+
+        let events = capture(LevelFilter::WARN, || {
+            OtlpDebugOutput::new(OtlpDebugVerbosity::Detailed).log_request(
+                renders_nothing,
+                writes_nothing,
+                writes_nothing,
+            );
+        });
+        assert!(events.is_empty());
     }
 
     #[test]
@@ -657,13 +677,16 @@ mod tests {
     }
 
     #[test]
-    fn normal_output_is_never_truncated() {
-        // Debug output is opt-in, and it's used to see everything that arrived, so a large request is written whole.
-        let rendered = output(OtlpDebugVerbosity::Normal)
-            .render_logs(&logs_request(&[10_000]))
-            .unwrap();
+    fn a_large_normal_body_does_not_share_the_summary_event() {
+        // A combined event can lose the summary when the body exceeds the syslog datagram limit (#3285).
+        let events = capture(LevelFilter::INFO, || {
+            OtlpDebugOutput::new(OtlpDebugVerbosity::Normal).log_logs(&logs_request(&[10_000]));
+        });
 
-        assert_eq!(rendered.lines().count(), 10_001);
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0], "Logs: resource logs: 1, log records: 10000");
+        assert_eq!(events[1].lines().count(), 10_000);
+        assert!(events[1].lines().all(|line| line == "UNSPECIFIED"));
     }
 
     #[test]
@@ -671,10 +694,14 @@ mod tests {
         let mut request = traces_request(&[1]);
         request.resource_spans[0].scope_spans[0].spans[0].trace_id = vec![7; 10_000];
 
-        let rendered = output(OtlpDebugVerbosity::Detailed).render_traces(&request).unwrap();
+        let events = capture(LevelFilter::INFO, || {
+            OtlpDebugOutput::new(OtlpDebugVerbosity::Detailed).log_traces(&request);
+        });
 
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0], "Traces: resource spans: 1, spans: 1");
         // Pretty-printing writes a line for each byte, and every one of them is there.
-        assert!(rendered.lines().filter(|line| line.trim() == "7,").count() >= 10_000);
-        assert!(rendered.ends_with('}'));
+        assert!(events[1].lines().filter(|line| line.trim() == "7,").count() >= 10_000);
+        assert!(events[1].ends_with('}'));
     }
 }
