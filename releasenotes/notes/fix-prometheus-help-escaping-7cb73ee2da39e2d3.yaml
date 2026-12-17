@@ -1,0 +1,3 @@
+fixes:
+  - |
+    Fix ``prometheus-exposition::PrometheusRenderer`` writing ``# HELP`` docstrings without escaping backslashes (``\\``) and newlines (``\n``) as required by the Prometheus text exposition format.
