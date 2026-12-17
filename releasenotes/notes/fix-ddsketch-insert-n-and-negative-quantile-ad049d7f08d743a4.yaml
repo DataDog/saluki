@@ -1,0 +1,3 @@
+fixes:
+  - |
+    Fix ``ddsketch::DDSketch::insert_n`` corrupting sketch statistics and inserting zero-count bins when called with ``n == 0``, and fix ``ddsketch::DDSketch::quantile`` returning non-monotonic quantile estimates for negative values and duplicate-key overflow bins.
