@@ -407,172 +407,208 @@
 <a href=#407 id=407 data-nosnippet>407</a>    }
 <a href=#408 id=408 data-nosnippet>408</a>}
 <a href=#409 id=409 data-nosnippet>409</a>
-<a href=#410 id=410 data-nosnippet>410</a><span class="kw">impl </span>From&lt;<span class="kw-2">&amp;</span>proto::ClientGroupedStats&gt; <span class="kw">for </span>AggregationKey {
-<a href=#411 id=411 data-nosnippet>411</a>    <span class="kw">fn </span>from(payload: <span class="kw-2">&amp;</span>proto::ClientGroupedStats) -&gt; <span class="self">Self </span>{
-<a href=#412 id=412 data-nosnippet>412</a>        <span class="comment">// We manually hash the various fields to come up with our aggregation key.
-<a href=#413 id=413 data-nosnippet>413</a>        //
-<a href=#414 id=414 data-nosnippet>414</a>        // TODO: This follows the logic in `libdd-trace-stats` and it would be nice to eventually converge on using
-<a href=#415 id=415 data-nosnippet>415</a>        // that code directly, but there's a number of changes that would need to be made upstream in order to make
-<a href=#416 id=416 data-nosnippet>416</a>        // doing so possible.
-<a href=#417 id=417 data-nosnippet>417</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>hasher = StableHasher::default();
-<a href=#418 id=418 data-nosnippet>418</a>
-<a href=#419 id=419 data-nosnippet>419</a>        payload.resource.hash(<span class="kw-2">&amp;mut </span>hasher);
-<a href=#420 id=420 data-nosnippet>420</a>        payload.service.hash(<span class="kw-2">&amp;mut </span>hasher);
-<a href=#421 id=421 data-nosnippet>421</a>        payload.name.hash(<span class="kw-2">&amp;mut </span>hasher);
-<a href=#422 id=422 data-nosnippet>422</a>        payload.type_.hash(<span class="kw-2">&amp;mut </span>hasher);
-<a href=#423 id=423 data-nosnippet>423</a>        payload.span_kind.hash(<span class="kw-2">&amp;mut </span>hasher);
-<a href=#424 id=424 data-nosnippet>424</a>        payload.HTTP_status_code.hash(<span class="kw-2">&amp;mut </span>hasher);
-<a href=#425 id=425 data-nosnippet>425</a>        payload.synthetics.hash(<span class="kw-2">&amp;mut </span>hasher);
-<a href=#426 id=426 data-nosnippet>426</a>
-<a href=#427 id=427 data-nosnippet>427</a>        <span class="comment">// TODO: technically, peer tags should only be included if they match the _configured_ peer keys to aggregate on
-<a href=#428 id=428 data-nosnippet>428</a>        // so we're doing this wrong but we can iterate on it later
-<a href=#429 id=429 data-nosnippet>429</a>        </span>payload.peer_tags.hash(<span class="kw-2">&amp;mut </span>hasher);
-<a href=#430 id=430 data-nosnippet>430</a>
-<a href=#431 id=431 data-nosnippet>431</a>        payload.is_trace_root.value().hash(<span class="kw-2">&amp;mut </span>hasher);
-<a href=#432 id=432 data-nosnippet>432</a>        payload.HTTP_method.hash(<span class="kw-2">&amp;mut </span>hasher);
-<a href=#433 id=433 data-nosnippet>433</a>        payload.HTTP_endpoint.hash(<span class="kw-2">&amp;mut </span>hasher);
-<a href=#434 id=434 data-nosnippet>434</a>        payload.GRPC_status_code.hash(<span class="kw-2">&amp;mut </span>hasher);
-<a href=#435 id=435 data-nosnippet>435</a>        payload.DB_type.hash(<span class="kw-2">&amp;mut </span>hasher);
-<a href=#436 id=436 data-nosnippet>436</a>
-<a href=#437 id=437 data-nosnippet>437</a>        <span class="self">Self</span>(hasher.finish())
-<a href=#438 id=438 data-nosnippet>438</a>    }
-<a href=#439 id=439 data-nosnippet>439</a>}
+<a href=#410 id=410 data-nosnippet>410</a><span class="kw">impl </span>AggregationKey {
+<a href=#411 id=411 data-nosnippet>411</a>    <span class="doccomment">/// Returns the aggregation key of the grouped statistics `payload` from the tracer that `tracer` describes.
+<a href=#412 id=412 data-nosnippet>412</a>    ///
+<a href=#413 id=413 data-nosnippet>413</a>    /// The trace-agent keeps the statistics of each tracer apart, in one `ClientStatsPayload` per tracer, so the key
+<a href=#414 id=414 data-nosnippet>414</a>    /// covers the tracer's identity as well as the span fields. The tracer fields are those of the trace-agent's
+<a href=#415 id=415 data-nosnippet>415</a>    /// `PayloadAggregationKey`.
+<a href=#416 id=416 data-nosnippet>416</a>    </span><span class="kw">fn </span>new(tracer: <span class="kw-2">&amp;</span>TracerMetadata, payload: <span class="kw-2">&amp;</span>proto::ClientGroupedStats) -&gt; <span class="self">Self </span>{
+<a href=#417 id=417 data-nosnippet>417</a>        <span class="comment">// We manually hash the various fields to come up with our aggregation key.
+<a href=#418 id=418 data-nosnippet>418</a>        //
+<a href=#419 id=419 data-nosnippet>419</a>        // TODO: This follows the logic in `libdd-trace-stats` and it would be nice to eventually converge on using
+<a href=#420 id=420 data-nosnippet>420</a>        // that code directly, but there's a number of changes that would need to be made upstream in order to make
+<a href=#421 id=421 data-nosnippet>421</a>        // doing so possible.
+<a href=#422 id=422 data-nosnippet>422</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>hasher = StableHasher::default();
+<a href=#423 id=423 data-nosnippet>423</a>
+<a href=#424 id=424 data-nosnippet>424</a>        tracer.env.hash(<span class="kw-2">&amp;mut </span>hasher);
+<a href=#425 id=425 data-nosnippet>425</a>        tracer.hostname.hash(<span class="kw-2">&amp;mut </span>hasher);
+<a href=#426 id=426 data-nosnippet>426</a>        tracer.version.hash(<span class="kw-2">&amp;mut </span>hasher);
+<a href=#427 id=427 data-nosnippet>427</a>        tracer.container_id.hash(<span class="kw-2">&amp;mut </span>hasher);
+<a href=#428 id=428 data-nosnippet>428</a>        tracer.git_commit_sha.hash(<span class="kw-2">&amp;mut </span>hasher);
+<a href=#429 id=429 data-nosnippet>429</a>        tracer.image_tag.hash(<span class="kw-2">&amp;mut </span>hasher);
+<a href=#430 id=430 data-nosnippet>430</a>        tracer.language.hash(<span class="kw-2">&amp;mut </span>hasher);
+<a href=#431 id=431 data-nosnippet>431</a>        tracer.process_tags_hash.hash(<span class="kw-2">&amp;mut </span>hasher);
+<a href=#432 id=432 data-nosnippet>432</a>
+<a href=#433 id=433 data-nosnippet>433</a>        payload.resource.hash(<span class="kw-2">&amp;mut </span>hasher);
+<a href=#434 id=434 data-nosnippet>434</a>        payload.service.hash(<span class="kw-2">&amp;mut </span>hasher);
+<a href=#435 id=435 data-nosnippet>435</a>        payload.name.hash(<span class="kw-2">&amp;mut </span>hasher);
+<a href=#436 id=436 data-nosnippet>436</a>        payload.type_.hash(<span class="kw-2">&amp;mut </span>hasher);
+<a href=#437 id=437 data-nosnippet>437</a>        payload.span_kind.hash(<span class="kw-2">&amp;mut </span>hasher);
+<a href=#438 id=438 data-nosnippet>438</a>        payload.HTTP_status_code.hash(<span class="kw-2">&amp;mut </span>hasher);
+<a href=#439 id=439 data-nosnippet>439</a>        payload.synthetics.hash(<span class="kw-2">&amp;mut </span>hasher);
 <a href=#440 id=440 data-nosnippet>440</a>
-<a href=#441 id=441 data-nosnippet>441</a><span class="doccomment">/// Aggregator for client statistics.
-<a href=#442 id=442 data-nosnippet>442</a>///
-<a href=#443 id=443 data-nosnippet>443</a>/// Client statistics are represented by generating an "aggregation key" for a given span, and then grouping statistics
-<a href=#444 id=444 data-nosnippet>444</a>/// by that key. The aggregation key includes fields like service, span name, span operation, response code, and more.
-<a href=#445 id=445 data-nosnippet>445</a>/// This is meant to group like spans together,
-<a href=#446 id=446 data-nosnippet>446</a></span><span class="attr">#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-<a href=#447 id=447 data-nosnippet>447</a></span><span class="kw">pub struct </span>ClientStatisticsAggregator {
-<a href=#448 id=448 data-nosnippet>448</a>    groups: FastHashMap&lt;AggregationKey, BucketedClientStatistics&gt;,
-<a href=#449 id=449 data-nosnippet>449</a>}
+<a href=#441 id=441 data-nosnippet>441</a>        <span class="comment">// TODO: technically, peer tags should only be included if they match the _configured_ peer keys to aggregate on
+<a href=#442 id=442 data-nosnippet>442</a>        // so we're doing this wrong but we can iterate on it later
+<a href=#443 id=443 data-nosnippet>443</a>        </span>payload.peer_tags.hash(<span class="kw-2">&amp;mut </span>hasher);
+<a href=#444 id=444 data-nosnippet>444</a>
+<a href=#445 id=445 data-nosnippet>445</a>        payload.is_trace_root.value().hash(<span class="kw-2">&amp;mut </span>hasher);
+<a href=#446 id=446 data-nosnippet>446</a>        payload.HTTP_method.hash(<span class="kw-2">&amp;mut </span>hasher);
+<a href=#447 id=447 data-nosnippet>447</a>        payload.HTTP_endpoint.hash(<span class="kw-2">&amp;mut </span>hasher);
+<a href=#448 id=448 data-nosnippet>448</a>        payload.GRPC_status_code.hash(<span class="kw-2">&amp;mut </span>hasher);
+<a href=#449 id=449 data-nosnippet>449</a>        payload.DB_type.hash(<span class="kw-2">&amp;mut </span>hasher);
 <a href=#450 id=450 data-nosnippet>450</a>
-<a href=#451 id=451 data-nosnippet>451</a><span class="kw">impl </span>ClientStatisticsAggregator {
-<a href=#452 id=452 data-nosnippet>452</a>    <span class="doccomment">/// Merges the given payload into the aggregator.
-<a href=#453 id=453 data-nosnippet>453</a>    </span><span class="kw">pub fn </span>merge_payload(<span class="kw-2">&amp;mut </span><span class="self">self</span>, payload: <span class="kw-2">&amp;</span>proto::StatsPayload) -&gt; <span class="prelude-ty">Result</span>&lt;(), GenericError&gt; {
-<a href=#454 id=454 data-nosnippet>454</a>        <span class="kw">let </span>agent_metadata = AgentMetadata::from(payload);
-<a href=#455 id=455 data-nosnippet>455</a>        <span class="kw">for </span>client_stats_payload <span class="kw">in </span>payload.stats() {
-<a href=#456 id=456 data-nosnippet>456</a>            <span class="kw">let </span>tracer_metadata = TracerMetadata::from(client_stats_payload);
-<a href=#457 id=457 data-nosnippet>457</a>
-<a href=#458 id=458 data-nosnippet>458</a>            <span class="kw">for </span>stats_bucket <span class="kw">in </span>client_stats_payload.stats() {
-<a href=#459 id=459 data-nosnippet>459</a>                <span class="kw">let </span>bucket_timeframe = BucketTimeframe::from(stats_bucket);
-<a href=#460 id=460 data-nosnippet>460</a>
-<a href=#461 id=461 data-nosnippet>461</a>                <span class="kw">for </span>grouped_stat <span class="kw">in </span>stats_bucket.stats() {
-<a href=#462 id=462 data-nosnippet>462</a>                    <span class="kw">let </span>aggregation_key = AggregationKey::from(grouped_stat);
-<a href=#463 id=463 data-nosnippet>463</a>                    <span class="kw">let </span>stats_group = <span class="self">self
-<a href=#464 id=464 data-nosnippet>464</a>                        </span>.groups
-<a href=#465 id=465 data-nosnippet>465</a>                        .entry(aggregation_key)
-<a href=#466 id=466 data-nosnippet>466</a>                        .or_insert_with(|| BucketedClientStatistics {
-<a href=#467 id=467 data-nosnippet>467</a>                            agent_metadata: agent_metadata.clone(),
-<a href=#468 id=468 data-nosnippet>468</a>                            tracer_metadata: tracer_metadata.clone(),
-<a href=#469 id=469 data-nosnippet>469</a>                            buckets: FastHashMap::default(),
-<a href=#470 id=470 data-nosnippet>470</a>                        });
+<a href=#451 id=451 data-nosnippet>451</a>        <span class="self">Self</span>(hasher.finish())
+<a href=#452 id=452 data-nosnippet>452</a>    }
+<a href=#453 id=453 data-nosnippet>453</a>}
+<a href=#454 id=454 data-nosnippet>454</a>
+<a href=#455 id=455 data-nosnippet>455</a><span class="doccomment">/// Aggregator for client statistics.
+<a href=#456 id=456 data-nosnippet>456</a>///
+<a href=#457 id=457 data-nosnippet>457</a>/// Client statistics are represented by generating an "aggregation key" for a given span, and then grouping statistics
+<a href=#458 id=458 data-nosnippet>458</a>/// by that key. The aggregation key includes fields like service, span name, span operation, response code, and more.
+<a href=#459 id=459 data-nosnippet>459</a>/// This is meant to group like spans together,
+<a href=#460 id=460 data-nosnippet>460</a></span><span class="attr">#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+<a href=#461 id=461 data-nosnippet>461</a></span><span class="kw">pub struct </span>ClientStatisticsAggregator {
+<a href=#462 id=462 data-nosnippet>462</a>    groups: FastHashMap&lt;AggregationKey, BucketedClientStatistics&gt;,
+<a href=#463 id=463 data-nosnippet>463</a>}
+<a href=#464 id=464 data-nosnippet>464</a>
+<a href=#465 id=465 data-nosnippet>465</a><span class="kw">impl </span>ClientStatisticsAggregator {
+<a href=#466 id=466 data-nosnippet>466</a>    <span class="doccomment">/// Merges the given payload into the aggregator.
+<a href=#467 id=467 data-nosnippet>467</a>    </span><span class="kw">pub fn </span>merge_payload(<span class="kw-2">&amp;mut </span><span class="self">self</span>, payload: <span class="kw-2">&amp;</span>proto::StatsPayload) -&gt; <span class="prelude-ty">Result</span>&lt;(), GenericError&gt; {
+<a href=#468 id=468 data-nosnippet>468</a>        <span class="kw">let </span>agent_metadata = AgentMetadata::from(payload);
+<a href=#469 id=469 data-nosnippet>469</a>        <span class="kw">for </span>client_stats_payload <span class="kw">in </span>payload.stats() {
+<a href=#470 id=470 data-nosnippet>470</a>            <span class="kw">let </span>tracer_metadata = TracerMetadata::from(client_stats_payload);
 <a href=#471 id=471 data-nosnippet>471</a>
-<a href=#472 id=472 data-nosnippet>472</a>                    <span class="kw">if </span>stats_group.agent_metadata != agent_metadata {
-<a href=#473 id=473 data-nosnippet>473</a>                        <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="macro">generic_error!</span>(<span class="string">"agent metadata mismatch"</span>));
-<a href=#474 id=474 data-nosnippet>474</a>                    }
-<a href=#475 id=475 data-nosnippet>475</a>                    <span class="kw">if </span>stats_group.tracer_metadata != tracer_metadata {
-<a href=#476 id=476 data-nosnippet>476</a>                        <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="macro">generic_error!</span>(<span class="string">"tracer metadata mismatch"</span>));
-<a href=#477 id=477 data-nosnippet>477</a>                    }
-<a href=#478 id=478 data-nosnippet>478</a>
-<a href=#479 id=479 data-nosnippet>479</a>                    stats_group.merge(bucket_timeframe, ClientStatistics::from(grouped_stat))<span class="question-mark">?</span>;
-<a href=#480 id=480 data-nosnippet>480</a>                }
-<a href=#481 id=481 data-nosnippet>481</a>            }
-<a href=#482 id=482 data-nosnippet>482</a>        }
-<a href=#483 id=483 data-nosnippet>483</a>
-<a href=#484 id=484 data-nosnippet>484</a>        <span class="prelude-val">Ok</span>(())
-<a href=#485 id=485 data-nosnippet>485</a>    }
-<a href=#486 id=486 data-nosnippet>486</a>
-<a href=#487 id=487 data-nosnippet>487</a>    <span class="doccomment">/// Returns a reference to the aggregated statistics groups.
-<a href=#488 id=488 data-nosnippet>488</a>    </span><span class="kw">pub fn </span>groups(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>FastHashMap&lt;AggregationKey, BucketedClientStatistics&gt; {
-<a href=#489 id=489 data-nosnippet>489</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.groups
-<a href=#490 id=490 data-nosnippet>490</a>    }
-<a href=#491 id=491 data-nosnippet>491</a>}
+<a href=#472 id=472 data-nosnippet>472</a>            <span class="kw">for </span>stats_bucket <span class="kw">in </span>client_stats_payload.stats() {
+<a href=#473 id=473 data-nosnippet>473</a>                <span class="kw">let </span>bucket_timeframe = BucketTimeframe::from(stats_bucket);
+<a href=#474 id=474 data-nosnippet>474</a>
+<a href=#475 id=475 data-nosnippet>475</a>                <span class="kw">for </span>grouped_stat <span class="kw">in </span>stats_bucket.stats() {
+<a href=#476 id=476 data-nosnippet>476</a>                    <span class="kw">let </span>aggregation_key = AggregationKey::new(<span class="kw-2">&amp;</span>tracer_metadata, grouped_stat);
+<a href=#477 id=477 data-nosnippet>477</a>                    <span class="kw">let </span>stats_group = <span class="self">self
+<a href=#478 id=478 data-nosnippet>478</a>                        </span>.groups
+<a href=#479 id=479 data-nosnippet>479</a>                        .entry(aggregation_key)
+<a href=#480 id=480 data-nosnippet>480</a>                        .or_insert_with(|| BucketedClientStatistics {
+<a href=#481 id=481 data-nosnippet>481</a>                            agent_metadata: agent_metadata.clone(),
+<a href=#482 id=482 data-nosnippet>482</a>                            tracer_metadata: tracer_metadata.clone(),
+<a href=#483 id=483 data-nosnippet>483</a>                            buckets: FastHashMap::default(),
+<a href=#484 id=484 data-nosnippet>484</a>                        });
+<a href=#485 id=485 data-nosnippet>485</a>
+<a href=#486 id=486 data-nosnippet>486</a>                    <span class="kw">if </span>stats_group.agent_metadata != agent_metadata {
+<a href=#487 id=487 data-nosnippet>487</a>                        <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="macro">generic_error!</span>(<span class="string">"agent metadata mismatch"</span>));
+<a href=#488 id=488 data-nosnippet>488</a>                    }
+<a href=#489 id=489 data-nosnippet>489</a>                    <span class="kw">if </span>stats_group.tracer_metadata != tracer_metadata {
+<a href=#490 id=490 data-nosnippet>490</a>                        <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="macro">generic_error!</span>(<span class="string">"tracer metadata mismatch"</span>));
+<a href=#491 id=491 data-nosnippet>491</a>                    }
 <a href=#492 id=492 data-nosnippet>492</a>
-<a href=#493 id=493 data-nosnippet>493</a><span class="attr">#[cfg(test)]
-<a href=#494 id=494 data-nosnippet>494</a></span><span class="kw">mod </span>tests {
-<a href=#495 id=495 data-nosnippet>495</a>    <span class="kw">use </span>protobuf::Message <span class="kw">as _</span>;
-<a href=#496 id=496 data-nosnippet>496</a>
-<a href=#497 id=497 data-nosnippet>497</a>    <span class="kw">use </span>super::{proto, ClientStatistics, ClientStatisticsAggregator, DDSketch};
-<a href=#498 id=498 data-nosnippet>498</a>
-<a href=#499 id=499 data-nosnippet>499</a>    <span class="kw">fn </span>sketch_bytes() -&gt; Vec&lt;u8&gt; {
-<a href=#500 id=500 data-nosnippet>500</a>        <span class="kw">let </span><span class="kw-2">mut </span>sketch = DDSketch::with_relative_accuracy(<span class="number">0.01</span>).expect(<span class="string">"relative accuracy should be valid"</span>);
-<a href=#501 id=501 data-nosnippet>501</a>        sketch.add(<span class="number">1.0</span>);
-<a href=#502 id=502 data-nosnippet>502</a>        sketch.to_proto().write_to_bytes().expect(<span class="string">"sketch should serialize"</span>)
-<a href=#503 id=503 data-nosnippet>503</a>    }
-<a href=#504 id=504 data-nosnippet>504</a>
-<a href=#505 id=505 data-nosnippet>505</a>    <span class="kw">fn </span>stats_payload(split_payload: bool) -&gt; proto::StatsPayload {
-<a href=#506 id=506 data-nosnippet>506</a>        <span class="kw">let </span><span class="kw-2">mut </span>grouped = proto::ClientGroupedStats::new();
-<a href=#507 id=507 data-nosnippet>507</a>        grouped.set_service(<span class="string">"svc"</span>.to_string());
-<a href=#508 id=508 data-nosnippet>508</a>        grouped.set_name(<span class="string">"op"</span>.to_string());
-<a href=#509 id=509 data-nosnippet>509</a>        grouped.set_resource(<span class="string">"res"</span>.to_string());
-<a href=#510 id=510 data-nosnippet>510</a>        grouped.set_hits(<span class="number">1</span>);
-<a href=#511 id=511 data-nosnippet>511</a>        grouped.set_okSummary(sketch_bytes());
-<a href=#512 id=512 data-nosnippet>512</a>        grouped.set_errorSummary(sketch_bytes());
-<a href=#513 id=513 data-nosnippet>513</a>
-<a href=#514 id=514 data-nosnippet>514</a>        <span class="kw">let </span><span class="kw-2">mut </span>bucket = proto::ClientStatsBucket::new();
-<a href=#515 id=515 data-nosnippet>515</a>        bucket.set_start(<span class="number">0</span>);
-<a href=#516 id=516 data-nosnippet>516</a>        bucket.set_duration(<span class="number">10</span>);
-<a href=#517 id=517 data-nosnippet>517</a>        bucket.set_stats(<span class="macro">vec!</span>[grouped]);
+<a href=#493 id=493 data-nosnippet>493</a>                    stats_group.merge(bucket_timeframe, ClientStatistics::from(grouped_stat))<span class="question-mark">?</span>;
+<a href=#494 id=494 data-nosnippet>494</a>                }
+<a href=#495 id=495 data-nosnippet>495</a>            }
+<a href=#496 id=496 data-nosnippet>496</a>        }
+<a href=#497 id=497 data-nosnippet>497</a>
+<a href=#498 id=498 data-nosnippet>498</a>        <span class="prelude-val">Ok</span>(())
+<a href=#499 id=499 data-nosnippet>499</a>    }
+<a href=#500 id=500 data-nosnippet>500</a>
+<a href=#501 id=501 data-nosnippet>501</a>    <span class="doccomment">/// Returns a reference to the aggregated statistics groups.
+<a href=#502 id=502 data-nosnippet>502</a>    </span><span class="kw">pub fn </span>groups(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span>FastHashMap&lt;AggregationKey, BucketedClientStatistics&gt; {
+<a href=#503 id=503 data-nosnippet>503</a>        <span class="kw-2">&amp;</span><span class="self">self</span>.groups
+<a href=#504 id=504 data-nosnippet>504</a>    }
+<a href=#505 id=505 data-nosnippet>505</a>}
+<a href=#506 id=506 data-nosnippet>506</a>
+<a href=#507 id=507 data-nosnippet>507</a><span class="attr">#[cfg(test)]
+<a href=#508 id=508 data-nosnippet>508</a></span><span class="kw">mod </span>tests {
+<a href=#509 id=509 data-nosnippet>509</a>    <span class="kw">use </span>protobuf::Message <span class="kw">as _</span>;
+<a href=#510 id=510 data-nosnippet>510</a>
+<a href=#511 id=511 data-nosnippet>511</a>    <span class="kw">use </span>super::{proto, ClientStatistics, ClientStatisticsAggregator, DDSketch};
+<a href=#512 id=512 data-nosnippet>512</a>
+<a href=#513 id=513 data-nosnippet>513</a>    <span class="kw">fn </span>sketch_bytes() -&gt; Vec&lt;u8&gt; {
+<a href=#514 id=514 data-nosnippet>514</a>        <span class="kw">let </span><span class="kw-2">mut </span>sketch = DDSketch::with_relative_accuracy(<span class="number">0.01</span>).expect(<span class="string">"relative accuracy should be valid"</span>);
+<a href=#515 id=515 data-nosnippet>515</a>        sketch.add(<span class="number">1.0</span>);
+<a href=#516 id=516 data-nosnippet>516</a>        sketch.to_proto().write_to_bytes().expect(<span class="string">"sketch should serialize"</span>)
+<a href=#517 id=517 data-nosnippet>517</a>    }
 <a href=#518 id=518 data-nosnippet>518</a>
-<a href=#519 id=519 data-nosnippet>519</a>        <span class="kw">let </span><span class="kw-2">mut </span>client = proto::ClientStatsPayload::new();
-<a href=#520 id=520 data-nosnippet>520</a>        client.set_hostname(<span class="string">"host"</span>.to_string());
-<a href=#521 id=521 data-nosnippet>521</a>        client.set_stats(<span class="macro">vec!</span>[bucket]);
-<a href=#522 id=522 data-nosnippet>522</a>
-<a href=#523 id=523 data-nosnippet>523</a>        <span class="kw">let </span><span class="kw-2">mut </span>payload = proto::StatsPayload::new();
-<a href=#524 id=524 data-nosnippet>524</a>        payload.set_agentHostname(<span class="string">"agent"</span>.to_string());
-<a href=#525 id=525 data-nosnippet>525</a>        payload.set_splitPayload(split_payload);
-<a href=#526 id=526 data-nosnippet>526</a>        payload.set_stats(<span class="macro">vec!</span>[client]);
-<a href=#527 id=527 data-nosnippet>527</a>        payload
-<a href=#528 id=528 data-nosnippet>528</a>    }
-<a href=#529 id=529 data-nosnippet>529</a>
-<a href=#530 id=530 data-nosnippet>530</a>    <span class="attr">#[test]
-<a href=#531 id=531 data-nosnippet>531</a>    </span><span class="kw">fn </span>split_payload_flag_does_not_have_to_match_across_payloads() {
-<a href=#532 id=532 data-nosnippet>532</a>        <span class="kw">let </span><span class="kw-2">mut </span>aggregator = ClientStatisticsAggregator::default();
-<a href=#533 id=533 data-nosnippet>533</a>
-<a href=#534 id=534 data-nosnippet>534</a>        aggregator.merge_payload(<span class="kw-2">&amp;</span>stats_payload(<span class="bool-val">false</span>)).unwrap();
-<a href=#535 id=535 data-nosnippet>535</a>        aggregator.merge_payload(<span class="kw-2">&amp;</span>stats_payload(<span class="bool-val">true</span>)).unwrap();
-<a href=#536 id=536 data-nosnippet>536</a>    }
-<a href=#537 id=537 data-nosnippet>537</a>
-<a href=#538 id=538 data-nosnippet>538</a>    <span class="kw">fn </span>client_stats(hits: u64, errors: u64, duration_ns: u64, top_level_hits: u64) -&gt; ClientStatistics {
-<a href=#539 id=539 data-nosnippet>539</a>        <span class="kw">let </span>empty_sketch: DDSketch =
-<a href=#540 id=540 data-nosnippet>540</a>            DDSketch::with_relative_accuracy(<span class="number">0.01</span>).expect(<span class="string">"Relative accuracy should be valid (0 &lt;= 0.01 &lt;= 1)"</span>);
-<a href=#541 id=541 data-nosnippet>541</a>        <span class="kw">let </span>empty_sketch = empty_sketch
-<a href=#542 id=542 data-nosnippet>542</a>            .to_proto()
-<a href=#543 id=543 data-nosnippet>543</a>            .write_to_bytes()
-<a href=#544 id=544 data-nosnippet>544</a>            .expect(<span class="string">"Should not fail to encode an empty DDSketch."</span>);
-<a href=#545 id=545 data-nosnippet>545</a>
-<a href=#546 id=546 data-nosnippet>546</a>        <span class="kw">let </span><span class="kw-2">mut </span>payload = proto::ClientGroupedStats::new();
-<a href=#547 id=547 data-nosnippet>547</a>        payload.service = <span class="string">"service"</span>.into();
-<a href=#548 id=548 data-nosnippet>548</a>        payload.name = <span class="string">"name"</span>.into();
-<a href=#549 id=549 data-nosnippet>549</a>        payload.hits = hits;
-<a href=#550 id=550 data-nosnippet>550</a>        payload.errors = errors;
-<a href=#551 id=551 data-nosnippet>551</a>        payload.duration = duration_ns;
-<a href=#552 id=552 data-nosnippet>552</a>        payload.topLevelHits = top_level_hits;
-<a href=#553 id=553 data-nosnippet>553</a>        payload.okSummary = empty_sketch.clone();
-<a href=#554 id=554 data-nosnippet>554</a>        payload.errorSummary = empty_sketch;
-<a href=#555 id=555 data-nosnippet>555</a>
-<a href=#556 id=556 data-nosnippet>556</a>        ClientStatistics::from(<span class="kw-2">&amp;</span>payload)
-<a href=#557 id=557 data-nosnippet>557</a>    }
-<a href=#558 id=558 data-nosnippet>558</a>
-<a href=#559 id=559 data-nosnippet>559</a>    <span class="attr">#[test]
-<a href=#560 id=560 data-nosnippet>560</a>    </span><span class="kw">fn </span>merge_wraps_counters_on_overflow() {
-<a href=#561 id=561 data-nosnippet>561</a>        <span class="comment">// Generated spans can have durations close to `i64::MAX`, and three of them overflow `u64` when summed.
-<a href=#562 id=562 data-nosnippet>562</a>        </span><span class="kw">let </span>large = i64::MAX <span class="kw">as </span>u64;
-<a href=#563 id=563 data-nosnippet>563</a>        <span class="kw">let </span><span class="kw-2">mut </span>merged = client_stats(<span class="number">1</span>, <span class="number">1</span>, large, <span class="number">1</span>);
-<a href=#564 id=564 data-nosnippet>564</a>        merged.merge(client_stats(<span class="number">1</span>, <span class="number">1</span>, large, <span class="number">1</span>)).unwrap();
-<a href=#565 id=565 data-nosnippet>565</a>        merged.merge(client_stats(<span class="number">1</span>, <span class="number">1</span>, large, <span class="number">1</span>)).unwrap();
-<a href=#566 id=566 data-nosnippet>566</a>        <span class="macro">assert_eq!</span>(merged.duration_ns, large.wrapping_mul(<span class="number">3</span>));
-<a href=#567 id=567 data-nosnippet>567</a>        <span class="macro">assert_eq!</span>(merged.hits, <span class="number">3</span>);
-<a href=#568 id=568 data-nosnippet>568</a>        <span class="macro">assert_eq!</span>(merged.errors, <span class="number">3</span>);
-<a href=#569 id=569 data-nosnippet>569</a>        <span class="macro">assert_eq!</span>(merged.top_level_hits, <span class="number">3</span>);
-<a href=#570 id=570 data-nosnippet>570</a>
-<a href=#571 id=571 data-nosnippet>571</a>        <span class="kw">let </span><span class="kw-2">mut </span>merged = client_stats(u64::MAX, u64::MAX, <span class="number">0</span>, u64::MAX);
-<a href=#572 id=572 data-nosnippet>572</a>        merged.merge(client_stats(<span class="number">1</span>, <span class="number">1</span>, <span class="number">0</span>, <span class="number">1</span>)).unwrap();
-<a href=#573 id=573 data-nosnippet>573</a>        <span class="macro">assert_eq!</span>(merged.hits, <span class="number">0</span>);
-<a href=#574 id=574 data-nosnippet>574</a>        <span class="macro">assert_eq!</span>(merged.errors, <span class="number">0</span>);
-<a href=#575 id=575 data-nosnippet>575</a>        <span class="macro">assert_eq!</span>(merged.top_level_hits, <span class="number">0</span>);
-<a href=#576 id=576 data-nosnippet>576</a>    }
-<a href=#577 id=577 data-nosnippet>577</a>}
+<a href=#519 id=519 data-nosnippet>519</a>    <span class="kw">fn </span>stats_payload(split_payload: bool) -&gt; proto::StatsPayload {
+<a href=#520 id=520 data-nosnippet>520</a>        <span class="kw">let </span><span class="kw-2">mut </span>grouped = proto::ClientGroupedStats::new();
+<a href=#521 id=521 data-nosnippet>521</a>        grouped.set_service(<span class="string">"svc"</span>.to_string());
+<a href=#522 id=522 data-nosnippet>522</a>        grouped.set_name(<span class="string">"op"</span>.to_string());
+<a href=#523 id=523 data-nosnippet>523</a>        grouped.set_resource(<span class="string">"res"</span>.to_string());
+<a href=#524 id=524 data-nosnippet>524</a>        grouped.set_hits(<span class="number">1</span>);
+<a href=#525 id=525 data-nosnippet>525</a>        grouped.set_okSummary(sketch_bytes());
+<a href=#526 id=526 data-nosnippet>526</a>        grouped.set_errorSummary(sketch_bytes());
+<a href=#527 id=527 data-nosnippet>527</a>
+<a href=#528 id=528 data-nosnippet>528</a>        <span class="kw">let </span><span class="kw-2">mut </span>bucket = proto::ClientStatsBucket::new();
+<a href=#529 id=529 data-nosnippet>529</a>        bucket.set_start(<span class="number">0</span>);
+<a href=#530 id=530 data-nosnippet>530</a>        bucket.set_duration(<span class="number">10</span>);
+<a href=#531 id=531 data-nosnippet>531</a>        bucket.set_stats(<span class="macro">vec!</span>[grouped]);
+<a href=#532 id=532 data-nosnippet>532</a>
+<a href=#533 id=533 data-nosnippet>533</a>        <span class="kw">let </span><span class="kw-2">mut </span>client = proto::ClientStatsPayload::new();
+<a href=#534 id=534 data-nosnippet>534</a>        client.set_hostname(<span class="string">"host"</span>.to_string());
+<a href=#535 id=535 data-nosnippet>535</a>        client.set_stats(<span class="macro">vec!</span>[bucket]);
+<a href=#536 id=536 data-nosnippet>536</a>
+<a href=#537 id=537 data-nosnippet>537</a>        <span class="kw">let </span><span class="kw-2">mut </span>payload = proto::StatsPayload::new();
+<a href=#538 id=538 data-nosnippet>538</a>        payload.set_agentHostname(<span class="string">"agent"</span>.to_string());
+<a href=#539 id=539 data-nosnippet>539</a>        payload.set_splitPayload(split_payload);
+<a href=#540 id=540 data-nosnippet>540</a>        payload.set_stats(<span class="macro">vec!</span>[client]);
+<a href=#541 id=541 data-nosnippet>541</a>        payload
+<a href=#542 id=542 data-nosnippet>542</a>    }
+<a href=#543 id=543 data-nosnippet>543</a>
+<a href=#544 id=544 data-nosnippet>544</a>    <span class="attr">#[test]
+<a href=#545 id=545 data-nosnippet>545</a>    </span><span class="kw">fn </span>statistics_of_distinct_tracers_stay_apart() {
+<a href=#546 id=546 data-nosnippet>546</a>        <span class="kw">let </span><span class="kw-2">mut </span>aggregator = ClientStatisticsAggregator::default();
+<a href=#547 id=547 data-nosnippet>547</a>        aggregator.merge_payload(<span class="kw-2">&amp;</span>stats_payload(<span class="bool-val">false</span>)).unwrap();
+<a href=#548 id=548 data-nosnippet>548</a>
+<a href=#549 id=549 data-nosnippet>549</a>        <span class="comment">// The same span group, from a tracer on another host.
+<a href=#550 id=550 data-nosnippet>550</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>other_tracer = stats_payload(<span class="bool-val">false</span>);
+<a href=#551 id=551 data-nosnippet>551</a>        other_tracer.stats[<span class="number">0</span>].set_hostname(<span class="string">"other-host"</span>.to_string());
+<a href=#552 id=552 data-nosnippet>552</a>        aggregator.merge_payload(<span class="kw-2">&amp;</span>other_tracer).unwrap();
+<a href=#553 id=553 data-nosnippet>553</a>        <span class="macro">assert_eq!</span>(aggregator.groups().len(), <span class="number">2</span>);
+<a href=#554 id=554 data-nosnippet>554</a>
+<a href=#555 id=555 data-nosnippet>555</a>        <span class="comment">// The same span group, from the first tracer again.
+<a href=#556 id=556 data-nosnippet>556</a>        </span>aggregator.merge_payload(<span class="kw-2">&amp;</span>stats_payload(<span class="bool-val">false</span>)).unwrap();
+<a href=#557 id=557 data-nosnippet>557</a>        <span class="macro">assert_eq!</span>(aggregator.groups().len(), <span class="number">2</span>);
+<a href=#558 id=558 data-nosnippet>558</a>        <span class="kw">let </span>hits: u64 = aggregator
+<a href=#559 id=559 data-nosnippet>559</a>            .groups()
+<a href=#560 id=560 data-nosnippet>560</a>            .values()
+<a href=#561 id=561 data-nosnippet>561</a>            .map(|group| group.merged().unwrap().unwrap().hits)
+<a href=#562 id=562 data-nosnippet>562</a>            .sum();
+<a href=#563 id=563 data-nosnippet>563</a>        <span class="macro">assert_eq!</span>(hits, <span class="number">3</span>);
+<a href=#564 id=564 data-nosnippet>564</a>    }
+<a href=#565 id=565 data-nosnippet>565</a>
+<a href=#566 id=566 data-nosnippet>566</a>    <span class="attr">#[test]
+<a href=#567 id=567 data-nosnippet>567</a>    </span><span class="kw">fn </span>split_payload_flag_does_not_have_to_match_across_payloads() {
+<a href=#568 id=568 data-nosnippet>568</a>        <span class="kw">let </span><span class="kw-2">mut </span>aggregator = ClientStatisticsAggregator::default();
+<a href=#569 id=569 data-nosnippet>569</a>
+<a href=#570 id=570 data-nosnippet>570</a>        aggregator.merge_payload(<span class="kw-2">&amp;</span>stats_payload(<span class="bool-val">false</span>)).unwrap();
+<a href=#571 id=571 data-nosnippet>571</a>        aggregator.merge_payload(<span class="kw-2">&amp;</span>stats_payload(<span class="bool-val">true</span>)).unwrap();
+<a href=#572 id=572 data-nosnippet>572</a>    }
+<a href=#573 id=573 data-nosnippet>573</a>
+<a href=#574 id=574 data-nosnippet>574</a>    <span class="kw">fn </span>client_stats(hits: u64, errors: u64, duration_ns: u64, top_level_hits: u64) -&gt; ClientStatistics {
+<a href=#575 id=575 data-nosnippet>575</a>        <span class="kw">let </span>empty_sketch: DDSketch =
+<a href=#576 id=576 data-nosnippet>576</a>            DDSketch::with_relative_accuracy(<span class="number">0.01</span>).expect(<span class="string">"Relative accuracy should be valid (0 &lt;= 0.01 &lt;= 1)"</span>);
+<a href=#577 id=577 data-nosnippet>577</a>        <span class="kw">let </span>empty_sketch = empty_sketch
+<a href=#578 id=578 data-nosnippet>578</a>            .to_proto()
+<a href=#579 id=579 data-nosnippet>579</a>            .write_to_bytes()
+<a href=#580 id=580 data-nosnippet>580</a>            .expect(<span class="string">"Should not fail to encode an empty DDSketch."</span>);
+<a href=#581 id=581 data-nosnippet>581</a>
+<a href=#582 id=582 data-nosnippet>582</a>        <span class="kw">let </span><span class="kw-2">mut </span>payload = proto::ClientGroupedStats::new();
+<a href=#583 id=583 data-nosnippet>583</a>        payload.service = <span class="string">"service"</span>.into();
+<a href=#584 id=584 data-nosnippet>584</a>        payload.name = <span class="string">"name"</span>.into();
+<a href=#585 id=585 data-nosnippet>585</a>        payload.hits = hits;
+<a href=#586 id=586 data-nosnippet>586</a>        payload.errors = errors;
+<a href=#587 id=587 data-nosnippet>587</a>        payload.duration = duration_ns;
+<a href=#588 id=588 data-nosnippet>588</a>        payload.topLevelHits = top_level_hits;
+<a href=#589 id=589 data-nosnippet>589</a>        payload.okSummary = empty_sketch.clone();
+<a href=#590 id=590 data-nosnippet>590</a>        payload.errorSummary = empty_sketch;
+<a href=#591 id=591 data-nosnippet>591</a>
+<a href=#592 id=592 data-nosnippet>592</a>        ClientStatistics::from(<span class="kw-2">&amp;</span>payload)
+<a href=#593 id=593 data-nosnippet>593</a>    }
+<a href=#594 id=594 data-nosnippet>594</a>
+<a href=#595 id=595 data-nosnippet>595</a>    <span class="attr">#[test]
+<a href=#596 id=596 data-nosnippet>596</a>    </span><span class="kw">fn </span>merge_wraps_counters_on_overflow() {
+<a href=#597 id=597 data-nosnippet>597</a>        <span class="comment">// Generated spans can have durations close to `i64::MAX`, and three of them overflow `u64` when summed.
+<a href=#598 id=598 data-nosnippet>598</a>        </span><span class="kw">let </span>large = i64::MAX <span class="kw">as </span>u64;
+<a href=#599 id=599 data-nosnippet>599</a>        <span class="kw">let </span><span class="kw-2">mut </span>merged = client_stats(<span class="number">1</span>, <span class="number">1</span>, large, <span class="number">1</span>);
+<a href=#600 id=600 data-nosnippet>600</a>        merged.merge(client_stats(<span class="number">1</span>, <span class="number">1</span>, large, <span class="number">1</span>)).unwrap();
+<a href=#601 id=601 data-nosnippet>601</a>        merged.merge(client_stats(<span class="number">1</span>, <span class="number">1</span>, large, <span class="number">1</span>)).unwrap();
+<a href=#602 id=602 data-nosnippet>602</a>        <span class="macro">assert_eq!</span>(merged.duration_ns, large.wrapping_mul(<span class="number">3</span>));
+<a href=#603 id=603 data-nosnippet>603</a>        <span class="macro">assert_eq!</span>(merged.hits, <span class="number">3</span>);
+<a href=#604 id=604 data-nosnippet>604</a>        <span class="macro">assert_eq!</span>(merged.errors, <span class="number">3</span>);
+<a href=#605 id=605 data-nosnippet>605</a>        <span class="macro">assert_eq!</span>(merged.top_level_hits, <span class="number">3</span>);
+<a href=#606 id=606 data-nosnippet>606</a>
+<a href=#607 id=607 data-nosnippet>607</a>        <span class="kw">let </span><span class="kw-2">mut </span>merged = client_stats(u64::MAX, u64::MAX, <span class="number">0</span>, u64::MAX);
+<a href=#608 id=608 data-nosnippet>608</a>        merged.merge(client_stats(<span class="number">1</span>, <span class="number">1</span>, <span class="number">0</span>, <span class="number">1</span>)).unwrap();
+<a href=#609 id=609 data-nosnippet>609</a>        <span class="macro">assert_eq!</span>(merged.hits, <span class="number">0</span>);
+<a href=#610 id=610 data-nosnippet>610</a>        <span class="macro">assert_eq!</span>(merged.errors, <span class="number">0</span>);
+<a href=#611 id=611 data-nosnippet>611</a>        <span class="macro">assert_eq!</span>(merged.top_level_hits, <span class="number">0</span>);
+<a href=#612 id=612 data-nosnippet>612</a>    }
+<a href=#613 id=613 data-nosnippet>613</a>}
 </code></pre></div></section></main></body></html>
