@@ -1,8 +1,8 @@
 description: >-
-  DogStatsD origin detection with every origin setting at its default: legacy origin detection, UDS origin detection
-  off, and client origin fields off. A client sends the origin fields that a client in Kubernetes can send. Only the
-  `dd.internal.entity_id` tag must give an origin: both sides must ignore the `|c:`, `|e:` and `|card:` fields and the
-  socket credentials of the sender.
+  DogStatsD origin detection with every origin setting at its default. A client sends the origin fields that a client in
+  Kubernetes can send. The probes show two defaults: UDS origin detection is off, and client origin fields are off. So
+  only the `dd.internal.entity_id` tag must give an origin: both sides must ignore the `|c:`, `|e:` and `|card:` fields
+  and the socket credentials of the sender.
 # Each default has a probe whose tags change when the setting changes:
 # - client origin fields on: `defaults.local_data` gets the tags of its container, and `defaults.entity_id` loses its
 #   tags to `|card:none`;
@@ -53,10 +53,15 @@ participants:
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
-  # Each intake holds the flush that follows its side's last aggregation bucket.
+  # Each intake holds the flush that follows its side's last aggregation bucket. The `agent-adp` participant also runs
+  # the Agent, so the probes must reach the intake of ADP from ADP only.
   - parallel:
       - {step: intake_settled, on: intake-adp, telemetry: dogstatsd, sender: adp, timeout: 2m}
       - {step: intake_settled, on: intake-agent, telemetry: dogstatsd, sender: agent, timeout: 2m}
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: defaults.}, sender: adp,
+         timeout: 2m}
+      - {step: intake_from, on: intake-agent, telemetry: metrics, select: {name_prefix: defaults.}, sender: agent,
+         timeout: 2m}
   # The sides resolved the origin of the load's senders while they flushed, so the load must not have exited before
   # now. An exit at any time since the load started fails this.
   - {step: process_stable_for, on: load, duration: 1s}

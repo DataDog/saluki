@@ -866,7 +866,7 @@ A comparison case runs the Agent and ADP on the same load and compares what each
   covers the whole wait.
 - A case that tests a setting at its default leaves the setting unset. It needs a probe whose output changes when the
   setting changes, and an expectation on that output. Without them, both sides agree whatever the setting does. Run the
-  case once with the setting changed on both sides, and check that the expectation fails.
+  case once with the setting changed on both sides, and check that the expectation fails on each side.
   `dsd-origin-detection-defaults` does this for UDS origin detection and for client origin fields.
 - When the fixture has items with known names, wait for each side to deliver them with `intake_from`. Give each step
   an exact `count` when the fixture fixes the number of items.
