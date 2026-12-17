@@ -3,7 +3,7 @@ use argh::FromArgs;
 use tracing::{error, info};
 
 use crate::{
-    cli::utils::{get_api_client_or_exit, DataPlaneAPIClient},
+    cli::utils::{exit_with_error, get_api_client_or_exit, DataPlaneAPIClient},
     metric_plan::render_plan_explanation,
 };
 
@@ -27,7 +27,11 @@ impl DebugCommand {
     /// Returns `true` when this debug subcommand writes structured output to stdout and must suppress bootstrap
     /// console logs.
     pub fn suppresses_console_logs(&self) -> bool {
-        matches!(&self.subcommand, DebugSubcommand::ExplainMetricPlan(cmd) if cmd.json)
+        match &self.subcommand {
+            DebugSubcommand::ExplainMetricPlan(cmd) => cmd.json,
+            DebugSubcommand::Workload(cmd) => cmd.json(),
+            _ => false,
+        }
     }
 }
 
@@ -100,15 +104,15 @@ pub async fn handle_debug_command(local_config: LoadedConfiguration, cmd: DebugC
         let otlp = crate::config::OtlpPlan::resolve(&dp).await;
         match render_plan_explanation(local_config.local(), &otlp, explain_cmd.json, explain_cmd.raw) {
             Ok(rendered) => println!("{rendered}"),
-            Err(e) => {
-                error!("Failed to explain metrics plan: {:#}", e);
-                std::process::exit(1);
-            }
+            Err(e) => exit_with_error(
+                explain_cmd.json,
+                format_args!("Failed to explain metrics plan: {:#}", e),
+            ),
         }
         return;
     }
 
-    let mut api_client = get_api_client_or_exit(&local_config).await;
+    let mut api_client = get_api_client_or_exit(&local_config, cmd.suppresses_console_logs()).await;
 
     match cmd.subcommand {
         DebugSubcommand::ExplainMetricPlan(_) => unreachable!("handled above"),
@@ -162,5 +166,27 @@ async fn set_metric_level(api_client: &mut DataPlaneAPIClient, cmd: SetMetricLev
             error!("Failed to override metric level: {:#}", e);
             std::process::exit(1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use argh::FromArgs as _;
+
+    use super::DebugCommand;
+
+    fn suppresses(args: &[&str]) -> bool {
+        DebugCommand::from_args(&["debug"], args)
+            .unwrap()
+            .suppresses_console_logs()
+    }
+
+    #[test]
+    fn json_output_suppresses_console_logs() {
+        assert!(suppresses(&["workload", "tags", "--json"]));
+        assert!(suppresses(&["workload", "external-data", "--json"]));
+        assert!(suppresses(&["explain-metric-plan", "--json"]));
+        assert!(!suppresses(&["workload", "tags"]));
+        assert!(!suppresses(&["workload", "external-data"]));
     }
 }

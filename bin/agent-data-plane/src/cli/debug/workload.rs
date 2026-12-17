@@ -4,9 +4,8 @@ use argh::FromArgs;
 use colored::{ColoredString, Colorize};
 use saluki_error::{ErrorContext as _, GenericError};
 use serde::Deserialize;
-use tracing::error;
 
-use crate::cli::utils::DataPlaneAPIClient;
+use crate::cli::utils::{exit_with_error, DataPlaneAPIClient};
 
 /// Query and interact with the workload provider.
 #[derive(FromArgs, Debug)]
@@ -14,6 +13,16 @@ use crate::cli::utils::DataPlaneAPIClient;
 pub struct WorkloadCommand {
     #[argh(subcommand)]
     subcommand: WorkloadSubcommand,
+}
+
+impl WorkloadCommand {
+    /// Returns `true` when the subcommand writes JSON, which a console log line on standard output would corrupt.
+    pub fn json(&self) -> bool {
+        match &self.subcommand {
+            WorkloadSubcommand::Tags(cmd) => cmd.json,
+            WorkloadSubcommand::ExternalData(cmd) => cmd.json,
+        }
+    }
 }
 
 #[derive(FromArgs, Debug)]
@@ -73,19 +82,17 @@ struct ExternalDataEntry<'a> {
 
 /// Entrypoint for all `workload` subcommands.
 pub async fn handle_workload_command(api_client: &mut DataPlaneAPIClient, cmd: WorkloadCommand) {
-    match cmd.subcommand {
-        WorkloadSubcommand::Tags(cmd) => {
-            if let Err(e) = dump_tags(api_client, cmd).await {
-                error!("Failed to dump workload tags: {:#}", e);
-                std::process::exit(1);
-            }
-        }
-        WorkloadSubcommand::ExternalData(cmd) => {
-            if let Err(e) = dump_external_data(api_client, cmd).await {
-                error!("Failed to dump workload external data: {:#}", e);
-                std::process::exit(1);
-            }
-        }
+    let json = cmd.json();
+    let result = match cmd.subcommand {
+        WorkloadSubcommand::Tags(cmd) => dump_tags(api_client, cmd)
+            .await
+            .error_context("Failed to dump workload tags."),
+        WorkloadSubcommand::ExternalData(cmd) => dump_external_data(api_client, cmd)
+            .await
+            .error_context("Failed to dump workload external data."),
+    };
+    if let Err(e) = result {
+        exit_with_error(json, format_args!("{:#}", e));
     }
 }
 
