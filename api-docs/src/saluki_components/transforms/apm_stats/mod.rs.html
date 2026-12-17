@@ -1815,44 +1815,44 @@
 <a href=#1815 id=1815 data-nosnippet>1815</a>                MetaString::from(<span class="string">"db.system"</span>),
 <a href=#1816 id=1816 data-nosnippet>1816</a>                AttributeValue::String(MetaString::from(<span class="string">"postgres"</span>)),
 <a href=#1817 id=1817 data-nosnippet>1817</a>            );
-<a href=#1818 id=1818 data-nosnippet>1818</a>            attrs.insert(MetaString::from(<span class="string">"_dd.measured"</span>), AttributeValue::Float(<span class="number">1.0</span>));
-<a href=#1819 id=1819 data-nosnippet>1819</a>            <span class="kw">let </span>client_span =
-<a href=#1820 id=1820 data-nosnippet>1820</a>                Span::new(<span class="string">"myservice"</span>, <span class="string">"postgres.query"</span>, <span class="string">"SELECT ..."</span>, <span class="string">"db"</span>, <span class="number">2</span>, <span class="number">1</span>, now, <span class="number">75</span>, <span class="number">0</span>).with_attributes(attrs);
-<a href=#1821 id=1821 data-nosnippet>1821</a>
-<a href=#1822 id=1822 data-nosnippet>1822</a>            <span class="kw">let </span>payload_key = PayloadAggregationKey {
-<a href=#1823 id=1823 data-nosnippet>1823</a>                env: MetaString::from(<span class="string">"test"</span>),
-<a href=#1824 id=1824 data-nosnippet>1824</a>                ..Default::default()
-<a href=#1825 id=1825 data-nosnippet>1825</a>            };
-<a href=#1826 id=1826 data-nosnippet>1826</a>            <span class="kw">let </span>infra_tags = InfraTags::default();
-<a href=#1827 id=1827 data-nosnippet>1827</a>
-<a href=#1828 id=1828 data-nosnippet>1828</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(stat_span) = concentrator.new_stat_span_from_span(
-<a href=#1829 id=1829 data-nosnippet>1829</a>                <span class="kw-2">&amp;</span>client_span,
-<a href=#1830 id=1830 data-nosnippet>1830</a>                TraceIngestInfo::Otlp {
-<a href=#1831 id=1831 data-nosnippet>1831</a>                    receiver_sampling_rate: <span class="number">1.0</span>,
-<a href=#1832 id=1832 data-nosnippet>1832</a>                },
-<a href=#1833 id=1833 data-nosnippet>1833</a>            ) {
-<a href=#1834 id=1834 data-nosnippet>1834</a>                concentrator.add_span(<span class="kw-2">&amp;</span>stat_span, <span class="number">1.0</span>, <span class="kw-2">&amp;</span>payload_key, <span class="kw-2">&amp;</span>infra_tags, <span class="string">""</span>, now);
-<a href=#1835 id=1835 data-nosnippet>1835</a>            }
-<a href=#1836 id=1836 data-nosnippet>1836</a>
-<a href=#1837 id=1837 data-nosnippet>1837</a>            <span class="kw">let </span>stats = concentrator.flush(now + BUCKET_DURATION_NS * <span class="number">3</span>, <span class="bool-val">true</span>);
-<a href=#1838 id=1838 data-nosnippet>1838</a>
-<a href=#1839 id=1839 data-nosnippet>1839</a>            <span class="comment">// With peer tags aggregation, client span should have peer_tags
-<a href=#1840 id=1840 data-nosnippet>1840</a>            </span><span class="kw">let </span><span class="kw-2">mut </span>found_client_with_peer_tags = <span class="bool-val">false</span>;
-<a href=#1841 id=1841 data-nosnippet>1841</a>            <span class="kw">for </span>payload <span class="kw">in </span><span class="kw-2">&amp;</span>stats {
-<a href=#1842 id=1842 data-nosnippet>1842</a>                <span class="kw">for </span>bucket <span class="kw">in </span>payload.stats() {
-<a href=#1843 id=1843 data-nosnippet>1843</a>                    <span class="kw">for </span>grouped <span class="kw">in </span>bucket.stats() {
-<a href=#1844 id=1844 data-nosnippet>1844</a>                        <span class="kw">if </span>grouped.resource() == <span class="string">"SELECT ..." </span>{
-<a href=#1845 id=1845 data-nosnippet>1845</a>                            <span class="macro">assert!</span>(!grouped.peer_tags().is_empty(), <span class="string">"Client span should have peer tags"</span>);
-<a href=#1846 id=1846 data-nosnippet>1846</a>                            <span class="comment">// Check that peer tags contain db.instance and db.system
-<a href=#1847 id=1847 data-nosnippet>1847</a>                            </span><span class="kw">let </span>peer_tags: Vec&lt;<span class="kw-2">&amp;</span>str&gt; = grouped.peer_tags().iter().map(|s| s.as_ref()).collect();
-<a href=#1848 id=1848 data-nosnippet>1848</a>                            <span class="macro">assert!</span>(
-<a href=#1849 id=1849 data-nosnippet>1849</a>                                peer_tags.iter().any(|t| t.starts_with(<span class="string">"db.instance:"</span>)),
-<a href=#1850 id=1850 data-nosnippet>1850</a>                                <span class="string">"Should have db.instance peer tag"
-<a href=#1851 id=1851 data-nosnippet>1851</a>                            </span>);
-<a href=#1852 id=1852 data-nosnippet>1852</a>                            <span class="macro">assert!</span>(
-<a href=#1853 id=1853 data-nosnippet>1853</a>                                peer_tags.iter().any(|t| t.starts_with(<span class="string">"db.system:"</span>)),
-<a href=#1854 id=1854 data-nosnippet>1854</a>                                <span class="string">"Should have db.system peer tag"
-<a href=#1855 id=1855 data-nosnippet>1855</a>                            </span>);
+<a href=#1818 id=1818 data-nosnippet>1818</a>            attrs.insert(
+<a href=#1819 id=1819 data-nosnippet>1819</a>                MetaString::from(<span class="string">"db.system.name"</span>),
+<a href=#1820 id=1820 data-nosnippet>1820</a>                AttributeValue::String(MetaString::from(<span class="string">"postgres"</span>)),
+<a href=#1821 id=1821 data-nosnippet>1821</a>            );
+<a href=#1822 id=1822 data-nosnippet>1822</a>            attrs.insert(MetaString::from(<span class="string">"_dd.measured"</span>), AttributeValue::Float(<span class="number">1.0</span>));
+<a href=#1823 id=1823 data-nosnippet>1823</a>            <span class="kw">let </span>client_span =
+<a href=#1824 id=1824 data-nosnippet>1824</a>                Span::new(<span class="string">"myservice"</span>, <span class="string">"postgres.query"</span>, <span class="string">"SELECT ..."</span>, <span class="string">"db"</span>, <span class="number">2</span>, <span class="number">1</span>, now, <span class="number">75</span>, <span class="number">0</span>).with_attributes(attrs);
+<a href=#1825 id=1825 data-nosnippet>1825</a>
+<a href=#1826 id=1826 data-nosnippet>1826</a>            <span class="kw">let </span>payload_key = PayloadAggregationKey {
+<a href=#1827 id=1827 data-nosnippet>1827</a>                env: MetaString::from(<span class="string">"test"</span>),
+<a href=#1828 id=1828 data-nosnippet>1828</a>                ..Default::default()
+<a href=#1829 id=1829 data-nosnippet>1829</a>            };
+<a href=#1830 id=1830 data-nosnippet>1830</a>            <span class="kw">let </span>infra_tags = InfraTags::default();
+<a href=#1831 id=1831 data-nosnippet>1831</a>
+<a href=#1832 id=1832 data-nosnippet>1832</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(stat_span) = concentrator.new_stat_span_from_span(
+<a href=#1833 id=1833 data-nosnippet>1833</a>                <span class="kw-2">&amp;</span>client_span,
+<a href=#1834 id=1834 data-nosnippet>1834</a>                TraceIngestInfo::Otlp {
+<a href=#1835 id=1835 data-nosnippet>1835</a>                    receiver_sampling_rate: <span class="number">1.0</span>,
+<a href=#1836 id=1836 data-nosnippet>1836</a>                },
+<a href=#1837 id=1837 data-nosnippet>1837</a>            ) {
+<a href=#1838 id=1838 data-nosnippet>1838</a>                concentrator.add_span(<span class="kw-2">&amp;</span>stat_span, <span class="number">1.0</span>, <span class="kw-2">&amp;</span>payload_key, <span class="kw-2">&amp;</span>infra_tags, <span class="string">""</span>, now);
+<a href=#1839 id=1839 data-nosnippet>1839</a>            }
+<a href=#1840 id=1840 data-nosnippet>1840</a>
+<a href=#1841 id=1841 data-nosnippet>1841</a>            <span class="kw">let </span>stats = concentrator.flush(now + BUCKET_DURATION_NS * <span class="number">3</span>, <span class="bool-val">true</span>);
+<a href=#1842 id=1842 data-nosnippet>1842</a>
+<a href=#1843 id=1843 data-nosnippet>1843</a>            <span class="comment">// With peer tags aggregation, client span should have peer_tags
+<a href=#1844 id=1844 data-nosnippet>1844</a>            </span><span class="kw">let </span><span class="kw-2">mut </span>found_client_with_peer_tags = <span class="bool-val">false</span>;
+<a href=#1845 id=1845 data-nosnippet>1845</a>            <span class="kw">for </span>payload <span class="kw">in </span><span class="kw-2">&amp;</span>stats {
+<a href=#1846 id=1846 data-nosnippet>1846</a>                <span class="kw">for </span>bucket <span class="kw">in </span>payload.stats() {
+<a href=#1847 id=1847 data-nosnippet>1847</a>                    <span class="kw">for </span>grouped <span class="kw">in </span>bucket.stats() {
+<a href=#1848 id=1848 data-nosnippet>1848</a>                        <span class="kw">if </span>grouped.resource() == <span class="string">"SELECT ..." </span>{
+<a href=#1849 id=1849 data-nosnippet>1849</a>                            <span class="macro">assert!</span>(!grouped.peer_tags().is_empty(), <span class="string">"Client span should have peer tags"</span>);
+<a href=#1850 id=1850 data-nosnippet>1850</a>                            <span class="comment">// The exported order is the Agent's: sorted as `key:value` strings, so `.` precedes `:`.
+<a href=#1851 id=1851 data-nosnippet>1851</a>                            </span><span class="kw">let </span>peer_tags: Vec&lt;<span class="kw-2">&amp;</span>str&gt; = grouped.peer_tags().iter().map(|s| s.as_ref()).collect();
+<a href=#1852 id=1852 data-nosnippet>1852</a>                            <span class="macro">assert_eq!</span>(
+<a href=#1853 id=1853 data-nosnippet>1853</a>                                peer_tags,
+<a href=#1854 id=1854 data-nosnippet>1854</a>                                [<span class="string">"db.instance:i-1234"</span>, <span class="string">"db.system.name:postgres"</span>, <span class="string">"db.system:postgres"</span>]
+<a href=#1855 id=1855 data-nosnippet>1855</a>                            );
 <a href=#1856 id=1856 data-nosnippet>1856</a>                            found_client_with_peer_tags = <span class="bool-val">true</span>;
 <a href=#1857 id=1857 data-nosnippet>1857</a>                        }
 <a href=#1858 id=1858 data-nosnippet>1858</a>                    }
