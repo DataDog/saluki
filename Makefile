@@ -794,8 +794,44 @@ provision-macos-test-env: ## Installs the macOS Datadog Agent named in .datadog-
 	@echo "[*] macOS test environment ready."
 	@echo "[*] Agent binary: $(MACOS_TEST_AGENT_INSTALL_DIR)/bin/agent/agent"
 
+# Compiles the macOS integration test binaries (`panoramic`, `agent-data-plane`, `datadog-intake`, `millstone`).
+# When `BUILD_PROFILE` is `release` or unset, this target builds all four binaries in one Cargo invocation with fast
+# release overrides. It skips `cargo-binstall` and `cargo-auditable` because development integration tests do not need
+# an embedded SBOM. For other profiles, it builds the test harnesses with fast release overrides and delegates
+# `agent-data-plane` to `build-adp-host`. Tagged releases therefore test the exact shipped binary.
+.PHONY: build-integration-macos-ci
+build-integration-macos-ci: BUILD_PROFILE ?= release
+ifneq ($(or $(BUILD_PROFILE),release),release)
+build-integration-macos-ci: build-adp-host
+endif
+build-integration-macos-ci: ## Builds the macOS integration test binaries (unified fast release build when BUILD_PROFILE=release)
+	@command -v cargo >/dev/null || { echo "Please install Rust: https://www.rust-lang.org/tools/install" >&2; exit 1; }
+	@command -v protoc >/dev/null || { echo "Please install protoc: https://protobuf.dev/installation/" >&2; exit 1; }
+ifeq ($(or $(BUILD_PROFILE),release),release)
+	@echo "[*] Building macOS integration binaries (release, fast overrides)..."
+	@APP_GIT_HASH="$(ADP_APP_GIT_HASH)" \
+		APP_BUILD_TIME="$(APP_BUILD_TIME)" \
+		CARGO_PROFILE_RELEASE_LTO=false \
+		CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
+		CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+		cargo build --profile release \
+			--package panoramic \
+			--package agent-data-plane \
+			--package datadog-intake \
+			--package millstone
+else
+	@echo "[*] Building macOS integration test harnesses (release, fast overrides)..."
+	@CARGO_PROFILE_RELEASE_LTO=false \
+		CARGO_PROFILE_RELEASE_DEBUG=line-tables-only \
+		CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+		cargo build --profile release \
+			--package panoramic \
+			--package datadog-intake \
+			--package millstone
+endif
+
 .PHONY: test-integration-macos-ci
-test-integration-macos-ci: build-panoramic build-adp-host build-correctness-tools-host provision-macos-test-env test-integration-macos-run ## CI entry point: builds binaries, ensures Agent + cert are provisioned, then runs the macOS integration cases (host processes)
+test-integration-macos-ci: build-integration-macos-ci provision-macos-test-env test-integration-macos-run ## CI entry point: builds binaries, ensures Agent + cert are provisioned, then runs the macOS integration cases (host processes)
 
 # Installs the Rust toolchain $(1) with the components $(2), unless rustup already has all of them. `rustup toolchain
 # install` downloads the channel manifest even when nothing is missing, so this check lets a machine or an image that

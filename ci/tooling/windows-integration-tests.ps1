@@ -61,6 +61,43 @@ COPY datadog-intake.exe millstone.exe C:\tools\
     Invoke-Native docker build --tag $ImageTag $ContextDir
 }
 
+# Runs `cargo build --profile release` with faster codegen settings for integration test binaries.
+# Restores the previous environment in `finally` so overrides never leak into non-release profiles
+# such as `optimized-release`, which inherits from `release`.
+function Invoke-FastReleaseCargoBuild {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$Packages
+    )
+
+    $Overrides = @{
+        CARGO_PROFILE_RELEASE_LTO           = "false"
+        CARGO_PROFILE_RELEASE_DEBUG         = "line-tables-only"
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+    }
+    $Previous = @{}
+    try {
+        foreach ($Key in $Overrides.Keys) {
+            $Item = Get-Item "env:$Key" -ErrorAction SilentlyContinue
+            $Previous[$Key] = if ($null -ne $Item) { $Item.Value } else { $null }
+            Set-Item "env:$Key" -Value $Overrides[$Key]
+        }
+        $CargoArgs = @("build", "--profile", "release")
+        foreach ($Package in $Packages) {
+            $CargoArgs += @("--package", $Package)
+        }
+        Invoke-Native -FilePath "cargo" -Arguments $CargoArgs
+    } finally {
+        foreach ($Key in $Previous.Keys) {
+            if ($null -eq $Previous[$Key]) {
+                Remove-Item "env:$Key" -ErrorAction SilentlyContinue
+            } else {
+                Set-Item "env:$Key" -Value $Previous[$Key]
+            }
+        }
+    }
+}
+
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Set-Location $RepoRoot
 
@@ -78,7 +115,7 @@ if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
 }
 Invoke-Native docker version
 
-Write-Host "[*] Building Panoramic and Agent Data Plane for Windows..."
+Write-Host "[*] Building Windows integration test binaries (profile=$env:BUILD_PROFILE)..."
 # Windows PowerShell 5.1 doesn't have Get-Date's -AsUTC switch (added in PS 7.1).
 $env:APP_BUILD_TIME = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 if (-not $env:APP_GIT_HASH) {
@@ -88,18 +125,35 @@ if (-not $env:APP_GIT_HASH) {
         try { (git rev-parse --short HEAD) } catch { "not-in-git" }
     }
 }
-# panoramic is the test harness, not the system under test, so it stays on the release profile
-# regardless of $env:BUILD_PROFILE. ADP tracks $env:BUILD_PROFILE so a tagged release pipeline
-# (BUILD_PROFILE=optimized-release in .gitlab-ci.yml) tests the same binary it ships, mirroring
-# the linux/darwin flows.
-Invoke-Native cargo build --release --package panoramic --package panoramic-courier
+# Build all five binaries in one Cargo invocation when `BUILD_PROFILE` is `release`.
+# Otherwise, build the four test harnesses with fast release overrides and build ADP separately
+# with `$env:BUILD_PROFILE` so tagged releases test the shipped binary.
+$BuildTimer = [System.Diagnostics.Stopwatch]::StartNew()
+if ($env:BUILD_PROFILE -eq "release") {
+    Invoke-FastReleaseCargoBuild -Packages @(
+        "panoramic",
+        "panoramic-courier",
+        "agent-data-plane",
+        "datadog-intake",
+        "millstone"
+    )
+} else {
+    Invoke-FastReleaseCargoBuild -Packages @(
+        "panoramic",
+        "panoramic-courier",
+        "datadog-intake",
+        "millstone"
+    )
+    Invoke-Native cargo build --profile $env:BUILD_PROFILE --package agent-data-plane --bin agent-data-plane
+}
+Write-Host ("[*] Windows integration cargo build: {0:N1}s" -f $BuildTimer.Elapsed.TotalSeconds)
+
 # The Windows container backend copies the courier into every container, from where panoramic looks for it.
 $Courier = Join-Path $env:CARGO_TARGET_DIR "release\courier.exe"
 Assert-NoDynamicVCRuntimeImports -BinaryPath $Courier
 $CourierDir = Join-Path $RepoRoot "target\x86_64-pc-windows-msvc\release"
 New-Item -ItemType Directory -Force $CourierDir | Out-Null
 Copy-Item -Force $Courier $CourierDir
-Invoke-Native cargo build --profile $env:BUILD_PROFILE --package agent-data-plane
 
 # Both images share this base, so the tools image shares layers with the ADP image.
 $BaseImage = if ($env:WINDOWS_ADP_BASE_IMAGE) { $env:WINDOWS_ADP_BASE_IMAGE } else { "mcr.microsoft.com/windows/servercore:ltsc2022" }
@@ -108,11 +162,8 @@ Build-WindowsAdpImage -ImageTag $ImageTag -BaseImage $BaseImage
 
 # The tools image has the tag the participant types name, so no --set is needed.
 $ToolsTimer = [System.Diagnostics.Stopwatch]::StartNew()
-Invoke-Native cargo build --release --bin datadog-intake --bin millstone
-$ToolsBuildTime = $ToolsTimer.Elapsed
-$ToolsTimer.Restart()
 Build-WindowsToolsImage -ImageTag "saluki-images/correctness-tools:testing-windows" -BaseImage $BaseImage
-Write-Host ("[*] Windows tools image: cargo build {0:N1}s, docker build {1:N1}s" -f $ToolsBuildTime.TotalSeconds, $ToolsTimer.Elapsed.TotalSeconds)
+Write-Host ("[*] Windows tools image: docker build {0:N1}s" -f $ToolsTimer.Elapsed.TotalSeconds)
 
 if (-not $env:PANORAMIC_LOG_DIR) {
     $env:PANORAMIC_LOG_DIR = "integration-logs"
