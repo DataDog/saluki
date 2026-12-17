@@ -327,6 +327,16 @@ count and last-seen time of each unique metric and tag combination. They power t
 ADP does not provide the packets-per-second counter. The keys `dogstatsd_stats_enable`,
 `dogstatsd_stats_buffer`, and `dogstatsd_stats_port` have no effect in ADP. See [#1352].
 
+ADP has the same information in the `dogstatsd.processed` counter, which ADP always updates.
+When ADP registers with the core Agent, the core Agent's `/telemetry` endpoint shows this
+counter as `dogstatsd__processed`, with the `message_type` and `state` labels. The core Agent
+counts its own DogStatsD traffic in the same counter. The `emitter` label tells the two apart.
+To get messages per second, use `rate(dogstatsd__processed)` summed over all `state` values.
+ADP's own `/metrics` endpoint has the source series:
+`data_plane__component_events_received_total{component_id="dsd_in"}` for `state="ok"`, and
+`data_plane__component_errors_total{component_id="dsd_in",error_type="decode"}` for
+`state="error"`. See [Scraping internal telemetry](../telemetry.md).
+
 Some documentation tells you to set `dogstatsd_stats_enable` to get per-metric statistics. This
 is not correct: the core Agent key for per-metric statistics is `dogstatsd_metrics_stats_enable`.
 In ADP, you do not need either key. ADP's per-metric statistics are always available. To collect
