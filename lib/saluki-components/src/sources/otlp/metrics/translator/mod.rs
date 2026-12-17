@@ -54,6 +54,8 @@ mod summary;
 mod usage_beacons;
 
 /// Whether OpenTelemetry runtime metrics are remapped to their Datadog-conventional names.
+///
+/// It also gates the runtime language detection behind the `datadog.agent.otlp.runtime_metrics` usage beacon.
 const RUNTIME_REMAPPING_ENABLED: bool = false;
 
 // The exponential histogram observation-limit warning fires for sender-chosen metric names, so it is rate-limited
@@ -159,7 +161,8 @@ impl OtlpMetricsTranslator {
     /// This is the Rust equivalent of the Go `MapMetrics` function.
     ///
     /// Returns the translated events and the set of runtime languages detected from metric names
-    /// in this `ResourceMetrics`.
+    /// in this `ResourceMetrics`. Languages are detected only while runtime metrics are remapped, as in
+    /// the Agent.
     ///
     /// The processing duration is recorded on the translator's latency histogram regardless of whether the
     /// translation succeeds or fails, so the histogram captures the full distribution of processing times.
@@ -261,13 +264,15 @@ impl OtlpMetricsTranslator {
                 }
 
                 if let Some(mappings) = RUNTIME_METRICS_MAPPINGS.get(metric.name.as_str()) {
-                    for (prefix, language) in RUNTIME_METRIC_PREFIX_LANGUAGE_MAP.iter() {
-                        if metric.name.starts_with(prefix) {
-                            detected_languages.insert(*language);
-                        }
-                    }
-
                     if RUNTIME_REMAPPING_ENABLED {
+                        // As in the Agent, languages are detected only for runtime metrics that are remapped, so no
+                        // `datadog.agent.otlp.runtime_metrics` beacon is sent while the remapping is off.
+                        for (prefix, language) in RUNTIME_METRIC_PREFIX_LANGUAGE_MAP.iter() {
+                            if metric.name.starts_with(prefix) {
+                                detected_languages.insert(*language);
+                            }
+                        }
+
                         for mapping in mappings {
                             if mapping.attributes.is_empty() {
                                 // If there are no attributes to match, just duplicate the metric with the new name.
