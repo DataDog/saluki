@@ -226,7 +226,8 @@ pub(crate) enum EndpointError {
 /// their positions are consumed but no endpoint is created.
 ///
 /// Like the Agent's `MakeEndpoints`, this skips a URL that has no non-empty API key before it parses the URL. A
-/// templated entry such as `"": [""]` therefore doesn't stop the forwarder from starting.
+/// configuration generated from a template can hold an entry such as `"": [""]`, and that entry doesn't stop the
+/// forwarder from starting.
 ///
 /// # Errors
 ///
@@ -813,7 +814,7 @@ mod tests {
 
     #[test]
     fn an_additional_endpoint_without_an_api_key_is_skipped_before_its_url_is_parsed() {
-        // Templated configurations can write an empty entry. The Agent's `MakeEndpoints` drops a URL with no
+        // Configurations generated from a template can hold an empty entry. The Agent's `MakeEndpoints` drops a URL with no
         // non-empty API key before it validates the URL, so an invalid URL there doesn't stop the forwarder.
         let no_keys: &[&str] = &[];
         let endpoints = additional_endpoints(&[

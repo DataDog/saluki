@@ -1155,7 +1155,7 @@ mod tests {
 
     #[test]
     fn an_explicit_empty_dd_url_is_unset() {
-        // Regression test: Puppet- and Chef-templated configurations write `dd_url: ""`. The primary
+        // Regression test: configurations that Puppet and Chef generate often hold `dd_url: ""`. The primary
         // endpoint was then the empty string, so the forwarder failed to build and the `primary`
         // topology failed to start. The Agent treats an empty `dd_url` as unset, and sends to the
         // site, or to the default site when `site` is empty too.
