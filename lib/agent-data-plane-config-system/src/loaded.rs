@@ -15,7 +15,6 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use tracing::warn;
 
-use crate::deferred_warnings::{self, DeferredWarning};
 use crate::source::SourceTree;
 use crate::system::{translate_strict, validate, ConfigurationSystem, ConfigurationUpdates, Error};
 use crate::{datadog_yaml, saluki_env_overlay};
@@ -48,8 +47,6 @@ pub struct LoadedConfiguration {
     pub yaml_fallback_error: Option<Error>,
     // Former setting names the local sources used, reported by `warn_deprecated_names`.
     deprecated_names: Vec<DeprecatedName>,
-    // Warnings that translating `local` emitted before logging was initialized, reported by `standalone`.
-    translation_warnings: Vec<DeferredWarning>,
 }
 
 /// A former setting name that a local source used.
@@ -100,7 +97,6 @@ impl LoadedConfiguration {
             base: reading.base,
             yaml_fallback_error: reading.yaml_fallback_error,
             deprecated_names: reading.deprecated_names,
-            translation_warnings: reading.translation_warnings,
         })
     }
 
@@ -129,10 +125,6 @@ impl LoadedConfiguration {
     /// translates the result. Returns the system together with the [`ConfigurationUpdates`] that
     /// apply each later update. The caller must run them.
     ///
-    /// This translation runs after logging is initialized, so it logs its own warnings. The warnings
-    /// from the local snapshot are dropped: a value they name is translated again here, or the Agent
-    /// replaces it.
-    ///
     /// # Errors
     ///
     /// Returns an error if the stream closes before its initial snapshot, or the merged configuration
@@ -149,15 +141,10 @@ impl LoadedConfiguration {
     /// the local snapshot is validated here, where [`run`](Self::run) instead validates the merged
     /// result of the Agent's initial snapshot.
     ///
-    /// The local snapshot was translated before logging was initialized. This logs the warnings that
-    /// translation emitted, such as a value that ADP replaced with its default. Call this once logging
-    /// is initialized.
-    ///
     /// # Errors
     ///
     /// Returns an error if the local configuration fails validation.
     pub async fn standalone(self) -> Result<ConfigurationSystem, Error> {
-        self.translation_warnings.iter().for_each(DeferredWarning::log);
         validate(&self.local)?;
         Ok(ConfigurationSystem::standalone(self.local, self.base))
     }
@@ -175,8 +162,6 @@ pub(crate) struct LocalReading {
     pub(crate) yaml_fallback_error: Option<Error>,
     /// Former setting names the selected reading used.
     pub(crate) deprecated_names: Vec<DeprecatedName>,
-    /// Warnings that the strict translation of `base` emitted; empty when `local` is an error.
-    pub(crate) translation_warnings: Vec<DeferredWarning>,
 }
 
 /// Reads the file's text and explicit environment variables, selecting the key reading
@@ -187,9 +172,6 @@ pub(crate) struct LocalReading {
 /// The Agent-style reading is used unless only the keys-as-written reading translates. When neither
 /// translates, the Agent-style base is kept with its translation error, so a caller that only needs
 /// the base can still use it.
-///
-/// This runs before logging is initialized, so the warnings that translation emits are kept in the
-/// reading instead of logged. Only the selected reading's warnings are kept.
 ///
 /// # Errors
 ///
@@ -205,17 +187,16 @@ pub(crate) fn read_local(
             .map(|(base, names)| (SourceTree::all_explicit(base), names))
     };
     let (error, base) = match build(KeyReading::Datadog) {
-        Ok((base, deprecated_names)) => match deferred_warnings::capture(|| translate_strict(&base)) {
-            (Ok(local), translation_warnings) => {
+        Ok((base, deprecated_names)) => match translate_strict(&base) {
+            Ok(local) => {
                 return Ok(LocalReading {
                     base,
                     local: Ok(local),
                     yaml_fallback_error: None,
                     deprecated_names,
-                    translation_warnings,
                 })
             }
-            (Err(error), _) => (error, Some((base, deprecated_names))),
+            Err(error) => (error, Some((base, deprecated_names))),
         },
         Err(error) => (error, None),
     };
@@ -223,26 +204,19 @@ pub(crate) fn read_local(
     let fallback = build(KeyReading::AsWritten)
         .ok()
         .filter(|(plain, _)| base.as_ref().map(|(base, _)| base) != Some(plain))
-        .and_then(
-            |(plain, names)| match deferred_warnings::capture(|| translate_strict(&plain)) {
-                (Ok(local), warnings) => Some((plain, names, local, warnings)),
-                (Err(_), _) => None,
-            },
-        );
+        .and_then(|(plain, names)| translate_strict(&plain).ok().map(|local| (plain, names, local)));
     match (fallback, base) {
-        (Some((plain, deprecated_names, local, translation_warnings)), _) => Ok(LocalReading {
+        (Some((plain, deprecated_names, local)), _) => Ok(LocalReading {
             base: plain,
             local: Ok(local),
             yaml_fallback_error: Some(error),
             deprecated_names,
-            translation_warnings,
         }),
         (None, Some((base, deprecated_names))) => Ok(LocalReading {
             base,
             local: Err(error),
             yaml_fallback_error: None,
             deprecated_names,
-            translation_warnings: Vec::new(),
         }),
         (None, None) => Err(error),
     }
@@ -356,7 +330,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::compatibility::log_capture;
 
     /// Builds the typed base from `text` and the process environment.
     fn build_base(path: &Path, text: &str, env: EnvPrecedence, reading: KeyReading) -> Result<Value, Error> {
@@ -489,41 +462,6 @@ mod tests {
 
         std::fs::remove_file(&path).ok();
         assert!(matches!(result, Err(Error::MissingApiKey)));
-    }
-
-    /// A warning that the local translation emits before logging is initialized reaches the log once
-    /// standalone mode makes the local snapshot authoritative.
-    #[tokio::test]
-    async fn standalone_logs_the_local_translation_warnings() {
-        let loaded = load_from_file(
-            "deferred_translation_warning",
-            "api_key: abcdef\ndogstatsd_tag_cardinality: \"true\"\n",
-        )
-        .await;
-        assert_eq!(
-            loaded.local().domains.dogstatsd.origin.tag_cardinality,
-            agent_data_plane_config::domains::dogstatsd::OriginTagCardinality::Low
-        );
-        let kept: Vec<_> = loaded
-            .translation_warnings
-            .iter()
-            .map(|warning| warning.message().to_string())
-            .collect();
-        assert_eq!(kept.len(), 1, "{kept:?}");
-        assert!(kept[0].contains("dogstatsd_tag_cardinality"), "{kept:?}");
-
-        // `standalone` doesn't wait on anything, so it completes on its first poll.
-        let (result, events) = log_capture::capture(|| futures::FutureExt::now_or_never(loaded.standalone()));
-
-        result
-            .expect("standalone mode completes without waiting")
-            .expect("standalone mode accepts the local snapshot");
-        let logged: Vec<_> = events
-            .iter()
-            .filter(|event| event.level == tracing::Level::WARN)
-            .map(|event| event.fields["message"].as_str())
-            .collect();
-        assert_eq!(logged, kept);
     }
 
     /// Loads the local sources from a temporary configuration file with the given contents.

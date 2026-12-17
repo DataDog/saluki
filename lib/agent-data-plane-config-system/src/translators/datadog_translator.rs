@@ -2122,14 +2122,14 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     }
 
     fn consume_run_path(&mut self, value: String) {
-        // In the vendored schema, run_path is defaulted to the placeholder ${run_path}. ADP treats the
-        // placeholder as unset. The schema default is the placeholder whenever no input sets
-        // `run_path`, which is normal, so only a placeholder that an input set explicitly is worth a
-        // warning.
+        // In the vendored schema, run_path is defaulted to the placeholder ${run_path}. Though it
+        // seems highly unlikely this could slip through to ADP, we check for it, warn and treat
+        // the value as unset.
+        //
+        // Note that for this config, we do not care whether provenance is explicit or default. We
+        // just want to know whether we have a value or not.
         if value == "${run_path}" {
-            if self.sources.provenance("run_path") == Provenance::Explicit {
-                warn!("`run_path` contains the unresolved schema placeholder '${{run_path}}'. Treating it as unset.");
-            }
+            warn!("`run_path` contains the unresolved schema placeholder '${{run_path}}'. Treating it as unset.");
             self.config.shared.run_path = None;
         } else if value.is_empty() {
             self.config.shared.run_path = None;
@@ -3522,22 +3522,6 @@ mod tests {
                     "`{key}` = `{value}`"
                 );
             }
-        }
-    }
-
-    /// The schema default of `run_path` is its placeholder, so only an explicit placeholder warns.
-    #[test]
-    fn only_an_explicit_run_path_placeholder_warns() {
-        for (sources, expected_warnings) in [(json!({}), 0), (json!({ "run_path": "${run_path}" }), 1)] {
-            let ((config, errors), events) = log_capture::capture(|| translate_explicit(sources.clone()));
-
-            assert!(errors.is_none(), "{sources}: {errors:?}");
-            assert_eq!(config.shared.run_path, None, "{sources}");
-            let warnings = events
-                .iter()
-                .filter(|event| event.level == tracing::Level::WARN && event.fields["message"].contains("run_path"))
-                .count();
-            assert_eq!(warnings, expected_warnings, "{sources}");
         }
     }
 
