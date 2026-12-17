@@ -35,16 +35,15 @@ pub(crate) async fn get_api_client(config: &SalukiConfiguration) -> Result<DataP
     DataPlaneAPIClient::new(ipc_config.ipc_cert_file_path(), &listen_address).await
 }
 
-/// Reports `message` and exits with status 1.
+/// Logs `message` as an error and exits with status 1.
 ///
-/// When `console_logs_off` is `true`, as for a command that writes JSON to standard output, the message goes to
-/// standard error, since a log line would go nowhere. Otherwise, it is logged as an error.
+/// When `console_logs_off` is `true`, as for a command that writes JSON to standard output, the log line can only reach
+/// the log file, so the message also goes to standard error.
 pub(super) fn exit_with_error(console_logs_off: bool, message: impl std::fmt::Display) -> ! {
     if console_logs_off {
         eprintln!("{}", message);
-    } else {
-        error!("{}", message);
     }
+    error!("{}", message);
     std::process::exit(1);
 }
 
