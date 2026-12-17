@@ -864,10 +864,11 @@ A comparison case runs the Agent and ADP on the same load and compares what each
   sides resolve the origin of the load checks the load after the block with `process_stable_for`, as
   `dsd-origin-detection` does. The check fails on an exit at any time since the load started, so a short `duration`
   covers the whole wait.
-- A case that tests a setting at its default leaves the setting unset. It needs a probe whose output changes when the
-  setting changes, and an expectation on that output. Without them, both sides agree whatever the setting does. Run the
-  case once with the setting changed on both sides, and check that the expectation fails on each side.
-  `dsd-origin-detection-defaults` does this for UDS origin detection and for client origin fields.
+- A case that tests a setting at its default leaves the setting unset. Check that the default environment of the
+  participant type doesn't set it either. The case needs a probe whose output changes when the setting changes, and an
+  expectation on that output. Without them, both sides agree whatever the setting does. Run the case once with the
+  setting changed on both sides, and check that the expectation fails on each side. `dsd-origin-detection-defaults`
+  does this for UDS origin detection and for client origin fields.
 - When the fixture has items with known names, wait for each side to deliver them with `intake_from`. Give each step
   an exact `count` when the fixture fixes the number of items.
 - End with `compare`, and name the intake of ADP as `comparison` and the intake of the Agent as `baseline`. `compare`
