@@ -195,6 +195,9 @@ impl ParticipantType for AgentAdp {
         };
         let with: With = cx.with()?;
         spec.files.extend(own_ip::files(cx, with.own_ip.as_ref())?);
+        if !with.trace_agent {
+            spec.files.insert(TRACE_SERVICE_DOWN.to_string(), trace_service_down());
+        }
         add_endpoints(cx, &mut spec)?;
         datadog_agent::set_defaults(cx, true, &mut spec)?;
         let enabled = |key| cx.case.env.get(key).is_some_and(|value| value.text() == "true");
@@ -214,6 +217,21 @@ impl ParticipantType for AgentAdp {
             }
         }
         Ok(spec)
+    }
+}
+
+/// The marker that keeps s6 from starting the image's trace service. The service pre-binds the APM port when APM is
+/// enabled.
+const TRACE_SERVICE_DOWN: &str = "/etc/services.d/trace/down";
+
+fn trace_service_down() -> FileSpec {
+    FileSpec {
+        source: FileSource::Bytes {
+            label: "s6 trace down",
+            bytes: b"",
+        },
+        mode: None,
+        supervises: false,
     }
 }
 
@@ -430,5 +448,79 @@ impl Operation for ConfigSet {
             )));
         }
         Ok(json!({}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::case::CASE_FILE;
+
+    /// Plans a case of one participant of `participant_type` with `extra` as more of its fields, and returns the
+    /// destinations of the files it places on each OS in `subject_os`.
+    fn files_by_os(
+        subject_os: &str, participant_type: &str, extra: &str,
+    ) -> Result<BTreeMap<Os, Vec<String>>, Vec<String>> {
+        let config = format!(
+            "timeout: 1m\nsubject_os: {subject_os}\nparticipants:\n  adp:\n    type: {participant_type}\n    \
+             subject: true\n{extra}procedure: []\n"
+        );
+        let suite = tempfile::tempdir().unwrap();
+        let dir = suite.path().join("case");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(CASE_FILE), config).unwrap();
+        let plans = crate::load_and_plan(&dir, &BTreeMap::new())
+            .map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>())?;
+        Ok(plans
+            .into_iter()
+            .map(|(os, plan)| {
+                let files = plan.participants["adp"].files.iter().map(|f| f.destination.clone());
+                (os, files.collect())
+            })
+            .collect())
+    }
+
+    #[test]
+    fn the_trace_service_stays_up_unless_the_case_takes_it_down() {
+        let cases = [
+            ("default", "", false),
+            ("trace_agent true", "    with: {trace_agent: true}\n", false),
+            ("trace_agent false", "    with: {trace_agent: false}\n", true),
+        ];
+        for (name, extra, down) in cases {
+            let files = &files_by_os("[linux]", "agent-adp", extra).unwrap()[&Os::Linux];
+            let trace_files: Vec<_> = files
+                .iter()
+                .filter(|f| f.starts_with("/etc/services.d/trace/"))
+                .collect();
+            let expected: &[&str] = if down { &[TRACE_SERVICE_DOWN] } else { &[] };
+            assert_eq!(trace_files, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn trace_agent_false_changes_only_the_linux_plan_of_a_mixed_os_case() {
+        let files = files_by_os(
+            "[linux, macos, windows]",
+            "agent-adp",
+            "    with: {trace_agent: false}\n",
+        )
+        .unwrap();
+        for (os, placed) in files {
+            assert_eq!(
+                placed.iter().any(|f| f == TRACE_SERVICE_DOWN),
+                os == Os::Linux,
+                "{os:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_baseline_agent_rejects_trace_agent_false() {
+        let errors = files_by_os("[linux]", "agent", "    with: {trace_agent: false}\n").unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.contains("with.trace_agent is agent-adp's")),
+            "{errors:?}"
+        );
     }
 }

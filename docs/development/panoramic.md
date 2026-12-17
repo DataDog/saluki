@@ -305,7 +305,9 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
 - *`with`.* `host_view: true` mounts `/proc` and the cgroup tree of the host, and the Docker socket where there is
   one, and points the software at them. It is not for host processes or Windows. `own_ip: {env: [...], hosts: [...]}`
   sets each variable in `env` to the address of the participant, and maps each name in `hosts` to it. It is for
-  `agent-adp` in a container.
+  `agent-adp` in a container. `trace_agent: false` keeps the trace service of the Agent image from starting in a
+  Linux container or pod, so that it doesn't pre-bind the APM port when APM is enabled. It is for `agent-adp`, and
+  does nothing on macOS or Windows.
 - *Kubelet.* In a pod, both types turn on the realization option `kubelet`. They set `DD_KUBERNETES_KUBELET_HOST` to
   the address of the pod's node, and `DD_KUBELET_TLS_VERIFY` to `false`, because a kind node signs the certificate of
   its kubelet itself. The Agent then gets the pods of the node from the kubelet, and resolves External Data from them.

@@ -19,6 +19,7 @@ use saluki_env::WorkloadProvider;
 use stringtheory::MetaString;
 
 use super::{forwarder_configuration, trace_tag_replacer_configuration};
+use crate::config::DataPlaneConfiguration;
 
 /// The Datadog site when none is configured.
 const DEFAULT_SITE: &str = "datadoghq.com";
@@ -26,6 +27,10 @@ const DEFAULT_SITE: &str = "datadoghq.com";
 /// Builds the source inputs with the effective listen host, the workload provider that finds a tracer's container, the
 /// API key tracer flares are sent with, what `/info` reports, and the sampling rates the native intake sends back to
 /// tracers.
+///
+/// The source serves the native trace intake only when [`DataPlaneConfiguration::native_trace_intake_enabled`] is
+/// `true`. Without it, the source proxies the trace endpoints, so a trace payload never reaches a pipeline that doesn't
+/// exist.
 pub(crate) fn apm_source_configuration(
     config: &SalukiConfiguration, containerized: bool,
     workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>, api_key: Live<String>,
@@ -52,8 +57,8 @@ pub(crate) fn apm_source_configuration(
         agent_client,
         semantic_registry,
         validate_endpoint: validate_endpoint(&shared.endpoints),
-        trace_intake: apm
-            .native_trace_intake
+        trace_intake: DataPlaneConfiguration::from_configuration(config)
+            .native_trace_intake_enabled()
             .then(|| trace_intake_configuration(config, default_hostname, service_rates)),
     }
 }
@@ -290,6 +295,7 @@ mod tests {
         let mut config = SalukiConfiguration::default();
         assert!(source_configuration(&config, false).trace_intake.is_none());
 
+        config.control.apm = true;
         config.domains.apm.native_trace_intake = true;
         config.domains.apm.max_payload_size = 1024;
         config.domains.apm.decoders = 3;
@@ -310,6 +316,24 @@ mod tests {
         config.domains.traces.features = vec![ApmFeature::TooManyRequests];
         let intake = source_configuration(&config, false).trace_intake.unwrap();
         assert!(intake.reject_with_too_many_requests);
+    }
+
+    #[test]
+    fn trace_intake_needs_apm_or_error_tracking_standalone() {
+        for (apm_enabled, error_tracking_standalone) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut config = SalukiConfiguration::default();
+            config.control.apm = true;
+            config.domains.apm.native_trace_intake = true;
+            config.domains.traces.apm_enabled = apm_enabled;
+            config.domains.traces.error_tracking_standalone_enabled = error_tracking_standalone;
+
+            let source = source_configuration(&config, false);
+            assert_eq!(
+                source.trace_intake.is_some(),
+                apm_enabled || error_tracking_standalone,
+                "apm_config.enabled {apm_enabled}, error tracking standalone {error_tracking_standalone}"
+            );
+        }
     }
 
     #[test]

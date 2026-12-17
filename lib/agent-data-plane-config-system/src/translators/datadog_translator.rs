@@ -674,6 +674,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.traces.enable_rare_sampler = value;
     }
 
+    fn consume_apm_config_enabled(&mut self, value: bool) {
+        self.config.domains.traces.apm_enabled = value;
+    }
+
     fn consume_apm_config_env(&mut self, value: String) {
         // The trace environment falls back to `env` only when this key is unset, so an explicit empty
         // value must stay distinguishable from the schema default.
