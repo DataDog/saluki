@@ -25,10 +25,11 @@ enum RuntimeSubcommand {
 }
 
 impl RuntimeCommand {
-    /// Returns `true` when the subcommand writes JSON, which a console log line on standard output would corrupt.
-    pub fn json(&self) -> bool {
+    /// Returns `true` when the subcommand writes output for a program, JSON or a Graphviz graph, which a console log line
+    /// on standard output would corrupt.
+    pub fn machine_output(&self) -> bool {
         match &self.subcommand {
-            RuntimeSubcommand::ShowProcesses(cmd) => cmd.output_format() == OutputFormat::Json,
+            RuntimeSubcommand::ShowProcesses(cmd) => cmd.output_format() != OutputFormat::Tree,
         }
     }
 }
@@ -100,14 +101,14 @@ impl SupervisionTreeRequester for DataPlaneAPIClient {
 
 /// Entrypoint for the `debug runtime` commands.
 pub async fn handle_runtime_command(api_client: &mut DataPlaneAPIClient, cmd: RuntimeCommand) {
-    let json = cmd.json();
+    let machine_output = cmd.machine_output();
     let mut stdout = std::io::stdout();
     let result = match cmd.subcommand {
         RuntimeSubcommand::ShowProcesses(cmd) => handle_show_processes(api_client, cmd, &mut stdout).await,
     };
 
     if let Err(e) = result {
-        exit_with_error(json, format_args!("Failed to show processes: {:#}", e));
+        exit_with_error(machine_output, format_args!("Failed to show processes: {:#}", e));
     }
 }
 

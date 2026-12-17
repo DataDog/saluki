@@ -24,13 +24,13 @@ pub struct DebugCommand {
 }
 
 impl DebugCommand {
-    /// Returns `true` when this debug subcommand writes structured output to stdout and must suppress bootstrap
-    /// console logs.
+    /// Returns `true` when this debug subcommand writes output for a program to stdout, such as JSON, and must suppress
+    /// bootstrap console logs.
     pub fn suppresses_console_logs(&self) -> bool {
         match &self.subcommand {
             DebugSubcommand::ExplainMetricPlan(cmd) => cmd.json,
             DebugSubcommand::Workload(cmd) => cmd.json(),
-            DebugSubcommand::Runtime(cmd) => cmd.json(),
+            DebugSubcommand::Runtime(cmd) => cmd.machine_output(),
             _ => false,
         }
     }
@@ -183,7 +183,7 @@ mod tests {
     }
 
     #[test]
-    fn json_output_suppresses_console_logs() {
+    fn machine_output_suppresses_console_logs() {
         assert!(suppresses(&["workload", "tags", "--json"]));
         assert!(suppresses(&["workload", "external-data", "--json"]));
         assert!(suppresses(&["explain-metric-plan", "--json"]));
@@ -192,6 +192,7 @@ mod tests {
         assert!(!suppresses(&["workload", "tags"]));
         assert!(!suppresses(&["workload", "external-data"]));
         assert!(!suppresses(&["runtime", "show-processes"]));
-        assert!(!suppresses(&["runtime", "show-processes", "--format", "dot"]));
+        assert!(suppresses(&["runtime", "show-processes", "--format", "dot"]));
+        assert!(!suppresses(&["runtime", "show-processes", "--format", "tree"]));
     }
 }

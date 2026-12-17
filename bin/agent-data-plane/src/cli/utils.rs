@@ -41,9 +41,8 @@ pub(crate) async fn get_api_client(config: &SalukiConfiguration) -> Result<DataP
 
 /// Logs `message` as an error and exits with status 1.
 ///
-/// When `console_logs_off` is `true`, as for a command that writes JSON to standard output, the log line can only reach
-/// the log file, so the message also goes to standard error. A failure to write to standard error does not stop the
-/// exit.
+/// When `console_logs_off` is `true`, as for a command that writes JSON to standard output, the message also goes to
+/// standard error, so the caller sees it. A failure to write to standard error does not stop the exit.
 pub(super) fn exit_with_error(console_logs_off: bool, message: impl Display) -> ! {
     error!("{}", message);
     if console_logs_off {
