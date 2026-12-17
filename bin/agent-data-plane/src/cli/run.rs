@@ -1285,6 +1285,14 @@ async fn add_apm_pipeline_to_blueprint(
     if DataPlaneConfiguration::from_configuration(&config).native_trace_intake_enabled() {
         // Datadog traces are normalized, then join the shared trace pipeline that OTLP traces also feed.
         let traces = &config.domains.traces;
+        if traces.features.contains(&ApmFeature::DisableConvertTraces) {
+            // The trace-agent decodes into its legacy span model with this feature. ADP only has the v1 model, which
+            // the trace-agent uses by default.
+            warn!(
+                "`apm_config.features` contains `disable-convert-traces`, which ADP ignores: ADP processes the traces \
+                 it receives as the trace-agent does without this feature."
+            );
+        }
         let dd_traces_normalize_config = DatadogTraceNormalizerConfiguration::new()
             .with_component2name(traces.features.contains(&ApmFeature::Component2Name))
             .with_default_hostname(default_hostname);
@@ -1357,6 +1365,12 @@ async fn add_otlp_pipeline_to_blueprint(
         &config.shared.tags,
         EcsEnvironment::detect(),
     );
+    let agent_env = AgentEnv::resolve(
+        config.domains.traces.apm_env.as_deref(),
+        config.domains.traces.env.as_deref(),
+        &config.shared.tags.tags,
+        &config.shared.tags.extra_tags,
+    );
     let otlp_config = OtlpConfiguration {
         default_hostname: default_hostname.into(),
         receiver: otlp_receiver(&otlp.receiver),
@@ -1364,7 +1378,7 @@ async fn add_otlp_pipeline_to_blueprint(
         proxy_destinations,
         metrics: otlp_metrics_settings(&otlp.metrics),
         logs: otlp_logs_settings(&otlp.logs),
-        traces: otlp_traces_settings(&otlp.traces, &config.domains.traces.features),
+        traces: otlp_traces_settings(&otlp.traces, &config.domains.traces.features, agent_env),
         contexts: otlp_context_settings(&otlp.contexts),
         debug_verbosity: otlp_debug_verbosity(&otlp.debug),
         max_resource_len: config.domains.traces.max_resource_len,

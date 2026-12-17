@@ -80,7 +80,7 @@ target/release/panoramic plan test/integration/cases/adp-cmd-host --subject-os l
 | `-l <dir>`, `PANORAMIC_LOG_DIR` | The base directory for logs. The default is the temporary directory. Each run makes a timestamped subdirectory. |
 | `-v` | Print the details of every step. |
 | `--log-level <level>` | The log level of panoramic and its libraries. The default is `info`. |
-| `--kind-cluster-name <name>`, `--no-delete-kind-cluster` | The kind cluster of the cases that run pods, and whether to keep it after the run. |
+| `--kind-cluster-name <name>`, `--kind-node-image <image>`, `--no-delete-kind-cluster` | Set the kind cluster name, select the node image for a new cluster, and control whether to keep the cluster after the run. Without `--kind-node-image`, kind uses its default node image, which is public on Docker Hub. CI passes a copy from the Datadog image mirror. A reused cluster keeps its node image. |
 | `--kind-setup-timeout <timeout>` | How long making the kind cluster and loading the images may take before the first case, written like a case `timeout`. The default is `30m`. |
 
 `PANORAMIC_SET` takes the `--set` entries as a comma-separated list. CI uses it to run the cases against the images a
@@ -604,6 +604,13 @@ In the [DogStatsD example](#steps), one metric series must match all the criteri
 flushes, merges sketches and takes the latest gauge value. Ask for the total: a partial sum can match an early poll.
 `value` uses approximate equality and is not valid for sketches.
 
+When several points of a gauge share its latest timestamp, `intake_has_metric` and `compare` take the largest value,
+not the one that arrived last. The Agent and ADP send concurrent requests. Points with the same timestamp can arrive in
+either order, so a case can't check which point arrives last. The largest value does not show a change in the other
+points, so `compare` also checks that both sides hold the same gauge values at the latest timestamp, in any order. A
+known value difference covers a series only when the largest values differ. A difference in the other values alone
+always fails `compare`.
+
 With the default `tags_match: subset`, the series can have more tags than the case names. Use `exact` to compare the
 full tag sets, without regard to order or duplicates. With `exact`, `tags: []` means no tags and no host. Even an
 exact match does not rule out other series. A mismatch message shows the series with that name, or other names it found.
@@ -718,18 +725,19 @@ non-finite value in it.
 
 A histogram that a case sends as a distribution reaches an intake as a sketch, next to its `.count` and `.sum` series.
 The series share the name prefix of the sketch, so a step that selects `<name>` with `name_prefix` also selects
-`<name>.count`. Two classes of `points` on `intake_from` read the sketches only:
+`<name>.count`. These classes of `points` on `intake_from` read the sketches only:
 
 - `sketch`: the points that are sketches. A scalar point of a selected item does not count.
 - `zero_count_sketch`: the sketches that have a count of zero and at least one bin that holds an observation. The
   Agent sends such a sketch for an OTLP histogram point that reports no observations and has populated buckets.
+- `non_finite_sketch`: the sketches whose minimum, maximum, sum or average is NaN or an infinity. The Agent sends such
+  a sketch for an OTLP histogram point with a NaN or an infinite minimum, for example. ADP drops it.
 
-Both classes look at the count and the bins of each sketch, and not at its summary. The average of a zero-count sketch
-of the Agent is NaN, and a sketch is not a scalar point, so it does not make a step error. A scalar class returns an
-error for a selected sketch.
+A sketch is not a scalar point, so a non-finite summary does not make a step without `points` error. The average of a
+zero-count sketch of the Agent is NaN, for example. A scalar class returns an error for a selected sketch.
 
 An absence of sketches follows the same rule as an absence of other points. It needs an earlier step with the same
-`select` that expects sketches or zero-count sketches from a sender, at any intake. A `.count` series of the same name
+`select` that expects sketches, or a class of sketches, from a sender, at any intake. A `.count` series of the same name
 does not satisfy it, because the series is not a sketch.
 
 `test/correctness/cases/otlp-metrics-zerobins` is an example. The Agent sends a zero-count sketch for each
@@ -881,13 +889,19 @@ A comparison answers two questions:
    check `logs.records` and does not compare the sides. A [known difference](#known-differences) cannot excuse an
    unmet expectation.
 
+The expectations must also show that each side produced the behavior under test. When neither side applies a
+feature, such as a tag that origin detection adds, the sides agree and the comparison passes. So expect the output
+that only the feature makes, such as a `series` criterion with the added tag. The case then fails when the Agent
+skips the feature too. A count such as `min_series` shows only that the load arrived: use it when the case tests no
+feature beyond delivery.
+
 `compare` does not see the encoding or the endpoint of a request. A side that falls back from V3 to V2 sends the same
 series and sketches, so `compare` passes it. A case about the encoding must assert the request path with `intake_from`
 and `path`, as `otlp-metrics-v3` and `dsd-plain-v3` do.
 
 For logs, set expectations under `logs`:
 
-- `min_count`: the minimum number of records per intake.
+- `min_count`: the minimum number of records per intake. It is 1 when you leave it out.
 - `records`: a list of records that each intake must hold. One record of each side must meet every field of an
   entry. An entry needs at least one of `select`, `fields` or `tags`:
   - `select` and `fields` map a field to the value that it must equal. They match the semantic view of the record:
@@ -908,8 +922,8 @@ logs:
     - {select: {fixture_id: enrich-known-key}, tags: ["kube_namespace:enrich-namespace"]}
 ```
 
-If you include a `metrics` section, set `min_series`, `series` or both, even if the step also declares a known
-difference or `absent`:
+A metrics comparison must have a `metrics` section that sets `min_series`, `series` or both, even if the step also
+declares a known difference or `absent`:
 
 - `min_series`: the minimum number of series that each side is expected to hold after the filter that removes
   internal telemetry.
@@ -918,7 +932,8 @@ difference or `absent`:
   [Checking a metric at the intake](#checking-a-metric-at-the-intake). A criterion without a `name` needs `tags`, and
   a series of any name can meet it. See
   [Check a tag when the names are random](#check-a-tag-when-the-names-are-random). A criterion can also set
-  `absent_tag_keys`. See [Check that a tag is absent](#check-that-a-tag-is-absent).
+  `absent_tag_keys`. See [Check that a tag is absent](#check-that-a-tag-is-absent). A criterion can also set
+  `points`. See [Check the exact points of a series](#check-the-exact-points-of-a-series).
 - `absent`: series that neither side may hold, by `name` or `name_prefix`. See
   [Check that a side drops a series](#check-that-a-side-drops-a-series).
 
@@ -958,7 +973,8 @@ For traces, set expectations under `traces`:
 
 When comparing stats, set `min_stats_groups` if you set span or trace expectations or turn off `require_ssi`.
 This minimum counts the groups each intake holds. In spans-only mode (`otlp_direct_analysis_mode: true`), omit
-`min_stats_groups`, `max_stats_groups` and `require_ssi`.
+`min_stats_groups`, `max_stats_groups` and `require_ssi`. That mode checks no stats and no Single Step
+Instrumentation metadata, so set `min_traces`, `min_spans` or `spans`.
 
 For example, `test/correctness/cases/otlp-traces-stats/config.yaml` requires at least 37 stats groups in each intake.
 Its `spans` entries also check that the named probe spans arrived. Neither check proves that a span counted toward
@@ -1025,6 +1041,34 @@ load reached the side, and its tags reached the filter:
 If a side holds a series that meets the rest of a criterion and holds an absent key, the failure lists such series
 and their tags with that key. `intake_has_metric` has no `absent_tag_keys`: it passes on the first poll that meets
 its criteria, so a series that arrives later could hold the key.
+
+#### Check the exact points of a series
+
+`compare` resolves each series to one value, without its timestamps, so two sides that both drop or shift a timestamp
+that a client sets agree. `points` lists the exact raw points that the series must hold. Each point has a `timestamp`,
+in seconds since the Unix epoch, and a `value`. A rate point can also set `interval`, in seconds, which needs
+`metric_type: rate`. The points of the series must be the listed points, in any order and in any requests. A missing,
+extra or duplicate point fails, and so does a wrong timestamp, value or interval. The raw points are not resolved to
+one value, so two gauge points with one timestamp both count. `points` can't be combined with `value`.
+
+`test/correctness/cases/dsd-timestamp-extension` sends a count with a sample rate of 0.5, and two gauge samples with one
+timestamp, each with a fixed `|T` timestamp. The Agent sends each timestamped sample without aggregation, and ignores
+the sample rate of the count. So the count of 20 arrives as one rate of 2 per second over 10 seconds, and both gauge
+samples arrive as points. An aggregator keeps one gauge point at a timestamp, so the gauge criterion also shows that the
+gauge skipped aggregation:
+
+```yaml
+metrics:
+  series:
+    - name: timestamp.probe.count
+      metric_type: rate
+      points: [{timestamp: 1656582003, value: 2.0, interval: 10}]
+    - name: timestamp.probe.gauge
+      metric_type: gauge
+      points: [{timestamp: 1656582017, value: 3.0}, {timestamp: 1656582017, value: 7.0}]
+```
+
+If the points differ, the failure lists the expected points and up to five points that the series holds.
 
 #### Check that a side drops a series
 

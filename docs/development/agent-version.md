@@ -73,6 +73,23 @@ python3 ci/tooling/agent_version.py declared-version              # the Declared
 python3 ci/tooling/agent_version.py age                           # age, measured from built_at
 ```
 
+## The Linux image in CI
+
+The file names a nightly by its Docker Hub copy, `datadog/agent-dev`, and Docker Hub often refuses CI pulls. The Agent
+CI keeps its own copy of each nightly in `registry.ddbuild.io/ci/datadog-agent/agent-nightly`. The CI image builds use
+that copy, by the platform digests of the file. `ci/tooling/ci-agent-image.sh` prints the reference:
+
+- The SMP builds use the `amd64` image.
+- `build-bundled-agent-adp-image` passes the image of each architecture as `DD_AGENT_IMAGE_AMD64` and
+  `DD_AGENT_IMAGE_ARM64`. `docker/Dockerfile.datadog-agent` builds on the image of the target architecture.
+
+The Agent CI doesn't keep every nightly forever. If it removes the copy of a pin, these builds fail with an unknown
+manifest. Update the pin to a newer nightly to fix it.
+
+Release candidates and stable releases come from `registry.datadoghq.com`, so CI uses their image unchanged. Local
+builds use the image of the file unchanged, so they pull a nightly from Docker Hub. [The `AGENT_NIGHTLY`
+pipeline](#the-agent_nightly-pipeline) uses its own floating image, which is on Docker Hub by default.
+
 ## Using the Agent locally
 
 Dockerfiles can't read the file before `FROM`, so they take the resolved values as build arguments and fail when one

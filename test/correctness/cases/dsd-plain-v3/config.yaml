@@ -80,4 +80,14 @@ procedure:
         path: /api/intake/metrics/v3/sketches
         timeout: 1m
   # `compare` reads each intake once, so it runs only after both intakes hold the probe metrics on the V3 paths.
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    metrics:
+      # Each of the load's 3000 contexts gives at least one series.
+      min_series: 3000
+      series:
+        - {name: dsdv3.series.count, metric_type: rate}
+        - {name: dsdv3.series.gauge, metric_type: gauge, value: 2}
+        - {name: dsdv3.sketch.distribution, metric_type: sketch}

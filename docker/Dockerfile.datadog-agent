@@ -1,14 +1,23 @@
 # syntax=docker/dockerfile:1.29
 # DD_AGENT_IMAGE has no default: callers pass the Linux Agent image from `.datadog-agent-version.json`, as
-# `make build-datadog-agent-image` does.
+# `make build-datadog-agent-image` does. CI can name the image of each architecture instead, with
+# DD_AGENT_IMAGE_AMD64 and DD_AGENT_IMAGE_ARM64, which default to DD_AGENT_IMAGE.
 ARG DD_AGENT_IMAGE=
+ARG DD_AGENT_IMAGE_AMD64=${DD_AGENT_IMAGE}
+ARG DD_AGENT_IMAGE_ARM64=${DD_AGENT_IMAGE}
 ARG ADP_IMAGE=saluki-images/agent-data-plane:testing-devel
 
 # Reference the ADP image so we can copy the relevant bits out of it.
 FROM ${ADP_IMAGE} AS adp
 
+# The Datadog Agent image of each architecture. The build only pulls the image of the target architecture.
+FROM --platform=linux/amd64 \
+    ${DD_AGENT_IMAGE_AMD64:?set_DD_AGENT_IMAGE_to_the_Agent_image_pinned_in_.datadog-agent-version.json} AS agent-amd64
+FROM --platform=linux/arm64 \
+    ${DD_AGENT_IMAGE_ARM64:?set_DD_AGENT_IMAGE_to_the_Agent_image_pinned_in_.datadog-agent-version.json} AS agent-arm64
+
 # Build off of the Datadog Agent image.
-FROM ${DD_AGENT_IMAGE:?set_DD_AGENT_IMAGE_to_the_Agent_image_pinned_in_.datadog-agent-version.json}
+FROM agent-${TARGETARCH}
 
 # Copy the ADP binary and all of the required licensing bits.
 COPY --from=adp /usr/local/bin/agent-data-plane /opt/datadog-agent/embedded/bin/agent-data-plane

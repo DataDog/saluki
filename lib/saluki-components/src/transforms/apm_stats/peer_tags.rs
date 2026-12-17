@@ -1,8 +1,7 @@
 //! Derives the attribute names used to group APM stats by the service or resource a span calls.
 //!
-//! These attributes are peer tags. Their values contribute to the stats aggregation key in sorted attribute-name
-//! order. [`PeerTagKeys`] combines names from the semantic registry with custom peer tags and tracks the registry's
-//! fingerprint so mapping updates can refresh the list.
+//! These attributes are peer tags. [`PeerTagKeys`] combines names from the semantic registry with custom peer tags and
+//! tracks the registry's fingerprint so mapping updates can refresh the list.
 
 use std::sync::Arc;
 

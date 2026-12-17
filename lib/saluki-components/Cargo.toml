@@ -31,6 +31,7 @@ float-cmp = { workspace = true, features = ["ratio"] }
 fnv = { workspace = true }
 foldhash = { workspace = true }
 futures = { workspace = true }
+go-regex = { workspace = true }
 hashbrown = { workspace = true }
 headers = { workspace = true }
 http = { workspace = true }
@@ -77,7 +78,7 @@ saluki-metrics = { workspace = true }
 saluki-tls = { workspace = true }
 saluki-transform-kernels = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = { workspace = true }
 simdutf8 = { workspace = true }
 smallvec = { workspace = true }
@@ -138,4 +139,8 @@ harness = false
 [[test]]
 name = "dd_trace_normalizer_allocations"
 path = "tests/dd_trace_normalizer_allocations.rs"
+harness = false
+
+[[bench]]
+name = "trace_decoders"
 harness = false

@@ -89,6 +89,11 @@ impl<'a> SketchShadowState<'a> {
                 }
                 Ok(true)
             }
+            Err(RequestBuilderError::InvalidInput { input }) => {
+                debug!(metric_name = %input.context().name(), "Dropping metric with no emittable values.");
+                context.telemetry.events_dropped_encoder().increment(1);
+                Ok(false)
+            }
             result => {
                 error!(?result, "Failed to encode sketch metric.");
                 context.telemetry.events_dropped_encoder().increment(1);
@@ -325,6 +330,40 @@ mod tests {
                 "the V3 point limit splits each sketch separately"
             );
         }
+    }
+
+    // A sketch metric with no emittable values is dropped from the baseline and kept out of its shadow.
+    #[tokio::test]
+    async fn sketch_with_no_emittable_values_is_dropped_from_baseline_and_shadow() {
+        let config = configuration();
+        let shadow_config = config.build_sketch_shadow_config(false).unwrap();
+        let mut state = SketchShadowState::new(&shadow_config);
+        let endpoint_config = EndpointConfiguration::new(CompressionScheme::noop(), 10, usize::MAX, None);
+        let mut builder = v2::create_v2_request_builder(MetricsEndpoint::Sketches, &endpoint_config)
+            .await
+            .unwrap();
+        let telemetry = ComponentTelemetry::from_builder(&MetricsBuilder::default());
+        let serializer_telemetry = V3SerializerTelemetry::from_builder(&MetricsBuilder::default());
+        let context = V3FlushContext {
+            endpoint_config: &endpoint_config,
+            payload_limits: config.v3_sketch_payload_limits(),
+            series_endpoint_uri: METRICS_SERIES_V3_PATH,
+            serializer_telemetry: &serializer_telemetry,
+            telemetry: &telemetry,
+            is_shadow: false,
+        };
+        let (mut tx, _rx) = mpsc::channel(8);
+        let mut sketch = DDSketch::default();
+        sketch.insert(1.0);
+        sketch.set_sum(f64::INFINITY);
+        let metric = Metric::from_parts(
+            Context::from_static_parts("shadow.non.finite", &[]),
+            MetricValues::distribution(sketch),
+            Default::default(),
+        );
+
+        assert!(!state.encode(&mut builder, metric, context, &mut tx).await.unwrap());
+        assert!(state.metrics.is_empty());
     }
 
     #[tokio::test]

@@ -64,7 +64,7 @@ pub struct OtlpMetricsSettings {
     /// Whether histograms also report count, sum, min, and max aggregations.
     pub send_histogram_aggregations: bool,
 
-    /// Whether scalar resource attributes are added as tags, in addition to the recognized mappings that are always
+    /// Whether every resource attribute is added as a tag, in addition to the recognized mappings that are always
     /// applied.
     pub resource_attributes_as_tags: bool,
 
@@ -104,7 +104,7 @@ pub struct OtlpMetricsTranslatorConfig {
     pub initial_cumulative_monotonic_value: InitialCumulativeMonotonicValue,
     pub instrumentation_scope_metadata_as_tags: bool,
     pub instrumentation_library_metadata_as_tags: bool,
-    // Whether scalar resource attributes should be added as raw tags on emitted metrics, in
+    // Whether every resource attribute should be added as a raw tag on emitted metrics, in
     // addition to the recognized mappings that are always applied.
     pub resource_attributes_as_tags: bool,
     /// How custom entity and global tags written into the resource attributes are promoted into container tags.

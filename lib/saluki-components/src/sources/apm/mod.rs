@@ -4,9 +4,11 @@
 //! does not handle itself are forwarded to the relocated trace-agent, so the documentation, metrics, and logs still call
 //! it the relay.
 //!
-//! With [`trace_intake`](ApmConfiguration::trace_intake) set, the source serves `/v1.0/traces` itself, and emits the
-//! traces it decodes on its `traces` output, and its receiver telemetry on its `metrics` output. Otherwise it has no
-//! `metrics` output and emits nothing on `traces`, and every trace payload is forwarded to the trace-agent.
+//! With [`trace_intake`](ApmConfiguration::trace_intake) set, the source serves `/v1.0/traces`, `/v0.7/traces`,
+//! `/v0.5/traces`, `/v0.4/traces`, `/v0.3/traces`, `/v0.2/traces`, and the deprecated `/v0.1/spans` and `/spans`
+//! itself, in every media type they take. It emits the traces it decodes on its `traces` output, and its receiver
+//! telemetry on its `metrics` output. Without it, the source has no `metrics` output and emits nothing on `traces`,
+//! and every trace payload is forwarded to the trace-agent.
 //!
 //! The relay serves `/info` itself, and so owns `Datadog-Agent-State`, the hash of the `/info` body that every
 //! response carries: it replaces the trace-agent's on the responses it forwards.
@@ -59,6 +61,8 @@ use self::info::Info;
 mod intake;
 pub use self::intake::TraceIntakeConfiguration;
 use self::intake::{EndpointVersion, TraceIntake};
+
+mod media_type;
 
 mod opm;
 pub use self::info::{
@@ -598,26 +602,26 @@ impl ApmAPIHandler {
         }
     }
 
-    async fn handle_info(State(ApmState { info, .. }): State<ApmState>) -> Response {
+    // Handlers count the requests they serve themselves, so a request a handler forwards to the trace-agent is only
+    // counted as relayed.
+
+    async fn handle_info(State(ApmState { info, metrics, .. }): State<ApmState>) -> Response {
+        metrics.requests_served_locally_total().increment(1);
         info.response()
     }
 
-    async fn handle_services() -> Response {
+    async fn handle_services(State(ApmState { metrics, .. }): State<ApmState>) -> Response {
+        metrics.requests_served_locally_total().increment(1);
         "OK\n".into_response()
     }
 
     async fn handle_tracer_flare(
-        State(ApmState { tracer_flare, .. }): State<ApmState>, request: AxumRequest,
-    ) -> Response {
-        tracer_flare.forward(request).await.into_response()
-    }
-
-    /// Counts a request for an endpoint the relay serves itself.
-    async fn count_served_locally(
-        State(ApmState { metrics, .. }): State<ApmState>, request: AxumRequest, next: Next,
+        State(ApmState {
+            tracer_flare, metrics, ..
+        }): State<ApmState>, request: AxumRequest,
     ) -> Response {
         metrics.requests_served_locally_total().increment(1);
-        next.run(request).await
+        tracer_flare.forward(request).await.into_response()
     }
 
     /// Sets `Datadog-Agent-State` and `Datadog-Agent-Version` on a response the relay served itself.
@@ -642,18 +646,41 @@ impl ApmAPIHandler {
         response
     }
 
+    async fn handle_spans_v01(state: State<ApmState>, request: AxumRequest) -> Response {
+        Self::handle_traces(state, EndpointVersion::V01, request).await
+    }
+
+    async fn handle_traces_v02(state: State<ApmState>, request: AxumRequest) -> Response {
+        Self::handle_traces(state, EndpointVersion::V02, request).await
+    }
+
+    async fn handle_traces_v03(state: State<ApmState>, request: AxumRequest) -> Response {
+        Self::handle_traces(state, EndpointVersion::V03, request).await
+    }
+
+    async fn handle_traces_v04(state: State<ApmState>, request: AxumRequest) -> Response {
+        Self::handle_traces(state, EndpointVersion::V04, request).await
+    }
+
+    async fn handle_traces_v05(state: State<ApmState>, request: AxumRequest) -> Response {
+        Self::handle_traces(state, EndpointVersion::V05, request).await
+    }
+
+    async fn handle_traces_v07(state: State<ApmState>, request: AxumRequest) -> Response {
+        Self::handle_traces(state, EndpointVersion::V07, request).await
+    }
+
     async fn handle_traces_v1(state: State<ApmState>, request: AxumRequest) -> Response {
         Self::handle_traces(state, EndpointVersion::V10, request).await
     }
 
-    async fn handle_traces(
-        State(ApmState {
-            intake, container_tags, ..
-        }): State<ApmState>, version: EndpointVersion,
-        request: AxumRequest,
-    ) -> Response {
-        let intake = intake.expect("trace routes are only registered with the native trace intake");
-        intake.handle(version, request, &container_tags).await
+    async fn handle_traces(State(state): State<ApmState>, version: EndpointVersion, request: AxumRequest) -> Response {
+        let intake = state
+            .intake
+            .as_ref()
+            .expect("trace routes are only registered with the native trace intake");
+        state.metrics.requests_served_locally_total().increment(1);
+        intake.handle(version, request, &state.container_tags).await
     }
 }
 
@@ -708,7 +735,15 @@ impl APIHandler for ApmAPIHandler {
         let with_agent_headers = Router::new();
         // Without the native trace intake, the trace endpoints are forwarded to the trace-agent like any other.
         let with_agent_headers = if state.intake.is_some() {
-            with_agent_headers.route("/v1.0/traces", any(Self::handle_traces_v1))
+            with_agent_headers
+                .route("/spans", any(Self::handle_spans_v01))
+                .route("/v0.1/spans", any(Self::handle_spans_v01))
+                .route("/v0.2/traces", any(Self::handle_traces_v02))
+                .route("/v0.3/traces", any(Self::handle_traces_v03))
+                .route("/v0.4/traces", any(Self::handle_traces_v04))
+                .route("/v0.5/traces", any(Self::handle_traces_v05))
+                .route("/v0.7/traces", any(Self::handle_traces_v07))
+                .route("/v1.0/traces", any(Self::handle_traces_v1))
         } else {
             with_agent_headers
         };
@@ -727,7 +762,6 @@ impl APIHandler for ApmAPIHandler {
                 any(Self::handle_info).layer(from_fn_with_state(state.clone(), Self::add_container_tags_hash)),
             )
             .merge(with_agent_headers)
-            .route_layer(from_fn_with_state(state.clone(), Self::count_served_locally))
             .fallback(Self::proxy_request)
     }
 }
@@ -735,6 +769,8 @@ impl APIHandler for ApmAPIHandler {
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;
+    #[cfg(unix)]
+    use std::path::Path;
     use std::sync::OnceLock;
     use std::time::Duration;
 
@@ -794,6 +830,187 @@ mod tests {
         })
     }
 
+    /// A router with the native trace intake, whose trace-agent is unreachable.
+    fn native_intake_router(info: Info) -> (Router, mpsc::Receiver<Vec<Trace>>) {
+        let (traces_tx, traces_rx) = mpsc::channel(1);
+        let router = build_router(ApmState {
+            intake: Some(TraceIntake::new(
+                TraceIntakeConfiguration {
+                    max_request_bytes: 1024,
+                    decoders: std::num::NonZeroUsize::MIN,
+                    decoder_timeout: Duration::from_secs(1),
+                    receiver_timeout: Duration::from_secs(5),
+                    reject_with_too_many_requests: false,
+                    resolved_bytes_per_payload_byte: 512,
+                    histogram: crate::transforms::HistogramConfiguration::default(),
+                    default_hostname: MetaString::empty(),
+                    service_rates: crate::transforms::ServiceRates::default(),
+                },
+                traces_tx,
+            )),
+            proxy: unreachable_proxy(),
+            tracer_flare: unreachable_tracer_flare(),
+            info,
+            container_tags: ContainerTagsHasher::default(),
+            workload_provider: None,
+            metrics: Metrics::new("dd_traces_in", "sources"),
+        });
+        (router, traces_rx)
+    }
+
+    #[tokio::test]
+    async fn the_native_intake_serves_v0_traces_in_every_media_type() {
+        let recorder = saluki_metrics::test::TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        let send = |router: Router, path: &'static str, content_type: Option<&'static str>, body: &'static [u8]| async move {
+            let mut builder = Request::builder().method("PUT").uri(path);
+            if let Some(content_type) = content_type {
+                builder = builder.header("Content-Type", content_type);
+            }
+            let response = router
+                .oneshot(builder.body(axum::body::Body::from(body)).unwrap())
+                .await
+                .unwrap();
+            let status = response.status();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            (status, body)
+        };
+        // Empty v0.4 payloads: an array with no traces.
+        const MSGPACK: &[u8] = &[0x90];
+        const JSON: &[u8] = b"[]";
+        // An empty v0.5 payload: an empty dictionary and no traces.
+        const V05: &[u8] = &[0x92, 0x90, 0x90];
+        // An empty v0.7 payload: a `TracerPayload` with no fields.
+        const V07: &[u8] = &[0x80];
+        const RATES: &str = "{\"rate_by_service\":{}}\n";
+        let (router, _traces) = native_intake_router(test_info());
+
+        let cases = [
+            (
+                "/v0.4/traces",
+                Some("application/msgpack"),
+                MSGPACK,
+                StatusCode::OK,
+                Some(RATES),
+            ),
+            (
+                "/v0.3/traces",
+                Some("application/msgpack"),
+                MSGPACK,
+                StatusCode::OK,
+                Some("OK\n"),
+            ),
+            (
+                "/v0.2/traces",
+                Some("application/msgpack"),
+                MSGPACK,
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                None,
+            ),
+            (
+                "/v0.4/traces",
+                Some("application/json"),
+                JSON,
+                StatusCode::OK,
+                Some(RATES),
+            ),
+            ("/v0.3/traces", None, JSON, StatusCode::OK, Some("OK\n")),
+            ("/v0.2/traces", Some("text/json"), JSON, StatusCode::OK, Some("OK\n")),
+            ("/v0.4/traces", Some("text/plain"), JSON, StatusCode::OK, Some(RATES)),
+            // The deprecated v0.1 endpoints take a JSON span list in any media type but MessagePack.
+            (
+                "/v0.1/spans",
+                Some("application/json"),
+                JSON,
+                StatusCode::OK,
+                Some("OK\n"),
+            ),
+            ("/spans", None, JSON, StatusCode::OK, Some("OK\n")),
+            ("/spans", Some("text/plain"), JSON, StatusCode::OK, Some("OK\n")),
+            (
+                "/v0.1/spans",
+                Some("application/msgpack"),
+                MSGPACK,
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                None,
+            ),
+            (
+                "/spans",
+                Some("application/msgpack"),
+                MSGPACK,
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                None,
+            ),
+            // v0.5 takes its dictionary payload in any media type, and nothing else.
+            (
+                "/v0.5/traces",
+                Some("application/msgpack"),
+                V05,
+                StatusCode::OK,
+                Some(RATES),
+            ),
+            ("/v0.5/traces", None, V05, StatusCode::OK, Some(RATES)),
+            (
+                "/v0.5/traces",
+                Some("application/json"),
+                JSON,
+                StatusCode::BAD_REQUEST,
+                None,
+            ),
+            // v0.7 takes its `TracerPayload` in any media type, and nothing else.
+            (
+                "/v0.7/traces",
+                Some("application/msgpack"),
+                V07,
+                StatusCode::OK,
+                Some(RATES),
+            ),
+            (
+                "/v0.7/traces",
+                Some("application/json"),
+                V07,
+                StatusCode::OK,
+                Some(RATES),
+            ),
+            ("/v0.7/traces", None, V07, StatusCode::OK, Some(RATES)),
+            (
+                "/v0.7/traces",
+                Some("application/json"),
+                JSON,
+                StatusCode::BAD_REQUEST,
+                None,
+            ),
+        ];
+        let served = cases.len() as u64;
+        for (path, content_type, body, expected_status, expected_body) in cases {
+            let (status, body) = send(router.clone(), path, content_type, body).await;
+            assert_eq!(status, expected_status, "{path} {content_type:?}");
+            if let Some(expected_body) = expected_body {
+                assert_eq!(body, expected_body.as_bytes(), "{path} {content_type:?}");
+            }
+        }
+
+        // The intake serves every request itself, so each one is counted once, as served locally.
+        let metric_key = |name| {
+            metrics::Key::from_parts(
+                name,
+                vec![
+                    metrics::Label::new("component_id", "dd_traces_in"),
+                    metrics::Label::new("component_type", "sources"),
+                ],
+            )
+        };
+        assert_eq!(
+            recorder.counter(metric_key("component_requests_served_locally_total")),
+            Some(served)
+        );
+        assert_eq!(recorder.counter(metric_key("component_requests_failed_total")), Some(0));
+        assert_eq!(
+            recorder.counter(metric_key("component_requests_relayed_total")),
+            Some(0)
+        );
+    }
+
     #[tokio::test]
     async fn serves_v1_traces_only_with_the_native_trace_intake() {
         let send = |router: Router| async move {
@@ -814,29 +1031,8 @@ mod tests {
         let response = send(test_router()).await;
         assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
 
-        let (traces_tx, _traces_rx) = mpsc::channel(1);
         let info = test_info();
-        let router = build_router(ApmState {
-            intake: Some(TraceIntake::new(
-                TraceIntakeConfiguration {
-                    max_request_bytes: 1024,
-                    decoders: std::num::NonZeroUsize::MIN,
-                    decoder_timeout: Duration::from_secs(1),
-                    receiver_timeout: Duration::from_secs(5),
-                    reject_with_too_many_requests: false,
-                    histogram: crate::transforms::HistogramConfiguration::default(),
-                    default_hostname: MetaString::empty(),
-                    service_rates: crate::transforms::ServiceRates::default(),
-                },
-                traces_tx,
-            )),
-            proxy: unreachable_proxy(),
-            tracer_flare: unreachable_tracer_flare(),
-            info: info.clone(),
-            container_tags: ContainerTagsHasher::default(),
-            workload_provider: None,
-            metrics: Metrics::new("dd_traces_in", "sources"),
-        });
+        let (router, _traces_rx) = native_intake_router(info.clone());
         let response = send(router).await;
         assert_eq!(response.status(), StatusCode::OK);
         // Served responses carry the relay's own agent state, as every trace-agent response does.
@@ -844,6 +1040,37 @@ mod tests {
         info.set_headers(&mut expected);
         for header in [info::AGENT_STATE_HEADER, info::AGENT_VERSION_HEADER] {
             assert_eq!(response.headers().get(&header), expected.get(&header), "{header}");
+        }
+    }
+
+    #[tokio::test]
+    async fn serves_v01_spans_only_with_the_native_trace_intake() {
+        let send = |router: Router, path: &'static str| async move {
+            router
+                .oneshot(
+                    Request::builder()
+                        .method("PUT")
+                        .uri(path)
+                        .body(axum::body::Body::from(&b"[{\"trace_id\":1,\"span_id\":2}]"[..]))
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+        };
+
+        for path in ["/v0.1/spans", "/spans"] {
+            // Without it, the request is proxied, and the trace-agent is unreachable.
+            assert_eq!(
+                send(test_router(), path).await.status(),
+                StatusCode::BAD_GATEWAY,
+                "{path}"
+            );
+
+            let (router, mut traces_rx) = native_intake_router(test_info());
+            assert_eq!(send(router, path).await.status(), StatusCode::OK, "{path}");
+            let traces = traces_rx.recv().await.unwrap();
+            assert_eq!(traces.len(), 1, "{path}");
+            assert_eq!(traces[0].spans()[0].span_id(), 2, "{path}");
         }
     }
 
@@ -1397,7 +1624,8 @@ mod tests {
     }
 
     /// Sends one single-chunk v1.0 payload over HTTP/1.1 and returns the response status line.
-    async fn send_v1_payload(port: u16) -> String {
+    #[cfg(unix)]
+    async fn send_v1_payload(socket_path: &Path) -> String {
         // A tracer payload with one chunk of one span, whose service is `svc` (fields 11, 4 and 1).
         let mut body = Vec::new();
         rmp::encode::write_map_len(&mut body, 1).unwrap();
@@ -1410,7 +1638,7 @@ mod tests {
         rmp::encode::write_uint(&mut body, 1).unwrap();
         rmp::encode::write_str(&mut body, "service-with-a-long-enough-name").unwrap();
 
-        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.expect("should connect");
+        let mut stream = UnixStream::connect(socket_path).await.expect("should connect");
         let head = format!(
             "PUT /v1.0/traces HTTP/1.1\r\nHost: localhost\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
@@ -1426,19 +1654,23 @@ mod tests {
             .to_string()
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn traces_accepted_before_shutdown_are_dispatched() {
-        let port = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("should bind an ephemeral port");
-            listener.local_addr().unwrap().port()
-        };
-        let mut config = test_config(None, false, port);
+        // A port released by the test could be taken by another process before the source binds it, and the source
+        // can't bind an OS-assigned port because `receiver_port = 0` turns TCP off. A private socket path can't be
+        // taken.
+        let dir = tempdir().expect("temp dir should be created");
+        let socket_path = dir.path().join("apm.sock");
+        let mut config = test_config(None, false, 0);
+        config.receiver_socket = socket_path.display().to_string();
         config.trace_intake = Some(TraceIntakeConfiguration {
             max_request_bytes: 1024,
             decoders: std::num::NonZeroUsize::new(2).unwrap(),
             decoder_timeout: Duration::from_secs(5),
             receiver_timeout: Duration::from_secs(5),
             reject_with_too_many_requests: false,
+            resolved_bytes_per_payload_byte: 512,
             histogram: crate::transforms::HistogramConfiguration::default(),
             default_hostname: MetaString::from_static("apm-test-host"),
             service_rates: crate::transforms::ServiceRates::default(),
@@ -1454,15 +1686,15 @@ mod tests {
         let mut accepted = 0;
         let mut listening = false;
         for _ in 0..50 {
-            if TcpStream::connect(("127.0.0.1", port)).await.is_ok() {
+            if UnixStream::connect(&socket_path).await.is_ok() {
                 listening = true;
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(listening, "the source should listen on port {port}");
+        assert!(listening, "the source should listen on {}", socket_path.display());
         for _ in 0..3 {
-            assert_eq!(send_v1_payload(port).await, "HTTP/1.1 200 OK");
+            assert_eq!(send_v1_payload(&socket_path).await, "HTTP/1.1 200 OK");
             accepted += 1;
         }
 
@@ -1521,6 +1753,7 @@ mod tests {
             decoder_timeout: Duration::from_secs(1),
             receiver_timeout: Duration::from_secs(1),
             reject_with_too_many_requests: false,
+            resolved_bytes_per_payload_byte: 512,
             histogram: crate::transforms::HistogramConfiguration::default(),
             default_hostname: MetaString::empty(),
             service_rates: crate::transforms::ServiceRates::default(),

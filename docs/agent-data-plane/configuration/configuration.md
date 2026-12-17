@@ -713,20 +713,20 @@ value reads as `0`, with a warning. The APM relay's own connections to the trace
 
 With the experimental native trace intake
 (`data_plane.experimental.apm.native_trace_intake`), ADP applies the timeout to the trace
-endpoints it serves, `/v1.0/traces`, as the trace-agent does: a payload that waits longer for
-a free decoder is read, dropped, and answered with `200 OK`, or with `429 Too Many Requests`
-when `apm_config.features` contains `429` or the tracer sends `Datadog-Send-Real-Http-Status`.
+payloads it serves, as the trace-agent does: a payload that waits longer for a free decoder is
+read, dropped, and answered with `200 OK`, or with `429 Too Many Requests` when
+`apm_config.features` contains `429` or the tracer sends `Datadog-Send-Real-Http-Status`.
 The trace-agent behind the APM relay applies the timeout to the trace endpoints ADP forwards
 to it.
 
 ### `apm_config.decoders`
 
 With the experimental native trace intake
-(`data_plane.experimental.apm.native_trace_intake`), ADP decodes at most this many payloads
-at once on the trace endpoints it serves, `/v1.0/traces`. The trace-agent behind the APM
-relay applies the limit to the trace endpoints ADP forwards to it. As in the trace-agent, `0`
-means half the available parallelism, and at least one. ADP reads a negative value as `0`,
-with a warning, where the trace-agent fails to start.
+(`data_plane.experimental.apm.native_trace_intake`), ADP decodes at most this many of the
+trace payloads it serves at once. The trace-agent behind the APM relay applies the limit to
+the trace endpoints ADP forwards to it. As in the trace-agent, `0` means half the available
+parallelism, and at least one. ADP reads a negative value as `0`, with a warning, where the
+trace-agent fails to start.
 
 ### `apm_config.enable_container_tags_buffer`
 
@@ -762,6 +762,8 @@ ADP recognizes these values:
   with the Agent's V1 logic.
 - `disable_receive_resource_spans_v2` converts OTLP spans the way the Agent's V1 receive path
   does.
+- `disable_otlp_container_tags_v2` keeps container-tag attributes on OTLP spans and uses
+  `k8s.pod.uid` when `container.id` is absent or empty. It affects only the V2 receive path.
 - `disable_otel_scope_convention` stops emitting the `otel.scope.*` tags on OTLP spans.
 - `429`: with the experimental native trace intake
   (`data_plane.experimental.apm.native_trace_intake`), a payload that waits longer than
@@ -771,11 +773,18 @@ ADP recognizes these values:
 - `component2name`: with the experimental native trace intake, trace normalization replaces
   the operation name of a span that has a `component` tag with that tag. Unlike the
   trace-agent, ADP doesn't apply it to OTLP traces.
+- `disable-convert-traces` makes the trace-agent decode trace payloads into its legacy span
+  model. The native trace intake has no such model, so ADP ignores the feature for the traces
+  it serves, with a warning at startup, and processes them as the trace-agent does by default.
 - `sqllexer` selects the `sqllexer` SQL obfuscator when `apm_config.sql_obfuscation_mode` isn't set.
 - `quantize_sql_tables` and `replace_sql_digits` replace digits in SQL table names and
   identifiers.
 - `keep_sql_alias` keeps SQL aliases instead of removing them.
 - `dollar_quoted_func` treats `$func$` dollar-quoted strings specially in PostgreSQL queries.
+- `disable_cid_stats` leaves the container ID out of APM stats, so traces from different containers
+  share stats, and the stats carry no container tags.
+- `disable_process_stats` leaves the process tags and their hash out of APM stats, so traces from
+  different processes share stats, and the stats carry no process tags.
 - `table_names` is ignored with a warning: ADP can't collect SQL table names, so it doesn't set
   the `sql.tables` tag.
 
@@ -831,10 +840,9 @@ trace-agent, the limit defaults to `0` in a container when the key is unset.
 
 ADP reads this key to describe the trace-agent's configuration to tracers in the APM relay's
 `/info` response. With the experimental native trace intake
-(`data_plane.experimental.apm.native_trace_intake`), ADP also rejects a payload on the trace
-endpoints it serves, `/v1.0/traces`, with `413 Payload Too Large` once it reaches the limit,
-as the trace-agent does. The trace-agent behind the relay enforces the limit on the requests
-ADP forwards to it.
+(`data_plane.experimental.apm.native_trace_intake`), ADP also rejects a trace payload it
+serves with `413 Payload Too Large` once it reaches the limit, as the trace-agent does. The
+trace-agent behind the relay enforces the limit on the requests ADP forwards to it.
 
 ### `apm_config.obfuscation.sql_exec_plan.enabled`
 
@@ -853,8 +861,8 @@ relay; ADP doesn't apply it to the traces it receives over OTLP.
 ADP reads this key to describe the trace-agent's configuration to tracers in the APM relay's
 `/info` response. With the experimental native trace intake
 (`data_plane.experimental.apm.native_trace_intake`), ADP applies the timeout to the trace
-endpoints it serves, `/v1.0/traces`, as the trace-agent does: a request still waiting for a
-decoder is answered with `429 Too Many Requests`, and a body not read in time with
+payloads it serves, as the trace-agent does: a request still waiting for a decoder is
+answered with `429 Too Many Requests`, and a body not read in time with
 `408 Request Timeout`. The trace-agent behind the relay applies it to the requests ADP
 forwards to it.
 
@@ -1145,19 +1153,18 @@ handles natively, matching against the same content as the Agent. `exclude_trunc
 does nothing with them.
 
 Like the Agent, ADP only reads the rules when `logs_enabled` (or its deprecated spelling
-`log_enabled`) is `true`, and doesn't start when they're invalid. The rules can also be a
-string that holds a JSON array of rules, and an empty string means no rules. ADP differs in
-these ways:
+`log_enabled`) is `true`. When ADP builds its logs pipeline, invalid rules stop startup; an
+OTLP proxy-only topology doesn't build a logs pipeline. The rules can also be a string that
+holds a JSON array of rules, and an empty string means no rules. Patterns and placeholders
+follow Go's `regexp` syntax and expansion rules. ADP differs in these ways:
 
-- Patterns use the Rust `regex` crate rather than Go's `regexp` package. Their dialects
-  differ: for example, `\w`, `\d`, `\s`, and `\b` match Unicode characters in ADP, and only
-  ASCII characters in the Agent. A pattern that only Go accepts stops ADP from starting.
 - ADP doesn't check the patterns of `multi_line` rules, since it doesn't apply them. The Agent
   doesn't start when one of them is invalid.
-- Placeholders follow the `regex` crate's expansion rules, which differ from Go's for
-  unusual group references: `$01` and `${01}` refer to group 1 rather than expanding to
-  nothing, `${}` and `${ 1}` expand to nothing rather than being kept as they are, and `$é` is
-  kept as it is rather than expanding to nothing.
+- Unicode property and case-folding tables come from the Rust `regex` crate rather than Go's
+  standard library.
+- ADP limits the size of a pattern: its length to 1 MiB, its nesting depth to 250, where Go
+  allows 1000, and its compiled size to 10 MiB. A pattern that Go accepts can exceed these
+  limits, and then ADP doesn't start.
 - For OTLP logs, the Agent matches the rules against content that its JSON encoding escapes:
   `<` and `>`, for example, become `\u003c` and `\u003e`. ADP matches against the content as it
   is, so a pattern that relies on those escapes doesn't match in ADP.
@@ -1231,8 +1238,13 @@ ADP logs the OTLP metrics, logs, and traces it receives natively, at the level t
 The output stays off unless you set the key, and values are matched ignoring case. An unrecognized value
 leaves the output off and logs a warning. A configured `otlp_config.debug` section with no `verbosity`
 doesn't turn it on in ADP. ADP writes the output to its log at the `info` level, so a higher log level hides it.
-The format of the lines is ADP's own. `detailed` prints trace and span IDs as lists of numbers. Support is
-partial because of this format, and because ADP doesn't read the section's other settings, such as log sampling.
+
+In `normal` and `detailed`, ADP logs the summary and body as separate events. A body that exceeds the
+syslog datagram size limit can still be lost. ADP buffers the entire body and doesn't sample the output.
+
+The format of the lines is ADP's own. `detailed` prints trace and span IDs as hex, and prints a byte value as
+hex, or as its size when it's longer than 64 bytes. Support is partial because of this format, and because ADP
+doesn't read the section's other settings, such as log sampling.
 ADP doesn't honor this key for an OTLP signal that it proxies to the core Agent, because it doesn't decode that
 signal. Issue #3281 tracks this.
 
@@ -1368,46 +1380,47 @@ ways that are not yet fully characterized.
 
 The following settings are specific to ADP and have no equivalent in the core agent.
 
-| Config Key                                                      | Description                                                | Default               |
-| --------------------------------------------------------------- | ---------------------------------------------------------- | --------------------- |
-| `aggregate_context_limit`                                       | Max contexts per aggregation window                        |                       |
-| `aggregate_flush_interval`                                      | Aggregator flush period                                    |                       |
-| `aggregate_passthrough_idle_flush_timeout`                      | Passthrough buffer flush delay                             |                       |
-| `aggregate_window_duration_seconds`                             | Aggregation window size                                    |                       |
-| `apm_config.obfuscation.sql.dbms`                               | SQL obfuscation DBMS dialect                               |                       |
-| `apm_config.obfuscation.sql.dollar_quoted_func`                 | Preserve dollar-quoted SQL functions                       |                       |
-| `apm_config.obfuscation.sql.keep_sql_alias`                     | Preserve SQL aliases in obfuscation                        |                       |
-| `apm_config.obfuscation.sql.replace_digits`                     | Replace digits in SQL obfuscation                          |                       |
-| `apm_config.obfuscation.sql.table_names`                        | Collect table names during obfuscation                     |                       |
-| `data_plane.checks.max_message_size`                            | Maximum checks IPC gRPC request size in bytes              | 33554432              |
-| `data_plane.experimental.apm.enabled`                           | Run the experimental APM proxy in front of the trace-agent | false                 |
-| `data_plane.experimental.apm.native_trace_intake`               | Serve the trace intake endpoints in ADP                    | false                 |
-| `data_plane.experimental.apm.proxy_destination`                 | HTTP or Unix socket URL of the relocated trace-agent       | http://127.0.0.1:8127 |
-| `dogstatsd_allow_context_heap_allocs`                           | Allow heap allocations for contexts                        | true                  |
-| `dogstatsd_autoscale_udp_listeners`                             | Bind multiple UDP sockets via SO_REUSEPORT                 | false                 |
-| `dogstatsd_buffer_count_max`                                    | Maximum receive buffer count                               | 32768                 |
-| `dogstatsd_buffer_count`                                        | Baseline receive buffers                                   | 128                   |
-| `dogstatsd_cached_contexts_limit`                               | Max cached metric contexts                                 | 500000                |
-| `dogstatsd_cached_tagsets_limit`                                | Max cached tagsets                                         | 500000                |
-| `dogstatsd_mapper_string_interner_size`                         | Mapper string interner byte capacity                       | 64KiB                 |
-| `dogstatsd_minimum_sample_rate`                                 | Floor for metric sample rates                              | 0.000000003845        |
-| `dogstatsd_permissive_decoding`                                 | Relaxes decoder strictness                                 | true                  |
-| `dogstatsd_string_interner_size_bytes`                          | Explicit byte budget for context interner                  |                       |
-| `dogstatsd_tcp_port`                                            | DogStatsD TCP listen port; 0 disables TCP                  | 0                     |
-| `enable_global_limiter`                                         | Global memory limiter toggle                               | true                  |
-| `flush_timeout_secs`                                            | Encoder flush timeout (secs)                               |                       |
-| `memory_limit`                                                  | Process memory limit                                       |                       |
-| `memory_mode`                                                   | Memory bounds validation mode                              | disabled              |
-| `memory_slop_factor`                                            | Memory accounting slop fraction                            | 0.25                  |
-| `metric_tag_value_allowlist`                                    | Per-metric tag value allow-list                            | []                    |
-| `otlp_allow_context_heap_allocs`                                | Allow heap allocations for OTLP contexts                   |                       |
-| `otlp_cached_contexts_limit`                                    | Max cached OTLP metric contexts                            |                       |
-| `otlp_cached_tagsets_limit`                                     | Max cached OTLP tagsets                                    |                       |
-| `otlp_config.receiver.protocols.http.transport`                 | OTLP HTTP receiver transport                               |                       |
-| `otlp_config.traces.enable_otlp_compute_top_level_by_span_kind` | Enable OTLP top-level-by-span-kind                         |                       |
-| `otlp_config.traces.string_interner_size`                       | OTLP trace string interner capacity                        |                       |
-| `otlp_string_interner_size`                                     | OTLP context interner capacity                             |                       |
-| `serializer_max_metrics_per_payload`                            | Max metrics per payload                                    |                       |
+| Config Key                                                      | Description                                                       | Default               |
+| --------------------------------------------------------------- | ----------------------------------------------------------------- | --------------------- |
+| `aggregate_context_limit`                                       | Max contexts per aggregation window                               |                       |
+| `aggregate_flush_interval`                                      | Aggregator flush period                                           |                       |
+| `aggregate_passthrough_idle_flush_timeout`                      | Passthrough buffer flush delay                                    |                       |
+| `aggregate_window_duration_seconds`                             | Aggregation window size                                           |                       |
+| `apm_config.obfuscation.sql.dbms`                               | SQL obfuscation DBMS dialect                                      |                       |
+| `apm_config.obfuscation.sql.dollar_quoted_func`                 | Preserve dollar-quoted SQL functions                              |                       |
+| `apm_config.obfuscation.sql.keep_sql_alias`                     | Preserve SQL aliases in obfuscation                               |                       |
+| `apm_config.obfuscation.sql.replace_digits`                     | Replace digits in SQL obfuscation                                 |                       |
+| `apm_config.obfuscation.sql.table_names`                        | Collect table names during obfuscation                            |                       |
+| `data_plane.checks.max_message_size`                            | Maximum checks IPC gRPC request size in bytes                     | 33554432              |
+| `data_plane.experimental.apm.enabled`                           | Run the experimental APM proxy in front of the trace-agent        | false                 |
+| `data_plane.experimental.apm.native_trace_intake`               | Serve the trace intake endpoints in ADP                           | false                 |
+| `data_plane.experimental.apm.proxy_destination`                 | HTTP or Unix socket URL of the relocated trace-agent              | http://127.0.0.1:8127 |
+| `data_plane.experimental.apm.resolved_bytes_per_payload_byte`   | Resolved string bytes allowed per v0.5 or v1.0 trace payload byte | 512                   |
+| `dogstatsd_allow_context_heap_allocs`                           | Allow heap allocations for contexts                               | true                  |
+| `dogstatsd_autoscale_udp_listeners`                             | Bind multiple UDP sockets via SO_REUSEPORT                        | false                 |
+| `dogstatsd_buffer_count_max`                                    | Maximum receive buffer count                                      | 32768                 |
+| `dogstatsd_buffer_count`                                        | Baseline receive buffers                                          | 128                   |
+| `dogstatsd_cached_contexts_limit`                               | Max cached metric contexts                                        | 500000                |
+| `dogstatsd_cached_tagsets_limit`                                | Max cached tagsets                                                | 500000                |
+| `dogstatsd_mapper_string_interner_size`                         | Mapper string interner byte capacity                              | 64KiB                 |
+| `dogstatsd_minimum_sample_rate`                                 | Floor for metric sample rates                                     | 0.000000003845        |
+| `dogstatsd_permissive_decoding`                                 | Relaxes decoder strictness                                        | true                  |
+| `dogstatsd_string_interner_size_bytes`                          | Explicit byte budget for context interner                         |                       |
+| `dogstatsd_tcp_port`                                            | DogStatsD TCP listen port; 0 disables TCP                         | 0                     |
+| `enable_global_limiter`                                         | Global memory limiter toggle                                      | true                  |
+| `flush_timeout_secs`                                            | Encoder flush timeout (secs)                                      |                       |
+| `memory_limit`                                                  | Process memory limit                                              |                       |
+| `memory_mode`                                                   | Memory bounds validation mode                                     | disabled              |
+| `memory_slop_factor`                                            | Memory accounting slop fraction                                   | 0.25                  |
+| `metric_tag_value_allowlist`                                    | Per-metric tag value allow-list                                   | []                    |
+| `otlp_allow_context_heap_allocs`                                | Allow heap allocations for OTLP contexts                          |                       |
+| `otlp_cached_contexts_limit`                                    | Max cached OTLP metric contexts                                   |                       |
+| `otlp_cached_tagsets_limit`                                     | Max cached OTLP tagsets                                           |                       |
+| `otlp_config.receiver.protocols.http.transport`                 | OTLP HTTP receiver transport                                      |                       |
+| `otlp_config.traces.enable_otlp_compute_top_level_by_span_kind` | Enable OTLP top-level-by-span-kind                                |                       |
+| `otlp_config.traces.string_interner_size`                       | OTLP trace string interner capacity                               |                       |
+| `otlp_string_interner_size`                                     | OTLP context interner capacity                                    |                       |
+| `serializer_max_metrics_per_payload`                            | Max metrics per payload                                           |                       |
 
 ### `data_plane.checks.max_message_size`
 
@@ -1423,6 +1436,16 @@ Prefer an `http://` destination. Over a `unix://` destination, the trace-agent a
 
 > [!WARNING]
 > Settings under `experimental` are unstable and may change, move, or be removed. Do not rely on backward compatibility.
+
+### `data_plane.experimental.apm.native_trace_intake`
+
+ADP serves `/v1.0/traces`, `/v0.4/traces`, `/v0.3/traces` and `/v0.2/traces` itself, in JSON and MessagePack, and picks the decoder from `Content-Type` as the trace-agent does. It also serves `/v0.7/traces` and `/v0.5/traces`, in MessagePack, and the deprecated `/v0.1/spans` and `/spans`, in JSON. As the trace-agent does, `/v0.2/traces`, `/v0.1/spans` and `/spans` reject MessagePack with `415 Unsupported Media Type`. ADP still forwards the other trace endpoints to the trace-agent behind the APM relay.
+
+### `data_plane.experimental.apm.resolved_bytes_per_payload_byte`
+
+The v0.5 and v1.0 trace formats send each string once and then refer to it by index. With the native trace intake, ADP bounds the total length of the strings that the references of a payload resolve to. The bound is this value times the length of the payload, and at least 1 MiB. ADP refuses a payload past the bound with `400 Bad Request`. The trace-agent has no such bound.
+
+A typical span has a ratio near 4. A batch of database spans that share a 5 KB query as resource and tag has a ratio near 200. Increase this value if your tracers share longer strings across many spans.
 
 ### `dogstatsd_minimum_sample_rate`
 

@@ -227,7 +227,7 @@ impl OtlpHandler for RecordingHandler {
         self.record(Signal::Logs, body)
     }
 
-    async fn handle_traces(&self, body: Bytes) -> Result<(), GenericError> {
+    async fn handle_traces(&self, body: Bytes, _client_computed_stats: bool) -> Result<(), GenericError> {
         self.record(Signal::Traces, body)
     }
 }
@@ -318,8 +318,8 @@ pub(super) async fn wait_for_port(port: u16) {
 
 /// A response that a test client received, with its body and trailers read in full.
 #[derive(Debug)]
-pub(super) struct Received {
-    pub(super) status: StatusCode,
+pub(crate) struct Received {
+    pub(crate) status: StatusCode,
     pub(super) version: Version,
     pub(super) headers: HeaderMap,
     pub(super) body: Bytes,
@@ -329,12 +329,12 @@ pub(super) struct Received {
 /// A client for plaintext test servers.
 ///
 /// With [`HttpProtocol::Http2`] it speaks HTTP/2 with prior knowledge, as gRPC clients do.
-pub(super) struct TestClient {
+pub(crate) struct TestClient {
     client: HttpClient,
 }
 
 impl TestClient {
-    pub(super) fn new(protocol: HttpProtocol) -> Self {
+    pub(crate) fn new(protocol: HttpProtocol) -> Self {
         // A FIPS build refuses to build a client without the crypto provider, so install it before the client builds.
         init_crypto_provider();
         let client = HttpClient::builder()
@@ -365,7 +365,7 @@ impl TestClient {
     /// # Errors
     ///
     /// If the server doesn't answer, or the response body fails, an error is returned.
-    pub(super) async fn send(
+    pub(crate) async fn send(
         &mut self, method: &str, uri: &str, headers: &[(&'static str, &str)], body: impl Into<Bytes>,
     ) -> Result<Received, GenericError> {
         let mut request = http::Request::builder()

@@ -559,11 +559,7 @@ check-licenses: ## Check that the third-party license file is up to date
 .PHONY: check-features
 check-features: check-rust-build-tools cargo-install-cargo-hack
 check-features: ## Checks that all packages with feature flags can be built with different flag combinations
-	@echo "[*] Checking feature flag compatibility matrix..."
-	@find . -name Cargo.toml -not -path './target/*' | grep -v '^./Cargo.toml' | \
-	xargs -I {} -- cargo read-manifest --manifest-path {} | \
-	jq -r "select(.features | del(.default) | length > 0) | .name" | \
-	xargs -I {} -- cargo hack --feature-powerset --package {} check --tests --quiet
+	@./ci/tooling/check-features.sh
 
 .PHONY: check-aix-cross
 check-aix-cross: check-rust-build-tools ensure-rust-aix-nightly
@@ -1036,8 +1032,8 @@ check-review-guidelines: ## Checks that the codereview_guideline.md files match 
 	@$(PYTHON) ci/tooling/review_guidelines.py check
 
 .PHONY: test-review-guidelines
-test-review-guidelines: ## Runs unit tests for the review guideline generator
-	@$(PYTHON) -m unittest ci/tooling/test_review_guidelines.py -v
+test-review-guidelines: ## Runs unit tests for the review guideline generator and the review gap tooling
+	@$(PYTHON) -m unittest ci/tooling/test_review_guidelines.py ci/tooling/test_review_gaps.py -v
 
 .PHONY: check-release-notes
 check-release-notes: ## Validates committed Reno release-note files

@@ -14,8 +14,8 @@ use stringtheory::MetaString;
 use tracing::error;
 
 use super::aggregation::{
-    tags_fnv_hash, Aggregation, AggregationKeyHash, AggregationRegistry, BucketsAggregationKey, GrpcStatusCode,
-    HttpMethod, PayloadAggregationKey, SpanKind, TAG_SYNTHETICS,
+    sorted_tags_fnv_hash, tags_fnv_hash, Aggregation, AggregationKeyHash, AggregationRegistry, BucketsAggregationKey,
+    GrpcStatusCode, HttpMethod, PayloadAggregationKey, SpanKind, TAG_SYNTHETICS,
 };
 use super::span_concentrator::StatSpan;
 
@@ -43,6 +43,7 @@ struct GroupedStats {
     err_distribution: Option<Box<ApmDDSketch>>,
     peer_tags: Vec<MetaString>,
     additional_metric_tags: Vec<MetaString>,
+    allows_unbuffered_tag_lookup: bool,
 }
 
 impl GroupedStats {
@@ -57,6 +58,7 @@ impl GroupedStats {
             err_distribution: None,
             peer_tags: Vec::new(),
             additional_metric_tags: Vec::new(),
+            allows_unbuffered_tag_lookup: false,
         }
     }
 
@@ -84,6 +86,7 @@ impl GroupedStats {
             .with_grpc_status_code(bucket_agg_key.grpc_status_code.to_metastring())
             .with_http_method(bucket_agg_key.http_method.to_metastring())
             .with_http_endpoint(bucket_agg_key.http_endpoint)
+            .with_service_source(bucket_agg_key.service_source)
             .with_additional_metric_tags(self.additional_metric_tags)
     }
 }
@@ -146,7 +149,7 @@ impl RawBucket {
     /// only stores the hash as the key. This deduplicates keys across buckets.
     pub fn handle_span(
         &mut self, span: &StatSpan, weight: f64, origin: &str, payload_key: PayloadAggregationKey,
-        registry: &mut AggregationRegistry,
+        registry: &mut AggregationRegistry, allows_unbuffered_tag_lookup: bool,
     ) {
         if payload_key.env.is_empty() {
             error!("PayloadAggregationKey env should never be empty");
@@ -164,6 +167,8 @@ impl RawBucket {
             gs
         });
 
+        gs.allows_unbuffered_tag_lookup |= allows_unbuffered_tag_lookup;
+
         if span.is_top_level {
             gs.top_level_hits += weight;
         }
@@ -173,9 +178,11 @@ impl RawBucket {
             gs.errors += weight;
         }
 
-        gs.duration += (span.duration as f64) * weight;
+        // The trace-agent's stat spans hold an `int64` duration, so a duration past `i64::MAX` counts as negative.
+        let duration = span.duration as i64;
+        gs.duration += (duration as f64) * weight;
 
-        let trunc_dur = ns_timestamp_to_float(span.duration);
+        let trunc_dur = ns_timestamp_to_float(duration);
         if span.error != 0 {
             gs.err_distribution
                 .get_or_insert_with(|| Box::new(ApmDDSketch::default()))
@@ -205,11 +212,13 @@ impl RawBucket {
             // Keys with zero references are automatically removed.
             registry.decrement(key_hash);
 
+            let allows_unbuffered_tag_lookup = gs.allows_unbuffered_tag_lookup;
             let grouped_stats = gs.export(bucket_agg_key);
 
-            let bucket = data
+            let (bucket, lookup) = data
                 .entry(payload_agg_key)
-                .or_insert_with(|| ClientStatsBucket::new(self.start, self.duration, Vec::new()));
+                .or_insert_with(|| (ClientStatsBucket::new(self.start, self.duration, Vec::new()), false));
+            *lookup |= allows_unbuffered_tag_lookup;
             bucket.stats_mut().push(grouped_stats);
         }
 
@@ -222,7 +231,7 @@ impl RawBucket {
 }
 
 pub struct ExportedBucket {
-    pub data: FastHashMap<PayloadAggregationKey, ClientStatsBucket>,
+    pub data: FastHashMap<PayloadAggregationKey, (ClientStatsBucket, bool)>,
     pub container_tags_by_id: FastHashMap<MetaString, TagSet>,
     pub process_tags_by_hash: PrehashedHashMap<u64, MetaString>,
 }
@@ -245,15 +254,16 @@ pub(super) fn new_aggregation_from_span(
             synthetics,
             is_trace_root,
             grpc_status_code: GrpcStatusCode::from_str(span.grpc_status_code.as_ref()),
-            peer_tags_hash: tags_fnv_hash(&span.matching_peer_tags),
+            peer_tags_hash: sorted_tags_fnv_hash(&span.matching_peer_tags),
             additional_metric_tags_hash: tags_fnv_hash(&span.matching_additional_metric_tags),
             http_method: HttpMethod::from_str(span.http_method.as_ref()),
             http_endpoint: span.http_endpoint.clone(),
+            service_source: span.service_source.clone(),
         },
     }
 }
 // Convert a nanosec timestamp into a float nanosecond timestamp truncated to a fixed precision.
-fn ns_timestamp_to_float(ns: u64) -> f64 {
+fn ns_timestamp_to_float(ns: i64) -> f64 {
     let f = ns as f64;
     let bits = f.to_bits();
     // IEEE-754
@@ -266,6 +276,14 @@ fn ns_timestamp_to_float(ns: u64) -> f64 {
 }
 
 fn round(f: f64) -> u64 {
+    // As the trace-agent's `round`, out-of-range values are clamped: a sum of huge durations reaches 2^64, where
+    // rounding up would overflow.
+    if f.is_nan() || f <= 0.0 {
+        return 0;
+    }
+    if f >= u64::MAX as f64 {
+        return u64::MAX;
+    }
     let i = f as u64;
     let frac = f - (i as f64);
     if rand::rng().random::<f64>() < frac {
@@ -292,16 +310,19 @@ mod tests {
 
     #[test]
     fn test_ns_timestamp_to_float() {
-        let ns: u64 = 1_000_000_000;
+        let ns: i64 = 1_000_000_000;
         let truncated = ns_timestamp_to_float(ns);
         let relative_error = ((truncated - ns as f64) / (ns as f64)).abs();
         assert!(relative_error < 0.001, "relative error too large: {}", relative_error);
 
         assert_eq!(ns_timestamp_to_float(0), 0.0);
 
-        let small: u64 = 1000;
+        let small: i64 = 1000;
         let truncated_small = ns_timestamp_to_float(small);
         assert!(truncated_small > 0.0);
+
+        // A duration past `i64::MAX` is negative to the trace-agent, as `int64` stat span durations are.
+        assert!(ns_timestamp_to_float(u64::MAX as i64) < 0.0);
     }
 
     #[test]
@@ -309,6 +330,14 @@ mod tests {
         assert_eq!(round(0.0), 0);
         assert_eq!(round(1.0), 1);
         assert_eq!(round(100.0), 100);
+    }
+
+    #[test]
+    fn test_round_clamps_out_of_range_values() {
+        assert_eq!(round(-1.5), 0);
+        assert_eq!(round(f64::NAN), 0);
+        assert_eq!(round(2.0 * u64::MAX as f64), u64::MAX);
+        assert_eq!(round(f64::INFINITY), u64::MAX);
     }
 
     #[test]
@@ -373,6 +402,7 @@ mod tests {
             grpc_status_code: MetaString::default(),
             http_method: MetaString::default(),
             http_endpoint: MetaString::default(),
+            service_source: MetaString::default(),
         };
         let aggr = new_aggregation_from_span(
             &s,
@@ -415,6 +445,7 @@ mod tests {
                 grpc_status_code: MetaString::default(),
                 http_method: MetaString::default(),
                 http_endpoint: MetaString::default(),
+                service_source: MetaString::default(),
             };
             let aggr = new_aggregation_from_span(
                 &s,
@@ -446,13 +477,14 @@ mod tests {
                 duration: 0,
                 is_top_level: false,
                 matching_peer_tags: vec![
-                    MetaString::from("peer.service:aws-s3"),
                     MetaString::from("aws.s3.bucket:bucket-a"),
+                    MetaString::from("peer.service:aws-s3"),
                 ],
                 matching_additional_metric_tags: Vec::new(),
                 grpc_status_code: MetaString::default(),
                 http_method: MetaString::default(),
                 http_endpoint: MetaString::default(),
+                service_source: MetaString::default(),
             };
             let aggr = new_aggregation_from_span(
                 &s,
@@ -484,14 +516,15 @@ mod tests {
                 duration: 0,
                 is_top_level: false,
                 matching_peer_tags: vec![
-                    MetaString::from("peer.service:aws-dynamodb"),
                     MetaString::from("db.instance:dynamo.test.us1"),
                     MetaString::from("db.system:dynamodb"),
+                    MetaString::from("peer.service:aws-dynamodb"),
                 ],
                 matching_additional_metric_tags: Vec::new(),
                 grpc_status_code: MetaString::default(),
                 http_method: MetaString::default(),
                 http_endpoint: MetaString::default(),
+                service_source: MetaString::default(),
             };
             let aggr = new_aggregation_from_span(
                 &s,
@@ -528,6 +561,7 @@ mod tests {
             grpc_status_code: MetaString::default(),
             http_method: MetaString::default(),
             http_endpoint: MetaString::default(),
+            service_source: MetaString::default(),
         };
 
         // With synthetics origin

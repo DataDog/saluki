@@ -29,6 +29,9 @@ pub enum ApmFeature {
     /// Converts OTLP spans on the V1 receive path instead of V2.
     DisableReceiveResourceSpansV2,
 
+    /// Uses non-consuming container tags on the V2 OTLP receive path.
+    DisableOtlpContainerTagsV2,
+
     /// Stops emitting the `otel.scope.*` tags on OTLP spans. The deprecated `otel.library.*` tags remain.
     DisableOtelScopeConvention,
     /// `429`: the trace receiver answers `429 Too Many Requests`, rather than `200 OK`, to a payload it rejects because
@@ -55,6 +58,13 @@ pub enum ApmFeature {
     /// Replaces digits in SQL table names and identifiers. Same effect as `QuantizeSqlTables`.
     ReplaceSqlDigits,
 
+    /// `disable_cid_stats`: APM stats leave out the container ID, so traces from different containers share stats.
+    DisableCidStats,
+
+    /// `disable_process_stats`: APM stats leave out the process tags and their hash, so traces from different
+    /// processes share stats.
+    DisableProcessStats,
+
     /// Keeps SQL aliases instead of removing them.
     KeepSqlAlias,
 
@@ -72,6 +82,7 @@ impl ApmFeature {
             ApmFeature::ProbabilisticSamplerFullTraceId => "probabilistic_sampler_full_trace_id",
             ApmFeature::DisableOperationAndResourceNameLogicV2 => "disable_operation_and_resource_name_logic_v2",
             ApmFeature::DisableReceiveResourceSpansV2 => "disable_receive_resource_spans_v2",
+            ApmFeature::DisableOtlpContainerTagsV2 => "disable_otlp_container_tags_v2",
             ApmFeature::DisableOtelScopeConvention => "disable_otel_scope_convention",
             ApmFeature::TooManyRequests => "429",
             ApmFeature::DisableConvertTraces => "disable-convert-traces",
@@ -80,6 +91,8 @@ impl ApmFeature {
             ApmFeature::TableNames => "table_names",
             ApmFeature::QuantizeSqlTables => "quantize_sql_tables",
             ApmFeature::ReplaceSqlDigits => "replace_sql_digits",
+            ApmFeature::DisableCidStats => "disable_cid_stats",
+            ApmFeature::DisableProcessStats => "disable_process_stats",
             ApmFeature::KeepSqlAlias => "keep_sql_alias",
             ApmFeature::DollarQuotedFunc => "dollar_quoted_func",
             ApmFeature::Other(feature) => feature,
@@ -93,6 +106,7 @@ impl From<&str> for ApmFeature {
             "probabilistic_sampler_full_trace_id" => ApmFeature::ProbabilisticSamplerFullTraceId,
             "disable_operation_and_resource_name_logic_v2" => ApmFeature::DisableOperationAndResourceNameLogicV2,
             "disable_receive_resource_spans_v2" => ApmFeature::DisableReceiveResourceSpansV2,
+            "disable_otlp_container_tags_v2" => ApmFeature::DisableOtlpContainerTagsV2,
             "disable_otel_scope_convention" => ApmFeature::DisableOtelScopeConvention,
             "429" => ApmFeature::TooManyRequests,
             "disable-convert-traces" => ApmFeature::DisableConvertTraces,
@@ -101,6 +115,8 @@ impl From<&str> for ApmFeature {
             "table_names" => ApmFeature::TableNames,
             "quantize_sql_tables" => ApmFeature::QuantizeSqlTables,
             "replace_sql_digits" => ApmFeature::ReplaceSqlDigits,
+            "disable_cid_stats" => ApmFeature::DisableCidStats,
+            "disable_process_stats" => ApmFeature::DisableProcessStats,
             "keep_sql_alias" => ApmFeature::KeepSqlAlias,
             "dollar_quoted_func" => ApmFeature::DollarQuotedFunc,
             other => ApmFeature::Other(other.to_owned()),
@@ -743,6 +759,7 @@ mod tests {
                 "disable_receive_resource_spans_v2",
                 ApmFeature::DisableReceiveResourceSpansV2,
             ),
+            ("disable_otlp_container_tags_v2", ApmFeature::DisableOtlpContainerTagsV2),
             ("disable_otel_scope_convention", ApmFeature::DisableOtelScopeConvention),
             ("429", ApmFeature::TooManyRequests),
             ("disable-convert-traces", ApmFeature::DisableConvertTraces),
@@ -751,6 +768,8 @@ mod tests {
             ("table_names", ApmFeature::TableNames),
             ("quantize_sql_tables", ApmFeature::QuantizeSqlTables),
             ("replace_sql_digits", ApmFeature::ReplaceSqlDigits),
+            ("disable_cid_stats", ApmFeature::DisableCidStats),
+            ("disable_process_stats", ApmFeature::DisableProcessStats),
             ("keep_sql_alias", ApmFeature::KeepSqlAlias),
             ("dollar_quoted_func", ApmFeature::DollarQuotedFunc),
         ] {
@@ -781,6 +800,7 @@ mod tests {
             ApmFeature::ProbabilisticSamplerFullTraceId,
             ApmFeature::DisableOperationAndResourceNameLogicV2,
             ApmFeature::DisableReceiveResourceSpansV2,
+            ApmFeature::DisableOtlpContainerTagsV2,
             ApmFeature::DisableOtelScopeConvention,
             ApmFeature::TooManyRequests,
             ApmFeature::DisableConvertTraces,
@@ -789,6 +809,8 @@ mod tests {
             ApmFeature::TableNames,
             ApmFeature::QuantizeSqlTables,
             ApmFeature::ReplaceSqlDigits,
+            ApmFeature::DisableCidStats,
+            ApmFeature::DisableProcessStats,
             ApmFeature::KeepSqlAlias,
             ApmFeature::DollarQuotedFunc,
             ApmFeature::Other("error_rare_sample_tracer_drop".to_owned()),

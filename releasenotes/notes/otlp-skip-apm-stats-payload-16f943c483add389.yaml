@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    The OTLP metrics receiver no longer sends a sum named ``dd.internal.stats.payload`` as a metric. As in the
+    Datadog Agent's OTLP ingest, such a sum is read as a payload of APM stats and discarded.
