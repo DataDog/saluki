@@ -1,0 +1,3 @@
+fixes:
+  - |
+    Fix OTTL integer arithmetic (addition, subtraction, multiplication, division, and unary negation) panicking on overflow, including ``i64::MIN / -1`` panicking in release builds, by returning an evaluation error instead.

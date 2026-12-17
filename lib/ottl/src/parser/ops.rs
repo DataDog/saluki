@@ -71,13 +71,14 @@ pub fn math_op(left: &Value, op: &MathOp, right: &Value) -> Result<Value> {
 
 #[inline]
 fn int_op(l: i64, r: i64, op: &MathOp) -> Result<Value> {
-    Ok(Value::Int(match op {
-        MathOp::Add => l + r,
-        MathOp::Sub => l - r,
-        MathOp::Mul => l * r,
+    let result = match op {
+        MathOp::Add => l.checked_add(r).ok_or("Integer overflow")?,
+        MathOp::Sub => l.checked_sub(r).ok_or("Integer overflow")?,
+        MathOp::Mul => l.checked_mul(r).ok_or("Integer overflow")?,
         MathOp::Div if r == 0 => return Err("Division by zero".into()),
-        MathOp::Div => l / r,
-    }))
+        MathOp::Div => l.checked_div(r).ok_or("Integer overflow")?,
+    };
+    Ok(Value::Int(result))
 }
 
 #[inline]
@@ -105,13 +106,14 @@ pub fn try_math_op(left: &Value, op: &MathOp, right: &Value) -> Option<Value> {
 
 #[inline]
 fn try_int_op(l: i64, r: i64, op: &MathOp) -> Option<Value> {
-    Some(Value::Int(match op {
-        MathOp::Add => l + r,
-        MathOp::Sub => l - r,
-        MathOp::Mul => l * r,
+    let result = match op {
+        MathOp::Add => l.checked_add(r)?,
+        MathOp::Sub => l.checked_sub(r)?,
+        MathOp::Mul => l.checked_mul(r)?,
         MathOp::Div if r == 0 => return None,
-        MathOp::Div => l / r,
-    }))
+        MathOp::Div => l.checked_div(r)?,
+    };
+    Some(Value::Int(result))
 }
 
 #[inline]
