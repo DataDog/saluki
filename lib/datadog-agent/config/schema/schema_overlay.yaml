@@ -2160,26 +2160,6 @@ inventory:
     pipelines: [cross_cutting]
     description: "Forwarder HTTP request timeout"
 
-  heroku_dyno:
-    support: none
-    severity: high
-    planned: false
-    pipelines: [cross_cutting]
-    description: "Heroku dyno telemetry mode"
-    documentation: |
-      The `heroku_dyno` setting affects the core Agent's self-telemetry heartbeat. It changes the Agent
-      flavor used by the core Agent aggregator so the running heartbeat is emitted as
-      `datadog.heroku_agent.running`.
-
-      ADP does not run in the supported Heroku Agent package path: the Heroku Agent package excludes the
-      `agent-data-plane` dependency, and the Heroku Datadog launch script starts the core Agent, trace Agent, and
-      optionally process Agent without launching an `agent-data-plane` process. ADP also does not emit the
-      core Agent's `datadog.<agentName>.running` series.
-
-      Because the affected heartbeat is core-Agent-owned and ADP is not part of the supported Heroku
-      deployment path, ADP does not implement `heroku_dyno`. See [#1753].
-    issue: "#1753"
-
   histogram_aggregates:
     support: full
     pipelines: [dogstatsd, checks, traces]
@@ -5703,6 +5683,7 @@ excluded:
   health_platform.persist_on_kubernetes: "ignored in initial audit 2026-04-23"
   health_platform.persist_remotely_on_kubernetes: "2026-11-05: ADP does not currently support the Health Platform."
   health_port: "ignored in initial audit 2026-04-23"
+  heroku_dyno: "2026-12-17: ADP does not currently support the Heroku Agent name. The setting changes the name in the Core Agent's own heartbeat and service check to `heroku_agent`. It has no effect on ADP."
   host_aliases: "ignored in initial audit 2026-04-23"
   hostname_drift_initial_delay: "ignored in initial audit 2026-04-23"
   hostname_drift_recurring_interval: "ignored in initial audit 2026-04-23"

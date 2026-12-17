@@ -1,0 +1,5 @@
+fixes:
+  - |
+    Agent Data Plane no longer refuses to start when ``heroku_dyno`` is set. This setting changes only the name in
+    the Datadog Agent's own heartbeat and service check, so it has no effect on Agent Data Plane. Agent Data Plane now
+    ignores it.

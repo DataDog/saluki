@@ -154,7 +154,6 @@ architecture is fundamentally different or the feature is platform-specific.
 | `enable_json_stream_shared_compressor_buffers`                                           | Pre-allocate shared compressor buffers             | ADP does not use a shared compressor buffer pool; Rust request builders own fixed-capacity scratch and compression buffers.                                                                                                                                               |
 | `entity_id`                                                                              | Agent pod entity ID                                | ADP internal DogStatsD telemetry uses OpenMetrics.                                                                                                                                                                                                                        |
 | `forwarder_requeue_buffer_size`                                                          | In-memory re-queue buffer size                     | See below                                                                                                                                                                                                                                                                 |
-| `heroku_dyno`                                                                            | Heroku dyno telemetry mode                         | See below                                                                                                                                                                                                                                                                 |
 | `logging_frequency`                                                                      | Transaction success log interval                   | The core agent uses `logging_frequency` to throttle repetitive successful transaction logs. ADP logs successful forwarder operations below the default `info` level, so there is no matching info-level success-log stream to throttle. This key is intentionally unused. |
 | `logs_config.delegated_auth.org_uuid`                                                    | Org UUID enabling delegated auth for logs key      | See below                                                                                                                                                                                                                                                                 |
 | `logs_config.delegated_auth.refresh_interval_mins`                                       | Delegated auth key refresh interval (minutes)      | See below                                                                                                                                                                                                                                                                 |
@@ -358,20 +357,6 @@ send failures that need to be retried and owns the retry queue, so ADP does not 
 worker-to-retry-manager communication. Those failures are re-enqueued into the low-priority retry queue, which
 is bounded by payload bytes via `forwarder_retry_queue_payloads_max_size` and optional disk persistence settings.
 See [#1755].
-
-### `heroku_dyno`
-
-The `heroku_dyno` setting affects the core Agent's self-telemetry heartbeat. It changes the Agent
-flavor used by the core Agent aggregator so the running heartbeat is emitted as
-`datadog.heroku_agent.running`.
-
-ADP does not run in the supported Heroku Agent package path: the Heroku Agent package excludes the
-`agent-data-plane` dependency, and the Heroku Datadog launch script starts the core Agent, trace Agent, and
-optionally process Agent without launching an `agent-data-plane` process. ADP also does not emit the
-core Agent's `datadog.<agentName>.running` series.
-
-Because the affected heartbeat is core-Agent-owned and ADP is not part of the supported Heroku
-deployment path, ADP does not implement `heroku_dyno`. See [#1753].
 
 ### `logs_config.delegated_auth.org_uuid`
 
@@ -2396,7 +2381,6 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#1682]: https://github.com/DataDog/saluki/issues/1682
 [#1687]: https://github.com/DataDog/saluki/issues/1687
 [#1749]: https://github.com/DataDog/saluki/issues/1749
-[#1753]: https://github.com/DataDog/saluki/issues/1753
 [#1754]: https://github.com/DataDog/saluki/issues/1754
 [#1755]: https://github.com/DataDog/saluki/issues/1755
 [#2079]: https://github.com/DataDog/saluki/issues/2079

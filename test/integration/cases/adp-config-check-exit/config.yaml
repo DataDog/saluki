@@ -1,14 +1,17 @@
 # Verify the config check exits ADP when a high-severity incompatible key has a non-default value.
 #
-# `heroku_dyno` is set to a non-default value. This key controls Heroku-specific
-# hostname behavior, which ADP doesn't implement.
+# `datadog.yaml` sets `otlp_config.receiver.protocols.http.tls.min_version`. ADP does not apply a minimum TLS version
+# to its OTLP receiver, so the key is incompatible with high severity while the OTLP pipeline is active.
 #
-# If `heroku_dyno` is implemented in the future, replace this key with another
-# high-severity incompatible key, or delete this test if no suitable key remains.
+# Every high-severity key is an OTLP receiver TLS key, and the Agent reads those keys only from `datadog.yaml`. A
+# `datadog.yaml` file is a name that only a Linux container or pod declares, so this case runs on Linux only.
+#
+# If ADP supports this key in the future, replace it with another high-severity incompatible key, or delete this test
+# if no suitable key remains.
 
 description: "Verify config check exits ADP on high-severity incompatible key"
 timeout: 120s
-subject_os: [linux, macos, windows]
+subject_os: [linux]
 
 participants:
   adp:
@@ -21,7 +24,9 @@ participants:
       DD_DATA_PLANE_STANDALONE_MODE: "false"
       DD_DATA_PLANE_USE_NEW_CONFIG_STREAM_ENDPOINT: "true"
       DD_DATA_PLANE_DOGSTATSD_ENABLED: "true"
-      DD_HEROKU_DYNO: "true" # Incompatible(High) - triggers error and exit
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+    files:
+      datadog.yaml: datadog.yaml # Incompatible(High) - triggers error and exit
 
 procedure:
   - step: log_contains
