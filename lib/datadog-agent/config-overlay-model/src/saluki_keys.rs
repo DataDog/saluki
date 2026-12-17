@@ -21,6 +21,22 @@ pub static SALUKI_KEYS: &[SalukiKey] = &[
         ),
     },
     SalukiKey {
+        yaml_path: "data_plane.forwarder.max_idle_connections_per_host",
+        description: "Maximum idle HTTP connections kept open to each intake host",
+        default: "",
+        documentation: Some(
+            "The Datadog intake forwarders keep up to this many idle HTTP connections open to each intake host, \
+             so that later requests can reuse them. `0` disables idle connection retention. This setting \
+             doesn't limit request concurrency or the total number of connections. \
+             `forwarder_max_concurrent_requests` multiplied by `forwarder_num_workers` limits request concurrency.
+
+\
+             When this setting isn't set, `forwarder_num_workers` sizes the pool, so the default is \
+             `forwarder_num_workers`, which defaults to `1`. When both are set, this setting sizes the pool, and \
+             `forwarder_num_workers` still multiplies request concurrency. Restart ADP to apply a change.",
+        ),
+    },
+    SalukiKey {
         yaml_path: "data_plane.experimental.apm.enabled",
         description: "Run the experimental APM proxy in front of the trace-agent",
         default: "false",

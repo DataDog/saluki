@@ -1100,9 +1100,18 @@ value sizes ADP's per-endpoint high-priority pending queue.
 
 ### `forwarder_num_workers`
 
-ADP uses `forwarder_max_concurrent_requests` to control endpoint concurrency.
-`forwarder_num_workers` is still read for HTTP connection pool sizing but no
-longer controls the maximum number of concurrent requests per endpoint.
+ADP creates no forwarder workers. As in the Agent, the request concurrency of
+each endpoint is `forwarder_max_concurrent_requests` multiplied by
+`forwarder_num_workers`.
+
+The HTTP connection pool differs. The Agent opens at most
+`forwarder_num_workers` connections to each intake host. ADP doesn't limit the
+number of connections, and keeps up to `forwarder_num_workers` idle connections
+open to each intake host.
+
+To size the idle connection pool without changing request concurrency, set
+`data_plane.forwarder.max_idle_connections_per_host`. When it's set, it takes
+precedence over `forwarder_num_workers` for the pool.
 
 ### `forwarder_stop_timeout`
 
@@ -1398,6 +1407,7 @@ The following settings are specific to ADP and have no equivalent in the core ag
 | `data_plane.experimental.apm.native_trace_intake`               | Serve the trace intake endpoints in ADP                           | false                 |
 | `data_plane.experimental.apm.proxy_destination`                 | HTTP or Unix socket URL of the relocated trace-agent              | http://127.0.0.1:8127 |
 | `data_plane.experimental.apm.resolved_bytes_per_payload_byte`   | Resolved string bytes allowed per v0.5 or v1.0 trace payload byte | 512                   |
+| `data_plane.forwarder.max_idle_connections_per_host`            | Maximum idle HTTP connections kept open to each intake host       |                       |
 | `dogstatsd_allow_context_heap_allocs`                           | Allow heap allocations for contexts                               | true                  |
 | `dogstatsd_autoscale_udp_listeners`                             | Bind multiple UDP sockets via SO_REUSEPORT                        | false                 |
 | `dogstatsd_buffer_count_max`                                    | Maximum receive buffer count                                      | 32768                 |
@@ -1427,6 +1437,12 @@ The following settings are specific to ADP and have no equivalent in the core ag
 ### `data_plane.checks.max_message_size`
 
 Set a positive number of bytes. The checks IPC server rejects gRPC messages larger than this limit. Increase the limit only if checks send larger payloads, which can increase memory use. Restart ADP to apply a change.
+
+### `data_plane.forwarder.max_idle_connections_per_host`
+
+The Datadog intake forwarders keep up to this many idle HTTP connections open to each intake host, so that later requests can reuse them. `0` disables idle connection retention. This setting doesn't limit request concurrency or the total number of connections. `forwarder_max_concurrent_requests` multiplied by `forwarder_num_workers` limits request concurrency.
+
+When this setting isn't set, `forwarder_num_workers` sizes the pool, so the default is `forwarder_num_workers`, which defaults to `1`. When both are set, this setting sizes the pool, and `forwarder_num_workers` still multiplies request concurrency. Restart ADP to apply a change.
 
 ### `data_plane.experimental.apm.*`
 

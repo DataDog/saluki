@@ -32,6 +32,23 @@ fn replacement_for(key: &str) -> Option<&'static str> {
         .find_map(|(deprecated, replacement)| (*deprecated == key).then_some(*replacement))
 }
 
+/// Partially supported keys, each with a setting that controls the behavior where ADP differs.
+///
+/// The check names that setting when it reports one of these keys. Each key here **MUST** have a
+/// partial-support entry in the schema overlay, and its documentation explains the difference.
+const PARTIAL_SUPPORT_ALTERNATIVES: &[(&str, &str)] = &[(
+    "forwarder_num_workers",
+    "data_plane.forwarder.max_idle_connections_per_host",
+)];
+
+/// Returns the setting that controls the behavior where the partially supported `key` differs, if
+/// the check knows it.
+fn partial_support_alternative_for(key: &str) -> Option<&'static str> {
+    PARTIAL_SUPPORT_ALTERNATIVES
+        .iter()
+        .find_map(|(partial, alternative)| (*partial == key).then_some(*alternative))
+}
+
 /// Returns the compatibility classifier, built once for the process.
 pub(crate) fn classifier() -> &'static ConfigClassifier {
     static CLASSIFIER: OnceLock<ConfigClassifier> = OnceLock::new();
@@ -55,9 +72,16 @@ impl ConfigurationSystem {
                 SupportLevel::Incompatible(Severity::Low) => {
                     debug!("Low-severity incompatible key detected. Proceeding.")
                 }
-                SupportLevel::Partial => {
-                    warn!(%key, "Partially supported configuration key. See documentation for details. Proceeding.")
-                }
+                SupportLevel::Partial => match partial_support_alternative_for(&key) {
+                    Some(alternative) => warn!(
+                        %key,
+                        alternative,
+                        "Partially supported configuration key. See documentation for details. Proceeding."
+                    ),
+                    None => {
+                        warn!(%key, "Partially supported configuration key. See documentation for details. Proceeding.")
+                    }
+                },
                 SupportLevel::Incompatible(Severity::Medium) => match replacement_for(&key) {
                     Some(replacement) => warn!(
                         %key,
@@ -394,6 +418,39 @@ mod tests {
             assert!(
                 !classifier().contains(replacement),
                 "{replacement} replaces {deprecated} but is itself unsupported"
+            );
+        }
+    }
+
+    #[test]
+    fn a_partially_supported_key_is_reported_with_its_alternative() {
+        let system = system_with(json!({ "forwarder_num_workers": 4 }));
+        let (result, events) =
+            super::log_capture::capture(|| system.check_compatibility(&pipelines(&[Pipeline::DogStatsD])));
+        result.expect("a partially supported key does not stop ADP");
+
+        let warnings: Vec<_> = events.iter().filter(|event| event.fields.contains_key("key")).collect();
+        assert_eq!(warnings.len(), 1);
+        let warning = warnings[0];
+        assert_eq!(warning.level, tracing::Level::WARN);
+        assert_eq!(warning.target, "agent_data_plane_config_system::compatibility");
+        assert_eq!(warning.fields["key"], "forwarder_num_workers");
+        assert_eq!(
+            warning.fields["alternative"],
+            "data_plane.forwarder.max_idle_connections_per_host"
+        );
+    }
+
+    #[test]
+    fn every_partial_support_alternative_names_a_partially_supported_key() {
+        for (partial, alternative) in super::PARTIAL_SUPPORT_ALTERNATIVES {
+            let classification = classifier()
+                .classify(partial, &Value::from(2))
+                .unwrap_or_else(|| panic!("{partial} has no classifier entry"));
+            assert_eq!(classification.support_level, SupportLevel::Partial, "{partial}");
+            assert!(
+                !classifier().contains(alternative),
+                "{alternative} is the alternative to {partial} but is itself classified as a Datadog key"
             );
         }
     }

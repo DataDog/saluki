@@ -507,10 +507,22 @@ pub struct Forwarder {
     /// HTTP protocol the forwarder negotiates with the intake.
     pub http_protocol: ForwarderHttpProtocol,
 
-    /// Maximum number of in-flight requests to the intake.
+    /// Maximum number of idle HTTP connections kept open to each intake host.
+    ///
+    /// `None` when nothing sets it.
+    /// [`effective_max_idle_connections_per_host`](Self::effective_max_idle_connections_per_host) then
+    /// uses [`num_workers`](Self::num_workers).
+    pub max_idle_connections_per_host: Option<usize>,
+
+    /// Maximum number of in-flight requests to the intake, per forwarder worker.
     pub max_concurrent_requests: usize,
 
-    /// Number of forwarder worker tasks.
+    /// Number of forwarder workers per endpoint, as the Datadog Agent configures them.
+    ///
+    /// ADP creates no worker tasks. It multiplies
+    /// [`max_concurrent_requests`](Self::max_concurrent_requests) by this value to get the request concurrency of an
+    /// endpoint. It also sizes the idle connection pool when
+    /// [`max_idle_connections_per_host`](Self::max_idle_connections_per_host) is not set.
     pub num_workers: usize,
 
     /// Age, in days, after which payloads queued on disk are discarded.
@@ -569,6 +581,14 @@ pub struct Forwarder {
 }
 
 impl Forwarder {
+    /// Returns the maximum number of idle HTTP connections kept open to each intake host.
+    ///
+    /// An explicit [`max_idle_connections_per_host`](Self::max_idle_connections_per_host) wins. Otherwise,
+    /// [`num_workers`](Self::num_workers) sizes the pool.
+    pub fn effective_max_idle_connections_per_host(&self) -> usize {
+        self.max_idle_connections_per_host.unwrap_or(self.num_workers)
+    }
+
     /// Returns the effective maximum size, in bytes, of the in-memory retry queue.
     ///
     /// An explicit [`retry_queue_payloads_max_size`](Self::retry_queue_payloads_max_size) wins, then
@@ -1172,6 +1192,41 @@ mod tests {
         };
 
         assert_eq!(u64::MAX, forwarder.effective_retry_queue_max_size_bytes());
+    }
+
+    #[test]
+    fn the_idle_connection_pool_falls_back_to_num_workers() {
+        // `num_workers` carries the Datadog schema default of 1 when nothing sets it, so the pool size is
+        // unchanged for deployments that set neither key.
+        let forwarder = Forwarder {
+            num_workers: 1,
+            ..Default::default()
+        };
+        assert_eq!(1, forwarder.effective_max_idle_connections_per_host());
+
+        let forwarder = Forwarder {
+            num_workers: 4,
+            ..Default::default()
+        };
+        assert_eq!(4, forwarder.effective_max_idle_connections_per_host());
+    }
+
+    #[test]
+    fn an_explicit_idle_connection_pool_size_wins_over_num_workers() {
+        let forwarder = Forwarder {
+            num_workers: 4,
+            max_idle_connections_per_host: Some(16),
+            ..Default::default()
+        };
+        assert_eq!(16, forwarder.effective_max_idle_connections_per_host());
+
+        // Zero disables idle connection retention, and it is a value an operator can mean.
+        let forwarder = Forwarder {
+            num_workers: 4,
+            max_idle_connections_per_host: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(0, forwarder.effective_max_idle_connections_per_host());
     }
 
     #[test]
