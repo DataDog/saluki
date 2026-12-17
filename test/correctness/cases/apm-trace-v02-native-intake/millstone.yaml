@@ -7,8 +7,7 @@ corpus:
   size: 100
   payload:
     datadog_traces:
-      transcode_to: json
-      v0.4:
+      v0.4_json:
         contexts:
           inclusive: { min: 10, max: 20 }
         spans_per_trace:

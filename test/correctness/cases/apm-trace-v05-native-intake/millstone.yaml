@@ -7,8 +7,7 @@ corpus:
   size: 100
   payload:
     datadog_traces:
-      transcode_to: v0.5
-      v0.4:
+      v0.5:
         contexts:
           inclusive: { min: 10, max: 20 }
         spans_per_trace:
@@ -35,3 +34,7 @@ corpus:
           inclusive: { min: 1, max: 32 }
         metric_key_length:
           inclusive: { min: 1, max: 32 }
+        # Draw tag keys, tag values and metric keys from fixed sets, so the v0.5 dictionary references repeated strings.
+        tag_key_cardinality: 20
+        tag_value_cardinality: 50
+        metric_key_cardinality: 10

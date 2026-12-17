@@ -3991,7 +3991,7 @@ dependencies = [
 [[package]]
 name = "lading-payload"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/lading?rev=7b3d3f78ec60ccab474565fc3fd8aa027d50d5c0#7b3d3f78ec60ccab474565fc3fd8aa027d50d5c0"
+source = "git+https://github.com/DataDog/lading?rev=769bdf9e32d62b6c51390a1bc47a687e1f0ef5ec#769bdf9e32d62b6c51390a1bc47a687e1f0ef5ec"
 dependencies = [
  "byte-unit",
  "bytes",
@@ -4433,9 +4433,6 @@ dependencies = [
  "lading-payload",
  "prost",
  "rand 0.10.4",
- "rmp",
- "rmp-serde",
- "rmpv",
  "saluki-common",
  "saluki-error",
  "serde",

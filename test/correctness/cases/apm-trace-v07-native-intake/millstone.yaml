@@ -7,31 +7,47 @@ corpus:
   size: 100
   payload:
     datadog_traces:
-      transcode_to: v0.7
-      v0.4:
-        contexts:
-          inclusive: { min: 10, max: 20 }
-        spans_per_trace:
+      v0.7:
+        tracers:
           inclusive: { min: 1, max: 10 }
-        tags_per_span:
-          inclusive: { min: 2, max: 5 }
-        metrics_per_span:
-          inclusive: { min: 0, max: 3 }
-        error_rate: 0.01
-        # Tracers always set a sampling priority. `1` (auto keep) also makes the trace-agent keep every trace on both
-        # sides, so all spans get compared.
-        priority_weights: { 1: 1 }
-        service_name_length:
-          inclusive: { min: 1, max: 32 }
-        operation_name_length:
-          inclusive: { min: 1, max: 32 }
-        resource_name_length:
-          inclusive: { min: 1, max: 32 }
-        span_type_length:
-          inclusive: { min: 1, max: 32 }
-        tag_key_length:
-          inclusive: { min: 1, max: 32 }
-        tag_value_length:
-          inclusive: { min: 1, max: 32 }
-        metric_key_length:
-          inclusive: { min: 1, max: 32 }
+        tags_per_payload:
+          inclusive: { min: 0, max: 4 }
+        tags_per_chunk:
+          inclusive: { min: 0, max: 2 }
+        # A dropped trace is sent only for its stats, so keep every chunk to compare all spans.
+        dropped_trace_rate: 0.0
+        meta_struct_per_span:
+          inclusive: { min: 0, max: 1 }
+        span_links_per_span:
+          inclusive: { min: 0, max: 1 }
+        span_events_per_span:
+          inclusive: { min: 0, max: 2 }
+        attributes_per_link_and_event:
+          inclusive: { min: 0, max: 4 }
+        traces:
+          contexts:
+            inclusive: { min: 10, max: 20 }
+          spans_per_trace:
+            inclusive: { min: 1, max: 10 }
+          tags_per_span:
+            inclusive: { min: 2, max: 5 }
+          metrics_per_span:
+            inclusive: { min: 0, max: 3 }
+          error_rate: 0.01
+          # Tracers always set a sampling priority. `1` (auto keep) also makes the trace-agent keep every trace on both
+          # sides, so all spans get compared.
+          priority_weights: { 1: 1 }
+          service_name_length:
+            inclusive: { min: 1, max: 32 }
+          operation_name_length:
+            inclusive: { min: 1, max: 32 }
+          resource_name_length:
+            inclusive: { min: 1, max: 32 }
+          span_type_length:
+            inclusive: { min: 1, max: 32 }
+          tag_key_length:
+            inclusive: { min: 1, max: 32 }
+          tag_value_length:
+            inclusive: { min: 1, max: 32 }
+          metric_key_length:
+            inclusive: { min: 1, max: 32 }
