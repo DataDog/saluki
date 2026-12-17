@@ -425,7 +425,7 @@ fn assert_multiset_eq(fused: &[(String, Metric)], interp: &[(String, Metric)]) -
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
 
-    /// Core untimestamped DogStatsD pipeline (`Mapper -> PrefixFilter -> [TimestampSplit] -> TagFilter -> Aggregate
+    /// Core non-timestamped DogStatsD pipeline (`Mapper -> PrefixFilter -> [TimestampSplit] -> TagFilter -> Aggregate
     /// -> PostAggFilter`) must never emit two separate points to `primary` with the same
     /// `(metric_name, tag_set, timestamp)` (which would cause a backend last-write-wins overwrite).
     #[test]
@@ -506,7 +506,7 @@ proptest! {
         }
     }
 
-    /// Finite untimestamped inputs through the full native pipeline must never emit non-finite values, zero
+    /// Finite non-timestamped inputs through the full native pipeline must never emit non-finite values, zero
     /// timestamps, or future timestamps beyond the flush cutoff, and routing/autoscaling targets must never emit
     /// metrics outside their configured allowlists.
     #[test]
@@ -584,7 +584,7 @@ proptest! {
         check_emitted(&final_emitted, final_t)?;
     }
 
-    /// `FusedMetricEngine` (which runs `optimize_plan`) must match `ReferenceInterpreter` (unoptimized) on every
+    /// `FusedMetricEngine` (which runs `optimize_plan`) must match `ReferenceInterpreter` (non-optimized) on every
     /// ingest, flush, and live `set_bindings` reload across randomized native pipeline configurations.
     #[test]
     fn invariant_fused_engine_matches_reference_interpreter(
