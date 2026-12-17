@@ -1,0 +1,6 @@
+fixes:
+  - |
+    On Windows, Agent Data Plane no longer crashes with heap corruption (``0xc0000374``) when a DogStatsD
+    client connects to the named pipe and disconnects right away. The crash came from a bug in the ``mio``
+    dependency, fixed in ``mio`` 1.2.4. It most often affected the short Agent Data Plane pre-flight run that
+    the Datadog Agent starts on Windows.

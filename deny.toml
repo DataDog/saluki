@@ -35,6 +35,10 @@ deny = [
   { crate = "aws-lc-fips-sys:>=0.15", reason = "expected to bundle the AWS-LC FIPS 5 branch, which has no certified release; see aws-lc-rs in Cargo.toml" },
   { crate = "chrono-tz", reason = "unmaintained (RUSTSEC-2026-0555); use saluki_common::time for time zones" },
   { crate = "chrono", wrappers = ["lading-payload"], reason = "unmaintained (RUSTSEC-2026-0543); use saluki_common::time" },
+  # mio is not a direct dependency. It comes in through tokio, which accepts any 1.x. Before 1.2.4, a Windows named-pipe
+  # read that fails right after it is submitted drops a reference twice, which frees the pipe's state twice. That crashes
+  # the DogStatsD named-pipe listener with heap corruption. This ban keeps the lockfile on the fix.
+  { crate = "mio:<1.2.4", reason = "Windows named-pipe double free, fixed in mio 1.2.4 (tokio-rs/mio#2014)" },
 ]
 
 [licenses]
