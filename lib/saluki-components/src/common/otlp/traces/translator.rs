@@ -915,7 +915,7 @@ mod tests {
     use super::*;
     use crate::common::datadog::get_tracer_hostname;
     use crate::common::otlp::origin::OtlpOriginTagResolver;
-    use crate::common::otlp::util::{extract_container_tags_from_attributes_map, SPLIT_ECS_CLUSTER_ARN};
+    use crate::common::otlp::util::extract_container_tags_from_attributes_map;
     use crate::common::otlp::{build_metrics, Metrics};
 
     /// Default maximum resource name length, in bytes.
@@ -2294,23 +2294,6 @@ mod tests {
             };
             container_tags_with_settings(settings, attributes)
         };
-
-        if !SPLIT_ECS_CLUSTER_ARN {
-            // An Agent before 7.88 keeps the full ARN on `ecs_cluster_name` and writes no `cluster_arn`.
-            assert_eq!(
-                container_tags(vec![cluster(ARN)]),
-                vec![format!("ecs_cluster_name:{ARN}")]
-            );
-            assert_eq!(
-                container_tags(vec![cluster(ARN), custom_arn()]),
-                vec!["cluster_arn:custom".to_string(), format!("ecs_cluster_name:{ARN}")]
-            );
-            assert_eq!(
-                legacy_container_tags(vec![cluster(ARN)]),
-                vec![format!("ecs_cluster_name:{ARN}")]
-            );
-            return;
-        }
 
         assert_eq!(container_tags(vec![cluster(ARN)]), split);
         assert_eq!(legacy_container_tags(vec![cluster(ARN)]), split);
