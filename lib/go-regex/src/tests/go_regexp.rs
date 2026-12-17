@@ -777,8 +777,8 @@ fn go_replace_all_and_example_tests() {
     assert_eq!(re2.replace_all("-ab-axxb-", "$1W"), "--xx-");
     assert_eq!(re2.replace_all("-ab-axxb-", "${1}W"), "-W-xxW-");
 
-    // ExampleRegexp_ExpandString from example_test.go is a unit test in `src/replace.rs`, because the replacement
-    // template type is private.
+    // ExampleRegexp_ExpandString from example_test.go is a unit test in `src/replace/tests.rs`, because the
+    // replacement template type is private.
 }
 
 struct SubexpCase {
