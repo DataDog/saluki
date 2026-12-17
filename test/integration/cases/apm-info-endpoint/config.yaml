@@ -12,11 +12,13 @@ participants:
       DD_DATA_PLANE_ENABLED: "true"
       DD_DATA_PLANE_EXPERIMENTAL_APM_ENABLED: "true"
       DD_APM_ENABLED: "true"
-      DD_APM_RECEIVER_ENABLED: "false"
       DD_APM_NON_LOCAL_TRAFFIC: "true"
       DD_APM_ENV: "info-test"
       DD_APM_FILTER_TAGS_REQUIRE: "team:apm"
       DD_APM_IGNORE_RESOURCES: 'GET /ping,"(GET|POST) /a,b"'
+    # The image's trace service pre-binds the APM port when APM is enabled, so keep it down.
+    with:
+      trace_agent: false
 
 procedure:
   - parallel:
@@ -24,7 +26,7 @@ procedure:
         on: adp
         process: adp
         duration: 10s
-      # Only the relay serves /info because the Core Agent does not bind its APM receiver.
+      # Only the relay serves /info because no trace service runs next to it.
       - step: http_check
         on: adp
         endpoint: apm_tcp

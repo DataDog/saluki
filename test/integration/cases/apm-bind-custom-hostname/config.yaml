@@ -18,9 +18,9 @@ participants:
       DD_DATA_PLANE_EXPERIMENTAL_APM_ENABLED: "true"
       DD_APM_NON_LOCAL_TRAFFIC: "false"
       DD_APM_ENABLED: "true"
-      # Disable the Core Agent's receiver so only the relay binds the APM port.
-      DD_APM_RECEIVER_ENABLED: "false"
+    # The image's trace service pre-binds the APM port when APM is enabled, so keep it down.
     with:
+      trace_agent: false
       own_ip: {hosts: [foo.local]}
 
 procedure:
