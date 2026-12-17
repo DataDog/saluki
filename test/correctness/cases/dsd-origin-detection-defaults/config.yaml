@@ -10,6 +10,8 @@ description: >-
 # Legacy origin detection never reads `|e:`, and the pod in `dd.internal.entity_id` wins over the container in `|c:`. So
 # `defaults.modern_client` keeps the same tags when client origin fields turn on. It shows only what a client that sends
 # every field gets with the defaults.
+# No probe shows that the legacy scheme is in use. With the other two settings off, `dd.internal.entity_id` is the only
+# origin each scheme reads, so unified origin detection gives the same tags.
 # Don't add an origin detection setting to this case. To test a setting that is not at its default, use another case.
 timeout: 8m
 subject_os: [linux]
