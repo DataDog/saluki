@@ -29,11 +29,45 @@ participants:
     files:
       millstone.yaml: {from: millstone.yaml, template: true}
     connect: {comparison_target: adp.dogstatsd_uds, baseline_target: agent.dogstatsd_uds}
+  # A few series with fixed names. The names of `load` are random, so a step cannot select its series.
+  probe:
+    type: millstone
+    files:
+      millstone.yaml: {from: probe.yaml, template: true}
+    connect: {comparison_target: adp.dogstatsd_uds, baseline_target: agent.dogstatsd_uds}
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
+  - {step: log_contains, on: probe, process: comparison, pattern: Millstone finished sending, timeout: 1m}
+  - {step: log_contains, on: probe, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   # Each intake holds the flush that follows its side's last aggregation bucket.
   - parallel:
       - {step: intake_settled, on: intake-adp, telemetry: dogstatsd, sender: adp, timeout: 2m}
       - {step: intake_settled, on: intake-agent, telemetry: dogstatsd, sender: agent, timeout: 2m}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  # A side that sends to the V2 intake sends the same series, so `compare` passes it. Only the path steps catch it.
+  - parallel:
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "dsdv1.series."}
+        sender: adp
+        path: /api/v1/series
+        timeout: 1m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "dsdv1.series."}
+        sender: agent
+        path: /api/v1/series
+        timeout: 1m
+  # `compare` reads each intake once, so it runs only after both intakes hold the probe series on the V1 path.
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    metrics:
+      # Each of the load's 3000 contexts gives at least one series. The count shows only that the load arrived.
+      min_series: 3000
+      series:
+        - {name: dsdv1.series.count, metric_type: rate}
+        - {name: dsdv1.series.gauge, metric_type: gauge, value: 2}

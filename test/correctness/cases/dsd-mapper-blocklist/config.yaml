@@ -38,4 +38,15 @@ procedure:
   - parallel:
       - {step: intake_settled, on: intake-adp, telemetry: dogstatsd, sender: adp, timeout: 2m}
       - {step: intake_settled, on: intake-agent, telemetry: dogstatsd, sender: agent, timeout: 2m}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    metrics:
+      # Only the mapper makes `mapper.blocklist.allowed`, so it shows that the mapper ran. The blocklist names the other
+      # mapped name, so it drops the series that the mapper made of `mapper.blocklist.raw`.
+      series:
+        - {name: mapper.blocklist.allowed, metric_type: rate}
+      absent:
+        - {name: mapper.blocklist.mapped}
+        - {name: mapper.blocklist.raw}

@@ -38,4 +38,17 @@ procedure:
   - parallel:
       - {step: intake_settled, on: intake-adp, telemetry: dogstatsd, sender: adp, timeout: 2m}
       - {step: intake_settled, on: intake-agent, telemetry: dogstatsd, sender: agent, timeout: 2m}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    metrics:
+      # The load sends each line 1000 times. A count of 1 gives a rate of 100 over the 10-second interval, and the
+      # sample rate of 0.5 doubles it.
+      series:
+        - {name: emptyfield.control, tags: ["env:prod"], metric_type: rate, value: 100}
+        - {name: emptyfield.before_tags, tags: ["env:prod"], metric_type: rate, value: 100}
+        - {name: emptyfield.before_rate_and_tags, tags: ["env:prod"], metric_type: rate, value: 200}
+        - {name: emptyfield.trailing, tags: ["env:prod"], metric_type: rate, value: 100}
+        - {name: emptyvalue.distribution, tags: ["env:prod"], metric_type: sketch}
+        - {name: emptyvalue.gauge, tags: ["env:prod"], metric_type: gauge, value: 4}

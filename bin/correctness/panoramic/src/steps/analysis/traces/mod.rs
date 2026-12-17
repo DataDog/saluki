@@ -174,7 +174,8 @@ impl TracesOptions {
     /// without a `name` or `resource` in `when`, or if an `absent` entry has a service that no `spans` entry has, or if
     /// a `max_*` limit is below its `min_*`, or if `otlp_direct_analysis_mode` skips the statistics comparison that an
     /// option or an entry's path applies to, or if a step that compares stats sets expectations or turns off
-    /// `require_ssi` and sets no `min_stats_groups`, an error is returned.
+    /// `require_ssi` and sets no `min_stats_groups`, or if a step in `otlp_direct_analysis_mode` sets none of
+    /// `min_traces`, `min_spans` and `spans`, an error is returned.
     pub fn validate(&self, otlp_direct_analysis_mode: bool) -> Result<(), String> {
         for (limit, max, min) in [
             ("traces", self.max_traces, self.min_traces),
@@ -218,6 +219,13 @@ impl TracesOptions {
                         key, compares_nothing
                     ));
                 }
+            }
+            if self.min_traces.is_none() && self.min_spans.is_none() && self.spans.is_empty() {
+                return Err(
+                    "'otlp_direct_analysis_mode' compares no stats and checks no Single Step Instrumentation \
+                     metadata, so 'traces' must set 'min_traces', 'min_spans' or 'spans'"
+                        .to_string(),
+                );
             }
         } else if self.min_stats_groups.is_none()
             && (self.require_ssi == Some(false)
