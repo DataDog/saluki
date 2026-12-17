@@ -1,0 +1,84 @@
+#!/bin/sh
+
+# Records who holds which TCP ports in ADP's network namespace, for the harness to keep when a case fails.
+#
+# ADP listens on fixed ports. When another socket already holds one of them, ADP's bind fails with "Address already
+# in use", and ADP exits. The logs don't say what held the port. This record does: it lists the namespace's TCP sockets
+# with their ports and states, and the processes that own them. It also shows the range of ports Linux gives outbound
+# connections, because an outbound connection that gets one of ADP's ports blocks it.
+#
+# Usage:
+#   sockets start               Write the first section, before ADP first starts. Does nothing if the record exists.
+#   sockets exit CODE SIGNAL    Add a section after ADP exits with an error.
+#
+# The record is $PANORAMIC_LOG_DIR/adp-sockets.txt. Without PANORAMIC_LOG_DIR, the script does nothing. The callers
+# ignore its exit status and limit it to 2 seconds, so it can't stop ADP from starting or restarting.
+
+[ -n "${PANORAMIC_LOG_DIR:-}" ] || exit 0
+record=$PANORAMIC_LOG_DIR/adp-sockets.txt
+case ${1-} in
+    start)
+        [ ! -e "$record" ] || exit 0
+        why='before ADP starts'
+        ;;
+    exit) why="after ADP exits with code $2, signal $3" ;;
+    *) exit 2 ;;
+esac
+
+# Everything below, errors included, goes to the record.
+exec >> "$record" 2>&1
+printf '=== %s, at %s\n' "$why" "$(date +%s.%N)"
+printf 'net.ipv4.ip_local_port_range: %s\n' "$(cat /proc/sys/net/ipv4/ip_local_port_range)"
+
+# Each line of /proc/net/tcp and /proc/net/tcp6 is one socket. Addresses are hex `address:port`, and the state is a hex
+# number. Print each socket's ports in decimal, its state by name, and its inode, which links it to its process below.
+for table in /proc/net/tcp /proc/net/tcp6; do
+    [ -r "$table" ] || continue
+    printf '\n%s: local port, remote port, state, inode, local address, remote address\n' "$table"
+    {
+        read -r _
+        while read -r _ local_addr remote_addr state _ _ _ _ _ inode _; do
+            case $state in
+                01) state=ESTABLISHED ;;
+                02) state=SYN_SENT ;;
+                03) state=SYN_RECV ;;
+                04) state=FIN_WAIT1 ;;
+                05) state=FIN_WAIT2 ;;
+                06) state=TIME_WAIT ;;
+                07) state=CLOSE ;;
+                08) state=CLOSE_WAIT ;;
+                09) state=LAST_ACK ;;
+                0A) state=LISTEN ;;
+                0B) state=CLOSING ;;
+                0C) state=NEW_SYN_RECV ;;
+                0D) state=BOUND_INACTIVE ;;
+            esac
+            printf '%s %s %s %s %s %s\n' \
+                "$((0x${local_addr##*:}))" "$((0x${remote_addr##*:}))" "$state" "$inode" "$local_addr" "$remote_addr"
+        done
+    } < "$table"
+done
+
+printf '\nProcesses: PID PPID [ socket inodes ] command line\n'
+# Print every process in this network namespace, with the inodes of the sockets it holds open and its command line.
+for dir in /proc/[0-9]*; do
+    # POSIX.1-2024 specifies -ef. The builtin avoids a fork for each PID on the node.
+    # shellcheck disable=SC3013
+    [ "$dir/ns/net" -ef /proc/self/ns/net ] || continue
+    read -r stat < "$dir/stat" || continue
+    # The parent PID follows the state after the process name, which can contain spaces and parentheses.
+    stat=${stat##*) }
+    ppid=${stat#* }
+    ppid=${ppid%% *}
+    # The directory has numeric names, and socket links have targets in the form socket:[inode].
+    # shellcheck disable=SC2012
+    inodes=$(ls -l "$dir/fd" | sed -n 's/.* -> socket:\[\([0-9][0-9]*\)\]$/\1/p' | tr '\n' ' ')
+    cmdline=$(tr '\000\n' '  ' < "$dir/cmdline")
+    printf '%s %s [ %s ] %s\n' "${dir##*/}" "$ppid" "${inodes% }" "$cmdline"
+done
+
+# `ss` prints the same sockets with process names, when the image has it.
+if command -v ss >/dev/null 2>&1; then
+    printf '\nss -tanp:\n'
+    ss -tanp || :
+fi

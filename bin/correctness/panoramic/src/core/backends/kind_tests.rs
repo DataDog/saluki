@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::container::LINUX;
 use super::pod::PodBackend;
-use crate::core::backends::Backends;
+use crate::core::backends::{Backends, LINUX_SYSCTLS};
 use crate::core::case::{self, CASE_FILE};
 use crate::core::deadline::{Budget, Deadline};
 use crate::core::ledger::{ResourceLedger, RECLAIM_TIME};
@@ -215,6 +215,15 @@ procedure: []
             .spec
             .expect("the pod should have a spec");
         assert_eq!(spec.service_account_name.as_deref(), Some("kubelet"));
+        let sysctls = spec
+            .security_context
+            .and_then(|context| context.sysctls)
+            .expect("the pod should set sysctls");
+        let sysctls: Vec<_> = sysctls
+            .iter()
+            .map(|sysctl| (sysctl.name.as_str(), sysctl.value.as_str()))
+            .collect();
+        assert_eq!(sysctls, LINUX_SYSCTLS);
         let env = spec.containers[0].env.clone().unwrap_or_default();
         let var = |name: &str| {
             env.iter()

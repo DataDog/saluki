@@ -14,12 +14,14 @@ use serde_json::{json, Value};
 
 use self::dogstatsd::{Capture, Replay, Stats};
 use super::datadog_agent::{
-    self, ListenAt, Listener, With, DATADOG_YAML, DATADOG_YAML_PATH, DOGSTATSD_FORWARD, EVERY_OS, IMAGE, INTAKE,
-    NOT_WINDOWS, SHARED_ENV_INTAKE,
+    self, ListenAt, Listener, With, ADP_SOCKETS_FILE, DATADOG_YAML, DATADOG_YAML_PATH, DOGSTATSD_FORWARD, EVERY_OS,
+    IMAGE, INTAKE, NOT_WINDOWS, SHARED_ENV_INTAKE,
 };
 use crate::core::handle::{Handle, HandleError};
 use crate::core::participant::{Enclosure, Os, ParticipantType, SpecContext};
-use crate::core::spec::{CommandSpec, Evidence, FileSource, FileSpec, ParticipantSpec, Program, Protocol, Wiring};
+use crate::core::spec::{
+    CollectFile, CommandSpec, Evidence, FileSource, FileSpec, Keep, ParticipantSpec, Program, Protocol, Wiring,
+};
 use crate::core::step::{Operation, Uses};
 use crate::core::template::Template;
 
@@ -170,6 +172,12 @@ impl ParticipantType for AgentAdp {
             Enclosure::WindowsContainer => return windows::spec(cx),
             Enclosure::LinuxContainer | Enclosure::KubernetesPod => {}
         }
+        let log_dir = cx
+            .realization
+            .enclosure
+            .facts()
+            .log_dir(cx.name)
+            .ok_or_else(|| format!("{} has no log directory for {}", cx.realization.enclosure, cx.name))?;
         let processes = vec![
             datadog_agent::supervised_process("adp", "data-plane", "adp.log")?,
             datadog_agent::supervised_process("agent", "agent", "agent.log")?,
@@ -182,6 +190,11 @@ impl ParticipantType for AgentAdp {
             image: Some(IMAGE.to_string()),
             // No command: the image's own entrypoint starts s6.
             files: datadog_agent::s6_overlay(&["data-plane", "agent"]),
+            collect: Some(vec![CollectFile {
+                path: format!("{log_dir}/{ADP_SOCKETS_FILE}"),
+                name: ADP_SOCKETS_FILE.to_string(),
+                keep: Keep::OnFailure,
+            }]),
             ready: BTreeMap::from([("dogstatsd_udp".to_string(), ready)]),
             processes: Some(processes),
             aliases: BTreeMap::from([(DATADOG_YAML, DATADOG_YAML_PATH)]),
@@ -430,5 +443,48 @@ impl Operation for ConfigSet {
             )));
         }
         Ok(json!({}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::core::case::CASE_FILE;
+
+    #[test]
+    fn a_linux_agent_adp_collects_its_socket_record_on_failure() {
+        for enclosure in [Enclosure::LinuxContainer, Enclosure::KubernetesPod] {
+            let config = format!(
+                r#"
+timeout: 1m
+subject_os: [linux]
+participants:
+  dut:
+    type: agent-adp
+    subject: true
+    realization: {{enclosure: {enclosure}}}
+    env: {{DD_API_KEY: "test-key"}}
+procedure: []
+"#
+            );
+            let suite = tempfile::tempdir().unwrap();
+            let dir = suite.path().join("case");
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join(CASE_FILE), config).unwrap();
+            let plans = crate::load_and_plan(&dir, &BTreeMap::new()).unwrap_or_else(|errors| {
+                panic!(
+                    "the case should plan on {enclosure}: {:?}",
+                    errors.iter().map(ToString::to_string).collect::<Vec<_>>()
+                )
+            });
+            let [record] = plans[&Os::Linux].participants["dut"].collect.as_slice() else {
+                panic!("dut should collect exactly one file on {enclosure}");
+            };
+            assert_eq!(record.path, "/airlock/dut/log/adp-sockets.txt");
+            assert_eq!(record.name, "adp-sockets.txt");
+            assert!(matches!(record.keep, Keep::OnFailure));
+        }
     }
 }
