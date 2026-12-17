@@ -3145,6 +3145,8 @@ mod tests {
 
     #[tokio::test]
     async fn the_idle_connection_pool_is_sized_by_max_idle_connections_per_host() {
+        init_tls_crypto_provider();
+
         // The concurrency multiplier differs from the pool size in each case, so a pool sized by the multiplier
         // fails the test.
         let cases = [
