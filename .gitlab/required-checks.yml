@@ -34,9 +34,9 @@ required-checks:
       artifacts: false
     - job: check-features-linux-amd64
       artifacts: false
-      optional: true
     - job: check-features-linux-arm64
       artifacts: false
+      optional: true
     - job: unit-tests-linux-amd64
       artifacts: false
       optional: true

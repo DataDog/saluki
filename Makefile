@@ -559,10 +559,7 @@ check-licenses: ## Check that the third-party license file is up to date
 .PHONY: check-features
 check-features: check-rust-build-tools cargo-install-cargo-hack
 check-features: ## Checks that all packages with feature flags can be built with different flag combinations
-	@echo "[*] Checking feature flag compatibility matrix..."
-	@cargo metadata --no-deps --format-version 1 | \
-	jq -r '.packages[] | select(.features | del(.default) | length > 0) | .name' | \
-	xargs -I {} -- cargo hack --feature-powerset --package {} check --tests --quiet
+	@./ci/tooling/check-features.sh
 
 .PHONY: check-aix-cross
 check-aix-cross: check-rust-build-tools ensure-rust-aix-nightly
