@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["DecodeError"],"fn":["decode_v01_json","decode_v04_json","decode_v04_payload","decode_v1_payload","first_span","resolve_process_tags","resolve_sdk_otlp_export"],"struct":["DecodedV1"]};
+window.SIDEBAR_ITEMS = {"enum":["DecodeError"],"fn":["decode_v01_json","decode_v04_json","decode_v04_payload","decode_v05_payload","decode_v07_payload","decode_v1_payload","first_span","resolve_process_tags","resolve_sdk_otlp_export"],"struct":["DecodedV1"]};
