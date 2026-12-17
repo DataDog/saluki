@@ -1,8 +1,8 @@
 # Telemetry name audit plan
 
-This document tracks adding checks to the panoramic suites that fail when Agent Data Plane (ADP) sends its own
-telemetry under a name that billing does not classify as a standard metric. Each pull request in the
-[stack](#stack) marks its own row as done. The last one moves the lasting guidance into
+This document tracks new checks for the panoramic suites. A check fails when Agent Data Plane (ADP) sends its own
+telemetry under a name that billing does not classify as a standard metric. Each pull request in the [stack](#stack)
+marks its own row as done. The last one moves the lasting guidance into
 [Panoramic cases](../panoramic.md) and [Testing](../testing.md), and deletes this file.
 
 ## Background
@@ -78,12 +78,18 @@ A new assertion in `bin/correctness/panoramic/src/steps/intake/`:
   rule: strict              # or: namespace
   allow: [app.legacy_name]  # optional: extra full names that the case accepts
   min_names: 1              # optional: fail when fewer names than this arrived from the sender
-  settle: 30s
+  select: {name_contains: [data_plane]}  # optional: check only the names that hold one of these substrings
+  observe: 20s
   timeout: 2m
 ```
 
 - The step reads `/metrics/dump_requests` and keeps the requests from `sender`.
-- It waits for `settle` with no new request from the sender, so that a late flush is in the result.
+- It observes the intake for a fixed `observe` window, and then reads the requests once. A new request does not start
+  the window again. ADP sends the liveness gauge every 15 seconds, so a wait for a quiet period would never end while
+  ADP runs. The default window, 20 seconds, holds at least one liveness interval and one flush. `intake_settled` uses a
+  quiet window for a different purpose and keeps every window shorter than 15 seconds for the same reason.
+- With `select`, the step checks only the names that hold one of the substrings. Use substrings that do not occur in
+  unrelated names: `data_plane`, or a delimited token such as `.adp.`, not a bare `adp`.
 - It fails on each name that the rule rejects. The message lists each rejected name once, with the sequence number of
   the first request that carried it. A failure keeps the requests that carried rejected names as a file of the intake,
   with the same header redaction as `intake_from`.
@@ -98,11 +104,14 @@ A new integration case, `test/integration/cases/adp-self-telemetry-names`:
 - One `agent-adp` participant and one `datadog-intake`. ADP has the DogStatsD, OTLP, and APM receivers on, so that
   each source that emits telemetry at startup runs.
 - No load. A `process_stable_for` step lets several flush intervals pass. The liveness gauge comes every 15 seconds.
-- `intake_has_metric` for `datadog.agent.data_plane.running`, so that the case cannot pass when ADP sends nothing.
-- `intake_metric_names` with `sender: adp` and `rule: strict`.
-- The telemetry that the Core Agent forwards for ADP arrives from the `agent` sender. A second
-  `intake_metric_names` step on the `agent` sender checks only the names that contain `data_plane` or `adp`: each one
-  must start with `datadog.agent.data_plane.`. The step needs a `select` for this, such as `select: {contains: [data_plane, adp]}`.
+- `intake_metric_names` with `sender: adp`, `rule: strict`, and `min_names: 1`, so that the case cannot pass when ADP
+  sends nothing.
+- `intake_has_metric` for `datadog.agent.data_plane.running`, after the name check. Panoramic does not run the steps
+  after a failed step. If this step came first, a build that sends the liveness gauge under a wrong name would fail it,
+  and the name check would never run.
+- The telemetry that the Core Agent forwards for ADP arrives from the `agent` sender. A second `intake_metric_names`
+  step on the `agent` sender has `select: {name_contains: [data_plane, .adp.]}`. Each name that it selects must start
+  with `datadog.agent.data_plane.`. The `.adp.` token catches the old `datadog.agent.adp.*` names.
 
 ### The automatic audit
 
@@ -119,15 +128,15 @@ procedure, in its own entry, so that it sees everything that the case made ADP s
 
   `telemetry_name_audit: {enabled: false, reason: <text>}` turns the audit off. Planning rejects `enabled: false`
   without a `reason`.
-- The audit gets its own budget, outside the case timeout, as observation after the procedure does. Otherwise a case
-  that uses its whole timeout fails on the audit.
+- The audit has its own time budget, outside the case timeout. This budget works like the observation period after
+  the procedure. Without it, a case that uses its whole timeout fails on the audit.
 - The audit does not run when the procedure did not pass. Its result is then `not_run`, like any later step.
 
 ## Stack
 
 | # | Pull request | Status |
 |---|---|---|
-| 1 | Add the `intake_metric_names` step, the module of approved prefixes, unit tests, and the step's section in `panoramic.md`. | To do |
+| 1 | Add the `intake_metric_names` step with `rule`, `allow`, `min_names`, `select`, and `observe`, the module of approved prefixes, unit tests, and the step's section in `panoramic.md`. | To do |
 | 2 | Add the idle case. Run it against a build from before [#3725](https://github.com/DataDog/saluki/pull/3725) (`41fdf5524e8^`) to show that it fails on `datadog.agent_data_plane.running`, and against `main` to show that it passes. Record the names that ADP sends when it is idle in this file. | To do |
 | 3 | Add the automatic audit to planning, with `telemetry_name_audit`. Run every case. Add `allow` entries, or fix ADP, for each case that fails. | To do |
 | 4 | Move the lasting guidance into `panoramic.md` and `testing.md`, link the audit from the comment on `is_internal_telemetry_name`, and delete this file. | To do |
