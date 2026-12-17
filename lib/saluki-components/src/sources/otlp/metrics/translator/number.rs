@@ -84,7 +84,7 @@ impl OtlpMetricsTranslator {
                 None | Some(MetricTypeOverride::Known(_)) => data_type,
             };
 
-            self.record_metric_event(&point_dims, value, ts, data_type, &mut events, context);
+            self.record_metric_event(&point_dims, value, ts, data_type, &mut events);
         }
         events
     }

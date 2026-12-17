@@ -41,9 +41,9 @@ impl OtlpMetricsTranslator {
 
                 if !should_drop_point && !is_skippable(val) {
                     if !is_first_point {
-                        self.record_metric_event(&count_dims, count_delta, ts, DataType::Count, &mut events, context);
+                        self.record_metric_event(&count_dims, count_delta, ts, DataType::Count, &mut events);
                     } else if i == 0 && self.should_consume_initial_value(start_ts, ts) {
-                        self.record_metric_event(&count_dims, val, ts, DataType::Count, &mut events, context);
+                        self.record_metric_event(&count_dims, val, ts, DataType::Count, &mut events);
                     }
                 }
             }
@@ -52,7 +52,7 @@ impl OtlpMetricsTranslator {
                 if !is_skippable(dp.sum) {
                     let (sum_delta, ok) = self.prev_pts.diff(&sum_dims, start_ts, ts, dp.sum, now);
                     if ok {
-                        self.record_metric_event(&sum_dims, sum_delta, ts, DataType::Count, &mut events, context);
+                        self.record_metric_event(&sum_dims, sum_delta, ts, DataType::Count, &mut events);
                     }
                 } else {
                     self.translator_metrics.dropped_invalid_value().increment(1);
@@ -68,14 +68,7 @@ impl OtlpMetricsTranslator {
                         continue;
                     }
                     let quantile_dims = base_quantile_dims.add_tags([format_quantile_tag(quantile.quantile)]);
-                    self.record_metric_event(
-                        &quantile_dims,
-                        quantile.value,
-                        ts,
-                        DataType::Gauge,
-                        &mut events,
-                        context,
-                    );
+                    self.record_metric_event(&quantile_dims, quantile.value, ts, DataType::Gauge, &mut events);
                 }
             }
         }

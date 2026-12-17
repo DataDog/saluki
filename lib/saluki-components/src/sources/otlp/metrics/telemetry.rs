@@ -13,6 +13,7 @@ pub struct OtlpMetricsTranslatorMetrics {
     dropped_histogram_conversion: Counter,
     dropped_invalid_value: Counter,
     dropped_apm_stats_payload: Counter,
+    dropped_context_resolve: Counter,
     processing_duration: Histogram,
 }
 
@@ -33,6 +34,8 @@ impl OtlpMetricsTranslatorMetrics {
                 .register_counter_with_tags("component_events_dropped_total", [("reason", "invalid_value")]),
             dropped_apm_stats_payload: builder
                 .register_counter_with_tags("component_events_dropped_total", [("reason", "apm_stats_payload")]),
+            dropped_context_resolve: builder
+                .register_counter_with_tags("component_events_dropped_total", [("reason", "context_resolve")]),
             processing_duration: builder.register_histogram("component_processing_duration_seconds"),
         }
     }
@@ -46,6 +49,7 @@ impl OtlpMetricsTranslatorMetrics {
             dropped_histogram_conversion: Counter::noop(),
             dropped_invalid_value: Counter::noop(),
             dropped_apm_stats_payload: Counter::noop(),
+            dropped_context_resolve: Counter::noop(),
             processing_duration: Histogram::noop(),
         }
     }
@@ -74,6 +78,12 @@ impl OtlpMetricsTranslatorMetrics {
     /// OTLP ingest does.
     pub fn dropped_apm_stats_payload(&self) -> &Counter {
         &self.dropped_apm_stats_payload
+    }
+
+    /// Returns the counter for events dropped because their context could not be resolved (the interner is full and
+    /// heap allocations are disallowed). One OTLP data point can produce several events, so it can count several drops.
+    pub fn dropped_context_resolve(&self) -> &Counter {
+        &self.dropped_context_resolve
     }
 
     /// Returns the histogram for OTLP metrics processing latency.

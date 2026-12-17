@@ -104,7 +104,8 @@ procedure:
       - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp."}, sender: adp, count: 2, settle: 5s, timeout: 2m}
       - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "datadog.otel.gateway"}, sender: adp, count: 2, settle: 5s, timeout: 2m}
   # The drop counters of the OTLP source are 0 after the two clean requests. The same scrape shows that the counters
-  # exist, so a missing endpoint or a renamed counter cannot pass as a zero. The error counters are 0 too.
+  # exist, so a missing endpoint or a renamed counter cannot pass as a zero. The error counters are 0 too. The received
+  # counter counts each data point once, so it reads 4 for the 2 points of each request.
   - parallel:
       - step: http_check
         on: adp
@@ -139,6 +140,20 @@ procedure:
         endpoint: api
         path: /metrics
         status: {equal: 200}
+        body: {contains: "data_plane__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"context_resolve\"} 0\n"}
+        timeout: 60s
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "data_plane__component_events_received_total{component_id=\"otlp_in\",component_type=\"source\",message_type=\"otlp_metrics\"} 4\n"}
+        timeout: 60s
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
         body: {contains: "data_plane__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"translate\"} 0\n"}
         timeout: 60s
       - step: http_check
@@ -149,10 +164,10 @@ procedure:
         body: {contains: "data_plane__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"bad_request\"} 0\n"}
         timeout: 60s
   # ADP, request 3: `drops`. NaN and infinity count `invalid_value` 2, the sum of unspecified temporality counts
-  # `unsupported_temporality` 5, the delta histogram of mismatched buckets counts `histogram_conversion` 1, and the
-  # APM stats payload counts `apm_stats_payload` 1, not `unsupported_temporality`. Only
-  # the drops change, and the error counters stay at 0 (#2091). The translator counts the drops after the receiver
-  # answers, and `/metrics` shows them about a second later, so each check polls.
+  # `unsupported_temporality` 5, and the delta histogram of mismatched buckets counts `histogram_conversion` 1.
+  # The APM stats payload counts `apm_stats_payload` 1, not `unsupported_temporality`. The error counters stay at 0
+  # (#2091). The received counter counts all 10 points of the request, including drops. The translator counts the
+  # points after the receiver answers, and `/metrics` shows them about a second later, so each check polls.
   - step: http_request
     on: adp
     endpoint: otlp_http
@@ -191,6 +206,13 @@ procedure:
         path: /metrics
         status: {equal: 200}
         body: {contains: "data_plane__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"apm_stats_payload\"} 1\n"}
+        timeout: 60s
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "data_plane__component_events_received_total{component_id=\"otlp_in\",component_type=\"source\",message_type=\"otlp_metrics\"} 14\n"}
         timeout: 60s
       - step: http_check
         on: adp
@@ -279,6 +301,13 @@ procedure:
         path: /metrics
         status: {equal: 200}
         body: {contains: "data_plane__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"apm_stats_payload\"} 1\n"}
+        timeout: 60s
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "data_plane__component_events_received_total{component_id=\"otlp_in\",component_type=\"source\",message_type=\"otlp_metrics\"} 15\n"}
         timeout: 60s
       - step: http_check
         on: adp

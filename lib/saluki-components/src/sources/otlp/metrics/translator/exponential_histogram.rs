@@ -105,24 +105,17 @@ impl OtlpMetricsTranslator {
             let max_dims = point_dims.with_suffix("max");
 
             if self.config.send_histogram_aggregations && hist_info.ok {
-                self.record_metric_event(
-                    &count_dims,
-                    hist_info.count as f64,
-                    ts,
-                    DataType::Count,
-                    &mut events,
-                    context,
-                );
+                self.record_metric_event(&count_dims, hist_info.count as f64, ts, DataType::Count, &mut events);
 
-                self.record_metric_event(&sum_dims, hist_info.sum, ts, DataType::Count, &mut events, context);
+                self.record_metric_event(&sum_dims, hist_info.sum, ts, DataType::Count, &mut events);
 
                 if delta {
                     if let Some(min) = dp.min {
-                        self.record_metric_event(&min_dims, min, ts, DataType::Gauge, &mut events, context);
+                        self.record_metric_event(&min_dims, min, ts, DataType::Gauge, &mut events);
                     }
 
                     if let Some(max) = dp.max {
-                        self.record_metric_event(&max_dims, max, ts, DataType::Gauge, &mut events, context);
+                        self.record_metric_event(&max_dims, max, ts, DataType::Gauge, &mut events);
                     }
                 }
             }
@@ -201,7 +194,7 @@ impl OtlpMetricsTranslator {
                 interval = infer_delta_interval(start_ts, ts);
             }
 
-            self.record_sketch_event(&point_dims, agent_sketch, ts, &mut events, context, interval);
+            self.record_sketch_event(&point_dims, agent_sketch, ts, &mut events, interval);
         }
         events
     }
