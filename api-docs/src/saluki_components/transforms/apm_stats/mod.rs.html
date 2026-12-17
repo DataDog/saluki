@@ -307,7 +307,7 @@
 <a href=#307 id=307 data-nosnippet>307</a>        })
 <a href=#308 id=308 data-nosnippet>308</a>    }
 <a href=#309 id=309 data-nosnippet>309</a>
-<a href=#310 id=310 data-nosnippet>310</a>    <span class="kw">fn </span>process_trace(<span class="kw-2">&amp;mut </span><span class="self">self</span>, trace: <span class="kw-2">&amp;</span>Trace) {
+<a href=#310 id=310 data-nosnippet>310</a>    <span class="kw">fn </span>process_trace(<span class="kw-2">&amp;mut </span><span class="self">self</span>, trace: <span class="kw-2">&amp;</span>Trace, now: u64) {
 <a href=#311 id=311 data-nosnippet>311</a>        <span class="comment">// The client already sent stats for this payload.
 <a href=#312 id=312 data-nosnippet>312</a>        </span><span class="kw">if </span>trace.payload.receiver().client_computed_stats {
 <a href=#313 id=313 data-nosnippet>313</a>            <span class="kw">return</span>;
@@ -345,385 +345,385 @@
 <a href=#345 id=345 data-nosnippet>345</a>        // backfills the chunk origin from the root, before it drops spans, for every trace that reaches the stats.
 <a href=#346 id=346 data-nosnippet>346</a>        </span><span class="kw">let </span>origin = trace.origin.as_ref();
 <a href=#347 id=347 data-nosnippet>347</a>
-<a href=#348 id=348 data-nosnippet>348</a>        <span class="kw">let </span>now = now_nanos();
-<a href=#349 id=349 data-nosnippet>349</a>        <span class="kw">for </span>span <span class="kw">in </span>trace.spans() {
-<a href=#350 id=350 data-nosnippet>350</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(stat_span) = <span class="self">self</span>.concentrator.new_stat_span_from_span(span, trace.ingest_info()) {
-<a href=#351 id=351 data-nosnippet>351</a>                <span class="self">self</span>.concentrator
-<a href=#352 id=352 data-nosnippet>352</a>                    .add_span(<span class="kw-2">&amp;</span>stat_span, trace_weight, <span class="kw-2">&amp;</span>payload_key, <span class="kw-2">&amp;</span>infra_tags, origin, now);
-<a href=#353 id=353 data-nosnippet>353</a>            }
-<a href=#354 id=354 data-nosnippet>354</a>        }
-<a href=#355 id=355 data-nosnippet>355</a>    }
-<a href=#356 id=356 data-nosnippet>356</a>
-<a href=#357 id=357 data-nosnippet>357</a>    <span class="doccomment">/// Clears the container ID and the process tags that the `disable_cid_stats` and `disable_process_stats` features
-<a href=#358 id=358 data-nosnippet>358</a>    /// turn off.
-<a href=#359 id=359 data-nosnippet>359</a>    ///
-<a href=#360 id=360 data-nosnippet>360</a>    /// This runs on the payload key as well, so traces that differ only in a cleared dimension share a payload. The
-<a href=#361 id=361 data-nosnippet>361</a>    /// container tags stay: stats keep the tags of a container by its ID, so without an ID they go nowhere.
-<a href=#362 id=362 data-nosnippet>362</a>    </span><span class="kw">fn </span>apply_disabled_stats_dimensions(<span class="kw-2">&amp;</span><span class="self">self</span>, infra_tags: <span class="kw-2">&amp;mut </span>InfraTags, payload_key: <span class="kw-2">&amp;mut </span>PayloadAggregationKey) {
-<a href=#363 id=363 data-nosnippet>363</a>        <span class="kw">if </span><span class="self">self</span>.disable_cid_stats {
-<a href=#364 id=364 data-nosnippet>364</a>            infra_tags.container_id = MetaString::empty();
-<a href=#365 id=365 data-nosnippet>365</a>            payload_key.container_id = MetaString::empty();
-<a href=#366 id=366 data-nosnippet>366</a>        }
-<a href=#367 id=367 data-nosnippet>367</a>        <span class="kw">if </span><span class="self">self</span>.disable_process_stats {
-<a href=#368 id=368 data-nosnippet>368</a>            infra_tags.process_tags_hash = <span class="number">0</span>;
-<a href=#369 id=369 data-nosnippet>369</a>            infra_tags.process_tags = MetaString::empty();
-<a href=#370 id=370 data-nosnippet>370</a>            payload_key.process_tags_hash = <span class="number">0</span>;
-<a href=#371 id=371 data-nosnippet>371</a>        }
-<a href=#372 id=372 data-nosnippet>372</a>    }
-<a href=#373 id=373 data-nosnippet>373</a>
-<a href=#374 id=374 data-nosnippet>374</a>    <span class="kw">fn </span>build_infra_tags(<span class="kw-2">&amp;</span><span class="self">self</span>, trace: <span class="kw-2">&amp;</span>Trace, process_tags: <span class="kw-2">&amp;</span>str) -&gt; InfraTags {
-<a href=#375 id=375 data-nosnippet>375</a>        <span class="kw">let </span>container_id = trace.payload.container_id.clone();
-<a href=#376 id=376 data-nosnippet>376</a>        <span class="kw">if </span>trace.payload.receiver().uses_legacy_otlp_container_tags {
-<a href=#377 id=377 data-nosnippet>377</a>            <span class="kw">return </span>InfraTags {
-<a href=#378 id=378 data-nosnippet>378</a>                buffered_container_tags_only: <span class="bool-val">true</span>,
-<a href=#379 id=379 data-nosnippet>379</a>                ..InfraTags::new(container_id, TagSet::default(), process_tags)
-<a href=#380 id=380 data-nosnippet>380</a>            };
-<a href=#381 id=381 data-nosnippet>381</a>        }
-<a href=#382 id=382 data-nosnippet>382</a>        <span class="kw">let </span><span class="kw-2">mut </span>container_tags = <span class="kw">if </span>container_id.is_empty() {
-<a href=#383 id=383 data-nosnippet>383</a>            TagSet::default()
-<a href=#384 id=384 data-nosnippet>384</a>        } <span class="kw">else </span>{
-<a href=#385 id=385 data-nosnippet>385</a>            <span class="kw">let </span><span class="kw-2">mut </span>tags = TagSet::default();
-<a href=#386 id=386 data-nosnippet>386</a>            extract_trace_container_tags(trace.payload.resolved_container_tags(), <span class="kw-2">&amp;</span>trace.attributes, <span class="kw-2">&amp;mut </span>tags);
-<a href=#387 id=387 data-nosnippet>387</a>            tags
-<a href=#388 id=388 data-nosnippet>388</a>        };
-<a href=#389 id=389 data-nosnippet>389</a>
-<a href=#390 id=390 data-nosnippet>390</a>        <span class="kw">if </span>!container_id.is_empty() {
-<a href=#391 id=391 data-nosnippet>391</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(workload_provider) = <span class="kw-2">&amp;</span><span class="self">self</span>.workload_provider {
-<a href=#392 id=392 data-nosnippet>392</a>                <span class="kw">let </span>entity_id = EntityId::Container(container_id.clone());
-<a href=#393 id=393 data-nosnippet>393</a>                <span class="kw">if let </span><span class="prelude-val">Some</span>(tags) = workload_provider.get_tags_for_entity(<span class="kw-2">&amp;</span>entity_id, OriginTagCardinality::Low) {
-<a href=#394 id=394 data-nosnippet>394</a>                    container_tags.merge_shared(<span class="kw-2">&amp;</span>tags);
-<a href=#395 id=395 data-nosnippet>395</a>                }
-<a href=#396 id=396 data-nosnippet>396</a>            }
-<a href=#397 id=397 data-nosnippet>397</a>        }
-<a href=#398 id=398 data-nosnippet>398</a>
-<a href=#399 id=399 data-nosnippet>399</a>        InfraTags::new(container_id, container_tags, process_tags)
-<a href=#400 id=400 data-nosnippet>400</a>    }
-<a href=#401 id=401 data-nosnippet>401</a>
-<a href=#402 id=402 data-nosnippet>402</a>    <span class="doccomment">/// Builds the payload aggregation key of a trace.
-<a href=#403 id=403 data-nosnippet>403</a>    ///
-<a href=#404 id=404 data-nosnippet>404</a>    /// `root_span` is the root span of the trace. `container_version` supplies the version data that the trace itself
-<a href=#405 id=405 data-nosnippet>405</a>    /// leaves empty.
-<a href=#406 id=406 data-nosnippet>406</a>    </span><span class="kw">fn </span>build_payload_key(
-<a href=#407 id=407 data-nosnippet>407</a>        <span class="kw-2">&amp;</span><span class="self">self</span>, trace: <span class="kw-2">&amp;</span>Trace, root_span: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Span&gt;, process_tags: <span class="kw-2">&amp;</span>str, container_version: ContainerVersionData&lt;<span class="lifetime">'_</span>&gt;,
-<a href=#408 id=408 data-nosnippet>408</a>    ) -&gt; PayloadAggregationKey {
-<a href=#409 id=409 data-nosnippet>409</a>        <span class="kw">let </span>payload_env = || {
-<a href=#410 id=410 data-nosnippet>410</a>            <span class="comment">// The trace encoder normalizes the payload's env, so stats do the same to keep both on one env.
-<a href=#411 id=411 data-nosnippet>411</a>            </span><span class="kw">let </span>payload_env = normalized_tag_value(<span class="kw-2">&amp;</span>trace.payload.env);
-<a href=#412 id=412 data-nosnippet>412</a>            <span class="kw">if </span>!payload_env.is_empty() {
-<a href=#413 id=413 data-nosnippet>413</a>                payload_env
-<a href=#414 id=414 data-nosnippet>414</a>            } <span class="kw">else </span>{
-<a href=#415 id=415 data-nosnippet>415</a>                <span class="self">self</span>.agent_env.clone()
-<a href=#416 id=416 data-nosnippet>416</a>            }
-<a href=#417 id=417 data-nosnippet>417</a>        };
-<a href=#418 id=418 data-nosnippet>418</a>        <span class="kw">let </span>env = <span class="kw">match </span>trace.ingest_info() {
-<a href=#419 id=419 data-nosnippet>419</a>            <span class="comment">// OTLP: env fallback order mirrors get_trace_env (Go agent pkg/trace/traceutil/trace.go:GetEnv):
-<a href=#420 id=420 data-nosnippet>420</a>            // root span attrs → all span attrs → trace.payload.env (ADP extension) → agent_env.
-<a href=#421 id=421 data-nosnippet>421</a>            </span>TraceIngestInfo::Otlp { .. } =&gt; root_span
-<a href=#422 id=422 data-nosnippet>422</a>                .and_then(|s| {
-<a href=#423 id=423 data-nosnippet>423</a>                    s.attributes
-<a href=#424 id=424 data-nosnippet>424</a>                        .get(<span class="string">"env"</span>)
-<a href=#425 id=425 data-nosnippet>425</a>                        .and_then(AttributeValue::as_string)
-<a href=#426 id=426 data-nosnippet>426</a>                        .filter(|s| !s.is_empty())
-<a href=#427 id=427 data-nosnippet>427</a>                })
-<a href=#428 id=428 data-nosnippet>428</a>                .cloned()
-<a href=#429 id=429 data-nosnippet>429</a>                .or_else(|| {
-<a href=#430 id=430 data-nosnippet>430</a>                    trace.spans().iter().find_map(|s| {
-<a href=#431 id=431 data-nosnippet>431</a>                        s.attributes
-<a href=#432 id=432 data-nosnippet>432</a>                            .get(<span class="string">"env"</span>)
-<a href=#433 id=433 data-nosnippet>433</a>                            .and_then(AttributeValue::as_string)
-<a href=#434 id=434 data-nosnippet>434</a>                            .filter(|s| !s.is_empty())
-<a href=#435 id=435 data-nosnippet>435</a>                            .cloned()
-<a href=#436 id=436 data-nosnippet>436</a>                    })
-<a href=#437 id=437 data-nosnippet>437</a>                })
-<a href=#438 id=438 data-nosnippet>438</a>                .unwrap_or_else(payload_env),
-<a href=#439 id=439 data-nosnippet>439</a>            <span class="comment">// Datadog traces use the (normalized) tracer payload env, else the agent env, as the trace-agent does.
-<a href=#440 id=440 data-nosnippet>440</a>            </span>TraceIngestInfo::Datadog =&gt; payload_env(),
-<a href=#441 id=441 data-nosnippet>441</a>        };
-<a href=#442 id=442 data-nosnippet>442</a>
-<a href=#443 id=443 data-nosnippet>443</a>        <span class="comment">// OTLP traces use the payload hostname, then the root span's `_dd.hostname`. Datadog traces use only the tracer
-<a href=#444 id=444 data-nosnippet>444</a>        // payload hostname, as the trace-agent does; the decoders promote a v0.x root `_dd.hostname` onto the payload.
-<a href=#445 id=445 data-nosnippet>445</a>        // Both fall back to the agent hostname.
-<a href=#446 id=446 data-nosnippet>446</a>        </span><span class="kw">let </span>tracer_hostname = <span class="kw">match </span>trace.ingest_info() {
-<a href=#447 id=447 data-nosnippet>447</a>            TraceIngestInfo::Otlp { .. } =&gt; get_tracer_hostname(trace),
-<a href=#448 id=448 data-nosnippet>448</a>            TraceIngestInfo::Datadog =&gt; <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>trace.payload.hostname).filter(|hostname| !hostname.is_empty()),
-<a href=#449 id=449 data-nosnippet>449</a>        };
-<a href=#450 id=450 data-nosnippet>450</a>        <span class="kw">let </span>hostname = tracer_hostname.cloned().unwrap_or_else(|| <span class="self">self</span>.agent_hostname.clone());
-<a href=#451 id=451 data-nosnippet>451</a>
-<a href=#452 id=452 data-nosnippet>452</a>        <span class="comment">// Datadog traces read the version, git commit SHA and language from the tracer payload alone, as
-<a href=#453 id=453 data-nosnippet>453</a>        // `processedTraceV1` does (agent.go): the `version` and `_dd.git.commit.sha` attributes a v0.x payload's spans
-<a href=#454 id=454 data-nosnippet>454</a>        // keep are ignored. The container's tags fill in what the payload leaves empty.
-<a href=#455 id=455 data-nosnippet>455</a>        </span><span class="kw">let </span>is_datadog = trace.ingest_info() == TraceIngestInfo::Datadog;
-<a href=#456 id=456 data-nosnippet>456</a>
-<a href=#457 id=457 data-nosnippet>457</a>        <span class="comment">// For OTLP traces, the root span's `version` attribute takes priority: it already prefers the span's version
-<a href=#458 id=458 data-nosnippet>458</a>        // over the resource's. The payload's version comes next, then the container's `version` tag.
-<a href=#459 id=459 data-nosnippet>459</a>        </span><span class="kw">let </span>version = root_span
-<a href=#460 id=460 data-nosnippet>460</a>            .filter(|<span class="kw">_</span>| !is_datadog)
-<a href=#461 id=461 data-nosnippet>461</a>            .and_then(|s| {
-<a href=#462 id=462 data-nosnippet>462</a>                s.attributes
-<a href=#463 id=463 data-nosnippet>463</a>                    .get(<span class="string">"version"</span>)
-<a href=#464 id=464 data-nosnippet>464</a>                    .and_then(AttributeValue::as_string)
-<a href=#465 id=465 data-nosnippet>465</a>                    .filter(|s| !s.is_empty())
-<a href=#466 id=466 data-nosnippet>466</a>            })
-<a href=#467 id=467 data-nosnippet>467</a>            .cloned()
-<a href=#468 id=468 data-nosnippet>468</a>            .unwrap_or_else(|| {
-<a href=#469 id=469 data-nosnippet>469</a>                <span class="kw">if </span>!trace.payload.app_version.is_empty() {
-<a href=#470 id=470 data-nosnippet>470</a>                    trace.payload.app_version.clone()
-<a href=#471 id=471 data-nosnippet>471</a>                } <span class="kw">else </span>{
-<a href=#472 id=472 data-nosnippet>472</a>                    MetaString::from(container_version.app_version)
-<a href=#473 id=473 data-nosnippet>473</a>                }
-<a href=#474 id=474 data-nosnippet>474</a>            });
-<a href=#475 id=475 data-nosnippet>475</a>
-<a href=#476 id=476 data-nosnippet>476</a>        <span class="kw">let </span>container_id = <span class="kw">if </span>!trace.payload.container_id.is_empty() {
-<a href=#477 id=477 data-nosnippet>477</a>            trace.payload.container_id.clone()
-<a href=#478 id=478 data-nosnippet>478</a>        } <span class="kw">else </span>{
-<a href=#479 id=479 data-nosnippet>479</a>            root_span
-<a href=#480 id=480 data-nosnippet>480</a>                .and_then(|s| s.attributes.get(<span class="string">"_dd.container_id"</span>).and_then(AttributeValue::as_string))
-<a href=#481 id=481 data-nosnippet>481</a>                .cloned()
-<a href=#482 id=482 data-nosnippet>482</a>                .unwrap_or_default()
-<a href=#483 id=483 data-nosnippet>483</a>        };
-<a href=#484 id=484 data-nosnippet>484</a>
-<a href=#485 id=485 data-nosnippet>485</a>        <span class="comment">// For OTLP traces, the commit SHA set on the tracer payload wins. Then the root span's applies, and then the first
-<a href=#486 id=486 data-nosnippet>486</a>        // other span's, as in `GetGitCommitShaFromTrace` (version.go). Datadog traces carry their tracer payload
-<a href=#487 id=487 data-nosnippet>487</a>        // attributes on the receiver metadata, and a payload SHA that's present wins even when empty, as in
-<a href=#488 id=488 data-nosnippet>488</a>        // `processedTraceV1` (agent.go). The container's tag comes last.
-<a href=#489 id=489 data-nosnippet>489</a>        </span><span class="kw">let </span>git_commit_sha = <span class="kw">if </span>is_datadog {
-<a href=#490 id=490 data-nosnippet>490</a>            trace
-<a href=#491 id=491 data-nosnippet>491</a>                .payload
-<a href=#492 id=492 data-nosnippet>492</a>                .receiver()
-<a href=#493 id=493 data-nosnippet>493</a>                .payload_attributes
-<a href=#494 id=494 data-nosnippet>494</a>                .iter()
-<a href=#495 id=495 data-nosnippet>495</a>                .find(|(key, <span class="kw">_</span>)| key == TAG_GIT_COMMIT_SHA)
-<a href=#496 id=496 data-nosnippet>496</a>                .and_then(|(<span class="kw">_</span>, value)| value.as_string())
-<a href=#497 id=497 data-nosnippet>497</a>        } <span class="kw">else </span>{
-<a href=#498 id=498 data-nosnippet>498</a>            trace
-<a href=#499 id=499 data-nosnippet>499</a>                .attributes
-<a href=#500 id=500 data-nosnippet>500</a>                .get(TAG_GIT_COMMIT_SHA)
-<a href=#501 id=501 data-nosnippet>501</a>                .and_then(AttributeValue::as_string)
-<a href=#502 id=502 data-nosnippet>502</a>                .filter(|s| !s.is_empty())
-<a href=#503 id=503 data-nosnippet>503</a>                .or_else(|| root_span.and_then(span_git_commit_sha))
-<a href=#504 id=504 data-nosnippet>504</a>                .or_else(|| trace.spans().iter().find_map(span_git_commit_sha))
-<a href=#505 id=505 data-nosnippet>505</a>        }
-<a href=#506 id=506 data-nosnippet>506</a>        .cloned()
-<a href=#507 id=507 data-nosnippet>507</a>        .unwrap_or_else(|| MetaString::from(container_version.git_commit_sha));
-<a href=#508 id=508 data-nosnippet>508</a>
-<a href=#509 id=509 data-nosnippet>509</a>        <span class="kw">let </span>image_tag = root_span
-<a href=#510 id=510 data-nosnippet>510</a>            .and_then(|s| {
-<a href=#511 id=511 data-nosnippet>511</a>                s.attributes
-<a href=#512 id=512 data-nosnippet>512</a>                    .get(<span class="string">"_dd.image_tag"</span>)
-<a href=#513 id=513 data-nosnippet>513</a>                    .and_then(AttributeValue::as_string)
-<a href=#514 id=514 data-nosnippet>514</a>                    .filter(|s| !s.is_empty())
-<a href=#515 id=515 data-nosnippet>515</a>            })
-<a href=#516 id=516 data-nosnippet>516</a>            .cloned()
-<a href=#517 id=517 data-nosnippet>517</a>            .unwrap_or_else(|| MetaString::from(container_version.image_tag));
-<a href=#518 id=518 data-nosnippet>518</a>
-<a href=#519 id=519 data-nosnippet>519</a>        <span class="kw">let </span>lang = <span class="kw">if </span>is_datadog || !trace.payload.language_name.is_empty() {
-<a href=#520 id=520 data-nosnippet>520</a>            trace.payload.language_name.clone()
-<a href=#521 id=521 data-nosnippet>521</a>        } <span class="kw">else </span>{
-<a href=#522 id=522 data-nosnippet>522</a>            root_span
-<a href=#523 id=523 data-nosnippet>523</a>                .and_then(|s| s.attributes.get(<span class="string">"language"</span>).and_then(AttributeValue::as_string))
-<a href=#524 id=524 data-nosnippet>524</a>                .cloned()
-<a href=#525 id=525 data-nosnippet>525</a>                .unwrap_or_default()
-<a href=#526 id=526 data-nosnippet>526</a>        };
-<a href=#527 id=527 data-nosnippet>527</a>
-<a href=#528 id=528 data-nosnippet>528</a>        <span class="comment">// The base service comes from the local root span alone, which is the root from before the sampler pruned
-<a href=#529 id=529 data-nosnippet>529</a>        // the trace when there is one, through the registry that peer tags use, so a remapped attribute counts. A trace
-<a href=#530 id=530 data-nosnippet>530</a>        // without one has an empty base service.
-<a href=#531 id=531 data-nosnippet>531</a>        </span><span class="kw">let </span>base_service = trace
-<a href=#532 id=532 data-nosnippet>532</a>            .original_root
-<a href=#533 id=533 data-nosnippet>533</a>            .as_deref()
-<a href=#534 id=534 data-nosnippet>534</a>            .or(root_span)
-<a href=#535 id=535 data-nosnippet>535</a>            .and_then(|root| {
-<a href=#536 id=536 data-nosnippet>536</a>                lookup_string(
-<a href=#537 id=537 data-nosnippet>537</a>                    <span class="self">self</span>.concentrator.registry_snapshot(),
-<a href=#538 id=538 data-nosnippet>538</a>                    <span class="kw-2">&amp;</span>DdSpanAccessor::new(root),
-<a href=#539 id=539 data-nosnippet>539</a>                    Concept::DdBaseService,
-<a href=#540 id=540 data-nosnippet>540</a>                )
-<a href=#541 id=541 data-nosnippet>541</a>            })
-<a href=#542 id=542 data-nosnippet>542</a>            .map(MetaString::from)
-<a href=#543 id=543 data-nosnippet>543</a>            .unwrap_or_default();
-<a href=#544 id=544 data-nosnippet>544</a>
-<a href=#545 id=545 data-nosnippet>545</a>        PayloadAggregationKey {
-<a href=#546 id=546 data-nosnippet>546</a>            env,
-<a href=#547 id=547 data-nosnippet>547</a>            hostname,
-<a href=#548 id=548 data-nosnippet>548</a>            version,
-<a href=#549 id=549 data-nosnippet>549</a>            container_id,
-<a href=#550 id=550 data-nosnippet>550</a>            git_commit_sha,
-<a href=#551 id=551 data-nosnippet>551</a>            image_tag,
-<a href=#552 id=552 data-nosnippet>552</a>            lang,
-<a href=#553 id=553 data-nosnippet>553</a>            process_tags_hash: process_tags_hash(process_tags),
-<a href=#554 id=554 data-nosnippet>554</a>            base_service,
-<a href=#555 id=555 data-nosnippet>555</a>        }
-<a href=#556 id=556 data-nosnippet>556</a>    }
-<a href=#557 id=557 data-nosnippet>557</a>}
-<a href=#558 id=558 data-nosnippet>558</a>
-<a href=#559 id=559 data-nosnippet>559</a><span class="doccomment">/// Splits stats payloads into multiple `TraceStats` events, each holding at most `max_entries_per_event` grouped
-<a href=#560 id=560 data-nosnippet>560</a>/// entries. Each event becomes one outer stats payload when it is encoded.
-<a href=#561 id=561 data-nosnippet>561</a>///
-<a href=#562 id=562 data-nosnippet>562</a>/// This happens in two steps:
-<a href=#563 id=563 data-nosnippet>563</a>///
-<a href=#564 id=564 data-nosnippet>564</a>/// 1. A client payload with more than `max_entries_per_event` entries is divided into
-<a href=#565 id=565 data-nosnippet>565</a>///    `ceil(entry_count / max_entries_per_event)` smaller client payloads, which is the fewest that can each stay
-<a href=#566 id=566 data-nosnippet>566</a>///    within the limit. Its entries are dealt out to them round-robin, so they end up evenly sized, and each one
-<a href=#567 id=567 data-nosnippet>567</a>///    keeps its entries in one bucket per time window.
-<a href=#568 id=568 data-nosnippet>568</a>/// 2. The client payloads are then packed into events in order, without being divided again. A new event is started
-<a href=#569 id=569 data-nosnippet>569</a>///    whenever the next client payload would push the current one past the limit.
-<a href=#570 id=570 data-nosnippet>570</a>///
-<a href=#571 id=571 data-nosnippet>571</a>/// If the stats need more than one event, every event is marked as part of a split flush.
-<a href=#572 id=572 data-nosnippet>572</a></span><span class="kw">fn </span>split_into_trace_stats(client_payloads: Vec&lt;ClientStatsPayload&gt;, max_entries_per_event: usize) -&gt; Vec&lt;TraceStats&gt; {
-<a href=#573 id=573 data-nosnippet>573</a>    <span class="kw">if </span>client_payloads.is_empty() {
-<a href=#574 id=574 data-nosnippet>574</a>        <span class="kw">return </span>Vec::new();
-<a href=#575 id=575 data-nosnippet>575</a>    }
-<a href=#576 id=576 data-nosnippet>576</a>
-<a href=#577 id=577 data-nosnippet>577</a>    <span class="comment">// If the total number of grouped stats entries is below the specified threshold, then we don't do any splitting or
-<a href=#578 id=578 data-nosnippet>578</a>    // collapsing or anything.
-<a href=#579 id=579 data-nosnippet>579</a>    </span><span class="kw">let </span>total_grouped_entries = client_payloads.iter().map(count_grouped_entries).sum::&lt;usize&gt;();
-<a href=#580 id=580 data-nosnippet>580</a>    <span class="kw">if </span>total_grouped_entries &lt;= max_entries_per_event {
-<a href=#581 id=581 data-nosnippet>581</a>        <span class="kw">return </span><span class="macro">vec!</span>[TraceStats::new(client_payloads)];
-<a href=#582 id=582 data-nosnippet>582</a>    }
-<a href=#583 id=583 data-nosnippet>583</a>
-<a href=#584 id=584 data-nosnippet>584</a>    <span class="comment">// The fewest events these entries can need. Whole client payloads are never divided while packing, so it can take
-<a href=#585 id=585 data-nosnippet>585</a>    // more.
-<a href=#586 id=586 data-nosnippet>586</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>finished_events = Vec::with_capacity(total_grouped_entries.div_ceil(max_entries_per_event));
-<a href=#587 id=587 data-nosnippet>587</a>    <span class="kw">let </span><span class="kw-2">mut </span>current_client_payloads = Vec::new();
-<a href=#588 id=588 data-nosnippet>588</a>    <span class="kw">let </span><span class="kw-2">mut </span>current_event_entries = <span class="number">0</span>;
-<a href=#589 id=589 data-nosnippet>589</a>
-<a href=#590 id=590 data-nosnippet>590</a>    <span class="comment">// Adds a client payload to the event being built, closing that event first if the payload would not fit.
-<a href=#591 id=591 data-nosnippet>591</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>add_to_event = |client_payload: ClientStatsPayload, entries: usize| {
-<a href=#592 id=592 data-nosnippet>592</a>        <span class="kw">if </span>!current_client_payloads.is_empty() &amp;&amp; current_event_entries + entries &gt; max_entries_per_event {
-<a href=#593 id=593 data-nosnippet>593</a>            finished_events.push(std::mem::take(<span class="kw-2">&amp;mut </span>current_client_payloads));
-<a href=#594 id=594 data-nosnippet>594</a>            current_event_entries = <span class="number">0</span>;
-<a href=#595 id=595 data-nosnippet>595</a>        }
-<a href=#596 id=596 data-nosnippet>596</a>        current_client_payloads.push(client_payload);
-<a href=#597 id=597 data-nosnippet>597</a>        current_event_entries += entries;
-<a href=#598 id=598 data-nosnippet>598</a>    };
-<a href=#599 id=599 data-nosnippet>599</a>
-<a href=#600 id=600 data-nosnippet>600</a>    <span class="kw">for </span>client_payload <span class="kw">in </span>client_payloads {
-<a href=#601 id=601 data-nosnippet>601</a>        <span class="kw">let </span>client_payload_entries = count_grouped_entries(<span class="kw-2">&amp;</span>client_payload);
-<a href=#602 id=602 data-nosnippet>602</a>        <span class="kw">if </span>client_payload_entries &lt;= max_entries_per_event {
-<a href=#603 id=603 data-nosnippet>603</a>            add_to_event(client_payload, client_payload_entries);
-<a href=#604 id=604 data-nosnippet>604</a>        } <span class="kw">else </span>{
-<a href=#605 id=605 data-nosnippet>605</a>            <span class="kw">for </span>split_payload <span class="kw">in </span>split_client_payload(client_payload, max_entries_per_event) {
-<a href=#606 id=606 data-nosnippet>606</a>                <span class="kw">let </span>split_payload_entries = count_grouped_entries(<span class="kw-2">&amp;</span>split_payload);
-<a href=#607 id=607 data-nosnippet>607</a>                add_to_event(split_payload, split_payload_entries);
-<a href=#608 id=608 data-nosnippet>608</a>            }
-<a href=#609 id=609 data-nosnippet>609</a>        }
-<a href=#610 id=610 data-nosnippet>610</a>    }
-<a href=#611 id=611 data-nosnippet>611</a>
-<a href=#612 id=612 data-nosnippet>612</a>    <span class="kw">if </span>!current_client_payloads.is_empty() {
-<a href=#613 id=613 data-nosnippet>613</a>        finished_events.push(current_client_payloads);
-<a href=#614 id=614 data-nosnippet>614</a>    }
-<a href=#615 id=615 data-nosnippet>615</a>
-<a href=#616 id=616 data-nosnippet>616</a>    <span class="kw">let </span>is_split = finished_events.len() &gt; <span class="number">1</span>;
-<a href=#617 id=617 data-nosnippet>617</a>    finished_events
-<a href=#618 id=618 data-nosnippet>618</a>        .into_iter()
-<a href=#619 id=619 data-nosnippet>619</a>        .map(|payloads| TraceStats::new(payloads).with_split_payload(is_split))
-<a href=#620 id=620 data-nosnippet>620</a>        .collect()
-<a href=#621 id=621 data-nosnippet>621</a>}
-<a href=#622 id=622 data-nosnippet>622</a>
-<a href=#623 id=623 data-nosnippet>623</a><span class="kw">fn </span>count_grouped_entries(client_payload: <span class="kw-2">&amp;</span>ClientStatsPayload) -&gt; usize {
-<a href=#624 id=624 data-nosnippet>624</a>    client_payload.stats().iter().map(|b| b.stats().len()).sum()
-<a href=#625 id=625 data-nosnippet>625</a>}
-<a href=#626 id=626 data-nosnippet>626</a>
-<a href=#627 id=627 data-nosnippet>627</a><span class="doccomment">/// Divides a client payload into `ceil(entry_count / max_entries)` client payloads, so that each holds at most
-<a href=#628 id=628 data-nosnippet>628</a>/// `max_entries` grouped entries.
-<a href=#629 id=629 data-nosnippet>629</a>///
-<a href=#630 id=630 data-nosnippet>630</a>/// Entries are dealt out round-robin, so the resulting payloads differ in size by at most one entry, and each one has
-<a href=#631 id=631 data-nosnippet>631</a>/// a single bucket per time window.
-<a href=#632 id=632 data-nosnippet>632</a></span><span class="kw">fn </span>split_client_payload(<span class="kw-2">mut </span>client_payload: ClientStatsPayload, max_entries: usize) -&gt; Vec&lt;ClientStatsPayload&gt; {
-<a href=#633 id=633 data-nosnippet>633</a>    <span class="kw">let </span>total_entries = count_grouped_entries(<span class="kw-2">&amp;</span>client_payload);
-<a href=#634 id=634 data-nosnippet>634</a>    <span class="kw">if </span>total_entries &lt;= max_entries {
-<a href=#635 id=635 data-nosnippet>635</a>        <span class="kw">return </span><span class="macro">vec!</span>[client_payload];
-<a href=#636 id=636 data-nosnippet>636</a>    }
-<a href=#637 id=637 data-nosnippet>637</a>
-<a href=#638 id=638 data-nosnippet>638</a>    <span class="kw">let </span>payload_count = total_entries.div_ceil(max_entries);
-<a href=#639 id=639 data-nosnippet>639</a>    <span class="kw">let </span><span class="kw-2">mut </span>payload_buckets: Vec&lt;Vec&lt;ClientStatsBucket&gt;&gt; = <span class="macro">vec!</span>[Vec::new(); payload_count];
-<a href=#640 id=640 data-nosnippet>640</a>
-<a href=#641 id=641 data-nosnippet>641</a>    <span class="kw">let </span><span class="kw-2">mut </span>next_entry = <span class="number">0</span>;
-<a href=#642 id=642 data-nosnippet>642</a>    <span class="kw">for </span><span class="kw-2">mut </span>source_bucket <span class="kw">in </span>client_payload.take_stats() {
-<a href=#643 id=643 data-nosnippet>643</a>        <span class="kw">let </span>entries = source_bucket.take_stats();
-<a href=#644 id=644 data-nosnippet>644</a>
-<a href=#645 id=645 data-nosnippet>645</a>        <span class="comment">// Each split payload gets `entries.len() / payload_count` of this bucket's entries, and the first
-<a href=#646 id=646 data-nosnippet>646</a>        // `entries.len() % payload_count` payloads in dealing order get one more, so a new bucket can be sized exactly.
-<a href=#647 id=647 data-nosnippet>647</a>        </span><span class="kw">let </span>base = entries.len() / payload_count;
-<a href=#648 id=648 data-nosnippet>648</a>        <span class="kw">let </span>extra = entries.len() % payload_count;
-<a href=#649 id=649 data-nosnippet>649</a>        <span class="kw">let </span>first_payload = next_entry % payload_count;
-<a href=#650 id=650 data-nosnippet>650</a>
-<a href=#651 id=651 data-nosnippet>651</a>        <span class="kw">for </span>entry <span class="kw">in </span>entries {
-<a href=#652 id=652 data-nosnippet>652</a>            <span class="kw">let </span>payload_index = next_entry % payload_count;
-<a href=#653 id=653 data-nosnippet>653</a>            <span class="kw">let </span>buckets = <span class="kw-2">&amp;mut </span>payload_buckets[payload_index];
-<a href=#654 id=654 data-nosnippet>654</a>            next_entry += <span class="number">1</span>;
-<a href=#655 id=655 data-nosnippet>655</a>
-<a href=#656 id=656 data-nosnippet>656</a>            <span class="comment">// The source bucket is now empty, so cloning it gives us a new bucket for the same time window.
-<a href=#657 id=657 data-nosnippet>657</a>            </span><span class="kw">let </span>bucket_index = <span class="kw">match </span>buckets
-<a href=#658 id=658 data-nosnippet>658</a>                .iter()
-<a href=#659 id=659 data-nosnippet>659</a>                .position(|b| b.start() == source_bucket.start() &amp;&amp; b.duration() == source_bucket.duration())
-<a href=#660 id=660 data-nosnippet>660</a>            {
-<a href=#661 id=661 data-nosnippet>661</a>                <span class="prelude-val">Some</span>(index) =&gt; index,
-<a href=#662 id=662 data-nosnippet>662</a>                <span class="prelude-val">None </span>=&gt; {
-<a href=#663 id=663 data-nosnippet>663</a>                    <span class="kw">let </span>dealing_order = (payload_index + payload_count - first_payload) % payload_count;
-<a href=#664 id=664 data-nosnippet>664</a>                    <span class="kw">let </span>capacity = base + usize::from(dealing_order &lt; extra);
-<a href=#665 id=665 data-nosnippet>665</a>                    buckets.push(source_bucket.clone().with_stats(Vec::with_capacity(capacity)));
-<a href=#666 id=666 data-nosnippet>666</a>                    buckets.len() - <span class="number">1
-<a href=#667 id=667 data-nosnippet>667</a>                </span>}
-<a href=#668 id=668 data-nosnippet>668</a>            };
-<a href=#669 id=669 data-nosnippet>669</a>            buckets[bucket_index].stats_mut().push(entry);
-<a href=#670 id=670 data-nosnippet>670</a>        }
-<a href=#671 id=671 data-nosnippet>671</a>    }
-<a href=#672 id=672 data-nosnippet>672</a>
-<a href=#673 id=673 data-nosnippet>673</a>    payload_buckets
-<a href=#674 id=674 data-nosnippet>674</a>        .into_iter()
-<a href=#675 id=675 data-nosnippet>675</a>        .map(|buckets| client_payload.clone().with_stats(buckets))
-<a href=#676 id=676 data-nosnippet>676</a>        .collect()
-<a href=#677 id=677 data-nosnippet>677</a>}
-<a href=#678 id=678 data-nosnippet>678</a>
-<a href=#679 id=679 data-nosnippet>679</a><span class="attr">#[async_trait]
-<a href=#680 id=680 data-nosnippet>680</a></span><span class="kw">impl </span>Transform <span class="kw">for </span>ApmStats {
-<a href=#681 id=681 data-nosnippet>681</a>    <span class="kw">async fn </span>run(<span class="kw-2">mut </span><span class="self">self</span>: Box&lt;<span class="self">Self</span>&gt;, <span class="kw-2">mut </span>context: TransformContext) -&gt; <span class="prelude-ty">Result</span>&lt;(), GenericError&gt; {
-<a href=#682 id=682 data-nosnippet>682</a>        <span class="kw">let </span><span class="kw-2">mut </span>health = context.take_health_handle();
-<a href=#683 id=683 data-nosnippet>683</a>
-<a href=#684 id=684 data-nosnippet>684</a>        <span class="kw">let </span><span class="kw-2">mut </span>flush_ticker = interval(<span class="self">self</span>.flush_interval);
-<a href=#685 id=685 data-nosnippet>685</a>        flush_ticker.tick().<span class="kw">await</span>;
-<a href=#686 id=686 data-nosnippet>686</a>
-<a href=#687 id=687 data-nosnippet>687</a>        <span class="comment">// Flushed payloads wait in the resolver for the tags of their container. It retries them on this ticker.
-<a href=#688 id=688 data-nosnippet>688</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>retry_ticker = interval(RETRY_INTERVAL);
-<a href=#689 id=689 data-nosnippet>689</a>        retry_ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
-<a href=#690 id=690 data-nosnippet>690</a>
-<a href=#691 id=691 data-nosnippet>691</a>        <span class="kw">let </span><span class="kw-2">mut </span>final_flush = <span class="bool-val">false</span>;
-<a href=#692 id=692 data-nosnippet>692</a>
-<a href=#693 id=693 data-nosnippet>693</a>        health.mark_ready();
-<a href=#694 id=694 data-nosnippet>694</a>        <span class="macro">debug!</span>(<span class="string">"APM Stats transform started."</span>);
-<a href=#695 id=695 data-nosnippet>695</a>
-<a href=#696 id=696 data-nosnippet>696</a>        <span class="kw">loop </span>{
-<a href=#697 id=697 data-nosnippet>697</a>            <span class="macro">select!</span> {
-<a href=#698 id=698 data-nosnippet>698</a>                <span class="kw">_ </span>= health.live() =&gt; <span class="kw">continue</span>,
-<a href=#699 id=699 data-nosnippet>699</a>
-<a href=#700 id=700 data-nosnippet>700</a>                <span class="kw">_ </span>= retry_ticker.tick() =&gt; {
-<a href=#701 id=701 data-nosnippet>701</a>                    <span class="kw">let </span>ready = <span class="self">self</span>.retry_held_stats();
-<a href=#702 id=702 data-nosnippet>702</a>                    dispatch_stats(<span class="kw-2">&amp;</span>context, <span class="self">self</span>.split_flushed_stats(ready)).<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#703 id=703 data-nosnippet>703</a>                },
-<a href=#704 id=704 data-nosnippet>704</a>
-<a href=#705 id=705 data-nosnippet>705</a>                <span class="kw">_ </span>= flush_ticker.tick() =&gt; {
-<a href=#706 id=706 data-nosnippet>706</a>                    <span class="kw">let </span>was_holding = <span class="self">self</span>.tag_resolver.has_pending();
-<a href=#707 id=707 data-nosnippet>707</a>                    <span class="kw">let </span>ready = <span class="self">self</span>.flush_stats(final_flush);
-<a href=#708 id=708 data-nosnippet>708</a>                    <span class="kw">if </span>!final_flush &amp;&amp; !was_holding &amp;&amp; <span class="self">self</span>.tag_resolver.has_pending() {
-<a href=#709 id=709 data-nosnippet>709</a>                        <span class="comment">// The first retry comes one interval after a payload started to wait.
-<a href=#710 id=710 data-nosnippet>710</a>                        </span>retry_ticker.reset();
-<a href=#711 id=711 data-nosnippet>711</a>                    }
-<a href=#712 id=712 data-nosnippet>712</a>                    dispatch_stats(<span class="kw-2">&amp;</span>context, <span class="self">self</span>.split_flushed_stats(ready)).<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#713 id=713 data-nosnippet>713</a>
-<a href=#714 id=714 data-nosnippet>714</a>                    <span class="kw">if </span>final_flush {
-<a href=#715 id=715 data-nosnippet>715</a>                        <span class="macro">debug!</span>(<span class="string">"Final APM stats flush complete."</span>);
-<a href=#716 id=716 data-nosnippet>716</a>                        <span class="kw">break</span>;
-<a href=#717 id=717 data-nosnippet>717</a>                    }
-<a href=#718 id=718 data-nosnippet>718</a>                },
-<a href=#719 id=719 data-nosnippet>719</a>
-<a href=#720 id=720 data-nosnippet>720</a>                maybe_events = context.events().next(), <span class="kw">if </span>!final_flush =&gt; {
-<a href=#721 id=721 data-nosnippet>721</a>                    <span class="kw">match </span>maybe_events {
-<a href=#722 id=722 data-nosnippet>722</a>                        <span class="prelude-val">Some</span>(events) =&gt; {
-<a href=#723 id=723 data-nosnippet>723</a>                            <span class="comment">// Use one peer tag key set for the whole buffer.
-<a href=#724 id=724 data-nosnippet>724</a>                            </span><span class="self">self</span>.concentrator.refresh_registry();
+<a href=#348 id=348 data-nosnippet>348</a>        <span class="kw">for </span>span <span class="kw">in </span>trace.spans() {
+<a href=#349 id=349 data-nosnippet>349</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(stat_span) = <span class="self">self</span>.concentrator.new_stat_span_from_span(span, trace.ingest_info()) {
+<a href=#350 id=350 data-nosnippet>350</a>                <span class="self">self</span>.concentrator
+<a href=#351 id=351 data-nosnippet>351</a>                    .add_span(<span class="kw-2">&amp;</span>stat_span, trace_weight, <span class="kw-2">&amp;</span>payload_key, <span class="kw-2">&amp;</span>infra_tags, origin, now);
+<a href=#352 id=352 data-nosnippet>352</a>            }
+<a href=#353 id=353 data-nosnippet>353</a>        }
+<a href=#354 id=354 data-nosnippet>354</a>    }
+<a href=#355 id=355 data-nosnippet>355</a>
+<a href=#356 id=356 data-nosnippet>356</a>    <span class="doccomment">/// Clears the container ID and the process tags that the `disable_cid_stats` and `disable_process_stats` features
+<a href=#357 id=357 data-nosnippet>357</a>    /// turn off.
+<a href=#358 id=358 data-nosnippet>358</a>    ///
+<a href=#359 id=359 data-nosnippet>359</a>    /// This runs on the payload key as well, so traces that differ only in a cleared dimension share a payload. The
+<a href=#360 id=360 data-nosnippet>360</a>    /// container tags stay: stats keep the tags of a container by its ID, so without an ID they go nowhere.
+<a href=#361 id=361 data-nosnippet>361</a>    </span><span class="kw">fn </span>apply_disabled_stats_dimensions(<span class="kw-2">&amp;</span><span class="self">self</span>, infra_tags: <span class="kw-2">&amp;mut </span>InfraTags, payload_key: <span class="kw-2">&amp;mut </span>PayloadAggregationKey) {
+<a href=#362 id=362 data-nosnippet>362</a>        <span class="kw">if </span><span class="self">self</span>.disable_cid_stats {
+<a href=#363 id=363 data-nosnippet>363</a>            infra_tags.container_id = MetaString::empty();
+<a href=#364 id=364 data-nosnippet>364</a>            payload_key.container_id = MetaString::empty();
+<a href=#365 id=365 data-nosnippet>365</a>        }
+<a href=#366 id=366 data-nosnippet>366</a>        <span class="kw">if </span><span class="self">self</span>.disable_process_stats {
+<a href=#367 id=367 data-nosnippet>367</a>            infra_tags.process_tags_hash = <span class="number">0</span>;
+<a href=#368 id=368 data-nosnippet>368</a>            infra_tags.process_tags = MetaString::empty();
+<a href=#369 id=369 data-nosnippet>369</a>            payload_key.process_tags_hash = <span class="number">0</span>;
+<a href=#370 id=370 data-nosnippet>370</a>        }
+<a href=#371 id=371 data-nosnippet>371</a>    }
+<a href=#372 id=372 data-nosnippet>372</a>
+<a href=#373 id=373 data-nosnippet>373</a>    <span class="kw">fn </span>build_infra_tags(<span class="kw-2">&amp;</span><span class="self">self</span>, trace: <span class="kw-2">&amp;</span>Trace, process_tags: <span class="kw-2">&amp;</span>str) -&gt; InfraTags {
+<a href=#374 id=374 data-nosnippet>374</a>        <span class="kw">let </span>container_id = trace.payload.container_id.clone();
+<a href=#375 id=375 data-nosnippet>375</a>        <span class="kw">if </span>trace.payload.receiver().uses_legacy_otlp_container_tags {
+<a href=#376 id=376 data-nosnippet>376</a>            <span class="kw">return </span>InfraTags {
+<a href=#377 id=377 data-nosnippet>377</a>                buffered_container_tags_only: <span class="bool-val">true</span>,
+<a href=#378 id=378 data-nosnippet>378</a>                ..InfraTags::new(container_id, TagSet::default(), process_tags)
+<a href=#379 id=379 data-nosnippet>379</a>            };
+<a href=#380 id=380 data-nosnippet>380</a>        }
+<a href=#381 id=381 data-nosnippet>381</a>        <span class="kw">let </span><span class="kw-2">mut </span>container_tags = <span class="kw">if </span>container_id.is_empty() {
+<a href=#382 id=382 data-nosnippet>382</a>            TagSet::default()
+<a href=#383 id=383 data-nosnippet>383</a>        } <span class="kw">else </span>{
+<a href=#384 id=384 data-nosnippet>384</a>            <span class="kw">let </span><span class="kw-2">mut </span>tags = TagSet::default();
+<a href=#385 id=385 data-nosnippet>385</a>            extract_trace_container_tags(trace.payload.resolved_container_tags(), <span class="kw-2">&amp;</span>trace.attributes, <span class="kw-2">&amp;mut </span>tags);
+<a href=#386 id=386 data-nosnippet>386</a>            tags
+<a href=#387 id=387 data-nosnippet>387</a>        };
+<a href=#388 id=388 data-nosnippet>388</a>
+<a href=#389 id=389 data-nosnippet>389</a>        <span class="kw">if </span>!container_id.is_empty() {
+<a href=#390 id=390 data-nosnippet>390</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(workload_provider) = <span class="kw-2">&amp;</span><span class="self">self</span>.workload_provider {
+<a href=#391 id=391 data-nosnippet>391</a>                <span class="kw">let </span>entity_id = EntityId::Container(container_id.clone());
+<a href=#392 id=392 data-nosnippet>392</a>                <span class="kw">if let </span><span class="prelude-val">Some</span>(tags) = workload_provider.get_tags_for_entity(<span class="kw-2">&amp;</span>entity_id, OriginTagCardinality::Low) {
+<a href=#393 id=393 data-nosnippet>393</a>                    container_tags.merge_shared(<span class="kw-2">&amp;</span>tags);
+<a href=#394 id=394 data-nosnippet>394</a>                }
+<a href=#395 id=395 data-nosnippet>395</a>            }
+<a href=#396 id=396 data-nosnippet>396</a>        }
+<a href=#397 id=397 data-nosnippet>397</a>
+<a href=#398 id=398 data-nosnippet>398</a>        InfraTags::new(container_id, container_tags, process_tags)
+<a href=#399 id=399 data-nosnippet>399</a>    }
+<a href=#400 id=400 data-nosnippet>400</a>
+<a href=#401 id=401 data-nosnippet>401</a>    <span class="doccomment">/// Builds the payload aggregation key of a trace.
+<a href=#402 id=402 data-nosnippet>402</a>    ///
+<a href=#403 id=403 data-nosnippet>403</a>    /// `root_span` is the root span of the trace. `container_version` supplies the version data that the trace itself
+<a href=#404 id=404 data-nosnippet>404</a>    /// leaves empty.
+<a href=#405 id=405 data-nosnippet>405</a>    </span><span class="kw">fn </span>build_payload_key(
+<a href=#406 id=406 data-nosnippet>406</a>        <span class="kw-2">&amp;</span><span class="self">self</span>, trace: <span class="kw-2">&amp;</span>Trace, root_span: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>Span&gt;, process_tags: <span class="kw-2">&amp;</span>str, container_version: ContainerVersionData&lt;<span class="lifetime">'_</span>&gt;,
+<a href=#407 id=407 data-nosnippet>407</a>    ) -&gt; PayloadAggregationKey {
+<a href=#408 id=408 data-nosnippet>408</a>        <span class="kw">let </span>payload_env = || {
+<a href=#409 id=409 data-nosnippet>409</a>            <span class="comment">// The trace encoder normalizes the payload's env, so stats do the same to keep both on one env.
+<a href=#410 id=410 data-nosnippet>410</a>            </span><span class="kw">let </span>payload_env = normalized_tag_value(<span class="kw-2">&amp;</span>trace.payload.env);
+<a href=#411 id=411 data-nosnippet>411</a>            <span class="kw">if </span>!payload_env.is_empty() {
+<a href=#412 id=412 data-nosnippet>412</a>                payload_env
+<a href=#413 id=413 data-nosnippet>413</a>            } <span class="kw">else </span>{
+<a href=#414 id=414 data-nosnippet>414</a>                <span class="self">self</span>.agent_env.clone()
+<a href=#415 id=415 data-nosnippet>415</a>            }
+<a href=#416 id=416 data-nosnippet>416</a>        };
+<a href=#417 id=417 data-nosnippet>417</a>        <span class="kw">let </span>env = <span class="kw">match </span>trace.ingest_info() {
+<a href=#418 id=418 data-nosnippet>418</a>            <span class="comment">// OTLP: env fallback order mirrors get_trace_env (Go agent pkg/trace/traceutil/trace.go:GetEnv):
+<a href=#419 id=419 data-nosnippet>419</a>            // root span attrs → all span attrs → trace.payload.env (ADP extension) → agent_env.
+<a href=#420 id=420 data-nosnippet>420</a>            </span>TraceIngestInfo::Otlp { .. } =&gt; root_span
+<a href=#421 id=421 data-nosnippet>421</a>                .and_then(|s| {
+<a href=#422 id=422 data-nosnippet>422</a>                    s.attributes
+<a href=#423 id=423 data-nosnippet>423</a>                        .get(<span class="string">"env"</span>)
+<a href=#424 id=424 data-nosnippet>424</a>                        .and_then(AttributeValue::as_string)
+<a href=#425 id=425 data-nosnippet>425</a>                        .filter(|s| !s.is_empty())
+<a href=#426 id=426 data-nosnippet>426</a>                })
+<a href=#427 id=427 data-nosnippet>427</a>                .cloned()
+<a href=#428 id=428 data-nosnippet>428</a>                .or_else(|| {
+<a href=#429 id=429 data-nosnippet>429</a>                    trace.spans().iter().find_map(|s| {
+<a href=#430 id=430 data-nosnippet>430</a>                        s.attributes
+<a href=#431 id=431 data-nosnippet>431</a>                            .get(<span class="string">"env"</span>)
+<a href=#432 id=432 data-nosnippet>432</a>                            .and_then(AttributeValue::as_string)
+<a href=#433 id=433 data-nosnippet>433</a>                            .filter(|s| !s.is_empty())
+<a href=#434 id=434 data-nosnippet>434</a>                            .cloned()
+<a href=#435 id=435 data-nosnippet>435</a>                    })
+<a href=#436 id=436 data-nosnippet>436</a>                })
+<a href=#437 id=437 data-nosnippet>437</a>                .unwrap_or_else(payload_env),
+<a href=#438 id=438 data-nosnippet>438</a>            <span class="comment">// Datadog traces use the (normalized) tracer payload env, else the agent env, as the trace-agent does.
+<a href=#439 id=439 data-nosnippet>439</a>            </span>TraceIngestInfo::Datadog =&gt; payload_env(),
+<a href=#440 id=440 data-nosnippet>440</a>        };
+<a href=#441 id=441 data-nosnippet>441</a>
+<a href=#442 id=442 data-nosnippet>442</a>        <span class="comment">// OTLP traces use the payload hostname, then the root span's `_dd.hostname`. Datadog traces use only the tracer
+<a href=#443 id=443 data-nosnippet>443</a>        // payload hostname, as the trace-agent does; the decoders promote a v0.x root `_dd.hostname` onto the payload.
+<a href=#444 id=444 data-nosnippet>444</a>        // Both fall back to the agent hostname.
+<a href=#445 id=445 data-nosnippet>445</a>        </span><span class="kw">let </span>tracer_hostname = <span class="kw">match </span>trace.ingest_info() {
+<a href=#446 id=446 data-nosnippet>446</a>            TraceIngestInfo::Otlp { .. } =&gt; get_tracer_hostname(trace),
+<a href=#447 id=447 data-nosnippet>447</a>            TraceIngestInfo::Datadog =&gt; <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>trace.payload.hostname).filter(|hostname| !hostname.is_empty()),
+<a href=#448 id=448 data-nosnippet>448</a>        };
+<a href=#449 id=449 data-nosnippet>449</a>        <span class="kw">let </span>hostname = tracer_hostname.cloned().unwrap_or_else(|| <span class="self">self</span>.agent_hostname.clone());
+<a href=#450 id=450 data-nosnippet>450</a>
+<a href=#451 id=451 data-nosnippet>451</a>        <span class="comment">// Datadog traces read the version, git commit SHA and language from the tracer payload alone, as the
+<a href=#452 id=452 data-nosnippet>452</a>        // trace-agent does: the `version` and `_dd.git.commit.sha` attributes a v0.x payload's spans
+<a href=#453 id=453 data-nosnippet>453</a>        // keep are ignored. The container's tags fill in what the payload leaves empty.
+<a href=#454 id=454 data-nosnippet>454</a>        </span><span class="kw">let </span>is_datadog = trace.ingest_info() == TraceIngestInfo::Datadog;
+<a href=#455 id=455 data-nosnippet>455</a>
+<a href=#456 id=456 data-nosnippet>456</a>        <span class="comment">// For OTLP traces, the root span's `version` attribute takes priority: it already prefers the span's version
+<a href=#457 id=457 data-nosnippet>457</a>        // over the resource's. The payload's version comes next, then the container's `version` tag.
+<a href=#458 id=458 data-nosnippet>458</a>        </span><span class="kw">let </span>version = root_span
+<a href=#459 id=459 data-nosnippet>459</a>            .filter(|<span class="kw">_</span>| !is_datadog)
+<a href=#460 id=460 data-nosnippet>460</a>            .and_then(|s| {
+<a href=#461 id=461 data-nosnippet>461</a>                s.attributes
+<a href=#462 id=462 data-nosnippet>462</a>                    .get(<span class="string">"version"</span>)
+<a href=#463 id=463 data-nosnippet>463</a>                    .and_then(AttributeValue::as_string)
+<a href=#464 id=464 data-nosnippet>464</a>                    .filter(|s| !s.is_empty())
+<a href=#465 id=465 data-nosnippet>465</a>            })
+<a href=#466 id=466 data-nosnippet>466</a>            .cloned()
+<a href=#467 id=467 data-nosnippet>467</a>            .unwrap_or_else(|| {
+<a href=#468 id=468 data-nosnippet>468</a>                <span class="kw">if </span>!trace.payload.app_version.is_empty() {
+<a href=#469 id=469 data-nosnippet>469</a>                    trace.payload.app_version.clone()
+<a href=#470 id=470 data-nosnippet>470</a>                } <span class="kw">else </span>{
+<a href=#471 id=471 data-nosnippet>471</a>                    MetaString::from(container_version.app_version)
+<a href=#472 id=472 data-nosnippet>472</a>                }
+<a href=#473 id=473 data-nosnippet>473</a>            });
+<a href=#474 id=474 data-nosnippet>474</a>
+<a href=#475 id=475 data-nosnippet>475</a>        <span class="kw">let </span>container_id = <span class="kw">if </span>!trace.payload.container_id.is_empty() {
+<a href=#476 id=476 data-nosnippet>476</a>            trace.payload.container_id.clone()
+<a href=#477 id=477 data-nosnippet>477</a>        } <span class="kw">else </span>{
+<a href=#478 id=478 data-nosnippet>478</a>            root_span
+<a href=#479 id=479 data-nosnippet>479</a>                .and_then(|s| s.attributes.get(<span class="string">"_dd.container_id"</span>).and_then(AttributeValue::as_string))
+<a href=#480 id=480 data-nosnippet>480</a>                .cloned()
+<a href=#481 id=481 data-nosnippet>481</a>                .unwrap_or_default()
+<a href=#482 id=482 data-nosnippet>482</a>        };
+<a href=#483 id=483 data-nosnippet>483</a>
+<a href=#484 id=484 data-nosnippet>484</a>        <span class="comment">// For OTLP traces, the commit SHA set on the tracer payload wins. Then the root span's applies, and then the first
+<a href=#485 id=485 data-nosnippet>485</a>        // other span's, as in `GetGitCommitShaFromTrace` (version.go). Datadog traces carry their tracer payload
+<a href=#486 id=486 data-nosnippet>486</a>        // attributes on the receiver metadata, and a payload SHA that's present wins even when empty, as in the
+<a href=#487 id=487 data-nosnippet>487</a>        // trace-agent. The container's tag comes last.
+<a href=#488 id=488 data-nosnippet>488</a>        </span><span class="kw">let </span>git_commit_sha = <span class="kw">if </span>is_datadog {
+<a href=#489 id=489 data-nosnippet>489</a>            trace
+<a href=#490 id=490 data-nosnippet>490</a>                .payload
+<a href=#491 id=491 data-nosnippet>491</a>                .receiver()
+<a href=#492 id=492 data-nosnippet>492</a>                .payload_attributes
+<a href=#493 id=493 data-nosnippet>493</a>                .iter()
+<a href=#494 id=494 data-nosnippet>494</a>                .find(|(key, <span class="kw">_</span>)| key == TAG_GIT_COMMIT_SHA)
+<a href=#495 id=495 data-nosnippet>495</a>                .and_then(|(<span class="kw">_</span>, value)| value.as_string())
+<a href=#496 id=496 data-nosnippet>496</a>        } <span class="kw">else </span>{
+<a href=#497 id=497 data-nosnippet>497</a>            trace
+<a href=#498 id=498 data-nosnippet>498</a>                .attributes
+<a href=#499 id=499 data-nosnippet>499</a>                .get(TAG_GIT_COMMIT_SHA)
+<a href=#500 id=500 data-nosnippet>500</a>                .and_then(AttributeValue::as_string)
+<a href=#501 id=501 data-nosnippet>501</a>                .filter(|s| !s.is_empty())
+<a href=#502 id=502 data-nosnippet>502</a>                .or_else(|| root_span.and_then(span_git_commit_sha))
+<a href=#503 id=503 data-nosnippet>503</a>                .or_else(|| trace.spans().iter().find_map(span_git_commit_sha))
+<a href=#504 id=504 data-nosnippet>504</a>        }
+<a href=#505 id=505 data-nosnippet>505</a>        .cloned()
+<a href=#506 id=506 data-nosnippet>506</a>        .unwrap_or_else(|| MetaString::from(container_version.git_commit_sha));
+<a href=#507 id=507 data-nosnippet>507</a>
+<a href=#508 id=508 data-nosnippet>508</a>        <span class="kw">let </span>image_tag = root_span
+<a href=#509 id=509 data-nosnippet>509</a>            .and_then(|s| {
+<a href=#510 id=510 data-nosnippet>510</a>                s.attributes
+<a href=#511 id=511 data-nosnippet>511</a>                    .get(<span class="string">"_dd.image_tag"</span>)
+<a href=#512 id=512 data-nosnippet>512</a>                    .and_then(AttributeValue::as_string)
+<a href=#513 id=513 data-nosnippet>513</a>                    .filter(|s| !s.is_empty())
+<a href=#514 id=514 data-nosnippet>514</a>            })
+<a href=#515 id=515 data-nosnippet>515</a>            .cloned()
+<a href=#516 id=516 data-nosnippet>516</a>            .unwrap_or_else(|| MetaString::from(container_version.image_tag));
+<a href=#517 id=517 data-nosnippet>517</a>
+<a href=#518 id=518 data-nosnippet>518</a>        <span class="kw">let </span>lang = <span class="kw">if </span>is_datadog || !trace.payload.language_name.is_empty() {
+<a href=#519 id=519 data-nosnippet>519</a>            trace.payload.language_name.clone()
+<a href=#520 id=520 data-nosnippet>520</a>        } <span class="kw">else </span>{
+<a href=#521 id=521 data-nosnippet>521</a>            root_span
+<a href=#522 id=522 data-nosnippet>522</a>                .and_then(|s| s.attributes.get(<span class="string">"language"</span>).and_then(AttributeValue::as_string))
+<a href=#523 id=523 data-nosnippet>523</a>                .cloned()
+<a href=#524 id=524 data-nosnippet>524</a>                .unwrap_or_default()
+<a href=#525 id=525 data-nosnippet>525</a>        };
+<a href=#526 id=526 data-nosnippet>526</a>
+<a href=#527 id=527 data-nosnippet>527</a>        <span class="comment">// The base service comes from the local root span alone, which is the root from before the sampler pruned
+<a href=#528 id=528 data-nosnippet>528</a>        // the trace when there is one, through the registry that peer tags use, so a remapped attribute counts. A trace
+<a href=#529 id=529 data-nosnippet>529</a>        // without one has an empty base service.
+<a href=#530 id=530 data-nosnippet>530</a>        </span><span class="kw">let </span>base_service = trace
+<a href=#531 id=531 data-nosnippet>531</a>            .original_root
+<a href=#532 id=532 data-nosnippet>532</a>            .as_deref()
+<a href=#533 id=533 data-nosnippet>533</a>            .or(root_span)
+<a href=#534 id=534 data-nosnippet>534</a>            .and_then(|root| {
+<a href=#535 id=535 data-nosnippet>535</a>                lookup_string(
+<a href=#536 id=536 data-nosnippet>536</a>                    <span class="self">self</span>.concentrator.registry_snapshot(),
+<a href=#537 id=537 data-nosnippet>537</a>                    <span class="kw-2">&amp;</span>DdSpanAccessor::new(root),
+<a href=#538 id=538 data-nosnippet>538</a>                    Concept::DdBaseService,
+<a href=#539 id=539 data-nosnippet>539</a>                )
+<a href=#540 id=540 data-nosnippet>540</a>            })
+<a href=#541 id=541 data-nosnippet>541</a>            .map(MetaString::from)
+<a href=#542 id=542 data-nosnippet>542</a>            .unwrap_or_default();
+<a href=#543 id=543 data-nosnippet>543</a>
+<a href=#544 id=544 data-nosnippet>544</a>        PayloadAggregationKey {
+<a href=#545 id=545 data-nosnippet>545</a>            env,
+<a href=#546 id=546 data-nosnippet>546</a>            hostname,
+<a href=#547 id=547 data-nosnippet>547</a>            version,
+<a href=#548 id=548 data-nosnippet>548</a>            container_id,
+<a href=#549 id=549 data-nosnippet>549</a>            git_commit_sha,
+<a href=#550 id=550 data-nosnippet>550</a>            image_tag,
+<a href=#551 id=551 data-nosnippet>551</a>            lang,
+<a href=#552 id=552 data-nosnippet>552</a>            process_tags_hash: process_tags_hash(process_tags),
+<a href=#553 id=553 data-nosnippet>553</a>            base_service,
+<a href=#554 id=554 data-nosnippet>554</a>        }
+<a href=#555 id=555 data-nosnippet>555</a>    }
+<a href=#556 id=556 data-nosnippet>556</a>}
+<a href=#557 id=557 data-nosnippet>557</a>
+<a href=#558 id=558 data-nosnippet>558</a><span class="doccomment">/// Splits stats payloads into multiple `TraceStats` events, each holding at most `max_entries_per_event` grouped
+<a href=#559 id=559 data-nosnippet>559</a>/// entries. Each event becomes one outer stats payload when it is encoded.
+<a href=#560 id=560 data-nosnippet>560</a>///
+<a href=#561 id=561 data-nosnippet>561</a>/// This happens in two steps:
+<a href=#562 id=562 data-nosnippet>562</a>///
+<a href=#563 id=563 data-nosnippet>563</a>/// 1. A client payload with more than `max_entries_per_event` entries is divided into
+<a href=#564 id=564 data-nosnippet>564</a>///    `ceil(entry_count / max_entries_per_event)` smaller client payloads, which is the fewest that can each stay
+<a href=#565 id=565 data-nosnippet>565</a>///    within the limit. Its entries are dealt out to them round-robin, so they end up evenly sized, and each one
+<a href=#566 id=566 data-nosnippet>566</a>///    keeps its entries in one bucket per time window.
+<a href=#567 id=567 data-nosnippet>567</a>/// 2. The client payloads are then packed into events in order, without being divided again. A new event is started
+<a href=#568 id=568 data-nosnippet>568</a>///    whenever the next client payload would push the current one past the limit.
+<a href=#569 id=569 data-nosnippet>569</a>///
+<a href=#570 id=570 data-nosnippet>570</a>/// If the stats need more than one event, every event is marked as part of a split flush.
+<a href=#571 id=571 data-nosnippet>571</a></span><span class="kw">fn </span>split_into_trace_stats(client_payloads: Vec&lt;ClientStatsPayload&gt;, max_entries_per_event: usize) -&gt; Vec&lt;TraceStats&gt; {
+<a href=#572 id=572 data-nosnippet>572</a>    <span class="kw">if </span>client_payloads.is_empty() {
+<a href=#573 id=573 data-nosnippet>573</a>        <span class="kw">return </span>Vec::new();
+<a href=#574 id=574 data-nosnippet>574</a>    }
+<a href=#575 id=575 data-nosnippet>575</a>
+<a href=#576 id=576 data-nosnippet>576</a>    <span class="comment">// If the total number of grouped stats entries is below the specified threshold, then we don't do any splitting or
+<a href=#577 id=577 data-nosnippet>577</a>    // collapsing or anything.
+<a href=#578 id=578 data-nosnippet>578</a>    </span><span class="kw">let </span>total_grouped_entries = client_payloads.iter().map(count_grouped_entries).sum::&lt;usize&gt;();
+<a href=#579 id=579 data-nosnippet>579</a>    <span class="kw">if </span>total_grouped_entries &lt;= max_entries_per_event {
+<a href=#580 id=580 data-nosnippet>580</a>        <span class="kw">return </span><span class="macro">vec!</span>[TraceStats::new(client_payloads)];
+<a href=#581 id=581 data-nosnippet>581</a>    }
+<a href=#582 id=582 data-nosnippet>582</a>
+<a href=#583 id=583 data-nosnippet>583</a>    <span class="comment">// The fewest events these entries can need. Whole client payloads are never divided while packing, so it can take
+<a href=#584 id=584 data-nosnippet>584</a>    // more.
+<a href=#585 id=585 data-nosnippet>585</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>finished_events = Vec::with_capacity(total_grouped_entries.div_ceil(max_entries_per_event));
+<a href=#586 id=586 data-nosnippet>586</a>    <span class="kw">let </span><span class="kw-2">mut </span>current_client_payloads = Vec::new();
+<a href=#587 id=587 data-nosnippet>587</a>    <span class="kw">let </span><span class="kw-2">mut </span>current_event_entries = <span class="number">0</span>;
+<a href=#588 id=588 data-nosnippet>588</a>
+<a href=#589 id=589 data-nosnippet>589</a>    <span class="comment">// Adds a client payload to the event being built, closing that event first if the payload would not fit.
+<a href=#590 id=590 data-nosnippet>590</a>    </span><span class="kw">let </span><span class="kw-2">mut </span>add_to_event = |client_payload: ClientStatsPayload, entries: usize| {
+<a href=#591 id=591 data-nosnippet>591</a>        <span class="kw">if </span>!current_client_payloads.is_empty() &amp;&amp; current_event_entries + entries &gt; max_entries_per_event {
+<a href=#592 id=592 data-nosnippet>592</a>            finished_events.push(std::mem::take(<span class="kw-2">&amp;mut </span>current_client_payloads));
+<a href=#593 id=593 data-nosnippet>593</a>            current_event_entries = <span class="number">0</span>;
+<a href=#594 id=594 data-nosnippet>594</a>        }
+<a href=#595 id=595 data-nosnippet>595</a>        current_client_payloads.push(client_payload);
+<a href=#596 id=596 data-nosnippet>596</a>        current_event_entries += entries;
+<a href=#597 id=597 data-nosnippet>597</a>    };
+<a href=#598 id=598 data-nosnippet>598</a>
+<a href=#599 id=599 data-nosnippet>599</a>    <span class="kw">for </span>client_payload <span class="kw">in </span>client_payloads {
+<a href=#600 id=600 data-nosnippet>600</a>        <span class="kw">let </span>client_payload_entries = count_grouped_entries(<span class="kw-2">&amp;</span>client_payload);
+<a href=#601 id=601 data-nosnippet>601</a>        <span class="kw">if </span>client_payload_entries &lt;= max_entries_per_event {
+<a href=#602 id=602 data-nosnippet>602</a>            add_to_event(client_payload, client_payload_entries);
+<a href=#603 id=603 data-nosnippet>603</a>        } <span class="kw">else </span>{
+<a href=#604 id=604 data-nosnippet>604</a>            <span class="kw">for </span>split_payload <span class="kw">in </span>split_client_payload(client_payload, max_entries_per_event) {
+<a href=#605 id=605 data-nosnippet>605</a>                <span class="kw">let </span>split_payload_entries = count_grouped_entries(<span class="kw-2">&amp;</span>split_payload);
+<a href=#606 id=606 data-nosnippet>606</a>                add_to_event(split_payload, split_payload_entries);
+<a href=#607 id=607 data-nosnippet>607</a>            }
+<a href=#608 id=608 data-nosnippet>608</a>        }
+<a href=#609 id=609 data-nosnippet>609</a>    }
+<a href=#610 id=610 data-nosnippet>610</a>
+<a href=#611 id=611 data-nosnippet>611</a>    <span class="kw">if </span>!current_client_payloads.is_empty() {
+<a href=#612 id=612 data-nosnippet>612</a>        finished_events.push(current_client_payloads);
+<a href=#613 id=613 data-nosnippet>613</a>    }
+<a href=#614 id=614 data-nosnippet>614</a>
+<a href=#615 id=615 data-nosnippet>615</a>    <span class="kw">let </span>is_split = finished_events.len() &gt; <span class="number">1</span>;
+<a href=#616 id=616 data-nosnippet>616</a>    finished_events
+<a href=#617 id=617 data-nosnippet>617</a>        .into_iter()
+<a href=#618 id=618 data-nosnippet>618</a>        .map(|payloads| TraceStats::new(payloads).with_split_payload(is_split))
+<a href=#619 id=619 data-nosnippet>619</a>        .collect()
+<a href=#620 id=620 data-nosnippet>620</a>}
+<a href=#621 id=621 data-nosnippet>621</a>
+<a href=#622 id=622 data-nosnippet>622</a><span class="kw">fn </span>count_grouped_entries(client_payload: <span class="kw-2">&amp;</span>ClientStatsPayload) -&gt; usize {
+<a href=#623 id=623 data-nosnippet>623</a>    client_payload.stats().iter().map(|b| b.stats().len()).sum()
+<a href=#624 id=624 data-nosnippet>624</a>}
+<a href=#625 id=625 data-nosnippet>625</a>
+<a href=#626 id=626 data-nosnippet>626</a><span class="doccomment">/// Divides a client payload into `ceil(entry_count / max_entries)` client payloads, so that each holds at most
+<a href=#627 id=627 data-nosnippet>627</a>/// `max_entries` grouped entries.
+<a href=#628 id=628 data-nosnippet>628</a>///
+<a href=#629 id=629 data-nosnippet>629</a>/// Entries are dealt out round-robin, so the resulting payloads differ in size by at most one entry, and each one has
+<a href=#630 id=630 data-nosnippet>630</a>/// a single bucket per time window.
+<a href=#631 id=631 data-nosnippet>631</a></span><span class="kw">fn </span>split_client_payload(<span class="kw-2">mut </span>client_payload: ClientStatsPayload, max_entries: usize) -&gt; Vec&lt;ClientStatsPayload&gt; {
+<a href=#632 id=632 data-nosnippet>632</a>    <span class="kw">let </span>total_entries = count_grouped_entries(<span class="kw-2">&amp;</span>client_payload);
+<a href=#633 id=633 data-nosnippet>633</a>    <span class="kw">if </span>total_entries &lt;= max_entries {
+<a href=#634 id=634 data-nosnippet>634</a>        <span class="kw">return </span><span class="macro">vec!</span>[client_payload];
+<a href=#635 id=635 data-nosnippet>635</a>    }
+<a href=#636 id=636 data-nosnippet>636</a>
+<a href=#637 id=637 data-nosnippet>637</a>    <span class="kw">let </span>payload_count = total_entries.div_ceil(max_entries);
+<a href=#638 id=638 data-nosnippet>638</a>    <span class="kw">let </span><span class="kw-2">mut </span>payload_buckets: Vec&lt;Vec&lt;ClientStatsBucket&gt;&gt; = <span class="macro">vec!</span>[Vec::new(); payload_count];
+<a href=#639 id=639 data-nosnippet>639</a>
+<a href=#640 id=640 data-nosnippet>640</a>    <span class="kw">let </span><span class="kw-2">mut </span>next_entry = <span class="number">0</span>;
+<a href=#641 id=641 data-nosnippet>641</a>    <span class="kw">for </span><span class="kw-2">mut </span>source_bucket <span class="kw">in </span>client_payload.take_stats() {
+<a href=#642 id=642 data-nosnippet>642</a>        <span class="kw">let </span>entries = source_bucket.take_stats();
+<a href=#643 id=643 data-nosnippet>643</a>
+<a href=#644 id=644 data-nosnippet>644</a>        <span class="comment">// Each split payload gets `entries.len() / payload_count` of this bucket's entries, and the first
+<a href=#645 id=645 data-nosnippet>645</a>        // `entries.len() % payload_count` payloads in dealing order get one more, so a new bucket can be sized exactly.
+<a href=#646 id=646 data-nosnippet>646</a>        </span><span class="kw">let </span>base = entries.len() / payload_count;
+<a href=#647 id=647 data-nosnippet>647</a>        <span class="kw">let </span>extra = entries.len() % payload_count;
+<a href=#648 id=648 data-nosnippet>648</a>        <span class="kw">let </span>first_payload = next_entry % payload_count;
+<a href=#649 id=649 data-nosnippet>649</a>
+<a href=#650 id=650 data-nosnippet>650</a>        <span class="kw">for </span>entry <span class="kw">in </span>entries {
+<a href=#651 id=651 data-nosnippet>651</a>            <span class="kw">let </span>payload_index = next_entry % payload_count;
+<a href=#652 id=652 data-nosnippet>652</a>            <span class="kw">let </span>buckets = <span class="kw-2">&amp;mut </span>payload_buckets[payload_index];
+<a href=#653 id=653 data-nosnippet>653</a>            next_entry += <span class="number">1</span>;
+<a href=#654 id=654 data-nosnippet>654</a>
+<a href=#655 id=655 data-nosnippet>655</a>            <span class="comment">// The source bucket is now empty, so cloning it gives us a new bucket for the same time window.
+<a href=#656 id=656 data-nosnippet>656</a>            </span><span class="kw">let </span>bucket_index = <span class="kw">match </span>buckets
+<a href=#657 id=657 data-nosnippet>657</a>                .iter()
+<a href=#658 id=658 data-nosnippet>658</a>                .position(|b| b.start() == source_bucket.start() &amp;&amp; b.duration() == source_bucket.duration())
+<a href=#659 id=659 data-nosnippet>659</a>            {
+<a href=#660 id=660 data-nosnippet>660</a>                <span class="prelude-val">Some</span>(index) =&gt; index,
+<a href=#661 id=661 data-nosnippet>661</a>                <span class="prelude-val">None </span>=&gt; {
+<a href=#662 id=662 data-nosnippet>662</a>                    <span class="kw">let </span>dealing_order = (payload_index + payload_count - first_payload) % payload_count;
+<a href=#663 id=663 data-nosnippet>663</a>                    <span class="kw">let </span>capacity = base + usize::from(dealing_order &lt; extra);
+<a href=#664 id=664 data-nosnippet>664</a>                    buckets.push(source_bucket.clone().with_stats(Vec::with_capacity(capacity)));
+<a href=#665 id=665 data-nosnippet>665</a>                    buckets.len() - <span class="number">1
+<a href=#666 id=666 data-nosnippet>666</a>                </span>}
+<a href=#667 id=667 data-nosnippet>667</a>            };
+<a href=#668 id=668 data-nosnippet>668</a>            buckets[bucket_index].stats_mut().push(entry);
+<a href=#669 id=669 data-nosnippet>669</a>        }
+<a href=#670 id=670 data-nosnippet>670</a>    }
+<a href=#671 id=671 data-nosnippet>671</a>
+<a href=#672 id=672 data-nosnippet>672</a>    payload_buckets
+<a href=#673 id=673 data-nosnippet>673</a>        .into_iter()
+<a href=#674 id=674 data-nosnippet>674</a>        .map(|buckets| client_payload.clone().with_stats(buckets))
+<a href=#675 id=675 data-nosnippet>675</a>        .collect()
+<a href=#676 id=676 data-nosnippet>676</a>}
+<a href=#677 id=677 data-nosnippet>677</a>
+<a href=#678 id=678 data-nosnippet>678</a><span class="attr">#[async_trait]
+<a href=#679 id=679 data-nosnippet>679</a></span><span class="kw">impl </span>Transform <span class="kw">for </span>ApmStats {
+<a href=#680 id=680 data-nosnippet>680</a>    <span class="kw">async fn </span>run(<span class="kw-2">mut </span><span class="self">self</span>: Box&lt;<span class="self">Self</span>&gt;, <span class="kw-2">mut </span>context: TransformContext) -&gt; <span class="prelude-ty">Result</span>&lt;(), GenericError&gt; {
+<a href=#681 id=681 data-nosnippet>681</a>        <span class="kw">let </span><span class="kw-2">mut </span>health = context.take_health_handle();
+<a href=#682 id=682 data-nosnippet>682</a>
+<a href=#683 id=683 data-nosnippet>683</a>        <span class="kw">let </span><span class="kw-2">mut </span>flush_ticker = interval(<span class="self">self</span>.flush_interval);
+<a href=#684 id=684 data-nosnippet>684</a>        flush_ticker.tick().<span class="kw">await</span>;
+<a href=#685 id=685 data-nosnippet>685</a>
+<a href=#686 id=686 data-nosnippet>686</a>        <span class="comment">// Flushed payloads wait in the resolver for the tags of their container. It retries them on this ticker.
+<a href=#687 id=687 data-nosnippet>687</a>        </span><span class="kw">let </span><span class="kw-2">mut </span>retry_ticker = interval(RETRY_INTERVAL);
+<a href=#688 id=688 data-nosnippet>688</a>        retry_ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+<a href=#689 id=689 data-nosnippet>689</a>
+<a href=#690 id=690 data-nosnippet>690</a>        <span class="kw">let </span><span class="kw-2">mut </span>final_flush = <span class="bool-val">false</span>;
+<a href=#691 id=691 data-nosnippet>691</a>
+<a href=#692 id=692 data-nosnippet>692</a>        health.mark_ready();
+<a href=#693 id=693 data-nosnippet>693</a>        <span class="macro">debug!</span>(<span class="string">"APM Stats transform started."</span>);
+<a href=#694 id=694 data-nosnippet>694</a>
+<a href=#695 id=695 data-nosnippet>695</a>        <span class="kw">loop </span>{
+<a href=#696 id=696 data-nosnippet>696</a>            <span class="macro">select!</span> {
+<a href=#697 id=697 data-nosnippet>697</a>                <span class="kw">_ </span>= health.live() =&gt; <span class="kw">continue</span>,
+<a href=#698 id=698 data-nosnippet>698</a>
+<a href=#699 id=699 data-nosnippet>699</a>                <span class="kw">_ </span>= retry_ticker.tick() =&gt; {
+<a href=#700 id=700 data-nosnippet>700</a>                    <span class="kw">let </span>ready = <span class="self">self</span>.retry_held_stats();
+<a href=#701 id=701 data-nosnippet>701</a>                    dispatch_stats(<span class="kw-2">&amp;</span>context, <span class="self">self</span>.split_flushed_stats(ready)).<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#702 id=702 data-nosnippet>702</a>                },
+<a href=#703 id=703 data-nosnippet>703</a>
+<a href=#704 id=704 data-nosnippet>704</a>                <span class="kw">_ </span>= flush_ticker.tick() =&gt; {
+<a href=#705 id=705 data-nosnippet>705</a>                    <span class="kw">let </span>was_holding = <span class="self">self</span>.tag_resolver.has_pending();
+<a href=#706 id=706 data-nosnippet>706</a>                    <span class="kw">let </span>ready = <span class="self">self</span>.flush_stats(final_flush);
+<a href=#707 id=707 data-nosnippet>707</a>                    <span class="kw">if </span>!final_flush &amp;&amp; !was_holding &amp;&amp; <span class="self">self</span>.tag_resolver.has_pending() {
+<a href=#708 id=708 data-nosnippet>708</a>                        <span class="comment">// The first retry comes one interval after a payload started to wait.
+<a href=#709 id=709 data-nosnippet>709</a>                        </span>retry_ticker.reset();
+<a href=#710 id=710 data-nosnippet>710</a>                    }
+<a href=#711 id=711 data-nosnippet>711</a>                    dispatch_stats(<span class="kw-2">&amp;</span>context, <span class="self">self</span>.split_flushed_stats(ready)).<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#712 id=712 data-nosnippet>712</a>
+<a href=#713 id=713 data-nosnippet>713</a>                    <span class="kw">if </span>final_flush {
+<a href=#714 id=714 data-nosnippet>714</a>                        <span class="macro">debug!</span>(<span class="string">"Final APM stats flush complete."</span>);
+<a href=#715 id=715 data-nosnippet>715</a>                        <span class="kw">break</span>;
+<a href=#716 id=716 data-nosnippet>716</a>                    }
+<a href=#717 id=717 data-nosnippet>717</a>                },
+<a href=#718 id=718 data-nosnippet>718</a>
+<a href=#719 id=719 data-nosnippet>719</a>                maybe_events = context.events().next(), <span class="kw">if </span>!final_flush =&gt; {
+<a href=#720 id=720 data-nosnippet>720</a>                    <span class="kw">match </span>maybe_events {
+<a href=#721 id=721 data-nosnippet>721</a>                        <span class="prelude-val">Some</span>(events) =&gt; {
+<a href=#722 id=722 data-nosnippet>722</a>                            <span class="comment">// Use one peer tag key set and one clock reading for the whole buffer.
+<a href=#723 id=723 data-nosnippet>723</a>                            </span><span class="self">self</span>.concentrator.refresh_registry();
+<a href=#724 id=724 data-nosnippet>724</a>                            <span class="kw">let </span>now = now_nanos();
 <a href=#725 id=725 data-nosnippet>725</a>                            <span class="kw">for </span>trace <span class="kw">in </span>events.into_events::&lt;Trace&gt;() {
-<a href=#726 id=726 data-nosnippet>726</a>                                <span class="self">self</span>.process_trace(<span class="kw-2">&amp;</span>trace);
+<a href=#726 id=726 data-nosnippet>726</a>                                <span class="self">self</span>.process_trace(<span class="kw-2">&amp;</span>trace, now);
 <a href=#727 id=727 data-nosnippet>727</a>                            }
 <a href=#728 id=728 data-nosnippet>728</a>                        },
 <a href=#729 id=729 data-nosnippet>729</a>                        <span class="prelude-val">None </span>=&gt; {
@@ -1154,7 +1154,7 @@
 <a href=#1154 id=1154 data-nosnippet>1154</a>        <span class="kw">let </span>span = make_test_span(<span class="string">"test-service"</span>, <span class="string">"test-operation"</span>, <span class="string">"test-resource"</span>);
 <a href=#1155 id=1155 data-nosnippet>1155</a>        <span class="kw">let </span>trace = Trace::new(<span class="macro">vec!</span>[span], TraceIngestInfo::Datadog);
 <a href=#1156 id=1156 data-nosnippet>1156</a>
-<a href=#1157 id=1157 data-nosnippet>1157</a>        transform.process_trace(<span class="kw-2">&amp;</span>trace);
+<a href=#1157 id=1157 data-nosnippet>1157</a>        transform.process_trace(<span class="kw-2">&amp;</span>trace, now_nanos());
 <a href=#1158 id=1158 data-nosnippet>1158</a>
 <a href=#1159 id=1159 data-nosnippet>1159</a>        <span class="comment">// Flush and verify we got stats
 <a href=#1160 id=1160 data-nosnippet>1160</a>        </span><span class="kw">let </span>stats = transform.concentrator.flush(now + BUCKET_DURATION_NS * <span class="number">2</span>, <span class="bool-val">true</span>);
@@ -1190,7 +1190,7 @@
 <a href=#1190 id=1190 data-nosnippet>1190</a>            ..ReceiverMetadata::default()
 <a href=#1191 id=1191 data-nosnippet>1191</a>        }));
 <a href=#1192 id=1192 data-nosnippet>1192</a>
-<a href=#1193 id=1193 data-nosnippet>1193</a>        transform.process_trace(<span class="kw-2">&amp;</span>trace);
+<a href=#1193 id=1193 data-nosnippet>1193</a>        transform.process_trace(<span class="kw-2">&amp;</span>trace, now_nanos());
 <a href=#1194 id=1194 data-nosnippet>1194</a>
 <a href=#1195 id=1195 data-nosnippet>1195</a>        <span class="kw">let </span>stats = transform.concentrator.flush(now + BUCKET_DURATION_NS * <span class="number">2</span>, <span class="bool-val">true</span>);
 <a href=#1196 id=1196 data-nosnippet>1196</a>        <span class="macro">assert!</span>(stats.is_empty(), <span class="string">"client-computed stats must not be recomputed"</span>);
@@ -1221,7 +1221,7 @@
 <a href=#1221 id=1221 data-nosnippet>1221</a>    <span class="doccomment">/// Processes the trace and returns the `(service, hits, synthetics)` of every flushed group, ordered by service.
 <a href=#1222 id=1222 data-nosnippet>1222</a>    </span><span class="kw">fn </span>flushed_groups(trace: <span class="kw-2">&amp;</span>Trace) -&gt; Vec&lt;(String, u64, bool)&gt; {
 <a href=#1223 id=1223 data-nosnippet>1223</a>        <span class="kw">let </span><span class="kw-2">mut </span>transform = test_transform(<span class="string">""</span>);
-<a href=#1224 id=1224 data-nosnippet>1224</a>        transform.process_trace(trace);
+<a href=#1224 id=1224 data-nosnippet>1224</a>        transform.process_trace(trace, now_nanos());
 <a href=#1225 id=1225 data-nosnippet>1225</a>
 <a href=#1226 id=1226 data-nosnippet>1226</a>        <span class="kw">let </span>payloads = transform.concentrator.flush(now_nanos() + BUCKET_DURATION_NS * <span class="number">3</span>, <span class="bool-val">true</span>);
 <a href=#1227 id=1227 data-nosnippet>1227</a>        <span class="kw">let </span><span class="kw-2">mut </span>groups: Vec&lt;<span class="kw">_</span>&gt; = payloads
@@ -1357,7 +1357,7 @@
 <a href=#1357 id=1357 data-nosnippet>1357</a>        .with_attributes(attrs);
 <a href=#1358 id=1358 data-nosnippet>1358</a>
 <a href=#1359 id=1359 data-nosnippet>1359</a>        <span class="kw">let </span>trace = Trace::new(<span class="macro">vec!</span>[span], TraceIngestInfo::Datadog);
-<a href=#1360 id=1360 data-nosnippet>1360</a>        transform.process_trace(<span class="kw-2">&amp;</span>trace);
+<a href=#1360 id=1360 data-nosnippet>1360</a>        transform.process_trace(<span class="kw-2">&amp;</span>trace, now_nanos());
 <a href=#1361 id=1361 data-nosnippet>1361</a>
 <a href=#1362 id=1362 data-nosnippet>1362</a>        <span class="kw">let </span>stats = transform.concentrator.flush(now + BUCKET_DURATION_NS * <span class="number">2</span>, <span class="bool-val">true</span>);
 <a href=#1363 id=1363 data-nosnippet>1363</a>        <span class="macro">assert!</span>(!stats.is_empty());
@@ -2590,8 +2590,8 @@
 <a href=#2590 id=2590 data-nosnippet>2590</a>    <span class="attr">#[test]
 <a href=#2591 id=2591 data-nosnippet>2591</a>    </span><span class="kw">fn </span>datadog_payload_git_commit_sha_wins_over_container_tags_even_when_empty() {
 <a href=#2592 id=2592 data-nosnippet>2592</a>        <span class="kw">let </span>transform = transform_with_workload_provider(<span class="prelude-val">None</span>);
-<a href=#2593 id=2593 data-nosnippet>2593</a>        <span class="comment">// `processedTraceV1` (agent.go) lets a payload attribute that's present override the container's SHA, even an
-<a href=#2594 id=2594 data-nosnippet>2594</a>        // empty one; only an absent attribute falls back to the container's tag.
+<a href=#2593 id=2593 data-nosnippet>2593</a>        <span class="comment">// As in the trace-agent, a payload attribute that's present overrides the container's SHA, even an empty one;
+<a href=#2594 id=2594 data-nosnippet>2594</a>        // only an absent attribute falls back to the container's tag.
 <a href=#2595 id=2595 data-nosnippet>2595</a>        </span><span class="kw">let </span>git_commit_sha = |payload_sha: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;| {
 <a href=#2596 id=2596 data-nosnippet>2596</a>            <span class="kw">let </span><span class="kw-2">mut </span>trace = Trace::new(<span class="macro">vec!</span>[make_test_span(<span class="string">"svc"</span>, <span class="string">"op"</span>, <span class="string">"res"</span>)], TraceIngestInfo::Datadog);
 <a href=#2597 id=2597 data-nosnippet>2597</a>            <span class="kw">let </span><span class="kw-2">mut </span>receiver = ReceiverMetadata::new();
@@ -2675,7 +2675,7 @@
 <a href=#2675 id=2675 data-nosnippet>2675</a>    <span class="doccomment">/// Processes `traces`, and returns the stats payloads that a forced flush produces.
 <a href=#2676 id=2676 data-nosnippet>2676</a>    </span><span class="kw">fn </span>flush_traces(transform: <span class="kw-2">&amp;mut </span>ApmStats, traces: <span class="kw-2">&amp;</span>[Trace]) -&gt; Vec&lt;ClientStatsPayload&gt; {
 <a href=#2677 id=2677 data-nosnippet>2677</a>        <span class="kw">for </span>trace <span class="kw">in </span>traces {
-<a href=#2678 id=2678 data-nosnippet>2678</a>            transform.process_trace(trace);
+<a href=#2678 id=2678 data-nosnippet>2678</a>            transform.process_trace(trace, now_nanos());
 <a href=#2679 id=2679 data-nosnippet>2679</a>        }
 <a href=#2680 id=2680 data-nosnippet>2680</a>        transform.concentrator.flush(now_nanos() + BUCKET_DURATION_NS * <span class="number">2</span>, <span class="bool-val">true</span>)
 <a href=#2681 id=2681 data-nosnippet>2681</a>    }
@@ -2972,7 +2972,7 @@
 <a href=#2972 id=2972 data-nosnippet>2972</a>        <span class="kw">let </span>span = Span::new(<span class="string">"svc"</span>, <span class="string">"op"</span>, <span class="string">"res"</span>, <span class="string">"web"</span>, <span class="number">1</span>, <span class="number">0</span>, now, <span class="number">100_000_000</span>, <span class="number">0</span>).with_attributes(attrs);
 <a href=#2973 id=2973 data-nosnippet>2973</a>        <span class="kw">let </span><span class="kw-2">mut </span>trace = Trace::new(<span class="macro">vec!</span>[span], TraceIngestInfo::Datadog);
 <a href=#2974 id=2974 data-nosnippet>2974</a>        trace.payload.container_id = MetaString::from(<span class="string">"cid-1"</span>);
-<a href=#2975 id=2975 data-nosnippet>2975</a>        transform.process_trace(<span class="kw-2">&amp;</span>trace);
+<a href=#2975 id=2975 data-nosnippet>2975</a>        transform.process_trace(<span class="kw-2">&amp;</span>trace, now_nanos());
 <a href=#2976 id=2976 data-nosnippet>2976</a>
 <a href=#2977 id=2977 data-nosnippet>2977</a>        <span class="kw">let </span>stats = transform.concentrator.flush(now + BUCKET_DURATION_NS * <span class="number">2</span>, <span class="bool-val">true</span>);
 <a href=#2978 id=2978 data-nosnippet>2978</a>        <span class="macro">assert_eq!</span>(stats.len(), <span class="number">1</span>);
@@ -3136,7 +3136,7 @@
 <a href=#3136 id=3136 data-nosnippet>3136</a>
 <a href=#3137 id=3137 data-nosnippet>3137</a>        <span class="macro">assert_eq!</span>(key.version, <span class="string">"payload-version"</span>);
 <a href=#3138 id=3138 data-nosnippet>3138</a>        <span class="macro">assert_eq!</span>(key.git_commit_sha, <span class="string">"payload-sha"</span>);
-<a href=#3139 id=3139 data-nosnippet>3139</a>        <span class="comment">// No `Datadog-Meta-Lang` header: the language stays empty, as `TracerPayload.LanguageName()` would be.
+<a href=#3139 id=3139 data-nosnippet>3139</a>        <span class="comment">// No `Datadog-Meta-Lang` header: the language stays empty, as in the trace-agent.
 <a href=#3140 id=3140 data-nosnippet>3140</a>        </span><span class="macro">assert_eq!</span>(key.lang, <span class="string">""</span>);
 <a href=#3141 id=3141 data-nosnippet>3141</a>    }
 <a href=#3142 id=3142 data-nosnippet>3142</a>
@@ -3314,7 +3314,7 @@
 <a href=#3314 id=3314 data-nosnippet>3314</a>        <span class="kw">let </span>span = make_top_level_span(at, <span class="number">1</span>, <span class="number">100</span>, <span class="number">0</span>, <span class="string">"svc"</span>, <span class="string">"resource"</span>, <span class="number">0</span>, <span class="prelude-val">None</span>);
 <a href=#3315 id=3315 data-nosnippet>3315</a>        <span class="kw">let </span><span class="kw-2">mut </span>trace = Trace::new(<span class="macro">vec!</span>[span], TraceIngestInfo::Datadog);
 <a href=#3316 id=3316 data-nosnippet>3316</a>        trace.payload.container_id = MetaString::from(container_id);
-<a href=#3317 id=3317 data-nosnippet>3317</a>        transform.process_trace(<span class="kw-2">&amp;</span>trace);
+<a href=#3317 id=3317 data-nosnippet>3317</a>        transform.process_trace(<span class="kw-2">&amp;</span>trace, now_nanos());
 <a href=#3318 id=3318 data-nosnippet>3318</a>    }
 <a href=#3319 id=3319 data-nosnippet>3319</a>
 <a href=#3320 id=3320 data-nosnippet>3320</a>    <span class="attr">#[test]
@@ -3347,7 +3347,7 @@
 <a href=#3347 id=3347 data-nosnippet>3347</a>                uses_legacy_otlp_container_tags: legacy,
 <a href=#3348 id=3348 data-nosnippet>3348</a>                ..ReceiverMetadata::new()
 <a href=#3349 id=3349 data-nosnippet>3349</a>            }));
-<a href=#3350 id=3350 data-nosnippet>3350</a>            transform.process_trace(<span class="kw-2">&amp;</span>trace);
+<a href=#3350 id=3350 data-nosnippet>3350</a>            transform.process_trace(<span class="kw-2">&amp;</span>trace, now_nanos());
 <a href=#3351 id=3351 data-nosnippet>3351</a>            <span class="kw">let </span><span class="kw-2">mut </span>stats = transform.flush_stats(<span class="bool-val">false</span>);
 <a href=#3352 id=3352 data-nosnippet>3352</a>            <span class="kw">if </span>buffered {
 <a href=#3353 id=3353 data-nosnippet>3353</a>                <span class="macro">assert!</span>(stats.is_empty());

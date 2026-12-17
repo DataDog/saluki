@@ -136,9 +136,9 @@
 <a href=#136 id=136 data-nosnippet>136</a>
 <a href=#137 id=137 data-nosnippet>137</a><span class="doccomment">/// Returns the env a trace is sampled under.
 <a href=#138 id=138 data-nosnippet>138</a>///
-<a href=#139 id=139 data-nosnippet>139</a>/// A Datadog trace is sampled under its tracer payload's env, as `processedTraceV1` sets `TracerEnv` from
-<a href=#140 id=140 data-nosnippet>140</a>/// `TracerPayload.Env()` (`agent.go`): the env attributes a v0.x payload's spans keep are ignored. An OTLP trace is
-<a href=#141 id=141 data-nosnippet>141</a>/// sampled under its root span's env, else the first span env, else the payload env, as `traceutil.GetEnv`.
+<a href=#139 id=139 data-nosnippet>139</a>/// A Datadog trace is sampled under its tracer payload's env, as in the trace-agent: the env attributes a v0.x
+<a href=#140 id=140 data-nosnippet>140</a>/// payload's spans keep are ignored. An OTLP trace is sampled under its root span's env, else the first span env, else
+<a href=#141 id=141 data-nosnippet>141</a>/// the payload env, as the trace-agent does.
 <a href=#142 id=142 data-nosnippet>142</a></span><span class="kw">pub fn </span>get_trace_env(trace: <span class="kw-2">&amp;</span>Trace, root_span_idx: usize) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>MetaString&gt; {
 <a href=#143 id=143 data-nosnippet>143</a>    <span class="kw">if </span>trace.ingest_info() == TraceIngestInfo::Datadog {
 <a href=#144 id=144 data-nosnippet>144</a>        <span class="kw">return </span>(!trace.payload.env.is_empty()).then_some(<span class="kw-2">&amp;</span>trace.payload.env);
@@ -399,7 +399,7 @@
 <a href=#399 id=399 data-nosnippet>399</a>            receiver_sampling_rate: <span class="number">1.0</span>,
 <a href=#400 id=400 data-nosnippet>400</a>        };
 <a href=#401 id=401 data-nosnippet>401</a>
-<a href=#402 id=402 data-nosnippet>402</a>        <span class="comment">// A v0.4 span keeps its `env` tag as an attribute; the normalized payload env wins, as `TracerEnv` does.
+<a href=#402 id=402 data-nosnippet>402</a>        <span class="comment">// A v0.4 span keeps its `env` tag as an attribute; the normalized payload env wins, as in the trace-agent.
 <a href=#403 id=403 data-nosnippet>403</a>        </span><span class="kw">let </span>datadog = trace(TraceIngestInfo::Datadog, <span class="string">"payload-env"</span>);
 <a href=#404 id=404 data-nosnippet>404</a>        <span class="macro">assert_eq!</span>(get_trace_env(<span class="kw-2">&amp;</span>datadog, <span class="number">0</span>).map(|env| env.as_ref()), <span class="prelude-val">Some</span>(<span class="string">"payload-env"</span>));
 <a href=#405 id=405 data-nosnippet>405</a>        <span class="macro">assert_eq!</span>(get_trace_env(<span class="kw-2">&amp;</span>trace(TraceIngestInfo::Datadog, <span class="string">""</span>), <span class="number">0</span>), <span class="prelude-val">None</span>);
