@@ -38,4 +38,14 @@ procedure:
   - parallel:
       - {step: intake_settled, on: intake-adp, telemetry: dogstatsd, sender: adp, timeout: 2m}
       - {step: intake_settled, on: intake-agent, telemetry: dogstatsd, sender: agent, timeout: 2m}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    metrics:
+      # A `host:` tag sets the hostname of the series, and an empty one leaves it empty. The gauge that the hostname
+      # tag and the bare line share keeps its last value, 3.
+      series:
+        - {name: hosttag.metric, tags: [], tags_match: exact, value: 2}
+        - {name: hosttag.metric, tags: ["host:correctness-testing"], tags_match: exact, value: 3}
+        - {name: hosttag.metric, tags: ["host:custom"], tags_match: exact, value: 4}

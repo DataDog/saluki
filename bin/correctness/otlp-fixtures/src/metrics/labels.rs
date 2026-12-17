@@ -17,8 +17,8 @@ use otlp_protos::opentelemetry::proto::{
 };
 
 use super::{
-    delta_histogram, gauge, histogram, host_gauge, host_name, monotonic_sum, point, point_time, request, resource,
-    resource_metrics, NOV_2023_NANOS, ONE_SECOND_NANOS,
+    delta_histogram, gauge, histogram, host_gauge, host_name, monotonic_sum, non_monotonic_sum, point, point_time,
+    request, resource, resource_metrics, stats_payload_envelope, NOV_2023_NANOS, ONE_SECOND_NANOS, STATS_PAYLOAD_NAME,
 };
 use crate::common::{array, boolean, bytes, double, empty, int, kv, map, string, EKS_CLUSTER_ARN};
 
@@ -415,41 +415,34 @@ fn resource_as_type_probes() -> Vec<ResourceMetrics> {
     ]
 }
 
-/// The probes of the area `gap` in the profile with `resource_attributes_as_tags` of `true`. Each output below has a
-/// series for the Agent and a series for ADP, which differ as the description says.
+/// The probes of the formats of tag values, in the profile with `resource_attributes_as_tags` of `true`. Each one is a
+/// gauge with the area `map`.
 ///
-/// Every receiver turns the attributes of the data point, the resource and the scope into tags, and the Agent writes
-/// each value as `pcommon` does. ADP writes strings, integers and booleans in the same way.
+/// Both receivers write every attribute value of a data point, a scope and a resource as `pcommon.Value.AsString`
+/// writes it, and an empty value as `n/a`.
 ///
-/// - `fmt_double`, whose data point has `ratio` of the double 1e-7. The Agent writes `ratio:1e-7`, with the exponent
-///   of an ES6 number. ADP writes `ratio:0.0000001`, with the digits of the number.
+/// - `fmt_double`, whose data point has `ratio` of the double 1e-7 and `big` of the double 1e21: `ratio:1e-7` and
+///   `big:1e+21`, with the exponent of an ES6 number.
 /// - `fmt_composite`, whose data point has `list`, the array `x` and `y`, `obj`, the map `k` of `v`, and `blob`, the
-///   bytes 1, 2 and 3. The Agent writes the JSON of the array and the map, and the base64 of the bytes:
-///   `list:["x","y"]`, `obj:{"k":"v"}` and `blob:AQID`. ADP adds no tag for these values.
+///   bytes 1, 2 and 3: `list:["x","y"]`, `obj:{"k":"v"}` and `blob:AQID`, the JSON of the array and the map, and the
+///   base64 of the bytes.
 /// - `fmt_unset`, whose data point has two attributes with no value, `unset_none` with no value message and
-///   `unset_empty` with an empty one. The Agent writes `unset_none:n/a` and `unset_empty:n/a`. ADP adds no tag.
-/// - `scope_nonstring`, with the scope `otlp-labels` of version `1.0.0` and the scope attribute `workers` of the
-///   integer 4. Both receivers write `instrumentation_scope:otlp-labels` and `instrumentation_scope_version:1.0.0`, and
-///   the Agent adds `workers:4`. ADP adds only the tag of a scope attribute that is a string.
-/// - `res_composite`, with the resource attributes `custom.list`, the array `a` and `b`, and `custom.map`, the map `k`
-///   of `v`. The Agent adds `custom.list:["a","b"]` and `custom.map:{"k":"v"}`. ADP adds no tag.
-/// - `dd.internal.stats.payload`, a delta monotonic sum of 3 in a resource without attributes. The Agent reads a sum with
-///   this name as a payload of APM stats, and sends no series. ADP sends it as a count like any other sum. The name has
-///   no `otlpprobe.mlabel.` prefix, because the receiver acts on the name.
-fn as_tags_gap_probes() -> Vec<ResourceMetrics> {
-    let gap = |id: &str, attributes: Vec<KeyValue>, point_attributes: Vec<KeyValue>| {
-        probe(&name("gap", id), attributes, point_attributes)
-    };
-    let scope = InstrumentationScope {
-        name: "otlp-labels".to_string(),
-        version: "1.0.0".to_string(),
-        attributes: vec![kv("workers", int(4))],
-        ..Default::default()
+///   `unset_empty` with an empty one: `unset_none:n/a` and `unset_empty:n/a`.
+/// - `res_types`, with the resource attributes `custom.list`, the array `a` and `b`, `custom.map`, the map `k` of `v`,
+///   `custom.blob`, the bytes 1, 2 and 3, `custom.ratio`, the double 1e-7, and `custom.unset`, with no value message:
+///   `custom.list:["a","b"]`, `custom.map:{"k":"v"}`, `custom.blob:AQID`, `custom.ratio:1e-7` and `custom.unset:n/a`.
+fn value_format_probes() -> Vec<ResourceMetrics> {
+    let mapped = |id: &str, attributes: Vec<KeyValue>, point_attributes: Vec<KeyValue>| {
+        probe(&name("map", id), attributes, point_attributes)
     };
 
     vec![
-        gap("fmt_double", vec![], vec![kv("ratio", double(1e-7))]),
-        gap(
+        mapped(
+            "fmt_double",
+            vec![],
+            vec![kv("ratio", double(1e-7)), kv("big", double(1e21))],
+        ),
+        mapped(
             "fmt_composite",
             vec![],
             vec![
@@ -458,39 +451,50 @@ fn as_tags_gap_probes() -> Vec<ResourceMetrics> {
                 kv("blob", bytes(&[1, 2, 3])),
             ],
         ),
-        gap(
+        mapped(
             "fmt_unset",
             vec![],
             vec![absent_value("unset_none"), unset_value("unset_empty")],
         ),
-        ResourceMetrics {
-            scope_metrics: vec![ScopeMetrics {
-                scope: Some(scope),
-                metrics: vec![gauge(
-                    &name("gap", "scope_nonstring"),
-                    vec![point(point_time(1), 1.0, vec![])],
-                )],
-                ..Default::default()
-            }],
-            ..Default::default()
-        },
-        gap(
-            "res_composite",
+        mapped(
+            "res_types",
             vec![
                 kv("custom.list", array(vec![string("a"), string("b")])),
                 kv("custom.map", map(vec![kv("k", string("v"))])),
+                kv("custom.blob", bytes(&[1, 2, 3])),
+                kv("custom.ratio", double(1e-7)),
+                absent_value("custom.unset"),
             ],
             vec![],
         ),
-        resource_metrics(None, None, vec![delta_sum("dd.internal.stats.payload", 3.0, vec![])]),
     ]
 }
 
-/// One request for `resource_attributes_fixture`: the mapping probes, the `as_type` probes and the gaps of the profile.
+/// Sums with the name of the Agent's APM stats payload, which neither receiver sends as a series. One resource without
+/// attributes holds a delta monotonic sum of 3, a cumulative non-monotonic sum of 4, and the envelope that a Collector
+/// sends.
+fn stats_payload_probes() -> Vec<ResourceMetrics> {
+    vec![resource_metrics(
+        None,
+        None,
+        vec![
+            delta_sum(STATS_PAYLOAD_NAME, 3.0, vec![]),
+            non_monotonic_sum(
+                STATS_PAYLOAD_NAME,
+                AggregationTemporality::Cumulative,
+                vec![point(NOV_2023_NANOS, 4.0, vec![])],
+            ),
+            stats_payload_envelope(),
+        ],
+    )]
+}
+
+/// One request for `resource_attributes_fixture`, which holds every probe of the profile.
 pub fn resource_attributes_fixture() -> Vec<u8> {
     let mut resources = mapping_probes();
     resources.extend(resource_as_type_probes());
-    resources.extend(as_tags_gap_probes());
+    resources.extend(value_format_probes());
+    resources.extend(stats_payload_probes());
     request(resources)
 }
 
@@ -518,7 +522,7 @@ fn scope_gauge(scope: Option<InstrumentationScope>, name: &str) -> ScopeMetrics 
     }
 }
 
-/// The scope fixture: one resource with `service.name` of `otlp-test` and five scopes. Each scope holds one gauge. The
+/// The scope fixture: one resource with `service.name` of `otlp-test` and six scopes. Each scope holds one gauge. The
 /// tags of a scope are the tags of its gauge only.
 ///
 /// Every output has the tags `host:correctness-testing` and `service:otlp-test`.
@@ -534,6 +538,11 @@ fn scope_gauge(scope: Option<InstrumentationScope>, name: &str) -> ScopeMetrics 
 /// - `scope.first`, in the scope `scope-one` of version `1`, with the attribute `scope.first.attr` of `one`, and
 ///   `scope.second`, in the scope `scope-two` of version `2`, with the attribute `scope.second.attr` of `two`. Both
 ///   scopes are in the same resource. Each gauge has the tags of its own scope, and none of the other.
+/// - `scope.types`, in the scope `typed` of version `1.0.0`, with an attribute of each value type: `scope.int` of the
+///   integer 4, `scope.bool` of true, `scope.double` of 1e-7, `scope.list`, the array `a` and `b`, `scope.map`, the map
+///   `k` of `v`, `scope.bytes`, the bytes 1, 2 and 3, and `scope.unset`, with no value message:
+///   `instrumentation_scope:typed`, `instrumentation_scope_version:1.0.0`, `scope.int:4`, `scope.bool:true`,
+///   `scope.double:1e-7`, `scope.list:["a","b"]`, `scope.map:{"k":"v"}`, `scope.bytes:AQID` and `scope.unset:n/a`.
 pub fn scope_metadata_fixture() -> Vec<u8> {
     let attribute = |key: &str, value: &str| kv(key, string(value));
 
@@ -553,6 +562,22 @@ pub fn scope_metadata_fixture() -> Vec<u8> {
             scope_gauge(
                 scope("scope-two", "2", vec![attribute("scope.second.attr", "two")]),
                 &scope_name("second"),
+            ),
+            scope_gauge(
+                scope(
+                    "typed",
+                    "1.0.0",
+                    vec![
+                        kv("scope.int", int(4)),
+                        kv("scope.bool", boolean(true)),
+                        kv("scope.double", double(1e-7)),
+                        kv("scope.list", array(vec![string("a"), string("b")])),
+                        kv("scope.map", map(vec![kv("k", string("v"))])),
+                        kv("scope.bytes", bytes(&[1, 2, 3])),
+                        absent_value("scope.unset"),
+                    ],
+                ),
+                &scope_name("types"),
             ),
         ],
         ..Default::default()
@@ -690,7 +715,11 @@ mod tests {
             scope_metadata_fixture(),
             configured_tags_spacing_fixture(),
         ] {
-            let names = names(fixture);
+            // The sums of the APM stats payload share a name, because the receiver acts on it.
+            let names = names(fixture)
+                .into_iter()
+                .filter(|name| name != STATS_PAYLOAD_NAME)
+                .collect::<Vec<_>>();
             assert_unique(&names);
         }
 
@@ -769,12 +798,12 @@ mod tests {
     }
 
     #[test]
-    fn the_scope_fixture_has_five_scopes_in_one_resource() {
+    fn the_scope_fixture_has_six_scopes_in_one_resource() {
         let request = ExportMetricsServiceRequest::decode(scope_metadata_fixture().as_slice()).unwrap();
 
         assert_eq!(request.resource_metrics.len(), 1);
         let scopes = &request.resource_metrics[0].scope_metrics;
-        assert_eq!(scopes.len(), 5);
+        assert_eq!(scopes.len(), 6);
         assert_eq!(scopes.iter().filter(|scope| scope.scope.is_none()).count(), 1);
     }
 

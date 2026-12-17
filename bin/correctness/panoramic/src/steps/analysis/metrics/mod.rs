@@ -107,7 +107,7 @@ impl MetricsOptions {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MetricsKnownDifference {
-    /// The gap ID that explains the difference, such as `gap/otlp-stats-payload-series`.
+    /// The gap ID that explains the difference, such as `gap/otlp-<what-differs>`.
     pub gap: String,
 
     /// The number of the GitHub issue that tracks the gap.

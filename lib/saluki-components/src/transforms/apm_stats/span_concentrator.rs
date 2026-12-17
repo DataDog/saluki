@@ -1,6 +1,8 @@
 //! Span concentrator for APM stats computation.
 
-use datadog_agent_apm::semantics::SemanticRegistryProvider;
+use std::sync::Arc;
+
+use datadog_agent_apm::semantics::{Registry, SemanticRegistryProvider};
 use saluki_common::collections::FastHashMap;
 use saluki_core::data_model::event::trace::AttributeValueExt;
 use saluki_core::data_model::{
@@ -14,7 +16,8 @@ use stringtheory::MetaString;
 
 use super::aggregation::AggregationRegistry;
 use super::aggregation::{
-    get_grpc_status_code, get_status_code, process_tags_hash, PayloadAggregationKey, TAG_BASE_SERVICE, TAG_SPAN_KIND,
+    get_grpc_status_code, get_status_code, process_tags_hash, PayloadAggregationKey, TAG_BASE_SERVICE,
+    TAG_SERVICE_SOURCE, TAG_SPAN_KIND,
 };
 use super::peer_ip_quantize::quantize_peer_ip_addresses;
 use super::peer_tags::PeerTagKeys;
@@ -75,12 +78,14 @@ pub(crate) struct StatSpan {
     pub(super) start: u64,
     pub(super) duration: u64,
     pub(super) is_top_level: bool,
+    /// Peer tags as `key:value` strings, sorted. The aggregation hash and the exported group rely on that order.
     pub(super) matching_peer_tags: Vec<MetaString>,
     /// The `key:value` entries of the span's additional metric tags, in sorted order.
     pub(super) matching_additional_metric_tags: Vec<MetaString>,
     pub(super) grpc_status_code: MetaString,
     pub(super) http_method: MetaString,
     pub(super) http_endpoint: MetaString,
+    pub(super) service_source: MetaString,
 }
 
 pub struct SpanConcentrator {
@@ -102,6 +107,9 @@ pub struct SpanConcentrator {
 
     /// Supplies embedded or remotely updated mappings from peer concepts to attribute names.
     registry: SemanticRegistryProvider,
+
+    /// The registry of the current input event buffer, which both the peer tag keys and the payload keys use.
+    registry_snapshot: Arc<Registry>,
 
     /// Bucket duration in nanoseconds
     bsize: u64,
@@ -153,7 +161,8 @@ impl SpanConcentrator {
         compute_stats_by_span_kind: bool, peer_tags_aggregation: bool, custom_peer_tags: &[MetaString],
         registry: SemanticRegistryProvider, bucket_duration_ns: u64, now: u64,
     ) -> Self {
-        let peer_tag_keys = PeerTagKeys::build(&registry.snapshot(), custom_peer_tags);
+        let registry_snapshot = registry.snapshot();
+        let peer_tag_keys = PeerTagKeys::build(&registry_snapshot, custom_peer_tags);
 
         Self {
             compute_stats_by_span_kind,
@@ -162,6 +171,7 @@ impl SpanConcentrator {
             custom_peer_tags: custom_peer_tags.to_vec(),
             additional_metric_tag_keys: Vec::new(),
             registry,
+            registry_snapshot,
             bsize: bucket_duration_ns,
             oldest_ts: align_ts(now, bucket_duration_ns),
             buffer_len: DEFAULT_BUFFER_LEN,
@@ -207,14 +217,21 @@ impl SpanConcentrator {
         std::mem::take(&mut self.future_clamps)
     }
 
-    /// Updates the peer tag names used to group subsequent spans when the provider's registry changes.
+    /// Takes the provider's current registry, and updates the peer tag names used to group subsequent spans when it
+    /// changed.
     ///
     /// Compares registry fingerprints and rebuilds the key set only when they differ, preserving custom peer tags.
-    /// Call before converting spans from each input event buffer, so all spans in the buffer use one key set.
-    /// Already aggregated stats are unchanged.
+    /// Call before converting spans from each input event buffer, so all spans in the buffer use one key set and one
+    /// registry (see [`Self::registry_snapshot`]). Already aggregated stats are unchanged.
     pub fn refresh_registry(&mut self) {
+        self.registry_snapshot = self.registry.snapshot();
         self.peer_tag_keys
-            .refresh(&self.registry.snapshot(), &self.custom_peer_tags);
+            .refresh(&self.registry_snapshot, &self.custom_peer_tags);
+    }
+
+    /// Returns the registry that [`Self::refresh_registry`] took for the current input event buffer.
+    pub fn registry_snapshot(&self) -> &Registry {
+        &self.registry_snapshot
     }
 
     #[cfg(test)]
@@ -332,6 +349,13 @@ impl SpanConcentrator {
             .and_then(AttributeValue::as_f64)
             .is_some_and(|v| v == 1.0);
         let matching_peer_tags = self.matching_peer_tags(span, &span_kind);
+        // A span without `_dd.svc_src` has an empty service source.
+        let service_source = span
+            .attributes
+            .get(TAG_SERVICE_SOURCE)
+            .and_then(AttributeValue::as_string)
+            .cloned()
+            .unwrap_or_default();
         let matching_additional_metric_tags = self.matching_additional_metric_tags(span, &span_kind);
 
         Some(StatSpan {
@@ -351,6 +375,7 @@ impl SpanConcentrator {
             grpc_status_code,
             http_method: MetaString::default(),
             http_endpoint: MetaString::default(),
+            service_source,
         })
     }
 
@@ -373,6 +398,10 @@ impl SpanConcentrator {
             }
         }
 
+        // The Agent sorts the `key:value` strings in place while hashing them, so it also exports them in that order.
+        // The sorted attribute names differ from it when one name extends another, such as `db.system` and
+        // `db.system.name`: `.` sorts before `:`.
+        peer_tags.sort_unstable();
         peer_tags
     }
 
@@ -544,6 +573,7 @@ mod tests {
 
     use datadog_agent_apm::semantics::test_util::TestRegistryPublisher;
     use datadog_agent_apm::semantics::{test_util::registry_json, Registry};
+    use saluki_core::data_model::event::trace_stats::ClientGroupedStats;
 
     use super::super::aggregation::BUCKET_DURATION_NS;
     use super::*;
@@ -691,6 +721,44 @@ mod tests {
     }
 
     #[test]
+    fn peer_tags_are_sorted_as_key_value_strings() {
+        let concentrator = SpanConcentrator::new(true, true, &[], Default::default(), 0);
+
+        // `.` sorts before `:`, so `db.system.name:` precedes `db.system:` even though `db.system` is the shorter name.
+        let cases: &[(&[&str], &[&str])] = &[
+            (&["db.system", "db.system.name"], &["db.system.name:v", "db.system:v"]),
+            (
+                &["messaging.destination", "messaging.destination.name"],
+                &["messaging.destination.name:v", "messaging.destination:v"],
+            ),
+            (
+                &["peer.service", "db.name", "out.host"],
+                &["db.name:v", "out.host:v", "peer.service:v"],
+            ),
+        ];
+
+        for (names, expected) in cases {
+            let mut attrs = FastHashMap::default();
+            attrs.insert(
+                MetaString::from("span.kind"),
+                AttributeValue::String(MetaString::from("client")),
+            );
+            for name in *names {
+                attrs.insert(MetaString::from(*name), AttributeValue::String(MetaString::from("v")));
+            }
+            attrs.insert(MetaString::from("_dd.measured"), AttributeValue::Float(1.0));
+            let span = Span::new("svc", "op", "res", "db", 1, 0, 0, 75, 0).with_attributes(attrs);
+
+            let stat_span = concentrator
+                .new_stat_span_from_span(&span, OTLP)
+                .expect("client span should produce stats");
+            let peer_tags: Vec<&str> = stat_span.matching_peer_tags.iter().map(|t| t.as_ref()).collect();
+
+            assert_eq!(&peer_tags, expected, "attributes: {names:?}");
+        }
+    }
+
+    #[test]
     fn peer_tag_ips_quantize_into_one_aggregation_group() {
         let now = 1_000_000_000u64;
         let mut concentrator = SpanConcentrator::new(true, true, &[], Default::default(), now);
@@ -779,9 +847,8 @@ mod tests {
         Span::new("svc", "op", "res", "web", 1, 0, 0, 1_000_000_000, 0).with_attributes(attrs)
     }
 
-    /// Adds `spans` to a concentrator that keys stats on `keys`, and returns the stats groups as pairs of the
-    /// `additional_metric_tags` and the hits.
-    fn additional_metric_tag_groups(keys: &[&str], spans: &[Span]) -> Vec<(Vec<String>, u64)> {
+    /// Adds `spans` to a concentrator that keys stats on `keys`, and returns the stats groups of its one payload.
+    fn flushed_groups(keys: &[&str], spans: &[Span]) -> Vec<ClientGroupedStats> {
         let now = 1_000 * BUCKET_DURATION_NS;
         let keys: Vec<MetaString> = keys.iter().map(|key| MetaString::from(*key)).collect();
         let mut concentrator =
@@ -798,11 +865,19 @@ mod tests {
         }
 
         let payloads = concentrator.flush(now + 3 * BUCKET_DURATION_NS, true);
-        assert_eq!(payloads.len(), 1, "the additional metric tags never split the payload");
-        let mut groups: Vec<(Vec<String>, u64)> = payloads[0]
+        assert_eq!(payloads.len(), 1, "the stats dimensions never split the payload");
+        payloads[0]
             .stats()
             .iter()
             .flat_map(|bucket| bucket.stats())
+            .cloned()
+            .collect()
+    }
+
+    /// Returns the stats groups of `flushed_groups` as pairs of the `additional_metric_tags` and the hits.
+    fn additional_metric_tag_groups(keys: &[&str], spans: &[Span]) -> Vec<(Vec<String>, u64)> {
+        let mut groups: Vec<(Vec<String>, u64)> = flushed_groups(keys, spans)
+            .iter()
             .map(|group| {
                 let tags = group.additional_metric_tags().iter().map(ToString::to_string).collect();
                 (tags, group.hits())
@@ -810,6 +885,37 @@ mod tests {
             .collect();
         groups.sort();
         groups
+    }
+
+    #[test]
+    fn spans_that_differ_only_in_service_source_land_in_separate_groups() {
+        // An absent source is the empty string. The site name shows that both dimensions key the groups.
+        let spans = [
+            span_with_attributes(&[(TAG_SERVICE_SOURCE, "m")]),
+            span_with_attributes(&[(TAG_SERVICE_SOURCE, "m")]),
+            span_with_attributes(&[(TAG_SERVICE_SOURCE, "opt.mcp")]),
+            span_with_attributes(&[(TAG_SERVICE_SOURCE, "m"), ("aas.site.name", "site-a")]),
+            span_with_attributes(&[]),
+            span_with_attributes(&[(TAG_SERVICE_SOURCE, "")]),
+        ];
+
+        let mut groups: Vec<(String, Vec<String>, u64)> = flushed_groups(&["aas.site.name"], &spans)
+            .iter()
+            .map(|group| {
+                let tags = group.additional_metric_tags().iter().map(ToString::to_string).collect();
+                (group.service_source().to_string(), tags, group.hits())
+            })
+            .collect();
+        groups.sort();
+        assert_eq!(
+            groups,
+            vec![
+                (String::new(), vec![], 2),
+                ("m".to_string(), vec![], 2),
+                ("m".to_string(), vec!["aas.site.name:site-a".to_string()], 1),
+                ("opt.mcp".to_string(), vec![], 1),
+            ]
+        );
     }
 
     #[test]

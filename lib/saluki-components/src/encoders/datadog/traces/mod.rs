@@ -461,14 +461,14 @@ impl Encoder for DatadogTrace {
                         let now = Instant::now().into_std();
                         let mut ready = Vec::new();
                         for trace in event_buffer.into_events::<Trace>() {
-                            if trace.payload.container_id.is_empty()
-                                || (trace.payload.receiver().uses_legacy_otlp_container_tags && !replaces_container_tags)
-                            {
-                                ready.push(trace);
-                                continue;
-                            }
-                            let container_id = trace.payload.container_id.clone();
-                            tag_resolver.submit(&container_id, trace, &estimated_size, now, &mut released);
+                            route_trace(
+                                trace,
+                                tag_resolver.as_mut(),
+                                replaces_container_tags,
+                                &mut ready,
+                                &mut released,
+                                now,
+                            );
                         }
                         if !was_pending && tag_resolver.has_pending() {
                             // The first retry comes one interval after the trace started to wait.
@@ -539,6 +539,28 @@ where
     };
     permit.send(traces);
     Ok(())
+}
+
+/// Routes a trace to `ready` if it has no container, or submits it to wait for the tags of its container.
+///
+/// A trace from a receiver that uses the legacy OTLP container tags goes to `ready` as well, unless the encoder
+/// replaces the container tags (`replaces_container_tags`).
+///
+/// The stats have already read the original root of the trace, and the size estimate of a waiting trace does not
+/// count it, so the encoder clears it before the trace can wait.
+fn route_trace(
+    mut trace: Trace, tag_resolver: &mut dyn ContainerTagsResolver<Trace>, replaces_container_tags: bool,
+    ready: &mut Vec<Trace>, released: &mut Vec<Released<Trace>>, now: std::time::Instant,
+) {
+    trace.original_root = None;
+    if trace.payload.container_id.is_empty()
+        || (trace.payload.receiver().uses_legacy_otlp_container_tags && !replaces_container_tags)
+    {
+        ready.push(trace);
+        return;
+    }
+    let container_id = trace.payload.container_id.clone();
+    tag_resolver.submit(&container_id, trace, &estimated_size, now, released);
 }
 
 /// Appends the released traces to `ready`, with the tags of their containers added.
@@ -2514,7 +2536,7 @@ mod tests {
             OtlpOriginTagResolver::new(Arc::new(provider)),
         );
         let mut traces: Vec<Trace> = translator
-            .translate_spans(resource_spans, &Metrics::for_tests())
+            .translate_spans(resource_spans, &Metrics::for_tests(), false)
             .filter_map(Event::try_into_trace)
             .collect();
         assert_eq!(traces.len(), 1);
@@ -2758,7 +2780,7 @@ mod tests {
             OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
         );
         let trace = translator
-            .translate_spans(resource_spans, &Metrics::for_tests())
+            .translate_spans(resource_spans, &Metrics::for_tests(), false)
             .find_map(Event::try_into_trace)
             .expect("the span should translate into a trace");
 
@@ -3543,5 +3565,64 @@ mod send_traces_tests {
             .expect("an empty batch should succeed");
 
         assert!(events_rx.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
+mod route_trace_tests {
+    use saluki_core::data_model::event::trace::{Span, TraceIngestInfo};
+    use stringtheory::MetaString;
+
+    use super::*;
+
+    /// A resolver that holds every submitted trace, as a buffering resolver does while the container has no tags.
+    #[derive(Default)]
+    struct HoldingResolver {
+        held: Vec<Trace>,
+    }
+
+    impl ContainerTagsResolver<Trace> for HoldingResolver {
+        fn submit(
+            &mut self, _container_id: &MetaString, item: Trace, _size: &dyn Fn(&Trace) -> usize,
+            _now: std::time::Instant, _released: &mut Vec<Released<Trace>>,
+        ) {
+            self.held.push(item);
+        }
+
+        fn tick(&mut self, _now: std::time::Instant, _released: &mut Vec<Released<Trace>>) {}
+
+        fn flush_all(&mut self, _released: &mut Vec<Released<Trace>>) {}
+
+        fn has_pending(&self) -> bool {
+            !self.held.is_empty()
+        }
+    }
+
+    #[test]
+    fn a_trace_loses_its_original_root_before_it_is_held_or_sent_on() {
+        let mut resolver = HoldingResolver::default();
+        let mut ready = Vec::new();
+        let mut released = Vec::new();
+
+        for container_id in ["cid-1", ""] {
+            let span = Span::new("svc", "op", "res", "web", 1, 0, 0, 1000, 0);
+            let mut trace = Trace::new(vec![span.clone()], TraceIngestInfo::Datadog);
+            trace.original_root = Some(Box::new(span));
+            trace.payload.container_id = MetaString::from(container_id);
+            route_trace(
+                trace,
+                &mut resolver,
+                false,
+                &mut ready,
+                &mut released,
+                std::time::Instant::now(),
+            );
+        }
+
+        assert_eq!(resolver.held.len(), 1);
+        assert_eq!(ready.len(), 1);
+        for trace in resolver.held.iter().chain(&ready) {
+            assert!(trace.original_root.is_none());
+        }
     }
 }

@@ -887,13 +887,19 @@ A comparison answers two questions:
    check `logs.records` and does not compare the sides. A [known difference](#known-differences) cannot excuse an
    unmet expectation.
 
+The expectations must also show that each side produced the behavior under test. When neither side applies a
+feature, such as a tag that origin detection adds, the sides agree and the comparison passes. So expect the output
+that only the feature makes, such as a `series` criterion with the added tag. The case then fails when the Agent
+skips the feature too. A count such as `min_series` shows only that the load arrived: use it when the case tests no
+feature beyond delivery.
+
 `compare` does not see the encoding or the endpoint of a request. A side that falls back from V3 to V2 sends the same
 series and sketches, so `compare` passes it. A case about the encoding must assert the request path with `intake_from`
 and `path`, as `otlp-metrics-v3` and `dsd-plain-v3` do.
 
 For logs, set expectations under `logs`:
 
-- `min_count`: the minimum number of records per intake.
+- `min_count`: the minimum number of records per intake. It is 1 when you leave it out.
 - `records`: a list of records that each intake must hold. One record of each side must meet every field of an
   entry. An entry needs at least one of `select`, `fields` or `tags`:
   - `select` and `fields` map a field to the value that it must equal. They match the semantic view of the record:
@@ -914,8 +920,8 @@ logs:
     - {select: {fixture_id: enrich-known-key}, tags: ["kube_namespace:enrich-namespace"]}
 ```
 
-If you include a `metrics` section, set `min_series`, `series` or both, even if the step also declares a known
-difference or `absent`:
+A metrics comparison must have a `metrics` section that sets `min_series`, `series` or both, even if the step also
+declares a known difference or `absent`:
 
 - `min_series`: the minimum number of series that each side is expected to hold after the filter that removes
   internal telemetry.
@@ -964,7 +970,8 @@ For traces, set expectations under `traces`:
 
 When comparing stats, set `min_stats_groups` if you set span or trace expectations or turn off `require_ssi`.
 This minimum counts the groups each intake holds. In spans-only mode (`otlp_direct_analysis_mode: true`), omit
-`min_stats_groups`, `max_stats_groups` and `require_ssi`.
+`min_stats_groups`, `max_stats_groups` and `require_ssi`. That mode checks no stats and no Single Step
+Instrumentation metadata, so set `min_traces`, `min_spans` or `spans`.
 
 For example, `test/correctness/cases/otlp-traces-stats/config.yaml` requires at least 37 stats groups in each intake.
 Its `spans` entries also check that the named probe spans arrived. Neither check proves that a span counted toward

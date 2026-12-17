@@ -16,7 +16,9 @@ use stringtheory::MetaString;
 pub const BUCKET_DURATION_NS: u64 = 10_000_000_000;
 pub const TAG_SYNTHETICS: &str = "synthetics";
 pub const TAG_SPAN_KIND: &str = "span.kind";
-pub const TAG_BASE_SERVICE: &str = "_dd.base_service";
+pub use crate::common::datadog::TAG_BASE_SERVICE;
+/// The span attribute that says where the service name of a span came from.
+pub const TAG_SERVICE_SOURCE: &str = "_dd.svc_src";
 const TAG_STATUS_CODE: &str = "http.status_code";
 
 /// Span kind.
@@ -343,6 +345,8 @@ pub struct BucketsAggregationKey {
     pub grpc_status_code: GrpcStatusCode,
     pub http_method: HttpMethod,
     pub http_endpoint: MetaString,
+    /// Where the service name came from, from the span's `_dd.svc_src`. Empty when the span has none.
+    pub service_source: MetaString,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -355,6 +359,9 @@ pub struct PayloadAggregationKey {
     pub image_tag: MetaString,
     pub lang: MetaString,
     pub process_tags_hash: u64,
+    /// The base service of the local root span. It separates payloads, and no payload carries it: the stats protocol
+    /// has no field for it. Empty when the root span has none.
+    pub base_service: MetaString,
 }
 
 /// A registry that stores aggregation keys with reference counting.
@@ -446,6 +453,9 @@ impl Default for AggregationRegistry {
     }
 }
 
+/// Hashes tags in sorted order, so the result does not depend on the input order.
+///
+/// Sorts a copy of the tags. Use [`sorted_tags_fnv_hash`] when the tags are already sorted.
 pub fn tags_fnv_hash<I, T>(tags: I) -> u64
 where
     I: IntoIterator<Item = T>,
@@ -454,21 +464,30 @@ where
     let mut sorted_tags: Vec<T> = tags.into_iter().collect();
     sorted_tags.sort_by(|a, b| a.as_ref().cmp(b.as_ref()));
 
-    let mut count = 0;
+    sorted_tags_fnv_hash(&sorted_tags)
+}
+
+/// Hashes tags that the caller has already sorted, without a copy or a second sort.
+///
+/// Gives the same result as [`tags_fnv_hash`] on sorted input.
+pub fn sorted_tags_fnv_hash<T: AsRef<str>>(sorted_tags: &[T]) -> u64 {
+    debug_assert!(
+        sorted_tags.is_sorted_by(|a, b| a.as_ref() <= b.as_ref()),
+        "tags must be sorted"
+    );
+
+    if sorted_tags.is_empty() {
+        return 0;
+    }
+
     let mut hasher = FnvHasher::default();
     for (i, tag) in sorted_tags.iter().enumerate() {
         if i > 0 {
             hasher.write_u8(0);
         }
         hasher.write(tag.as_ref().as_bytes());
-        count += 1;
     }
-
-    if count > 0 {
-        hasher.finish()
-    } else {
-        0
-    }
+    hasher.finish()
 }
 
 pub fn process_tags_hash(process_tags: &str) -> u64 {
@@ -870,6 +889,34 @@ mod tests {
                 .expect("measured span should always produce a stat span");
             let agg = new_aggregation_from_span(&stat_span, "", PayloadAggregationKey::default());
             assert_eq!(agg.bucket_key.is_trace_root, Some(false));
+        }
+    }
+
+    #[test]
+    fn tags_hashes_are_stable_and_match_for_sorted_and_unsorted_input() {
+        // The literals come from the implementation before the sorted variant existed: a change breaks the grouping.
+        let cases: &[(&[&str], u64)] = &[
+            (&[], 0),
+            (&["a:1"], 16600800497567309417),
+            (&["db.system.name:v", "db.system:v"], 11123166243085564510),
+            (&["db.name:v", "out.host:v", "peer.service:v"], 8041817699743282133),
+        ];
+
+        for (sorted, expected) in cases {
+            let mut reversed = sorted.to_vec();
+            reversed.reverse();
+
+            assert_eq!(sorted_tags_fnv_hash(sorted), *expected, "sorted: {sorted:?}");
+            assert_eq!(
+                tags_fnv_hash(sorted.iter()),
+                *expected,
+                "tags_fnv_hash sorted: {sorted:?}"
+            );
+            assert_eq!(
+                tags_fnv_hash(reversed.iter()),
+                *expected,
+                "tags_fnv_hash reversed: {sorted:?}"
+            );
         }
     }
 }
