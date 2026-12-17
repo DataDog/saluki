@@ -17,7 +17,7 @@ pub enum BadRequestError {
     },
 
     /// The request body is not valid OTLP JSON.
-    #[snafu(display("The request body is not valid JSON: {source}"))]
+    #[snafu(display("The request body is not valid OTLP JSON: {source}"))]
     DecodeJson {
         /// The decode failure.
         source: serde_json::Error,
