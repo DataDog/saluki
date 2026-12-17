@@ -411,10 +411,11 @@ impl<'a> LogsAnalyzer<'a> {
     ///
     /// # Errors
     ///
-    /// If either side has no logs or fewer than the minimum count, if a side holds no log that meets an entry of
-    /// `records` that applies to it, if the other side meets an entry that sets `side`, if any log can't be paired, if
-    /// any pair or the compared request headers have a difference that isn't known, or if any known difference is
-    /// stale, an error is returned alongside the mismatch details.
+    /// If either side has no logs or fewer than the minimum count, if a side does not meet an entry of `records` that
+    /// applies to it, if the other side meets an entry that sets `side`, if any log can't be paired, if any pair or the
+    /// compared request headers have a difference that isn't known, or if any known difference is stale, an error is
+    /// returned alongside the mismatch details. A side does not meet an entry when no log meets the rest of the entry,
+    /// or when such a log holds an absent field or tag key of the entry.
     pub fn run_analysis(self) -> Result<(), (GenericError, Vec<String>)> {
         info!(
             "Analyzing {} logs from baseline target, and {} logs from comparison target.",
