@@ -129,6 +129,13 @@ procedure:
         endpoint: api
         path: /metrics
         status: {equal: 200}
+        body: {contains: "data_plane__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"apm_stats_payload\"} 0\n"}
+        timeout: 60s
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
         body: {contains: "data_plane__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"translate\"} 0\n"}
         timeout: 60s
       - step: http_check
@@ -139,7 +146,8 @@ procedure:
         body: {contains: "data_plane__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"bad_request\"} 0\n"}
         timeout: 60s
   # ADP, request 3: `drops`. NaN and infinity count `invalid_value` 2, the sum of unspecified temporality counts
-  # `unsupported_temporality` 5, and the delta histogram of mismatched buckets counts `histogram_conversion` 1. Only
+  # `unsupported_temporality` 5, the delta histogram of mismatched buckets counts `histogram_conversion` 1, and the
+  # APM stats payload counts `apm_stats_payload` 1, not `unsupported_temporality`. Only
   # the drops change, and the error counters stay at 0 (#2091). The translator counts the drops after the receiver
   # answers, and `/metrics` shows them about a second later, so each check polls.
   - step: http_request
@@ -179,6 +187,13 @@ procedure:
         endpoint: api
         path: /metrics
         status: {equal: 200}
+        body: {contains: "data_plane__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"apm_stats_payload\"} 1\n"}
+        timeout: 60s
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
         body: {contains: "data_plane__component_errors_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"translate\"} 0\n"}
         timeout: 60s
       - step: http_check
@@ -197,7 +212,7 @@ procedure:
       - step: log_contains
         on: adp
         process: adp
-        pattern: "Metrics: resource metrics: 1, metrics: 4, data points: 9"
+        pattern: "Metrics: resource metrics: 1, metrics: 5, data points: 10"
         timeout: 2m
   - parallel:
       - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "datadog.agent.otlp.metrics"}, sender: adp, count: 3, settle: 5s, timeout: 2m}
@@ -253,6 +268,13 @@ procedure:
         path: /metrics
         status: {equal: 200}
         body: {contains: "data_plane__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"histogram_conversion\"} 1\n"}
+        timeout: 60s
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "data_plane__component_events_dropped_total{component_id=\"otlp_in\",component_type=\"source\",reason=\"apm_stats_payload\"} 1\n"}
         timeout: 60s
       - step: http_check
         on: adp

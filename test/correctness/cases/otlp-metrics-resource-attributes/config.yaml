@@ -65,23 +65,13 @@ procedure:
         sender: agent
         count: 19
         timeout: 2m
-      # ADP sends the sum with the name of the APM stats payload as a count of one point.
-      - step: intake_from
-        on: intake-adp
-        telemetry: metrics
-        select: {name_prefix: "dd.internal.stats.payload"}
-        sender: adp
-        count: 1
-        timeout: 2m
-  # `compare` reads each intake once, so it runs only after both intakes hold the 19 probes, and the intake of ADP holds
-  # the stats payload.
+  # `compare` reads each intake once, so it runs only after both intakes hold the 19 probes.
   - step: compare
     telemetry: metrics
     comparison: intake-adp
     baseline: intake-agent
-    # The fixture has 19 probes, on which both sides agree. Another metric, `dd.internal.stats.payload`, has a series
-    # for ADP only. Each criterion lists every tag of its series, so a tag that a side adds or leaves out fails the
-    # case. A series holds both sides to the same tags, so the known difference has a step of its own below.
+    # The fixture has 19 probes, on which both sides agree. Each criterion lists every tag of its series, so a tag that
+    # a side adds or leaves out fails the case.
     metrics:
       min_series: 19
       series:
@@ -217,30 +207,7 @@ procedure:
           tags: ["custom.list:[\"a\",\"b\"]", "custom.map:{\"k\":\"v\"}", "custom.blob:AQID", "custom.ratio:1e-7",
                  "custom.unset:n/a", "host:correctness-testing", "instrumentation_scope:n/a",
                  "instrumentation_scope_version:n/a"]
-      known_differences:
-      - gap: gap/otlp-stats-payload-series
-        issue: 2242
-        names: [dd.internal.stats.payload]
-        difference: {extra: {comparison: 3}}
-        reason: >-
-          The Agent reads a sum named `dd.internal.stats.payload` as a payload of APM stats, and sends no series.
-          ADP sends it as a count.
-  - parallel:
-      # The tags of the known difference for ADP, which sends the sum with the name of the APM stats payload as a count.
-      - step: intake_has_metric
-        on: intake-adp
-        name: dd.internal.stats.payload
-        metric_type: count
-        value: 3
-        tags_match: exact
-        tags: ["host:correctness-testing", "instrumentation_scope:n/a", "instrumentation_scope_version:n/a"]
-        timeout: 1m
-  # The Agent reads a sum with the name of the APM stats payload as a payload, so it sends no series for it. The step
-  # follows the delivery of ADP above, so a fixture that sent nothing could not pass it.
-  - step: intake_from
-    on: intake-agent
-    telemetry: metrics
-    select: {name_prefix: "dd.internal.stats.payload"}
-    count: 0
-    settle: 15s
-    timeout: 1m
+      # Neither side sends a series for the sums with the name of the APM stats payload. The sums are in the request
+      # that delivered the 19 probes, so the check cannot pass before that request was translated.
+      absent:
+        - {name_prefix: dd.internal.stats.payload}
