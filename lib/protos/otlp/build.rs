@@ -1,3 +1,6 @@
+use std::fmt::Write as _;
+use std::path::Path;
+
 use prost_types::field_descriptor_proto::{Label, Type};
 use prost_types::{DescriptorProto, FieldDescriptorProto};
 
@@ -8,8 +11,15 @@ const PROTOS: [&str; 4] = [
     "proto/google/rpc/status.proto",
 ];
 
-/// The derive that gives a message or a `oneof` the OTLP JSON encoding.
+/// The derive that gives a message the OTLP JSON encoding.
 const SERDE_DERIVE: &str = "#[derive(::serde::Serialize, ::serde::Deserialize)]";
+
+/// The derive of a message with a `oneof`, and of the `oneof`. The build script writes the `Deserialize` of the
+/// message.
+const SERIALIZE_DERIVE: &str = "#[derive(::serde::Serialize)]";
+
+/// The file in `OUT_DIR` with the `Deserialize` implementations of the messages with a `oneof`.
+const ONEOF_MESSAGES: &str = "otlp_oneof_messages.rs";
 
 /// The fields that hold a trace or span identifier, with its length in bytes.
 ///
@@ -34,7 +44,6 @@ fn main() {
     let mut builder = tonic_prost_build::configure()
         .type_attribute(".", "#[allow(clippy::all)]")
         .field_attribute(".", "#[allow(clippy::all)]") // Clippy doesn't like the double spaces in the OTLP proto
-        .message_attribute(".", SERDE_DERIVE)
         .build_server(true)
         .build_client(true)
         // The local codec lets a message type choose how it decodes.
@@ -42,11 +51,21 @@ fn main() {
         .include_file("otlp.mod.rs");
 
     let packages: Vec<&str> = fds.file.iter().map(|file| file.package()).collect();
+    let mut oneof_messages = String::new();
     for file in &fds.file {
         for message in &file.message_type {
-            builder = add_serde_attributes(builder, &packages, &format!(".{}", file.package()), message);
+            builder = add_serde(
+                builder,
+                &mut oneof_messages,
+                &packages,
+                &format!(".{}", file.package()),
+                message,
+            );
         }
     }
+    let out_dir = std::env::var("OUT_DIR").expect("cargo should set OUT_DIR");
+    std::fs::write(Path::new(&out_dir).join(ONEOF_MESSAGES), oneof_messages)
+        .expect("failed to write the Deserialize implementations of the messages with a oneof");
 
     builder
         .compile_fds_with_config(fds, config)
@@ -54,12 +73,13 @@ fn main() {
 }
 
 /// Adds the serde attributes of `message`, whose parent has the fully qualified name `parent`, and of its nested
-/// messages.
+/// messages. If the message has a `oneof`, this appends its `Deserialize` to `oneof_messages`.
 ///
 /// The attribute paths have no leading dot, so they match only the path itself. A path with a leading dot also matches
 /// every path under it: the attributes of a `oneof` field would land on its variants too.
-fn add_serde_attributes(
-    mut builder: tonic_prost_build::Builder, packages: &[&str], parent: &str, message: &DescriptorProto,
+fn add_serde(
+    mut builder: tonic_prost_build::Builder, oneof_messages: &mut String, packages: &[&str], parent: &str,
+    message: &DescriptorProto,
 ) -> tonic_prost_build::Builder {
     let path = format!("{}.{}", parent, message.name());
     assert!(
@@ -67,48 +87,62 @@ fn add_serde_attributes(
         "{path}: map fields have no OTLP JSON encoding here"
     );
 
-    // A proto3 `optional` field has a synthetic oneof, which prost generates as an `Option` field and not as a oneof.
-    let is_real_oneof = |index: i32| {
-        message
-            .field
-            .iter()
-            .any(|field| field.oneof_index == Some(index) && !field.proto3_optional())
-    };
+    // serde derive decodes a `oneof` only through `flatten`, which buffers the variants. So a message with a `oneof`
+    // derives only `Serialize`, and this writes its `Deserialize`.
+    let has_oneof = message.field.iter().any(|field| real_oneof(field).is_some());
+    builder = builder.message_attribute(&path[1..], if has_oneof { SERIALIZE_DERIVE } else { SERDE_DERIVE });
     for (index, oneof) in message.oneof_decl.iter().enumerate() {
-        if !is_real_oneof(index as i32) {
-            continue;
+        if message.field.iter().any(|field| real_oneof(field) == Some(index)) {
+            let oneof_path = format!("{}.{}", &path[1..], oneof.name());
+            builder = builder
+                .enum_attribute(&oneof_path, SERIALIZE_DERIVE)
+                .field_attribute(&oneof_path, "#[serde(flatten)]");
         }
-        let oneof_path = format!("{}.{}", &path[1..], oneof.name());
-        builder = builder.enum_attribute(&oneof_path, SERDE_DERIVE).field_attribute(
-            &oneof_path,
-            "#[serde(flatten, deserialize_with = \"crate::serde::deserialize_proto_oneof\")]",
-        );
     }
 
     for field in &message.field {
-        let oneof = field
-            .oneof_index
-            .filter(|index| !field.proto3_optional() && is_real_oneof(*index));
+        let oneof = real_oneof(field);
         let field_path = match oneof {
-            Some(index) => format!(
-                "{}.{}.{}",
-                &path[1..],
-                message.oneof_decl[index as usize].name(),
-                field.name()
-            ),
+            Some(index) => format!("{}.{}.{}", &path[1..], message.oneof_decl[index].name(), field.name()),
             None => format!("{}.{}", &path[1..], field.name()),
         };
-        builder = builder.field_attribute(&field_path, field_serde_attribute(packages, field, oneof.is_some()));
+        builder = builder.field_attribute(
+            &field_path,
+            field_serde_attribute(packages, field, oneof.is_some(), !has_oneof),
+        );
+    }
+    if has_oneof {
+        oneof_messages.push_str(&oneof_message_impl(packages, &path, message));
     }
 
     for nested in &message.nested_type {
-        builder = add_serde_attributes(builder, packages, &path, nested);
+        builder = add_serde(builder, oneof_messages, packages, &path, nested);
     }
     builder
 }
 
-/// Returns the serde attribute of `field`, which is a `oneof` variant if `variant` is `true`.
-fn field_serde_attribute(packages: &[&str], field: &FieldDescriptorProto, variant: bool) -> String {
+/// Returns the index of the `oneof` of `field`, if the field is in one.
+///
+/// A proto3 `optional` field has a synthetic `oneof`, which `prost` generates as an `Option` field and not as a
+/// `oneof`.
+fn real_oneof(field: &FieldDescriptorProto) -> Option<usize> {
+    field
+        .oneof_index
+        .filter(|_| !field.proto3_optional())
+        .map(|index| index as usize)
+}
+
+/// Returns the JSON name of `field`.
+fn json_name(field: &FieldDescriptorProto) -> &str {
+    field
+        .json_name
+        .as_deref()
+        .unwrap_or_else(|| panic!("protoc should set the JSON name of '{}'", field.name()))
+}
+
+/// Returns the serde attribute of `field`, which is a `oneof` variant if `variant` is `true`. The attribute has the
+/// arguments of `Deserialize` only if `deserialize` is `true`.
+fn field_serde_attribute(packages: &[&str], field: &FieldDescriptorProto, variant: bool, deserialize: bool) -> String {
     // prost maps the well-known types to `prost_types`, which has no serde implementations. The only such field is
     // `google.rpc.Status.details`, which ADP never fills.
     if field.type_name().starts_with(".google.protobuf.") {
@@ -116,33 +150,113 @@ fn field_serde_attribute(packages: &[&str], field: &FieldDescriptorProto, varian
     }
 
     let name = field.name();
-    let json_name = field
-        .json_name
-        .as_deref()
-        .unwrap_or_else(|| panic!("protoc should set the JSON name of '{name}'"));
+    let json_name = json_name(field);
     let mut args = vec![format!("rename = \"{json_name}\"")];
-    if json_name != name {
+    if deserialize && json_name != name {
         args.push(format!("alias = \"{name}\""));
     }
-    if !variant {
+    if deserialize && !variant {
         args.push("default".to_string());
     }
 
-    let (serialize, deserialize) = field_helpers(packages, field, variant);
-    if let Some(serialize) = serialize {
-        args.push(format!(
-            "serialize_with = \"crate::serde::serialize_proto_{serialize}\""
-        ));
+    let (serialize_helper, deserialize_helper) = field_helpers(packages, field, variant);
+    if let Some(helper) = serialize_helper {
+        args.push(format!("serialize_with = \"crate::serde::serialize_proto_{helper}\""));
     }
-    if let Some(deserialize) = deserialize {
+    if let Some(helper) = deserialize_helper.filter(|_| deserialize) {
         args.push(format!(
-            "deserialize_with = \"crate::serde::deserialize_proto_{deserialize}\""
+            "deserialize_with = \"crate::serde::deserialize_proto_{helper}\""
         ));
     }
     if !variant {
         args.push("skip_serializing_if = \"crate::serde::is_default\"".to_string());
     }
     format!("#[serde({})]", args.join(", "))
+}
+
+/// Returns the `OneofMessage` and `Deserialize` implementations of `message`, which has the fully qualified name `path`
+/// and holds a `oneof`. They are included in the `crate::serde` module.
+fn oneof_message_impl(packages: &[&str], path: &str, message: &DescriptorProto) -> String {
+    let rust_type = rust_type_path(packages, path);
+    let mut fields = Vec::new();
+    let mut variants = 0;
+    let mut keys = String::new();
+    let mut values = String::new();
+    for field in &message.field {
+        // `field_serde_attribute` skips the well-known types, so decoding leaves them at their default.
+        if field.type_name().starts_with(".google.protobuf.") {
+            continue;
+        }
+
+        let oneof = real_oneof(field);
+        let key = match oneof {
+            Some(_) => {
+                variants += 1;
+                format!("OneofKey::Variant({})", variants - 1)
+            }
+            None => {
+                fields.push(format!("{:?}", json_name(field)));
+                format!("OneofKey::Field({})", fields.len() - 1)
+            }
+        };
+        let names = match json_name(field) == field.name() {
+            true => format!("{:?}", field.name()),
+            false => format!("{:?} | {:?}", json_name(field), field.name()),
+        };
+        writeln!(keys, "            {names} => Some({key}),").unwrap();
+
+        let rust_type = rust_field_type(packages, field, oneof.is_some());
+        let value = match field_helpers(packages, field, oneof.is_some()).1 {
+            Some(helper) => format!("next_value_with!(map, {rust_type}, deserialize_proto_{helper})?"),
+            None => format!("map.next_value::<{rust_type}>()?"),
+        };
+        let value = match oneof {
+            Some(index) => {
+                let oneof = message.oneof_decl[index].name();
+                let oneof_type = rust_type_path(packages, &format!("{path}.{}", to_upper_camel(oneof)));
+                format!(
+                    "self.{oneof} = Some({oneof_type}::{}({value}))",
+                    to_upper_camel(field.name())
+                )
+            }
+            None => format!("self.{} = {value}", field.name()),
+        };
+        writeln!(values, "            {key} => {value},").unwrap();
+    }
+    assert!(
+        fields.len() <= 64,
+        "{path}: a message with a oneof has at most 64 fields here"
+    );
+
+    let name = message.name();
+    let fields = fields.join(", ");
+    format!(
+        r#"
+impl OneofMessage for {rust_type} {{
+    const NAME: &'static str = "{name}";
+    const FIELDS: &'static [&'static str] = &[{fields}];
+
+    fn key(name: &str) -> Option<OneofKey> {{
+        match name {{
+{keys}            _ => None,
+        }}
+    }}
+
+    fn decode_value<'de, A: MapAccess<'de>>(&mut self, key: OneofKey, map: &mut A) -> Result<(), A::Error> {{
+        match key {{
+{values}            key => unreachable!("{name} has no key {{key:?}}"),
+        }}
+        Ok(())
+    }}
+}}
+
+impl<'de> Deserialize<'de> for {rust_type} {{
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {{
+        deserialize_oneof_message(deserializer)
+    }}
+}}
+"#
+    )
 }
 
 /// Returns the suffixes of the serialize and deserialize helpers of `field`, if the field needs them. The field is a
@@ -200,6 +314,29 @@ fn field_helpers(
     }
 }
 
+/// Returns the Rust type that `prost` generates for `field`, which is a `oneof` variant if `variant` is `true`.
+fn rust_field_type(packages: &[&str], field: &FieldDescriptorProto, variant: bool) -> String {
+    let rust_type = match field.r#type() {
+        Type::Int32 | Type::Sint32 | Type::Sfixed32 | Type::Enum => "i32".to_string(),
+        Type::Int64 | Type::Sint64 | Type::Sfixed64 => "i64".to_string(),
+        Type::Uint32 | Type::Fixed32 => "u32".to_string(),
+        Type::Uint64 | Type::Fixed64 => "u64".to_string(),
+        Type::Double => "f64".to_string(),
+        Type::Bool => "bool".to_string(),
+        Type::String => "String".to_string(),
+        Type::Bytes => "Vec<u8>".to_string(),
+        Type::Message => rust_type_path(packages, field.type_name()),
+        other => panic!("'{}': {other:?} fields have no OTLP JSON encoding here", field.name()),
+    };
+    if field.label() == Label::Repeated {
+        format!("Vec<{rust_type}>")
+    } else if !variant && (field.r#type() == Type::Message || field.proto3_optional()) {
+        format!("Option<{rust_type}>")
+    } else {
+        rust_type
+    }
+}
+
 /// Returns the Rust path of the type that `prost` generates for the fully qualified proto type `type_name`.
 fn rust_type_path(packages: &[&str], type_name: &str) -> String {
     let package = packages
@@ -227,4 +364,18 @@ fn to_snake(message: &str) -> String {
         snake.push(c.to_ascii_lowercase());
     }
     snake
+}
+
+/// Returns the name that `prost` gives to the type of a `oneof`, or to a variant.
+fn to_upper_camel(name: &str) -> String {
+    name.split('_')
+        .flat_map(|word| {
+            let mut chars = word.chars();
+            chars
+                .next()
+                .map(|first| first.to_ascii_uppercase())
+                .into_iter()
+                .chain(chars)
+        })
+        .collect()
 }

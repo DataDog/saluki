@@ -4778,7 +4778,9 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "dhat",
  "faster-hex 1.0.0",
+ "libtest-mimic",
  "prost",
  "prost-types",
  "serde",

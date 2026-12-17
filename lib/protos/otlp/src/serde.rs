@@ -1,9 +1,9 @@
 //! The OTLP JSON encoding of the generated types.
 //!
 //! OTLP JSON is the protobuf JSON mapping, with trace and span identifiers in hex. The build script derives serde on
-//! every message and `oneof`, and points the fields at the helpers here. Only the generated code calls the helpers, so
-//! they are private to the crate. Decoding follows what the OpenTelemetry
-//! Collector's `pdata` accepts:
+//! every message and `oneof`, and points the fields at the helpers here. For a message with a `oneof`, it derives only
+//! `Serialize`, and writes the `Deserialize` through [`OneofMessage`]. Only the generated code calls the helpers, so
+//! they are private to the crate. Decoding follows what the OpenTelemetry Collector's `pdata` accepts:
 //!
 //! - A field takes its JSON name or its proto name. Unknown fields are ignored.
 //! - An integer is a JSON number or a string of a decimal integer. Encoding writes 64-bit integers as strings.
@@ -19,10 +19,7 @@ use std::str::FromStr;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use serde::de::{
-    self, DeserializeOwned, DeserializeSeed, Deserializer, EnumAccess, IgnoredAny, IntoDeserializer, MapAccess,
-    Unexpected, VariantAccess, Visitor,
-};
+use serde::de::{self, DeserializeOwned, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, Unexpected, Visitor};
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::opentelemetry::proto::logs::v1::SeverityNumber;
@@ -350,194 +347,123 @@ pub(crate) fn deserialize_proto_repeated<'de, T: Deserialize<'de> + Default, D: 
     Ok(values.into_iter().map(Option::unwrap_or_default).collect())
 }
 
-/// Decodes a `oneof` from the fields of its parent object.
+/// A message that holds a `oneof`.
 ///
-/// Each variant of the `oneof` is a field of the parent. When more than one is present, the last one wins. An error in a
-/// variant fails the whole object. With no variant, the `oneof` is empty.
-///
-/// serde's own decoding of a flattened `Option` would turn an error inside a variant into `None`, and would take the
-/// first variant.
-pub(crate) fn deserialize_proto_oneof<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<T>, D::Error> {
-    struct OneofVisitor<T> {
-        variants: &'static [&'static str],
-        marker: PhantomData<T>,
-    }
+/// serde derive decodes a `oneof` only through `flatten`, which copies each key that the message does not know into a
+/// buffer, and then decodes the `oneof` from that buffer. A message in a variant copies its own variants again, so an
+/// `AnyValue` nested `N` deep holds `N` copies of its innermost values at once. The build script implements this trait
+/// for each message with a `oneof`, and `Deserialize` through [`deserialize_oneof_message`], which decodes each variant
+/// in place.
+pub(crate) trait OneofMessage: Default {
+    /// The name of the message, for errors.
+    const NAME: &'static str;
 
-    impl<'de, T: Deserialize<'de>> Visitor<'de> for OneofVisitor<T> {
-        type Value = Option<T>;
+    /// The JSON names of the fields that are not `oneof` variants. [`OneofKey::Field`] is an index into it.
+    const FIELDS: &'static [&'static str];
+
+    /// Returns the key that `name` names, which is a JSON name or a proto name, or `None` if the message has no such
+    /// key.
+    fn key(name: &str) -> Option<OneofKey>;
+
+    /// Decodes the value of `key` from `map` into the message. A variant replaces the value of its `oneof`.
+    fn decode_value<'de, A: MapAccess<'de>>(&mut self, key: OneofKey, map: &mut A) -> Result<(), A::Error>;
+}
+
+/// A key of a [`OneofMessage`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum OneofKey {
+    /// A field, by its index in [`OneofMessage::FIELDS`].
+    Field(usize),
+
+    /// A `oneof` variant, by its index among the variants of the message.
+    Variant(usize),
+}
+
+/// Decodes a [`OneofMessage`].
+///
+/// Each variant of a `oneof` is a key of the message. When more than one is present, the last one wins. An error in a
+/// variant fails the whole object. With no variant, the `oneof` is empty. As with serde derive, a field that appears
+/// twice is an error, and unknown keys are ignored.
+pub(crate) fn deserialize_oneof_message<'de, M: OneofMessage, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<M, D::Error> {
+    struct MessageVisitor<M>(PhantomData<M>);
+
+    impl<'de, M: OneofMessage> Visitor<'de> for MessageVisitor<M> {
+        type Value = M;
 
         fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-            write!(formatter, "an object")
+            write!(formatter, "struct {}", M::NAME)
         }
 
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Option<T>, A::Error> {
-            let mut value = None;
-            while let Some(variant) = map.next_key_seed(VariantName(self.variants))? {
-                match variant {
-                    Some(variant) => {
-                        value = Some(map.next_value_seed(VariantValue {
-                            variant,
-                            marker: PhantomData,
-                        })?)
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<M, A::Error> {
+            let mut message = M::default();
+            // The build script checks that a message with a `oneof` has at most 64 fields.
+            let mut seen = 0u64;
+            while let Some(key) = map.next_key_seed(KeyName::<M>(PhantomData))? {
+                match key {
+                    Some(OneofKey::Field(index)) => {
+                        if seen & (1 << index) != 0 {
+                            return Err(de::Error::duplicate_field(M::FIELDS[index]));
+                        }
+                        seen |= 1 << index;
+                        message.decode_value(OneofKey::Field(index), &mut map)?;
                     }
+                    Some(key) => message.decode_value(key, &mut map)?,
                     None => {
                         map.next_value::<IgnoredAny>()?;
                     }
                 }
             }
-            Ok(value)
+            Ok(message)
         }
     }
 
-    deserializer.deserialize_map(OneofVisitor {
-        variants: variant_names::<T>(),
-        marker: PhantomData,
-    })
+    deserializer.deserialize_map(MessageVisitor(PhantomData))
 }
 
-/// Returns the variant names of the enum `T`, aliases included, as serde derive passes them to `deserialize_enum`.
-fn variant_names<'de, T: Deserialize<'de>>() -> &'static [&'static str] {
-    /// The error of [`VariantNames`]. It holds the names, so that the capture doesn't allocate.
-    #[derive(Debug)]
-    struct Captured(&'static [&'static str]);
+/// Reads a key of an object, and returns the key of the message `M` that it names, if any.
+struct KeyName<M>(PhantomData<M>);
 
-    impl fmt::Display for Captured {
-        fn fmt(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-            write!(formatter, "captured the variant names")
-        }
-    }
-
-    impl std::error::Error for Captured {}
-
-    impl de::Error for Captured {
-        fn custom<M: fmt::Display>(_message: M) -> Self {
-            Self(&[])
-        }
-    }
-
-    /// A deserializer that fails every call, and fails `deserialize_enum` with the variant names.
-    struct VariantNames;
-
-    impl<'de> Deserializer<'de> for VariantNames {
-        type Error = Captured;
-
-        fn deserialize_any<V: Visitor<'de>>(self, _visitor: V) -> Result<V::Value, Captured> {
-            Err(Captured(&[]))
-        }
-
-        fn deserialize_enum<V: Visitor<'de>>(
-            self, _name: &'static str, variants: &'static [&'static str], _visitor: V,
-        ) -> Result<V::Value, Captured> {
-            Err(Captured(variants))
-        }
-
-        serde::forward_to_deserialize_any! {
-            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option unit
-            unit_struct newtype_struct seq tuple tuple_struct map struct identifier ignored_any
-        }
-    }
-
-    match T::deserialize(VariantNames) {
-        Ok(_) => &[],
-        Err(Captured(variants)) => variants,
-    }
-}
-
-/// Reads a key of an object, and returns the variant name that it matches, if any.
-struct VariantName(&'static [&'static str]);
-
-impl<'de> DeserializeSeed<'de> for VariantName {
-    type Value = Option<&'static str>;
+impl<'de, M: OneofMessage> DeserializeSeed<'de> for KeyName<M> {
+    type Value = Option<OneofKey>;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_str(self)
+        deserializer.deserialize_identifier(self)
     }
 }
 
-impl Visitor<'_> for VariantName {
-    type Value = Option<&'static str>;
+impl<M: OneofMessage> Visitor<'_> for KeyName<M> {
+    type Value = Option<OneofKey>;
 
     fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         write!(formatter, "a field name")
     }
 
     fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-        Ok(self.0.iter().copied().find(|variant| *variant == value))
+        Ok(M::key(value))
     }
 }
 
-/// Decodes the value of the field named `variant` as that variant of the enum `T`.
-struct VariantValue<T> {
-    variant: &'static str,
-    marker: PhantomData<T>,
+/// Decodes the next value of `$map`, a `MapAccess`, as a `$ty` with the helper `$helper`, as `deserialize_with` does.
+macro_rules! next_value_with {
+    ($map:expr, $ty:ty, $helper:expr) => {{
+        struct Seed;
+
+        impl<'de> DeserializeSeed<'de> for Seed {
+            type Value = $ty;
+
+            fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<$ty, D::Error> {
+                $helper(deserializer)
+            }
+        }
+
+        $map.next_value_seed(Seed)
+    }};
 }
 
-impl<'de, T: Deserialize<'de>> DeserializeSeed<'de> for VariantValue<T> {
-    type Value = T;
-
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<T, D::Error> {
-        T::deserialize(VariantDeserializer {
-            variant: self.variant,
-            value: deserializer,
-        })
-    }
-}
-
-/// A deserializer of an externally tagged enum, from the name of its variant and a deserializer of its value.
-struct VariantDeserializer<D> {
-    variant: &'static str,
-    value: D,
-}
-
-impl<'de, D: Deserializer<'de>> Deserializer<'de> for VariantDeserializer<D> {
-    type Error = D::Error;
-
-    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
-        visitor.visit_enum(self)
-    }
-
-    serde::forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option unit
-        unit_struct newtype_struct seq tuple tuple_struct map struct enum identifier ignored_any
-    }
-}
-
-impl<'de, D: Deserializer<'de>> EnumAccess<'de> for VariantDeserializer<D> {
-    type Error = D::Error;
-    type Variant = VariantContent<D>;
-
-    fn variant_seed<V: DeserializeSeed<'de>>(self, seed: V) -> Result<(V::Value, Self::Variant), D::Error> {
-        let variant = seed.deserialize(self.variant.into_deserializer())?;
-        Ok((variant, VariantContent(self.value)))
-    }
-}
-
-/// A deserializer of the value of a `oneof` variant, which is always a newtype variant.
-struct VariantContent<D>(D);
-
-impl<'de, D: Deserializer<'de>> VariantAccess<'de> for VariantContent<D> {
-    type Error = D::Error;
-
-    fn unit_variant(self) -> Result<(), D::Error> {
-        Err(de::Error::invalid_type(Unexpected::UnitVariant, &"a oneof variant"))
-    }
-
-    fn newtype_variant_seed<T: DeserializeSeed<'de>>(self, seed: T) -> Result<T::Value, D::Error> {
-        seed.deserialize(self.0)
-    }
-
-    fn tuple_variant<V: Visitor<'de>>(self, _len: usize, visitor: V) -> Result<V::Value, D::Error> {
-        self.0.deserialize_seq(visitor)
-    }
-
-    fn struct_variant<V: Visitor<'de>>(
-        self, _fields: &'static [&'static str], visitor: V,
-    ) -> Result<V::Value, D::Error> {
-        self.0.deserialize_map(visitor)
-    }
-}
+// The `OneofMessage` and `Deserialize` implementations that the build script writes.
+include!(concat!(env!("OUT_DIR"), "/otlp_oneof_messages.rs"));
 
 #[cfg(test)]
 mod tests {
@@ -958,6 +884,7 @@ mod tests {
     fn differs_from_the_collector_on_purpose() {
         // The Collector takes the last of two duplicate fields. serde refuses them.
         assert!(decode::<Span>(r#"{"name":"a","name":"b"}"#).is_err());
+        assert!(decode::<Metric>(r#"{"name":"a","name":"b"}"#).is_err());
         // The Collector refuses an array in place of a message. serde decodes it by position.
         let key_value: KeyValue = decode(r#"["k"]"#).unwrap();
         assert_eq!(key_value.key, "k");
