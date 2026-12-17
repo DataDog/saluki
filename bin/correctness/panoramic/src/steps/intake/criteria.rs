@@ -59,16 +59,21 @@ impl ExpectedPoint {
         }
     }
 
-    /// Returns whether the observed point `(timestamp, value)` is this point.
+    /// Returns whether the observed point `(timestamp, value)` is this point. The value must be exactly equal, without
+    /// the tolerance of [`value_matches`], so that a value that a side changes slightly fails.
     fn matches(&self, timestamp: u64, value: &MetricValue) -> bool {
         if timestamp != self.timestamp {
             return false;
         }
-        let interval_holds = match value {
-            MetricValue::Rate { interval, .. } => self.interval.is_none_or(|expected| expected == *interval),
-            _ => self.interval.is_none(),
-        };
-        interval_holds && value_matches(value, self.value)
+        match value {
+            MetricValue::Count { value } | MetricValue::Gauge { value } => {
+                self.interval.is_none() && *value == self.value
+            }
+            MetricValue::Rate { interval, value } => {
+                self.interval.is_none_or(|expected| expected == *interval) && *value == self.value
+            }
+            MetricValue::Sketch { .. } => false,
+        }
     }
 
     fn describe(&self) -> String {
@@ -349,9 +354,10 @@ impl MetricCriteria {
         if observed.len() != self.points.len() {
             return false;
         }
-        // A point with an interval matches only equal points. A rate point without one matches a rate point of any
-        // interval, but normalization rejects a context whose rate points have different intervals. So the points that
-        // an expected point can match are all equal, and taking the first free match never blocks a later one.
+        // A point matches only points with an exactly equal timestamp and value. A rate point without an interval
+        // matches a rate point of any interval, but normalization rejects a context whose rate points have different
+        // intervals. So the points that an expected point can match are all equal, and taking the first free match
+        // never blocks a later one.
         let mut taken = vec![false; observed.len()];
         self.points.iter().all(|expected| {
             let found = observed
@@ -822,6 +828,10 @@ mod tests {
             ),
             ("shifted", vec![(100, gauge(3.0)), (101, gauge(7.0))]),
             ("wrong value", vec![(100, gauge(3.0)), (100, gauge(8.0))]),
+            (
+                "slightly wrong value",
+                vec![(100, gauge(3.0)), (100, gauge(7.000_000_01))],
+            ),
         ] {
             let observed = normalized(&[stamped("g", &points)]);
             assert!(!expected.is_met_by(&observed), "{} point should fail", case);
