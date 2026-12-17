@@ -24,7 +24,9 @@ crossterm = { workspace = true, features = ["events", "windows"] }
 futures = { workspace = true }
 k8s-openapi = { workspace = true }
 kube = { workspace = true, features = ["client", "http-proxy", "rustls-tls", "ws"] }
+otlp-protos = { workspace = true }
 panoramic-courier = { path = "../courier" }
+prost = { workspace = true }
 rand = { workspace = true, features = ["std", "std_rng", "thread_rng"] }
 regex = { workspace = true, features = ["std"] }
 reqwest = { workspace = true, features = ["json", "zstd", "rustls-no-provider", "query"] }
