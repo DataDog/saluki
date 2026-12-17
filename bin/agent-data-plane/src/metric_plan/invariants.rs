@@ -121,17 +121,35 @@ fn arb_timeline(allow_histogram: bool) -> impl Strategy<Value = Vec<TimelineStep
     prop::collection::vec(step, 2..=18)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_config(
-    enable_mapper: bool, enable_prefix: bool, enable_prefix_blocklist: bool, enable_metric_filter: bool,
-    no_aggregation_pipeline: bool, enable_tag_filter: bool, enable_tag_value_allowlist: bool, window_secs: u64,
-    counter_expiry_secs: u64, flush_open_windows: bool, histogram_copy_to_distribution: bool,
-    histogram_copy_prefix: bool, otlp_passthrough: bool, host_tags_enabled: bool, routing_enabled: bool,
-    mrf_enabled: bool, autoscaling_enabled: bool,
-) -> NativePipelineConfig {
+#[derive(Clone, Debug)]
+struct FilterKnobs {
+    enable_mapper: bool,
+    enable_prefix: bool,
+    enable_prefix_blocklist: bool,
+    enable_metric_filter: bool,
+    no_aggregation_pipeline: bool,
+    enable_tag_filter: bool,
+    enable_tag_value_allowlist: bool,
+}
+
+#[derive(Clone, Debug)]
+struct AggregateAndRoutingKnobs {
+    window_secs: u64,
+    counter_expiry_secs: u64,
+    flush_open_windows: bool,
+    histogram_copy_to_distribution: bool,
+    histogram_copy_prefix: bool,
+    otlp_passthrough: bool,
+    host_tags_enabled: bool,
+    routing_enabled: bool,
+    mrf_enabled: bool,
+    autoscaling_enabled: bool,
+}
+
+fn build_config(filters: FilterKnobs, routing: AggregateAndRoutingKnobs) -> NativePipelineConfig {
     let mut cfg = NativePipelineConfig::default();
 
-    if enable_mapper {
+    if filters.enable_mapper {
         cfg.mapper_profiles = vec![DogStatsDMapperProfile {
             name: "p1".to_string(),
             prefix: "app.".to_string(),
@@ -144,14 +162,14 @@ fn build_config(
         }];
     }
 
-    if enable_prefix {
+    if filters.enable_prefix {
         cfg.metric_prefix = "pfx.".to_string();
-        if enable_prefix_blocklist {
+        if filters.enable_prefix_blocklist {
             cfg.metric_prefix_blocklist = vec!["app.".to_string(), "route.".to_string()];
         }
     }
 
-    if enable_metric_filter {
+    if filters.enable_metric_filter {
         cfg.metric_filter = MetricNameFilter {
             values: vec!["blocked".to_string(), "pfx.blocked".to_string()],
             match_prefix: false,
@@ -163,9 +181,9 @@ fn build_config(
         };
     }
 
-    cfg.no_aggregation_pipeline = no_aggregation_pipeline;
+    cfg.no_aggregation_pipeline = filters.no_aggregation_pipeline;
 
-    if enable_tag_filter {
+    if filters.enable_tag_filter {
         cfg.tag_filter_entries = vec![MetricTagFilterEntry {
             metric_name: "app.req".to_string(),
             action: FilterAction::Exclude,
@@ -173,7 +191,7 @@ fn build_config(
         }];
     }
 
-    if enable_tag_value_allowlist {
+    if filters.enable_tag_value_allowlist {
         cfg.tag_value_allowlists = vec![MetricTagValueAllowlistEntry {
             metric_prefix: "app.req".to_string(),
             tag_name: "region".to_string(),
@@ -183,21 +201,21 @@ fn build_config(
         }];
     }
 
-    cfg.aggregate_window_duration_secs = NonZeroU64::new(window_secs).expect("window_secs is non-zero");
-    cfg.aggregate_counter_expiry_secs = counter_expiry_secs;
-    cfg.aggregate_flush_open_windows = flush_open_windows;
-    cfg.histogram_copy_to_distribution = histogram_copy_to_distribution;
-    if histogram_copy_prefix {
+    cfg.aggregate_window_duration_secs = NonZeroU64::new(routing.window_secs).expect("window_secs is non-zero");
+    cfg.aggregate_counter_expiry_secs = routing.counter_expiry_secs;
+    cfg.aggregate_flush_open_windows = routing.flush_open_windows;
+    cfg.histogram_copy_to_distribution = routing.histogram_copy_to_distribution;
+    if routing.histogram_copy_prefix {
         cfg.histogram_copy_to_distribution_prefix = "dist.".to_string();
     }
 
-    if otlp_passthrough {
+    if routing.otlp_passthrough {
         cfg.passthrough_streams = vec![STREAM_OTLP.to_string()];
     }
 
-    cfg.host_tags_enabled = host_tags_enabled;
+    cfg.host_tags_enabled = routing.host_tags_enabled;
 
-    if routing_enabled {
+    if routing.routing_enabled {
         cfg.routing_policies = vec![RoutingPolicySpec {
             target: TARGET_ROUTING_0.to_string(),
             metric_allowlist: vec!["route.me".to_string()],
@@ -205,7 +223,7 @@ fn build_config(
         }];
     }
 
-    if mrf_enabled {
+    if routing.mrf_enabled {
         cfg.mrf_branch_configured = true;
         cfg.mrf_enabled = true;
         cfg.mrf_mirroring = MetricMirroring {
@@ -214,7 +232,7 @@ fn build_config(
         };
     }
 
-    if autoscaling_enabled {
+    if routing.autoscaling_enabled {
         cfg.autoscaling_failover_enabled = true;
         cfg.autoscaling_failover_metrics = vec!["autoscale.cpu".to_string()];
     }
@@ -222,59 +240,59 @@ fn build_config(
     cfg
 }
 
+prop_compose! {
+    fn arb_filter_knobs()(
+        enable_mapper in any::<bool>(),
+        enable_prefix in any::<bool>(),
+        enable_prefix_blocklist in any::<bool>(),
+        enable_metric_filter in any::<bool>(),
+        no_aggregation_pipeline in any::<bool>(),
+        enable_tag_filter in any::<bool>(),
+        enable_tag_value_allowlist in any::<bool>(),
+    ) -> FilterKnobs {
+        FilterKnobs {
+            enable_mapper,
+            enable_prefix,
+            enable_prefix_blocklist,
+            enable_metric_filter,
+            no_aggregation_pipeline,
+            enable_tag_filter,
+            enable_tag_value_allowlist,
+        }
+    }
+}
+
+prop_compose! {
+    fn arb_aggregate_and_routing_knobs()(
+        window_secs in prop_oneof![Just(5u64), Just(10u64), Just(15u64)],
+        counter_expiry_secs in prop_oneof![Just(0u64), Just(30u64)],
+        flush_open_windows in any::<bool>(),
+        histogram_copy_to_distribution in any::<bool>(),
+        histogram_copy_prefix in any::<bool>(),
+        otlp_passthrough in any::<bool>(),
+        host_tags_enabled in any::<bool>(),
+        routing_enabled in any::<bool>(),
+        mrf_enabled in any::<bool>(),
+        autoscaling_enabled in any::<bool>(),
+    ) -> AggregateAndRoutingKnobs {
+        AggregateAndRoutingKnobs {
+            window_secs,
+            counter_expiry_secs,
+            flush_open_windows,
+            histogram_copy_to_distribution,
+            histogram_copy_prefix,
+            otlp_passthrough,
+            host_tags_enabled,
+            routing_enabled,
+            mrf_enabled,
+            autoscaling_enabled,
+        }
+    }
+}
+
 fn arb_pipeline_config() -> impl Strategy<Value = NativePipelineConfig> {
-    (
-        (
-            any::<bool>(),
-            any::<bool>(),
-            any::<bool>(),
-            any::<bool>(),
-            any::<bool>(),
-            any::<bool>(),
-            any::<bool>(),
-        ),
-        (
-            prop_oneof![Just(5u64), Just(10u64), Just(15u64)],
-            prop_oneof![Just(0u64), Just(30u64)],
-            any::<bool>(),
-            any::<bool>(),
-            any::<bool>(),
-        ),
-        (
-            any::<bool>(),
-            any::<bool>(),
-            any::<bool>(),
-            any::<bool>(),
-            any::<bool>(),
-        ),
-    )
-        .prop_map(
-            |(
-                (mapper, prefix, prefix_block, filter, no_agg, tag_filter, tag_allowlist),
-                (window_secs, counter_expiry_secs, flush_open, hist_copy, hist_prefix),
-                (otlp, host_tags, routing, mrf, autoscaling),
-            )| {
-                build_config(
-                    mapper,
-                    prefix,
-                    prefix_block,
-                    filter,
-                    no_agg,
-                    tag_filter,
-                    tag_allowlist,
-                    window_secs,
-                    counter_expiry_secs,
-                    flush_open,
-                    hist_copy,
-                    hist_prefix,
-                    otlp,
-                    host_tags,
-                    routing,
-                    mrf,
-                    autoscaling,
-                )
-            },
-        )
+    (arb_filter_knobs(), arb_aggregate_and_routing_knobs())
+        .prop_map(|(filters, routing)| build_config(filters, routing))
 }
 
 fn build_untimestamped_metric(input: &InputMetric) -> Metric {
