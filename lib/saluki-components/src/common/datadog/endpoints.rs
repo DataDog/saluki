@@ -225,15 +225,27 @@ pub(crate) enum EndpointError {
 /// URL (the `enumerate()` index, not a post-dedup counter). Empty and duplicate keys are skipped;
 /// their positions are consumed but no endpoint is created.
 ///
+/// Like the Agent's `MakeEndpoints`, this skips a URL that has no non-empty API key before it parses the URL. A
+/// templated entry such as `"": [""]` therefore doesn't stop the forwarder from starting.
+///
 /// # Errors
 ///
-/// Returns an error if an endpoint URL is invalid.
+/// Returns an error if the URL of an endpoint with a non-empty API key is invalid.
 pub(crate) fn resolve_additional_endpoints(
     additional_endpoints: &HashMap<String, Vec<String>>,
 ) -> Result<Vec<ResolvedEndpoint>, EndpointError> {
     let mut resolved = Vec::new();
 
     for (raw_endpoint, api_keys) in additional_endpoints {
+        if api_keys.iter().all(|api_key| api_key.trim().is_empty()) {
+            debug!(
+                config_key = "additional_endpoints",
+                endpoint = raw_endpoint,
+                "Skipping endpoint because it has no API key."
+            );
+            continue;
+        }
+
         let endpoint = parse_and_normalize_endpoint(raw_endpoint)?;
         let logs_authority = compute_logs_authority(&endpoint);
         let traces_authority = compute_traces_authority(&endpoint);
@@ -797,6 +809,28 @@ mod tests {
         assert_eq!(resolved[0].api_key_index(), Some(0));
         assert_eq!(&*resolved[1].api_key(), "key-b");
         assert_eq!(resolved[1].api_key_index(), Some(2));
+    }
+
+    #[test]
+    fn an_additional_endpoint_without_an_api_key_is_skipped_before_its_url_is_parsed() {
+        // Templated configurations can write an empty entry. The Agent's `MakeEndpoints` drops a URL with no
+        // non-empty API key before it validates the URL, so an invalid URL there doesn't stop the forwarder.
+        let no_keys: &[&str] = &[];
+        let endpoints = additional_endpoints(&[
+            ("", &[""]),
+            ("https://", no_keys),
+            ("http://", &["  "]),
+            ("app.datadoghq.eu", &["eu-key"]),
+        ]);
+
+        let resolved = resolve_additional_endpoints(&endpoints).expect("should resolve");
+
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].configured_endpoint(), "app.datadoghq.eu");
+
+        // A URL with a usable API key must still be valid.
+        let endpoints = additional_endpoints(&[("", &["key"])]);
+        assert!(resolve_additional_endpoints(&endpoints).is_err());
     }
 
     #[test]
