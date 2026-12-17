@@ -1,0 +1,4 @@
+fixes:
+  - |
+    In standalone mode, Agent Data Plane now logs the configuration warnings that it finds while it reads its
+    configuration at startup. Previously, these warnings were lost because they occurred before logging started.
