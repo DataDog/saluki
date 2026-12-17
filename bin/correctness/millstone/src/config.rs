@@ -130,6 +130,9 @@ pub enum Payload {
     OpenTelemetryLogs(lading_payload::opentelemetry::log::Config),
 
     /// Datadog trace-agent traces (for example, v0.4 MessagePack), as sent by Datadog tracing libraries.
+    ///
+    /// The lading generator configuration is keyed by its format: `v0.1`, `v0.4`, `v0.4_json`, `v0.5`, `v0.7` or
+    /// `v1.0`.
     #[serde(rename = "datadog_traces")]
     DatadogTraces(lading_payload::trace_agent::Config),
 }
@@ -158,11 +161,18 @@ impl Payload {
                 &[("content-type", "application/x-protobuf")]
             }
             // Mimic a tracing library: the trace-agent reads the tracer's language and version from these headers.
-            Self::DatadogTraces(_) => &[
-                ("content-type", "application/msgpack"),
-                ("datadog-meta-lang", "millstone"),
-                ("datadog-meta-tracer-version", "0.1.0"),
-            ],
+            Self::DatadogTraces(config) => match config.content_type() {
+                "application/json" => &[
+                    ("content-type", "application/json"),
+                    ("datadog-meta-lang", "millstone"),
+                    ("datadog-meta-tracer-version", "0.1.0"),
+                ],
+                _ => &[
+                    ("content-type", "application/msgpack"),
+                    ("datadog-meta-lang", "millstone"),
+                    ("datadog-meta-tracer-version", "0.1.0"),
+                ],
+            },
             _ => &[("content-type", "application/octet-stream")],
         }
     }
@@ -492,6 +502,41 @@ corpus:
             ("content-type", "application/msgpack")
         );
         config.corpus.validate().unwrap();
+    }
+
+    fn datadog_traces_config(generator: &str) -> Config {
+        serde_saphyr::from_str(&format!(
+            r#"
+seed: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+target: "http://baseline:8126/v0.4/traces"
+volume: 10
+corpus:
+  size: 10
+  payload:
+    datadog_traces:
+      {generator}: {{}}
+"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn parses_every_tracer_datadog_traces_format() {
+        for (generator, content_type) in [
+            ("v0.1", "application/json"),
+            ("v0.4", "application/msgpack"),
+            ("v0.4_json", "application/json"),
+            ("v0.5", "application/msgpack"),
+            ("v0.7", "application/msgpack"),
+        ] {
+            let config = datadog_traces_config(generator);
+            config.corpus.validate().unwrap();
+            assert_eq!(
+                config.corpus.payload.http_headers()[0],
+                ("content-type", content_type),
+                "{generator}"
+            );
+        }
     }
 
     fn config_with_target(target: &str, http_path: Option<&str>) -> Config {
