@@ -1,0 +1,80 @@
+description: >-
+  DogStatsD origin detection with every origin setting at its default: legacy origin detection, UDS origin detection
+  off, and client origin fields off. A client sends the origin fields that a client in Kubernetes can send. Only the
+  `dd.internal.entity_id` tag must give an origin: both sides must ignore the `|c:`, `|e:` and `|card:` fields and the
+  socket credentials of the sender.
+# Each default has a probe whose tags change when the setting changes:
+# - client origin fields on: `defaults.local_data` gets the tags of its container, and `defaults.entity_id` loses its
+#   tags to `|card:none`;
+# - UDS origin detection on: `defaults.uds` gets the tags of its container.
+# Legacy origin detection never reads `|e:`, and the pod in `dd.internal.entity_id` wins over the container in `|c:`. So
+# `defaults.modern_client` keeps the same tags when client origin fields turn on. It shows only what a client that sends
+# every field gets with the defaults.
+# Don't add an origin detection setting to this case. To test a setting that is not at its default, use another case.
+timeout: 8m
+subject_os: [linux]
+participants:
+  adp:
+    type: agent-adp
+    subject: true
+    # Each Agent runs in the node's PID namespace, with the host view and the container runtime's socket. So a setting
+    # that is on would resolve the sender's container from its socket credentials, or from its container ID.
+    realization: {enclosure: kubernetes-pod, options: {host_pid: true, cri_socket: true}}
+    with: {host_view: true}
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: "correctness-test"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_DOGSTATSD_ENABLED: "true"
+      DD_DATA_PLANE_REMOTE_AGENT_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-adp.api}
+  agent:
+    type: agent
+    realization: {enclosure: kubernetes-pod, options: {host_pid: true, cri_socket: true}}
+    with: {host_view: true}
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: "correctness-test"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-agent.api}
+  intake-adp: {type: datadog-intake}
+  intake-agent: {type: datadog-intake}
+  load:
+    type: millstone
+    files:
+      millstone.yaml: {from: millstone.yaml, template: true}
+    connect: {comparison_target: adp.dogstatsd_uds, baseline_target: agent.dogstatsd_uds}
+procedure:
+  - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
+  - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
+  # Each intake holds the flush that follows its side's last aggregation bucket.
+  - parallel:
+      - {step: intake_settled, on: intake-adp, telemetry: dogstatsd, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: dogstatsd, sender: agent, timeout: 2m}
+  # The sides resolved the origin of the load's senders while they flushed, so the load must not have exited before
+  # now. An exit at any time since the load started fails this.
+  - {step: process_stable_for, on: load, duration: 1s}
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    metrics:
+      # `pod_phase` is a tag of the pod, and the container inherits it. `kube_container_name` is a tag of the
+      # container only. `pod_name` has orchestrator cardinality, above the default `low`.
+      series:
+        # The pod in `dd.internal.entity_id` resolves, and the `|card:none` field doesn't apply.
+        - {name: defaults.entity_id, tags: [probe:defaults, pod_phase:running]}
+        - {name: defaults.entity_id, absent_tag_keys: [kube_container_name, pod_name, dd.internal.entity_id]}
+        # The container ID in `|c:` gives no origin.
+        - {name: defaults.local_data, tags: [probe:defaults]}
+        - {name: defaults.local_data, absent_tag_keys: [pod_phase, kube_namespace, kube_container_name]}
+        # The socket credentials of the sender give no origin.
+        - {name: defaults.uds, tags: [probe:defaults]}
+        - {name: defaults.uds, absent_tag_keys: [pod_phase, kube_namespace, kube_container_name]}
+        # The pod resolves, and the container doesn't.
+        - {name: defaults.modern_client, tags: [probe:defaults, pod_phase:running]}
+        - {name: defaults.modern_client, absent_tag_keys: [kube_container_name, pod_name, dd.internal.entity_id]}
