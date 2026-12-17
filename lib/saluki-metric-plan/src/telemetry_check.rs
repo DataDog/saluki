@@ -133,6 +133,8 @@ pub fn analyze_telemetry_contracts(
 
     // Map from node ID -> set of `(contract_index, effective_series_name)` probes reaching that node.
     let mut incoming: BTreeMap<&NodeId, BTreeSet<(usize, String)>> = BTreeMap::new();
+    let mut emitted: BTreeSet<(usize, String)> = BTreeSet::new();
+    let mut pending_drop_warnings: Vec<(usize, String, TelemetryWarning)> = Vec::new();
     let mut warnings = Vec::new();
 
     for node_id in validated.topo_order() {
@@ -163,6 +165,8 @@ pub fn analyze_telemetry_contracts(
 
         match &node.op {
             Op::Map { profiles } => {
+                // Invalid profiles are treated as a pass-through here (mirroring `lower_native_pipeline`'s fallback
+                // behavior); compilation errors are surfaced separately when compiling the engine.
                 let kernel = MapperKernel::compile(profiles).unwrap_or_default();
                 for (contract_idx, series) in probes {
                     let mut probe = Metric::gauge(Context::from_parts(series.clone(), TagSet::default()), 1.0);
@@ -273,15 +277,18 @@ pub fn analyze_telemetry_contracts(
             }
             Op::Drop => {
                 for (contract_idx, series) in probes {
-                    warnings.push(TelemetryWarning {
+                    let warning = TelemetryWarning {
                         contract_name: contracts[contract_idx].contract_name.clone(),
                         node_id: node.id.clone(),
-                        series,
+                        series: series.clone(),
                         kind: TelemetryWarningKind::DroppedByDropNode,
-                    });
+                    };
+                    pending_drop_warnings.push((contract_idx, series, warning));
                 }
             }
-            Op::Emit { .. } => {}
+            Op::Emit { .. } => {
+                emitted.extend(probes);
+            }
             _ => {
                 surviving = probes;
             }
@@ -293,6 +300,12 @@ pub fn analyze_telemetry_contracts(
                     incoming.entry(target).or_default().extend(surviving.iter().cloned());
                 }
             }
+        }
+    }
+
+    for (contract_idx, series, warning) in pending_drop_warnings {
+        if !emitted.contains(&(contract_idx, series)) {
+            warnings.push(warning);
         }
     }
 
@@ -447,6 +460,61 @@ mod tests {
             .any(|w| { w.series == "remapped.running" && w.kind == TelemetryWarningKind::DroppedByDropNode }));
     }
 
+    #[test]
+    fn does_not_warn_on_folded_disabled_mirror_branch_behind_tee() {
+        use saluki_transform_kernels::routing_filter::MetricMirroring;
+
+        use crate::{ir::MetricPlanBuilder, optimize::optimize_plan};
+
+        let plan = MetricPlanBuilder::default()
+            .node(
+                "liveness_in",
+                Op::Source {
+                    stream: "liveness".to_string(),
+                },
+            )
+            .node("fanout", Op::Tee)
+            .node(
+                "primary_out",
+                Op::Emit {
+                    target: "primary".to_string(),
+                },
+            )
+            .node(
+                "mrf_filter",
+                Op::RouteFilter {
+                    kind: RouteFilterKind::Mirroring {
+                        enabled: false,
+                        policy: MetricMirroring::default(),
+                        signal_binding: Some("mrf_mirroring".to_string()),
+                    },
+                },
+            )
+            .node(
+                "mrf_out",
+                Op::Emit {
+                    target: "mrf".to_string(),
+                },
+            )
+            .edge("liveness_in", "fanout")
+            .edge("fanout", "primary_out")
+            .edge("fanout", "mrf_filter")
+            .edge("mrf_filter", "mrf_out")
+            .build();
+
+        let validated = validate_plan(&plan).unwrap();
+        let (optimized, _) = optimize_plan(&validated);
+        assert!(optimized.plan().nodes.iter().any(|n| matches!(n.op, Op::Drop)));
+
+        let contract =
+            TelemetryContract::new("liveness", vec!["datadog.agent.running".to_string()]).for_stream("liveness");
+        let warnings = analyze_telemetry_contracts(&optimized, &[contract]);
+        assert!(
+            warnings.is_empty(),
+            "folded disabled mirroring branch behind Tee must not warn when series reaches primary_out: {warnings:?}"
+        );
+    }
+
     mod proptest_soundness {
         use proptest::prelude::*;
         use saluki_transform_kernels::mapper::{DogStatsDMapperProfile, DogStatsDMetricMapping};
@@ -460,7 +528,7 @@ mod tests {
             /// Soundness: if `analyze_telemetry_contracts` reports zero warnings for a series on a single-output plan,
             /// executing a gauge probe through `FusedMetricEngine` must emit that series with the same name.
             #[test]
-            fn no_false_negatives_against_fused_engine(
+            fn property_test_no_false_negatives_against_fused_engine(
                 use_map in any::<bool>(),
                 metric_prefix in prop_oneof![Just(""), Just("ns.")],
                 block_in_filter in any::<bool>(),
