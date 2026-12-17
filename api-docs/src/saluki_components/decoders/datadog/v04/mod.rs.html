@@ -74,10 +74,10 @@
 <a href=#74 id=74 data-nosnippet>74</a><span class="kw">use </span><span class="kw">super</span>::DecodedV1;
 <a href=#75 id=75 data-nosnippet>75</a>
 <a href=#76 id=76 data-nosnippet>76</a><span class="attr">#[cfg(test)]
-<a href=#77 id=77 data-nosnippet>77</a></span><span class="kw">mod </span>tests;
+<a href=#77 id=77 data-nosnippet>77</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">mod </span>tests;
 <a href=#78 id=78 data-nosnippet>78</a>
 <a href=#79 id=79 data-nosnippet>79</a><span class="doccomment">/// No sampling priority, as the trace-agent marks it.
-<a href=#80 id=80 data-nosnippet>80</a></span><span class="kw">const </span>PRIORITY_NONE: i32 = i8::MIN <span class="kw">as </span>i32;
+<a href=#80 id=80 data-nosnippet>80</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">const </span>PRIORITY_NONE: i32 = i8::MIN <span class="kw">as </span>i32;
 <a href=#81 id=81 data-nosnippet>81</a>
 <a href=#82 id=82 data-nosnippet>82</a><span class="doccomment">/// The OTel span kinds, as `Span::kind` stores them.
 <a href=#83 id=83 data-nosnippet>83</a></span><span class="kw">const </span>SPAN_KIND_INTERNAL: u32 = <span class="number">1</span>;
@@ -89,10 +89,10 @@
 <a href=#89 id=89 data-nosnippet>89</a><span class="doccomment">/// Maximum span event attribute nesting depth, as in the trace-agent.
 <a href=#90 id=90 data-nosnippet>90</a></span><span class="kw">const </span>MAX_ANY_VALUE_DEPTH: usize = <span class="number">64</span>;
 <a href=#91 id=91 data-nosnippet>91</a>
-<a href=#92 id=92 data-nosnippet>92</a><span class="kw">const </span>TAG_CONVERTED_V1: MetaString = MetaString::from_static(<span class="string">"_dd.convertedv1"</span>);
+<a href=#92 id=92 data-nosnippet>92</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">const </span>TAG_CONVERTED_V1: MetaString = MetaString::from_static(<span class="string">"_dd.convertedv1"</span>);
 <a href=#93 id=93 data-nosnippet>93</a><span class="kw">const </span>CONVERTED_V1_VALUE: MetaString = MetaString::from_static(<span class="string">"v04"</span>);
-<a href=#94 id=94 data-nosnippet>94</a><span class="kw">const </span>TAG_GIT_COMMIT_SHA: MetaString = MetaString::from_static(<span class="string">"_dd.git.commit.sha"</span>);
-<a href=#95 id=95 data-nosnippet>95</a><span class="kw">const </span>TAG_APM_MODE: MetaString = MetaString::from_static(<span class="string">"_dd.apm_mode"</span>);
+<a href=#94 id=94 data-nosnippet>94</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">const </span>TAG_GIT_COMMIT_SHA: MetaString = MetaString::from_static(<span class="string">"_dd.git.commit.sha"</span>);
+<a href=#95 id=95 data-nosnippet>95</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">const </span>TAG_APM_MODE: MetaString = MetaString::from_static(<span class="string">"_dd.apm_mode"</span>);
 <a href=#96 id=96 data-nosnippet>96</a><span class="kw">const </span>KEY_SAMPLING_PRIORITY: <span class="kw-2">&amp;</span>[u8] = <span class="string">b"_sampling_priority_v1"</span>;
 <a href=#97 id=97 data-nosnippet>97</a>
 <a href=#98 id=98 data-nosnippet>98</a><span class="doccomment">/// Decodes a v0.4 MessagePack trace payload into unified trace events.
@@ -176,17 +176,17 @@
 <a href=#176 id=176 data-nosnippet>176</a>}
 <a href=#177 id=177 data-nosnippet>177</a>
 <a href=#178 id=178 data-nosnippet>178</a><span class="doccomment">/// Fields promoted from a chunk's spans to the chunk.
-<a href=#179 id=179 data-nosnippet>179</a></span><span class="kw">struct </span>ChunkPromoted {
-<a href=#180 id=180 data-nosnippet>180</a>    trace_id_low: u64,
-<a href=#181 id=181 data-nosnippet>181</a>    trace_id_high: u64,
-<a href=#182 id=182 data-nosnippet>182</a>    env: MetaString,
-<a href=#183 id=183 data-nosnippet>183</a>    app_version: MetaString,
-<a href=#184 id=184 data-nosnippet>184</a>    git_commit_sha: MetaString,
-<a href=#185 id=185 data-nosnippet>185</a>    hostname: MetaString,
-<a href=#186 id=186 data-nosnippet>186</a>    origin: MetaString,
-<a href=#187 id=187 data-nosnippet>187</a>    apm_mode: MetaString,
-<a href=#188 id=188 data-nosnippet>188</a>    sampling_mechanism: u32,
-<a href=#189 id=189 data-nosnippet>189</a>    sampling_priority: i32,
+<a href=#179 id=179 data-nosnippet>179</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">struct </span>ChunkPromoted {
+<a href=#180 id=180 data-nosnippet>180</a>    <span class="kw">pub</span>(<span class="kw">super</span>) trace_id_low: u64,
+<a href=#181 id=181 data-nosnippet>181</a>    <span class="kw">pub</span>(<span class="kw">super</span>) trace_id_high: u64,
+<a href=#182 id=182 data-nosnippet>182</a>    <span class="kw">pub</span>(<span class="kw">super</span>) env: MetaString,
+<a href=#183 id=183 data-nosnippet>183</a>    <span class="kw">pub</span>(<span class="kw">super</span>) app_version: MetaString,
+<a href=#184 id=184 data-nosnippet>184</a>    <span class="kw">pub</span>(<span class="kw">super</span>) git_commit_sha: MetaString,
+<a href=#185 id=185 data-nosnippet>185</a>    <span class="kw">pub</span>(<span class="kw">super</span>) hostname: MetaString,
+<a href=#186 id=186 data-nosnippet>186</a>    <span class="kw">pub</span>(<span class="kw">super</span>) origin: MetaString,
+<a href=#187 id=187 data-nosnippet>187</a>    <span class="kw">pub</span>(<span class="kw">super</span>) apm_mode: MetaString,
+<a href=#188 id=188 data-nosnippet>188</a>    <span class="kw">pub</span>(<span class="kw">super</span>) sampling_mechanism: u32,
+<a href=#189 id=189 data-nosnippet>189</a>    <span class="kw">pub</span>(<span class="kw">super</span>) sampling_priority: i32,
 <a href=#190 id=190 data-nosnippet>190</a>}
 <a href=#191 id=191 data-nosnippet>191</a>
 <a href=#192 id=192 data-nosnippet>192</a><span class="kw">impl </span>Default <span class="kw">for </span>ChunkPromoted {
@@ -208,17 +208,17 @@
 <a href=#208 id=208 data-nosnippet>208</a>
 <a href=#209 id=209 data-nosnippet>209</a><span class="doccomment">/// Fields promoted from the chunks to the payload.
 <a href=#210 id=210 data-nosnippet>210</a></span><span class="attr">#[derive(Default)]
-<a href=#211 id=211 data-nosnippet>211</a></span><span class="kw">struct </span>PayloadPromoted {
-<a href=#212 id=212 data-nosnippet>212</a>    env: MetaString,
-<a href=#213 id=213 data-nosnippet>213</a>    app_version: MetaString,
-<a href=#214 id=214 data-nosnippet>214</a>    git_commit_sha: MetaString,
-<a href=#215 id=215 data-nosnippet>215</a>    hostname: MetaString,
-<a href=#216 id=216 data-nosnippet>216</a>    apm_mode: MetaString,
+<a href=#211 id=211 data-nosnippet>211</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">struct </span>PayloadPromoted {
+<a href=#212 id=212 data-nosnippet>212</a>    <span class="kw">pub</span>(<span class="kw">super</span>) env: MetaString,
+<a href=#213 id=213 data-nosnippet>213</a>    <span class="kw">pub</span>(<span class="kw">super</span>) app_version: MetaString,
+<a href=#214 id=214 data-nosnippet>214</a>    <span class="kw">pub</span>(<span class="kw">super</span>) git_commit_sha: MetaString,
+<a href=#215 id=215 data-nosnippet>215</a>    <span class="kw">pub</span>(<span class="kw">super</span>) hostname: MetaString,
+<a href=#216 id=216 data-nosnippet>216</a>    <span class="kw">pub</span>(<span class="kw">super</span>) apm_mode: MetaString,
 <a href=#217 id=217 data-nosnippet>217</a>}
 <a href=#218 id=218 data-nosnippet>218</a>
 <a href=#219 id=219 data-nosnippet>219</a><span class="kw">impl </span>PayloadPromoted {
 <a href=#220 id=220 data-nosnippet>220</a>    <span class="doccomment">/// Takes every non-empty field of a decoded chunk.
-<a href=#221 id=221 data-nosnippet>221</a>    </span><span class="kw">fn </span>apply(<span class="kw-2">&amp;mut </span><span class="self">self</span>, chunk: <span class="kw-2">&amp;mut </span>ChunkPromoted) {
+<a href=#221 id=221 data-nosnippet>221</a>    </span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>apply(<span class="kw-2">&amp;mut </span><span class="self">self</span>, chunk: <span class="kw-2">&amp;mut </span>ChunkPromoted) {
 <a href=#222 id=222 data-nosnippet>222</a>        <span class="kw">for </span>(to, from) <span class="kw">in </span>[
 <a href=#223 id=223 data-nosnippet>223</a>            (<span class="kw-2">&amp;mut </span><span class="self">self</span>.env, <span class="kw-2">&amp;mut </span>chunk.env),
 <a href=#224 id=224 data-nosnippet>224</a>            (<span class="kw-2">&amp;mut </span><span class="self">self</span>.app_version, <span class="kw-2">&amp;mut </span>chunk.app_version),
@@ -235,12 +235,12 @@
 <a href=#235 id=235 data-nosnippet>235</a>
 <a href=#236 id=236 data-nosnippet>236</a><span class="doccomment">/// Root sampling state: once a root span has a priority, it overrides the later spans'.
 <a href=#237 id=237 data-nosnippet>237</a></span><span class="attr">#[derive(Default)]
-<a href=#238 id=238 data-nosnippet>238</a></span><span class="kw">struct </span>RootPriority {
+<a href=#238 id=238 data-nosnippet>238</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">struct </span>RootPriority {
 <a href=#239 id=239 data-nosnippet>239</a>    priority: <span class="prelude-ty">Option</span>&lt;i32&gt;,
 <a href=#240 id=240 data-nosnippet>240</a>}
 <a href=#241 id=241 data-nosnippet>241</a>
 <a href=#242 id=242 data-nosnippet>242</a><span class="kw">impl </span>RootPriority {
-<a href=#243 id=243 data-nosnippet>243</a>    <span class="kw">fn </span>reconcile(<span class="kw-2">&amp;mut </span><span class="self">self</span>, promoted: <span class="kw-2">&amp;mut </span>ChunkPromoted, parent_id: u64) {
+<a href=#243 id=243 data-nosnippet>243</a>    <span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>reconcile(<span class="kw-2">&amp;mut </span><span class="self">self</span>, promoted: <span class="kw-2">&amp;mut </span>ChunkPromoted, parent_id: u64) {
 <a href=#244 id=244 data-nosnippet>244</a>        <span class="kw">if </span>parent_id == <span class="number">0 </span>&amp;&amp; promoted.sampling_priority != PRIORITY_NONE {
 <a href=#245 id=245 data-nosnippet>245</a>            <span class="self">self</span>.priority = <span class="prelude-val">Some</span>(promoted.sampling_priority);
 <a href=#246 id=246 data-nosnippet>246</a>        } <span class="kw">else if let </span><span class="prelude-val">Some</span>(priority) = <span class="self">self</span>.priority {
@@ -336,356 +336,357 @@
 <a href=#336 id=336 data-nosnippet>336</a>            <span class="string">b"parent_id" </span>=&gt; parent_id = read::v0_parse_u64(r, <span class="string">"span parent_id"</span>)<span class="question-mark">?</span>,
 <a href=#337 id=337 data-nosnippet>337</a>            <span class="string">b"start" </span>=&gt; start = read::v0_parse_i64(r, <span class="string">"span start"</span>)<span class="question-mark">? </span><span class="kw">as </span>u64,
 <a href=#338 id=338 data-nosnippet>338</a>            <span class="string">b"duration" </span>=&gt; duration = read::v0_parse_i64(r, <span class="string">"span duration"</span>)<span class="question-mark">? </span><span class="kw">as </span>u64,
-<a href=#339 id=339 data-nosnippet>339</a>            <span class="string">b"error" </span>=&gt; error = read::v0_parse_i32(r, <span class="string">"span error"</span>)<span class="question-mark">? </span>!= <span class="number">0</span>,
-<a href=#340 id=340 data-nosnippet>340</a>            <span class="string">b"meta" </span>=&gt; decode_meta(r, strings, <span class="kw-2">&amp;mut </span>attributes, <span class="kw-2">&amp;mut </span>fields, promoted)<span class="question-mark">?</span>,
-<a href=#341 id=341 data-nosnippet>341</a>            <span class="string">b"metrics" </span>=&gt; decode_metrics(r, strings, <span class="kw-2">&amp;mut </span>attributes, promoted)<span class="question-mark">?</span>,
-<a href=#342 id=342 data-nosnippet>342</a>            <span class="string">b"meta_struct" </span>=&gt; decode_meta_struct(r, strings, <span class="kw-2">&amp;mut </span>attributes)<span class="question-mark">?</span>,
-<a href=#343 id=343 data-nosnippet>343</a>            <span class="string">b"span_links" </span>=&gt; decode_span_links(r, strings, <span class="kw-2">&amp;mut </span>links)<span class="question-mark">?</span>,
-<a href=#344 id=344 data-nosnippet>344</a>            <span class="string">b"span_events" </span>=&gt; decode_span_events(r, strings, <span class="kw-2">&amp;mut </span>events)<span class="question-mark">?</span>,
-<a href=#345 id=345 data-nosnippet>345</a>            <span class="kw">_ </span>=&gt; read::skip_value(r, <span class="string">"span field"</span>)<span class="question-mark">?</span>,
-<a href=#346 id=346 data-nosnippet>346</a>        }
-<a href=#347 id=347 data-nosnippet>347</a>    }
-<a href=#348 id=348 data-nosnippet>348</a>    attributes.insert(TAG_CONVERTED_V1, AttributeValue::String(CONVERTED_V1_VALUE));
-<a href=#349 id=349 data-nosnippet>349</a>
-<a href=#350 id=350 data-nosnippet>350</a>    <span class="prelude-val">Ok</span>(Span::new(
-<a href=#351 id=351 data-nosnippet>351</a>        service,
-<a href=#352 id=352 data-nosnippet>352</a>        name,
-<a href=#353 id=353 data-nosnippet>353</a>        resource,
-<a href=#354 id=354 data-nosnippet>354</a>        span_type,
-<a href=#355 id=355 data-nosnippet>355</a>        span_id,
-<a href=#356 id=356 data-nosnippet>356</a>        parent_id,
-<a href=#357 id=357 data-nosnippet>357</a>        start,
-<a href=#358 id=358 data-nosnippet>358</a>        duration,
-<a href=#359 id=359 data-nosnippet>359</a>        i32::from(error),
-<a href=#360 id=360 data-nosnippet>360</a>    )
-<a href=#361 id=361 data-nosnippet>361</a>    .with_attributes(attributes)
-<a href=#362 id=362 data-nosnippet>362</a>    .with_span_links(links)
-<a href=#363 id=363 data-nosnippet>363</a>    .with_span_events(events)
-<a href=#364 id=364 data-nosnippet>364</a>    .with_env(fields.env)
-<a href=#365 id=365 data-nosnippet>365</a>    .with_version(fields.version)
-<a href=#366 id=366 data-nosnippet>366</a>    .with_component(fields.component)
-<a href=#367 id=367 data-nosnippet>367</a>    .with_kind(fields.kind))
-<a href=#368 id=368 data-nosnippet>368</a>}
-<a href=#369 id=369 data-nosnippet>369</a>
-<a href=#370 id=370 data-nosnippet>370</a><span class="doccomment">/// Span fields promoted from `meta`.
-<a href=#371 id=371 data-nosnippet>371</a></span><span class="kw">struct </span>PromotedSpanFields {
-<a href=#372 id=372 data-nosnippet>372</a>    env: MetaString,
-<a href=#373 id=373 data-nosnippet>373</a>    version: MetaString,
-<a href=#374 id=374 data-nosnippet>374</a>    component: MetaString,
-<a href=#375 id=375 data-nosnippet>375</a>    kind: u32,
-<a href=#376 id=376 data-nosnippet>376</a>}
-<a href=#377 id=377 data-nosnippet>377</a>
-<a href=#378 id=378 data-nosnippet>378</a><span class="kw">impl </span>Default <span class="kw">for </span>PromotedSpanFields {
-<a href=#379 id=379 data-nosnippet>379</a>    <span class="kw">fn </span>default() -&gt; <span class="self">Self </span>{
-<a href=#380 id=380 data-nosnippet>380</a>        <span class="self">Self </span>{
-<a href=#381 id=381 data-nosnippet>381</a>            env: MetaString::empty(),
-<a href=#382 id=382 data-nosnippet>382</a>            version: MetaString::empty(),
-<a href=#383 id=383 data-nosnippet>383</a>            component: MetaString::empty(),
-<a href=#384 id=384 data-nosnippet>384</a>            kind: SPAN_KIND_INTERNAL,
-<a href=#385 id=385 data-nosnippet>385</a>        }
-<a href=#386 id=386 data-nosnippet>386</a>    }
-<a href=#387 id=387 data-nosnippet>387</a>}
-<a href=#388 id=388 data-nosnippet>388</a>
-<a href=#389 id=389 data-nosnippet>389</a><span class="doccomment">/// Decodes a span's `meta` map into its attributes, applying the promoted fields.
-<a href=#390 id=390 data-nosnippet>390</a></span><span class="kw">fn </span>decode_meta&lt;<span class="lifetime">'a</span>&gt;(
-<a href=#391 id=391 data-nosnippet>391</a>    r: <span class="kw-2">&amp;mut &amp;</span><span class="lifetime">'a </span>[u8], strings: <span class="kw-2">&amp;mut </span>Strings&lt;<span class="lifetime">'a</span>&gt;, attributes: <span class="kw-2">&amp;mut </span>FastHashMap&lt;MetaString, AttributeValue&gt;,
-<a href=#392 id=392 data-nosnippet>392</a>    fields: <span class="kw-2">&amp;mut </span>PromotedSpanFields, promoted: <span class="kw-2">&amp;mut </span>ChunkPromoted,
-<a href=#393 id=393 data-nosnippet>393</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), DecodeError&gt; {
-<a href=#394 id=394 data-nosnippet>394</a>    <span class="kw">if </span>read::peek_is_nil(r) {
-<a href=#395 id=395 data-nosnippet>395</a>        read::skip_nil(r);
-<a href=#396 id=396 data-nosnippet>396</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#397 id=397 data-nosnippet>397</a>    }
-<a href=#398 id=398 data-nosnippet>398</a>    <span class="kw">let </span>len = read::v0_read_map_len(r, <span class="string">"span meta"</span>)<span class="question-mark">?</span>;
-<a href=#399 id=399 data-nosnippet>399</a>    <span class="kw">if </span>len == <span class="number">0 </span>{
-<a href=#400 id=400 data-nosnippet>400</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#401 id=401 data-nosnippet>401</a>    }
-<a href=#402 id=402 data-nosnippet>402</a>    read::v0_check_slab_count(len, r, <span class="string">"span meta"</span>)<span class="question-mark">?</span>;
-<a href=#403 id=403 data-nosnippet>403</a>    attributes.reserve(read::preallocation(len));
-<a href=#404 id=404 data-nosnippet>404</a>    <span class="kw">for _ in </span><span class="number">0</span>..len {
-<a href=#405 id=405 data-nosnippet>405</a>        <span class="kw">let </span>key_bytes = read::v0_read_str_bytes(r, <span class="string">"span meta key"</span>)<span class="question-mark">?</span>;
-<a href=#406 id=406 data-nosnippet>406</a>        <span class="kw">let </span>value_bytes = read::v0_read_str_bytes(r, <span class="string">"span meta value"</span>)<span class="question-mark">?</span>;
-<a href=#407 id=407 data-nosnippet>407</a>        <span class="kw">let </span>value = strings.get(value_bytes);
-<a href=#408 id=408 data-nosnippet>408</a>        <span class="kw">match </span>key_bytes {
-<a href=#409 id=409 data-nosnippet>409</a>            <span class="string">b"_dd.p.tid" </span>=&gt; {
-<a href=#410 id=410 data-nosnippet>410</a>                <span class="kw">if let </span><span class="prelude-val">Some</span>(high) = parse_unsigned(value_bytes, <span class="number">16</span>) {
-<a href=#411 id=411 data-nosnippet>411</a>                    promoted.trace_id_high = high;
-<a href=#412 id=412 data-nosnippet>412</a>                }
-<a href=#413 id=413 data-nosnippet>413</a>            }
-<a href=#414 id=414 data-nosnippet>414</a>            <span class="string">b"env" </span>=&gt; {
-<a href=#415 id=415 data-nosnippet>415</a>                fields.env = value.clone();
-<a href=#416 id=416 data-nosnippet>416</a>                promoted.env = value.clone();
-<a href=#417 id=417 data-nosnippet>417</a>            }
-<a href=#418 id=418 data-nosnippet>418</a>            <span class="string">b"version" </span>=&gt; {
-<a href=#419 id=419 data-nosnippet>419</a>                fields.version = value.clone();
-<a href=#420 id=420 data-nosnippet>420</a>                promoted.app_version = value.clone();
-<a href=#421 id=421 data-nosnippet>421</a>            }
-<a href=#422 id=422 data-nosnippet>422</a>            <span class="string">b"component" </span>=&gt; fields.component = value.clone(),
-<a href=#423 id=423 data-nosnippet>423</a>            <span class="string">b"span.kind" </span>=&gt; fields.kind = span_kind(value_bytes),
-<a href=#424 id=424 data-nosnippet>424</a>            <span class="string">b"_dd.git.commit.sha" </span>=&gt; promoted.git_commit_sha = value.clone(),
-<a href=#425 id=425 data-nosnippet>425</a>            <span class="string">b"_dd.p.dm" </span>=&gt; {
-<a href=#426 id=426 data-nosnippet>426</a>                <span class="kw">let </span>mechanism = value_bytes.strip_prefix(<span class="string">b"-"</span>).unwrap_or(value_bytes);
-<a href=#427 id=427 data-nosnippet>427</a>                <span class="kw">if let </span><span class="prelude-val">Some</span>(mechanism) = parse_unsigned(mechanism, <span class="number">10</span>).and_then(|m| u32::try_from(m).ok()) {
-<a href=#428 id=428 data-nosnippet>428</a>                    promoted.sampling_mechanism = mechanism;
-<a href=#429 id=429 data-nosnippet>429</a>                }
-<a href=#430 id=430 data-nosnippet>430</a>            }
-<a href=#431 id=431 data-nosnippet>431</a>            <span class="string">b"_dd.hostname" </span>=&gt; promoted.hostname = value.clone(),
-<a href=#432 id=432 data-nosnippet>432</a>            <span class="string">b"_dd.origin" </span>=&gt; promoted.origin = value.clone(),
-<a href=#433 id=433 data-nosnippet>433</a>            <span class="string">b"_dd.apm_mode" </span>=&gt; promoted.apm_mode = value.clone(),
-<a href=#434 id=434 data-nosnippet>434</a>            <span class="kw">_ </span>=&gt; {}
-<a href=#435 id=435 data-nosnippet>435</a>        }
-<a href=#436 id=436 data-nosnippet>436</a>        attributes.insert(strings.get(key_bytes), AttributeValue::String(value));
-<a href=#437 id=437 data-nosnippet>437</a>    }
-<a href=#438 id=438 data-nosnippet>438</a>    read::release_unused_capacity(attributes);
-<a href=#439 id=439 data-nosnippet>439</a>    <span class="prelude-val">Ok</span>(())
-<a href=#440 id=440 data-nosnippet>440</a>}
-<a href=#441 id=441 data-nosnippet>441</a>
-<a href=#442 id=442 data-nosnippet>442</a><span class="doccomment">/// Decodes a span's `metrics` map into its attributes, taking `_sampling_priority_v1` as the chunk priority.
-<a href=#443 id=443 data-nosnippet>443</a></span><span class="kw">fn </span>decode_metrics&lt;<span class="lifetime">'a</span>&gt;(
-<a href=#444 id=444 data-nosnippet>444</a>    r: <span class="kw-2">&amp;mut &amp;</span><span class="lifetime">'a </span>[u8], strings: <span class="kw-2">&amp;mut </span>Strings&lt;<span class="lifetime">'a</span>&gt;, attributes: <span class="kw-2">&amp;mut </span>FastHashMap&lt;MetaString, AttributeValue&gt;,
-<a href=#445 id=445 data-nosnippet>445</a>    promoted: <span class="kw-2">&amp;mut </span>ChunkPromoted,
-<a href=#446 id=446 data-nosnippet>446</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), DecodeError&gt; {
-<a href=#447 id=447 data-nosnippet>447</a>    <span class="kw">if </span>read::peek_is_nil(r) {
-<a href=#448 id=448 data-nosnippet>448</a>        read::skip_nil(r);
-<a href=#449 id=449 data-nosnippet>449</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#450 id=450 data-nosnippet>450</a>    }
-<a href=#451 id=451 data-nosnippet>451</a>    <span class="kw">let </span>len = read::v0_read_map_len(r, <span class="string">"span metrics"</span>)<span class="question-mark">?</span>;
-<a href=#452 id=452 data-nosnippet>452</a>    <span class="kw">if </span>len == <span class="number">0 </span>{
-<a href=#453 id=453 data-nosnippet>453</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#454 id=454 data-nosnippet>454</a>    }
-<a href=#455 id=455 data-nosnippet>455</a>    read::v0_check_slab_count(len, r, <span class="string">"span metrics"</span>)<span class="question-mark">?</span>;
-<a href=#456 id=456 data-nosnippet>456</a>    attributes.reserve(read::preallocation(len));
-<a href=#457 id=457 data-nosnippet>457</a>    <span class="kw">for _ in </span><span class="number">0</span>..len {
-<a href=#458 id=458 data-nosnippet>458</a>        <span class="kw">let </span>key_bytes = read::v0_read_str_bytes(r, <span class="string">"span metrics key"</span>)<span class="question-mark">?</span>;
-<a href=#459 id=459 data-nosnippet>459</a>        <span class="kw">let </span>value = read::v0_parse_f64(r, <span class="string">"span metrics value"</span>)<span class="question-mark">?</span>;
-<a href=#460 id=460 data-nosnippet>460</a>        <span class="kw">if </span>key_bytes == KEY_SAMPLING_PRIORITY {
-<a href=#461 id=461 data-nosnippet>461</a>            <span class="comment">// Out-of-range values saturate here, where the trace-agent's conversion is platform-dependent.
-<a href=#462 id=462 data-nosnippet>462</a>            </span>promoted.sampling_priority = value <span class="kw">as </span>i32;
-<a href=#463 id=463 data-nosnippet>463</a>        }
-<a href=#464 id=464 data-nosnippet>464</a>        attributes.insert(strings.get(key_bytes), AttributeValue::Float(value));
-<a href=#465 id=465 data-nosnippet>465</a>    }
-<a href=#466 id=466 data-nosnippet>466</a>    read::release_unused_capacity(attributes);
-<a href=#467 id=467 data-nosnippet>467</a>    <span class="prelude-val">Ok</span>(())
-<a href=#468 id=468 data-nosnippet>468</a>}
-<a href=#469 id=469 data-nosnippet>469</a>
-<a href=#470 id=470 data-nosnippet>470</a><span class="doccomment">/// Decodes a span's `meta_struct` map, whose values are opaque `bin` blobs, into its attributes. Unlike `meta` and
-<a href=#471 id=471 data-nosnippet>471</a>/// `metrics`, a `nil` map is an error, as it is in the trace-agent.
-<a href=#472 id=472 data-nosnippet>472</a></span><span class="kw">fn </span>decode_meta_struct&lt;<span class="lifetime">'a</span>&gt;(
-<a href=#473 id=473 data-nosnippet>473</a>    r: <span class="kw-2">&amp;mut &amp;</span><span class="lifetime">'a </span>[u8], strings: <span class="kw-2">&amp;mut </span>Strings&lt;<span class="lifetime">'a</span>&gt;, attributes: <span class="kw-2">&amp;mut </span>FastHashMap&lt;MetaString, AttributeValue&gt;,
-<a href=#474 id=474 data-nosnippet>474</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), DecodeError&gt; {
-<a href=#475 id=475 data-nosnippet>475</a>    <span class="kw">let </span>len = read::v0_read_map_len(r, <span class="string">"span meta_struct"</span>)<span class="question-mark">?</span>;
-<a href=#476 id=476 data-nosnippet>476</a>    <span class="kw">if </span>len == <span class="number">0 </span>{
-<a href=#477 id=477 data-nosnippet>477</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#478 id=478 data-nosnippet>478</a>    }
-<a href=#479 id=479 data-nosnippet>479</a>    read::v0_check_slab_count(len, r, <span class="string">"span meta_struct"</span>)<span class="question-mark">?</span>;
-<a href=#480 id=480 data-nosnippet>480</a>    attributes.reserve(read::preallocation(len));
-<a href=#481 id=481 data-nosnippet>481</a>    <span class="kw">for _ in </span><span class="number">0</span>..len {
-<a href=#482 id=482 data-nosnippet>482</a>        <span class="kw">let </span>key = strings.read(r, <span class="string">"span meta_struct key"</span>)<span class="question-mark">?</span>;
-<a href=#483 id=483 data-nosnippet>483</a>        <span class="kw">let </span>value = read::read_bytes(r, <span class="string">"span meta_struct value"</span>)<span class="question-mark">?</span>;
-<a href=#484 id=484 data-nosnippet>484</a>        attributes.insert(key, AttributeValue::Bytes(value));
-<a href=#485 id=485 data-nosnippet>485</a>    }
-<a href=#486 id=486 data-nosnippet>486</a>    read::release_unused_capacity(attributes);
-<a href=#487 id=487 data-nosnippet>487</a>    <span class="prelude-val">Ok</span>(())
-<a href=#488 id=488 data-nosnippet>488</a>}
-<a href=#489 id=489 data-nosnippet>489</a>
-<a href=#490 id=490 data-nosnippet>490</a><span class="doccomment">/// Decodes a span's `span_links` list, dropping `nil` entries. A later `span_links` field replaces an earlier one.
-<a href=#491 id=491 data-nosnippet>491</a></span><span class="kw">fn </span>decode_span_links&lt;<span class="lifetime">'a</span>&gt;(
-<a href=#492 id=492 data-nosnippet>492</a>    r: <span class="kw-2">&amp;mut &amp;</span><span class="lifetime">'a </span>[u8], strings: <span class="kw-2">&amp;mut </span>Strings&lt;<span class="lifetime">'a</span>&gt;, links: <span class="kw-2">&amp;mut </span>Vec&lt;SpanLink&gt;,
-<a href=#493 id=493 data-nosnippet>493</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), DecodeError&gt; {
-<a href=#494 id=494 data-nosnippet>494</a>    <span class="kw">let </span>len = read::v0_read_array_len(r, <span class="string">"span links"</span>)<span class="question-mark">?</span>;
-<a href=#495 id=495 data-nosnippet>495</a>    <span class="kw-2">*</span>links = Vec::with_capacity(read::preallocation(len));
-<a href=#496 id=496 data-nosnippet>496</a>    <span class="kw">let </span><span class="kw-2">mut </span>skipped_nil = <span class="bool-val">false</span>;
-<a href=#497 id=497 data-nosnippet>497</a>    <span class="kw">for _ in </span><span class="number">0</span>..len {
-<a href=#498 id=498 data-nosnippet>498</a>        <span class="kw">if </span>read::peek_is_nil(r) {
-<a href=#499 id=499 data-nosnippet>499</a>            read::skip_nil(r);
-<a href=#500 id=500 data-nosnippet>500</a>            skipped_nil = <span class="bool-val">true</span>;
-<a href=#501 id=501 data-nosnippet>501</a>            <span class="kw">continue</span>;
-<a href=#502 id=502 data-nosnippet>502</a>        }
-<a href=#503 id=503 data-nosnippet>503</a>        links.push(decode_span_link(r, strings)<span class="question-mark">?</span>);
-<a href=#504 id=504 data-nosnippet>504</a>    }
-<a href=#505 id=505 data-nosnippet>505</a>    <span class="kw">if </span>skipped_nil {
-<a href=#506 id=506 data-nosnippet>506</a>        links.shrink_to_fit();
-<a href=#507 id=507 data-nosnippet>507</a>    }
-<a href=#508 id=508 data-nosnippet>508</a>    <span class="prelude-val">Ok</span>(())
-<a href=#509 id=509 data-nosnippet>509</a>}
-<a href=#510 id=510 data-nosnippet>510</a>
-<a href=#511 id=511 data-nosnippet>511</a><span class="doccomment">/// Decodes one span link.
-<a href=#512 id=512 data-nosnippet>512</a></span><span class="kw">fn </span>decode_span_link&lt;<span class="lifetime">'a</span>&gt;(r: <span class="kw-2">&amp;mut &amp;</span><span class="lifetime">'a </span>[u8], strings: <span class="kw-2">&amp;mut </span>Strings&lt;<span class="lifetime">'a</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;SpanLink, DecodeError&gt; {
-<a href=#513 id=513 data-nosnippet>513</a>    <span class="kw">let </span><span class="kw-2">mut </span>trace_id_low = <span class="number">0</span>;
-<a href=#514 id=514 data-nosnippet>514</a>    <span class="kw">let </span><span class="kw-2">mut </span>trace_id_high = <span class="number">0</span>;
-<a href=#515 id=515 data-nosnippet>515</a>    <span class="kw">let </span><span class="kw-2">mut </span>span_id = <span class="number">0</span>;
-<a href=#516 id=516 data-nosnippet>516</a>    <span class="kw">let </span><span class="kw-2">mut </span>attributes = FastHashMap::default();
-<a href=#517 id=517 data-nosnippet>517</a>    <span class="kw">let </span><span class="kw-2">mut </span>tracestate = MetaString::empty();
-<a href=#518 id=518 data-nosnippet>518</a>    <span class="kw">let </span><span class="kw-2">mut </span>flags = <span class="number">0</span>;
-<a href=#519 id=519 data-nosnippet>519</a>
-<a href=#520 id=520 data-nosnippet>520</a>    <span class="kw">let </span>num_fields = read::v0_read_map_len(r, <span class="string">"span link"</span>)<span class="question-mark">?</span>;
-<a href=#521 id=521 data-nosnippet>521</a>    <span class="kw">for _ in </span><span class="number">0</span>..num_fields {
-<a href=#522 id=522 data-nosnippet>522</a>        <span class="kw">match </span>read::v0_read_map_key(r, <span class="string">"span link field name"</span>)<span class="question-mark">? </span>{
-<a href=#523 id=523 data-nosnippet>523</a>            <span class="string">b"trace_id" </span>=&gt; trace_id_low = read::v0_parse_u64(r, <span class="string">"span link trace_id"</span>)<span class="question-mark">?</span>,
-<a href=#524 id=524 data-nosnippet>524</a>            <span class="string">b"trace_id_high" </span>=&gt; trace_id_high = read::v0_read_u64(r, <span class="string">"span link trace_id_high"</span>)<span class="question-mark">?</span>,
-<a href=#525 id=525 data-nosnippet>525</a>            <span class="string">b"span_id" </span>=&gt; span_id = read::v0_parse_u64(r, <span class="string">"span link span_id"</span>)<span class="question-mark">?</span>,
-<a href=#526 id=526 data-nosnippet>526</a>            <span class="string">b"attributes" </span>=&gt; {
-<a href=#527 id=527 data-nosnippet>527</a>                <span class="kw">let </span>len = read::v0_read_map_len(r, <span class="string">"span link attributes"</span>)<span class="question-mark">?</span>;
-<a href=#528 id=528 data-nosnippet>528</a>                read::v0_check_slab_count(len, r, <span class="string">"span link attributes"</span>)<span class="question-mark">?</span>;
-<a href=#529 id=529 data-nosnippet>529</a>                attributes.reserve(read::preallocation(len));
-<a href=#530 id=530 data-nosnippet>530</a>                <span class="kw">for _ in </span><span class="number">0</span>..len {
-<a href=#531 id=531 data-nosnippet>531</a>                    <span class="kw">let </span>key = strings.read(r, <span class="string">"span link attribute key"</span>)<span class="question-mark">?</span>;
-<a href=#532 id=532 data-nosnippet>532</a>                    <span class="kw">let </span>value = strings.read(r, <span class="string">"span link attribute value"</span>)<span class="question-mark">?</span>;
-<a href=#533 id=533 data-nosnippet>533</a>                    attributes.insert(key, AttributeValue::String(value));
-<a href=#534 id=534 data-nosnippet>534</a>                }
-<a href=#535 id=535 data-nosnippet>535</a>                read::release_unused_capacity(<span class="kw-2">&amp;mut </span>attributes);
-<a href=#536 id=536 data-nosnippet>536</a>            }
-<a href=#537 id=537 data-nosnippet>537</a>            <span class="string">b"tracestate" </span>=&gt; tracestate = strings.read(r, <span class="string">"span link tracestate"</span>)<span class="question-mark">?</span>,
-<a href=#538 id=538 data-nosnippet>538</a>            <span class="string">b"flags" </span>=&gt; flags = read::v0_read_u32(r, <span class="string">"span link flags"</span>)<span class="question-mark">?</span>,
-<a href=#539 id=539 data-nosnippet>539</a>            <span class="kw">_ </span>=&gt; read::skip_value(r, <span class="string">"span link field"</span>)<span class="question-mark">?</span>,
-<a href=#540 id=540 data-nosnippet>540</a>        }
-<a href=#541 id=541 data-nosnippet>541</a>    }
-<a href=#542 id=542 data-nosnippet>542</a>
-<a href=#543 id=543 data-nosnippet>543</a>    <span class="prelude-val">Ok</span>(SpanLink::new(trace_id_low, span_id)
-<a href=#544 id=544 data-nosnippet>544</a>        .with_trace_id_high(trace_id_high)
-<a href=#545 id=545 data-nosnippet>545</a>        .with_attributes(attributes)
-<a href=#546 id=546 data-nosnippet>546</a>        .with_tracestate(tracestate)
-<a href=#547 id=547 data-nosnippet>547</a>        .with_flags(flags))
-<a href=#548 id=548 data-nosnippet>548</a>}
-<a href=#549 id=549 data-nosnippet>549</a>
-<a href=#550 id=550 data-nosnippet>550</a><span class="doccomment">/// Decodes a span's `span_events` list, dropping `nil` entries. A later `span_events` field replaces an earlier one.
-<a href=#551 id=551 data-nosnippet>551</a></span><span class="kw">fn </span>decode_span_events&lt;<span class="lifetime">'a</span>&gt;(
-<a href=#552 id=552 data-nosnippet>552</a>    r: <span class="kw-2">&amp;mut &amp;</span><span class="lifetime">'a </span>[u8], strings: <span class="kw-2">&amp;mut </span>Strings&lt;<span class="lifetime">'a</span>&gt;, events: <span class="kw-2">&amp;mut </span>Vec&lt;SpanEvent&gt;,
-<a href=#553 id=553 data-nosnippet>553</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), DecodeError&gt; {
-<a href=#554 id=554 data-nosnippet>554</a>    <span class="kw">let </span>len = read::v0_read_array_len(r, <span class="string">"span events"</span>)<span class="question-mark">?</span>;
-<a href=#555 id=555 data-nosnippet>555</a>    <span class="kw-2">*</span>events = Vec::with_capacity(read::preallocation(len));
-<a href=#556 id=556 data-nosnippet>556</a>    <span class="kw">let </span><span class="kw-2">mut </span>skipped_nil = <span class="bool-val">false</span>;
-<a href=#557 id=557 data-nosnippet>557</a>    <span class="kw">for _ in </span><span class="number">0</span>..len {
-<a href=#558 id=558 data-nosnippet>558</a>        <span class="kw">if </span>read::peek_is_nil(r) {
-<a href=#559 id=559 data-nosnippet>559</a>            read::skip_nil(r);
-<a href=#560 id=560 data-nosnippet>560</a>            skipped_nil = <span class="bool-val">true</span>;
-<a href=#561 id=561 data-nosnippet>561</a>            <span class="kw">continue</span>;
-<a href=#562 id=562 data-nosnippet>562</a>        }
-<a href=#563 id=563 data-nosnippet>563</a>        events.push(decode_span_event(r, strings)<span class="question-mark">?</span>);
-<a href=#564 id=564 data-nosnippet>564</a>    }
-<a href=#565 id=565 data-nosnippet>565</a>    <span class="kw">if </span>skipped_nil {
-<a href=#566 id=566 data-nosnippet>566</a>        events.shrink_to_fit();
-<a href=#567 id=567 data-nosnippet>567</a>    }
-<a href=#568 id=568 data-nosnippet>568</a>    <span class="prelude-val">Ok</span>(())
-<a href=#569 id=569 data-nosnippet>569</a>}
-<a href=#570 id=570 data-nosnippet>570</a>
-<a href=#571 id=571 data-nosnippet>571</a><span class="doccomment">/// Decodes one span event.
-<a href=#572 id=572 data-nosnippet>572</a></span><span class="kw">fn </span>decode_span_event&lt;<span class="lifetime">'a</span>&gt;(r: <span class="kw-2">&amp;mut &amp;</span><span class="lifetime">'a </span>[u8], strings: <span class="kw-2">&amp;mut </span>Strings&lt;<span class="lifetime">'a</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;SpanEvent, DecodeError&gt; {
-<a href=#573 id=573 data-nosnippet>573</a>    <span class="kw">let </span><span class="kw-2">mut </span>time = <span class="number">0</span>;
-<a href=#574 id=574 data-nosnippet>574</a>    <span class="kw">let </span><span class="kw-2">mut </span>name = MetaString::empty();
-<a href=#575 id=575 data-nosnippet>575</a>    <span class="kw">let </span><span class="kw-2">mut </span>attributes = FastHashMap::default();
-<a href=#576 id=576 data-nosnippet>576</a>
-<a href=#577 id=577 data-nosnippet>577</a>    <span class="kw">let </span>num_fields = read::v0_read_map_len(r, <span class="string">"span event"</span>)<span class="question-mark">?</span>;
-<a href=#578 id=578 data-nosnippet>578</a>    <span class="kw">for _ in </span><span class="number">0</span>..num_fields {
-<a href=#579 id=579 data-nosnippet>579</a>        <span class="kw">match </span>read::v0_read_map_key(r, <span class="string">"span event field name"</span>)<span class="question-mark">? </span>{
-<a href=#580 id=580 data-nosnippet>580</a>            <span class="string">b"time_unix_nano" </span>=&gt; time = read::v0_read_u64(r, <span class="string">"span event time_unix_nano"</span>)<span class="question-mark">?</span>,
-<a href=#581 id=581 data-nosnippet>581</a>            <span class="string">b"name" </span>=&gt; name = strings.read(r, <span class="string">"span event name"</span>)<span class="question-mark">?</span>,
-<a href=#582 id=582 data-nosnippet>582</a>            <span class="string">b"attributes" </span>=&gt; {
-<a href=#583 id=583 data-nosnippet>583</a>                <span class="kw">let </span>len = read::v0_read_map_len(r, <span class="string">"span event attributes"</span>)<span class="question-mark">?</span>;
-<a href=#584 id=584 data-nosnippet>584</a>                read::v0_check_slab_count(len, r, <span class="string">"span event attributes"</span>)<span class="question-mark">?</span>;
-<a href=#585 id=585 data-nosnippet>585</a>                attributes.reserve(read::preallocation(len));
-<a href=#586 id=586 data-nosnippet>586</a>                <span class="kw">for _ in </span><span class="number">0</span>..len {
-<a href=#587 id=587 data-nosnippet>587</a>                    <span class="kw">let </span>key = strings.read(r, <span class="string">"span event attribute key"</span>)<span class="question-mark">?</span>;
-<a href=#588 id=588 data-nosnippet>588</a>                    <span class="kw">if </span>read::peek_is_nil(r) {
-<a href=#589 id=589 data-nosnippet>589</a>                        read::skip_nil(r);
-<a href=#590 id=590 data-nosnippet>590</a>                        <span class="kw">continue</span>;
-<a href=#591 id=591 data-nosnippet>591</a>                    }
-<a href=#592 id=592 data-nosnippet>592</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(value) = decode_any_value(r, strings, <span class="number">0</span>)<span class="question-mark">? </span>{
-<a href=#593 id=593 data-nosnippet>593</a>                        attributes.insert(key, value);
-<a href=#594 id=594 data-nosnippet>594</a>                    }
-<a href=#595 id=595 data-nosnippet>595</a>                }
-<a href=#596 id=596 data-nosnippet>596</a>                read::release_unused_capacity(<span class="kw-2">&amp;mut </span>attributes);
-<a href=#597 id=597 data-nosnippet>597</a>            }
-<a href=#598 id=598 data-nosnippet>598</a>            <span class="kw">_ </span>=&gt; read::skip_value(r, <span class="string">"span event field"</span>)<span class="question-mark">?</span>,
-<a href=#599 id=599 data-nosnippet>599</a>        }
-<a href=#600 id=600 data-nosnippet>600</a>    }
-<a href=#601 id=601 data-nosnippet>601</a>
-<a href=#602 id=602 data-nosnippet>602</a>    <span class="prelude-val">Ok</span>(SpanEvent::new(time, name).with_attributes(attributes))
-<a href=#603 id=603 data-nosnippet>603</a>}
-<a href=#604 id=604 data-nosnippet>604</a>
-<a href=#605 id=605 data-nosnippet>605</a><span class="doccomment">/// Decodes a span event attribute value, a map holding a `type` and the matching `*_value` field.
-<a href=#606 id=606 data-nosnippet>606</a>///
-<a href=#607 id=607 data-nosnippet>607</a>/// Returns `None` for an unknown type. The trace-agent keeps such a value as an empty value, which has no equivalent
-<a href=#608 id=608 data-nosnippet>608</a>/// here.
-<a href=#609 id=609 data-nosnippet>609</a></span><span class="kw">fn </span>decode_any_value&lt;<span class="lifetime">'a</span>&gt;(
-<a href=#610 id=610 data-nosnippet>610</a>    r: <span class="kw-2">&amp;mut &amp;</span><span class="lifetime">'a </span>[u8], strings: <span class="kw-2">&amp;mut </span>Strings&lt;<span class="lifetime">'a</span>&gt;, depth: usize,
-<a href=#611 id=611 data-nosnippet>611</a>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;AttributeValue&gt;, DecodeError&gt; {
-<a href=#612 id=612 data-nosnippet>612</a>    <span class="kw">if </span>depth &gt; MAX_ANY_VALUE_DEPTH {
-<a href=#613 id=613 data-nosnippet>613</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(DecodeError::DepthExceeded {
-<a href=#614 id=614 data-nosnippet>614</a>            max: MAX_ANY_VALUE_DEPTH,
-<a href=#615 id=615 data-nosnippet>615</a>        });
-<a href=#616 id=616 data-nosnippet>616</a>    }
-<a href=#617 id=617 data-nosnippet>617</a>
-<a href=#618 id=618 data-nosnippet>618</a>    <span class="kw">let </span><span class="kw-2">mut </span>value_type = <span class="number">0</span>;
-<a href=#619 id=619 data-nosnippet>619</a>    <span class="kw">let </span><span class="kw-2">mut </span>string_value = MetaString::empty();
-<a href=#620 id=620 data-nosnippet>620</a>    <span class="kw">let </span><span class="kw-2">mut </span>bool_value = <span class="bool-val">false</span>;
-<a href=#621 id=621 data-nosnippet>621</a>    <span class="kw">let </span><span class="kw-2">mut </span>int_value = <span class="number">0</span>;
-<a href=#622 id=622 data-nosnippet>622</a>    <span class="kw">let </span><span class="kw-2">mut </span>double_value = <span class="number">0.0</span>;
-<a href=#623 id=623 data-nosnippet>623</a>    <span class="kw">let </span><span class="kw-2">mut </span>array_value = Vec::new();
-<a href=#624 id=624 data-nosnippet>624</a>
-<a href=#625 id=625 data-nosnippet>625</a>    <span class="kw">let </span>num_fields = read::v0_read_map_len(r, <span class="string">"span event attribute"</span>)<span class="question-mark">?</span>;
-<a href=#626 id=626 data-nosnippet>626</a>    <span class="kw">for _ in </span><span class="number">0</span>..num_fields {
-<a href=#627 id=627 data-nosnippet>627</a>        <span class="kw">match </span>read::v0_read_map_key(r, <span class="string">"span event attribute field name"</span>)<span class="question-mark">? </span>{
-<a href=#628 id=628 data-nosnippet>628</a>            <span class="string">b"type" </span>=&gt; value_type = read::v0_parse_i32(r, <span class="string">"span event attribute type"</span>)<span class="question-mark">?</span>,
-<a href=#629 id=629 data-nosnippet>629</a>            <span class="string">b"string_value" </span>=&gt; string_value = strings.read(r, <span class="string">"span event attribute string_value"</span>)<span class="question-mark">?</span>,
-<a href=#630 id=630 data-nosnippet>630</a>            <span class="string">b"bool_value" </span>=&gt; bool_value = read::read_bool(r, <span class="string">"span event attribute bool_value"</span>)<span class="question-mark">?</span>,
-<a href=#631 id=631 data-nosnippet>631</a>            <span class="string">b"int_value" </span>=&gt; int_value = read::v0_read_i64(r, <span class="string">"span event attribute int_value"</span>)<span class="question-mark">?</span>,
-<a href=#632 id=632 data-nosnippet>632</a>            <span class="string">b"double_value" </span>=&gt; double_value = read::v0_read_f64(r, <span class="string">"span event attribute double_value"</span>)<span class="question-mark">?</span>,
-<a href=#633 id=633 data-nosnippet>633</a>            <span class="string">b"array_value" </span>=&gt; {
-<a href=#634 id=634 data-nosnippet>634</a>                array_value.clear();
-<a href=#635 id=635 data-nosnippet>635</a>                <span class="kw">if </span>read::peek_is_nil(r) {
-<a href=#636 id=636 data-nosnippet>636</a>                    read::skip_nil(r);
-<a href=#637 id=637 data-nosnippet>637</a>                    <span class="kw">continue</span>;
-<a href=#638 id=638 data-nosnippet>638</a>                }
-<a href=#639 id=639 data-nosnippet>639</a>                <span class="kw">let </span>num_array_fields = read::v0_read_map_len(r, <span class="string">"span event attribute array_value"</span>)<span class="question-mark">?</span>;
-<a href=#640 id=640 data-nosnippet>640</a>                <span class="kw">for _ in </span><span class="number">0</span>..num_array_fields {
-<a href=#641 id=641 data-nosnippet>641</a>                    <span class="kw">if </span>read::v0_read_map_key(r, <span class="string">"span event attribute array_value field name"</span>)<span class="question-mark">? </span>!= <span class="string">b"values" </span>{
-<a href=#642 id=642 data-nosnippet>642</a>                        read::skip_value(r, <span class="string">"span event attribute array_value field"</span>)<span class="question-mark">?</span>;
-<a href=#643 id=643 data-nosnippet>643</a>                        <span class="kw">continue</span>;
-<a href=#644 id=644 data-nosnippet>644</a>                    }
-<a href=#645 id=645 data-nosnippet>645</a>                    <span class="kw">let </span>len = read::v0_read_array_len(r, <span class="string">"span event attribute array values"</span>)<span class="question-mark">?</span>;
-<a href=#646 id=646 data-nosnippet>646</a>                    array_value.clear();
-<a href=#647 id=647 data-nosnippet>647</a>                    <span class="kw">for _ in </span><span class="number">0</span>..len {
-<a href=#648 id=648 data-nosnippet>648</a>                        <span class="kw">if </span>read::peek_is_nil(r) {
-<a href=#649 id=649 data-nosnippet>649</a>                            read::skip_nil(r);
-<a href=#650 id=650 data-nosnippet>650</a>                            <span class="kw">continue</span>;
-<a href=#651 id=651 data-nosnippet>651</a>                        }
-<a href=#652 id=652 data-nosnippet>652</a>                        <span class="kw">if let </span><span class="prelude-val">Some</span>(value) = decode_any_value(r, strings, depth + <span class="number">1</span>)<span class="question-mark">? </span>{
-<a href=#653 id=653 data-nosnippet>653</a>                            array_value.push(value);
-<a href=#654 id=654 data-nosnippet>654</a>                        }
-<a href=#655 id=655 data-nosnippet>655</a>                    }
-<a href=#656 id=656 data-nosnippet>656</a>                }
-<a href=#657 id=657 data-nosnippet>657</a>            }
-<a href=#658 id=658 data-nosnippet>658</a>            <span class="kw">_ </span>=&gt; read::skip_value(r, <span class="string">"span event attribute field"</span>)<span class="question-mark">?</span>,
-<a href=#659 id=659 data-nosnippet>659</a>        }
-<a href=#660 id=660 data-nosnippet>660</a>    }
-<a href=#661 id=661 data-nosnippet>661</a>
-<a href=#662 id=662 data-nosnippet>662</a>    <span class="prelude-val">Ok</span>(<span class="kw">match </span>value_type {
-<a href=#663 id=663 data-nosnippet>663</a>        <span class="number">0 </span>=&gt; <span class="prelude-val">Some</span>(AttributeValue::String(string_value)),
-<a href=#664 id=664 data-nosnippet>664</a>        <span class="number">1 </span>=&gt; <span class="prelude-val">Some</span>(AttributeValue::Bool(bool_value)),
-<a href=#665 id=665 data-nosnippet>665</a>        <span class="number">2 </span>=&gt; <span class="prelude-val">Some</span>(AttributeValue::Int(int_value)),
-<a href=#666 id=666 data-nosnippet>666</a>        <span class="number">3 </span>=&gt; <span class="prelude-val">Some</span>(AttributeValue::Float(double_value)),
-<a href=#667 id=667 data-nosnippet>667</a>        <span class="number">4 </span>=&gt; <span class="prelude-val">Some</span>(AttributeValue::Array(array_value)),
-<a href=#668 id=668 data-nosnippet>668</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
-<a href=#669 id=669 data-nosnippet>669</a>    })
-<a href=#670 id=670 data-nosnippet>670</a>}
-<a href=#671 id=671 data-nosnippet>671</a>
-<a href=#672 id=672 data-nosnippet>672</a><span class="doccomment">/// Maps a `span.kind` value to the span kind, defaulting to internal as the trace-agent does.
-<a href=#673 id=673 data-nosnippet>673</a></span><span class="kw">fn </span>span_kind(value: <span class="kw-2">&amp;</span>[u8]) -&gt; u32 {
-<a href=#674 id=674 data-nosnippet>674</a>    <span class="kw">match </span>value {
-<a href=#675 id=675 data-nosnippet>675</a>        <span class="string">b"server" </span>=&gt; SPAN_KIND_SERVER,
-<a href=#676 id=676 data-nosnippet>676</a>        <span class="string">b"client" </span>=&gt; SPAN_KIND_CLIENT,
-<a href=#677 id=677 data-nosnippet>677</a>        <span class="string">b"producer" </span>=&gt; SPAN_KIND_PRODUCER,
-<a href=#678 id=678 data-nosnippet>678</a>        <span class="string">b"consumer" </span>=&gt; SPAN_KIND_CONSUMER,
-<a href=#679 id=679 data-nosnippet>679</a>        <span class="kw">_ </span>=&gt; SPAN_KIND_INTERNAL,
-<a href=#680 id=680 data-nosnippet>680</a>    }
-<a href=#681 id=681 data-nosnippet>681</a>}
-<a href=#682 id=682 data-nosnippet>682</a>
-<a href=#683 id=683 data-nosnippet>683</a><span class="doccomment">/// Parses an unsigned 64-bit integer in the given radix, rejecting a sign as the trace-agent does.
-<a href=#684 id=684 data-nosnippet>684</a></span><span class="kw">fn </span>parse_unsigned(value: <span class="kw-2">&amp;</span>[u8], radix: u32) -&gt; <span class="prelude-ty">Option</span>&lt;u64&gt; {
-<a href=#685 id=685 data-nosnippet>685</a>    <span class="kw">let </span>value = simdutf8::basic::from_utf8(value).ok()<span class="question-mark">?</span>;
-<a href=#686 id=686 data-nosnippet>686</a>    <span class="kw">if </span>value.starts_with(<span class="string">'+'</span>) {
-<a href=#687 id=687 data-nosnippet>687</a>        <span class="kw">return </span><span class="prelude-val">None</span>;
-<a href=#688 id=688 data-nosnippet>688</a>    }
-<a href=#689 id=689 data-nosnippet>689</a>    u64::from_str_radix(value, radix).ok()
-<a href=#690 id=690 data-nosnippet>690</a>}
+<a href=#339 id=339 data-nosnippet>339</a>            <span class="comment">// `!= 0`, as the trace-agent tests it (`span.go:1259`). Its JSON converter tests `&gt; 0`.
+<a href=#340 id=340 data-nosnippet>340</a>            </span><span class="string">b"error" </span>=&gt; error = read::v0_parse_i32(r, <span class="string">"span error"</span>)<span class="question-mark">? </span>!= <span class="number">0</span>,
+<a href=#341 id=341 data-nosnippet>341</a>            <span class="string">b"meta" </span>=&gt; decode_meta(r, strings, <span class="kw-2">&amp;mut </span>attributes, <span class="kw-2">&amp;mut </span>fields, promoted)<span class="question-mark">?</span>,
+<a href=#342 id=342 data-nosnippet>342</a>            <span class="string">b"metrics" </span>=&gt; decode_metrics(r, strings, <span class="kw-2">&amp;mut </span>attributes, promoted)<span class="question-mark">?</span>,
+<a href=#343 id=343 data-nosnippet>343</a>            <span class="string">b"meta_struct" </span>=&gt; decode_meta_struct(r, strings, <span class="kw-2">&amp;mut </span>attributes)<span class="question-mark">?</span>,
+<a href=#344 id=344 data-nosnippet>344</a>            <span class="string">b"span_links" </span>=&gt; decode_span_links(r, strings, <span class="kw-2">&amp;mut </span>links)<span class="question-mark">?</span>,
+<a href=#345 id=345 data-nosnippet>345</a>            <span class="string">b"span_events" </span>=&gt; decode_span_events(r, strings, <span class="kw-2">&amp;mut </span>events)<span class="question-mark">?</span>,
+<a href=#346 id=346 data-nosnippet>346</a>            <span class="kw">_ </span>=&gt; read::skip_value(r, <span class="string">"span field"</span>)<span class="question-mark">?</span>,
+<a href=#347 id=347 data-nosnippet>347</a>        }
+<a href=#348 id=348 data-nosnippet>348</a>    }
+<a href=#349 id=349 data-nosnippet>349</a>    attributes.insert(TAG_CONVERTED_V1, AttributeValue::String(CONVERTED_V1_VALUE));
+<a href=#350 id=350 data-nosnippet>350</a>
+<a href=#351 id=351 data-nosnippet>351</a>    <span class="prelude-val">Ok</span>(Span::new(
+<a href=#352 id=352 data-nosnippet>352</a>        service,
+<a href=#353 id=353 data-nosnippet>353</a>        name,
+<a href=#354 id=354 data-nosnippet>354</a>        resource,
+<a href=#355 id=355 data-nosnippet>355</a>        span_type,
+<a href=#356 id=356 data-nosnippet>356</a>        span_id,
+<a href=#357 id=357 data-nosnippet>357</a>        parent_id,
+<a href=#358 id=358 data-nosnippet>358</a>        start,
+<a href=#359 id=359 data-nosnippet>359</a>        duration,
+<a href=#360 id=360 data-nosnippet>360</a>        i32::from(error),
+<a href=#361 id=361 data-nosnippet>361</a>    )
+<a href=#362 id=362 data-nosnippet>362</a>    .with_attributes(attributes)
+<a href=#363 id=363 data-nosnippet>363</a>    .with_span_links(links)
+<a href=#364 id=364 data-nosnippet>364</a>    .with_span_events(events)
+<a href=#365 id=365 data-nosnippet>365</a>    .with_env(fields.env)
+<a href=#366 id=366 data-nosnippet>366</a>    .with_version(fields.version)
+<a href=#367 id=367 data-nosnippet>367</a>    .with_component(fields.component)
+<a href=#368 id=368 data-nosnippet>368</a>    .with_kind(fields.kind))
+<a href=#369 id=369 data-nosnippet>369</a>}
+<a href=#370 id=370 data-nosnippet>370</a>
+<a href=#371 id=371 data-nosnippet>371</a><span class="doccomment">/// Span fields promoted from `meta`.
+<a href=#372 id=372 data-nosnippet>372</a></span><span class="kw">struct </span>PromotedSpanFields {
+<a href=#373 id=373 data-nosnippet>373</a>    env: MetaString,
+<a href=#374 id=374 data-nosnippet>374</a>    version: MetaString,
+<a href=#375 id=375 data-nosnippet>375</a>    component: MetaString,
+<a href=#376 id=376 data-nosnippet>376</a>    kind: u32,
+<a href=#377 id=377 data-nosnippet>377</a>}
+<a href=#378 id=378 data-nosnippet>378</a>
+<a href=#379 id=379 data-nosnippet>379</a><span class="kw">impl </span>Default <span class="kw">for </span>PromotedSpanFields {
+<a href=#380 id=380 data-nosnippet>380</a>    <span class="kw">fn </span>default() -&gt; <span class="self">Self </span>{
+<a href=#381 id=381 data-nosnippet>381</a>        <span class="self">Self </span>{
+<a href=#382 id=382 data-nosnippet>382</a>            env: MetaString::empty(),
+<a href=#383 id=383 data-nosnippet>383</a>            version: MetaString::empty(),
+<a href=#384 id=384 data-nosnippet>384</a>            component: MetaString::empty(),
+<a href=#385 id=385 data-nosnippet>385</a>            kind: SPAN_KIND_INTERNAL,
+<a href=#386 id=386 data-nosnippet>386</a>        }
+<a href=#387 id=387 data-nosnippet>387</a>    }
+<a href=#388 id=388 data-nosnippet>388</a>}
+<a href=#389 id=389 data-nosnippet>389</a>
+<a href=#390 id=390 data-nosnippet>390</a><span class="doccomment">/// Decodes a span's `meta` map into its attributes, applying the promoted fields.
+<a href=#391 id=391 data-nosnippet>391</a></span><span class="kw">fn </span>decode_meta&lt;<span class="lifetime">'a</span>&gt;(
+<a href=#392 id=392 data-nosnippet>392</a>    r: <span class="kw-2">&amp;mut &amp;</span><span class="lifetime">'a </span>[u8], strings: <span class="kw-2">&amp;mut </span>Strings&lt;<span class="lifetime">'a</span>&gt;, attributes: <span class="kw-2">&amp;mut </span>FastHashMap&lt;MetaString, AttributeValue&gt;,
+<a href=#393 id=393 data-nosnippet>393</a>    fields: <span class="kw-2">&amp;mut </span>PromotedSpanFields, promoted: <span class="kw-2">&amp;mut </span>ChunkPromoted,
+<a href=#394 id=394 data-nosnippet>394</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), DecodeError&gt; {
+<a href=#395 id=395 data-nosnippet>395</a>    <span class="kw">if </span>read::peek_is_nil(r) {
+<a href=#396 id=396 data-nosnippet>396</a>        read::skip_nil(r);
+<a href=#397 id=397 data-nosnippet>397</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#398 id=398 data-nosnippet>398</a>    }
+<a href=#399 id=399 data-nosnippet>399</a>    <span class="kw">let </span>len = read::v0_read_map_len(r, <span class="string">"span meta"</span>)<span class="question-mark">?</span>;
+<a href=#400 id=400 data-nosnippet>400</a>    <span class="kw">if </span>len == <span class="number">0 </span>{
+<a href=#401 id=401 data-nosnippet>401</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#402 id=402 data-nosnippet>402</a>    }
+<a href=#403 id=403 data-nosnippet>403</a>    read::v0_check_slab_count(len, r, <span class="string">"span meta"</span>)<span class="question-mark">?</span>;
+<a href=#404 id=404 data-nosnippet>404</a>    attributes.reserve(read::preallocation(len));
+<a href=#405 id=405 data-nosnippet>405</a>    <span class="kw">for _ in </span><span class="number">0</span>..len {
+<a href=#406 id=406 data-nosnippet>406</a>        <span class="kw">let </span>key_bytes = read::v0_read_str_bytes(r, <span class="string">"span meta key"</span>)<span class="question-mark">?</span>;
+<a href=#407 id=407 data-nosnippet>407</a>        <span class="kw">let </span>value_bytes = read::v0_read_str_bytes(r, <span class="string">"span meta value"</span>)<span class="question-mark">?</span>;
+<a href=#408 id=408 data-nosnippet>408</a>        <span class="kw">let </span>value = strings.get(value_bytes);
+<a href=#409 id=409 data-nosnippet>409</a>        <span class="kw">match </span>key_bytes {
+<a href=#410 id=410 data-nosnippet>410</a>            <span class="string">b"_dd.p.tid" </span>=&gt; {
+<a href=#411 id=411 data-nosnippet>411</a>                <span class="kw">if let </span><span class="prelude-val">Some</span>(high) = parse_unsigned(value_bytes, <span class="number">16</span>) {
+<a href=#412 id=412 data-nosnippet>412</a>                    promoted.trace_id_high = high;
+<a href=#413 id=413 data-nosnippet>413</a>                }
+<a href=#414 id=414 data-nosnippet>414</a>            }
+<a href=#415 id=415 data-nosnippet>415</a>            <span class="string">b"env" </span>=&gt; {
+<a href=#416 id=416 data-nosnippet>416</a>                fields.env = value.clone();
+<a href=#417 id=417 data-nosnippet>417</a>                promoted.env = value.clone();
+<a href=#418 id=418 data-nosnippet>418</a>            }
+<a href=#419 id=419 data-nosnippet>419</a>            <span class="string">b"version" </span>=&gt; {
+<a href=#420 id=420 data-nosnippet>420</a>                fields.version = value.clone();
+<a href=#421 id=421 data-nosnippet>421</a>                promoted.app_version = value.clone();
+<a href=#422 id=422 data-nosnippet>422</a>            }
+<a href=#423 id=423 data-nosnippet>423</a>            <span class="string">b"component" </span>=&gt; fields.component = value.clone(),
+<a href=#424 id=424 data-nosnippet>424</a>            <span class="string">b"span.kind" </span>=&gt; fields.kind = span_kind(value_bytes),
+<a href=#425 id=425 data-nosnippet>425</a>            <span class="string">b"_dd.git.commit.sha" </span>=&gt; promoted.git_commit_sha = value.clone(),
+<a href=#426 id=426 data-nosnippet>426</a>            <span class="string">b"_dd.p.dm" </span>=&gt; {
+<a href=#427 id=427 data-nosnippet>427</a>                <span class="kw">let </span>mechanism = value_bytes.strip_prefix(<span class="string">b"-"</span>).unwrap_or(value_bytes);
+<a href=#428 id=428 data-nosnippet>428</a>                <span class="kw">if let </span><span class="prelude-val">Some</span>(mechanism) = parse_unsigned(mechanism, <span class="number">10</span>).and_then(|m| u32::try_from(m).ok()) {
+<a href=#429 id=429 data-nosnippet>429</a>                    promoted.sampling_mechanism = mechanism;
+<a href=#430 id=430 data-nosnippet>430</a>                }
+<a href=#431 id=431 data-nosnippet>431</a>            }
+<a href=#432 id=432 data-nosnippet>432</a>            <span class="string">b"_dd.hostname" </span>=&gt; promoted.hostname = value.clone(),
+<a href=#433 id=433 data-nosnippet>433</a>            <span class="string">b"_dd.origin" </span>=&gt; promoted.origin = value.clone(),
+<a href=#434 id=434 data-nosnippet>434</a>            <span class="string">b"_dd.apm_mode" </span>=&gt; promoted.apm_mode = value.clone(),
+<a href=#435 id=435 data-nosnippet>435</a>            <span class="kw">_ </span>=&gt; {}
+<a href=#436 id=436 data-nosnippet>436</a>        }
+<a href=#437 id=437 data-nosnippet>437</a>        attributes.insert(strings.get(key_bytes), AttributeValue::String(value));
+<a href=#438 id=438 data-nosnippet>438</a>    }
+<a href=#439 id=439 data-nosnippet>439</a>    read::release_unused_capacity(attributes);
+<a href=#440 id=440 data-nosnippet>440</a>    <span class="prelude-val">Ok</span>(())
+<a href=#441 id=441 data-nosnippet>441</a>}
+<a href=#442 id=442 data-nosnippet>442</a>
+<a href=#443 id=443 data-nosnippet>443</a><span class="doccomment">/// Decodes a span's `metrics` map into its attributes, taking `_sampling_priority_v1` as the chunk priority.
+<a href=#444 id=444 data-nosnippet>444</a></span><span class="kw">fn </span>decode_metrics&lt;<span class="lifetime">'a</span>&gt;(
+<a href=#445 id=445 data-nosnippet>445</a>    r: <span class="kw-2">&amp;mut &amp;</span><span class="lifetime">'a </span>[u8], strings: <span class="kw-2">&amp;mut </span>Strings&lt;<span class="lifetime">'a</span>&gt;, attributes: <span class="kw-2">&amp;mut </span>FastHashMap&lt;MetaString, AttributeValue&gt;,
+<a href=#446 id=446 data-nosnippet>446</a>    promoted: <span class="kw-2">&amp;mut </span>ChunkPromoted,
+<a href=#447 id=447 data-nosnippet>447</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), DecodeError&gt; {
+<a href=#448 id=448 data-nosnippet>448</a>    <span class="kw">if </span>read::peek_is_nil(r) {
+<a href=#449 id=449 data-nosnippet>449</a>        read::skip_nil(r);
+<a href=#450 id=450 data-nosnippet>450</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#451 id=451 data-nosnippet>451</a>    }
+<a href=#452 id=452 data-nosnippet>452</a>    <span class="kw">let </span>len = read::v0_read_map_len(r, <span class="string">"span metrics"</span>)<span class="question-mark">?</span>;
+<a href=#453 id=453 data-nosnippet>453</a>    <span class="kw">if </span>len == <span class="number">0 </span>{
+<a href=#454 id=454 data-nosnippet>454</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#455 id=455 data-nosnippet>455</a>    }
+<a href=#456 id=456 data-nosnippet>456</a>    read::v0_check_slab_count(len, r, <span class="string">"span metrics"</span>)<span class="question-mark">?</span>;
+<a href=#457 id=457 data-nosnippet>457</a>    attributes.reserve(read::preallocation(len));
+<a href=#458 id=458 data-nosnippet>458</a>    <span class="kw">for _ in </span><span class="number">0</span>..len {
+<a href=#459 id=459 data-nosnippet>459</a>        <span class="kw">let </span>key_bytes = read::v0_read_str_bytes(r, <span class="string">"span metrics key"</span>)<span class="question-mark">?</span>;
+<a href=#460 id=460 data-nosnippet>460</a>        <span class="kw">let </span>value = read::v0_parse_f64(r, <span class="string">"span metrics value"</span>)<span class="question-mark">?</span>;
+<a href=#461 id=461 data-nosnippet>461</a>        <span class="kw">if </span>key_bytes == KEY_SAMPLING_PRIORITY {
+<a href=#462 id=462 data-nosnippet>462</a>            <span class="comment">// Out-of-range values saturate here, where the trace-agent's conversion is platform-dependent.
+<a href=#463 id=463 data-nosnippet>463</a>            </span>promoted.sampling_priority = value <span class="kw">as </span>i32;
+<a href=#464 id=464 data-nosnippet>464</a>        }
+<a href=#465 id=465 data-nosnippet>465</a>        attributes.insert(strings.get(key_bytes), AttributeValue::Float(value));
+<a href=#466 id=466 data-nosnippet>466</a>    }
+<a href=#467 id=467 data-nosnippet>467</a>    read::release_unused_capacity(attributes);
+<a href=#468 id=468 data-nosnippet>468</a>    <span class="prelude-val">Ok</span>(())
+<a href=#469 id=469 data-nosnippet>469</a>}
+<a href=#470 id=470 data-nosnippet>470</a>
+<a href=#471 id=471 data-nosnippet>471</a><span class="doccomment">/// Decodes a span's `meta_struct` map, whose values are opaque `bin` blobs, into its attributes. Unlike `meta` and
+<a href=#472 id=472 data-nosnippet>472</a>/// `metrics`, a `nil` map is an error, as it is in the trace-agent.
+<a href=#473 id=473 data-nosnippet>473</a></span><span class="kw">fn </span>decode_meta_struct&lt;<span class="lifetime">'a</span>&gt;(
+<a href=#474 id=474 data-nosnippet>474</a>    r: <span class="kw-2">&amp;mut &amp;</span><span class="lifetime">'a </span>[u8], strings: <span class="kw-2">&amp;mut </span>Strings&lt;<span class="lifetime">'a</span>&gt;, attributes: <span class="kw-2">&amp;mut </span>FastHashMap&lt;MetaString, AttributeValue&gt;,
+<a href=#475 id=475 data-nosnippet>475</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), DecodeError&gt; {
+<a href=#476 id=476 data-nosnippet>476</a>    <span class="kw">let </span>len = read::v0_read_map_len(r, <span class="string">"span meta_struct"</span>)<span class="question-mark">?</span>;
+<a href=#477 id=477 data-nosnippet>477</a>    <span class="kw">if </span>len == <span class="number">0 </span>{
+<a href=#478 id=478 data-nosnippet>478</a>        <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#479 id=479 data-nosnippet>479</a>    }
+<a href=#480 id=480 data-nosnippet>480</a>    read::v0_check_slab_count(len, r, <span class="string">"span meta_struct"</span>)<span class="question-mark">?</span>;
+<a href=#481 id=481 data-nosnippet>481</a>    attributes.reserve(read::preallocation(len));
+<a href=#482 id=482 data-nosnippet>482</a>    <span class="kw">for _ in </span><span class="number">0</span>..len {
+<a href=#483 id=483 data-nosnippet>483</a>        <span class="kw">let </span>key = strings.read(r, <span class="string">"span meta_struct key"</span>)<span class="question-mark">?</span>;
+<a href=#484 id=484 data-nosnippet>484</a>        <span class="kw">let </span>value = read::read_bytes(r, <span class="string">"span meta_struct value"</span>)<span class="question-mark">?</span>;
+<a href=#485 id=485 data-nosnippet>485</a>        attributes.insert(key, AttributeValue::Bytes(value));
+<a href=#486 id=486 data-nosnippet>486</a>    }
+<a href=#487 id=487 data-nosnippet>487</a>    read::release_unused_capacity(attributes);
+<a href=#488 id=488 data-nosnippet>488</a>    <span class="prelude-val">Ok</span>(())
+<a href=#489 id=489 data-nosnippet>489</a>}
+<a href=#490 id=490 data-nosnippet>490</a>
+<a href=#491 id=491 data-nosnippet>491</a><span class="doccomment">/// Decodes a span's `span_links` list, dropping `nil` entries. A later `span_links` field replaces an earlier one.
+<a href=#492 id=492 data-nosnippet>492</a></span><span class="kw">fn </span>decode_span_links&lt;<span class="lifetime">'a</span>&gt;(
+<a href=#493 id=493 data-nosnippet>493</a>    r: <span class="kw-2">&amp;mut &amp;</span><span class="lifetime">'a </span>[u8], strings: <span class="kw-2">&amp;mut </span>Strings&lt;<span class="lifetime">'a</span>&gt;, links: <span class="kw-2">&amp;mut </span>Vec&lt;SpanLink&gt;,
+<a href=#494 id=494 data-nosnippet>494</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), DecodeError&gt; {
+<a href=#495 id=495 data-nosnippet>495</a>    <span class="kw">let </span>len = read::v0_read_array_len(r, <span class="string">"span links"</span>)<span class="question-mark">?</span>;
+<a href=#496 id=496 data-nosnippet>496</a>    <span class="kw-2">*</span>links = Vec::with_capacity(read::preallocation(len));
+<a href=#497 id=497 data-nosnippet>497</a>    <span class="kw">let </span><span class="kw-2">mut </span>skipped_nil = <span class="bool-val">false</span>;
+<a href=#498 id=498 data-nosnippet>498</a>    <span class="kw">for _ in </span><span class="number">0</span>..len {
+<a href=#499 id=499 data-nosnippet>499</a>        <span class="kw">if </span>read::peek_is_nil(r) {
+<a href=#500 id=500 data-nosnippet>500</a>            read::skip_nil(r);
+<a href=#501 id=501 data-nosnippet>501</a>            skipped_nil = <span class="bool-val">true</span>;
+<a href=#502 id=502 data-nosnippet>502</a>            <span class="kw">continue</span>;
+<a href=#503 id=503 data-nosnippet>503</a>        }
+<a href=#504 id=504 data-nosnippet>504</a>        links.push(decode_span_link(r, strings)<span class="question-mark">?</span>);
+<a href=#505 id=505 data-nosnippet>505</a>    }
+<a href=#506 id=506 data-nosnippet>506</a>    <span class="kw">if </span>skipped_nil {
+<a href=#507 id=507 data-nosnippet>507</a>        links.shrink_to_fit();
+<a href=#508 id=508 data-nosnippet>508</a>    }
+<a href=#509 id=509 data-nosnippet>509</a>    <span class="prelude-val">Ok</span>(())
+<a href=#510 id=510 data-nosnippet>510</a>}
+<a href=#511 id=511 data-nosnippet>511</a>
+<a href=#512 id=512 data-nosnippet>512</a><span class="doccomment">/// Decodes one span link.
+<a href=#513 id=513 data-nosnippet>513</a></span><span class="kw">fn </span>decode_span_link&lt;<span class="lifetime">'a</span>&gt;(r: <span class="kw-2">&amp;mut &amp;</span><span class="lifetime">'a </span>[u8], strings: <span class="kw-2">&amp;mut </span>Strings&lt;<span class="lifetime">'a</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;SpanLink, DecodeError&gt; {
+<a href=#514 id=514 data-nosnippet>514</a>    <span class="kw">let </span><span class="kw-2">mut </span>trace_id_low = <span class="number">0</span>;
+<a href=#515 id=515 data-nosnippet>515</a>    <span class="kw">let </span><span class="kw-2">mut </span>trace_id_high = <span class="number">0</span>;
+<a href=#516 id=516 data-nosnippet>516</a>    <span class="kw">let </span><span class="kw-2">mut </span>span_id = <span class="number">0</span>;
+<a href=#517 id=517 data-nosnippet>517</a>    <span class="kw">let </span><span class="kw-2">mut </span>attributes = FastHashMap::default();
+<a href=#518 id=518 data-nosnippet>518</a>    <span class="kw">let </span><span class="kw-2">mut </span>tracestate = MetaString::empty();
+<a href=#519 id=519 data-nosnippet>519</a>    <span class="kw">let </span><span class="kw-2">mut </span>flags = <span class="number">0</span>;
+<a href=#520 id=520 data-nosnippet>520</a>
+<a href=#521 id=521 data-nosnippet>521</a>    <span class="kw">let </span>num_fields = read::v0_read_map_len(r, <span class="string">"span link"</span>)<span class="question-mark">?</span>;
+<a href=#522 id=522 data-nosnippet>522</a>    <span class="kw">for _ in </span><span class="number">0</span>..num_fields {
+<a href=#523 id=523 data-nosnippet>523</a>        <span class="kw">match </span>read::v0_read_map_key(r, <span class="string">"span link field name"</span>)<span class="question-mark">? </span>{
+<a href=#524 id=524 data-nosnippet>524</a>            <span class="string">b"trace_id" </span>=&gt; trace_id_low = read::v0_parse_u64(r, <span class="string">"span link trace_id"</span>)<span class="question-mark">?</span>,
+<a href=#525 id=525 data-nosnippet>525</a>            <span class="string">b"trace_id_high" </span>=&gt; trace_id_high = read::v0_read_u64(r, <span class="string">"span link trace_id_high"</span>)<span class="question-mark">?</span>,
+<a href=#526 id=526 data-nosnippet>526</a>            <span class="string">b"span_id" </span>=&gt; span_id = read::v0_parse_u64(r, <span class="string">"span link span_id"</span>)<span class="question-mark">?</span>,
+<a href=#527 id=527 data-nosnippet>527</a>            <span class="string">b"attributes" </span>=&gt; {
+<a href=#528 id=528 data-nosnippet>528</a>                <span class="kw">let </span>len = read::v0_read_map_len(r, <span class="string">"span link attributes"</span>)<span class="question-mark">?</span>;
+<a href=#529 id=529 data-nosnippet>529</a>                read::v0_check_slab_count(len, r, <span class="string">"span link attributes"</span>)<span class="question-mark">?</span>;
+<a href=#530 id=530 data-nosnippet>530</a>                attributes.reserve(read::preallocation(len));
+<a href=#531 id=531 data-nosnippet>531</a>                <span class="kw">for _ in </span><span class="number">0</span>..len {
+<a href=#532 id=532 data-nosnippet>532</a>                    <span class="kw">let </span>key = strings.read(r, <span class="string">"span link attribute key"</span>)<span class="question-mark">?</span>;
+<a href=#533 id=533 data-nosnippet>533</a>                    <span class="kw">let </span>value = strings.read(r, <span class="string">"span link attribute value"</span>)<span class="question-mark">?</span>;
+<a href=#534 id=534 data-nosnippet>534</a>                    attributes.insert(key, AttributeValue::String(value));
+<a href=#535 id=535 data-nosnippet>535</a>                }
+<a href=#536 id=536 data-nosnippet>536</a>                read::release_unused_capacity(<span class="kw-2">&amp;mut </span>attributes);
+<a href=#537 id=537 data-nosnippet>537</a>            }
+<a href=#538 id=538 data-nosnippet>538</a>            <span class="string">b"tracestate" </span>=&gt; tracestate = strings.read(r, <span class="string">"span link tracestate"</span>)<span class="question-mark">?</span>,
+<a href=#539 id=539 data-nosnippet>539</a>            <span class="string">b"flags" </span>=&gt; flags = read::v0_read_u32(r, <span class="string">"span link flags"</span>)<span class="question-mark">?</span>,
+<a href=#540 id=540 data-nosnippet>540</a>            <span class="kw">_ </span>=&gt; read::skip_value(r, <span class="string">"span link field"</span>)<span class="question-mark">?</span>,
+<a href=#541 id=541 data-nosnippet>541</a>        }
+<a href=#542 id=542 data-nosnippet>542</a>    }
+<a href=#543 id=543 data-nosnippet>543</a>
+<a href=#544 id=544 data-nosnippet>544</a>    <span class="prelude-val">Ok</span>(SpanLink::new(trace_id_low, span_id)
+<a href=#545 id=545 data-nosnippet>545</a>        .with_trace_id_high(trace_id_high)
+<a href=#546 id=546 data-nosnippet>546</a>        .with_attributes(attributes)
+<a href=#547 id=547 data-nosnippet>547</a>        .with_tracestate(tracestate)
+<a href=#548 id=548 data-nosnippet>548</a>        .with_flags(flags))
+<a href=#549 id=549 data-nosnippet>549</a>}
+<a href=#550 id=550 data-nosnippet>550</a>
+<a href=#551 id=551 data-nosnippet>551</a><span class="doccomment">/// Decodes a span's `span_events` list, dropping `nil` entries. A later `span_events` field replaces an earlier one.
+<a href=#552 id=552 data-nosnippet>552</a></span><span class="kw">fn </span>decode_span_events&lt;<span class="lifetime">'a</span>&gt;(
+<a href=#553 id=553 data-nosnippet>553</a>    r: <span class="kw-2">&amp;mut &amp;</span><span class="lifetime">'a </span>[u8], strings: <span class="kw-2">&amp;mut </span>Strings&lt;<span class="lifetime">'a</span>&gt;, events: <span class="kw-2">&amp;mut </span>Vec&lt;SpanEvent&gt;,
+<a href=#554 id=554 data-nosnippet>554</a>) -&gt; <span class="prelude-ty">Result</span>&lt;(), DecodeError&gt; {
+<a href=#555 id=555 data-nosnippet>555</a>    <span class="kw">let </span>len = read::v0_read_array_len(r, <span class="string">"span events"</span>)<span class="question-mark">?</span>;
+<a href=#556 id=556 data-nosnippet>556</a>    <span class="kw-2">*</span>events = Vec::with_capacity(read::preallocation(len));
+<a href=#557 id=557 data-nosnippet>557</a>    <span class="kw">let </span><span class="kw-2">mut </span>skipped_nil = <span class="bool-val">false</span>;
+<a href=#558 id=558 data-nosnippet>558</a>    <span class="kw">for _ in </span><span class="number">0</span>..len {
+<a href=#559 id=559 data-nosnippet>559</a>        <span class="kw">if </span>read::peek_is_nil(r) {
+<a href=#560 id=560 data-nosnippet>560</a>            read::skip_nil(r);
+<a href=#561 id=561 data-nosnippet>561</a>            skipped_nil = <span class="bool-val">true</span>;
+<a href=#562 id=562 data-nosnippet>562</a>            <span class="kw">continue</span>;
+<a href=#563 id=563 data-nosnippet>563</a>        }
+<a href=#564 id=564 data-nosnippet>564</a>        events.push(decode_span_event(r, strings)<span class="question-mark">?</span>);
+<a href=#565 id=565 data-nosnippet>565</a>    }
+<a href=#566 id=566 data-nosnippet>566</a>    <span class="kw">if </span>skipped_nil {
+<a href=#567 id=567 data-nosnippet>567</a>        events.shrink_to_fit();
+<a href=#568 id=568 data-nosnippet>568</a>    }
+<a href=#569 id=569 data-nosnippet>569</a>    <span class="prelude-val">Ok</span>(())
+<a href=#570 id=570 data-nosnippet>570</a>}
+<a href=#571 id=571 data-nosnippet>571</a>
+<a href=#572 id=572 data-nosnippet>572</a><span class="doccomment">/// Decodes one span event.
+<a href=#573 id=573 data-nosnippet>573</a></span><span class="kw">fn </span>decode_span_event&lt;<span class="lifetime">'a</span>&gt;(r: <span class="kw-2">&amp;mut &amp;</span><span class="lifetime">'a </span>[u8], strings: <span class="kw-2">&amp;mut </span>Strings&lt;<span class="lifetime">'a</span>&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;SpanEvent, DecodeError&gt; {
+<a href=#574 id=574 data-nosnippet>574</a>    <span class="kw">let </span><span class="kw-2">mut </span>time = <span class="number">0</span>;
+<a href=#575 id=575 data-nosnippet>575</a>    <span class="kw">let </span><span class="kw-2">mut </span>name = MetaString::empty();
+<a href=#576 id=576 data-nosnippet>576</a>    <span class="kw">let </span><span class="kw-2">mut </span>attributes = FastHashMap::default();
+<a href=#577 id=577 data-nosnippet>577</a>
+<a href=#578 id=578 data-nosnippet>578</a>    <span class="kw">let </span>num_fields = read::v0_read_map_len(r, <span class="string">"span event"</span>)<span class="question-mark">?</span>;
+<a href=#579 id=579 data-nosnippet>579</a>    <span class="kw">for _ in </span><span class="number">0</span>..num_fields {
+<a href=#580 id=580 data-nosnippet>580</a>        <span class="kw">match </span>read::v0_read_map_key(r, <span class="string">"span event field name"</span>)<span class="question-mark">? </span>{
+<a href=#581 id=581 data-nosnippet>581</a>            <span class="string">b"time_unix_nano" </span>=&gt; time = read::v0_read_u64(r, <span class="string">"span event time_unix_nano"</span>)<span class="question-mark">?</span>,
+<a href=#582 id=582 data-nosnippet>582</a>            <span class="string">b"name" </span>=&gt; name = strings.read(r, <span class="string">"span event name"</span>)<span class="question-mark">?</span>,
+<a href=#583 id=583 data-nosnippet>583</a>            <span class="string">b"attributes" </span>=&gt; {
+<a href=#584 id=584 data-nosnippet>584</a>                <span class="kw">let </span>len = read::v0_read_map_len(r, <span class="string">"span event attributes"</span>)<span class="question-mark">?</span>;
+<a href=#585 id=585 data-nosnippet>585</a>                read::v0_check_slab_count(len, r, <span class="string">"span event attributes"</span>)<span class="question-mark">?</span>;
+<a href=#586 id=586 data-nosnippet>586</a>                attributes.reserve(read::preallocation(len));
+<a href=#587 id=587 data-nosnippet>587</a>                <span class="kw">for _ in </span><span class="number">0</span>..len {
+<a href=#588 id=588 data-nosnippet>588</a>                    <span class="kw">let </span>key = strings.read(r, <span class="string">"span event attribute key"</span>)<span class="question-mark">?</span>;
+<a href=#589 id=589 data-nosnippet>589</a>                    <span class="kw">if </span>read::peek_is_nil(r) {
+<a href=#590 id=590 data-nosnippet>590</a>                        read::skip_nil(r);
+<a href=#591 id=591 data-nosnippet>591</a>                        <span class="kw">continue</span>;
+<a href=#592 id=592 data-nosnippet>592</a>                    }
+<a href=#593 id=593 data-nosnippet>593</a>                    <span class="kw">if let </span><span class="prelude-val">Some</span>(value) = decode_any_value(r, strings, <span class="number">0</span>)<span class="question-mark">? </span>{
+<a href=#594 id=594 data-nosnippet>594</a>                        attributes.insert(key, value);
+<a href=#595 id=595 data-nosnippet>595</a>                    }
+<a href=#596 id=596 data-nosnippet>596</a>                }
+<a href=#597 id=597 data-nosnippet>597</a>                read::release_unused_capacity(<span class="kw-2">&amp;mut </span>attributes);
+<a href=#598 id=598 data-nosnippet>598</a>            }
+<a href=#599 id=599 data-nosnippet>599</a>            <span class="kw">_ </span>=&gt; read::skip_value(r, <span class="string">"span event field"</span>)<span class="question-mark">?</span>,
+<a href=#600 id=600 data-nosnippet>600</a>        }
+<a href=#601 id=601 data-nosnippet>601</a>    }
+<a href=#602 id=602 data-nosnippet>602</a>
+<a href=#603 id=603 data-nosnippet>603</a>    <span class="prelude-val">Ok</span>(SpanEvent::new(time, name).with_attributes(attributes))
+<a href=#604 id=604 data-nosnippet>604</a>}
+<a href=#605 id=605 data-nosnippet>605</a>
+<a href=#606 id=606 data-nosnippet>606</a><span class="doccomment">/// Decodes a span event attribute value, a map holding a `type` and the matching `*_value` field.
+<a href=#607 id=607 data-nosnippet>607</a>///
+<a href=#608 id=608 data-nosnippet>608</a>/// Returns `None` for an unknown type. The trace-agent keeps such a value as an empty value, which has no equivalent
+<a href=#609 id=609 data-nosnippet>609</a>/// here.
+<a href=#610 id=610 data-nosnippet>610</a></span><span class="kw">fn </span>decode_any_value&lt;<span class="lifetime">'a</span>&gt;(
+<a href=#611 id=611 data-nosnippet>611</a>    r: <span class="kw-2">&amp;mut &amp;</span><span class="lifetime">'a </span>[u8], strings: <span class="kw-2">&amp;mut </span>Strings&lt;<span class="lifetime">'a</span>&gt;, depth: usize,
+<a href=#612 id=612 data-nosnippet>612</a>) -&gt; <span class="prelude-ty">Result</span>&lt;<span class="prelude-ty">Option</span>&lt;AttributeValue&gt;, DecodeError&gt; {
+<a href=#613 id=613 data-nosnippet>613</a>    <span class="kw">if </span>depth &gt; MAX_ANY_VALUE_DEPTH {
+<a href=#614 id=614 data-nosnippet>614</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(DecodeError::DepthExceeded {
+<a href=#615 id=615 data-nosnippet>615</a>            max: MAX_ANY_VALUE_DEPTH,
+<a href=#616 id=616 data-nosnippet>616</a>        });
+<a href=#617 id=617 data-nosnippet>617</a>    }
+<a href=#618 id=618 data-nosnippet>618</a>
+<a href=#619 id=619 data-nosnippet>619</a>    <span class="kw">let </span><span class="kw-2">mut </span>value_type = <span class="number">0</span>;
+<a href=#620 id=620 data-nosnippet>620</a>    <span class="kw">let </span><span class="kw-2">mut </span>string_value = MetaString::empty();
+<a href=#621 id=621 data-nosnippet>621</a>    <span class="kw">let </span><span class="kw-2">mut </span>bool_value = <span class="bool-val">false</span>;
+<a href=#622 id=622 data-nosnippet>622</a>    <span class="kw">let </span><span class="kw-2">mut </span>int_value = <span class="number">0</span>;
+<a href=#623 id=623 data-nosnippet>623</a>    <span class="kw">let </span><span class="kw-2">mut </span>double_value = <span class="number">0.0</span>;
+<a href=#624 id=624 data-nosnippet>624</a>    <span class="kw">let </span><span class="kw-2">mut </span>array_value = Vec::new();
+<a href=#625 id=625 data-nosnippet>625</a>
+<a href=#626 id=626 data-nosnippet>626</a>    <span class="kw">let </span>num_fields = read::v0_read_map_len(r, <span class="string">"span event attribute"</span>)<span class="question-mark">?</span>;
+<a href=#627 id=627 data-nosnippet>627</a>    <span class="kw">for _ in </span><span class="number">0</span>..num_fields {
+<a href=#628 id=628 data-nosnippet>628</a>        <span class="kw">match </span>read::v0_read_map_key(r, <span class="string">"span event attribute field name"</span>)<span class="question-mark">? </span>{
+<a href=#629 id=629 data-nosnippet>629</a>            <span class="string">b"type" </span>=&gt; value_type = read::v0_parse_i32(r, <span class="string">"span event attribute type"</span>)<span class="question-mark">?</span>,
+<a href=#630 id=630 data-nosnippet>630</a>            <span class="string">b"string_value" </span>=&gt; string_value = strings.read(r, <span class="string">"span event attribute string_value"</span>)<span class="question-mark">?</span>,
+<a href=#631 id=631 data-nosnippet>631</a>            <span class="string">b"bool_value" </span>=&gt; bool_value = read::read_bool(r, <span class="string">"span event attribute bool_value"</span>)<span class="question-mark">?</span>,
+<a href=#632 id=632 data-nosnippet>632</a>            <span class="string">b"int_value" </span>=&gt; int_value = read::v0_read_i64(r, <span class="string">"span event attribute int_value"</span>)<span class="question-mark">?</span>,
+<a href=#633 id=633 data-nosnippet>633</a>            <span class="string">b"double_value" </span>=&gt; double_value = read::v0_read_f64(r, <span class="string">"span event attribute double_value"</span>)<span class="question-mark">?</span>,
+<a href=#634 id=634 data-nosnippet>634</a>            <span class="string">b"array_value" </span>=&gt; {
+<a href=#635 id=635 data-nosnippet>635</a>                array_value.clear();
+<a href=#636 id=636 data-nosnippet>636</a>                <span class="kw">if </span>read::peek_is_nil(r) {
+<a href=#637 id=637 data-nosnippet>637</a>                    read::skip_nil(r);
+<a href=#638 id=638 data-nosnippet>638</a>                    <span class="kw">continue</span>;
+<a href=#639 id=639 data-nosnippet>639</a>                }
+<a href=#640 id=640 data-nosnippet>640</a>                <span class="kw">let </span>num_array_fields = read::v0_read_map_len(r, <span class="string">"span event attribute array_value"</span>)<span class="question-mark">?</span>;
+<a href=#641 id=641 data-nosnippet>641</a>                <span class="kw">for _ in </span><span class="number">0</span>..num_array_fields {
+<a href=#642 id=642 data-nosnippet>642</a>                    <span class="kw">if </span>read::v0_read_map_key(r, <span class="string">"span event attribute array_value field name"</span>)<span class="question-mark">? </span>!= <span class="string">b"values" </span>{
+<a href=#643 id=643 data-nosnippet>643</a>                        read::skip_value(r, <span class="string">"span event attribute array_value field"</span>)<span class="question-mark">?</span>;
+<a href=#644 id=644 data-nosnippet>644</a>                        <span class="kw">continue</span>;
+<a href=#645 id=645 data-nosnippet>645</a>                    }
+<a href=#646 id=646 data-nosnippet>646</a>                    <span class="kw">let </span>len = read::v0_read_array_len(r, <span class="string">"span event attribute array values"</span>)<span class="question-mark">?</span>;
+<a href=#647 id=647 data-nosnippet>647</a>                    array_value.clear();
+<a href=#648 id=648 data-nosnippet>648</a>                    <span class="kw">for _ in </span><span class="number">0</span>..len {
+<a href=#649 id=649 data-nosnippet>649</a>                        <span class="kw">if </span>read::peek_is_nil(r) {
+<a href=#650 id=650 data-nosnippet>650</a>                            read::skip_nil(r);
+<a href=#651 id=651 data-nosnippet>651</a>                            <span class="kw">continue</span>;
+<a href=#652 id=652 data-nosnippet>652</a>                        }
+<a href=#653 id=653 data-nosnippet>653</a>                        <span class="kw">if let </span><span class="prelude-val">Some</span>(value) = decode_any_value(r, strings, depth + <span class="number">1</span>)<span class="question-mark">? </span>{
+<a href=#654 id=654 data-nosnippet>654</a>                            array_value.push(value);
+<a href=#655 id=655 data-nosnippet>655</a>                        }
+<a href=#656 id=656 data-nosnippet>656</a>                    }
+<a href=#657 id=657 data-nosnippet>657</a>                }
+<a href=#658 id=658 data-nosnippet>658</a>            }
+<a href=#659 id=659 data-nosnippet>659</a>            <span class="kw">_ </span>=&gt; read::skip_value(r, <span class="string">"span event attribute field"</span>)<span class="question-mark">?</span>,
+<a href=#660 id=660 data-nosnippet>660</a>        }
+<a href=#661 id=661 data-nosnippet>661</a>    }
+<a href=#662 id=662 data-nosnippet>662</a>
+<a href=#663 id=663 data-nosnippet>663</a>    <span class="prelude-val">Ok</span>(<span class="kw">match </span>value_type {
+<a href=#664 id=664 data-nosnippet>664</a>        <span class="number">0 </span>=&gt; <span class="prelude-val">Some</span>(AttributeValue::String(string_value)),
+<a href=#665 id=665 data-nosnippet>665</a>        <span class="number">1 </span>=&gt; <span class="prelude-val">Some</span>(AttributeValue::Bool(bool_value)),
+<a href=#666 id=666 data-nosnippet>666</a>        <span class="number">2 </span>=&gt; <span class="prelude-val">Some</span>(AttributeValue::Int(int_value)),
+<a href=#667 id=667 data-nosnippet>667</a>        <span class="number">3 </span>=&gt; <span class="prelude-val">Some</span>(AttributeValue::Float(double_value)),
+<a href=#668 id=668 data-nosnippet>668</a>        <span class="number">4 </span>=&gt; <span class="prelude-val">Some</span>(AttributeValue::Array(array_value)),
+<a href=#669 id=669 data-nosnippet>669</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#670 id=670 data-nosnippet>670</a>    })
+<a href=#671 id=671 data-nosnippet>671</a>}
+<a href=#672 id=672 data-nosnippet>672</a>
+<a href=#673 id=673 data-nosnippet>673</a><span class="doccomment">/// Maps a `span.kind` value to the span kind, defaulting to internal as the trace-agent does.
+<a href=#674 id=674 data-nosnippet>674</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>span_kind(value: <span class="kw-2">&amp;</span>[u8]) -&gt; u32 {
+<a href=#675 id=675 data-nosnippet>675</a>    <span class="kw">match </span>value {
+<a href=#676 id=676 data-nosnippet>676</a>        <span class="string">b"server" </span>=&gt; SPAN_KIND_SERVER,
+<a href=#677 id=677 data-nosnippet>677</a>        <span class="string">b"client" </span>=&gt; SPAN_KIND_CLIENT,
+<a href=#678 id=678 data-nosnippet>678</a>        <span class="string">b"producer" </span>=&gt; SPAN_KIND_PRODUCER,
+<a href=#679 id=679 data-nosnippet>679</a>        <span class="string">b"consumer" </span>=&gt; SPAN_KIND_CONSUMER,
+<a href=#680 id=680 data-nosnippet>680</a>        <span class="kw">_ </span>=&gt; SPAN_KIND_INTERNAL,
+<a href=#681 id=681 data-nosnippet>681</a>    }
+<a href=#682 id=682 data-nosnippet>682</a>}
+<a href=#683 id=683 data-nosnippet>683</a>
+<a href=#684 id=684 data-nosnippet>684</a><span class="doccomment">/// Parses an unsigned 64-bit integer in the given radix, rejecting a sign as the trace-agent does.
+<a href=#685 id=685 data-nosnippet>685</a></span><span class="kw">fn </span>parse_unsigned(value: <span class="kw-2">&amp;</span>[u8], radix: u32) -&gt; <span class="prelude-ty">Option</span>&lt;u64&gt; {
+<a href=#686 id=686 data-nosnippet>686</a>    <span class="kw">let </span>value = simdutf8::basic::from_utf8(value).ok()<span class="question-mark">?</span>;
+<a href=#687 id=687 data-nosnippet>687</a>    <span class="kw">if </span>value.starts_with(<span class="string">'+'</span>) {
+<a href=#688 id=688 data-nosnippet>688</a>        <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#689 id=689 data-nosnippet>689</a>    }
+<a href=#690 id=690 data-nosnippet>690</a>    u64::from_str_radix(value, radix).ok()
+<a href=#691 id=691 data-nosnippet>691</a>}
 </code></pre></div></section></main></body></html>
