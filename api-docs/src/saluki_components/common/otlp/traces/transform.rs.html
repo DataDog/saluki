@@ -900,7 +900,7 @@
 <a href=#900 id=900 data-nosnippet>900</a>/// Keys longer than `MAX_META_KEY_LEN` and string values longer than `MAX_META_VAL_LEN` are
 <a href=#901 id=901 data-nosnippet>901</a>/// truncated to the limit and suffixed with `...`. Structured meta keys
 <a href=#902 id=902 data-nosnippet>902</a>/// (`_dd.*.{json,msgpack,protobuf}`) are exempt. Only oversized entries are rewritten.
-<a href=#903 id=903 data-nosnippet>903</a></span><span class="kw">fn </span>truncate_attributes(attrs: <span class="kw-2">&amp;mut </span>FastHashMap&lt;MetaString, AttributeValue&gt;) {
+<a href=#903 id=903 data-nosnippet>903</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>truncate_attributes(attrs: <span class="kw-2">&amp;mut </span>FastHashMap&lt;MetaString, AttributeValue&gt;) {
 <a href=#904 id=904 data-nosnippet>904</a>    <span class="kw">let </span>oversized_keys: Vec&lt;MetaString&gt; = attrs
 <a href=#905 id=905 data-nosnippet>905</a>        .iter()
 <a href=#906 id=906 data-nosnippet>906</a>        .filter(|(key, value)| {
