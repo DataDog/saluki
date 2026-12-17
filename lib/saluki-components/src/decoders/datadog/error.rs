@@ -72,6 +72,35 @@ pub enum DecodeError {
         len: usize,
     },
 
+    /// A v0.5 string reference was past the end of the payload's dictionary.
+    #[snafu(display("dictionary index {index} out of range"))]
+    DictionaryIndexOutOfRange {
+        /// The out-of-range index that was referenced.
+        index: u32,
+    },
+
+    /// The payload's string references resolve to more string bytes than its size allows: the caller's number of bytes
+    /// per payload byte times its length, and at least 1 MiB. The trace-agent has no such limit, which only payloads
+    /// built to amplify meet.
+    ///
+    /// The strings every trace of a payload carries (its own fields and attributes, and what the receiver adds to them)
+    /// are held to the same bound, counted once per trace.
+    #[snafu(display("string references resolve to more than {limit} bytes"))]
+    ResolvedStringsTooLarge {
+        /// The payload's bound, in bytes.
+        limit: usize,
+    },
+
+    /// The strings that every trace of the payload carries exceed the payload's bound, counted once per trace.
+    ///
+    /// The intake checks this for every payload format, including those with no string references. The trace-agent
+    /// has no such limit, and only payloads built to amplify reach it.
+    #[snafu(display("the strings every trace carries exceed {limit} bytes"))]
+    TraceStringsTooLarge {
+        /// The payload's bound, in bytes.
+        limit: usize,
+    },
+
     /// An attribute map's flat array length was not a multiple of three (`key`, `type`, `value`).
     #[snafu(display("invalid attribute array length {len} - must be a multiple of 3"))]
     InvalidAttributeArrayLen {
