@@ -1,0 +1,3 @@
+fixes:
+  - |
+    Fix an issue where distributions created by ``histogram_copy_to_distribution`` bypassed ``metric_filterlist`` and ``metric_filterlist_prefix`` rules when ``histogram_copy_to_distribution_prefix`` was set or a prefix rule had a descendant exception.

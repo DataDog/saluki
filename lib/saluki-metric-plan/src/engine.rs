@@ -203,8 +203,14 @@ impl FusedMetricEngine {
                     filter,
                     histogram_aggregates,
                     histogram_percentiles,
+                    histogram_copy_to_distribution,
                 } => CompiledOp::HistogramSuffixFilter {
-                    kernel: PostAggregateFilterKernel::new(filter, histogram_aggregates, histogram_percentiles),
+                    kernel: PostAggregateFilterKernel::new(
+                        filter,
+                        histogram_aggregates,
+                        histogram_percentiles,
+                        *histogram_copy_to_distribution,
+                    ),
                     next: default_next,
                 },
                 Op::EnrichHostTags { binding } => {

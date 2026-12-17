@@ -1,6 +1,7 @@
 //! DogStatsD post-aggregate metric filter transform.
 //!
-//! Drops post-aggregation scalar metrics whose generated histogram aggregate names match the metric filterlist.
+//! Drops post-aggregation scalar metrics whose generated histogram aggregate names match the metric filterlist, and
+//! drops copied distribution metrics matching the filterlist when `histogram_copy_to_distribution` is enabled.
 use async_trait::async_trait;
 use saluki_common::sync::live::Live;
 use saluki_core::accounting::{MemoryBounds, MemoryBoundsBuilder};
@@ -33,6 +34,7 @@ pub struct DogStatsDPostAggregateFilterConfiguration {
     metric_filter: Live<MetricNameFilter>,
     histogram_aggregates: Vec<String>,
     histogram_percentiles: Vec<String>,
+    histogram_copy_to_distribution: bool,
 }
 
 impl DogStatsDPostAggregateFilterConfiguration {
@@ -41,11 +43,13 @@ impl DogStatsDPostAggregateFilterConfiguration {
     /// Like the Agent, a percentile that isn't a number from `0.0` through `1.0` is skipped.
     pub fn new(
         metric_filter: Live<MetricNameFilter>, histogram_aggregates: &[String], histogram_percentiles: &[String],
+        histogram_copy_to_distribution: bool,
     ) -> Self {
         Self {
             metric_filter,
             histogram_aggregates: histogram_aggregates.to_vec(),
             histogram_percentiles: histogram_percentiles.to_vec(),
+            histogram_copy_to_distribution,
         }
     }
 }
@@ -67,6 +71,7 @@ impl TransformBuilder for DogStatsDPostAggregateFilterConfiguration {
             &self.metric_filter,
             &self.histogram_aggregates,
             &self.histogram_percentiles,
+            self.histogram_copy_to_distribution,
         );
         let filter = DogStatsDPostAggregateFilter {
             kernel,
@@ -183,7 +188,8 @@ mod tests {
             prefix_rules: Vec::new(),
         };
 
-        let kernel = PostAggregateFilterKernel::new(&metric_filter, &histogram_aggregates, &histogram_percentiles);
+        let kernel =
+            PostAggregateFilterKernel::new(&metric_filter, &histogram_aggregates, &histogram_percentiles, false);
         DogStatsDPostAggregateFilter {
             kernel,
             metric_filter: Live::new_fixed(metric_filter),
@@ -267,7 +273,7 @@ mod tests {
             }],
         };
 
-        let kernel = PostAggregateFilterKernel::new(&metric_filter, &["avg".to_string()], &[]);
+        let kernel = PostAggregateFilterKernel::new(&metric_filter, &["avg".to_string()], &[], false);
         let filter = DogStatsDPostAggregateFilter {
             kernel,
             metric_filter: Live::new_fixed(metric_filter),
@@ -375,7 +381,7 @@ mod tests {
     // Mirrors Datadog Agent time-sampler filtering, which filters series while keeping sketches:
     // https://github.com/DataDog/datadog-agent/blob/12213fe95538f47d98d73bd945a87b3e24189285/pkg/aggregator/time_sampler_test.go#L546
     #[test]
-    fn sketch_metrics_are_not_filtered() {
+    fn sketch_metrics_are_not_filtered_without_copy_to_distribution() {
         let filter = noop_filter(
             vec![
                 "distribution.duration.max",
@@ -395,6 +401,39 @@ mod tests {
         );
 
         assert_eq!(names, vec!["distribution.duration.max", "histogram.duration.max"]);
+    }
+
+    #[test]
+    fn copied_distributions_are_filtered_when_copy_to_distribution_is_enabled() {
+        let metric_filter = MetricNameFilter {
+            values: vec!["dist.daemon".to_string()],
+            match_prefix: false,
+            prefix_rules: vec![crate::components::dogstatsd_filterlist::MetricPrefixRule {
+                prefix: "custom.".to_string(),
+                except_prefix: vec!["custom.histogram.".to_string()],
+                except_exact: vec![],
+            }],
+        };
+
+        let kernel = PostAggregateFilterKernel::new(&metric_filter, &["avg".to_string()], &[], true);
+        let filter = DogStatsDPostAggregateFilter {
+            kernel,
+            metric_filter: Live::new_fixed(metric_filter),
+            telemetry: Telemetry::noop(),
+        };
+
+        let names = filter_metric_names(
+            &filter,
+            vec![
+                Metric::distribution("custom.histogram", [1.0, 2.0]),
+                Metric::gauge("custom.histogram.avg", 1.5),
+                Metric::distribution("dist.daemon", [3.0, 4.0]),
+                Metric::gauge("daemon.avg", 3.5),
+                Metric::distribution("allowed.dist", [5.0]),
+            ],
+        );
+
+        assert_eq!(names, vec!["allowed.dist", "custom.histogram.avg", "daemon.avg"]);
     }
 
     // Mirrors Datadog Agent runtime metric filterlist update behavior:
@@ -431,7 +470,8 @@ mod tests {
         });
         let metric_filter = source.live(|filter| filter);
         let aggregates = ["max", "median", "avg", "count"].map(String::from);
-        let builder = DogStatsDPostAggregateFilterConfiguration::new(metric_filter, &aggregates, &["0.95".to_string()]);
+        let builder =
+            DogStatsDPostAggregateFilterConfiguration::new(metric_filter, &aggregates, &["0.95".to_string()], false);
         let (control, mut outputs) = TestComponentDriver::transform(builder)
             .await
             .expect("post-aggregate filter should build");

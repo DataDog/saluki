@@ -409,41 +409,65 @@ impl HistogramSuffixes {
     }
 }
 
-/// Pure kernel that drops post-aggregation scalar metrics matching histogram-aggregate filter entries.
+/// Pure kernel that drops post-aggregation metrics matching the metric filterlist.
+///
+/// Scalar series metrics match against exact entries with a configured histogram suffix, plus all prefix entries and
+/// prefix rules. When `histogram_copy_to_distribution` is enabled, distribution metrics match against the full
+/// compiled blocklist because aggregation can emit distributions from histograms that passed pre-aggregate filtering.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct PostAggregateFilterKernel {
     matcher: Blocklist,
+    distribution_matcher: Option<Blocklist>,
     histogram_suffixes: HistogramSuffixes,
+    filter_distributions: bool,
 }
 
 impl PostAggregateFilterKernel {
-    /// Creates a new `PostAggregateFilterKernel` from a metric filter and histogram output suffixes.
+    /// Creates a new `PostAggregateFilterKernel` from a metric filter and histogram output settings.
     pub fn new(
         metric_filter: &MetricNameFilter, histogram_aggregates: &[String], histogram_percentiles: &[String],
+        histogram_copy_to_distribution: bool,
     ) -> Self {
         let histogram_suffixes = HistogramSuffixes::new(histogram_aggregates, histogram_percentiles);
         let mut kernel = Self {
             matcher: Blocklist::default(),
+            distribution_matcher: None,
             histogram_suffixes,
+            filter_distributions: histogram_copy_to_distribution,
         };
         kernel.update_filter(metric_filter);
         kernel
     }
 
-    /// Rebuilds the matcher from `metric_filter`, keeping only exact entries that match a histogram suffix.
+    /// Rebuilds the matchers from `metric_filter`.
+    ///
+    /// The scalar matcher keeps only exact entries that match a histogram suffix. When distribution filtering is
+    /// enabled, the distribution matcher keeps the full compiled blocklist.
     pub fn update_filter(&mut self, metric_filter: &MetricNameFilter) {
         let (matcher, _) = compile_metric_filter(metric_filter);
         self.matcher = matcher.restrict_exact(|value| self.histogram_suffixes.contains_filter_entry(value));
+        self.distribution_matcher = self.filter_distributions.then_some(matcher);
     }
 
     /// Returns `true` when this kernel drops no metrics.
     pub fn is_noop(&self) -> bool {
-        self.matcher.is_empty()
+        self.matcher.is_empty() && self.distribution_matcher.as_ref().is_none_or(Blocklist::is_empty)
     }
 
     /// Returns `true` if `metric` should be dropped.
     pub fn should_filter(&self, metric: &Metric) -> bool {
-        is_scalar_series_metric(metric) && self.matcher.contains(metric.context().name())
+        if is_scalar_series_metric(metric) {
+            return self.matcher.contains(metric.context().name());
+        }
+
+        if matches!(metric.values(), MetricValues::Distribution(_)) {
+            return self
+                .distribution_matcher
+                .as_ref()
+                .is_some_and(|matcher| matcher.contains(metric.context().name()));
+        }
+
+        false
     }
 
     /// Returns `true` if `metric` should be kept.
@@ -642,11 +666,37 @@ mod tests {
             match_prefix: false,
             prefix_rules: vec![],
         };
-        let kernel = PostAggregateFilterKernel::new(&filter, &["avg".to_string()], &["0.95".to_string()]);
+        let kernel = PostAggregateFilterKernel::new(&filter, &["avg".to_string()], &["0.95".to_string()], false);
 
         assert!(kernel.should_filter(&Metric::gauge("req.latency.avg", 1.0)));
         assert!(!kernel.should_filter(&Metric::gauge("req.other", 1.0)));
         assert!(!kernel.should_filter(&Metric::distribution("req.latency.avg", 1.0)));
+    }
+
+    #[test]
+    fn post_aggregate_filter_kernel_filters_copied_distributions_when_enabled() {
+        // Case 1: prefix rule with descendant exception lets `custom.histogram` through pre-aggregate filtering;
+        // post-aggregate filtering must drop the copied `custom.histogram` distribution while keeping excepted scalars.
+        let prefix_rule_filter = MetricNameFilter {
+            values: vec![],
+            match_prefix: false,
+            prefix_rules: vec![rule("custom.", &[], &["custom.histogram."])],
+        };
+        let kernel = PostAggregateFilterKernel::new(&prefix_rule_filter, &["avg".to_string()], &[], true);
+        assert!(kernel.should_filter(&Metric::distribution("custom.histogram", 1.0)));
+        assert!(!kernel.should_filter(&Metric::gauge("custom.histogram.avg", 1.0)));
+
+        // Case 2: exact entry without histogram suffix targeting a copy-to-distribution prefixed metric.
+        let exact_filter = MetricNameFilter {
+            values: vec!["dist.daemon".to_string()],
+            match_prefix: false,
+            prefix_rules: vec![],
+        };
+        let kernel = PostAggregateFilterKernel::new(&exact_filter, &["avg".to_string()], &[], true);
+        assert!(!kernel.is_noop());
+        assert!(kernel.should_filter(&Metric::distribution("dist.daemon", 1.0)));
+        assert!(!kernel.should_filter(&Metric::gauge("daemon.avg", 1.0)));
+        assert!(!kernel.should_filter(&Metric::gauge("dist.daemon", 1.0)));
     }
 
     fn rule(prefix: &str, except_exact: &[&str], except_prefix: &[&str]) -> MetricPrefixRule {

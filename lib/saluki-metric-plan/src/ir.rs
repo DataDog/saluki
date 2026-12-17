@@ -176,7 +176,7 @@ pub enum Op {
         histogram: HistogramConfiguration,
     },
 
-    /// Exact-name metric filter scoped to configured histogram aggregate and percentile suffixes.
+    /// Post-aggregation metric filter scoped to configured histogram suffixes and copied distributions.
     HistogramSuffixFilter {
         /// Blocklist filter policy.
         filter: MetricNameFilter,
@@ -184,6 +184,9 @@ pub enum Op {
         histogram_aggregates: Vec<String>,
         /// Configured histogram percentiles (such as `"0.95"`).
         histogram_percentiles: Vec<String>,
+        /// Whether histograms are copied to distributions and distributions must also be filtered.
+        #[serde(default)]
+        histogram_copy_to_distribution: bool,
     },
 
     /// Attaches runtime host tags from the named runtime binding while active.

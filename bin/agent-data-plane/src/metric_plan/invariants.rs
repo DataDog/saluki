@@ -17,7 +17,7 @@ use saluki_core::data_model::{
 };
 use saluki_metric_plan::{validate_plan, FusedMetricEngine, ReferenceInterpreter, RuntimeBindings};
 use saluki_transform_kernels::{
-    filterlist::{MetricNameFilter, MetricPrefixRule},
+    filterlist::{compile_metric_filter, MetricNameFilter, MetricPrefixRule},
     mapper::{DogStatsDMapperProfile, DogStatsDMetricMapping},
     routing_filter::MetricMirroring,
     tag_filter::{FilterAction, MetricTagFilterEntry, MetricTagValueAllowlistEntry, TagValueMismatchAction},
@@ -171,7 +171,12 @@ fn build_config(filters: FilterKnobs, routing: AggregateAndRoutingKnobs) -> Nati
 
     if filters.enable_metric_filter {
         cfg.metric_filter = MetricNameFilter {
-            values: vec!["blocked".to_string(), "pfx.blocked".to_string()],
+            values: vec![
+                "blocked".to_string(),
+                "pfx.blocked".to_string(),
+                "dist.blocked".to_string(),
+                "dist.pfx.blocked".to_string(),
+            ],
             match_prefix: false,
             prefix_rules: vec![MetricPrefixRule {
                 prefix: "secret.".to_string(),
@@ -424,6 +429,75 @@ fn assert_multiset_eq(fused: &[(String, Metric)], interp: &[(String, Metric)]) -
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(128))]
+
+    /// No metric entering through DogStatsD that matches `metric_filter` may ever be emitted to `primary`, regardless
+    /// of metric type, mapper rewrites, prefixing, histogram suffix expansion, or `histogram_copy_to_distribution`.
+    #[test]
+    fn invariant_no_blocked_metric_is_ever_emitted(
+        mut cfg in arb_pipeline_config(),
+        steps in arb_timeline(true),
+    ) {
+        // Ensure DogStatsD-only inputs so passthrough OTLP streams (which intentionally bypass DogStatsD's
+        // filterlist) are not conflated with the DogStatsD filterlist invariant.
+        cfg.passthrough_streams.clear();
+        let (blocklist, _) = compile_metric_filter(&cfg.metric_filter);
+
+        let plan = lower_native_pipeline(&cfg);
+        let validated = validate_plan(&plan).expect("lowered plan must validate");
+        let bindings = make_bindings(cfg.host_tags_enabled, 2);
+        let mut engine = FusedMetricEngine::compile(&validated, bindings).expect("fused engine must compile");
+
+        let dsd_idx = engine.stream_index(STREAM_DOGSTATSD).expect("dogstatsd stream");
+        let target_names: Vec<String> = engine.target_names().to_vec();
+        let mut t = 1_000u64;
+
+        let check_no_blocked = |emitted: &[(String, Metric)]| -> Result<(), TestCaseError> {
+            for (target, metric) in emitted {
+                if target != TARGET_PRIMARY {
+                    continue;
+                }
+                let name = metric.context().name();
+                prop_assert!(
+                    !blocklist.contains(name),
+                    "leaked blocked metric {name:?} ({:?}) past metric_filterlist",
+                    metric.values()
+                );
+            }
+            Ok(())
+        };
+
+        for step in &steps {
+            let mut emitted: Vec<(String, Metric)> = Vec::new();
+            match step {
+                TimelineStep::Ingest { dt, metric } => {
+                    t += dt;
+                    engine.ingest(dsd_idx, t, [build_untimestamped_metric(metric)], |tid, out| {
+                        emitted.push((target_names[tid].clone(), out));
+                    });
+                }
+                TimelineStep::Flush { dt } => {
+                    t += dt;
+                    engine.flush(t, false, |tid, out| {
+                        emitted.push((target_names[tid].clone(), out));
+                    });
+                }
+                TimelineStep::ReloadBindings {
+                    host_tags_active,
+                    mrf_mode,
+                } => {
+                    engine.set_bindings(make_bindings(*host_tags_active && cfg.host_tags_enabled, *mrf_mode));
+                }
+            }
+            check_no_blocked(&emitted)?;
+        }
+
+        let final_t = t + cfg.aggregate_window_duration_secs.get();
+        let mut final_emitted: Vec<(String, Metric)> = Vec::new();
+        engine.flush(final_t, true, |tid, out| {
+            final_emitted.push((target_names[tid].clone(), out));
+        });
+        check_no_blocked(&final_emitted)?;
+    }
 
     /// Core non-timestamped DogStatsD pipeline (`Mapper -> PrefixFilter -> [TimestampSplit] -> TagFilter -> Aggregate
     /// -> PostAggFilter`) must never emit two separate points to `primary` with the same

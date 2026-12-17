@@ -254,6 +254,7 @@ pub fn lower_native_pipeline(config: &NativePipelineConfig) -> MetricPlan {
                 filter: config.metric_filter.clone(),
                 histogram_aggregates: config.histogram_aggregates.clone(),
                 histogram_percentiles: config.histogram_percentiles.clone(),
+                histogram_copy_to_distribution: config.histogram_copy_to_distribution,
             },
         );
 

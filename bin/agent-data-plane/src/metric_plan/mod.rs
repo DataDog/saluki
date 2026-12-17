@@ -379,6 +379,7 @@ mod tests {
             Live::new_fixed(metric_name_filter(&dsd.metric_filter)),
             &histogram.aggregates,
             &histogram.percentiles,
+            histogram.copy_to_distribution,
         );
         let (control, mut outputs) = TestComponentDriver::options()
             .with_component_id("dsd_post_agg_filter")
@@ -551,6 +552,114 @@ mod tests {
         assert_eq!(
             region_out, native_out,
             "single-region MetricRegionTransform must match native DogStatsD transform chain"
+        );
+    }
+
+    #[tokio::test]
+    async fn histogram_copy_to_distribution_blocks_filtered_distributions() {
+        async fn assert_all_engines_match(
+            config: &SalukiConfiguration, input: Vec<Metric>,
+        ) -> Vec<(String, Vec<String>, String)> {
+            let native_out = run_native_dogstatsd_chain(config, input.clone()).await;
+
+            let dp = DataPlaneConfiguration::from_configuration(config);
+            let otlp = OtlpPlan::without_loop_check(&dp);
+            let plan = lower_from_saluki_config(config, &otlp).expect("lowering should succeed");
+            let validated = validate_plan(&plan).expect("lowered plan must validate");
+            let mut interp =
+                ReferenceInterpreter::new(&validated, RuntimeBindings::default()).expect("interpreter init");
+
+            let mut plan_metrics = Vec::new();
+            let immediate = interp
+                .ingest(STREAM_DOGSTATSD, 1_700_000_012, input.clone())
+                .expect("ingest should succeed");
+            if let Some(m) = immediate.get(TARGET_PRIMARY) {
+                plan_metrics.extend(m.iter().cloned());
+            }
+            let flushed = interp.flush(1_700_000_012, true);
+            if let Some(m) = flushed.get(TARGET_PRIMARY) {
+                plan_metrics.extend(m.iter().cloned());
+            }
+            let plan_out = canonicalize_metrics(plan_metrics);
+            assert_eq!(plan_out, native_out);
+
+            let mut standalone_config = config.clone();
+            standalone_config.control.standalone_mode = true;
+            let dp = DataPlaneConfiguration::from_configuration(&standalone_config);
+            let otlp = OtlpPlan::without_loop_check(&dp);
+            let region_cfg = build_metric_region_configuration(&standalone_config, &otlp, RuntimeBindings::default())
+                .expect("metric region config");
+            let (control, mut outputs) = TestComponentDriver::options()
+                .with_component_id("metrics_region")
+                .transform(region_cfg)
+                .await
+                .expect("region driver");
+            control.send(buffer_from_metrics(input)).await;
+            control.shutdown().await.expect("region shutdown");
+            let region_out = canonicalize_metrics(collect_all_metrics(outputs.default_output()).await);
+            assert_eq!(region_out, native_out);
+
+            native_out
+        }
+
+        // Case 1: prefix rule with descendant exception and empty copy-to-distribution prefix.
+        let mut config = SalukiConfiguration::default();
+        config.control.dogstatsd = true;
+        config.domains.dogstatsd.aggregation.flush_open_windows = true;
+        config.domains.dogstatsd.aggregation.counter_expiry_seconds = None;
+        config.domains.dogstatsd.metric_filter.prefix_rules = vec![ConfigMetricPrefixRule {
+            prefix: "custom.".to_string(),
+            except_exact: vec![],
+            except_prefix: vec!["custom.histogram.".to_string()],
+        }];
+        config.shared.metrics_encoding.histogram.aggregates = vec!["avg".to_string()];
+        config.shared.metrics_encoding.histogram.percentiles = vec![];
+        config.shared.metrics_encoding.histogram.copy_to_distribution = true;
+        config.shared.metrics_encoding.histogram.copy_to_distribution_prefix = String::new();
+
+        let out = assert_all_engines_match(
+            &config,
+            vec![
+                Metric::histogram("custom.histogram", [10.0, 20.0]),
+                Metric::histogram("allowed.histogram", [10.0, 20.0]),
+            ],
+        )
+        .await;
+        assert_eq!(
+            out,
+            vec![
+                ("allowed.histogram".to_string(), vec![], "distribution".to_string()),
+                ("allowed.histogram.avg".to_string(), vec![], "gauge".to_string()),
+                ("custom.histogram.avg".to_string(), vec![], "gauge".to_string()),
+            ]
+        );
+
+        // Case 2: non-empty copy-to-distribution prefix matching an exact metric_filterlist entry.
+        let mut config = SalukiConfiguration::default();
+        config.control.dogstatsd = true;
+        config.domains.dogstatsd.aggregation.flush_open_windows = true;
+        config.domains.dogstatsd.aggregation.counter_expiry_seconds = None;
+        config.domains.dogstatsd.metric_filter.values = vec!["dist.daemon".to_string()];
+        config.shared.metrics_encoding.histogram.aggregates = vec!["avg".to_string()];
+        config.shared.metrics_encoding.histogram.percentiles = vec![];
+        config.shared.metrics_encoding.histogram.copy_to_distribution = true;
+        config.shared.metrics_encoding.histogram.copy_to_distribution_prefix = "dist.".to_string();
+
+        let out = assert_all_engines_match(
+            &config,
+            vec![
+                Metric::histogram("daemon", [10.0, 20.0]),
+                Metric::histogram("other", [10.0, 20.0]),
+            ],
+        )
+        .await;
+        assert_eq!(
+            out,
+            vec![
+                ("daemon.avg".to_string(), vec![], "gauge".to_string()),
+                ("dist.other".to_string(), vec![], "distribution".to_string()),
+                ("other.avg".to_string(), vec![], "gauge".to_string()),
+            ]
         );
     }
 
