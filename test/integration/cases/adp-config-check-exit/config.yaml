@@ -3,8 +3,8 @@
 # `datadog.yaml` sets `otlp_config.receiver.protocols.http.tls.min_version`. ADP does not apply a minimum TLS version
 # to its OTLP receiver, so the key is incompatible with high severity while the OTLP pipeline is active.
 #
-# Every high-severity key is an OTLP receiver TLS key, and the Agent reads those keys only from `datadog.yaml`, not from
-# the environment.
+# Every high-severity key is an OTLP receiver TLS key. The Agent has no environment variables for these keys, so the
+# case sets the key in `datadog.yaml`.
 #
 # If ADP supports this key in the future, replace it with another high-severity incompatible key, or delete this test
 # if no suitable key remains.
