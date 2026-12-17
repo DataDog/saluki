@@ -3,15 +3,15 @@
 # `datadog.yaml` sets `otlp_config.receiver.protocols.http.tls.min_version`. ADP does not apply a minimum TLS version
 # to its OTLP receiver, so the key is incompatible with high severity while the OTLP pipeline is active.
 #
-# Every high-severity key is an OTLP receiver TLS key, and the Agent reads those keys only from `datadog.yaml`. A
-# `datadog.yaml` file is a name that only a Linux container or pod declares, so this case runs on Linux only.
+# Every high-severity key is an OTLP receiver TLS key, and the Agent reads those keys only from `datadog.yaml`, not from
+# the environment.
 #
 # If ADP supports this key in the future, replace it with another high-severity incompatible key, or delete this test
 # if no suitable key remains.
 
 description: "Verify config check exits ADP on high-severity incompatible key"
 timeout: 120s
-subject_os: [linux]
+subject_os: [linux, macos, windows]
 
 participants:
   adp:

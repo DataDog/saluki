@@ -14,8 +14,8 @@ use serde_json::{json, Value};
 
 use self::dogstatsd::{Capture, Replay, Stats};
 use super::datadog_agent::{
-    self, ListenAt, Listener, With, DATADOG_YAML, DATADOG_YAML_PATH, DOGSTATSD_FORWARD, EVERY_OS, IMAGE, INTAKE,
-    NOT_WINDOWS, SHARED_ENV_INTAKE,
+    self, ListenAt, Listener, With, DATADOG_YAML, DATADOG_YAML_HOST_PATH, DATADOG_YAML_PATH, DOGSTATSD_FORWARD,
+    EVERY_OS, IMAGE, INTAKE, NOT_WINDOWS, SHARED_ENV_INTAKE,
 };
 use crate::core::handle::{Handle, HandleError};
 use crate::core::participant::{Enclosure, Os, ParticipantType, SpecContext};
@@ -286,13 +286,14 @@ fn host_processes(cx: &SpecContext<'_>) -> Result<ParticipantSpec, String> {
             Template::parse("{{ self.dir }}/auth_token")?,
         )]),
         files: BTreeMap::from([(
-            "./datadog.yaml".to_string(),
+            DATADOG_YAML_HOST_PATH.to_string(),
             FileSpec {
                 source: EMPTY_DATADOG_YAML,
                 mode: None,
                 supervises: false,
             },
         )]),
+        aliases: BTreeMap::from([(DATADOG_YAML, DATADOG_YAML_HOST_PATH)]),
         ready: BTreeMap::from([("dogstatsd_udp".to_string(), ready)]),
         consumes: BTreeMap::from([("intake", SHARED_ENV_INTAKE)]),
         commands: BTreeMap::from([

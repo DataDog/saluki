@@ -198,10 +198,11 @@ sets the option itself wins.
 ### Files
 
 A key that looks like a path is a destination. Any other key must be a name that the participant type declares, such
-as `datadog.yaml`. A name belongs to some realizations only. `agent-adp` and `agent` declare `datadog.yaml`, and `agent`
-declares `otel-config.yaml`, in a Linux container or pod. On macOS and Windows, write a destination: `./datadog.yaml`
-for macOS host processes, and `C:/ProgramData/Datadog/datadog.yaml` for a Windows container. Planning checks every OS
-in `subject_os`, so a name that one of them does not declare is an error even when the case runs on another.
+as `datadog.yaml`. A name belongs to some realizations only. `agent-adp` declares `datadog.yaml` in every realization:
+`./datadog.yaml` for macOS host processes, and `C:/ProgramData/Datadog/datadog.yaml` for a Windows container. `agent`
+declares `datadog.yaml` and `otel-config.yaml` in a Linux container or pod only. In other realizations, write a
+destination. Planning checks every OS in `subject_os`, so a name that one of them does not declare is an error even when
+the case runs on another.
 
 | Realization | A destination is |
 | --- | --- |
@@ -314,8 +315,9 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
   types also set `DD_KUBERNETES_AD_TAGS_DISABLED` to `kube_service`. The Agent maps pods to their services only every
   minute, so the tag of a participant's Service could appear while a case runs, and split its series at a different
   moment on each side.
-- *Files.* In a Linux container or pod, `datadog.yaml` is a name that stands for the file the software reads. `agent`
-  also has `otel-config.yaml`. Other realizations take a destination. See [Files](#files).
+- *Files.* `datadog.yaml` is a name that stands for the file the software reads: in every realization of `agent-adp`,
+  and in a Linux container or pod of `agent`. `agent` also has `otel-config.yaml`. Other realizations take a
+  destination. See [Files](#files).
 - *Processes.* `agent-adp` has `adp` and `agent`. `agent` has `agent`.
 - *Commands.* `agent-adp` names `adp` and `agent`.
 - *Operations.* `agent-adp` offers `config_dump`, `config_set`, `dogstatsd_capture`, `dogstatsd_replay` and
@@ -592,8 +594,8 @@ case from `test/integration/cases` that uses the same steps.
   the procedure has a step that expects the same items from a sender, at any intake. Both steps need the same
   `telemetry` and `select`, so an absence cannot pass because the payload went nowhere, or because of a typo in
   `select`. A step in the same `parallel` entry does not count.
-- List only the OSes in `subject_os` where the case passes. On macOS and Windows, write a destination for each file.
-  See [Files](#files).
+- List only the OSes in `subject_os` where the case passes. On macOS and Windows, write a destination for each file
+  that the participant type doesn't name. See [Files](#files).
 
 ### Checking a metric at the intake
 
