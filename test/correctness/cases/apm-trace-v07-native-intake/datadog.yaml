@@ -25,3 +25,11 @@ apm_config:
   apm_non_local_traffic: true
   target_traces_per_second: 1000000
   errors_per_second: 1000000
+  # This case tests the decoding of v0.7 payloads. ADP's credit card scrubbing differs from the trace-agent's on integer
+  # span event attributes (ADP replaces some that the trace-agent keeps), and the corpus's random integers sometimes
+  # look like card numbers, so scrubbing is turned off on both sides.
+  #
+  # TODO: Turn scrubbing back on once ADP scrubs integer span event attributes as the trace-agent does.
+  obfuscation:
+    credit_cards:
+      enabled: false
