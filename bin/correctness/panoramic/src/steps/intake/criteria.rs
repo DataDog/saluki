@@ -349,7 +349,9 @@ impl MetricCriteria {
         if observed.len() != self.points.len() {
             return false;
         }
-        // A point matches only an equal point, so taking the first free match never blocks a later expected point.
+        // A point with an interval matches only equal points. A rate point without one matches a rate point of any
+        // interval, but normalization rejects a context whose rate points have different intervals. So the points that
+        // an expected point can match are all equal, and taking the first free match never blocks a later one.
         let mut taken = vec![false; observed.len()];
         self.points.iter().all(|expected| {
             let found = observed
