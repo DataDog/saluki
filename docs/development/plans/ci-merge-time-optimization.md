@@ -1,6 +1,6 @@
 # Saluki CI Merge-Time Optimization Plan
 
-This plan tracks the multi-PR effort to cut Saluki's end-to-end PR merge time (PR pipeline + Merge Queue pipeline) from ~58m median / ~70m p90 down to ~20–24m median / ~28m p90.
+This plan tracks the multi-PR effort to cut Saluki's end-to-end PR merge time (PR pipeline + Merge Queue pipeline) from ~58m median / ~70m p90 down to ~35–40m median / ~42–44m p90 (and Merge Queue alone from ~24m median / ~33m p90 down to ~10–12m median / ~14m p90), while keeping SMP quality gates required on production `optimized-release` builds.
 
 ## Baseline (Measured 2026-12-17)
 
@@ -49,19 +49,21 @@ Gains stack only as each wall drops below the next:
   - **Fix:** Remove the job and pass `$CI_COMMIT_SHA` directly in `.build-adp-definition`.
   - **Expected gain:** **-50s to -1m15s** directly off Wall 3 on every PR, MQ, and `main` pipeline.
 
-### Tier 1 — Knock Down Wall 1 (PR Pipeline SMP Benchmarks)
+### Tier 1 — Speed Up Wall 1 (PR Pipeline SMP Benchmarks)
 
-- [ ] **P1.1 — Decouple `run-benchmarks-adp` from `required-checks` (team policy decision)** (`.gitlab/required-checks.yml`, `.gitlab/benchmark.yml`)
-  - **Root cause:** Blocks **84% of PRs** for **+11–12m** past every other job; MQ already skips it and `report-benchmarks-adp` posts a PR comment.
-  - **Fix:** Make `run-benchmarks-adp` advisory/PR-comment-only, or gate it by label/path on runtime Rust changes, with post-merge regression alerting.
-  - **Expected gain:** **-11m30s on PR median** (34m → ~22m immediately).
-- [ ] **P1.2 — Faster PR build profile for `build-adp-comparison-image` (if SMP stays required)** (`.gitlab/benchmark.yml`, `Cargo.toml`)
-  - **Root cause:** `SMP_BUILD_PROFILE=optimized-release` (`lto = "fat"`, `codegen-units = 1`, `debug = true`) spends **8m25s** linking the final `agent-data-plane` crate despite 99.9% `buildcache` hits (total job **13m25s med / 17m00s p90**).
-  - **Fix:** Reuse `build-adp-image-amd64` or use a thin-LTO / `cgu=8` / reduced-debug profile for PR quality gates (keeping `optimized-release` on nightly/release). Bake `smp` CLI into `SALUKI_SMP_CI_IMAGE`.
-  - **Expected gain:** **-7 to -9m** on PR median (34m → ~25–27m) while keeping SMP required.
+`run-benchmarks-adp` remains required on PRs as a quality gate, and SMP + binary-size analysis remain on `optimized-release` so they measure the exact build profile shipped to customers (see [Decisions & Constraints](#decisions--constraints)).
+
+- [ ] **P1.1 — Move SMP `optimized-release` builds to high single-core frequency runners** (`.gitlab/benchmark.yml`)
+  - **Root cause:** `SMP_BUILD_PROFILE=optimized-release` (`lto = "fat"`, `codegen-units = 1`, `debug = true`) spends **8m25s** in the single-threaded fat-LTO link of `agent-data-plane` despite 99.9% `buildcache` hits (total job **13m25s med / 17m00s p90**).
+  - **Fix:** Request access to higher single-core frequency CI runners (e.g., `m8azn` instance types) for `build-adp-comparison-image` and `build-adp-baseline-image` to accelerate straight-line LTO/linking performance without altering `optimized-release`.
+  - **Expected gain:** **-3 to -5m** on `build-adp-comparison-image` (and PR critical path) depending on runner single-core speedup.
+- [ ] **P1.2 — Evaluate reusing `build-adp-image-amd64` for the SMP comparison side** (`.gitlab/benchmark.yml`, `.gitlab/build.yml`)
+  - **Root cause:** Every PR currently compiles `agent-data-plane` for `amd64` twice (`build-adp-image-amd64` in `release` and `build-adp-comparison-image` in `optimized-release`).
+  - **Fix:** Evaluate consolidating the comparison image with `build-adp-image-amd64` to shrink total pipeline jobs and DinD compute (accounting for the current profile split: `build-adp-image-amd64` uses `release` with debug assertions for correctness/integration tests, while SMP/binary-size requires `optimized-release`).
+  - **Expected gain:** Eliminates a duplicate `amd64` ADP build job per PR (~187h/14d compute savings).
 - [ ] **P1.3 — Pre-warm `main` SMP baseline images & trim SMP runtime** (`.gitlab/benchmark.yml`, `test/smp/regression/adp/quality-gates/config.yaml`)
   - **Root cause:** `build-adp-baseline-image` spikes to **13m56s p90** on fresh `main` commits; `run-benchmarks-adp` spends 1m47s pod startup, 11s S3 `smp` download, ~13m on 20 replicates + `ddprof_replicas: 2`, and 69s `job sync`.
-  - **Fix:** Build & push keyed baseline images on `main` pushes; bake `smp` into `smp-ci`; review `ddprof_replicas` on PR quality gates.
+  - **Fix:** Build & push keyed baseline images on `main` pushes; bake `smp` CLI into `SALUKI_SMP_CI_IMAGE`; review `ddprof_replicas` on PR quality gates.
   - **Expected gain:** Baseline p90 **14m → 2m**; SMP run **-1 to -3m**.
 
 ### Tier 2 — Knock Down Wall 2 (macOS & Windows Integration — PR & MQ)
@@ -124,14 +126,21 @@ Queried across **~1,600+ parent pipelines** and **130,000+ jobs** in the Datadog
 
 ---
 
+## Decisions & Constraints
+
+- **`run-benchmarks-adp` stays required on PRs:** We keep it in `required-checks` as a quality gate rather than making it advisory.
+- **SMP and binary-size analysis stay on `optimized-release`:** Both must measure the exact build profile shipped to customers, so we will not relax `SMP_BUILD_PROFILE` to thin LTO / `release` on PRs. PR-side speedups for Wall 1 therefore focus on faster single-core hardware (`m8azn`), eliminating Docker Hub `403` retries (`P0.2`), pre-warming `main` baselines, and trimming SMP job overhead (`P1.3`).
+
+---
+
 ## Projected Merge-Time Roadmap
 
 | Phase | PR Pipeline (med / p90) | MQ Pipeline (med / p90) | Total Merge Wait (PR + MQ) |
 |---|---:|---:|---:|
 | **Current Baseline** | **34m00s** / 37m24s | **24m23s** / 33m03s | **~58m** med / **~70m** p90 |
-| **Phase 1: PR #1 (`check-features`) + PR #2 (Windows image + unified fast integration builds)** | ~33m / ~34m *(Wall 1 still gates PR)* | **~16–17m** / **~20–21m** | **~50m** med / **~55m** p90 *(MQ p90 -12m!)* |
-| **Phase 2: + Tier 1 (SMP gate/profile) + P0.2 + P0.4 + P2.2/P2.3** | **~16–18m** / ~20m | **~14–16m** / ~18m | **~30–34m** med / **~38m** p90 |
-| **Phase 3: + Tier 3 & Tier 4** | **~10–12m** / ~14m | **~10–12m** / ~14m | **~20–24m** med / **~28m** p90 (**-60%**) |
+| **Phase 1: PR #1 (`check-features`) + PR #2 (unified fast Windows/macOS integration builds)** | ~33m / ~35m *(Wall 1 still gates PR)* | **~16–17m** / **~26–28m** *(Windows cold pull remains until P0.1)* | **~49–50m** med / **~61–63m** p90 |
+| **Phase 2: + P0.1 (Windows runner/image) + P0.2 (Docker Hub mirror) + P1.1/P1.3 (`m8azn` + baseline pre-warm) + P2.2/P2.3** | **~25–28m** / ~29–31m | **~13–15m** / ~17m | **~38–43m** med / **~46–48m** p90 |
+| **Phase 3: + Tier 3 & Tier 4** | **~24–27m** / ~28–30m *(SMP quality-gate floor)* | **~10–12m** / ~14m (**-55%**) | **~35–39m** med / **~42–44m** p90 (**-37%**) |
 
 ---
 
@@ -140,7 +149,7 @@ Queried across **~1,600+ parent pipelines** and **130,000+ jobs** in the Datadog
 1. [x] **PR 1 (P0.3 + Plan):** Optimize `check-features` (skip empty `default`, `amd64` default on dev/MQ, 3-way parallel shard) + add `docs/development/plans/ci-merge-time-optimization.md` — Draft PR: https://github.com/DataDog/saluki/pull/3952 *(measured: `20m04s → 7m38s`, -62%)*
 2. [x] **PR 2 (P2.1):** Unify Windows and macOS dev integration `cargo build` calls with fast non-LTO / `line-tables-only` release overrides — Draft PR: https://github.com/DataDog/saluki/pull/3953 *(measured: macOS `22m05s → 14m49s` [-7m16s], Windows compile `9m21s → 5m48s` [-3m33s])*
 3. [ ] **PR 3 (P0.1):** Align `.gitlab/windows.yml` runner tag (`windows-v2:2022` vs `windows-v2:2025`) with pre-cached `WINBUILDIMAGE`.
-3. [ ] **PR 3 (P0.4 + P3.1 + P3.2):** Remove `calculate-build-metadata`, parallelize `test-integration-linux-arm64`, decouple single-arch bundled images.
-4. [ ] **PR 4 (P0.2):** Pull `datadog/agent-dev` via `registry.ddbuild.io` mirror to stop Docker Hub `403` retries.
-5. [ ] **PR 5 (P1.1 / P1.2 / P1.3):** Team-aligned SMP PR benchmark optimization.
-6. [ ] **PR 6+ (P2.2, P2.3, P3.3, Tier 4):** macOS/Windows S3 compiler caching + Tart image pre-baking, macOS host-mode parallelism, correctness pod batching, fleet hygiene. Delete this plan file in the final PR.
+4. [ ] **PR 4 (P0.4 + P3.1 + P3.2):** Remove `calculate-build-metadata`, parallelize `test-integration-linux-arm64`, decouple single-arch bundled images.
+5. [ ] **PR 5 (P0.2):** Pull `datadog/agent-dev` via `registry.ddbuild.io` mirror to stop Docker Hub `403` retries.
+6. [ ] **PR 6 (P1.1 / P1.2 / P1.3):** High single-core frequency runners (`m8azn`) for `optimized-release` builds, evaluate comparison image consolidation, pre-warm `main` baselines, and bake `smp` into `smp-ci`.
+7. [ ] **PR 7+ (P2.2, P2.3, P3.3, Tier 4):** macOS/Windows S3 compiler caching + Tart image pre-baking, macOS host-mode parallelism, correctness pod batching, fleet hygiene. Delete this plan file in the final PR.
