@@ -2046,7 +2046,7 @@ inventory:
     issue: "#1363"
 
   forwarder_num_workers:
-    support: partial
+    support: full
     pipelines: [cross_cutting]
     description: "Concurrent forwarder workers"
     documentation: |
@@ -2062,7 +2062,6 @@ inventory:
       To size the idle connection pool without changing request concurrency, set
       `data_plane.forwarder.max_idle_connections_per_host`. When it's set, it takes
       precedence over `forwarder_num_workers` for the pool.
-    warn: true
     issue: "#1363"
 
   forwarder_outdated_file_in_days:

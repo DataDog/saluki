@@ -651,7 +651,6 @@ default values.
 | `experimental.metrics_endpoint_routing.metric_prefix_allowlist` | Per-endpoint metric-prefix allow lists           |
 | `forwarder_apikey_validation_interval`                          | API key check interval (minutes)                 |
 | `forwarder_high_prio_buffer_size`                               | High-priority request queue size                 |
-| `forwarder_num_workers`                                         | Concurrent forwarder workers                     |
 | `forwarder_stop_timeout`                                        | Timeout (s) for forwarder graceful stop          |
 | `log_level`                                                     | Log verbosity directives                         |
 | `logs_config.processing_rules`                                  | Global logs processing rules                     |
@@ -1097,21 +1096,6 @@ restart.
 
 ADP implements `forwarder_high_prio_buffer_size` and matches the core agent's default of `100`. The
 value sizes ADP's per-endpoint high-priority pending queue.
-
-### `forwarder_num_workers`
-
-ADP creates no forwarder workers. As in the Agent, the request concurrency of
-each endpoint is `forwarder_max_concurrent_requests` multiplied by
-`forwarder_num_workers`.
-
-The HTTP connection pool differs. The Agent opens at most
-`forwarder_num_workers` connections to each intake host. ADP doesn't limit the
-number of connections, and keeps up to `forwarder_num_workers` idle connections
-open to each intake host.
-
-To size the idle connection pool without changing request concurrency, set
-`data_plane.forwarder.max_idle_connections_per_host`. When it's set, it takes
-precedence over `forwarder_num_workers` for the pool.
 
 ### `forwarder_stop_timeout`
 
@@ -1678,6 +1662,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `forwarder_flush_to_disk_mem_ratio`                                                        | Mem-to-disk flush ratio                            |
 | `forwarder_http_protocol`                                                                  | HTTP version selection (auto/http1/http2)          |
 | `forwarder_max_concurrent_requests`                                                        | Max concurrent HTTP requests                       |
+| `forwarder_num_workers`                                                                    | Concurrent forwarder workers                       |
 | `forwarder_outdated_file_in_days`                                                          | Days before retry files are deleted                |
 | `forwarder_recovery_interval`                                                              | Backoff recovery decrease factor                   |
 | `forwarder_recovery_reset`                                                                 | Reset errors on success                            |
@@ -2063,6 +2048,21 @@ cannot obtain that PID from the socket.
 
 When neither `apm_config.env` nor `env` is set, the first `env:` entry in `tags`, then in
 `extra_tags`, supplies the trace environment.
+
+### `forwarder_num_workers`
+
+ADP creates no forwarder workers. As in the Agent, the request concurrency of
+each endpoint is `forwarder_max_concurrent_requests` multiplied by
+`forwarder_num_workers`.
+
+The HTTP connection pool differs. The Agent opens at most
+`forwarder_num_workers` connections to each intake host. ADP doesn't limit the
+number of connections, and keeps up to `forwarder_num_workers` idle connections
+open to each intake host.
+
+To size the idle connection pool without changing request concurrency, set
+`data_plane.forwarder.max_idle_connections_per_host`. When it's set, it takes
+precedence over `forwarder_num_workers` for the pool.
 
 ### `forwarder_stop_wait_for_inflight`
 

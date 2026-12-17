@@ -5,5 +5,8 @@ enhancements:
     connections that the Datadog intake forwarders keep open to each intake host. When it isn't set,
     ``forwarder_num_workers`` sizes the pool, as before. When both are set, the new setting sizes the pool, and
     ``forwarder_num_workers`` still multiplies ``forwarder_max_concurrent_requests`` to give the request concurrency of
-    each endpoint. The warning for a partially supported ``forwarder_num_workers`` now names the new setting in its
-    ``alternative`` field.
+    each endpoint.
+  - |
+    ADP no longer logs a "Partially supported configuration key" warning for ``forwarder_num_workers``. ADP uses it
+    for request concurrency as the Datadog Agent does. The configuration documentation describes how ADP's HTTP
+    connection pool differs.
