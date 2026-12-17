@@ -22,7 +22,7 @@
 <a href=#22 id=22 data-nosnippet>22</a>
 <a href=#23 id=23 data-nosnippet>23</a><span class="comment">// Maps runtime metric prefixes to the language they represent. Used by the usage beacon
 <a href=#24 id=24 data-nosnippet>24</a>// (`datadog.agent.otlp.runtime_metrics`) to report which language runtimes are present in each
-<a href=#25 id=25 data-nosnippet>25</a>// OTLP metrics request.
+<a href=#25 id=25 data-nosnippet>25</a>// OTLP metrics request, while runtime metrics are remapped.
 <a href=#26 id=26 data-nosnippet>26</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">static </span>RUNTIME_METRIC_PREFIX_LANGUAGE_MAP: LazyLock&lt;HashMap&lt;<span class="kw-2">&amp;</span><span class="lifetime">'static </span>str, <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str&gt;&gt; =
 <a href=#27 id=27 data-nosnippet>27</a>    LazyLock::new(|| {
 <a href=#28 id=28 data-nosnippet>28</a>        <span class="kw">let </span><span class="kw-2">mut </span>m = HashMap::new();

@@ -224,8 +224,8 @@
 <a href=#224 id=224 data-nosnippet>224</a>            <span class="string">"no remapped runtime metric should be emitted"
 <a href=#225 id=225 data-nosnippet>225</a>        </span>);
 <a href=#226 id=226 data-nosnippet>226</a>
-<a href=#227 id=227 data-nosnippet>227</a>        <span class="macro">assert_eq!</span>(languages.len(), <span class="number">1</span>);
-<a href=#228 id=228 data-nosnippet>228</a>        <span class="macro">assert!</span>(languages.contains(<span class="string">"go"</span>));
+<a href=#227 id=227 data-nosnippet>227</a>        <span class="comment">// As in the Agent, no language is detected while runtime metrics are not remapped (#3677).
+<a href=#228 id=228 data-nosnippet>228</a>        </span><span class="macro">assert!</span>(languages.is_empty(), <span class="string">"{languages:?}"</span>);
 <a href=#229 id=229 data-nosnippet>229</a>    }
 <a href=#230 id=230 data-nosnippet>230</a>
 <a href=#231 id=231 data-nosnippet>231</a>    <span class="attr">#[test]
@@ -265,8 +265,8 @@
 <a href=#265 id=265 data-nosnippet>265</a>            <span class="string">"no remapped runtime metrics should be emitted"
 <a href=#266 id=266 data-nosnippet>266</a>        </span>);
 <a href=#267 id=267 data-nosnippet>267</a>
-<a href=#268 id=268 data-nosnippet>268</a>        <span class="macro">assert_eq!</span>(languages.len(), <span class="number">1</span>);
-<a href=#269 id=269 data-nosnippet>269</a>        <span class="macro">assert!</span>(languages.contains(<span class="string">"jvm"</span>));
+<a href=#268 id=268 data-nosnippet>268</a>        <span class="comment">// As in the Agent, no language is detected while runtime metrics are not remapped (#3677).
+<a href=#269 id=269 data-nosnippet>269</a>        </span><span class="macro">assert!</span>(languages.is_empty(), <span class="string">"{languages:?}"</span>);
 <a href=#270 id=270 data-nosnippet>270</a>    }
 <a href=#271 id=271 data-nosnippet>271</a>
 <a href=#272 id=272 data-nosnippet>272</a>    <span class="attr">#[test]
