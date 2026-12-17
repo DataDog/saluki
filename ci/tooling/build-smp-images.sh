@@ -118,6 +118,7 @@ SMP_INPUT_PATHS=(
 # baseline and comparison target images are identical.
 # Keep sorted; verified by `ci/tooling/test_smp_image_keys.py`.
 BENCH_CONFIG_PATHS=(
+    "ci/tooling/build-smp-images.sh"
     "ci/tooling/build-smp-report.py"
     "ci/tooling/smp_condensed_report.md.j2"
     "test/smp/regression/adp/quality-gates"
