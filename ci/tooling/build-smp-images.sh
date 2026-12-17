@@ -4,24 +4,31 @@
 #
 # Usage: build-smp-images.sh <baseline|comparison>
 #
-# Writes `<ROLE>_ADP_SHA`, `<ROLE>_ADP_IMG`, and `<ROLE>_SMP_IMG` to `smp-vars.env`, for the
-# downstream benchmark and binary size jobs.
+# Writes `<ROLE>_ADP_SHA`, `<ROLE>_ADP_IMG`, `<ROLE>_SMP_IMG`, `<ROLE>_ADP_KEY`,
+# `<ROLE>_SMP_CONTENT_KEY`, `<ROLE>_BENCH_CONFIG_HASH`, and `<ROLE>_BINARY_SIZE_TOOL_HASH` to
+# `smp-vars.env`, for the downstream benchmark and binary size jobs.
 #
 # An `optimized-release` build takes about 15 minutes, and many runs rebuild an image that already
-# exists. For example, every push to a PR rebuilds the same merge-base baseline. So the script tags
-# each image with a key over the inputs to its build, and skips the build when the registry already
-# has an image with that key:
+# exists. For example, every push to a PR rebuilds the same merge-base baseline, and PRs that only
+# touch docs, CI, tests, or unrelated binaries produce the exact same ADP image as their baseline.
+# So the script tags each image with a key over the content of its build inputs at the resolved
+# commit, and skips the build when the registry already has an image with that key:
 #
-# - ADP key: the ADP commit, the ADP build arguments, and the hash of this script. The commit fixes
-#   the build context, which includes the Dockerfile and the Rust toolchain version. The build
-#   arguments include the build profile and target, the compiler cache settings, and the images
-#   that the build starts from, resolved to digests because their tags move. These images include
-#   the build image, `build-ci`, which has the toolchain. The script hash covers the rest of the
-#   build recipe. The key doesn't include the credentials for the compiler cache: they change on
-#   each run, and they don't change the output.
-# - SMP key: the ADP commit, the ADP image digest, the Agent image, which
-#   `.datadog-agent-version.json` pins by digest, and the hash of this script. The converged build
-#   takes its Dockerfile and its files from the ADP commit.
+# - ADP key: the git tree hash of `ADP_INPUT_PATHS` at the ADP commit, the ADP build arguments, and
+#   the hash of this script. `ADP_INPUT_PATHS` covers every repository file that
+#   `docker/Dockerfile.agent-data-plane` and `cargo build --package agent-data-plane` read (guarded
+#   by `ci/tooling/test_smp_image_keys.py`). The build arguments include the build profile and
+#   target, the compiler cache settings, and the images that the build starts from, resolved to
+#   digests because their tags move. These images include the build image, `build-ci`, which has
+#   the toolchain. The script hash covers the rest of the build recipe. The key doesn't include the
+#   credentials for the compiler cache: they change on each run, and they don't change the output.
+# - SMP key: the git tree hash of `SMP_INPUT_PATHS` at the ADP commit, the ADP image digest, the
+#   Agent image, which `.datadog-agent-version.json` pins by digest, and the hash of this script.
+# - SMP content key: the same logical inputs as the SMP key, using `adp_key` instead of the pushed
+#   ADP image digest. Downstream PR jobs compare `BASELINE_SMP_CONTENT_KEY` and
+#   `COMPARISON_SMP_CONTENT_KEY` (together with `*_BENCH_CONFIG_HASH`) to short-circuit when both
+#   sides build from identical inputs, even if baseline and comparison built concurrently and
+#   produced different OCI image timestamps.
 #
 # Some inputs are outside the key, for example the packages that `apt-get install` gets during the
 # build, and the BuildKit version. So the script reuses an image only while it is younger than
@@ -74,6 +81,65 @@ die() {
 # Print the SHA-256 hash of stdin, as hex.
 sha256() {
     sha256sum | cut -c1-64
+}
+
+# Repository paths that affect the `docker/Dockerfile.agent-data-plane` build.
+# Keep sorted; verified by `ci/tooling/test_smp_image_keys.py`.
+ADP_INPUT_PATHS=(
+    ".cargo"
+    ".dockerignore"
+    "Cargo.lock"
+    "Cargo.toml"
+    "LICENSE"
+    "LICENSE-3rdparty.csv"
+    "NOTICE"
+    "bin/agent-data-plane"
+    "bin/correctness/stele"
+    "ci/tooling/collect-third-party-licenses.sh"
+    "ci/tooling/fetch-spdx-licenses.sh"
+    "docker/Dockerfile.agent-data-plane"
+    "docker/entrypoint.sh"
+    "docker/scripts"
+    "lib"
+    "rust-toolchain.toml"
+)
+
+# Repository paths that affect the `docker/Dockerfile.datadog-agent` converged image build.
+# Keep sorted; verified by `ci/tooling/test_smp_image_keys.py`.
+SMP_INPUT_PATHS=(
+    ".dockerignore"
+    "docker/Dockerfile.datadog-agent"
+    "docker/cont-init.d"
+    "docker/entrypoint.sh"
+    "docker/s6-services"
+)
+
+# Repository paths that affect `run-benchmarks-adp` and `report-benchmarks-adp` even when the
+# baseline and comparison target images are identical.
+# Keep sorted; verified by `ci/tooling/test_smp_image_keys.py`.
+BENCH_CONFIG_PATHS=(
+    "ci/tooling/build-smp-report.py"
+    "ci/tooling/smp_condensed_report.md.j2"
+    "test/smp/regression/adp/quality-gates"
+)
+
+# Repository paths that affect `binary-size-analysis` even when the baseline and comparison ADP
+# images are identical.
+# Keep sorted; verified by `ci/tooling/test_smp_image_keys.py`.
+BINARY_SIZE_TOOL_PATHS=(
+    "ci/tooling/analyze-binary-size.py"
+)
+
+# Print the SHA-256 hash of tracked git tree entries at `<commit>` under `<paths...>`.
+# `git ls-tree --full-tree -r` emits sorted `<mode> <type> <object>\t<path>` lines, so the hash
+# captures file paths, permissions, and exact contents while ignoring unrelated files and commit
+# metadata.
+tree_hash() {
+    local commit="$1" tree_listing
+    shift
+    tree_listing="$(git ls-tree --full-tree -r "${commit}" -- "$@")" || return 1
+    [[ -n "${tree_listing}" ]] || die "git ls-tree returned no entries for ${commit} under: $*"
+    printf '%s\n' "${tree_listing}" | sha256
 }
 
 recipe_hash="$(sha256 < "${BASH_SOURCE[0]}")"
@@ -154,8 +220,13 @@ adp_build_args=(
     "APP_IMAGE=${app_image}"
 )
 
+adp_inputs_hash="$(tree_hash "${adp_sha}" "${ADP_INPUT_PATHS[@]}")"
+smp_inputs_hash="$(tree_hash "${adp_sha}" "${SMP_INPUT_PATHS[@]}")"
+bench_config_hash="$(tree_hash "${adp_sha}" "${BENCH_CONFIG_PATHS[@]}")"
+binary_size_tool_hash="$(tree_hash "${adp_sha}" "${BINARY_SIZE_TOOL_PATHS[@]}")"
+
 if [[ "${reuse}" == "true" ]]; then
-    adp_key="$(printf '%s\n' "v1" "${adp_sha}" "${adp_build_args[@]}" "${recipe_hash}" | sha256 | cut -c1-40)"
+    adp_key="$(printf '%s\n' "v2" "${adp_inputs_hash}" "${adp_build_args[@]}" "${recipe_hash}" | sha256 | cut -c1-40)"
     adp_img="${image_repo}:adp-reuse-${adp_key}"
 else
     adp_key="none"
@@ -163,6 +234,8 @@ else
 fi
 
 log "${role}: ADP commit ${adp_sha}"
+log "${role}: ADP inputs hash ${adp_inputs_hash}"
+log "${role}: SMP inputs hash ${smp_inputs_hash}"
 for arg in "${adp_build_args[@]}"; do
     log "${role}: ${arg}"
 done
@@ -221,11 +294,13 @@ fi
 # rebuild of the ADP image under the same tag makes a new SMP key, and the downstream jobs get the
 # same ADP build.
 adp_ref="${adp_img}"
+smp_content_key="none"
 if [[ "${reuse}" == "true" ]]; then
     if adp_ref="$(pin_digest "${adp_img}")"; then
         smp_build_args=("DD_AGENT_IMAGE=${agent_image}" "ADP_IMAGE=${adp_ref}")
-        smp_key="$(printf '%s\n' "v3" "${adp_sha}" "${smp_build_args[@]}" "${recipe_hash}" | sha256 | cut -c1-40)"
+        smp_key="$(printf '%s\n' "v4" "${smp_inputs_hash}" "${smp_build_args[@]}" "${recipe_hash}" | sha256 | cut -c1-40)"
         smp_img="${image_repo}:agent-adp-reuse-${smp_key}"
+        smp_content_key="$(printf '%s\n' "v1" "${adp_key}" "${smp_inputs_hash}" "${agent_image}" "${recipe_hash}" | sha256 | cut -c1-40)"
     else
         log "Couldn't resolve ${adp_img} to a digest; not reusing the converged image."
         adp_ref="${adp_img}"
@@ -235,6 +310,7 @@ fi
 if [[ "${reuse}" != "true" ]]; then
     smp_build_args=("DD_AGENT_IMAGE=${agent_image}" "ADP_IMAGE=${adp_ref}")
     smp_key="none"
+    smp_content_key="none"
     smp_img="${SMP_IMG_BASE}-${adp_sha}"
 fi
 log "${role}: SMP image ${smp_img}, from ${adp_ref}"
@@ -251,4 +327,8 @@ fi
     echo "${role_upper}_ADP_SHA=${adp_sha}"
     echo "${role_upper}_ADP_IMG=${adp_ref}"
     echo "${role_upper}_SMP_IMG=${smp_img}"
+    echo "${role_upper}_ADP_KEY=${adp_key}"
+    echo "${role_upper}_SMP_CONTENT_KEY=${smp_content_key}"
+    echo "${role_upper}_BENCH_CONFIG_HASH=${bench_config_hash}"
+    echo "${role_upper}_BINARY_SIZE_TOOL_HASH=${binary_size_tool_hash}"
 } >> smp-vars.env
