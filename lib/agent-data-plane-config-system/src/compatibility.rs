@@ -407,10 +407,6 @@ mod tests {
             .expect("unclassified keys are not incompatibilities");
     }
 
-    /// The Datadog Agent's ADP pre-flight check reads the compatibility findings from ADP's JSON log.
-    /// It identifies them by the log target, and it reads the setting from the `key` field. See
-    /// `comp/dataplane/preflightmode/impl/capture.go` in the Datadog Agent. If you change the target
-    /// or the field name, you must update the pre-flight check too, and then update this test.
     #[test]
     fn dogstatsd_stats_keys_do_not_log_a_warning() {
         let system = system_with(json!({
@@ -448,6 +444,10 @@ mod tests {
         );
     }
 
+    /// The Datadog Agent's ADP pre-flight check reads the compatibility findings from ADP's JSON log.
+    /// It identifies them by the log target, and it reads the setting from the `key` field. See
+    /// `comp/dataplane/preflightmode/impl/capture.go` in the Datadog Agent. If you change the target
+    /// or the field name, you must update the pre-flight check too, and then update this test.
     #[test]
     fn findings_are_logged_with_the_target_and_key_field_the_agent_preflight_reads() {
         let system = system_with(json!({
