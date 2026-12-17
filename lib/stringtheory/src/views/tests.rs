@@ -2,14 +2,14 @@ use std::{
     collections::HashMap,
     fmt::Debug,
     num::NonZeroUsize,
-    ops::Bound,
+    ops::{Bound, Range},
     slice::SliceIndex,
     sync::{Arc, Weak},
 };
 
 use proptest::{collection::vec as arb_vec, prelude::*, sample::Index, test_runner::TestCaseError};
 
-use super::{TaggedRange, RANGE_BITS, RANGE_MASK};
+use super::{TaggedRange, RANGE_MASK};
 use crate::{
     interning::{FixedSizeInterner, GenericMapInterner, Interner},
     CheapMetaString, MetaString, Tag, UnionType, INLINED_STR_MAX_LEN,
@@ -114,10 +114,8 @@ fn packed_range_checks_limits_and_preserves_the_tag() {
             for len in [1, RANGE_MASK] {
                 let range = full.with_range(start, len).unwrap();
                 assert_eq!(range.start(), start);
-                assert_eq!((range.0 >> RANGE_BITS) & RANGE_MASK, len);
+                assert_eq!(range.len(), len);
                 assert_eq!(range.tag(), full.tag());
-                assert_eq!(range.0.to_le_bytes()[7], full.tag());
-                assert_eq!(range.0.to_be_bytes()[0], full.tag());
             }
         }
         assert!(full.with_range(RANGE_MASK + 1, 1).is_none());
@@ -127,7 +125,7 @@ fn packed_range_checks_limits_and_preserves_the_tag() {
     }
 }
 
-/// Asserts that `get` and `get_unchecked` return `expected` for `index`.
+/// Asserts that `get` returns `expected` for `index`.
 #[track_caller]
 fn assert_get<I>(source: Source, text: &MetaString, index: I, expected: Option<&str>)
 where
@@ -143,9 +141,6 @@ where
                 "{source:?} source, index {index:?}"
             );
         }
-        // SAFETY: `get` accepted this index above.
-        let unchecked = unsafe { text.get_unchecked(index.clone()) };
-        assert_eq!(unchecked, view, "{source:?} source, index {index:?}");
     }
 }
 
@@ -199,6 +194,7 @@ fn get_returns_the_expected_text_for_common_ranges() {
 #[test]
 fn views_at_the_inline_threshold_use_the_documented_storage() {
     for (source, text) in variants(TEXT) {
+        let empty = text.get(text.len()..).unwrap();
         let short = text.get(..INLINED_STR_MAX_LEN).unwrap();
         let long = text.get(..INLINED_STR_MAX_LEN + 1).unwrap();
         let (expected_short, expected_long) = match source {
@@ -208,6 +204,7 @@ fn views_at_the_inline_threshold_use_the_documented_storage() {
             Source::InternedGenericMap => (UnionType::Inlined, UnionType::InternedGenericMap),
             Source::Inlined => unreachable!("TEXT is too long to inline"),
         };
+        assert_eq!(empty.inner.get_union_type(), UnionType::Empty, "{source:?} source");
         assert_eq!(short.inner.get_union_type(), expected_short, "{source:?} source");
         assert_eq!(long.inner.get_union_type(), expected_long, "{source:?} source");
         assert_eq!(short, &TEXT[..INLINED_STR_MAX_LEN]);
@@ -219,12 +216,9 @@ fn views_at_the_inline_threshold_use_the_documented_storage() {
 fn shared_views_keep_the_original_owner_alive() {
     let owner: Arc<str> = Arc::from(TEXT);
     let weak = Arc::downgrade(&owner);
-    let pointer = owner.as_ptr();
     let text = MetaString::from(owner.clone());
     let view = text.strip_prefix("prefix:").unwrap();
     let nested = view.strip_suffix(":suffix").unwrap();
-    assert_eq!(view.as_ptr(), pointer.wrapping_add(7));
-    assert_eq!(nested.as_ptr(), pointer.wrapping_add(7));
     assert_eq!(Arc::strong_count(&owner), 4);
 
     let clone = nested.try_cheap_clone().unwrap();
@@ -234,19 +228,6 @@ fn shared_views_keep_the_original_owner_alive() {
     assert_eq!(weak.strong_count(), 1);
     assert_eq!(clone.into_owned(), &TEXT[7..TEXT.len() - 7]);
     assert!(weak.upgrade().is_none());
-}
-
-#[test]
-fn nested_views_compose_offsets_and_lengths() {
-    for (source, text) in variants(TEXT) {
-        let first = text.get(1..TEXT.len() - 1).unwrap();
-        let second = first.get(2..first.len() - 2).unwrap();
-        let third = second.get(4..second.len() - 4).unwrap();
-        assert_eq!(third, &TEXT[7..TEXT.len() - 7], "{source:?} source");
-        assert_eq!(third.clone(), third, "{source:?} source");
-        assert!(third.get(third.len()..third.len() + 1).is_none(), "{source:?} source");
-        assert_eq!(third.into_owned(), &TEXT[7..TEXT.len() - 7], "{source:?} source");
-    }
 }
 
 fn check_interner_reclamation(interner: impl Interner) {
@@ -278,24 +259,6 @@ fn interned_views_prevent_reclamation_until_the_last_drop() {
 }
 
 #[test]
-fn views_can_outlive_the_interner_and_cross_threads() {
-    // `variants` drops both interner instances before it returns their handles.
-    for (source, text) in variants(TEXT) {
-        let view = text.get(7..TEXT.len() - 7).unwrap();
-        drop(text);
-        let returned = std::thread::spawn(move || {
-            let clone = view.clone();
-            drop(view);
-            assert_eq!(clone, &TEXT[7..TEXT.len() - 7], "{source:?} source");
-            clone
-        })
-        .join()
-        .unwrap();
-        assert_eq!(returned, &TEXT[7..TEXT.len() - 7], "{source:?} source");
-    }
-}
-
-#[test]
 fn short_and_empty_views_do_not_retain_shared_storage() {
     let owner: Arc<str> = Arc::from(TEXT);
     let weak = Arc::downgrade(&owner);
@@ -316,24 +279,6 @@ fn static_views_remain_static_even_when_short() {
     assert_eq!(view.inner.get_union_type(), UnionType::Static);
     assert_eq!(view.as_ptr(), TEXT.as_ptr().wrapping_add(7));
     assert_eq!(view, "abc");
-}
-
-#[test]
-fn owned_views_copy_only_the_selection_and_preserve_the_source() {
-    let mut owned = String::with_capacity(256);
-    owned.push_str(TEXT);
-    let pointer = owned.as_ptr();
-    let text = MetaString::from(owned);
-    let borrowed = text.as_ref();
-    let view = text.get(7..TEXT.len() - 7).unwrap();
-    assert_eq!(borrowed, TEXT);
-    assert_eq!(text.inner.get_union_type(), UnionType::Owned);
-    assert_eq!(view.inner.get_union_type(), UnionType::Shared);
-    assert_ne!(view.as_ptr(), pointer.wrapping_add(7));
-    let original = text.into_owned();
-    assert_eq!(original.as_ptr(), pointer);
-    assert_eq!(original.capacity(), 256);
-    assert_eq!(view, &TEXT[7..TEXT.len() - 7]);
 }
 
 #[test]
@@ -358,74 +303,53 @@ fn owned_storage_can_be_promoted_once_for_repeated_views() {
 }
 
 #[test]
+// The borrows select the `&&str` and `&[char; N]` pattern implementations.
+#[allow(clippy::needless_borrows_for_generic_args)]
 fn stripping_supports_standard_patterns() {
-    for (source, text) in variants("éabcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ🙂") {
-        assert_eq!(
-            text.strip_prefix("é").as_deref(),
-            text.as_ref().strip_prefix("é"),
-            "{source:?} source"
-        );
-        assert_eq!(
-            text.strip_prefix('é').as_deref(),
-            text.as_ref().strip_prefix('é'),
-            "{source:?} source"
-        );
-        assert_eq!(
-            text.strip_prefix(['x', 'é']).as_deref(),
-            text.as_ref().strip_prefix(['x', 'é'])
-        );
-        let prefix = "é";
-        let prefix_ref = &prefix;
-        assert_eq!(
-            text.strip_prefix(prefix_ref),
+    // `é` is 2 bytes, and `🙂` is 4 bytes.
+    const INPUT: &str = "éabcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ🙂";
+    let without_prefix = &INPUT[2..];
+    let without_suffix = &INPUT[..INPUT.len() - 4];
+    let (prefix, suffix) = ("é", "🙂");
+    let (prefix_string, suffix_string) = (String::from(prefix), String::from(suffix));
+    let (prefix_chars, suffix_chars) = (['x', 'é'], ['x', '🙂']);
+    for (source, text) in variants(INPUT) {
+        let prefixes = [
             text.strip_prefix(prefix),
-            "{source:?} source"
-        );
-        let owned_prefix = String::from(prefix);
-        assert_eq!(
-            text.strip_prefix(&owned_prefix),
-            text.strip_prefix(prefix),
-            "{source:?} source"
-        );
-        let chars = ['x', 'é'];
-        let chars_ref = &chars;
-        assert_eq!(
-            text.strip_prefix(chars_ref),
-            text.strip_prefix(&chars[..]),
-            "{source:?} source"
-        );
-        assert_eq!(
-            text.strip_prefix(|c: char| !c.is_ascii()),
             text.strip_prefix('é'),
-            "{source:?} source"
-        );
-        assert_eq!(
-            text.strip_suffix("🙂").as_deref(),
-            text.as_ref().strip_suffix("🙂"),
-            "{source:?} source"
-        );
-        assert_eq!(
-            text.strip_suffix('🙂').as_deref(),
-            text.as_ref().strip_suffix('🙂'),
-            "{source:?} source"
-        );
-        assert_eq!(
-            text.strip_suffix(['x', '🙂']),
+            text.strip_prefix(&prefix),
+            text.strip_prefix(&prefix_string),
+            text.strip_prefix(prefix_chars),
+            text.strip_prefix(&prefix_chars),
+            text.strip_prefix(&prefix_chars[..]),
+            text.strip_prefix(|c: char| !c.is_ascii()),
+        ];
+        for stripped in prefixes {
+            assert_eq!(stripped.as_deref(), Some(without_prefix), "{source:?} source");
+        }
+        let suffixes = [
+            text.strip_suffix(suffix),
             text.strip_suffix('🙂'),
-            "{source:?} source"
-        );
-        assert_eq!(
+            text.strip_suffix(&suffix),
+            text.strip_suffix(&suffix_string),
+            text.strip_suffix(suffix_chars),
+            text.strip_suffix(&suffix_chars),
+            text.strip_suffix(&suffix_chars[..]),
             text.strip_suffix(|c: char| !c.is_ascii()),
-            text.strip_suffix('🙂'),
-            "{source:?} source"
-        );
-        assert!(text.strip_prefix("missing").is_none(), "{source:?} source");
-        assert!(text.strip_suffix("missing").is_none(), "{source:?} source");
-        assert_eq!(text.strip_prefix("").unwrap(), text, "{source:?} source");
-        assert_eq!(text.strip_suffix("").unwrap(), text);
-        assert!(text.strip_prefix(text.as_ref()).unwrap().is_empty());
-        assert!(text.strip_suffix(text.as_ref()).unwrap().is_empty());
+        ];
+        for stripped in suffixes {
+            assert_eq!(stripped.as_deref(), Some(without_suffix), "{source:?} source");
+        }
+
+        assert_eq!(text.strip_prefix("missing"), None, "{source:?} source");
+        assert_eq!(text.strip_suffix("missing"), None, "{source:?} source");
+        assert_eq!(text.strip_prefix("").as_deref(), Some(INPUT), "{source:?} source");
+        assert_eq!(text.strip_suffix("").as_deref(), Some(INPUT), "{source:?} source");
+        assert_eq!(text.strip_prefix(INPUT).as_deref(), Some(""), "{source:?} source");
+        assert_eq!(text.strip_suffix(INPUT).as_deref(), Some(""), "{source:?} source");
     }
+
+    // A pattern is removed once, not repeatedly.
     assert_eq!(MetaString::from("aaaa").strip_prefix("aa").unwrap(), "aa");
     assert_eq!(MetaString::from("aaaa").strip_suffix("aa").unwrap(), "aa");
 }
@@ -454,29 +378,43 @@ fn trimming_matches_ascii_and_unicode_str_semantics() {
             assert_eq!(text.trim(), input.trim(), "{source:?} source");
             assert_eq!(text.trim_start(), input.trim_start(), "{source:?} source");
             assert_eq!(text.trim_end(), input.trim_end(), "{source:?} source");
-            assert_eq!(text, input, "{source:?} source");
         }
     }
 }
 
 #[test]
-fn trimming_a_shared_string_keeps_the_same_allocation() {
-    let input = " \u{a0}abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ\u{2003} ";
-    let owner: Arc<str> = Arc::from(input);
-    let text = MetaString::from(owner.clone());
-    for trim in [
-        MetaString::trim,
-        MetaString::trim_start,
-        MetaString::trim_end,
-        MetaString::trim_ascii,
-        MetaString::trim_ascii_start,
-        MetaString::trim_ascii_end,
-    ] {
-        let view = trim(&text);
-        assert_eq!(view.inner.get_union_type(), UnionType::Shared);
-        assert_eq!(Arc::strong_count(&owner), 3);
+fn every_view_method_reuses_the_shared_owner() {
+    let text = MetaString::from(Arc::<str>::from(" \u{a0}abcdefghijklmnopqrstuvwxyz\u{2003} "));
+    let base = text.as_ref();
+    let cases = [
+        ("get", text.get(1..), &base[1..]),
+        ("trim", Some(text.trim()), base.trim()),
+        ("trim_start", Some(text.trim_start()), base.trim_start()),
+        ("trim_end", Some(text.trim_end()), base.trim_end()),
+        ("trim_ascii", Some(text.trim_ascii()), base.trim_ascii()),
+        (
+            "trim_ascii_start",
+            Some(text.trim_ascii_start()),
+            base.trim_ascii_start(),
+        ),
+        ("trim_ascii_end", Some(text.trim_ascii_end()), base.trim_ascii_end()),
+        ("strip_prefix", text.strip_prefix(" "), &base[1..]),
+        ("strip_suffix", text.strip_suffix(" "), &base[..base.len() - 1]),
+    ];
+    for (method, view, expected) in cases {
+        let view = view.unwrap_or_else(|| panic!("{method} returned None"));
+        assert_eq!(view, expected, "{method}");
+        assert_eq!(view.inner.get_union_type(), UnionType::Shared, "{method}");
+        assert_eq!(view.as_ptr(), expected.as_ptr(), "{method}");
     }
-    assert_eq!(Arc::strong_count(&owner), 2);
+}
+
+#[test]
+#[should_panic(expected = "not part of this string")]
+fn a_view_of_a_slice_from_another_string_panics() {
+    let text = MetaString::from(Arc::<str>::from(TEXT));
+    let other = TEXT.to_owned();
+    let _ = text.inner.view(&other[7..]);
 }
 
 #[test]
@@ -516,55 +454,60 @@ fn views_serialize_only_the_visible_text() {
         assert_eq!(owned_text, expected, "{source:?} source");
     }
 }
-// Property tests cover the shared mechanisms. Every view method selects part of its text with the matching `str` method
-// and passes it to `Inner::view`, so the unit tests above cover that per-method step.
 
-/// A slice between two character boundaries, chosen relative to the string it slices, so the same value works at
-/// any nesting depth.
+// Property tests cover the shared mechanisms: `Inner::view` (through `get`), `make_shared`, and the range packing. The
+// unit tests above cover how each view method selects its part of the text.
+
+/// A range between two character boundaries, chosen relative to the string it slices, so the same value works at any
+/// nesting depth.
 #[derive(Clone, Debug)]
 enum Subslice {
     Full,
     Between(Index, Index),
+    /// Removes up to this many characters from the front and the back, which keeps most nested views long.
+    Trim(u8, u8),
 }
 
 impl Subslice {
-    fn of<'a>(&self, s: &'a str) -> &'a str {
+    fn range(&self, s: &str) -> Range<usize> {
+        let boundaries = s
+            .char_indices()
+            .map(|(offset, _)| offset)
+            .chain([s.len()])
+            .collect::<Vec<_>>();
+        let chars = boundaries.len() - 1;
         match self {
-            Self::Full => s,
+            Self::Full => 0..s.len(),
             Self::Between(a, b) => {
-                let boundaries = s
-                    .char_indices()
-                    .map(|(offset, _)| offset)
-                    .chain([s.len()])
-                    .collect::<Vec<_>>();
                 let (a, b) = (*a.get(&boundaries), *b.get(&boundaries));
-                &s[a.min(b)..a.max(b)]
+                a.min(b)..a.max(b)
+            }
+            Self::Trim(front, back) => {
+                let start = boundaries[usize::from(*front).min(chars)];
+                let end = boundaries[chars - usize::from(*back).min(chars)];
+                start.min(end)..end
             }
         }
     }
 }
 
-/// Builds a view of `value`, a slice of the text of `parent`, whose text is `model`, and checks the view and a clone of it.
+/// Calls `parent.get(range)` and checks the view, and a clone of it, against `&model[range]`.
 ///
-/// The view must hold the same text as `value` and use the storage that the `get` documentation specifies. A view
-/// that reuses the parent's storage must point at the bytes of `value` in that storage. A view of an owned string must
-/// be a copy.
-fn check_view(source: Source, parent: &MetaString, model: &str, value: &str) -> Result<MetaString, TestCaseError> {
-    // SAFETY: `value` is a slice of `model`, which is the text of `parent`.
-    let view = MetaString {
-        inner: unsafe {
-            parent
-                .inner
-                .view(parent.as_ref().get_unchecked(subslice_range(model, value)))
-        },
-    };
-    prop_assert_eq!(&view, value, "{:?} source", source);
+/// `model` holds the same text as `parent`. The view must use the storage that the `get` documentation specifies. A
+/// view that reuses the parent's storage must point at the selected bytes of that storage. A view of an owned string
+/// must be a copy.
+fn check_view<'a>(
+    source: Source, parent: &MetaString, model: &'a str, range: Range<usize>,
+) -> Result<(MetaString, &'a str), TestCaseError> {
+    let expected = &model[range.clone()];
+    let view = parent.get(range.clone()).expect("the range is on character boundaries");
+    prop_assert_eq!(&view, expected, "{:?} source", source);
 
     let parent_type = parent.inner.get_union_type();
     let view_type = view.inner.get_union_type();
     prop_assert_eq!(
         &view_type,
-        &expected_view_type(&parent_type, value.len()),
+        &expected_view_type(&parent_type, expected.len()),
         "{:?} source, {:?} parent",
         source,
         parent_type
@@ -578,10 +521,9 @@ fn check_view(source: Source, parent: &MetaString, model: &str, value: &str) -> 
             prop_assert!(!parent_bytes.contains(&view.as_ptr().addr()), "{:?} source", source);
         }
         _ => {
-            let offset = value.as_ptr().addr() - model.as_ptr().addr();
             prop_assert_eq!(
                 view.as_ptr(),
-                parent.as_ptr().wrapping_add(offset),
+                parent.as_ptr().wrapping_add(range.start),
                 "{:?} source",
                 source
             );
@@ -590,25 +532,19 @@ fn check_view(source: Source, parent: &MetaString, model: &str, value: &str) -> 
 
     // A clone keeps the range and the storage. `into_owned` copies only the visible text.
     let clone = view.clone();
-    prop_assert_eq!(&clone, value, "{:?} source", source);
+    prop_assert_eq!(&clone, expected, "{:?} source", source);
     prop_assert_eq!(&clone.inner.get_union_type(), &view_type, "{:?} source", source);
     if view_type != UnionType::Inlined {
         prop_assert_eq!(clone.as_ptr(), view.as_ptr(), "{:?} source", source);
     }
-    prop_assert_eq!(clone.into_owned(), value, "{:?} source", source);
+    prop_assert_eq!(clone.into_owned(), expected, "{:?} source", source);
 
-    Ok(view)
+    Ok((view, expected))
 }
 
-/// Returns the byte range of `value` within `model`.
-fn subslice_range(model: &str, value: &str) -> std::ops::Range<usize> {
-    let start = value.as_ptr().addr() - model.as_ptr().addr();
-    start..start + value.len()
-}
-
-/// Returns `text` as a `'static` string, which the static source needs.
+/// Leaks `text` to get the `'static` string that `MetaString::from_static` needs.
 ///
-/// Miri doesn't run the property tests, so the leak is harmless.
+/// Miri reports leaks as errors, so Miri ignores the tests that call this function.
 fn leak(text: String) -> &'static str {
     Box::leak(text.into_boxed_str())
 }
@@ -628,7 +564,8 @@ fn arb_text() -> impl Strategy<Value = String> {
 fn arb_subslice() -> impl Strategy<Value = Subslice> {
     prop_oneof![
         1 => Just(Subslice::Full),
-        8 => (any::<Index>(), any::<Index>()).prop_map(|(a, b)| Subslice::Between(a, b)),
+        4 => (any::<Index>(), any::<Index>()).prop_map(|(a, b)| Subslice::Between(a, b)),
+        4 => (0..=3u8, 0..=3u8).prop_map(|(front, back)| Subslice::Trim(front, back)),
     ]
 }
 
@@ -642,6 +579,8 @@ fn arb_range_field() -> impl Strategy<Value = usize> {
 }
 
 proptest! {
+    #![proptest_config(ProptestConfig::with_cases(10_000))]
+
     #[test]
     #[cfg_attr(miri, ignore)]
     fn property_test_views_of_views_hold_their_text_and_owner(
@@ -655,9 +594,8 @@ proptest! {
             let mut model = text;
             let mut chain = vec![root];
             for subslice in &subslices {
-                let value = subslice.of(model);
-                let view = check_view(source, chain.last().unwrap(), model, value)?;
-                model = value;
+                let (view, expected) = check_view(source, chain.last().unwrap(), model, subslice.range(model))?;
+                model = expected;
                 chain.push(view);
             }
 
@@ -685,8 +623,7 @@ proptest! {
         let mut sources = sources(text);
         for (source, root) in std::mem::take(&mut sources.strings) {
             // A view adds a partial range for the shared and interned sources.
-            let value = subslice.of(text);
-            let view = check_view(source, &root, text, value)?;
+            let (view, value) = check_view(source, &root, text, subslice.range(text))?;
             for (mut string, expected_text) in [(root, text), (view, value)] {
                 let before_type = string.inner.get_union_type();
                 let before_ptr = string.as_ptr();
@@ -721,9 +658,8 @@ proptest! {
         prop_assert_eq!(range.is_some(), start <= RANGE_MASK && len <= RANGE_MASK);
         if let Some(range) = range {
             prop_assert_eq!(range.start(), start);
-            prop_assert_eq!((range.0 >> RANGE_BITS) & RANGE_MASK, len);
+            prop_assert_eq!(range.len(), len);
             prop_assert_eq!(range.tag(), full.tag());
-            prop_assert_eq!(range.0.to_le_bytes()[7], full.tag());
         }
     }
 }

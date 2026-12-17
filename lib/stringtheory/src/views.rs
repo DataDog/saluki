@@ -1,11 +1,23 @@
 use std::{mem, slice::SliceIndex, sync::Arc};
 
-use super::{Inner, MetaString, StringPattern, Tag, UnionType};
+use super::{Inner, MetaString, StringPattern, Tag, UnionType, UNION_TYPE_TAG_VALUE_SHARED};
 
-const RANGE_BITS: u32 = 28;
-const RANGE_MASK: usize = (1 << RANGE_BITS) - 1;
-const TAG_SHIFT: u32 = RANGE_BITS * 2;
+// The tag is the most significant byte of the word. See `get_scaled_union_tag`.
+const TAG_SHIFT: u32 = usize::BITS - u8::BITS;
 const TAG_MASK: usize = usize::MAX << TAG_SHIFT;
+// The start and length fields split the remaining bits equally.
+const RANGE_BITS: u32 = TAG_SHIFT / 2;
+const RANGE_MASK: usize = (1 << RANGE_BITS) - 1;
+
+const START_FIELD: usize = RANGE_MASK;
+const LEN_FIELD: usize = RANGE_MASK << RANGE_BITS;
+
+// The start field, the length field, and the tag byte cover the whole word, with no overlap.
+const _: () = assert!(START_FIELD & LEN_FIELD == 0);
+const _: () = assert!(LEN_FIELD & TAG_MASK == 0);
+const _: () = assert!(START_FIELD | LEN_FIELD | TAG_MASK == usize::MAX);
+// The tag that `TaggedRange` reads is the byte that the discriminant reads.
+const _: () = assert!(Tag::Shared as usize >> TAG_SHIFT == UNION_TYPE_TAG_VALUE_SHARED as usize);
 
 /// The original tag and a range within the original owner, in one machine word.
 ///
@@ -24,7 +36,11 @@ impl TaggedRange {
     }
 
     fn start(self) -> usize {
-        self.0 & RANGE_MASK
+        self.0 & START_FIELD
+    }
+
+    fn len(self) -> usize {
+        (self.0 & LEN_FIELD) >> RANGE_BITS
     }
 
     fn with_range(self, start: usize, len: usize) -> Option<Self> {
@@ -42,31 +58,50 @@ impl TaggedRange {
         }
 
         let start = self.start();
-        let len = (self.0 >> RANGE_BITS) & RANGE_MASK;
-        // SAFETY: Only `Inner::view` creates partial ranges, from valid subslices of this owner. Both fields are
+        // SAFETY: Only `Inner::view` creates partial ranges, from valid slices of this owner. Both fields are
         // bounded to 28 bits, so their sum cannot overflow on a supported platform.
-        unsafe { owner.get_unchecked(start..start + len) }
+        unsafe { owner.get_unchecked(start..start + self.len()) }
     }
 }
 
 impl Inner {
+    /// Returns the range of a shared or interned string, or `None` for the variants that have no range.
+    fn range_mut(&mut self) -> Option<&mut TaggedRange> {
+        // SAFETY: The discriminant selects the initialized variant.
+        unsafe {
+            match self.get_union_type() {
+                UnionType::Shared => Some(&mut self.shared.range),
+                UnionType::InternedFixedSize | UnionType::InternedGenericMap => Some(&mut self.interned.range),
+                _ => None,
+            }
+        }
+    }
+
     /// Returns a view of `value`, with an independent reference to its owner when needed.
     ///
-    /// # Safety
+    /// # Panics
     ///
-    /// Unless empty, `value` must be a subslice of `self.as_str()`, including its pointer provenance and UTF-8
-    /// boundaries.
-    unsafe fn view(&self, value: &str) -> Self {
+    /// Panics if `value` isn't a slice of `self.as_str()`. Only `MetaString` calls this function, with slices of its
+    /// own text, so a foreign slice is a bug.
+    fn view(&self, value: &str) -> Self {
+        let owner = self.as_str();
+        // A slice that starts before the owner wraps to a huge offset, which fails the bounds check below.
+        let start = value.as_ptr().addr().wrapping_sub(owner.as_ptr().addr());
+        // Re-slicing the owner checks the bounds and the character boundaries. A slice at the same address and with
+        // the same length is the same text.
+        let Some(value) = owner.get(start..).and_then(|rest| rest.get(..value.len())) else {
+            panic!("`Inner::view` received a slice that is not part of this string");
+        };
+
         if value.is_empty() {
             return Self::empty();
         }
 
         let kind = self.get_union_type();
-        let offset = value.as_ptr().addr() - self.as_str().as_ptr().addr();
         if kind == UnionType::Static {
-            // SAFETY: The tag selects the static variant. The caller supplies a valid subslice of its value.
-            let value = unsafe { self.static_.value.get_unchecked(offset..offset + value.len()) };
-            return Self::static_str(value);
+            // SAFETY: The discriminant selects the static variant.
+            let owner: &'static str = unsafe { self.static_.value };
+            return Self::static_str(&owner[start..start + value.len()]);
         }
 
         if let Some(inlined) = Self::try_inlined(value) {
@@ -77,43 +112,34 @@ impl Inner {
             return Self::shared(Arc::from(value));
         }
 
-        if value.len() == self.as_str().len() {
+        // A clone keeps the current range. This also keeps a view of an owner larger than the range limit shared,
+        // because the full range of such an owner can't be packed.
+        if value.len() == owner.len() {
             return self.clone();
         }
 
-        // SAFETY: The tag selects the initialized shared or interned variant. Empty and inline strings cannot reach
-        // this point because the result is non-empty and too long to inline.
-        let current_range = unsafe {
-            match kind {
-                UnionType::Shared => self.shared.range,
-                UnionType::InternedFixedSize | UnionType::InternedGenericMap => self.interned.range,
-                _ => unreachable!(),
-            }
-        };
-        let range = current_range
-            .start()
-            .checked_add(offset)
-            .and_then(|start| current_range.with_range(start, value.len()));
-        let Some(range) = range else {
-            // Keep the full string size domain. Only the compact, allocation-free view has a range limit.
-            return Self::shared(Arc::from(value));
-        };
-
         let mut result = self.clone();
-        // SAFETY: Cloning preserves the variant and retains its original owner. The composed range describes the
-        // valid subslice provided by the caller, relative to that owner.
-        unsafe {
-            match kind {
-                UnionType::Shared => (*result.shared).range = range,
-                UnionType::InternedFixedSize | UnionType::InternedGenericMap => (*result.interned).range = range,
-                _ => unreachable!(),
+        let range = result
+            .range_mut()
+            .expect("only shared and interned strings reach this point");
+        match range.with_range(range.start() + start, value.len()) {
+            Some(composed) => {
+                *range = composed;
+                result
             }
+            // Keep the full string size domain. Only the compact, allocation-free view has a range limit.
+            None => Self::shared(Arc::from(value)),
         }
-        result
     }
 }
 
 impl MetaString {
+    fn view(&self, value: &str) -> Self {
+        Self {
+            inner: self.inner.view(value),
+        }
+    }
+
     /// Converts owned storage to shared storage so subsequent views and clones can reuse it.
     ///
     /// An owned string is inlined if it fits. Otherwise, it is copied once into an `Arc<str>`. Other variants keep
@@ -144,7 +170,8 @@ impl MetaString {
     /// exceeds that limit, or the source is owned, only the selected bytes are copied into an `Arc<str>`.
     /// Call [`Self::make_shared`] first to share an owned source across multiple views.
     ///
-    /// A view can outlive this string, but it retains the entire backing allocation or interned entry. Use
+    /// A view can outlive this string, but it retains the entire backing allocation or interned entry. A retained
+    /// interned entry also uses capacity in its interner, which can make later interning fall back to allocation. Use
     /// [`Self::into_owned`] to detach the visible text. To borrow without retaining storage, use `self.as_ref().get`.
     ///
     /// # Examples
@@ -163,30 +190,7 @@ impl MetaString {
         I: SliceIndex<str, Output = str>,
     {
         let value = self.as_ref().get(index)?;
-        // SAFETY: `str::get` returns a valid subslice of this string.
-        Some(Self {
-            inner: unsafe { self.inner.view(value) },
-        })
-    }
-
-    /// Returns an independently owned view of a byte range without checking the bounds.
-    ///
-    /// The storage and allocation behavior is the same as [`Self::get`].
-    ///
-    /// # Safety
-    ///
-    /// The range must be ordered, within the current string, and on UTF-8 character boundaries. Violating these
-    /// requirements causes undefined behavior, even if the returned string is not used.
-    pub unsafe fn get_unchecked<I>(&self, index: I) -> Self
-    where
-        I: SliceIndex<str, Output = str>,
-    {
-        // SAFETY: The caller guarantees a valid string range.
-        let value = unsafe { self.as_ref().get_unchecked(index) };
-        // SAFETY: The range above produces a subslice of this string.
-        Self {
-            inner: unsafe { self.inner.view(value) },
-        }
+        Some(self.view(value))
     }
 
     /// Removes one matching prefix and returns the remaining text as a view.
@@ -197,10 +201,7 @@ impl MetaString {
         P: StringPattern,
     {
         let value = prefix.strip_prefix_of(self.as_ref())?;
-        // SAFETY: The sealed pattern implementations delegate to `str::strip_prefix`, which returns a subslice.
-        Some(Self {
-            inner: unsafe { self.inner.view(value) },
-        })
+        Some(self.view(value))
     }
 
     /// Removes one matching suffix and returns the remaining text as a view.
@@ -211,70 +212,49 @@ impl MetaString {
         P: StringPattern,
     {
         let value = suffix.strip_suffix_of(self.as_ref())?;
-        // SAFETY: The sealed pattern implementations delegate to `str::strip_suffix`, which returns a subslice.
-        Some(Self {
-            inner: unsafe { self.inner.view(value) },
-        })
+        Some(self.view(value))
     }
 
     /// Returns a view without leading or trailing ASCII whitespace.
     ///
     /// See [`Self::get`] for allocation and retention behavior.
     pub fn trim_ascii(&self) -> Self {
-        // SAFETY: `str::trim_ascii` returns a valid subslice of this string.
-        Self {
-            inner: unsafe { self.inner.view(self.as_ref().trim_ascii()) },
-        }
+        self.view(self.as_ref().trim_ascii())
     }
 
     /// Returns a view without leading ASCII whitespace.
     ///
     /// See [`Self::get`] for allocation and retention behavior.
     pub fn trim_ascii_start(&self) -> Self {
-        // SAFETY: `str::trim_ascii_start` returns a valid subslice of this string.
-        Self {
-            inner: unsafe { self.inner.view(self.as_ref().trim_ascii_start()) },
-        }
+        self.view(self.as_ref().trim_ascii_start())
     }
 
     /// Returns a view without trailing ASCII whitespace.
     ///
     /// See [`Self::get`] for allocation and retention behavior.
     pub fn trim_ascii_end(&self) -> Self {
-        // SAFETY: `str::trim_ascii_end` returns a valid subslice of this string.
-        Self {
-            inner: unsafe { self.inner.view(self.as_ref().trim_ascii_end()) },
-        }
+        self.view(self.as_ref().trim_ascii_end())
     }
 
     /// Returns a view without leading or trailing Unicode whitespace.
     ///
     /// See [`Self::get`] for allocation and retention behavior.
     pub fn trim(&self) -> Self {
-        // SAFETY: `str::trim` returns a valid subslice of this string.
-        Self {
-            inner: unsafe { self.inner.view(self.as_ref().trim()) },
-        }
+        self.view(self.as_ref().trim())
     }
 
     /// Returns a view without leading Unicode whitespace.
     ///
     /// See [`Self::get`] for allocation and retention behavior.
     pub fn trim_start(&self) -> Self {
-        // SAFETY: `str::trim_start` returns a valid subslice of this string.
-        Self {
-            inner: unsafe { self.inner.view(self.as_ref().trim_start()) },
-        }
+        self.view(self.as_ref().trim_start())
     }
 
     /// Returns a view without trailing Unicode whitespace.
     ///
     /// See [`Self::get`] for allocation and retention behavior.
     pub fn trim_end(&self) -> Self {
-        // SAFETY: `str::trim_end` returns a valid subslice of this string.
-        Self {
-            inner: unsafe { self.inner.view(self.as_ref().trim_end()) },
-        }
+        self.view(self.as_ref().trim_end())
     }
 }
 
