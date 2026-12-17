@@ -63,11 +63,11 @@ const fn get_offset_tag_value(tag: u8) -> u8 {
     tag + UNION_TYPE_TAG_VALUE_BASE
 }
 
-const fn get_scaled_union_tag(tag: u8) -> usize {
-    // We want to shift our tag value (single byte) to make it the top most byte in a `usize`.
-    const UNION_TYPE_TAG_VALUE_SHIFT: u32 = (std::mem::size_of::<usize>() as u32 - 1) * 8;
+// The tag byte is the most significant byte of a `usize`.
+const TAG_SHIFT: u32 = usize::BITS - u8::BITS;
 
-    (tag as usize) << UNION_TYPE_TAG_VALUE_SHIFT
+const fn get_scaled_union_tag(tag: u8) -> usize {
+    (tag as usize) << TAG_SHIFT
 }
 
 // High-level invariant checks to ensure `stringtheory` isn't being used on an unsupported platform.
@@ -184,8 +184,7 @@ impl Drop for InternedUnion {
 
 impl Clone for InternedUnion {
     fn clone(&self) -> Self {
-        // SAFETY: We use our tag to determine which field to access and clone, which
-        // ensures we only access fields which are initialized.
+        // SAFETY: The tag selects the initialized state.
         let state = unsafe {
             match self.range.tag() {
                 UNION_TYPE_TAG_VALUE_INTERNED_FIXED_SIZE => InternedStateUnion {
@@ -218,10 +217,11 @@ struct SharedUnion {
 }
 
 impl SharedUnion {
+    /// Returns the text of the whole `Arc<str>`, without the view range.
     #[inline]
-    fn as_str(&self) -> &str {
+    const fn owner(&self) -> &str {
         // SAFETY: The pointee is still live by virtue of being held in an `Arc`.
-        self.range.as_str(unsafe { self.ptr.as_ref() })
+        unsafe { self.ptr.as_ref() }
     }
 }
 
@@ -527,8 +527,9 @@ impl Inner {
                 range.as_str(owner)
             }
             UnionType::Shared => {
+                // SAFETY: The discriminant selects the shared variant.
                 let shared = unsafe { &self.shared };
-                shared.as_str()
+                shared.range.as_str(shared.owner())
             }
             UnionType::Inlined => {
                 let inlined = unsafe { &self.inlined };

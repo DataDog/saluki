@@ -40,18 +40,4 @@ impl_pattern!(['a, 'b] &'a &'b str);
 impl_pattern!(['a] &'a [char]);
 impl_pattern!([const N: usize] [char; N]);
 impl_pattern!(['a, const N: usize] &'a [char; N]);
-
-impl<F> private::Sealed for F where F: FnMut(char) -> bool {}
-
-impl<F> StringPattern for F
-where
-    F: FnMut(char) -> bool,
-{
-    fn strip_prefix_of(self, value: &str) -> Option<&str> {
-        value.strip_prefix(self)
-    }
-
-    fn strip_suffix_of(self, value: &str) -> Option<&str> {
-        value.strip_suffix(self)
-    }
-}
+impl_pattern!([F: FnMut(char) -> bool] F);

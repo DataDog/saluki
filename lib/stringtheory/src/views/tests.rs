@@ -16,6 +16,8 @@ use crate::{
 };
 
 const TEXT: &str = "prefix:abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:suffix";
+/// The bytes of `TEXT` between `prefix:` and `:suffix`.
+const MIDDLE: Range<usize> = 7..TEXT.len() - 7;
 
 /// The constructor used to build one source string in [`Sources`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -109,12 +111,12 @@ fn packed_range_checks_limits_and_preserves_the_tag() {
     for tag in [Tag::Shared, Tag::InternedFixedSize, Tag::InternedGenericMap] {
         let full = TaggedRange::full(tag);
         assert_eq!(full.as_str(TEXT), TEXT);
-        assert_eq!(full.with_range(7, 3).unwrap().as_str(TEXT), "abc");
+        assert_eq!(full.with_range(7, TEXT.len() - 10).unwrap().as_str(TEXT), "abc");
         for start in [0, 1, RANGE_MASK] {
-            for len in [1, RANGE_MASK] {
-                let range = full.with_range(start, len).unwrap();
+            for tail in [0, 1, RANGE_MASK] {
+                let range = full.with_range(start, tail).unwrap();
                 assert_eq!(range.start(), start);
-                assert_eq!(range.len(), len);
+                assert_eq!(range.tail(), tail);
                 assert_eq!(range.tag(), full.tag());
             }
         }
@@ -224,16 +226,16 @@ fn shared_views_keep_the_original_owner_alive() {
     let clone = nested.try_cheap_clone().unwrap();
     assert_eq!(Arc::strong_count(&owner), 5);
     drop((owner, text, view, nested));
-    assert_eq!(clone, &TEXT[7..TEXT.len() - 7]);
+    assert_eq!(clone, &TEXT[MIDDLE]);
     assert_eq!(weak.strong_count(), 1);
-    assert_eq!(clone.into_owned(), &TEXT[7..TEXT.len() - 7]);
+    assert_eq!(clone.into_owned(), &TEXT[MIDDLE]);
     assert!(weak.upgrade().is_none());
 }
 
 fn check_interner_reclamation(interner: impl Interner) {
     let text = MetaString::from(interner.try_intern(TEXT).unwrap());
-    let view = text.get(7..TEXT.len() - 7).unwrap();
-    assert_eq!(view.as_ptr(), text.as_ptr().wrapping_add(7));
+    let view = text.get(MIDDLE).unwrap();
+    assert_eq!(view.as_ptr(), text.as_ptr().wrapping_add(MIDDLE.start));
     assert_eq!(interner.len(), 1);
     let clone = view.clone();
     drop((text, view));
@@ -243,7 +245,7 @@ fn check_interner_reclamation(interner: impl Interner) {
         interner.try_intern(&replacement).is_none(),
         "the live view must prevent entry reclamation"
     );
-    assert_eq!(clone, &TEXT[7..TEXT.len() - 7]);
+    assert_eq!(clone, &TEXT[MIDDLE]);
     drop(clone);
     assert!(
         interner.try_intern(&replacement).is_some(),
@@ -253,6 +255,7 @@ fn check_interner_reclamation(interner: impl Interner) {
 
 #[test]
 fn interned_views_prevent_reclamation_until_the_last_drop() {
+    // Room for one entry of `TEXT`, but not two, so a second string fits only after the first entry is reclaimed.
     let capacity = NonZeroUsize::new(128).unwrap();
     check_interner_reclamation(FixedSizeInterner::<1>::new(capacity));
     check_interner_reclamation(GenericMapInterner::new(capacity));
@@ -263,22 +266,13 @@ fn short_and_empty_views_do_not_retain_shared_storage() {
     let owner: Arc<str> = Arc::from(TEXT);
     let weak = Arc::downgrade(&owner);
     let text = MetaString::from(owner);
-    let short = text.get(7..7 + INLINED_STR_MAX_LEN).unwrap();
+    let short = text.get(MIDDLE.start..MIDDLE.start + INLINED_STR_MAX_LEN).unwrap();
     let empty = text.get(text.len()..).unwrap();
     assert_eq!(short.inner.get_union_type(), UnionType::Inlined);
     assert_eq!(empty.inner.get_union_type(), UnionType::Empty);
     drop(text);
     assert!(weak.upgrade().is_none());
-    assert_eq!(short, &TEXT[7..7 + INLINED_STR_MAX_LEN]);
-}
-
-#[test]
-fn static_views_remain_static_even_when_short() {
-    let text = MetaString::from_static(TEXT);
-    let view = text.get(7..10).unwrap();
-    assert_eq!(view.inner.get_union_type(), UnionType::Static);
-    assert_eq!(view.as_ptr(), TEXT.as_ptr().wrapping_add(7));
-    assert_eq!(view, "abc");
+    assert_eq!(short, &TEXT[MIDDLE.start..MIDDLE.start + INLINED_STR_MAX_LEN]);
 }
 
 #[test]
@@ -289,9 +283,9 @@ fn owned_storage_can_be_promoted_once_for_repeated_views() {
     let pointer = text.as_ptr();
     text.make_shared();
     assert_eq!(text.as_ptr(), pointer);
-    let first = text.get(7..).unwrap();
-    let second = text.get(..TEXT.len() - 7).unwrap();
-    assert_eq!(first.as_ptr(), pointer.wrapping_add(7));
+    let first = text.get(MIDDLE.start..).unwrap();
+    let second = text.get(..MIDDLE.end).unwrap();
+    assert_eq!(first.as_ptr(), pointer.wrapping_add(MIDDLE.start));
     assert_eq!(second.as_ptr(), pointer);
     let clone = text.clone().into_shared();
     assert_eq!(clone.as_ptr(), pointer);
@@ -414,14 +408,104 @@ fn every_view_method_reuses_the_shared_owner() {
 fn a_view_of_a_slice_from_another_string_panics() {
     let text = MetaString::from(Arc::<str>::from(TEXT));
     let other = TEXT.to_owned();
-    let _ = text.inner.view(&other[7..]);
+    let _ = text.inner.view(&other[MIDDLE]);
+}
+
+#[test]
+#[should_panic(expected = "not part of this string")]
+fn a_view_of_a_slice_that_starts_before_the_string_panics() {
+    let text = MetaString::from(Arc::<str>::from(TEXT));
+    let view = text.get(MIDDLE).unwrap();
+    let _ = view.inner.view(&text.as_ref()[..MIDDLE.start + 1]);
+}
+
+#[test]
+#[should_panic(expected = "not part of this string")]
+fn a_view_of_a_slice_that_ends_after_the_string_panics() {
+    let text = MetaString::from(Arc::<str>::from(TEXT));
+    let view = text.get(MIDDLE).unwrap();
+    let _ = view.inner.view(&text.as_ref()[MIDDLE.end - 1..]);
+}
+
+#[test]
+#[should_panic(expected = "not part of this string")]
+fn a_view_of_an_empty_slice_from_another_string_panics() {
+    let text = MetaString::from_static(&TEXT[..20]);
+    let _ = text.inner.view(&TEXT[30..30]);
+}
+
+#[test]
+fn an_empty_string_accepts_any_empty_slice() {
+    let view = MetaString::empty().inner.view(&TEXT[3..3]);
+    assert_eq!(view.get_union_type(), UnionType::Empty);
+}
+
+#[test]
+#[should_panic(expected = "not part of this string")]
+fn an_empty_string_rejects_a_non_empty_slice() {
+    let _ = MetaString::empty().inner.view(&TEXT[..1]);
+}
+
+#[test]
+fn nested_views_compose_their_ranges() {
+    // Byte offsets: `a` is 0, `é` is 1..3, `🙂` is 3..7, and the alphabet starts at 7.
+    const INPUT: &str = "aé🙂abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    for (source, text) in variants(INPUT) {
+        // Each step hides bytes at both ends, so the composed range has a non-zero start and tail.
+        let first = text.get(1..INPUT.len() - 1).unwrap();
+        let second = first.get(2..first.len() - 2).unwrap();
+        let third = second.get(4..second.len() - 4).unwrap();
+        let expected = &INPUT[7..INPUT.len() - 7];
+        assert_eq!(third, expected, "{source:?} source");
+
+        // A view of an owned string is a copy, and later views point into that copy.
+        if source != Source::Owned {
+            assert_eq!(first.as_ptr(), text.as_ptr().wrapping_add(1), "{source:?} source");
+        }
+        assert_eq!(third.as_ptr(), first.as_ptr().wrapping_add(6), "{source:?} source");
+
+        drop((text, first, second));
+        assert_eq!(third, expected, "{source:?} source");
+    }
+}
+
+/// Returns a shared string of `len` NUL bytes.
+///
+/// The allocator maps zeroed pages only when they are used, so a large string costs little memory.
+fn zeroed_shared(len: usize) -> Arc<str> {
+    // SAFETY: Zeroed bytes are initialized.
+    let bytes: Arc<[u8]> = unsafe { Arc::<[u8]>::new_zeroed_slice(len).assume_init() };
+    // SAFETY: NUL bytes are valid UTF-8, and `str` has the same layout as `[u8]`.
+    unsafe { Arc::from_raw(Arc::into_raw(bytes) as *const str) }
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn views_past_the_range_limit_copy_only_the_selected_bytes() {
+    const LEN: usize = RANGE_MASK + 1 + 64;
+    let text = MetaString::from(zeroed_shared(LEN));
+    let owner = text.as_ptr().addr()..text.as_ptr().addr() + LEN;
+
+    // Views that hide less than the limit at each end reuse the owner.
+    for (view, start) in [(text.get(..).unwrap(), 0), (text.get(1..).unwrap(), 1)] {
+        assert_eq!(view.inner.get_union_type(), UnionType::Shared);
+        assert_eq!(view.as_ptr().addr(), owner.start + start);
+    }
+
+    // Views that hide more than the limit at one end are copies of the selected bytes.
+    for view in [text.get(LEN - 64..).unwrap(), text.get(..64).unwrap()] {
+        assert_eq!(view.inner.get_union_type(), UnionType::Shared);
+        assert!(!owner.contains(&view.as_ptr().addr()));
+        assert_eq!(view.len(), 64);
+        assert!(view.bytes().all(|byte| byte == 0));
+    }
 }
 
 #[test]
 fn views_have_the_value_semantics_of_the_visible_text() {
     for (source, text) in variants(TEXT) {
-        let view = text.get(7..TEXT.len() - 7).unwrap();
-        let expected = &TEXT[7..TEXT.len() - 7];
+        let view = text.get(MIDDLE).unwrap();
+        let expected = &TEXT[MIDDLE];
         assert_eq!(view, MetaString::from(expected), "{source:?} source");
         assert_eq!(
             view.cmp(&MetaString::from(expected)),
@@ -440,8 +524,8 @@ fn views_have_the_value_semantics_of_the_visible_text() {
 #[test]
 fn views_serialize_only_the_visible_text() {
     for (source, text) in variants(TEXT) {
-        let view = text.get(7..TEXT.len() - 7).unwrap();
-        let expected = &TEXT[7..TEXT.len() - 7];
+        let view = text.get(MIDDLE).unwrap();
+        let expected = &TEXT[MIDDLE];
         assert_eq!(
             serde_json::to_string(&view).unwrap(),
             serde_json::to_string(expected).unwrap()
@@ -462,7 +546,6 @@ fn views_serialize_only_the_visible_text() {
 /// nesting depth.
 #[derive(Clone, Debug)]
 enum Subslice {
-    Full,
     Between(Index, Index),
     /// Removes up to this many characters from the front and the back, which keeps most nested views long.
     Trim(u8, u8),
@@ -477,7 +560,6 @@ impl Subslice {
             .collect::<Vec<_>>();
         let chars = boundaries.len() - 1;
         match self {
-            Self::Full => 0..s.len(),
             Self::Between(a, b) => {
                 let (a, b) = (*a.get(&boundaries), *b.get(&boundaries));
                 a.min(b)..a.max(b)
@@ -563,7 +645,6 @@ fn arb_text() -> impl Strategy<Value = String> {
 
 fn arb_subslice() -> impl Strategy<Value = Subslice> {
     prop_oneof![
-        1 => Just(Subslice::Full),
         4 => (any::<Index>(), any::<Index>()).prop_map(|(a, b)| Subslice::Between(a, b)),
         4 => (0..=3u8, 0..=3u8).prop_map(|(front, back)| Subslice::Trim(front, back)),
     ]
@@ -572,6 +653,7 @@ fn arb_subslice() -> impl Strategy<Value = Subslice> {
 /// Generates a range field value, mostly within the packed limit, and sometimes past it.
 fn arb_range_field() -> impl Strategy<Value = usize> {
     prop_oneof![
+        1 => Just(0),
         8 => 1..=RANGE_MASK,
         1 => Just(RANGE_MASK),
         1 => RANGE_MASK + 1..=usize::MAX,
@@ -647,18 +729,19 @@ proptest! {
     }
 
     #[test]
+    // This test checks only integer arithmetic, and 10,000 cases are slow under Miri.
     #[cfg_attr(miri, ignore)]
-    fn property_test_packed_range_holds_any_offset_and_length_within_the_limit(
+    fn property_test_packed_range_holds_any_start_and_tail_within_the_limit(
         tag in prop_oneof![Just(Tag::Shared), Just(Tag::InternedFixedSize), Just(Tag::InternedGenericMap)],
-        start in prop_oneof![1 => Just(0), 8 => arb_range_field()],
-        len in arb_range_field(),
+        start in arb_range_field(),
+        tail in arb_range_field(),
     ) {
         let full = TaggedRange::full(tag);
-        let range = full.with_range(start, len);
-        prop_assert_eq!(range.is_some(), start <= RANGE_MASK && len <= RANGE_MASK);
+        let range = full.with_range(start, tail);
+        prop_assert_eq!(range.is_some(), start <= RANGE_MASK && tail <= RANGE_MASK);
         if let Some(range) = range {
             prop_assert_eq!(range.start(), start);
-            prop_assert_eq!(range.len(), len);
+            prop_assert_eq!(range.tail(), tail);
             prop_assert_eq!(range.tag(), full.tag());
         }
     }

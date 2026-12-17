@@ -1,28 +1,25 @@
-use std::{mem, slice::SliceIndex, sync::Arc};
+use std::{slice::SliceIndex, sync::Arc};
 
-use super::{Inner, MetaString, StringPattern, Tag, UnionType, UNION_TYPE_TAG_VALUE_SHARED};
+use super::{Inner, MetaString, StringPattern, Tag, UnionType, TAG_SHIFT};
 
-// The tag is the most significant byte of the word. See `get_scaled_union_tag`.
-const TAG_SHIFT: u32 = usize::BITS - u8::BITS;
 const TAG_MASK: usize = usize::MAX << TAG_SHIFT;
-// The start and length fields split the remaining bits equally.
+// The start and tail fields split the remaining bits equally.
 const RANGE_BITS: u32 = TAG_SHIFT / 2;
 const RANGE_MASK: usize = (1 << RANGE_BITS) - 1;
 
 const START_FIELD: usize = RANGE_MASK;
-const LEN_FIELD: usize = RANGE_MASK << RANGE_BITS;
+const TAIL_FIELD: usize = RANGE_MASK << RANGE_BITS;
 
-// The start field, the length field, and the tag byte cover the whole word, with no overlap.
-const _: () = assert!(START_FIELD & LEN_FIELD == 0);
-const _: () = assert!(LEN_FIELD & TAG_MASK == 0);
-const _: () = assert!(START_FIELD | LEN_FIELD | TAG_MASK == usize::MAX);
-// The tag that `TaggedRange` reads is the byte that the discriminant reads.
-const _: () = assert!(Tag::Shared as usize >> TAG_SHIFT == UNION_TYPE_TAG_VALUE_SHARED as usize);
+// The start field, the tail field, and the tag byte cover the whole word, with no overlap.
+const _: () = assert!(START_FIELD & TAIL_FIELD == 0);
+const _: () = assert!(TAIL_FIELD & TAG_MASK == 0);
+const _: () = assert!(START_FIELD | TAIL_FIELD | TAG_MASK == usize::MAX);
 
-/// The original tag and a range within the original owner, in one machine word.
+/// The original tag and the part of the original owner that a view shows, in one machine word.
 ///
-/// A zero range means the entire owner. Empty views use `Inner::empty` instead. The owner pointers and their
-/// metadata stay unchanged, so cloning and dropping always operate on the original allocation or interner entry.
+/// The range stores how many bytes the view hides at the start and at the end of the owner, so a zero range shows the
+/// entire owner. The owner pointers and their metadata stay unchanged, so cloning and dropping always operate on the
+/// original allocation or interner entry.
 #[derive(Clone, Copy)]
 pub(super) struct TaggedRange(usize);
 
@@ -35,32 +32,31 @@ impl TaggedRange {
         (self.0 >> TAG_SHIFT) as u8
     }
 
+    /// Returns the number of bytes hidden at the start of the owner.
     fn start(self) -> usize {
         self.0 & START_FIELD
     }
 
-    fn len(self) -> usize {
-        (self.0 & LEN_FIELD) >> RANGE_BITS
+    /// Returns the number of bytes hidden at the end of the owner.
+    fn tail(self) -> usize {
+        (self.0 & TAIL_FIELD) >> RANGE_BITS
     }
 
-    fn with_range(self, start: usize, len: usize) -> Option<Self> {
-        if start > RANGE_MASK || len > RANGE_MASK {
+    fn with_range(self, start: usize, tail: usize) -> Option<Self> {
+        if start > RANGE_MASK || tail > RANGE_MASK {
             return None;
         }
 
-        Some(Self((self.0 & TAG_MASK) | (len << RANGE_BITS) | start))
+        Some(Self((self.0 & TAG_MASK) | (tail << RANGE_BITS) | start))
     }
 
     #[inline]
     pub(super) fn as_str(self, owner: &str) -> &str {
-        if self.0 & !TAG_MASK == 0 {
-            return owner;
-        }
-
-        let start = self.start();
-        // SAFETY: Only `Inner::view` creates partial ranges, from valid slices of this owner. Both fields are
-        // bounded to 28 bits, so their sum cannot overflow on a supported platform.
-        unsafe { owner.get_unchecked(start..start + self.len()) }
+        let (start, end) = (self.start(), owner.len() - self.tail());
+        debug_assert!(owner.is_char_boundary(start) && owner.is_char_boundary(end));
+        // SAFETY: Only `Inner::view` makes a partial range, from a valid slice of this owner. So the range is in bounds
+        // and on character boundaries.
+        unsafe { owner.get_unchecked(start..end) }
     }
 }
 
@@ -82,8 +78,17 @@ impl Inner {
     /// # Panics
     ///
     /// Panics if `value` isn't a slice of `self.as_str()`. Only `MetaString` calls this function, with slices of its
-    /// own text, so a foreign slice is a bug.
+    /// own text, so a foreign slice is a bug. An empty string has no storage, so it accepts any empty slice.
     fn view(&self, value: &str) -> Self {
+        let kind = self.get_union_type();
+        if kind == UnionType::Empty {
+            assert!(
+                value.is_empty(),
+                "`Inner::view` received a slice that is not part of this string"
+            );
+            return Self::empty();
+        }
+
         let owner = self.as_str();
         // A slice that starts before the owner wraps to a huge offset, which fails the bounds check below.
         let start = value.as_ptr().addr().wrapping_sub(owner.as_ptr().addr());
@@ -97,7 +102,6 @@ impl Inner {
             return Self::empty();
         }
 
-        let kind = self.get_union_type();
         if kind == UnionType::Static {
             // SAFETY: The discriminant selects the static variant.
             let owner: &'static str = unsafe { self.static_.value };
@@ -112,22 +116,17 @@ impl Inner {
             return Self::shared(Arc::from(value));
         }
 
-        // A clone keeps the current range. This also keeps a view of an owner larger than the range limit shared,
-        // because the full range of such an owner can't be packed.
-        if value.len() == owner.len() {
-            return self.clone();
-        }
-
+        let tail = owner.len() - start - value.len();
         let mut result = self.clone();
         let range = result
             .range_mut()
             .expect("only shared and interned strings reach this point");
-        match range.with_range(range.start() + start, value.len()) {
+        match range.with_range(range.start() + start, range.tail() + tail) {
             Some(composed) => {
                 *range = composed;
                 result
             }
-            // Keep the full string size domain. Only the compact, allocation-free view has a range limit.
+            // The range doesn't fit in the packed fields, so copy the selected bytes.
             None => Self::shared(Arc::from(value)),
         }
     }
@@ -147,8 +146,8 @@ impl MetaString {
     /// original allocation.
     pub fn make_shared(&mut self) {
         if self.inner.get_union_type().is_owned() {
-            let owned = mem::replace(&mut self.inner, Inner::empty()).into_owned();
-            self.inner = Inner::try_inlined(&owned).unwrap_or_else(|| Inner::shared(Arc::from(owned)));
+            // A view of the whole text stores what this method promises: an inlined or shared copy.
+            self.inner = self.inner.view(self.inner.as_str());
         }
     }
 
@@ -166,8 +165,9 @@ impl MetaString {
     /// forms are supported, including inclusive and open bounds.
     ///
     /// Static strings are sliced directly. Other short results are inlined. Shared and interned strings retain
-    /// their original owner and store an absolute offset and length, each smaller than 256 MiB. If either field
-    /// exceeds that limit, or the source is owned, only the selected bytes are copied into an `Arc<str>`.
+    /// their original owner and store how many bytes the view hides at each end of it, each count smaller than
+    /// 256 MiB. If either count exceeds that limit, or the source is owned, only the selected bytes are copied into an
+    /// `Arc<str>`.
     /// Call [`Self::make_shared`] first to share an owned source across multiple views.
     ///
     /// A view can outlive this string, but it retains the entire backing allocation or interned entry. A retained
