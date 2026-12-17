@@ -313,7 +313,7 @@
 <a href=#313 id=313 data-nosnippet>313</a>}
 <a href=#314 id=314 data-nosnippet>314</a>
 <a href=#315 id=315 data-nosnippet>315</a><span class="doccomment">/// Counts the data points of a metric, whatever its type.
-<a href=#316 id=316 data-nosnippet>316</a></span><span class="kw">fn </span>count_data_points(metric: <span class="kw-2">&amp;</span>Metric) -&gt; usize {
+<a href=#316 id=316 data-nosnippet>316</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>count_data_points(metric: <span class="kw-2">&amp;</span>Metric) -&gt; usize {
 <a href=#317 id=317 data-nosnippet>317</a>    <span class="kw">match </span><span class="kw-2">&amp;</span>metric.data {
 <a href=#318 id=318 data-nosnippet>318</a>        <span class="prelude-val">Some</span>(MetricData::Gauge(gauge)) =&gt; gauge.data_points.len(),
 <a href=#319 id=319 data-nosnippet>319</a>        <span class="prelude-val">Some</span>(MetricData::Sum(sum)) =&gt; sum.data_points.len(),
