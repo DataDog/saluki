@@ -307,15 +307,16 @@ pub(crate) fn attribute_string_bytes(value: &AttributeValue) -> usize {
 
 /// Decodes the string table array (field 1 of the tracer payload).
 ///
-/// As in the trace-agent, each entry takes its own index, and duplicates do too. The empty string takes no
-/// index, because index 0 already holds it.
+/// Each entry is a streaming string, so a duplicate entry is an error. As in the trace-agent, a leading empty string
+/// takes no index, because index 0 already holds it. An empty string at any other position is a duplicate.
 fn decode_string_table(r: &mut &[u8], strings: &mut StringTable) -> Result<(), DecodeError> {
     let num_strings = read::v0_read_dictionary_len(r, "string table")?;
-    for _ in 0..num_strings {
+    for position in 0..num_strings {
         let raw = read::read_str_bytes(r, "string table entry")?;
-        if !raw.is_empty() {
-            strings.add_unchecked(raw);
+        if position == 0 && raw.is_empty() {
+            continue;
         }
+        strings.add_streaming(raw)?;
     }
     Ok(())
 }

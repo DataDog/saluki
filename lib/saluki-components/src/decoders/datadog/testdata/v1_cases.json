@@ -51,104 +51,8 @@
    }
   },
   {
-   "name": "table_duplicates_each_take_an_index",
+   "name": "table_duplicate_entry_rejected",
    "body_b64": "ggGToWGhYaFiC5GCBsQQAQIDBAUGBwgJCgsMDQ4PEASRhAEDAgIDskdFVCAvY2hlY2tvdXQvY2FydATPAAAAAAAAAAc=",
-   "format": "msgpack",
-   "expected": {
-    "payload": {
-     "app_version": "",
-     "attributes": {},
-     "chunks": [
-      {
-       "attributes": {},
-       "dropped_trace": false,
-       "origin": "",
-       "priority": 0,
-       "sampling_mechanism": 0,
-       "spans": [
-        {
-         "attributes": {},
-         "component": "",
-         "duration": 0,
-         "env": "",
-         "error": false,
-         "events": [],
-         "kind": 0,
-         "links": [],
-         "name": "a",
-         "parent_id": 0,
-         "resource": "GET /checkout/cart",
-         "service": "b",
-         "span_id": 7,
-         "start": 0,
-         "type": "",
-         "version": ""
-        }
-       ],
-       "trace_id": "0102030405060708090a0b0c0d0e0f10"
-      }
-     ],
-     "container_id": "",
-     "env": "",
-     "hostname": "",
-     "language_name": "",
-     "language_version": "",
-     "runtime_id": "",
-     "tracer_version": ""
-    }
-   }
-  },
-  {
-   "name": "table_empty_entries_take_no_index",
-   "body_b64": "ggGUoKFhoKFiC5GCBsQQAQIDBAUGBwgJCgsMDQ4PEASRhAECAgEDskdFVCAvY2hlY2tvdXQvY2FydATPAAAAAAAAAAc=",
-   "format": "msgpack",
-   "expected": {
-    "payload": {
-     "app_version": "",
-     "attributes": {},
-     "chunks": [
-      {
-       "attributes": {},
-       "dropped_trace": false,
-       "origin": "",
-       "priority": 0,
-       "sampling_mechanism": 0,
-       "spans": [
-        {
-         "attributes": {},
-         "component": "",
-         "duration": 0,
-         "env": "",
-         "error": false,
-         "events": [],
-         "kind": 0,
-         "links": [],
-         "name": "a",
-         "parent_id": 0,
-         "resource": "GET /checkout/cart",
-         "service": "b",
-         "span_id": 7,
-         "start": 0,
-         "type": "",
-         "version": ""
-        }
-       ],
-       "trace_id": "0102030405060708090a0b0c0d0e0f10"
-      }
-     ],
-     "container_id": "",
-     "env": "",
-     "hostname": "",
-     "language_name": "",
-     "language_version": "",
-     "runtime_id": "",
-     "tracer_version": ""
-    }
-   }
-  },
-  {
-   "name": "table_out_of_range_ref",
-   "body_b64": "ggGToWGhYaFiC5GCBsQQAQIDBAUGBwgJCgsMDQ4PEASRhAEEAgEDskdFVCAvY2hlY2tvdXQvY2FydATPAAAAAAAAAAc=",
    "format": "msgpack",
    "expected": {
     "error": {
@@ -158,206 +62,63 @@
    }
   },
   {
-   "name": "literal_after_table_duplicates_takes_the_last",
-   "body_b64": "ggGToWGhYaFiC5GCBsQQAQIDBAUGBwgJCgsMDQ4PEASShAGhYQICA7JHRVQgL2NoZWNrb3V0L2NhcnQEzwAAAAAAAAAHhAGhYwIEA7JHRVQgL2NoZWNrb3V0L2NhcnQEzwAAAAAAAAAI",
+   "name": "table_empty_entry_after_the_first_rejected",
+   "body_b64": "ggGUoKFhoKFiC5GCBsQQAQIDBAUGBwgJCgsMDQ4PEASRhAECAgEDskdFVCAvY2hlY2tvdXQvY2FydATPAAAAAAAAAAc=",
    "format": "msgpack",
    "expected": {
-    "payload": {
-     "app_version": "",
-     "attributes": {},
-     "chunks": [
-      {
-       "attributes": {},
-       "dropped_trace": false,
-       "origin": "",
-       "priority": 0,
-       "sampling_mechanism": 0,
-       "spans": [
-        {
-         "attributes": {},
-         "component": "",
-         "duration": 0,
-         "env": "",
-         "error": false,
-         "events": [],
-         "kind": 0,
-         "links": [],
-         "name": "a",
-         "parent_id": 0,
-         "resource": "GET /checkout/cart",
-         "service": "a",
-         "span_id": 7,
-         "start": 0,
-         "type": "",
-         "version": ""
-        },
-        {
-         "attributes": {},
-         "component": "",
-         "duration": 0,
-         "env": "",
-         "error": false,
-         "events": [],
-         "kind": 0,
-         "links": [],
-         "name": "GET /checkout/cart",
-         "parent_id": 0,
-         "resource": "GET /checkout/cart",
-         "service": "c",
-         "span_id": 8,
-         "start": 0,
-         "type": "",
-         "version": ""
-        }
-       ],
-       "trace_id": "0102030405060708090a0b0c0d0e0f10"
-      }
-     ],
-     "container_id": "",
-     "env": "",
-     "hostname": "",
-     "language_name": "",
-     "language_version": "",
-     "runtime_id": "",
-     "tracer_version": ""
+    "error": {
+     "tag": "decoding-error",
+     "reason": "decoding_error"
     }
    }
   },
   {
-   "name": "repeated_literal_takes_no_index",
+   "name": "table_out_of_range_ref",
+   "body_b64": "ggGToWGhY6FiC5GCBsQQAQIDBAUGBwgJCgsMDQ4PEASRhAEEAgEDskdFVCAvY2hlY2tvdXQvY2FydATPAAAAAAAAAAc=",
+   "format": "msgpack",
+   "expected": {
+    "error": {
+     "tag": "decoding-error",
+     "reason": "decoding_error"
+    }
+   }
+  },
+  {
+   "name": "literal_of_a_table_entry_rejected",
+   "body_b64": "ggGToXihYaFiC5GCBsQQAQIDBAUGBwgJCgsMDQ4PEASShAGhYQICA7JHRVQgL2NoZWNrb3V0L2NhcnQEzwAAAAAAAAAHhAGhYwIEA7JHRVQgL2NoZWNrb3V0L2NhcnQEzwAAAAAAAAAI",
+   "format": "msgpack",
+   "expected": {
+    "error": {
+     "tag": "decoding-error",
+     "reason": "decoding_error"
+    }
+   }
+  },
+  {
+   "name": "repeated_literal_rejected",
    "body_b64": "gQuRggbEEAECAwQFBgcICQoLDA0ODxAEkoQBoWECoWEDskdFVCAvY2hlY2tvdXQvY2FydATPAAAAAAAAAAeEAaFiAgIDskdFVCAvY2hlY2tvdXQvY2FydATPAAAAAAAAAAg=",
    "format": "msgpack",
    "expected": {
-    "payload": {
-     "app_version": "",
-     "attributes": {},
-     "chunks": [
-      {
-       "attributes": {},
-       "dropped_trace": false,
-       "origin": "",
-       "priority": 0,
-       "sampling_mechanism": 0,
-       "spans": [
-        {
-         "attributes": {},
-         "component": "",
-         "duration": 0,
-         "env": "",
-         "error": false,
-         "events": [],
-         "kind": 0,
-         "links": [],
-         "name": "a",
-         "parent_id": 0,
-         "resource": "GET /checkout/cart",
-         "service": "a",
-         "span_id": 7,
-         "start": 0,
-         "type": "",
-         "version": ""
-        },
-        {
-         "attributes": {},
-         "component": "",
-         "duration": 0,
-         "env": "",
-         "error": false,
-         "events": [],
-         "kind": 0,
-         "links": [],
-         "name": "GET /checkout/cart",
-         "parent_id": 0,
-         "resource": "GET /checkout/cart",
-         "service": "b",
-         "span_id": 8,
-         "start": 0,
-         "type": "",
-         "version": ""
-        }
-       ],
-       "trace_id": "0102030405060708090a0b0c0d0e0f10"
-      }
-     ],
-     "container_id": "",
-     "env": "",
-     "hostname": "",
-     "language_name": "",
-     "language_version": "",
-     "runtime_id": "",
-     "tracer_version": ""
+    "error": {
+     "tag": "decoding-error",
+     "reason": "decoding_error"
     }
    }
   },
   {
-   "name": "empty_literal_takes_no_index",
+   "name": "empty_literal_rejected",
    "body_b64": "gQuRggbEEAECAwQFBgcICQoLDA0ODxAEkoQBoAKhYgOyR0VUIC9jaGVja291dC9jYXJ0BM8AAAAAAAAAB4QBAQIBA7JHRVQgL2NoZWNrb3V0L2NhcnQEzwAAAAAAAAAI",
    "format": "msgpack",
    "expected": {
-    "payload": {
-     "app_version": "",
-     "attributes": {},
-     "chunks": [
-      {
-       "attributes": {},
-       "dropped_trace": false,
-       "origin": "",
-       "priority": 0,
-       "sampling_mechanism": 0,
-       "spans": [
-        {
-         "attributes": {},
-         "component": "",
-         "duration": 0,
-         "env": "",
-         "error": false,
-         "events": [],
-         "kind": 0,
-         "links": [],
-         "name": "b",
-         "parent_id": 0,
-         "resource": "GET /checkout/cart",
-         "service": "",
-         "span_id": 7,
-         "start": 0,
-         "type": "",
-         "version": ""
-        },
-        {
-         "attributes": {},
-         "component": "",
-         "duration": 0,
-         "env": "",
-         "error": false,
-         "events": [],
-         "kind": 0,
-         "links": [],
-         "name": "b",
-         "parent_id": 0,
-         "resource": "GET /checkout/cart",
-         "service": "b",
-         "span_id": 8,
-         "start": 0,
-         "type": "",
-         "version": ""
-        }
-       ],
-       "trace_id": "0102030405060708090a0b0c0d0e0f10"
-      }
-     ],
-     "container_id": "",
-     "env": "",
-     "hostname": "",
-     "language_name": "",
-     "language_version": "",
-     "runtime_id": "",
-     "tracer_version": ""
+    "error": {
+     "tag": "decoding-error",
+     "reason": "decoding_error"
     }
    }
   },
   {
    "name": "invalid_utf8_literals_are_distinct",
-   "body_b64": "gQuRggbEEAECAwQFBgcICQoLDA0ODxAEkoQBomH/AqJh/gOyR0VUIC9jaGVja291dC9jYXJ0BM8AAAAAAAAAB4QBoWICAwOyR0VUIC9jaGVja291dC9jYXJ0BM8AAAAAAAAACA==",
+   "body_b64": "gQuRggbEEAECAwQFBgcICQoLDA0ODxAEkoQBomH/AqJh/gOyR0VUIC9jaGVja291dC9jYXJ0BM8AAAAAAAAAB4QBoWICAwMDBM8AAAAAAAAACA==",
    "format": "msgpack",
    "expected": {
     "payload": {
@@ -422,68 +183,13 @@
    }
   },
   {
-   "name": "invalid_utf8_literal_repeated",
+   "name": "invalid_utf8_literal_repeated_rejected",
    "body_b64": "gQuRggbEEAECAwQFBgcICQoLDA0ODxAEkoQBomH/AqJh/wOyR0VUIC9jaGVja291dC9jYXJ0BM8AAAAAAAAAB4QBoWICAgOyR0VUIC9jaGVja291dC9jYXJ0BM8AAAAAAAAACA==",
    "format": "msgpack",
    "expected": {
-    "payload": {
-     "app_version": "",
-     "attributes": {},
-     "chunks": [
-      {
-       "attributes": {},
-       "dropped_trace": false,
-       "origin": "",
-       "priority": 0,
-       "sampling_mechanism": 0,
-       "spans": [
-        {
-         "attributes": {},
-         "component": "",
-         "duration": 0,
-         "env": "",
-         "error": false,
-         "events": [],
-         "kind": 0,
-         "links": [],
-         "name": "a�",
-         "parent_id": 0,
-         "resource": "GET /checkout/cart",
-         "service": "a�",
-         "span_id": 7,
-         "start": 0,
-         "type": "",
-         "version": ""
-        },
-        {
-         "attributes": {},
-         "component": "",
-         "duration": 0,
-         "env": "",
-         "error": false,
-         "events": [],
-         "kind": 0,
-         "links": [],
-         "name": "GET /checkout/cart",
-         "parent_id": 0,
-         "resource": "GET /checkout/cart",
-         "service": "b",
-         "span_id": 8,
-         "start": 0,
-         "type": "",
-         "version": ""
-        }
-       ],
-       "trace_id": "0102030405060708090a0b0c0d0e0f10"
-      }
-     ],
-     "container_id": "",
-     "env": "",
-     "hostname": "",
-     "language_name": "",
-     "language_version": "",
-     "runtime_id": "",
-     "tracer_version": ""
+    "error": {
+     "tag": "decoding-error",
+     "reason": "decoding_error"
     }
    }
   },
