@@ -7,30 +7,37 @@
 //!
 //! Status codes, in the order a request can meet them:
 //!
-//! | Condition                                        | Status                    |
-//! |--------------------------------------------------|---------------------------|
-//! | A MessagePack body sent to `/v0.2/traces`        | 415                       |
-//! | `Sec-Fetch-Site: cross-site`                     | 403                       |
-//! | `receiver_timeout` elapses waiting for a decoder | 429, no body              |
-//! | `decoder_timeout` elapses waiting for a decoder  | 200, or 429 when opted in |
-//! | `Content-Length` over `max_request_bytes`        | 413                       |
-//! | Body reaches `max_request_bytes`                 | 413                       |
-//! | `receiver_timeout` elapses reading the body      | 408                       |
-//! | The body ends early                              | 400 `unexpected-eof`      |
-//! | The payload doesn't decode                       | 400                       |
-//! | Accepted                                         | 200                       |
+//! | Condition                                                            | Status                    |
+//! |----------------------------------------------------------------------|---------------------------|
+//! | A MessagePack body sent to `/v0.1/spans`, `/spans` or `/v0.2/traces` | 415                       |
+//! | `Sec-Fetch-Site: cross-site`                                         | 403                       |
+//! | `receiver_timeout` elapses waiting for a decoder                     | 429, no body              |
+//! | `decoder_timeout` elapses waiting for a decoder                      | 200, or 429 when opted in |
+//! | `Content-Length` over `max_request_bytes`                            | 413                       |
+//! | Body reaches `max_request_bytes`                                     | 413                       |
+//! | `receiver_timeout` elapses reading the body                          | 408                       |
+//! | The body ends early, or ends before its JSON value does              | 400 `unexpected-eof`      |
+//! | The payload doesn't decode                                           | 400                       |
+//! | Accepted                                                             | 200                       |
 //!
 //! A request opts in to 429 with the `429` APM feature or the `Datadog-Send-Real-Http-Status` header. Either way, the
 //! body is drained first.
 //!
 //! Accepted payloads, and those refused for want of a decoder, are answered as the trace-agent answers them: `OK` on
-//! `/v0.2/traces` and `/v0.3/traces`, and the [sampling rates by service](crate::common::traces::rates) the priority
-//! sampler publishes on the other endpoints.
+//! `/v0.1/spans`, `/spans`, `/v0.2/traces` and `/v0.3/traces`, and the
+//! [sampling rates by service](crate::common::traces::rates) the priority sampler publishes on the other endpoints.
 //!
 //! # Media types
 //!
-//! `/v1.0/traces` decodes any body as v1.0. The v0.x endpoints only decode MessagePack bodies, as the trace-agent
-//! does; [`TraceIntake::serves`] leaves every other body to the trace-agent.
+//! `/v1.0/traces` decodes any body as v1.0, and `/v0.1/spans` and `/spans` any body but MessagePack as a JSON span list,
+//! grouped into traces by trace ID. The other v0.x endpoints decode a body by its [format](super::media_type), as the
+//! trace-agent does:
+//!
+//! | `Content-Type` | Decoded as |
+//! |---|---|
+//! | `application/msgpack`, with any parameters | MessagePack |
+//! | `application/json`, `text/json`, or absent, with any parameters | JSON |
+//! | Any other media type | JSON, or else MessagePack |
 //!
 //! Each outcome but the cross-site rejection is counted in the [receiver telemetry](super::receiver_telemetry), as
 //! the trace-agent counts it.
@@ -55,11 +62,13 @@ use tokio::time::{sleep, sleep_until, Instant};
 use tracing::debug;
 
 use super::container_tags::ContainerTagsHasher;
+use super::media_type::{payload_format, PayloadFormat};
 use super::receiver_telemetry::{DropReason, ReceiverTags, ReceiverTelemetry};
 use crate::common::datadog::headers::{header_str, is_header_true, COMPUTED_STATS_HEADER};
 use crate::common::traces::normalize::{truncate_utf8_str, MAX_SERVICE_LEN};
 use crate::decoders::datadog::{
-    decode_v04_payload, decode_v1_payload, first_span, resolve_process_tags, resolve_sdk_otlp_export, DecodeError,
+    decode_v01_json, decode_v04_any, decode_v04_json, decode_v04_payload, decode_v1_payload, first_span,
+    resolve_process_tags, resolve_sdk_otlp_export, DecodeError,
 };
 use crate::transforms::{HistogramConfiguration, ServiceRates};
 
@@ -116,6 +125,8 @@ pub struct TraceIntakeConfiguration {
 /// An intake endpoint version, as the trace-agent's `Version`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum EndpointVersion {
+    /// `/v0.1/spans` and `/spans`.
+    V01,
     /// `/v0.2/traces`.
     V02,
     /// `/v0.3/traces`.
@@ -129,6 +140,7 @@ pub(super) enum EndpointVersion {
 impl EndpointVersion {
     fn as_str(self) -> &'static str {
         match self {
+            Self::V01 => "v0.1",
             Self::V02 => "v0.2",
             Self::V03 => "v0.3",
             Self::V04 => "v0.4",
@@ -138,12 +150,12 @@ impl EndpointVersion {
 
     /// Returns whether the endpoint rejects MessagePack bodies, as the trace-agent does below v0.3.
     fn rejects_msgpack(self) -> bool {
-        matches!(self, Self::V02)
+        matches!(self, Self::V01 | Self::V02)
     }
 
     /// Returns whether the endpoint answers `OK` rather than the rates, as the trace-agent does below v0.4.
     fn replies_ok(self) -> bool {
-        matches!(self, Self::V02 | Self::V03)
+        matches!(self, Self::V01 | Self::V02 | Self::V03)
     }
 }
 
@@ -151,17 +163,11 @@ impl EndpointVersion {
 /// trace-agent writes it.
 const UNSUPPORTED_MSGPACK_MESSAGE: &str = "unsupported media type: \"application/msgpack\"";
 
+/// Body of the `400 Bad Request` answer to a body that ends early, as the trace-agent writes it.
+const UNEXPECTED_EOF_MESSAGE: &str = "unexpected-eof";
+
 /// Body of the `400 Bad Request` answer to a MessagePack body that ends early, the trace-agent's message.
 const MSGP_SHORT_BYTES_MESSAGE: &str = "msgp: too few bytes left to read object";
-
-/// Returns whether a request's body is MessagePack, as the trace-agent reads `Content-Type`.
-///
-/// Only a bare `application/msgpack`, in any case and with surrounding whitespace, counts. Go also reads one with
-/// parameters as MessagePack, if they parse; such a request isn't served natively, so the trace-agent still answers it
-/// as Go does.
-fn is_msgpack(headers: &HeaderMap) -> bool {
-    header_str(headers, &CONTENT_TYPE).is_some_and(|value| value.trim().eq_ignore_ascii_case("application/msgpack"))
-}
 
 /// Handles trace intake requests, and hands their traces to the source.
 #[derive(Clone)]
@@ -190,17 +196,6 @@ impl TraceIntake {
         Arc::clone(&self.telemetry)
     }
 
-    /// Returns whether the intake serves a request to the endpoint of `version`, rather than the trace-agent.
-    ///
-    /// shortcut: the v0.x endpoints only serve MessagePack bodies, and leave JSON and every other media type to the
-    /// trace-agent behind the relay, since there is no native JSON decoder yet. Serve JSON once it exists (APMSP-4289).
-    pub(super) fn serves(&self, version: EndpointVersion, headers: &HeaderMap) -> bool {
-        match version {
-            EndpointVersion::V10 => true,
-            EndpointVersion::V02 | EndpointVersion::V03 | EndpointVersion::V04 => is_msgpack(headers),
-        }
-    }
-
     /// Handles a trace payload sent to the endpoint of `version`.
     pub(super) async fn handle(
         &self, version: EndpointVersion, request: AxumRequest, container_tags: &ContainerTagsHasher,
@@ -210,7 +205,8 @@ impl TraceIntake {
         let (parts, body) = request.into_parts();
         let headers = &parts.headers;
 
-        if version.rejects_msgpack() && is_msgpack(headers) {
+        let format = payload_format(headers);
+        if version.rejects_msgpack() && format == PayloadFormat::MessagePack {
             debug!(
                 version = version.as_str(),
                 "Rejecting a MessagePack payload sent to an endpoint that does not accept MessagePack."
@@ -258,10 +254,14 @@ impl TraceIntake {
         };
         let body_len = body.len();
 
-        let decoded = match version {
-            EndpointVersion::V10 => decode_v1_payload(&body),
-            // `/v0.2/traces` never gets here: its MessagePack bodies are rejected above.
-            EndpointVersion::V02 | EndpointVersion::V03 | EndpointVersion::V04 => decode_v04_payload(&body),
+        let decoded = match (version, format) {
+            (EndpointVersion::V10, _) => decode_v1_payload(&body),
+            // As in the trace-agent, a v0.1 body is decoded as JSON whatever the media type.
+            (EndpointVersion::V01, _) => decode_v01_json(&body),
+            // `/v0.2/traces` never gets here with MessagePack: it is rejected above.
+            (_, PayloadFormat::MessagePack) => decode_v04_payload(&body),
+            (_, PayloadFormat::Json) => decode_v04_json(&body),
+            (_, PayloadFormat::Unknown) => decode_v04_any(&body),
         };
         // The decoded traces own their data, so the body is released before they wait for the pipeline, as the
         // trace-agent releases its buffer before sending the payload on.
@@ -270,9 +270,11 @@ impl TraceIntake {
             Ok(decoded) => decoded,
             Err(error) => {
                 debug!(%error, ?version, "Cannot decode traces payload.");
-                // Short input is counted apart, and answered with its own message.
+                // Short MessagePack input and a JSON body that ends early are counted apart, and answered with their
+                // own messages.
                 let (reason, message) = match error {
                     DecodeError::ShortBytes { .. } => (DropReason::MsgpShortBytes, MSGP_SHORT_BYTES_MESSAGE.into()),
+                    DecodeError::UnexpectedEof => (DropReason::UnexpectedEof, UNEXPECTED_EOF_MESSAGE.into()),
                     error => (DropReason::DecodingError, error.to_string()),
                 };
                 self.record_rejection(version, headers, connection, start, reason);
@@ -536,7 +538,7 @@ impl IntoResponse for BodyError {
     fn into_response(self) -> Response {
         match self {
             Self::TooLarge => http_error(StatusCode::PAYLOAD_TOO_LARGE, "payload-too-large"),
-            Self::UnexpectedEof => http_error(StatusCode::BAD_REQUEST, "unexpected-eof"),
+            Self::UnexpectedEof => http_error(StatusCode::BAD_REQUEST, UNEXPECTED_EOF_MESSAGE),
             Self::Timeout => http_error(StatusCode::REQUEST_TIMEOUT, "timeout"),
         }
     }
@@ -607,6 +609,7 @@ mod tests {
     use http::Request;
     use rmp::encode;
     use saluki_core::data_model::event::metric::MetricValues;
+    use saluki_core::data_model::event::trace::AttributeValueExt as _;
     use saluki_core::data_model::origin::OriginTagCardinality;
     use saluki_core::data_model::origin::RawOrigin;
     use saluki_core::data_model::tags::{SharedTagSet, Tag, TagSet};
@@ -726,39 +729,110 @@ mod tests {
 
     const MSGPACK: (&str, &str) = ("Content-Type", "application/msgpack");
 
-    #[test]
-    fn the_v0_endpoints_only_serve_msgpack_bodies() {
-        let (intake, _traces) = intake(config());
-        let content_type = |value: Option<&str>| {
-            let mut headers = HeaderMap::new();
-            if let Some(value) = value {
-                headers.insert(CONTENT_TYPE, HeaderValue::from_str(value).unwrap());
-            }
-            headers
-        };
-        let msgpack = ["application/msgpack", "Application/MsgPack", " application/msgpack "];
-        let other = [
-            None,
-            Some(""),
-            Some("application/json"),
-            Some("text/json"),
-            Some("application/octet-stream"),
-            // Go reads these as MessagePack too; they are left to the trace-agent, which answers them as Go does.
-            Some("application/msgpack; charset=utf-8"),
-        ];
+    /// A test trace, as Go's `json.Marshal` writes it.
+    const GO_TEST_TRACES_JSON: &str = r#"[[{"service":"fennel_IS amazing!","name":"something &&<@# that should be a metric!","resource":"NOT touched because it is going to be hashed","trace_id":42,"span_id":52,"parent_id":42,"start":9223372036854775807,"duration":9223372036854775807,"error":0,"meta":{"http.host":"192.168.0.1"},"metrics":{"http.monitor":41.99},"type":"web","span_links":[{"trace_id":42,"trace_id_high":32,"span_id":52,"attributes":{"a1":"v1","a2":"v2"},"tracestate":"dd=s:2;o:rum,congo=baz123","flags":2147483649}]}]]"#;
+
+    #[tokio::test]
+    async fn json_payloads_are_decoded_on_every_v0_endpoint() {
         for version in [EndpointVersion::V02, EndpointVersion::V03, EndpointVersion::V04] {
-            for value in msgpack {
-                assert!(
-                    intake.serves(version, &content_type(Some(value))),
-                    "{version:?} {value:?}"
+            for content_type in [None, Some(""), Some("application/json"), Some("text/json")] {
+                let (intake, mut traces) = intake(config());
+                let headers: Vec<_> = content_type.map(|value| ("Content-Type", value)).into_iter().collect();
+                let request = sized_request(&headers, GO_TEST_TRACES_JSON.as_bytes().to_vec());
+                let (status, _, _) = send_to(&intake, version, request).await;
+                assert_eq!(status, StatusCode::OK, "{version:?} {content_type:?}");
+
+                let traces = traces.try_recv().unwrap();
+                assert_eq!(traces.len(), 1);
+                let trace = &traces[0];
+                assert_eq!((trace.trace_id_high, trace.trace_id_low), (0, 42));
+                let span = &trace.spans()[0];
+                assert_eq!(span.span_id(), 52);
+                assert_eq!(span.service(), "fennel_IS amazing!");
+                assert_eq!(span.name(), "something &&<@# that should be a metric!");
+                assert_eq!(span.resource(), "NOT touched because it is going to be hashed");
+                assert_eq!(
+                    span.attributes
+                        .get("http.host")
+                        .and_then(|value| value.as_string())
+                        .map(|value| value.as_ref()),
+                    Some("192.168.0.1")
+                );
+                assert_eq!(
+                    span.attributes.get("http.monitor").and_then(|value| value.as_float()),
+                    Some(41.99)
                 );
             }
-            for value in other {
-                assert!(!intake.serves(version, &content_type(value)), "{version:?} {value:?}");
-            }
         }
-        for value in other {
-            assert!(intake.serves(EndpointVersion::V10, &content_type(value)), "{value:?}");
+    }
+
+    #[tokio::test]
+    async fn a_body_of_another_media_type_is_decoded_as_json_or_else_as_msgpack() {
+        let (intake, mut traces) = intake(config());
+        let headers = [("Content-Type", "text/plain"), ("X-Datadog-Trace-Count", "1")];
+
+        let (status, _, _) = send_to(
+            &intake,
+            EndpointVersion::V04,
+            sized_request(&headers, GO_TEST_TRACES_JSON.as_bytes().to_vec()),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(traces.try_recv().unwrap().len(), 1);
+
+        // The MessagePack decoder gets the whole body. The trace-agent gives it only what its JSON decoder left.
+        let (status, _, _) = send_to(&intake, EndpointVersion::V04, sized_request(&headers, v04_payload(1))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(traces.try_recv().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_msgpack_content_type_with_parameters_is_msgpack() {
+        let (intake, mut traces) = intake(config());
+        let headers = [("Content-Type", "Application/MsgPack; charset=utf-8")];
+        let (status, _, _) = send_to(&intake, EndpointVersion::V04, sized_request(&headers, v04_payload(1))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(traces.try_recv().unwrap().len(), 1);
+
+        let (status, _, _) = send_to(&intake, EndpointVersion::V02, sized_request(&headers, v04_payload(1))).await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    }
+
+    // A body the JSON decoder can't decode, and one that ends early (`io.ErrUnexpectedEOF`).
+    #[tokio::test]
+    async fn json_decoding_errors_are_classified_as_http_decoding_error_does() {
+        let cases: [(&[u8], &str, &str, &str); 4] = [
+            (b"} invalid json", "error:decoding-error", "reason:decoding_error", ""),
+            (
+                br#"[[{"span_id":"52"}]]"#,
+                "error:decoding-error",
+                "reason:decoding_error",
+                "",
+            ),
+            (
+                br#"[[{"service":"a""#,
+                "error:unexpected-eof",
+                "reason:unexpected_eof",
+                "unexpected-eof\n",
+            ),
+            (b"", "error:unexpected-eof", "reason:unexpected_eof", "unexpected-eof\n"),
+        ];
+        for (body, error_tag, reason_tag, message) in cases {
+            let (intake, _traces) = intake(config());
+            let headers = [("Content-Type", "application/json"), ("X-Datadog-Trace-Count", "10")];
+            let (status, _, response) =
+                send_to(&intake, EndpointVersion::V04, sized_request(&headers, body.to_vec())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{body:?}");
+            if !message.is_empty() {
+                assert_eq!(response, message);
+            }
+            let counters = counters(&intake);
+            let (tags, errors) = counter(&counters, "datadog.trace_agent.receiver.error");
+            assert_eq!(tags, ["handler:traces", "v:v0.4", error_tag], "{body:?}");
+            assert_eq!(errors, 1.0);
+            let (tags, dropped) = counter(&counters, "datadog.trace_agent.normalizer.traces_dropped");
+            assert_eq!(tags.last().map(String::as_str), Some(reason_tag), "{body:?}");
+            assert_eq!(dropped, 10.0);
         }
     }
 
@@ -780,6 +854,60 @@ mod tests {
         let (tags, errors) = counter(&counters, "datadog.trace_agent.receiver.error");
         assert_eq!(tags, ["error:format-error", "version:v0.2"]);
         assert_eq!(errors, 1.0);
+    }
+
+    // `/v0.1/spans` and `/spans` are both `v01`.
+    #[tokio::test]
+    async fn a_msgpack_payload_on_v01_is_an_unsupported_media_type() {
+        let (intake, mut traces) = intake(config());
+
+        let (status, response_headers, body) =
+            send_to(&intake, EndpointVersion::V01, sized_request(&[MSGPACK], v04_payload(1))).await;
+
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(response_headers[CONTENT_TYPE], "text/plain; charset=utf-8");
+        assert_eq!(body, "unsupported media type: \"application/msgpack\"\n");
+        assert!(traces.try_recv().is_err());
+        let counters = counters(&intake);
+        let (tags, errors) = counter(&counters, "datadog.trace_agent.receiver.error");
+        assert_eq!(tags, ["error:format-error", "version:v0.1"]);
+        assert_eq!(errors, 1.0);
+    }
+
+    #[tokio::test]
+    async fn v01_spans_are_grouped_into_traces_and_answered_ok() {
+        let (intake, mut traces, _) = intake_with_rates(config());
+        // Any media type but MessagePack is JSON, and the rates version a client sends gets nothing back.
+        let headers = [
+            ("Content-Type", "text/plain"),
+            ("Datadog-Rates-Payload-Version", "stale"),
+        ];
+        let body = br#"[{"trace_id":1,"span_id":1},{"trace_id":2,"span_id":2},null,{"trace_id":1,"span_id":3}]"#;
+
+        let (status, response_headers, response) =
+            send_to(&intake, EndpointVersion::V01, sized_request(&headers, body.to_vec())).await;
+
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(response_headers[CONTENT_TYPE], "text/plain; charset=utf-8");
+        assert!(!response_headers.contains_key(&RATES_PAYLOAD_VERSION_HEADER));
+        assert_eq!(response, "OK\n");
+        let traces = traces.try_recv().unwrap();
+        let span_ids: Vec<Vec<u64>> = traces
+            .iter()
+            .map(|trace| trace.spans().iter().map(|span| span.span_id()).collect())
+            .collect();
+        assert_eq!(span_ids, [vec![1, 3], vec![2]]);
+        let accepted = counters(&intake);
+        let (tags, received) = counter(&accepted, "datadog.trace_agent.receiver.traces_received");
+        assert!(tags.iter().any(|tag| tag == "endpoint_version:v0.1"), "{tags:?}");
+        assert_eq!(received, 2.0);
+
+        // A MessagePack body under another media type isn't decoded as MessagePack, as it would be on v0.4.
+        let (status, _, _) = send_to(&intake, EndpointVersion::V01, sized_request(&headers, v04_payload(1))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let rejected = counters(&intake);
+        let (tags, _) = counter(&rejected, "datadog.trace_agent.receiver.error");
+        assert_eq!(tags, ["handler:traces", "v:v0.1", "error:decoding-error"]);
     }
 
     #[tokio::test]
