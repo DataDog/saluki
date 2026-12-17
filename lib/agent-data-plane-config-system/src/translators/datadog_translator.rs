@@ -1368,10 +1368,14 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     }
 
     fn consume_dogstatsd_tag_cardinality(&mut self, value: String) {
-        match value.parse::<OriginTagCardinality>() {
-            Ok(cardinality) => self.config.domains.dogstatsd.origin.tag_cardinality = cardinality,
-            Err(error) => self.record_error(TranslateError::new("dogstatsd_tag_cardinality", error)),
-        }
+        // The Agent's tagger doesn't reject an unknown value. It logs a warning and uses `low`.
+        self.config.domains.dogstatsd.origin.tag_cardinality = value.parse().unwrap_or_else(|error| {
+            warn!(
+                config_key = "dogstatsd_tag_cardinality",
+                "Failed to parse dogstatsd tag cardinality, defaulting to low: {error}"
+            );
+            OriginTagCardinality::Low
+        });
     }
 
     fn consume_dogstatsd_tags(&mut self, value: Vec<String>) {
@@ -1900,10 +1904,15 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     }
 
     fn consume_otlp_config_metrics_tag_cardinality(&mut self, value: String) {
-        match value.parse::<OriginTagCardinality>() {
-            Ok(cardinality) => self.config.domains.otlp.metrics.tag_cardinality = cardinality,
-            Err(error) => self.record_error(TranslateError::new("otlp_config.metrics.tag_cardinality", error)),
-        }
+        // The Agent's OTLP ingest never rejects this key: it doesn't read the value, and always adds `low` tags. Use
+        // `low` for a value ADP can't read, rather than fail the whole configuration.
+        self.config.domains.otlp.metrics.tag_cardinality = value.parse().unwrap_or_else(|error| {
+            warn!(
+                config_key = "otlp_config.metrics.tag_cardinality",
+                "Failed to parse OTLP metrics tag cardinality, defaulting to low: {error}"
+            );
+            OriginTagCardinality::Low
+        });
     }
 
     fn consume_otlp_config_metrics_tags(&mut self, value: String) {
@@ -2113,14 +2122,14 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     }
 
     fn consume_run_path(&mut self, value: String) {
-        // In the vendored schema, run_path is defaulted to the placeholder ${run_path}. Though it
-        // seems highly unlikely this could slip through to ADP, we check for it, warn and treat
-        // the value as unset.
-        //
-        // Note that for this config, we do not care whether provenance is explicit or default. We
-        // just want to know whether we have a value or not.
+        // In the vendored schema, run_path is defaulted to the placeholder ${run_path}. ADP treats the
+        // placeholder as unset. The schema default is the placeholder whenever no input sets
+        // `run_path`, which is normal, so only a placeholder that an input set explicitly is worth a
+        // warning.
         if value == "${run_path}" {
-            warn!("`run_path` contains the unresolved schema placeholder '${{run_path}}'. Treating it as unset.");
+            if self.sources.provenance("run_path") == Provenance::Explicit {
+                warn!("`run_path` contains the unresolved schema placeholder '${{run_path}}'. Treating it as unset.");
+            }
             self.config.shared.run_path = None;
         } else if value.is_empty() {
             self.config.shared.run_path = None;
@@ -3468,24 +3477,90 @@ mod tests {
         }
     }
 
+    /// Translates `value` for the tag cardinality `key`, and returns the cardinality it reads as and the number
+    /// of warnings that name the key.
+    fn translate_tag_cardinality(key: &str, value: Value) -> (OriginTagCardinality, usize) {
+        let sources = match key {
+            "dogstatsd_tag_cardinality" => json!({ "dogstatsd_tag_cardinality": value }),
+            "otlp_config.metrics.tag_cardinality" => {
+                json!({ "otlp_config": { "metrics": { "tag_cardinality": value } } })
+            }
+            other => panic!("unexpected key `{other}`"),
+        };
+        let ((config, errors), events) = log_capture::capture(|| translate_explicit(sources));
+
+        assert!(
+            errors.is_none(),
+            "`{key}` = {value} should translate without error: {errors:?}"
+        );
+        let cardinality = match key {
+            "dogstatsd_tag_cardinality" => config.domains.dogstatsd.origin.tag_cardinality,
+            _ => config.domains.otlp.metrics.tag_cardinality,
+        };
+        let warnings = events
+            .iter()
+            .filter(|event| {
+                event.level == tracing::Level::WARN && event.fields.get("config_key").map(String::as_str) == Some(key)
+            })
+            .count();
+        (cardinality, warnings)
+    }
+
     #[test]
-    fn dogstatsd_tag_cardinality_accepts_the_agent_spellings() {
-        for (value, expected) in [
-            ("low", OriginTagCardinality::Low),
-            ("orch", OriginTagCardinality::Orchestrator),
-            ("ORCHESTRATOR", OriginTagCardinality::Orchestrator),
-            ("High", OriginTagCardinality::High),
-            ("none", OriginTagCardinality::None),
-        ] {
-            let (config, errors) = translate_explicit(json!({ "dogstatsd_tag_cardinality": value }));
-
-            assert!(errors.is_none(), "`{value}` should translate without error");
-            assert_eq!(config.domains.dogstatsd.origin.tag_cardinality, expected);
+    fn tag_cardinality_accepts_the_agent_spellings() {
+        for key in ["dogstatsd_tag_cardinality", "otlp_config.metrics.tag_cardinality"] {
+            for (value, expected) in [
+                ("low", OriginTagCardinality::Low),
+                ("orch", OriginTagCardinality::Orchestrator),
+                ("ORCHESTRATOR", OriginTagCardinality::Orchestrator),
+                ("High", OriginTagCardinality::High),
+                ("none", OriginTagCardinality::None),
+            ] {
+                assert_eq!(
+                    translate_tag_cardinality(key, json!(value)),
+                    (expected, 0),
+                    "`{key}` = `{value}`"
+                );
+            }
         }
+    }
 
-        let (_, errors) = translate_explicit(json!({ "dogstatsd_tag_cardinality": "orchestral" }));
-        let errors = errors.expect("an unknown cardinality should record a translation error");
-        assert!(errors.to_string().contains("dogstatsd_tag_cardinality"));
+    /// The schema default of `run_path` is its placeholder, so only an explicit placeholder warns.
+    #[test]
+    fn only_an_explicit_run_path_placeholder_warns() {
+        for (sources, expected_warnings) in [(json!({}), 0), (json!({ "run_path": "${run_path}" }), 1)] {
+            let ((config, errors), events) = log_capture::capture(|| translate_explicit(sources.clone()));
+
+            assert!(errors.is_none(), "{sources}: {errors:?}");
+            assert_eq!(config.shared.run_path, None, "{sources}");
+            let warnings = events
+                .iter()
+                .filter(|event| event.level == tracing::Level::WARN && event.fields["message"].contains("run_path"))
+                .count();
+            assert_eq!(warnings, expected_warnings, "{sources}");
+        }
+    }
+
+    /// The Agent warns and uses `low` for a `dogstatsd_tag_cardinality` it can't parse, and never rejects an
+    /// `otlp_config.metrics.tag_cardinality`. Neither fails the configuration in ADP.
+    #[test]
+    fn invalid_tag_cardinality_warns_and_reads_as_low() {
+        for key in ["dogstatsd_tag_cardinality", "otlp_config.metrics.tag_cardinality"] {
+            // The Agent lower-cases the value but doesn't trim it, so a padded value is unknown too.
+            for value in [
+                json!("true"),
+                json!(true),
+                json!("orchestral"),
+                json!(" high "),
+                json!(""),
+            ] {
+                assert_eq!(
+                    translate_tag_cardinality(key, value.clone()),
+                    (OriginTagCardinality::Low, 1),
+                    "`{key}` = {value}"
+                );
+            }
+        }
     }
 
     #[test]

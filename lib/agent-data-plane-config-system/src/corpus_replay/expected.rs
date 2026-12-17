@@ -153,17 +153,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             tier: Translate,
             at: "snapshot",
             getter: "-",
-            key: "dogstatsd_tag_cardinality",
-            adp: Adp::error(
-                "error translating config key `dogstatsd_tag_cardinality`: unknown tag cardinality `cr-a`; expected low, orch, orchestrator, high, or none",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
-        }),
-        intentional(Entry {
-            origin: "breadth-env",
-            tier: Translate,
-            at: "snapshot",
-            getter: "-",
             key: "log_file_max_size",
             adp: Adp::error(
                 "error translating config key `log_file_max_size`, couldn't parse \"cr-a\" into a ByteSize, cannot parse float from empty string",
@@ -219,17 +208,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             tier: Translate,
             at: "snapshot",
             getter: "-",
-            key: "otlp_config.metrics.tag_cardinality",
-            adp: Adp::error(
-                "error translating config key `otlp_config.metrics.tag_cardinality`: unknown tag cardinality `cr-a`; expected low, orch, orchestrator, high, or none",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
-        }),
-        intentional(Entry {
-            origin: "breadth-env",
-            tier: Translate,
-            at: "snapshot",
-            getter: "-",
             key: "otlp_config.receiver.protocols.grpc.transport",
             adp: Adp::error(
                 "error translating config key `otlp_config.receiver.protocols.grpc.transport`: unknown gRPC transport `cr-a`; expected `tcp` or `unix`",
@@ -264,17 +242,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             key: "dogstatsd_log_file_max_size",
             adp: Adp::error(
                 "error translating config key `dogstatsd_log_file_max_size`, couldn't parse \"cr-a\" into a ByteSize, cannot parse float from empty string",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
-        }),
-        intentional(Entry {
-            origin: "breadth-yaml",
-            tier: Translate,
-            at: "snapshot",
-            getter: "-",
-            key: "dogstatsd_tag_cardinality",
-            adp: Adp::error(
-                "error translating config key `dogstatsd_tag_cardinality`: unknown tag cardinality `cr-a`; expected low, orch, orchestrator, high, or none",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -349,17 +316,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             tier: Translate,
             at: "snapshot",
             getter: "-",
-            key: "otlp_config.metrics.tag_cardinality",
-            adp: Adp::error(
-                "error translating config key `otlp_config.metrics.tag_cardinality`: unknown tag cardinality `cr-a`; expected low, orch, orchestrator, high, or none",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
-        }),
-        intentional(Entry {
-            origin: "breadth-yaml",
-            tier: Translate,
-            at: "snapshot",
-            getter: "-",
             key: "otlp_config.receiver.protocols.grpc.transport",
             adp: Adp::error(
                 "error translating config key `otlp_config.receiver.protocols.grpc.transport`: unknown gRPC transport `cr-a`; expected `tcp` or `unix`",
@@ -385,17 +341,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             key: "dogstatsd_log_file_max_size",
             adp: Adp::error(
                 "error translating config key `dogstatsd_log_file_max_size`, couldn't parse \"cr-b\" into a ByteSize, cannot parse float from empty string",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
-        }),
-        intentional(Entry {
-            origin: "breadth-yaml",
-            tier: Translate,
-            at: "update dogstatsd_tag_cardinality #1",
-            getter: "-",
-            key: "dogstatsd_tag_cardinality",
-            adp: Adp::error(
-                "error translating config key `dogstatsd_tag_cardinality`: unknown tag cardinality `cr-b`; expected low, orch, orchestrator, high, or none",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -462,17 +407,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             key: "otlp_config.metrics.sums.initial_cumulative_monotonic_value",
             adp: Adp::error(
                 "error translating config key `otlp_config.metrics.sums.initial_cumulative_monotonic_value`: unknown initial cumulative monotonic value `cr-b`; expected `auto`, `drop`, or `keep`",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
-        }),
-        intentional(Entry {
-            origin: "breadth-yaml",
-            tier: Translate,
-            at: "update otlp_config.metrics.tag_cardinality #1",
-            getter: "-",
-            key: "otlp_config.metrics.tag_cardinality",
-            adp: Adp::error(
-                "error translating config key `otlp_config.metrics.tag_cardinality`: unknown tag cardinality `cr-b`; expected low, orch, orchestrator, high, or none",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -762,17 +696,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
                 "invalid JSON-encoded map: expected value at line 1 column 1",
             ),
             cause: MALFORMED_JSON_STRING,
-        }),
-        intentional(Entry {
-            origin: "depth-env-secondary-name",
-            tier: Translate,
-            at: "snapshot",
-            getter: "-",
-            key: "otlp_config.metrics.tag_cardinality",
-            adp: Adp::error(
-                "error translating config key `otlp_config.metrics.tag_cardinality`: unknown tag cardinality `cr-a`; expected low, orch, orchestrator, high, or none",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
         }),
         known_bug(Entry {
             origin: "depth-set-bool-words",
@@ -2290,17 +2213,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             key: "log_file_max_rolls",
             adp: Adp::value("2000"),
             cause: SCHEMA_ENFORCE_UNSUPPORTED,
-        }),
-        intentional(Entry {
-            origin: "valid-stream-updates",
-            tier: Translate,
-            at: "update dogstatsd_tag_cardinality #2",
-            getter: "-",
-            key: "dogstatsd_tag_cardinality",
-            adp: Adp::error(
-                "error translating config key `dogstatsd_tag_cardinality`: unknown tag cardinality `bogus`; expected low, orch, orchestrator, high, or none",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
         }),
         known_bug(Entry {
             origin: "yaml-duplicate-key",
