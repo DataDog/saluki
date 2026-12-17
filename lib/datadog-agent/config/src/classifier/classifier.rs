@@ -238,11 +238,32 @@ mod tests {
     #[test]
     fn incompatible_severity_levels() {
         let c = classifier();
-        let result = c.classify("dogstatsd_stats_buffer", &Value::Number(30.into())).unwrap();
+        let result = c
+            .classify("dogstatsd_telemetry_enabled_listener_id", &Value::Bool(true))
+            .unwrap();
         assert!(matches!(
             result.support_level,
             SupportLevel::Incompatible(Severity::Medium)
         ));
+    }
+
+    #[test]
+    fn dogstatsd_stats_keys_are_low_severity() {
+        // These keys only control the core Agent's packets-per-second expvar counter, which ADP does
+        // not provide. A low severity keeps the compatibility check from logging a warning for them.
+        let c = classifier();
+        for (key, value) in [
+            ("dogstatsd_stats_enable", Value::Bool(true)),
+            ("dogstatsd_stats_buffer", Value::Number(30.into())),
+            ("dogstatsd_stats_port", Value::Number(5001.into())),
+        ] {
+            let result = c.classify(key, &value).unwrap();
+            assert!(
+                matches!(result.support_level, SupportLevel::Incompatible(Severity::Low)),
+                "{key} must be low severity"
+            );
+            assert!(!result.is_default, "{key} must not be at its default value");
+        }
     }
 
     #[test]
