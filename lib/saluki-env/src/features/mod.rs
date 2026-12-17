@@ -52,11 +52,27 @@ pub enum Feature {
     /// Containerd.
     Containerd,
 
-    /// Datadog Azure App Services extension.
+    /// Azure App Services extension.
     ///
-    /// This implies that the application runs in the Datadog extension for Azure App Services, which sets
-    /// `DD_AZURE_APP_SERVICES` to `1`.
+    /// This implies that the application runs in the Azure App Services extension, which sets `DD_AZURE_APP_SERVICES`
+    /// to `1`.
     AzureAppServicesExtension,
+
+    /// Amazon ECS Fargate.
+    ///
+    /// This implies that `ECS_FARGATE` is set, or that `AWS_EXECUTION_ENV` is `AWS_ECS_FARGATE`.
+    EcsFargate,
+
+    /// Amazon ECS Managed Instances.
+    ///
+    /// This implies that `AWS_EXECUTION_ENV` is `AWS_ECS_MANAGED_INSTANCES`.
+    EcsManagedInstances,
+
+    /// Kubernetes.
+    ///
+    /// This implies that `KUBERNETES_SERVICE_PORT` is set, which Kubernetes injects into each container, or that
+    /// `KUBERNETES` is set, which a deployment can set when the injected variable isn't available.
+    Kubernetes,
 }
 
 fn get_env_var_or_empty(name: &str) -> String {
@@ -67,21 +83,18 @@ fn is_env_var_present(name: &str) -> bool {
     !get_env_var_or_empty(name).is_empty()
 }
 
-/// Returns whether the process runs in an Amazon ECS Fargate environment.
-pub fn is_ecs_fargate() -> bool {
+// See https://github.com/DataDog/datadog-agent/blob/34beb40867e11e77cb77f7b9c5bcb5c3f51a2386/pkg/config/env/environment.go#L70-L72.
+fn has_ecs_fargate() -> bool {
     is_env_var_present("ECS_FARGATE") || get_env_var_or_empty("AWS_EXECUTION_ENV") == "AWS_ECS_FARGATE"
 }
 
-/// Returns whether the process runs in an Amazon ECS Managed Instances environment.
-pub fn is_ecs_managed_instances() -> bool {
+// See https://github.com/DataDog/datadog-agent/blob/34beb40867e11e77cb77f7b9c5bcb5c3f51a2386/pkg/config/env/environment.go#L98-L100.
+fn has_ecs_managed_instances() -> bool {
     get_env_var_or_empty("AWS_EXECUTION_ENV") == "AWS_ECS_MANAGED_INSTANCES"
 }
 
-/// Returns whether the process runs in a Kubernetes cluster.
-///
-/// Kubernetes injects `KUBERNETES_SERVICE_PORT` into each container. `KUBERNETES` is the variable that Datadog
-/// deployments set when the injected variable isn't available.
-pub fn is_kubernetes() -> bool {
+// See https://github.com/DataDog/datadog-agent/blob/34beb40867e11e77cb77f7b9c5bcb5c3f51a2386/pkg/config/env/environment.go#L30-L40.
+fn has_kubernetes() -> bool {
     is_kubernetes_with(is_env_var_present)
 }
 
@@ -89,15 +102,13 @@ fn is_kubernetes_with(is_present: impl Fn(&str) -> bool) -> bool {
     is_present("KUBERNETES_SERVICE_PORT") || is_present("KUBERNETES")
 }
 
-/// The environment variable that the Datadog Azure App Services extension sets to `1`.
+/// The environment variable that the Azure App Services extension sets to `1`.
 ///
-/// This is not a Datadog configuration key: the schema has no setting for it, so the configuration system doesn't read
-/// it. The Agent reads it in the same way, in `serverlessenv.IsAzureAppServicesExtension`.
+/// No configuration setting maps to it, so the configuration system doesn't read it.
 const AZURE_APP_SERVICES_ENV_VAR: &str = "DD_AZURE_APP_SERVICES";
 
-/// Returns whether the process runs in the Datadog Azure App Services extension.
-///
-/// Mirrors the Agent's `serverlessenv.IsAzureAppServicesExtension`: the variable must be set to exactly `1`.
+/// Returns whether the process runs in the Azure App Services extension: the variable must be set to exactly `1`.
+// See https://github.com/DataDog/datadog-agent/blob/34beb40867e11e77cb77f7b9c5bcb5c3f51a2386/pkg/serverless/env/env.go#L27-L33.
 fn has_azure_app_services_extension() -> bool {
     azure_app_services_extension_from(std::env::var(AZURE_APP_SERVICES_ENV_VAR).ok().as_deref())
 }
@@ -213,7 +224,8 @@ where
 }
 
 fn is_running_inside_container() -> bool {
-    // `DOCKER_DD_AGENT` is set by the official Datadog Agent container image.
+    // The container image sets `DOCKER_DD_AGENT`.
+    // See https://github.com/DataDog/datadog-agent/blob/34beb40867e11e77cb77f7b9c5bcb5c3f51a2386/pkg/config/env/environment.go#L17-L20.
     let is_containerized = is_env_var_present("DOCKER_DD_AGENT");
     if is_containerized {
         debug!("Found non-empty DOCKER_DD_AGENT environment variable. Likely running in a container.");
@@ -272,17 +284,16 @@ fn has_host_mapped_cgroupfs() -> bool {
 }
 
 fn has_legacy_cgroupfs_root() -> bool {
-    // This layout only describes a host we're running on directly. The Datadog Agent probes for it only when it isn't
-    // containerized, and otherwise picks between the host-mapped and local cgroupfs roots without considering
-    // `/cgroup` at all. A `/cgroup` path inside our own container is not the host's hierarchy, so treating it as one
-    // would point the reader at a root with no cgroups under it.
+    // This layout only describes a host we run on directly. A `/cgroup` path inside our own container is not the
+    // host's hierarchy, so treating it as one would point the reader at a root with no cgroups under it.
     if is_running_inside_container() {
         return false;
     }
 
-    // The Datadog Agent looks for the `memory` controller's `memory.stat` rather than the `/cgroup` directory itself,
-    // since the directory can exist while empty. Like the Agent, we count a stat that fails for any reason other than
-    // the file being absent: the layout is there, we just can't read the marker.
+    // Check the `memory` controller's `memory.stat`, not the `/cgroup` directory itself, because the directory can
+    // exist while empty. A stat that fails for any reason other than a missing file still counts: the layout is there,
+    // but the marker can't be read.
+    // See https://github.com/DataDog/datadog-agent/blob/34beb40867e11e77cb77f7b9c5bcb5c3f51a2386/pkg/config/setup/fixup_init.go#L49-L55.
     match std::fs::metadata(LEGACY_CGROUPFS_ROOT_MARKER) {
         Ok(_) => true,
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
