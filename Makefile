@@ -560,9 +560,8 @@ check-licenses: ## Check that the third-party license file is up to date
 check-features: check-rust-build-tools cargo-install-cargo-hack
 check-features: ## Checks that all packages with feature flags can be built with different flag combinations
 	@echo "[*] Checking feature flag compatibility matrix..."
-	@find . -name Cargo.toml -not -path './target/*' | grep -v '^./Cargo.toml' | \
-	xargs -I {} -- cargo read-manifest --manifest-path {} | \
-	jq -r "select(.features | del(.default) | length > 0) | .name" | \
+	@cargo metadata --no-deps --format-version 1 | \
+	jq -r '.packages[] | select(.features | del(.default) | length > 0) | .name' | \
 	xargs -I {} -- cargo hack --feature-powerset --package {} check --tests --quiet
 
 .PHONY: check-aix-cross

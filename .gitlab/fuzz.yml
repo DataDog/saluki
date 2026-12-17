@@ -10,6 +10,10 @@ fuzz:infra:
     - if: '$CI_COMMIT_REF_NAME == "main" && $CI_PIPELINE_SOURCE == "push"'
     - when: manual
       allow_failure: true
+  variables:
+    # The `go-oracle` feature of `lib/go-regex/fuzz` downloads the Go toolchain that its `go.mod` requires. CI can't
+    # reach `sum.golang.org`, so fetch modules and checksums through Datadog's module proxy.
+    GOPROXY: "https://depot-read-api-go.us1.ddbuild.io/magicmirror/magicmirror/@current/"
   script:
     - make fuzz-infra
   allow_failure: true
