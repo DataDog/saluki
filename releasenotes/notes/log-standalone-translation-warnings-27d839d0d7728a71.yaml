@@ -2,3 +2,6 @@ fixes:
   - |
     In standalone mode, Agent Data Plane now logs the configuration warnings that it finds while it reads its
     configuration at startup. Previously, these warnings were lost because they occurred before logging started.
+    Warnings about environment variables that Agent Data Plane can't decode, such as a
+    ``DD_LOGS_CONFIG_TAG_FILTERS`` value that isn't JSON, are now also logged when Agent Data Plane runs with the
+    Datadog Agent.

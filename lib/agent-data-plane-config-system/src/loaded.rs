@@ -48,8 +48,17 @@ pub struct LoadedConfiguration {
     pub yaml_fallback_error: Option<Error>,
     // Former setting names the local sources used, reported by `warn_deprecated_names`.
     deprecated_names: Vec<DeprecatedName>,
-    // Warnings that translating `local` emitted before logging was initialized, reported by `standalone`.
-    translation_warnings: Vec<DeferredWarning>,
+    // Warnings that reading and translating the local sources emitted before logging was initialized.
+    warnings: LoadWarnings,
+}
+
+/// The warnings that loading the local sources emitted before logging was initialized.
+#[derive(Debug, Default)]
+pub(crate) struct LoadWarnings {
+    /// Warnings from reading the sources, such as decoding an environment variable.
+    pub(crate) sources: Vec<DeferredWarning>,
+    /// Warnings from translating the sources into the typed model.
+    pub(crate) translation: Vec<DeferredWarning>,
 }
 
 /// A former setting name that a local source used.
@@ -100,7 +109,7 @@ impl LoadedConfiguration {
             base: reading.base,
             yaml_fallback_error: reading.yaml_fallback_error,
             deprecated_names: reading.deprecated_names,
-            translation_warnings: reading.translation_warnings,
+            warnings: reading.warnings,
         })
     }
 
@@ -129,9 +138,11 @@ impl LoadedConfiguration {
     /// translates the result. Returns the system together with the [`ConfigurationUpdates`] that
     /// apply each later update. The caller must run them.
     ///
-    /// This translation runs after logging is initialized, so it logs its own warnings. The warnings
-    /// from the local snapshot are dropped: a value they name is translated again here, or the Agent
-    /// replaces it.
+    /// This logs the warnings that reading the local sources emitted, such as for an environment
+    /// variable that can't be decoded: the merged sources reuse what was read, so nothing reads them
+    /// again. The warnings from translating the local snapshot are dropped, because translating the
+    /// merged sources runs after logging is initialized and logs its own warnings. Call this once
+    /// logging is initialized.
     ///
     /// # Errors
     ///
@@ -140,6 +151,7 @@ impl LoadedConfiguration {
     pub async fn run(
         self, config_stream: mpsc::Receiver<ConfigUpdate>,
     ) -> Result<(ConfigurationSystem, ConfigurationUpdates), Error> {
+        self.warnings.sources.iter().for_each(DeferredWarning::log);
         ConfigurationSystem::connected(config_stream, self.base).await
     }
 
@@ -149,15 +161,16 @@ impl LoadedConfiguration {
     /// the local snapshot is validated here, where [`run`](Self::run) instead validates the merged
     /// result of the Agent's initial snapshot.
     ///
-    /// The local snapshot was translated before logging was initialized. This logs the warnings that
-    /// translation emitted, such as a value that ADP replaced with its default. Call this once logging
-    /// is initialized.
+    /// The local sources were read and translated before logging was initialized. This logs the
+    /// warnings that both steps emitted, such as a value that ADP replaced with its default. Call this
+    /// once logging is initialized.
     ///
     /// # Errors
     ///
     /// Returns an error if the local configuration fails validation.
     pub async fn standalone(self) -> Result<ConfigurationSystem, Error> {
-        self.translation_warnings.iter().for_each(DeferredWarning::log);
+        let LoadWarnings { sources, translation } = &self.warnings;
+        sources.iter().chain(translation).for_each(DeferredWarning::log);
         validate(&self.local)?;
         Ok(ConfigurationSystem::standalone(self.local, self.base))
     }
@@ -175,8 +188,8 @@ pub(crate) struct LocalReading {
     pub(crate) yaml_fallback_error: Option<Error>,
     /// Former setting names the selected reading used.
     pub(crate) deprecated_names: Vec<DeprecatedName>,
-    /// Warnings that building and translating `base` emitted; empty when `local` is an error.
-    pub(crate) translation_warnings: Vec<DeferredWarning>,
+    /// Warnings that reading and translating `base` emitted; empty when `local` is an error.
+    pub(crate) warnings: LoadWarnings,
 }
 
 /// Reads the file's text and explicit environment variables, selecting the key reading
@@ -188,8 +201,8 @@ pub(crate) struct LocalReading {
 /// translates, the Agent-style base is kept with its translation error, so a caller that only needs
 /// the base can still use it.
 ///
-/// This runs before logging is initialized, so the warnings that translation emits are kept in the
-/// reading instead of logged. Only the selected reading's warnings are kept.
+/// This runs before logging is initialized, so the warnings that reading and translating emit are
+/// kept in the reading instead of logged. Only the selected reading's warnings are kept.
 ///
 /// # Errors
 ///
@@ -201,51 +214,51 @@ pub(crate) fn read_local(
     // Every value the local sources supply was set explicitly: the file set it or an environment
     // variable supplied it.
     //
-    // Building the base decodes the environment and translating it reads every value: both steps
-    // can warn, so the warnings of both are kept.
+    // Building the base decodes the environment, and translating it reads every value. Both steps
+    // can warn, and their warnings are kept apart: only translation runs again under the Agent.
     let attempt = |reading| {
-        deferred_warnings::capture(|| {
-            build_base_from(text, origin, vars, env, reading, renamed).map(|(base, names)| {
-                let base = SourceTree::all_explicit(base);
-                let local = translate_strict(&base);
-                (base, names, local)
-            })
+        let (built, sources) =
+            deferred_warnings::capture(|| build_base_from(text, origin, vars, env, reading, renamed));
+        built.map(|(base, names)| {
+            let base = SourceTree::all_explicit(base);
+            let (local, translation) = deferred_warnings::capture(|| translate_strict(&base));
+            (base, names, local, LoadWarnings { sources, translation })
         })
     };
     let (error, base) = match attempt(KeyReading::Datadog) {
-        (Ok((base, deprecated_names, Ok(local))), translation_warnings) => {
+        Ok((base, deprecated_names, Ok(local), warnings)) => {
             return Ok(LocalReading {
                 base,
                 local: Ok(local),
                 yaml_fallback_error: None,
                 deprecated_names,
-                translation_warnings,
+                warnings,
             })
         }
-        (Ok((base, deprecated_names, Err(error))), _) => (error, Some((base, deprecated_names))),
-        (Err(error), _) => (error, None),
+        Ok((base, deprecated_names, Err(error), _)) => (error, Some((base, deprecated_names))),
+        Err(error) => (error, None),
     };
 
     let fallback = match attempt(KeyReading::AsWritten) {
-        (Ok((plain, names, Ok(local))), warnings) if base.as_ref().map(|(base, _)| base) != Some(&plain) => {
+        Ok((plain, names, Ok(local), warnings)) if base.as_ref().map(|(base, _)| base) != Some(&plain) => {
             Some((plain, names, local, warnings))
         }
         _ => None,
     };
     match (fallback, base) {
-        (Some((plain, deprecated_names, local, translation_warnings)), _) => Ok(LocalReading {
+        (Some((plain, deprecated_names, local, warnings)), _) => Ok(LocalReading {
             base: plain,
             local: Ok(local),
             yaml_fallback_error: Some(error),
             deprecated_names,
-            translation_warnings,
+            warnings,
         }),
         (None, Some((base, deprecated_names))) => Ok(LocalReading {
             base,
             local: Err(error),
             yaml_fallback_error: None,
             deprecated_names,
-            translation_warnings: Vec::new(),
+            warnings: LoadWarnings::default(),
         }),
         (None, None) => Err(error),
     }
@@ -507,10 +520,12 @@ mod tests {
             loaded.local().shared.static_tags.ecs_deployment_mode,
             agent_data_plane_config::shared::EcsDeploymentMode::Auto
         );
+        assert!(loaded.warnings.sources.is_empty());
         let kept: Vec<_> = loaded
-            .translation_warnings
+            .warnings
+            .translation
             .iter()
-            .map(|warning| warning.message().to_string())
+            .map(DeferredWarning::message)
             .collect();
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert!(kept[0].contains("ecs_deployment_mode"), "{kept:?}");
@@ -521,15 +536,22 @@ mod tests {
         result
             .expect("standalone mode completes without waiting")
             .expect("standalone mode accepts the local snapshot");
+        // The event is the translator's own, with its target and fields.
         let logged: Vec<_> = events
             .iter()
             .filter(|event| event.level == tracing::Level::WARN)
-            .map(|event| event.fields["message"].as_str())
             .collect();
-        assert_eq!(logged, kept);
+        assert_eq!(logged.len(), 1);
+        assert_eq!(
+            logged[0].target,
+            "agent_data_plane_config_system::translators::datadog_translator"
+        );
+        assert!(logged[0].fields["message"].contains("ecs_deployment_mode"));
+        assert!(logged[0].fields.contains_key("error"));
     }
 
-    /// Decoding the environment happens before translation, and its warnings are kept too.
+    /// Decoding the environment happens before translation, and its warnings are kept apart from
+    /// the translation warnings.
     #[test]
     fn environment_decoding_warnings_are_kept() {
         let vars = [("DD_LOGS_CONFIG_TAG_FILTERS".to_owned(), "not json".to_owned())];
@@ -544,13 +566,33 @@ mod tests {
         .expect("local sources read");
 
         reading.local.expect("translates");
-        let kept: Vec<_> = reading
-            .translation_warnings
-            .iter()
-            .map(DeferredWarning::message)
-            .collect();
+        assert!(reading.warnings.translation.is_empty());
+        let kept: Vec<_> = reading.warnings.sources.iter().map(DeferredWarning::message).collect();
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert!(kept[0].contains("DD_LOGS_CONFIG_TAG_FILTERS"), "{kept:?}");
+    }
+
+    /// Under the Datadog Agent, the merged sources reuse the decoded environment, so `run` logs the
+    /// warnings from reading the sources. Translation logs its own warnings again, so `run` drops
+    /// the kept ones.
+    #[tokio::test]
+    async fn run_logs_the_source_warnings_only() {
+        let warning = |message: &str| {
+            let ((), kept) = deferred_warnings::capture(|| warn!("{message}"));
+            kept
+        };
+        let mut loaded = load_from_file("run_source_warnings", "log_level: info\n").await;
+        loaded.warnings = LoadWarnings {
+            sources: warning("from the sources"),
+            translation: warning("from translation"),
+        };
+        let (_agent_tx, agent_rx) = mpsc::channel(1);
+
+        // `run` logs before it waits for the Agent's snapshot, which never arrives here.
+        let (_, events) = log_capture::capture(|| futures::FutureExt::now_or_never(loaded.run(agent_rx)));
+
+        let logged: Vec<_> = events.iter().map(|event| event.fields["message"].as_str()).collect();
+        assert_eq!(logged, ["from the sources"]);
     }
 
     /// An empty configuration emits no warning, so standalone mode logs nothing extra at startup.
@@ -566,12 +608,8 @@ mod tests {
         .expect("local sources read");
 
         reading.local.expect("translates");
-        let kept: Vec<_> = reading
-            .translation_warnings
-            .iter()
-            .map(DeferredWarning::message)
-            .collect();
-        assert!(kept.is_empty(), "{kept:?}");
+        assert!(reading.warnings.sources.is_empty());
+        assert!(reading.warnings.translation.is_empty());
     }
 
     /// Loads the local sources from a temporary configuration file with the given contents.
