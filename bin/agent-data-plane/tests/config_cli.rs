@@ -89,6 +89,9 @@ async fn run_request(args: &[&str], response_body: &'static str) -> (Output, Str
     let config = serde_json::json!({
         "disable_file_logging": true,
         "ipc_cert_file_path": cert_path,
+        // A level below the minimum makes bootstrap log a warning, so a command that left console logs on would write
+        // it to stdout.
+        "metrics_level": "warn",
         "data_plane": { "secure_api_listen_address": listen_addr.to_string() },
     });
     fs::write(
@@ -135,13 +138,28 @@ async fn runtime_json_config_selects_the_runtime_route_and_response() {
 }
 
 #[tokio::test]
-async fn workload_tags_json_emits_only_the_json_dump() {
-    let dump = r#"[{"entity_id":"container_id://abc","tags":{"low_cardinality":["env:prod"],"orchestrator_cardinality":[],"high_cardinality":[]}}]"#;
-    let (output, request_path) = run_request(&["debug", "workload", "tags", "--json"], dump).await;
+async fn workload_json_commands_emit_only_the_json_dump() {
+    let tags = r#"[{"entity_id":"container_id://abc","tags":{"low_cardinality":["env:prod"],"orchestrator_cardinality":[],"high_cardinality":[]}}]"#;
+    let external_data = r#"[{"pod_uid":"p","container_name":"c","container_id":"container_id://abc"}]"#;
+    for (subcommand, dump, route) in [
+        ("tags", tags, "/workload/remote_agent/tags/dump"),
+        (
+            "external-data",
+            external_data,
+            "/workload/remote_agent/external_data/dump",
+        ),
+    ] {
+        let (output, request_path) = run_request(&["debug", "workload", subcommand, "--json"], dump).await;
 
-    assert_eq!(request_path, "/workload/remote_agent/tags/dump");
-    assert_eq!(output.stdout, format!("{}\n", dump).as_bytes());
-    assert!(output.stderr.is_empty(), "stderr was not empty");
+        assert_eq!(request_path, route);
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("{}\n", dump),
+            "{}",
+            subcommand
+        );
+        assert!(output.stderr.is_empty(), "{}: stderr was not empty", subcommand);
+    }
 }
 
 #[tokio::test]
@@ -166,6 +184,7 @@ async fn json_commands_report_a_failed_api_client_on_stderr() {
         &["config", "--json"][..],
         &["debug", "workload", "tags", "--json"],
         &["debug", "workload", "external-data", "--json"],
+        &["debug", "runtime", "show-processes", "--json"],
     ] {
         let output = run_cli(&config_path, args).await;
         let stderr = String::from_utf8_lossy(&output.stderr);

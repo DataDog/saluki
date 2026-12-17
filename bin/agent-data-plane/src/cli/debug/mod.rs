@@ -30,6 +30,7 @@ impl DebugCommand {
         match &self.subcommand {
             DebugSubcommand::ExplainMetricPlan(cmd) => cmd.json,
             DebugSubcommand::Workload(cmd) => cmd.json(),
+            DebugSubcommand::Runtime(cmd) => cmd.json(),
             _ => false,
         }
     }
@@ -186,7 +187,11 @@ mod tests {
         assert!(suppresses(&["workload", "tags", "--json"]));
         assert!(suppresses(&["workload", "external-data", "--json"]));
         assert!(suppresses(&["explain-metric-plan", "--json"]));
+        assert!(suppresses(&["runtime", "show-processes", "--json"]));
+        assert!(suppresses(&["runtime", "show-processes", "--format", "json"]));
         assert!(!suppresses(&["workload", "tags"]));
         assert!(!suppresses(&["workload", "external-data"]));
+        assert!(!suppresses(&["runtime", "show-processes"]));
+        assert!(!suppresses(&["runtime", "show-processes", "--format", "dot"]));
     }
 }

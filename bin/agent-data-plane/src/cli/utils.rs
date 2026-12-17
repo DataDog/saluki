@@ -1,4 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::{
+    fmt::Display,
+    io::Write as _,
+    path::{Path, PathBuf},
+};
 
 use agent_data_plane_config::SalukiConfiguration;
 use agent_data_plane_config_system::LoadedConfiguration;
@@ -38,12 +42,13 @@ pub(crate) async fn get_api_client(config: &SalukiConfiguration) -> Result<DataP
 /// Logs `message` as an error and exits with status 1.
 ///
 /// When `console_logs_off` is `true`, as for a command that writes JSON to standard output, the log line can only reach
-/// the log file, so the message also goes to standard error.
-pub(super) fn exit_with_error(console_logs_off: bool, message: impl std::fmt::Display) -> ! {
-    if console_logs_off {
-        eprintln!("{}", message);
-    }
+/// the log file, so the message also goes to standard error. A failure to write to standard error does not stop the
+/// exit.
+pub(super) fn exit_with_error(console_logs_off: bool, message: impl Display) -> ! {
     error!("{}", message);
+    if console_logs_off {
+        let _ = writeln!(std::io::stderr(), "{}", message);
+    }
     std::process::exit(1);
 }
 

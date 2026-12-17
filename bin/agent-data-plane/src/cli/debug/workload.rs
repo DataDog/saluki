@@ -86,10 +86,10 @@ pub async fn handle_workload_command(api_client: &mut DataPlaneAPIClient, cmd: W
     let result = match cmd.subcommand {
         WorkloadSubcommand::Tags(cmd) => dump_tags(api_client, cmd)
             .await
-            .error_context("Failed to dump workload tags."),
+            .error_context("Failed to dump workload tags"),
         WorkloadSubcommand::ExternalData(cmd) => dump_external_data(api_client, cmd)
             .await
-            .error_context("Failed to dump workload external data."),
+            .error_context("Failed to dump workload external data"),
     };
     if let Err(e) = result {
         exit_with_error(json, format_args!("{:#}", e));
