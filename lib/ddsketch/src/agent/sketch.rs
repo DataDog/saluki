@@ -590,6 +590,10 @@ impl DDSketch {
             }
 
             let weight = (n - wanted_rank) / group_n;
+            // Unlike the Datadog Agent's `pkg/quantile/sparse.go` `Sketch.Quantile` (which computes `vHigh = vLow *
+            // gamma` even for negative keys, has a dead `i == len(bins)` last-bin arm, and restarts interpolation on
+            // each split duplicate-key bin), order `(v_low, v_high)` properly for negative keys, clamp both endpoints
+            // when a group is first/last, and group consecutive same-key bins so quantile estimates remain monotonic.
             let bound = SKETCH_CONFIG.bin_lower_bound(key);
             let (mut v_low, mut v_high) = if key < 0 {
                 (bound * SKETCH_CONFIG.gamma_v, bound)
@@ -606,11 +610,12 @@ impl DDSketch {
 
             let v_low = v_low.clamp(self.min, self.max);
             let v_high = v_high.clamp(self.min, self.max);
-            let t = (1.0 - weight).clamp(0.0, 1.0);
+            let t = 1.0 - weight;
             let span = v_high - v_low;
             let interp = if span.is_finite() {
                 v_low + span * t
             } else {
+                // Fallback when `v_high - v_low` overflows `f64` (e.g. sketches spanning extreme finite bounds).
                 v_low * weight + v_high * t
             };
             estimated = Some(interp);
@@ -1526,6 +1531,24 @@ mod public_api_tests {
         sketch.insert_many(&[-100.0, -10.0, -1.0, -1.0, -1.0]);
 
         let qs = [0.0, 0.01, 0.25, 0.5, 0.75, 0.99, 1.0];
+        let mut prev = f64::NEG_INFINITY;
+        for q in qs {
+            let val = sketch.quantile(q).expect("non-empty sketch must produce quantile");
+            assert!(val >= prev, "quantile({q})={val} < previous {prev}");
+            prev = val;
+        }
+    }
+
+    #[test]
+    fn quantile_is_monotonic_across_split_same_key_bins_and_single_group() {
+        // A single key exceeding `MAX_BIN_WIDTH` splits into multiple consecutive bins with the same key, and also
+        // exercises the single-group case where both `first_idx == 0` and `i == self.bins.len()`.
+        let mut sketch = DDSketch::default();
+        sketch.insert_n(-368_120.5, u64::from(u32::MAX) + 5);
+        sketch.insert(-368_110.0);
+        assert!(sketch.bin_count() >= 2);
+
+        let qs = [0.0, 0.25, 0.5, 0.75, 0.99, 1.0];
         let mut prev = f64::NEG_INFINITY;
         for q in qs {
             let val = sketch.quantile(q).expect("non-empty sketch must produce quantile");
