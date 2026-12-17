@@ -4,7 +4,5 @@ fixes:
     sends to the intake for ``site``, or to ``datadoghq.com`` when ``site`` is also empty. Previously, an empty
     ``dd_url`` stopped the metrics pipeline from starting.
   - |
-    Trim whitespace from ``site`` when Agent Data Plane builds the primary intake URL, as the Datadog Agent does.
-  - |
     Skip an ``additional_endpoints`` entry that has no API key, as the Datadog Agent does. Previously, an invalid
     URL in such an entry, such as an empty one, stopped the metrics pipeline from starting.
