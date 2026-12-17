@@ -5,7 +5,3 @@ fixes:
     Datadog Agent, these keys only control a packets-per-second expvar counter, which Agent Data
     Plane does not provide. Agent Data Plane always provides per-metric DogStatsD statistics: run
     ``agent-data-plane dogstatsd stats`` to collect them.
-  - |
-    On EKS Fargate, Agent Data Plane now logs the missing ``eks_fargate_node`` and
-    ``kube_cluster_name`` tag messages at the info level instead of the warning level, as the
-    Datadog Agent does. Set ``kubernetes_kubelet_nodename`` and ``cluster_name`` to add these tags.
