@@ -32,15 +32,15 @@ Gains stack only as each wall drops below the next:
 
 ### Tier 0 — Immediate Quick Wins
 
-- [ ] **P0.1 — Sync stale Windows build image** (`.gitlab/windows.yml`)
-  - **Root cause:** `WINBUILDIMAGE` (`v116983866-e2293bec`) drifted ~42M pipeline IDs behind `DataDog/datadog-agent`'s pre-cached runner image (`v158581991-efe6df0c`), causing a **12m47s** (`767s`) cold image pull on fresh runners (`test-integration-windows-amd64` p90 spikes to 32–35m; `unit-tests-windows-amd64` jumps 9.5m → 22m).
-  - **Fix:** Bump `WINBUILDIMAGE` to `v158581991-efe6df0c` and track `CI_IMAGE_WIN_LTSC2022_X64` in lockstep.
-  - **Expected gain:** **-12m47s** on cold Windows runs; **-7 to -9m on MQ p90**; eliminates the 16% of PRs where Windows beats SMP.
+- [ ] **P0.1 — Align Windows runner pool & build image to eliminate cold pulls** (`.gitlab/windows.yml`)
+  - **Root cause (verified 2026-12-17):** `.gitlab/windows.yml` uses `tags: ["windows-v2:2025"]` while pulling `windows_ltsc2022_x64:v116983866-e2293bec`. In `DataDog/datadog-agent` (`.gitlab/deploy/conditions.yml`), `windows-v2:2025` pairs with `windows_ltsc2025_x64` and `windows-v2:2022` pairs with `windows_ltsc2022_x64`. As a result, ~40% of Saluki Windows jobs miss local host cache (`10.5–12.8m` cold pull, spiking `test-integration-windows-amd64` to 32–35m and `unit-tests-windows-amd64` to 22m), and simply bumping the `ltsc2022` tag on `windows-v2:2025` still misses.
+  - **Fix:** Investigate switching `.windows-amd64-test-job` to `tags: ["windows-v2:2022"]` + current `CI_IMAGE_WIN_LTSC2022_X64` (or `windows_ltsc2025_x64` on `windows-v2:2025` if compatible with the `ltsc2022` Agent test image) and confirm pre-cache hits with `#ci-infra`.
+  - **Expected gain:** **-10 to -13m** on cold Windows runs; **-7 to -9m on MQ p90**.
 - [ ] **P0.2 — Eliminate Docker Hub `403` retry storms** (`.datadog-agent-version.json`, `.gitlab/e2e.yml`, `ci/tooling/build-smp-images.sh`)
   - **Root cause:** Anonymous pulls of `docker.io/datadog/agent-dev@sha256:...` fail with `403 Forbidden` from `auth.docker.io/token`, driving 20% retries on `build-adp-comparison-image` (often after 14m of building), 8% on `build-adp-baseline-image`, and 12% on `build-bundled-agent-adp-image`. Tracked in `docs/development/ci-images.md` ("Known gaps").
   - **Fix:** Pull `datadog/agent-dev` through `registry.ddbuild.io` mirror or authenticated Docker Hub credentials.
   - **Expected gain:** Eliminates **2–15m** retry penalties on ~20–30% of PRs; **-3.5m** on `build-adp-comparison-image` p90.
-- [x] **P0.3 — Optimize & shard `check-features`** (`Makefile`, `ci/tooling/check-features.sh`, `.gitlab/test.yml`, `.gitlab/required-checks.yml`)
+- [x] **P0.3 — Optimize & shard `check-features`** (`Makefile`, `.gitlab/test.yml`, `.gitlab/required-checks.yml`)
   - **Root cause:** Runs 84 sequential `cargo check --tests` commands in one `arm64` job (**20m04s** med). Eight crates have empty `default = []`, so `--feature-powerset` runs every permutation twice (e.g., `saluki-components` 5m34s, `agent-data-plane` 4m45s). Same job is **6m24s faster on `amd64`** (13m38s vs 20m02s).
   - **Fix:** Skip empty `default` features in `cargo hack --feature-powerset`, run the required dev/MQ check on `amd64` (keeping `arm64` on `main`/release via `.skip-on-development-push`), and shard across 3 parallel jobs (`saluki-components`, `agent-data-plane`, remaining crates).
   - **Expected gain:** Job **20m04s → ~2–4m (-16 to -18m)** on both PR and MQ; removes `check-features` as an MQ bottleneck (25% of MQs).
@@ -97,8 +97,30 @@ Gains stack only as each wall drops below the next:
 ### Tier 4 — Fleet Efficiency & Workflow Hygiene
 
 - [ ] **P4.1 — Enable `buildcache` on remaining Linux Rust test/check/tool-build jobs** (`.gitlab/test.yml`, `.gitlab/e2e.yml`)
-- [ ] **P4.2 — Skip unused `build-adp-image-fips*` on PRs & MQ** (`.gitlab/build.yml`)
+- [ ] **P4.2 — Skip unused `build-adp-image-fips*` on PRs & MQ** (`.gitlab/build.yml`) — *CI Visibility 14d: **410.5 compute-hours** & **353 errors** wasted in 14 days on FIPS images no PR/MQ job consumes.*
 - [ ] **P4.3 — Mark Linux jobs `interruptible: true` & add docs-only `rules:changes` fast-path** (`.gitlab-ci.yml`)
+- [ ] **P4.4 — Narrow bare `retry: 2` on DinD build jobs** (`.gitlab/build.yml`, `.gitlab/e2e.yml`, `.gitlab/benchmark.yml`) — *CI Visibility 14d: the top 8 erroring jobs are all DinD builds (**1,392 errors / 9.2–13.1% fail rate**), largely because bare `retry: 2` retries deterministic Rust compilation errors 3× in a row! Restrict to transient runner/infra failures (`runner_system_failure`, `stuck_or_timeout_failure`, `api_failure`, `scheduler_failure`, `job_execution_timeout`) once Docker Hub `403`s are fixed (P0.2) for 3× faster failure feedback.*
+
+---
+
+## 14-Day Datadog CI Visibility Validation (`pup --org prod`, 2026-12-03 – 2026-12-17)
+
+Queried across **~1,600+ parent pipelines** and **130,000+ jobs** in the Datadog `prod` org:
+
+- **Confirms top 3 single non-correctness compute & tail bottlenecks** (the exact 3 jobs targeted by PR #3952 and PR #3953):
+  1. `check-features-linux-arm64`: **547.7h** (`n=1,626`, avg `20.0m`, p90 `21.6m`) — addressed in PR #3952 (`→ 7m38s`).
+  2. `test-integration-macos-arm64`: **489.0h** (`n=1,296`, avg `20.0m`, p90 `24.4m`) — addressed in PR #3953 (`→ 14m49s`).
+  3. `test-integration-windows-amd64`: **483.8h** (`n=1,306`, avg `19.8m`, p90 `32.2m`) — compile cut `-3m33s` in PR #3953; cold-pull alignment in P0.1.
+- **`test-correctness-*` dominates total fleet cost:** **8,544.9 compute-hours** across **130,172 jobs** (`1,303` errors) in 14 days (~2× all other Saluki jobs combined, each requesting 24 CPUs / 24Gi RAM) — strongly reinforces P3.3 batching.
+- **SMP PR gate signal-to-cost ratio:** `run-benchmarks-adp` failed only **4 of 1,243 runs (0.3%)** over 14 days while consuming **820 compute-hours** (`run-benchmarks-adp` 368.9h + `build-adp-comparison-image` 301.9h + `build-adp-baseline-image` 149.0h) and blocking 84% of PRs for +11–12m.
+- **Queue-time bottlenecks (`@ci.queue_time`):**
+  - Linux (`amd64`/`arm64`) (`< 3s` p95) and **`macos:tart` (`arm64`) (`0.5s` p90 / `0.7s` p95)**: effectively zero queueing — confirms fleet headroom for sharding both Linux and macOS (`P2.3`, `P3.1`).
+  - Windows (`windows-v2:2025`): **`3.3m` p90 / `7.1m` p95** (compounds with cold image pulls).
+  - Bare-metal `macos-amd64` (`main`/releases): **`24.9m` p90 / `31.1m` p95** (not on PR/MQ path).
+- **Correctness tail & flake concentration (`kind` cases):** All 9 slowest `test-correctness-*` jobs (**7.3–7.6m p90**) and 6 of the top 10 failing correctness jobs (`1.7–3.5%` fail rate each; compound probability of >=1 failure across 9 independent `kind` boots is ~18–20%) are `dsd-origin-detection-*` `kind` cases — batching them onto 2 shared `kind` clusters (`P3.3`) improves both tail latency and merge reliability.
+- **Additional reliability hotspots:**
+  - `check-deny`: **109 errors (6.5% fail rate)** in 14d, driven by transient `HTTP 401` errors fetching GitHub git dependencies / crates index (`P4.5`).
+  - Top Test Optimization failure hotspot: `airlock.host::tests::stop_signals_the_whole_group_and_kills_what_ignores_sigterm` (17 failures in 14d).
 
 ---
 
@@ -115,8 +137,9 @@ Gains stack only as each wall drops below the next:
 
 ## Execution Status (PR Stack)
 
-1. [x] **PR 1 (P0.3 + Plan):** Optimize `check-features` (skip empty `default`, `amd64` default on dev/MQ, 3-way parallel shard) + add `docs/development/plans/ci-merge-time-optimization.md`.
-2. [ ] **PR 2 (P0.1 + P2.1):** Sync `WINBUILDIMAGE` to `v158581991-efe6df0c` + unify Windows and macOS dev integration `cargo build` calls with fast non-LTO / `line-tables-only` release overrides.
+1. [x] **PR 1 (P0.3 + Plan):** Optimize `check-features` (skip empty `default`, `amd64` default on dev/MQ, 3-way parallel shard) + add `docs/development/plans/ci-merge-time-optimization.md` — Draft PR: https://github.com/DataDog/saluki/pull/3952 *(measured: `20m04s → 7m38s`, -62%)*
+2. [x] **PR 2 (P2.1):** Unify Windows and macOS dev integration `cargo build` calls with fast non-LTO / `line-tables-only` release overrides — Draft PR: https://github.com/DataDog/saluki/pull/3953 *(measured: macOS `22m05s → 14m49s` [-7m16s], Windows compile `9m21s → 5m48s` [-3m33s])*
+3. [ ] **PR 3 (P0.1):** Align `.gitlab/windows.yml` runner tag (`windows-v2:2022` vs `windows-v2:2025`) with pre-cached `WINBUILDIMAGE`.
 3. [ ] **PR 3 (P0.4 + P3.1 + P3.2):** Remove `calculate-build-metadata`, parallelize `test-integration-linux-arm64`, decouple single-arch bundled images.
 4. [ ] **PR 4 (P0.2):** Pull `datadog/agent-dev` via `registry.ddbuild.io` mirror to stop Docker Hub `403` retries.
 5. [ ] **PR 5 (P1.1 / P1.2 / P1.3):** Team-aligned SMP PR benchmark optimization.
