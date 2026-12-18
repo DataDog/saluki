@@ -1,0 +1,920 @@
+# Trace telemetry matrix: the inventory of trace telemetry for ADP.
+#
+# One entry per metric the Go trace-agent emits (`datadog.trace_agent.*`), plus the ADP-only series that have no Go
+# equivalent. Each entry says what the metric represents, where it applies, and what ADP does about it. The tracking
+# issue is #3014. Each group of metrics has a sub-issue, named in `issue`.
+#
+# The statuses and the fields are a first reading from the code of both projects. They aren't checked at runtime. When
+# a test compares a metric against the trace-agent, record it in `verified_by`.
+#
+# Go source: datadog-agent origin/main at 0e7e3151 (December 2026), every `datadog.trace_agent.*` string in
+# pkg/trace, cmd/trace-agent and comp/trace.
+#
+# Fields of a `trace_agent_metrics` entry:
+# - name:        the Go metric name
+# - family:      the group the metric belongs to
+# - description: what the metric represents
+# - applies_to:  the paths that produce it in the trace-agent: `otlp` and `native_traces`
+#                `native_traces` is traces in Datadog's native format from Datadog tracers (port 8126). `otlp` is OTLP traces.
+# - status:      one of the values below
+# - adp_name:    the ADP series that answers the same question, or a candidate. ADP registry names appear as the
+#                code registers them. The bootstrapper adds the `data_plane.` prefix.
+# - issue:       the issue that tracks it. Required for `planned`.
+# - reason:      why it isn't emitted. Required for `ignored` and `not_planned`.
+# - notes:       anything else worth knowing
+# - verified_by: the test that compares it against the trace-agent
+#
+# Statuses:
+# - emitted:     ADP emits it under the Go name
+# - mapped:      ADP has an equivalent under another name, given in `adp_name`
+# - planned:     ADP plans to emit it. `issue` is required.
+# - forwarded:   the trace-agent emits it while ADP only forwards the endpoint. ADP emits nothing.
+# - not_planned: ADP could emit it, but no one plans to. `reason` is required.
+# - ignored:     a Go-only concept that ADP deliberately doesn't reproduce. `reason` is required.
+# - unknown:     not investigated yet, or the answer depends on a decision in `issue`
+
+trace_agent_metrics:
+  - name: "datadog.trace_agent.otlp.compute_top_level_by_span_kind"
+    family: otlp
+    description: "Gauge, 1 when `enable_otlp_compute_top_level_by_span_kind` is set"
+    applies_to: [otlp]
+    status: ignored
+    issue: "#3986"
+    reason: "Reports a Go feature flag. ADP models the flag in config and doesn't report it."
+
+  - name: "datadog.trace_agent.otlp.enable_container_tags_v2"
+    family: otlp
+    description: "Gauge, 1 unless `disable_otlp_container_tags_v2` is set"
+    applies_to: [otlp]
+    status: ignored
+    issue: "#3986"
+    reason: "Reports a Go feature flag. ADP models the flag in config and doesn't report it."
+
+  - name: "datadog.trace_agent.otlp.enable_receive_resource_spans_v2"
+    family: otlp
+    description: "Gauge, 1 unless the `disable_receive_resource_spans_v2` feature is set"
+    applies_to: [otlp]
+    status: ignored
+    issue: "#3986"
+    reason: "Reports a Go feature flag. ADP models the flag in config and doesn't report it."
+
+  - name: "datadog.trace_agent.otlp.operation_and_resource_names_v2_gate_enabled"
+    family: otlp
+    description: "Gauge for whether the v2 operation and resource naming gate is on"
+    applies_to: [otlp]
+    status: ignored
+    issue: "#3986"
+    reason: "Reports a Go feature gate that ADP doesn't have as a runtime switch."
+
+  - name: "datadog.trace_agent.otlp.payload"
+    family: otlp
+    description: "OTLP export requests received"
+    applies_to: [otlp]
+    status: planned
+    issue: "#3978"
+
+  - name: "datadog.trace_agent.otlp.process_grpc_request_ms"
+    family: otlp
+    description: "Time to process an OTLP gRPC request"
+    applies_to: [otlp]
+    status: unknown
+    issue: "#3983"
+
+  - name: "datadog.trace_agent.otlp.span_name_as_resource_name_enabled"
+    family: otlp
+    description: "Gauge, 1 when `otlp_config.traces.span_name_as_resource_name` is set"
+    applies_to: [otlp]
+    status: ignored
+    issue: "#3986"
+    reason: "Reports a Go setting. ADP reads the setting and doesn't report it."
+
+  - name: "datadog.trace_agent.otlp.span_name_remappings_enabled"
+    family: otlp
+    description: "Gauge, 1 when span name remappings are configured"
+    applies_to: [otlp]
+    status: ignored
+    issue: "#3986"
+    reason: "Reports a Go setting. ADP reads the setting and doesn't report it."
+
+  - name: "datadog.trace_agent.otlp.spans"
+    family: otlp
+    description: "Spans received, per client: `lang`, `tracer_version` (`otlp-` + SDK version), `endpoint_version`"
+    applies_to: [otlp]
+    status: planned
+    adp_name: "component_events_received_total{message_type:otlp_spans}"
+    issue: "#3978"
+    notes: "ADP counts these spans per client today in the internal series named in adp_name, not under the Go name."
+
+  - name: "datadog.trace_agent.otlp.traces"
+    family: otlp
+    description: "Traces (distinct trace IDs) received per resource batch"
+    applies_to: [otlp]
+    status: planned
+    issue: "#3978"
+
+  - name: "datadog.trace_agent.receiver.client_dropped_p0_spans"
+    family: receiver
+    description: "P0 spans the client dropped, as reported in request headers"
+    applies_to: [native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.receiver.client_dropped_p0_traces"
+    family: receiver
+    description: "P0 traces the client dropped, as reported in request headers"
+    applies_to: [native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.receiver.config_process_ms"
+    family: receiver
+    description: "Time to process a config request"
+    applies_to: [native_traces]
+    status: forwarded
+    issue: "#2445"
+    notes: "The trace-agent emits this while ADP only forwards the endpoint. #3982 tracks it."
+
+  - name: "datadog.trace_agent.receiver.config_request"
+    family: receiver
+    description: "`/v0.7/config` remote-config requests from tracers"
+    applies_to: [native_traces]
+    status: forwarded
+    issue: "#2445"
+    notes: "The trace-agent emits this while ADP only forwards the endpoint. #3982 tracks it."
+
+  - name: "datadog.trace_agent.receiver.error"
+    family: receiver
+    description: "Receiver errors, by `error` reason tag"
+    applies_to: [native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.receiver.events_extracted"
+    family: receiver
+    description: "APM events extracted from traces"
+    applies_to: [native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.receiver.events_sampled"
+    family: receiver
+    description: "APM events kept after sampling"
+    applies_to: [native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.receiver.oom_kill"
+    family: receiver
+    description: "Times the trace-agent's watchdog killed the process for exceeding its memory limit"
+    applies_to: [otlp, native_traces]
+    status: ignored
+    issue: "#3986"
+    reason: "ADP has no memory watchdog that kills the process, so it doesn't port the watchdog limits."
+
+  - name: "datadog.trace_agent.receiver.out_chan_fill"
+    family: receiver
+    description: "Fill ratio of the channel from the receiver to the agent"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3983"
+
+  - name: "datadog.trace_agent.receiver.payload_accepted"
+    family: receiver
+    description: "Payloads accepted by the HTTP handler"
+    applies_to: [native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.receiver.payload_refused"
+    family: receiver
+    description: "Payloads rejected by the rate limiter"
+    applies_to: [native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.receiver.payload_timeout"
+    family: receiver
+    description: "Payloads rejected because the request timed out"
+    applies_to: [native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.receiver.rate_response_bytes"
+    family: receiver
+    description: "Size of the sampling-rate response body, in bytes (histogram)"
+    applies_to: [native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.receiver.serve_traces_ms"
+    family: receiver
+    description: "Time to serve a traces request, in ms (histogram)"
+    applies_to: [native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.receiver.spans_dropped"
+    family: receiver
+    description: "Spans dropped"
+    applies_to: [native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.receiver.spans_filtered"
+    family: receiver
+    description: "Spans filtered out by resource-ignore rules or require/reject tags"
+    applies_to: [native_traces]
+    status: planned
+    issue: "#3981"
+
+  - name: "datadog.trace_agent.receiver.spans_received"
+    family: receiver
+    description: "Spans received, including ones dropped later"
+    applies_to: [native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.receiver.stats_buckets"
+    family: receiver
+    description: "Stats buckets in the client-computed stats payloads"
+    applies_to: [native_traces]
+    status: forwarded
+    issue: "#2440"
+    notes: "The trace-agent emits this while ADP only forwards the endpoint. #3982 tracks it."
+
+  - name: "datadog.trace_agent.receiver.stats_bytes"
+    family: receiver
+    description: "Bytes of the client-computed stats payloads"
+    applies_to: [native_traces]
+    status: forwarded
+    issue: "#2440"
+    notes: "The trace-agent emits this while ADP only forwards the endpoint. #3982 tracks it."
+
+  - name: "datadog.trace_agent.receiver.stats_payload"
+    family: receiver
+    description: "Client-computed stats payloads received on `/v0.6/stats`"
+    applies_to: [native_traces]
+    status: forwarded
+    issue: "#2440"
+    notes: "The trace-agent emits this while ADP only forwards the endpoint. #3982 tracks it."
+
+  - name: "datadog.trace_agent.receiver.stats_payload_rejected"
+    family: receiver
+    description: "Stats payloads rejected"
+    applies_to: [native_traces]
+    status: forwarded
+    issue: "#2440"
+    notes: "The trace-agent emits this while ADP only forwards the endpoint. #3982 tracks it."
+
+  - name: "datadog.trace_agent.receiver.stats_process_ms"
+    family: receiver
+    description: "Time to process a stats payload"
+    applies_to: [native_traces]
+    status: forwarded
+    issue: "#2440"
+    notes: "The trace-agent emits this while ADP only forwards the endpoint. #3982 tracks it."
+
+  - name: "datadog.trace_agent.receiver.tcp_connections"
+    family: receiver
+    description: "TCP connections to the receiver, by `status`: accepted, rejected, timedout, errored"
+    applies_to: [native_traces]
+    status: planned
+    issue: "#3981"
+
+  - name: "datadog.trace_agent.receiver.trace"
+    family: receiver
+    description: "The same count as `traces_received`, kept for older dashboards"
+    applies_to: [native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.receiver.traces_bytes"
+    family: receiver
+    description: "Bytes received on the traces endpoints"
+    applies_to: [native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.receiver.traces_filtered"
+    family: receiver
+    description: "Traces filtered out, by resource-ignore rules or require/reject tags"
+    applies_to: [native_traces]
+    status: planned
+    issue: "#3981"
+
+  - name: "datadog.trace_agent.receiver.traces_priority"
+    family: receiver
+    description: "Traces by sampling priority (`priority` tag, or `none`)"
+    applies_to: [native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.receiver.traces_received"
+    family: receiver
+    description: "Traces received, including ones dropped later; per client tags"
+    applies_to: [native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.normalizer.spans_malformed"
+    family: normalizer
+    description: "Spans the normalizer found malformed, by reason"
+    applies_to: [native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.normalizer.traces_dropped"
+    family: normalizer
+    description: "Traces dropped by the normalizer, by reason"
+    applies_to: [native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.sampler.kept"
+    family: sampler
+    description: "Traces a sampler kept"
+    applies_to: [otlp, native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.sampler.rare.hits"
+    family: sampler
+    description: "Traces kept by the rare sampler"
+    applies_to: [otlp, native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.sampler.rare.misses"
+    family: sampler
+    description: "Traces the rare sampler did not keep"
+    applies_to: [otlp, native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.sampler.rare.shrinks"
+    family: sampler
+    description: "Times the rare sampler shrank its signature set"
+    applies_to: [otlp, native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.sampler.seen"
+    family: sampler
+    description: "Traces seen by a sampler, by sampler, priority, service and env"
+    applies_to: [otlp, native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.sampler.size"
+    family: sampler
+    description: "Unique trace signatures currently tracked for stats calculation (gauge)"
+    applies_to: [otlp, native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.events.max_eps.current_rate"
+    family: events
+    description: "Measured rate of APM events (gauge)"
+    applies_to: [otlp, native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.events.max_eps.max_rate"
+    family: events
+    description: "Configured maximum APM events per second (gauge)"
+    applies_to: [otlp, native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.events.max_eps.reached_max"
+    family: events
+    description: "Whether the maximum was reached (gauge)"
+    applies_to: [otlp, native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.events.max_eps.sample_rate"
+    family: events
+    description: "Sample rate applied to events to stay under the maximum (gauge)"
+    applies_to: [otlp, native_traces]
+    status: emitted
+    issue: "#3977"
+    notes: "Gains `source:adp` and `version` in #3977."
+
+  - name: "datadog.trace_agent.trace_writer.bytes"
+    family: trace_writer
+    description: "Compressed bytes sent"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3979"
+    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+
+  - name: "datadog.trace_agent.trace_writer.bytes_uncompressed"
+    family: trace_writer
+    description: "Uncompressed bytes of what was sent"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3979"
+    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+
+  - name: "datadog.trace_agent.trace_writer.connection_fill"
+    family: trace_writer
+    description: "How full the connection pool was (histogram)"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3980"
+
+  - name: "datadog.trace_agent.trace_writer.dropped"
+    family: trace_writer
+    description: "Payloads dropped without being sent"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3979"
+    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+
+  - name: "datadog.trace_agent.trace_writer.dropped_bytes"
+    family: trace_writer
+    description: "Bytes in the dropped payloads"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3979"
+    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+
+  - name: "datadog.trace_agent.trace_writer.encode_ms"
+    family: trace_writer
+    description: "Time to encode a payload"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3980"
+
+  - name: "datadog.trace_agent.trace_writer.errors"
+    family: trace_writer
+    description: "Send errors"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3979"
+    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+
+  - name: "datadog.trace_agent.trace_writer.events"
+    family: trace_writer
+    description: "APM events sent"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3979"
+    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+
+  - name: "datadog.trace_agent.trace_writer.flush_duration"
+    family: trace_writer
+    description: "Time to flush a payload to the intake"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3980"
+
+  - name: "datadog.trace_agent.trace_writer.payloads"
+    family: trace_writer
+    description: "Trace payloads sent"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3979"
+    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+
+  - name: "datadog.trace_agent.trace_writer.queue_fill"
+    family: trace_writer
+    description: "How full the sender queue was (histogram)"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    adp_name: "network_http_retry_queue_size"
+    issue: "#3980"
+    notes: "This ADP series is a candidate only. Every signal shares it."
+
+  - name: "datadog.trace_agent.trace_writer.retries"
+    family: trace_writer
+    description: "Send retries"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    adp_name: "network_http_requests_retries_total"
+    issue: "#3980"
+    notes: "This ADP series is a candidate only. Every signal shares it."
+
+  - name: "datadog.trace_agent.trace_writer.spans"
+    family: trace_writer
+    description: "Spans sent"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3979"
+    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+
+  - name: "datadog.trace_agent.trace_writer.traces"
+    family: trace_writer
+    description: "Traces sent"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3979"
+    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+
+  - name: "datadog.trace_agent.stats_writer.bytes"
+    family: stats_writer
+    description: "Bytes sent"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3979"
+    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+
+  - name: "datadog.trace_agent.stats_writer.client_payloads"
+    family: stats_writer
+    description: "Client-computed stats payloads included in what was sent"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3979"
+    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+
+  - name: "datadog.trace_agent.stats_writer.connection_fill"
+    family: stats_writer
+    description: "How full the connection pool was (histogram)"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3980"
+
+  - name: "datadog.trace_agent.stats_writer.dropped"
+    family: stats_writer
+    description: "Payloads dropped without being sent"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3979"
+    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+
+  - name: "datadog.trace_agent.stats_writer.dropped_bytes"
+    family: stats_writer
+    description: "Bytes in the dropped payloads"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3979"
+    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+
+  - name: "datadog.trace_agent.stats_writer.encode_ms"
+    family: stats_writer
+    description: "Time to encode a payload"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3980"
+
+  - name: "datadog.trace_agent.stats_writer.errors"
+    family: stats_writer
+    description: "Send errors"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3979"
+    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+
+  - name: "datadog.trace_agent.stats_writer.flush_duration"
+    family: stats_writer
+    description: "Time to flush a payload to the intake"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3980"
+
+  - name: "datadog.trace_agent.stats_writer.payloads"
+    family: stats_writer
+    description: "Stats payloads sent"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3979"
+    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+
+  - name: "datadog.trace_agent.stats_writer.queue_fill"
+    family: stats_writer
+    description: "How full the sender queue was (histogram)"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    adp_name: "network_http_retry_queue_size"
+    issue: "#3980"
+    notes: "This ADP series is a candidate only. Every signal shares it."
+
+  - name: "datadog.trace_agent.stats_writer.retries"
+    family: stats_writer
+    description: "Send retries"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    adp_name: "network_http_requests_retries_total"
+    issue: "#3980"
+    notes: "This ADP series is a candidate only. Every signal shares it."
+
+  - name: "datadog.trace_agent.stats_writer.splits"
+    family: stats_writer
+    description: "Payloads split to fit the size limit"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3979"
+    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+
+  - name: "datadog.trace_agent.stats_writer.stats_buckets"
+    family: stats_writer
+    description: "Stats buckets sent"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3979"
+    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+
+  - name: "datadog.trace_agent.stats_writer.stats_entries"
+    family: stats_writer
+    description: "Stats entries sent"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3979"
+    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+
+  - name: "datadog.trace_agent.sender.delegated_auth_dropped"
+    family: sender
+    description: "Payloads dropped while waiting for delegated auth"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3980"
+
+  - name: "datadog.trace_agent.sender.push_blocked"
+    family: sender
+    description: "A payload push blocked because the sender queue was full"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3980"
+
+  - name: "datadog.trace_agent.stats.future_bucket_clamps"
+    family: stats
+    description: "Stats buckets clamped because a span ended in the future"
+    applies_to: [otlp, native_traces]
+    status: mapped
+    adp_name: "component_stats_future_bucket_clamps_total"
+    issue: "#3983"
+
+  - name: "datadog.trace_agent.tag_buffer.buffered_payloads"
+    family: tag_buffer
+    description: "Payloads that had to be buffered for tags"
+    applies_to: [otlp, native_traces]
+    status: mapped
+    adp_name: "tag_buffer_buffered_payloads_total"
+    issue: "#3983"
+
+  - name: "datadog.trace_agent.tag_buffer.denied_payloads"
+    family: tag_buffer
+    description: "Payloads denied buffering"
+    applies_to: [otlp, native_traces]
+    status: mapped
+    adp_name: "tag_buffer_denied_payloads_total"
+    issue: "#3983"
+
+  - name: "datadog.trace_agent.tag_buffer.denylist.expires"
+    family: tag_buffer
+    description: "Deny list entries that expired"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3983"
+    notes: "ADP has tag_buffer_* series. Confirm the match in common/datadog/container_tags/buffer.rs."
+
+  - name: "datadog.trace_agent.tag_buffer.denylist.size"
+    family: tag_buffer
+    description: "Containers on the buffer deny list"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3983"
+    notes: "ADP has tag_buffer_* series. Confirm the match in common/datadog/container_tags/buffer.rs."
+
+  - name: "datadog.trace_agent.tag_buffer.memory_usage"
+    family: tag_buffer
+    description: "Memory used by buffered payloads"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3983"
+    notes: "ADP has tag_buffer_* series. Confirm the match in common/datadog/container_tags/buffer.rs."
+
+  - name: "datadog.trace_agent.tag_buffer.pending_payloads"
+    family: tag_buffer
+    description: "Payloads waiting for container tags"
+    applies_to: [otlp, native_traces]
+    status: mapped
+    adp_name: "tag_buffer_pending_payloads"
+    issue: "#3983"
+
+  - name: "datadog.trace_agent.internal.process_payload_ms"
+    family: internal
+    description: "Time to process a payload (v0 model)"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3983"
+
+  - name: "datadog.trace_agent.internal.process_payload_v1_ms"
+    family: internal
+    description: "Time to process a payload (v1 model)"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3983"
+
+  - name: "datadog.trace_agent.debugger"
+    family: proxy
+    description: "Debugger and symbol-database proxy requests (names built from a prefix)"
+    applies_to: [native_traces]
+    status: forwarded
+    issue: "#2451"
+    notes: "The trace-agent emits this while ADP only forwards the endpoint. #3982 tracks it."
+
+  - name: "datadog.trace_agent.evp_proxy.request"
+    family: proxy
+    description: "EVP proxy requests"
+    applies_to: [native_traces]
+    status: forwarded
+    issue: "#2452"
+    notes: "The trace-agent emits this while ADP only forwards the endpoint. #3982 tracks it."
+
+  - name: "datadog.trace_agent.evp_proxy.request_bytes"
+    family: proxy
+    description: "Bytes in the EVP proxy requests"
+    applies_to: [native_traces]
+    status: forwarded
+    issue: "#2452"
+    notes: "The trace-agent emits this while ADP only forwards the endpoint. #3982 tracks it."
+
+  - name: "datadog.trace_agent.evp_proxy.request_duration_ms"
+    family: proxy
+    description: "Time to serve an EVP proxy request"
+    applies_to: [native_traces]
+    status: forwarded
+    issue: "#2452"
+    notes: "The trace-agent emits this while ADP only forwards the endpoint. #3982 tracks it."
+
+  - name: "datadog.trace_agent.evp_proxy.request_error"
+    family: proxy
+    description: "EVP proxy errors"
+    applies_to: [native_traces]
+    status: forwarded
+    issue: "#2452"
+    notes: "The trace-agent emits this while ADP only forwards the endpoint. #3982 tracks it."
+
+  - name: "datadog.trace_agent.openlineage"
+    family: proxy
+    description: "OpenLineage proxy requests"
+    applies_to: [native_traces]
+    status: forwarded
+    issue: "#2453"
+    notes: "The trace-agent emits this while ADP only forwards the endpoint. #3982 tracks it."
+
+  - name: "datadog.trace_agent.pipelines_stats"
+    family: proxy
+    description: "Data Streams Monitoring pipeline-stats requests"
+    applies_to: [native_traces]
+    status: forwarded
+    issue: "#2453"
+    notes: "The trace-agent emits this while ADP only forwards the endpoint. #3982 tracks it."
+
+  - name: "datadog.trace_agent.profile"
+    family: proxy
+    description: "Profile uploads proxied"
+    applies_to: [native_traces]
+    status: forwarded
+    issue: "#2447"
+    notes: "The trace-agent emits this while ADP only forwards the endpoint. #3982 tracks it."
+
+  - name: "datadog.trace_agent.telemetry_proxy.error"
+    family: proxy
+    description: "Errors proxying tracer telemetry"
+    applies_to: [native_traces]
+    status: forwarded
+    issue: "#2448"
+    notes: "The trace-agent emits this while ADP only forwards the endpoint. #3982 tracks it."
+
+  - name: "datadog.trace_agent.telemetry_proxy.no_container_id_found"
+    family: proxy
+    description: "Telemetry requests with no container ID"
+    applies_to: [native_traces]
+    status: forwarded
+    issue: "#2448"
+    notes: "The trace-agent emits this while ADP only forwards the endpoint. #3982 tracks it."
+
+  - name: "datadog.trace_agent.telemetry_proxy.roundtrip_ms"
+    family: proxy
+    description: "Round trip time of proxied tracer telemetry"
+    applies_to: [native_traces]
+    status: forwarded
+    issue: "#2448"
+    notes: "The trace-agent emits this while ADP only forwards the endpoint. #3982 tracks it."
+
+  - name: "datadog.trace_agent.heartbeat"
+    family: lifecycle
+    description: "Gauge of 1, emitted periodically while the receiver runs"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3984"
+    notes: "The candidates are datadog.agent.data_plane.running and the datadog.agent.data_plane.up service check."
+
+  - name: "datadog.trace_agent.offline_duration_seconds"
+    family: lifecycle
+    description: "How long the trace-agent was down between runs, reported at start"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3984"
+    notes: "ADP has a DogStatsD-only equivalent, dogstatsd.offline_duration_seconds."
+
+  - name: "datadog.trace_agent.started"
+    family: lifecycle
+    description: "Count of 1 emitted when the trace-agent starts"
+    applies_to: [otlp, native_traces]
+    status: unknown
+    issue: "#3984"
+
+  - name: "datadog.trace_agent.cpu_percent"
+    family: process
+    description: "CPU use of the trace-agent process, in percent"
+    applies_to: [otlp, native_traces]
+    status: planned
+    issue: "#2417"
+    notes: "ADP never emits this under the Go name while a trace-agent can run. The ADP process also serves other signals."
+
+  - name: "datadog.trace_agent.heap_alloc"
+    family: process
+    description: "Go heap allocated by the trace-agent process, in bytes"
+    applies_to: [otlp, native_traces]
+    status: planned
+    issue: "#2417"
+    notes: "ADP never emits this under the Go name while a trace-agent can run. The ADP process also serves other signals."
+
+  - name: "datadog.trace_agent.panic"
+    family: process
+    description: "Gauge set when the trace-agent recovers from a panic, tagged by error"
+    applies_to: [otlp, native_traces]
+    status: planned
+    issue: "#2849"
+    notes: "Also tracked in #2415. A component failure in ADP isn't a Go panic."
+
+# ADP-only series: ADP emits them and the Go trace-agent has no direct equivalent.
+adp_only_metrics:
+  - name: "component_bytes_received_total{source:otlp}"
+    description: "Bytes received on the OTLP receiver (all signals)"
+    status: emitted
+    issue: "#3985"
+    notes: "ADP registers this series internally. Decide whether to publish it."
+
+  - name: "component_errors_total{reason:bad_request}"
+    description: "OTLP requests rejected as invalid"
+    status: emitted
+    issue: "#3985"
+    notes: "ADP registers this series internally. Decide whether to publish it."
+
+  - name: "component_events_dropped_total{drop_reason:span_id_zero}"
+    description: "OTLP traces and spans dropped because a span ID is zero (the spans variant also carries `message_type:otlp_spans`)"
+    status: emitted
+    issue: "#3985"
+    notes: "ADP registers this series internally. Decide whether to publish it."
+
+  - name: "component_events_dropped_total{message_type:otlp_spans,reason:invalid_trace_id}"
+    description: "OTLP spans dropped because the trace ID is invalid"
+    status: emitted
+    issue: "#3985"
+    notes: "ADP registers this series internally. Decide whether to publish it."
+
+  - name: "component_spans_malformed_total{tag, reason}"
+    description: "OTLP spans with malformed `peer.service`, `_dd.base_service` or `http.status_code`"
+    status: emitted
+    issue: "#3985"
+    notes: "ADP registers this series internally. Compare it with Go `normalizer.spans_malformed`, because some of these may match it. Decide whether to publish it."
+
+  - name: "component_requests_relayed_total"
+    description: "Requests the APM relay forwarded to the trace-agent that it answered, whatever the status"
+    status: emitted
+    issue: "#3985"
+    notes: "ADP registers this series internally. Decide whether to publish it."
+
+  - name: "component_requests_failed_total"
+    description: "Forwarded requests the trace-agent never answered"
+    status: emitted
+    issue: "#3985"
+    notes: "ADP registers this series internally. Decide whether to publish it."
+
+  - name: "component_requests_served_locally_total"
+    description: "Requests the relay handled itself"
+    status: emitted
+    issue: "#3985"
+    notes: "ADP registers this series internally. Decide whether to publish it."
