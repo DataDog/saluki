@@ -913,10 +913,18 @@ For logs, set expectations under `logs`:
     [When only one side meets an expectation](#when-only-one-side-meets-an-expectation)). Pair it with a known
     difference, so that the entries pin the value that each side holds instead of any value at all. To pin both
     values, write one entry for each side. When the other side meets an entry, the step fails.
+  - `absent_fields` lists fields of the semantic view, and `absent_tag_keys` lists tag keys, that the record must not
+    hold. They apply to every record that meets the rest of the entry, not to one record. A key is the part of a tag
+    before the first colon. Don't name an absent field in `select` or `fields`, or an absent key in `tags`.
 
-  When no record meets an entry, the failure lists up to three records that `select` chooses, and the fields and tags
-  that each one holds wrong. Select a record by the values of its identity fields, such as `fixture_id`. Put what the
-  behavior under test adds in `fields` and `tags`.
+  Two sides that both add a field or a tag by mistake agree, so the comparison can't show it. Use the absences to check
+  that a behavior doesn't add something. One record must still meet the rest of the entry, so an empty side fails.
+
+  When no record meets `select`, `fields` and `tags`, the failure lists up to three records that `select` chooses, and
+  the fields and tags that each one holds wrong. When records meet them but hold an absence, the failure lists up to
+  three of those records, with the forbidden fields and tags that each one holds. Select a
+  record by the values of its identity fields, such as `fixture_id`. Put what the behavior under test adds in `fields`
+  and `tags`.
 
 ```yaml
 logs:
@@ -926,6 +934,14 @@ logs:
     - {select: {fixture_id: enrich-no-service-tags}, fields: {provider_kind: gke-autopilot}}
     - {select: {fixture_id: enrich-known-key}, tags: ["kube_namespace:enrich-namespace"]}
 ```
+
+::: v-pre
+
+A string value in `select` or `fields`, at any depth, and an entry of `tags`, can hold a [reference](#references),
+such as `container_id:{{ load.container_id }}`. Field names stay literal. `compare` fills in each reference when it
+runs, and Panoramic checks it when it plans the case.
+
+:::
 
 A metrics comparison must have a `metrics` section that sets `min_series`, `series` or both, even if the step also
 declares a known difference or `absent`:
@@ -998,8 +1014,9 @@ shows.
 ::: v-pre
 
 A tag of a `series` criterion can hold a [reference](#references), such as `container_id:{{ load.container_id }}`.
-`compare` fills it in when it runs, and Panoramic checks it when it plans the case. A reference in another field of
-the step is an error. `dsd-origin-detection-matrix-legacy-high-cardinality` checks the tags of the load's container:
+`compare` fills it in when it runs, and Panoramic checks it when it plans the case. A reference in a field other than
+these tags and the strings of `logs.records` is an error. `dsd-origin-detection-matrix-legacy-high-cardinality` checks
+the tags of the load's container:
 
 ```yaml
 - step: compare
