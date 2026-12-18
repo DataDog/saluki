@@ -14,7 +14,7 @@ use saluki_core::{
 
 use super::RemoteAgentSpecification;
 use crate::{
-    env::RemoteAgentEnvironmentProvider,
+    env::{RemoteAgentEnvironmentProvider, ResolvedEnvironmentProvider, ResolvedEnvironmentWorker},
     logging::LoggingTranslator,
     remote_agent::{ConfigStreamWorker, RemoteAgentBootstrap},
 };
@@ -76,6 +76,7 @@ mod data {
         pub config: R::AuthoritativeConfiguration,
         pub ra_bootstrap: Option<RemoteAgentBootstrap>,
         pub config_stream_worker: Option<ConfigStreamWorker>,
+        pub resolved_environment: Option<(ResolvedEnvironmentProvider, ResolvedEnvironmentWorker)>,
         pub config_updates: Option<R::ConfigurationUpdates>,
         pub bootstrap_supervisor: Supervisor,
         pub start_time: Instant,

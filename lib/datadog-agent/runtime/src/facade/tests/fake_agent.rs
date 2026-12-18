@@ -1,7 +1,7 @@
 //! A fake Datadog Agent that serves just enough of the IPC API for a remote agent to start in connected mode.
 //!
-//! It accepts registrations, sends an empty configuration snapshot on each configuration stream, and holds the tagger,
-//! workloadmeta, and autodiscovery streams open. Every other method is unimplemented.
+//! It accepts registrations, sends an empty configuration snapshot on each configuration stream, serves its hostname,
+//! and holds the tagger, workloadmeta, and autodiscovery streams open. Every other method is unimplemented.
 
 use std::{
     convert::Infallible,
@@ -16,7 +16,7 @@ use datadog_agent_commons::ipc::{
 use datadog_protos::agent::{
     config_event,
     v1::{RegisterRemoteAgentRequest, RegisterRemoteAgentResponse},
-    ConfigEvent, ConfigSnapshot, HostnameReply,
+    ConfigEvent, ConfigSnapshot, HostEnvironment, HostnameReply, ResolvedEnvironment,
 };
 use futures::{stream, StreamExt as _};
 use hyper::{body::Incoming, server::conn::http2, service::service_fn, Request, Response};
@@ -112,6 +112,16 @@ async fn handle(request: Request<Incoming>, registrations: Registrations) -> Res
         "/datadog.api.v1.Agent/GetHostname" => {
             unary(request, |()| HostnameReply {
                 hostname: FAKE_AGENT_HOSTNAME.to_string(),
+            })
+            .await
+        }
+        "/datadog.api.v1.AgentSecure/GetResolvedEnvironment" => {
+            unary(request, |()| ResolvedEnvironment {
+                host: Some(HostEnvironment {
+                    hostname: Some(FAKE_AGENT_HOSTNAME.to_string()),
+                    hostname_provider: Some("configuration".to_string()),
+                }),
+                ..Default::default()
             })
             .await
         }

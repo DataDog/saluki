@@ -15,8 +15,8 @@
 //! through the stages:
 //!
 //! 1. [`RemoteAgent::start`][facade::RemoteAgent::start] registers with the Datadog Agent, waits for the initial
-//!    configuration from its configuration stream, and reloads logging to match. In standalone mode, the local
-//!    configuration becomes authoritative instead.
+//!    configuration from its configuration stream, fetches the environment values that the Datadog Agent resolved, and
+//!    reloads logging to match. In standalone mode, the local configuration becomes authoritative instead.
 //! 2. [`RemoteAgent::initialize`][facade::RemoteAgent::initialize] creates the component and health registries and the
 //!    [`RemoteAgentEnvironmentProvider`][env::RemoteAgentEnvironmentProvider], which connects to the Datadog Agent for
 //!    the hostname, autodiscovery, and workload metadata.
@@ -46,12 +46,14 @@
 //! │   ├── remote-agent-session            connected mode only
 //! │   ├── config-stream                   connected mode only
 //! │   ├── config-updates                  connected mode only
+//! │   ├── resolved-environment            connected mode only
 //! │   └── remote-config                   once RemoteAgent::remote_config_client is called
 //! └── the binary's topology
 //! ```
 //!
 //! `remote-agent-session` keeps the registration with the Datadog Agent alive, and `config-stream` feeds the
-//! configuration stream.
+//! configuration stream. `resolved-environment` keeps the environment values that the Datadog Agent resolved current,
+//! through [`ResolvedEnvironmentProvider`][env::ResolvedEnvironmentProvider].
 //!
 //! A configuration stream that closes fails `config-updates` on every restart, which escalates to the root and stops the
 //! process, rather than leaving it to run on a configuration that can no longer change. `config-stream` keeps the stream

@@ -315,6 +315,7 @@ async fn standalone_runs_the_local_tree_until_shutdown() {
         agent.env_provider().host().get_hostname().await.unwrap(),
         STANDALONE_HOSTNAME
     );
+    assert!(agent.env_provider().resolved_environment().is_none());
     assert!(agent.remote_config_client().await.unwrap().is_none());
 
     // A child that ignores shutdown makes the shutdown unclean, which `run_until` must still report as success.
@@ -376,6 +377,13 @@ async fn connected_registers_and_runs_the_agent_workers_until_shutdown() {
         agent.env_provider().host().get_hostname().await.unwrap(),
         FAKE_AGENT_HOSTNAME
     );
+    let resolved_environment = agent
+        .env_provider()
+        .resolved_environment()
+        .expect("connected mode should have a resolved environment")
+        .current()
+        .expect("the resolved environment should be fetched at startup");
+    assert_eq!(resolved_environment.hostname(), Some(FAKE_AGENT_HOSTNAME));
     let first = agent
         .remote_config_client()
         .await
@@ -398,6 +406,7 @@ async fn connected_registers_and_runs_the_agent_workers_until_shutdown() {
         "internal-sup/env-provider/autodiscovery",
         "internal-sup/remote-agent-session",
         "internal-sup/config-stream",
+        "internal-sup/resolved-environment",
         "internal-sup/config-updates",
         "internal-sup/remote-config/remote-config",
         "internal-sup/ctrl-pln/remote-agent/supervision-tree",

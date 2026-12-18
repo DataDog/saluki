@@ -66,6 +66,10 @@ service AgentSecure {
     // Get the host tags
     rpc GetHostTags(datadog.model.v1.HostTagRequest) returns (datadog.model.v1.HostTagReply);
 
+    // Gets the values that the Agent resolves from its configuration, with a fallback to environment discovery,
+    // such as the hostname, the cluster name, and the detected features.
+    rpc GetResolvedEnvironment(datadog.model.v1.ResolvedEnvironmentRequest) returns (datadog.model.v1.ResolvedEnvironment);
+
     // Streams config events to the remote agent.
     rpc StreamConfigEvents(datadog.model.v1.ConfigStreamRequest) returns (stream datadog.model.v1.ConfigEvent);
 
@@ -80,10 +84,19 @@ service AgentSecure {
     // server can validate the session is live; unregistered sub-agents (system-probe,
     // process-agent, security-agent) that connect over mTLS but do not call
     // RegisterRemoteAgent may leave it empty.
+    // OK means the store accepted the issue, or the health platform is disabled.
+    // RESOURCE_EXHAUSTED means it was dropped and nothing retries it: the store is
+    // stopping, or the issue is new and too many new issues are pending for its
+    // issue_type (whatever their id) or in total.
     rpc ReportHealthIssue(datadog.api.v1.ReportHealthIssueRequest) returns (google.protobuf.Empty);
 
     // Resolves (clears) a previously reported health issue by its unique ID.
-    // This is an idempotent delete: OK is returned whether the issue existed or not.
+    // This is an idempotent delete: OK means the store accepted the resolution,
+    // whether the issue existed or not, or the health platform is disabled.
+    // RESOURCE_EXHAUSTED means it was dropped and nothing retries it: the store is
+    // stopping, or too many resolutions that may change nothing are pending (the
+    // issue is unknown and wasn't resolved within the last day, or its resolution
+    // is already pending, which still applies).
     // Registered remote agents MUST supply remote_agent_session_id (same rules as
     // ReportHealthIssue).
     rpc ResolveHealthIssue(datadog.api.v1.ResolveHealthIssueRequest) returns (google.protobuf.Empty);

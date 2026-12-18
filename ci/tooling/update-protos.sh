@@ -99,7 +99,7 @@ This directory contains Protocol Buffers definitions for the Datadog Agent.
 ## Source
 
 **Repository:** ${DD_AGENT_GIT_URL}
-**Branch / Tag / Commit**: ${DD_AGENT_GIT_TAG}
+**Branch / Tag / Commit**: \`${DD_AGENT_GIT_TAG}\`
 EOF
 
 cat <<EOF > lib/protos/datadog/proto/agent-payload/README.md
@@ -111,7 +111,7 @@ Agent/Agent Data Plane send telemetry payloads to.
 ## Source
 
 **Repository:** ${AGENT_PAYLOAD_GIT_URL}
-**Branch / Tag / Commit**: ${AGENT_PAYLOAD_GIT_TAG}
+**Branch / Tag / Commit**: \`${AGENT_PAYLOAD_GIT_TAG}\`
 EOF
 
 cat <<EOF > lib/protos/containerd/proto/github.com/containerd/containerd/README.md
@@ -122,7 +122,7 @@ This directory contains Protocol Buffers definitions for containerd.
 ## Source
 
 **Repository:** ${CONTAINERD_GIT_URL}
-**Branch / Tag / Commit**: ${CONTAINERD_GIT_TAG}
+**Branch / Tag / Commit**: \`${CONTAINERD_GIT_TAG}\`
 EOF
 
 cat <<EOF > lib/protos/datadog/proto/sketches-go/README.md
@@ -133,7 +133,7 @@ This directory contains Protocol Buffers definitions for DDSketch.
 ## Source
 
 **Repository:** ${SKETCHES_GO_GIT_URL}
-**Branch / Tag / Commit**: ${SKETCHES_GO_GIT_TAG}
+**Branch / Tag / Commit**: \`${SKETCHES_GO_GIT_TAG}\`
 EOF
 
 # Clean up the temporary directory.
