@@ -237,7 +237,11 @@ pub struct Endpoints {
     /// `Explicit` only when the value was explicitly configured.
     pub site: ConfigValue<String>,
 
-    /// Full primary intake URL, which overrides [`site`](Self::site) when set explicitly.
+    /// Full primary intake URL, which overrides [`site`](Self::site) when set explicitly, except for
+    /// traces and APM stats.
+    ///
+    /// Traces and APM stats are routed by [`TracesIntake`] and the site alone, and never read this
+    /// value: see [`traces_primary_endpoint`](Self::traces_primary_endpoint).
     ///
     /// The Core Agent supplies this key at its schema default even when not set by the user or
     /// operator. Provenance is preserved so that we know when this was explicitly set and should
@@ -308,6 +312,11 @@ impl Endpoints {
     /// `https://trace.agent.<site>`, with the [`effective_site`](Self::effective_site). [`dd_url`](Self::dd_url)
     /// doesn't apply, as in the trace-agent. The first enabled alternate intake shadows the later ones even without a
     /// URL. In that case, traces go to `apm_dd_url`, or else to the trace intake of the site.
+    ///
+    /// This follows the Datadog Agent, which builds the host from the `https://trace.agent.` prefix
+    /// ([`setup.go`](https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/comp/trace/config/impl/setup.go#L257))
+    /// and which uses `site`, or `datadoghq.com` when it is empty, but never `dd_url`
+    /// ([`GetMainEndpoint`](https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/config/utils/endpoints.go#L372-L379)).
     pub fn traces_primary_endpoint(&self) -> String {
         let traces = &self.traces;
         let alternate = [&traces.opw_intake, &traces.vector_intake]
