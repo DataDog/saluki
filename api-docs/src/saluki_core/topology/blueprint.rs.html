@@ -1095,7 +1095,7 @@
 <a href=#1095 id=1095 data-nosnippet>1095</a>        <span class="prelude-val">Ok</span>(Box::pin(<span class="kw">async move </span>{
 <a href=#1096 id=1096 data-nosnippet>1096</a>            <span class="macro">pin!</span>(shutdown);
 <a href=#1097 id=1097 data-nosnippet>1097</a>
-<a href=#1098 id=1098 data-nosnippet>1098</a>            <span class="comment">// If a readiness signal was provided, wait for it before building the components, but remain responsive to
+<a href=#1098 id=1098 data-nosnippet>1098</a>            <span class="comment">// If a readiness signal was provided, wait for it before spawning the components, but remain responsive to
 <a href=#1099 id=1099 data-nosnippet>1099</a>            // shutdown so we exit promptly if asked to stop before we've started.
 <a href=#1100 id=1100 data-nosnippet>1100</a>            </span><span class="kw">if let </span><span class="prelude-val">Some</span>(environment_ready) = environment_ready {
 <a href=#1101 id=1101 data-nosnippet>1101</a>                <span class="macro">select!</span> {
@@ -1183,7 +1183,7 @@
 <a href=#1183 id=1183 data-nosnippet>1183</a>        },
 <a href=#1184 id=1184 data-nosnippet>1184</a>    };
 <a href=#1185 id=1185 data-nosnippet>1185</a>
-<a href=#1186 id=1186 data-nosnippet>1186</a>    <span class="doccomment">/// A dynamic child worker for exercising [`SourceContext::spawn_handle`].
+<a href=#1186 id=1186 data-nosnippet>1186</a>    <span class="doccomment">/// A dynamic child worker for exercising ambient spawning with [`runtime::supervisable`].
 <a href=#1187 id=1187 data-nosnippet>1187</a>    ///
 <a href=#1188 id=1188 data-nosnippet>1188</a>    /// Records that it started, then runs until its supervisor shuts it down.
 <a href=#1189 id=1189 data-nosnippet>1189</a>    </span><span class="kw">struct </span>CountingChild {
@@ -1371,7 +1371,7 @@
 <a href=#1371 id=1371 data-nosnippet>1371</a>    <span class="doccomment">/// Builds a connected `source` -&gt; `destination` blueprint of long-running components.
 <a href=#1372 id=1372 data-nosnippet>1372</a>    ///
 <a href=#1373 id=1373 data-nosnippet>1373</a>    /// The source runs until shutdown; the destination drains until its upstream closes. If `spawned_child` is
-<a href=#1374 id=1374 data-nosnippet>1374</a>    /// provided, the source spawns a dynamic child through its spawn handle that records when it starts.
+<a href=#1374 id=1374 data-nosnippet>1374</a>    /// provided, the source spawns a dynamic child on its ambient supervisor that records when it starts.
 <a href=#1375 id=1375 data-nosnippet>1375</a>    ///
 <a href=#1376 id=1376 data-nosnippet>1376</a>    /// Returns the blueprint together with the source's "started" counter, so a test can wait for the source to
 <a href=#1377 id=1377 data-nosnippet>1377</a>    /// actually be running (readiness polling) rather than sleeping for a fixed duration.
@@ -1826,7 +1826,7 @@
 <a href=#1826 id=1826 data-nosnippet>1826</a>
 <a href=#1827 id=1827 data-nosnippet>1827</a>    <span class="attr">#[tokio::test]
 <a href=#1828 id=1828 data-nosnippet>1828</a>    </span><span class="kw">async fn </span>component_can_spawn_dynamic_child_via_spawn_handle() {
-<a href=#1829 id=1829 data-nosnippet>1829</a>        <span class="comment">// The source spawns a dynamic child through its context's spawn handle. The child records that it started and
+<a href=#1829 id=1829 data-nosnippet>1829</a>        <span class="comment">// The source spawns a dynamic child on its ambient supervisor. The child records that it started and
 <a href=#1830 id=1830 data-nosnippet>1830</a>        // then runs until torn down. We verify the child actually ran, then shut the topology down cleanly. The dynamic
 <a href=#1831 id=1831 data-nosnippet>1831</a>        // child still runs at that time, and the clean shutdown stops it together with its component. Otherwise, the
 <a href=#1832 id=1832 data-nosnippet>1832</a>        // drain does not complete, and the test times out.
