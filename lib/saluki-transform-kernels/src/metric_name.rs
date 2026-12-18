@@ -83,37 +83,61 @@ fn first_alpha(name: &str) -> Option<usize> {
     name.as_bytes().iter().position(|&b| is_alpha(b))
 }
 
+const BYTE_INVALID: u8 = 0;
+const BYTE_ALNUM: u8 = 1;
+const BYTE_DOT: u8 = 2;
+const BYTE_UNDERSCORE: u8 = 3;
+
+const NORMALIZED_BYTE_CLASS: [u8; 256] = {
+    let mut lut = [BYTE_INVALID; 256];
+    let mut b = 0usize;
+    while b < 256 {
+        let byte = b as u8;
+        if byte.is_ascii_alphanumeric() {
+            lut[b] = BYTE_ALNUM;
+        } else if byte == b'.' {
+            lut[b] = BYTE_DOT;
+        } else if byte == b'_' {
+            lut[b] = BYTE_UNDERSCORE;
+        }
+        b += 1;
+    }
+    lut
+};
+
 /// Returns whether `name` is already in normalized form.
 ///
 /// This is a single non-allocating pass. It returns `true` if and only if [`normalize_into`] produces `name`
 /// unchanged.
+#[inline]
 pub fn is_normalized(name: &str) -> bool {
-    if name.is_empty() || name.len() > MAX_LENGTH {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_LENGTH {
         return false;
     }
-
-    let bytes = name.as_bytes();
 
     // A normalized name always starts with an ASCII letter because leading non-letters are stripped.
     if !is_alpha(bytes[0]) {
         return false;
     }
 
+    let mut prev_class = BYTE_ALNUM;
+    let last_idx = bytes.len() - 1;
     for i in 1..bytes.len() {
-        match bytes[i] {
-            b if is_alphanumeric(b) => {}
-            b'.' => {}
-            b'_' => {
-                if !is_alphanumeric(bytes[i - 1]) {
-                    return false;
-                }
-
-                if i == bytes.len() - 1 || !is_alphanumeric(bytes[i + 1]) {
+        let class = NORMALIZED_BYTE_CLASS[bytes[i] as usize];
+        match class {
+            BYTE_ALNUM | BYTE_DOT => {}
+            BYTE_UNDERSCORE => {
+                if prev_class != BYTE_ALNUM
+                    || i == last_idx
+                    || NORMALIZED_BYTE_CLASS[bytes[i + 1] as usize] != BYTE_ALNUM
+                {
                     return false;
                 }
             }
             _ => return false,
         }
+        prev_class = class;
     }
 
     true

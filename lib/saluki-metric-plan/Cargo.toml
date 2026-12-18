@@ -17,4 +17,13 @@ serde_json = { workspace = true }
 snafu = { workspace = true }
 
 [dev-dependencies]
+criterion = { workspace = true }
 proptest = { workspace = true }
+
+[[bench]]
+name = "engine_bench"
+harness = false
+
+[[bench]]
+name = "profile_suite"
+harness = false

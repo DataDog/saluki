@@ -1,7 +1,6 @@
 //! Metric routing filter predicates for endpoint allowlists, mirroring, and failover branches.
 
-use std::collections::HashSet;
-
+use saluki_common::collections::FastHashSet;
 use saluki_core::data_model::event::metric::{Metric, MetricValues};
 use serde::{Deserialize, Serialize};
 
@@ -45,13 +44,13 @@ pub enum MetricAllowlistKernel {
     /// Forwards metrics whose raw name is in `names`.
     ExactAllowlist {
         /// Raw metric names permitted through.
-        names: HashSet<String>,
+        names: FastHashSet<String>,
     },
 
     /// Forwards metrics whose normalized name matches an exact entry or compacted prefix.
     NormalizedAllowlist {
         /// Exact normalized names permitted through.
-        names: HashSet<Vec<u8>>,
+        names: FastHashSet<Vec<u8>>,
         /// Sorted, compacted prefixes permitted through.
         prefixes: Vec<String>,
     },
@@ -59,7 +58,7 @@ pub enum MetricAllowlistKernel {
     /// Forwards only scalar series metrics (counter, rate, gauge, set) whose raw name is in `names`.
     SeriesAllowlist {
         /// Raw metric names permitted through.
-        names: HashSet<String>,
+        names: FastHashSet<String>,
     },
 }
 
@@ -152,9 +151,12 @@ impl MetricAllowlistKernel {
     }
 }
 
-fn matches_normalized_allowlist(name: &[u8], names: &HashSet<Vec<u8>>, prefixes: &[String]) -> bool {
-    if names.contains(name) {
+fn matches_normalized_allowlist(name: &[u8], names: &FastHashSet<Vec<u8>>, prefixes: &[String]) -> bool {
+    if !names.is_empty() && names.contains(name) {
         return true;
+    }
+    if prefixes.is_empty() {
+        return false;
     }
     match prefixes.binary_search_by(|prefix| prefix.as_bytes().cmp(name)) {
         Ok(_) => true,

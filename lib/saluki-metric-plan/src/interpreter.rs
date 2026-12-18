@@ -425,6 +425,11 @@ pub(crate) fn insert_into_aggregate(
 
     match values {
         MetricValues::Counter(points) | MetricValues::Rate(points, _) => {
+            if let Some((ts, val)) = points.single_point() {
+                let insert_ts = ts.map_or(current_time_secs, NonZeroU64::get);
+                let point = Metric::from_parts(context, MetricValues::counter(val), metadata);
+                return core.insert(insert_ts, point);
+            }
             for (ts, val) in points {
                 let insert_ts = ts.map_or(current_time_secs, NonZeroU64::get);
                 let point = Metric::from_parts(context.clone(), MetricValues::counter(val), metadata.clone());
@@ -432,6 +437,11 @@ pub(crate) fn insert_into_aggregate(
             }
         }
         MetricValues::Gauge(points) => {
+            if let Some((ts, val)) = points.single_point() {
+                let insert_ts = ts.map_or(current_time_secs, NonZeroU64::get);
+                let point = Metric::from_parts(context, MetricValues::gauge(val), metadata);
+                return core.insert(insert_ts, point);
+            }
             for (ts, val) in points {
                 let insert_ts = ts.map_or(current_time_secs, NonZeroU64::get);
                 let point = Metric::from_parts(context.clone(), MetricValues::gauge(val), metadata.clone());
@@ -456,6 +466,12 @@ pub(crate) fn insert_into_aggregate(
             }
         }
         MetricValues::Histogram(points) => {
+            if points.len() == 1 {
+                let (ts, hist) = points.into_iter().next().expect("points.len() == 1");
+                let insert_ts = ts.map_or(current_time_secs, NonZeroU64::get);
+                let point = Metric::from_parts(context, MetricValues::histogram(hist), metadata);
+                return core.insert(insert_ts, point);
+            }
             for (ts, hist) in points {
                 let insert_ts = ts.map_or(current_time_secs, NonZeroU64::get);
                 let point = Metric::from_parts(context.clone(), MetricValues::histogram(hist), metadata.clone());
@@ -463,6 +479,12 @@ pub(crate) fn insert_into_aggregate(
             }
         }
         MetricValues::Distribution(points) => {
+            if points.len() == 1 {
+                let (ts, sketch) = points.into_iter().next().expect("points.len() == 1");
+                let insert_ts = ts.map_or(current_time_secs, NonZeroU64::get);
+                let point = Metric::from_parts(context, MetricValues::distribution(sketch), metadata);
+                return core.insert(insert_ts, point);
+            }
             for (ts, sketch) in points {
                 let insert_ts = ts.map_or(current_time_secs, NonZeroU64::get);
                 let point = Metric::from_parts(context.clone(), MetricValues::distribution(sketch), metadata.clone());
@@ -503,24 +525,88 @@ fn earliest_timestamp(values: &MetricValues) -> u64 {
     }
 }
 
-fn canonical_metric_key(metric: &Metric) -> (u64, String, Option<String>, Vec<String>, Vec<String>, String) {
-    let ctx = metric.context();
-    let mut tags: Vec<String> = ctx.tags().into_iter().map(str::to_owned).collect();
-    tags.sort();
-    let mut origin_tags: Vec<String> = ctx.origin_tags().into_iter().map(|t| t.as_str().to_owned()).collect();
-    origin_tags.sort();
-    (
-        earliest_timestamp(metric.values()),
-        ctx.name().to_string(),
-        ctx.host().map(str::to_owned),
-        tags,
-        origin_tags,
-        format!("{:?}", metric.values()),
-    )
-}
-
 pub(crate) fn sort_metrics_canonically(metrics: &mut [Metric]) {
-    metrics.sort_by_cached_key(canonical_metric_key);
+    if metrics.len() <= 1 {
+        return;
+    }
+
+    // Build a single flat arena of pre-sorted borrowed `&str` tags once per metric (O(N) tag sorts total instead of
+    // O(N log N) during comparisons, with zero per-metric `String` or `format!("{:?}")` allocations).
+    let total_tags: usize = metrics
+        .iter()
+        .map(|m| m.context().tags().len() + m.context().origin_tags().len())
+        .sum();
+    let mut tag_arena: Vec<&str> = Vec::with_capacity(total_tags);
+
+    struct SortEntry<'a> {
+        ts: u64,
+        name: &'a str,
+        host: Option<&'a str>,
+        tags_start: u32,
+        tags_end: u32,
+        orig_start: u32,
+        orig_end: u32,
+        orig_idx: usize,
+    }
+
+    let mut entries: Vec<SortEntry<'_>> = Vec::with_capacity(metrics.len());
+    for (orig_idx, metric) in metrics.iter().enumerate() {
+        let ctx = metric.context();
+        let tags_start = tag_arena.len();
+        tag_arena.extend(ctx.tags());
+        let tags_end = tag_arena.len();
+        tag_arena[tags_start..tags_end].sort_unstable();
+
+        let orig_start = tag_arena.len();
+        if !ctx.origin_tags().is_empty() {
+            tag_arena.extend(ctx.origin_tags().into_iter().map(|t| t.as_str()));
+            let orig_end = tag_arena.len();
+            tag_arena[orig_start..orig_end].sort_unstable();
+        }
+        let orig_end = tag_arena.len();
+
+        entries.push(SortEntry {
+            ts: earliest_timestamp(metric.values()),
+            name: ctx.name(),
+            host: ctx.host(),
+            tags_start: tags_start as u32,
+            tags_end: tags_end as u32,
+            orig_start: orig_start as u32,
+            orig_end: orig_end as u32,
+            orig_idx,
+        });
+    }
+
+    entries.sort_unstable_by(|a, b| {
+        a.ts.cmp(&b.ts)
+            .then_with(|| a.name.cmp(b.name))
+            .then_with(|| a.host.cmp(&b.host))
+            .then_with(|| {
+                tag_arena[a.tags_start as usize..a.tags_end as usize]
+                    .cmp(&tag_arena[b.tags_start as usize..b.tags_end as usize])
+            })
+            .then_with(|| {
+                tag_arena[a.orig_start as usize..a.orig_end as usize]
+                    .cmp(&tag_arena[b.orig_start as usize..b.orig_end as usize])
+            })
+            .then_with(|| {
+                format!("{:?}", metrics[a.orig_idx].values()).cmp(&format!("{:?}", metrics[b.orig_idx].values()))
+            })
+    });
+
+    // Apply permutation `perm[dst] = src` in place using cycle decomposition (no cloning of `Metric`s!).
+    let mut perm: Vec<usize> = entries.into_iter().map(|e| e.orig_idx).collect();
+    drop(tag_arena);
+    for i in 0..perm.len() {
+        let mut cur = i;
+        while perm[cur] != i {
+            let next = perm[cur];
+            metrics.swap(cur, next);
+            perm[cur] = cur;
+            cur = next;
+        }
+        perm[cur] = cur;
+    }
 }
 
 fn compile_route_filter(kind: &RouteFilterKind, bindings: &RuntimeBindings) -> MetricAllowlistKernel {
