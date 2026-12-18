@@ -251,6 +251,14 @@ pub(super) struct With {
     /// Gives the participant the address of its own container, in environment variables and in its hosts file.
     #[serde(default)]
     pub(super) own_ip: Option<OwnIp>,
+    /// Starts the image's trace service. `false` keeps it down in a Linux container or pod. macOS and Windows run no
+    /// trace service.
+    #[serde(default = "trace_agent_default")]
+    pub(super) trace_agent: bool,
+}
+
+fn trace_agent_default() -> bool {
+    true
 }
 
 /// What `with.own_ip` asks for: each variable in `env` is set to the participant's own address, and each name in

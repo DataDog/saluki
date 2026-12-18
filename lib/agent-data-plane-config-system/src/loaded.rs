@@ -436,7 +436,7 @@ mod tests {
     async fn load_rejects_translation_invalid_local_sources() {
         let path = std::env::temp_dir().join(format!("adp_local_bad_{}.yaml", std::process::id()));
         // The file parses, but typed translation rejects the value.
-        std::fs::write(&path, "dogstatsd_tag_cardinality: bogus\n").unwrap();
+        std::fs::write(&path, "dogstatsd_workers_count: -1\n").unwrap();
 
         let result = LoadedConfiguration::load(&path, EnvPrecedence::Disabled).await;
 
@@ -694,6 +694,39 @@ mod tests {
         let receiver = &loaded.local().domains.otlp.receiver;
         assert_eq!(receiver.grpc.endpoint, "");
         assert_eq!(receiver.http.endpoint, "localhost:4318");
+    }
+
+    #[test]
+    fn apm_enabled_reads_the_file_and_the_environment() {
+        // The environment beats the file, and an unset key keeps the schema default of `true`.
+        let _guard = test_env_lock();
+        let path = std::env::temp_dir().join(format!("adp_apm_enabled_{}.yaml", std::process::id()));
+        let cases = [
+            ("{}\n", None, true),
+            ("apm_config:\n  enabled: false\n", None, false),
+            ("apm_config:\n  enabled: true\n", None, true),
+            ("apm_config:\n  enabled: false\n", Some("true"), true),
+            ("apm_config:\n  enabled: true\n", Some("false"), false),
+            ("{}\n", Some("false"), false),
+        ];
+
+        for (file, env, expected) in cases {
+            std::fs::write(&path, file).unwrap();
+            match env {
+                Some(value) => std::env::set_var("DD_APM_ENABLED", value),
+                None => std::env::remove_var("DD_APM_ENABLED"),
+            }
+            let loaded =
+                block_on(LoadedConfiguration::load(&path, EnvPrecedence::AfterFile)).expect("local sources load");
+            std::env::remove_var("DD_APM_ENABLED");
+
+            assert_eq!(
+                loaded.local().domains.traces.apm_enabled,
+                expected,
+                "file {file:?}, DD_APM_ENABLED {env:?}"
+            );
+        }
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]
@@ -1782,7 +1815,7 @@ mod tests {
             "Log_Level: [a]\n",
             "DATA_PLANE: {standalone_mode: maybe}\n",
             "data_plane.otlp.enabled: maybe\n",
-            "Dogstatsd_Tag_Cardinality: bogus\n",
+            "Dogstatsd_Log_File_Max_Size: bogus\n",
             "DogStatsD_Port: abc\nLog_Level: debug\n",
         ];
         for (index, yaml) in cases.into_iter().enumerate() {
@@ -1813,7 +1846,7 @@ mod tests {
 
         // A file that cannot be translated either way still fails, with the error its Agent reading
         // raises.
-        let yaml = "dogstatsd_tag_cardinality: bogus\nLog_Level: debug\n";
+        let yaml = "dogstatsd_log_file_max_size: bogus\nLog_Level: debug\n";
         assert!(!translates_with_keys_as_written("fallback_fails", yaml));
         assert!(matches!(try_load("fallback_fails", yaml), Err(Error::Translate { .. })));
     }
@@ -2177,7 +2210,7 @@ mod tests {
         assert_eq!(reading.deprecated_names, [deprecated("old_port", "dogstatsd_port")]);
 
         // Neither reading translates.
-        let reading = read(&format!("{respelled}dogstatsd_tag_cardinality: bogus\n"));
+        let reading = read(&format!("{respelled}dogstatsd_log_file_max_size: bogus\n"));
         assert!(reading.local.is_err());
         assert_eq!(reading.deprecated_names, both);
     }

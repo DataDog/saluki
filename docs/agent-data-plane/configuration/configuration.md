@@ -641,6 +641,7 @@ default values.
 | `apm_config.sql_obfuscation_mode`                               | SQL obfuscator mode                              |
 | `apm_config.telemetry.enabled`                                  | Enable the tracer telemetry proxy                |
 | `cri_socket_path`                                               | containerd/CRI socket path                       |
+| `data_plane.stop_timeout`                                       | ADP graceful shutdown timeout                    |
 | `dd_url`                                                        | Override intake endpoint URL                     |
 | `dogstatsd_mapper_cache_size`                                   | Mapper result LRU cache size                     |
 | `dogstatsd_queue_size`                                          | Packet channel buffer size                       |
@@ -687,13 +688,13 @@ checks, and related data to the forwarder before stopping. If `dogstatsd_flush_i
 is enabled, the same timeout also bounds draining in-flight DogStatsD time sampler batches before
 that final flush.
 
-ADP uses `aggregator_stop_timeout` together with `forwarder_stop_timeout` to configure its
-topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
-`data_plane.stop_timeout` to override the combined timeout directly.
+When `data_plane.stop_timeout` is not set explicitly, ADP uses the sum of
+`aggregator_stop_timeout` and `forwarder_stop_timeout` as its topology-wide shutdown timeout,
+but never less than 10 seconds. See `data_plane.stop_timeout`.
 
-Support is partial because ADP does not apply this timeout only to an aggregator component.
-Shutdown is coordinated by the Saluki topology: sources stop first, downstream inputs close,
-and the aggregate transform performs its final flush when its input stream ends. Whether open
+Support is partial because ADP does not apply this timeout to its aggregator. Shutdown is
+coordinated by the Saluki topology: sources stop first, downstream inputs close, and the
+aggregate transform performs its final flush when its input stream ends. Whether open
 aggregation windows are included is controlled by `dogstatsd_flush_incomplete_buckets`.
 
 ### `apm_config.connection_limit`
@@ -913,6 +914,25 @@ undetected.
 
 Container ID resolution through cgroups is independent of this key and is unaffected.
 
+### `data_plane.stop_timeout`
+
+ADP uses this value as written as its topology-wide shutdown timeout. The timeout starts when
+shutdown starts, and ADP halts each component that is still running when it elapses.
+Components stop as soon as they finish. When this key is not set explicitly, ADP uses
+`aggregator_stop_timeout + forwarder_stop_timeout`, but never less than 10 seconds.
+
+The forwarder stop grace starts later, when the input of the forwarder closes after the final
+flush of the aggregator. ADP doesn't bound that flush with `aggregator_stop_timeout`. If the
+flush is slow, this timeout can halt the forwarder before it persists its retry queue to disk.
+
+A value of `0` makes ADP halt its components as soon as shutdown starts. ADP then loses
+telemetry that it didn't flush yet, such as open aggregation windows and pending payloads.
+ADP logs a warning at startup when the value is `0`.
+
+Support is partial because the core Agent derives this key from that sum when it is not set,
+and uses the value as written, as its own budget for ADP to stop. ADP ignores the derived
+value, and applies the 10-second floor instead.
+
 ### `dd_url`
 
 ADP sends metrics, events, and service checks to `dd_url` as the core Agent does.
@@ -1116,12 +1136,12 @@ cancels its requests in flight and keeps their payloads in its retry queue. The 
 then persisted to disk if disk storage is enabled, unless the topology-wide timeout halts the
 forwarder first. A value of `0` gives no grace.
 
-ADP also uses `forwarder_stop_timeout` together with `aggregator_stop_timeout` to configure
-its topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
-`data_plane.stop_timeout` to override the combined timeout directly.
+When `data_plane.stop_timeout` is not set explicitly, ADP also uses the sum of
+`aggregator_stop_timeout` and `forwarder_stop_timeout` as its topology-wide shutdown timeout,
+but never less than 10 seconds. See `data_plane.stop_timeout`.
 
-Support is partial because this timeout also bounds graceful shutdown for the full Saluki
-topology.
+Support is partial because the core Agent applies this timeout to the whole forwarder, while
+ADP applies it to each endpoint.
 
 ### `log_level`
 
@@ -1430,7 +1450,7 @@ Set a positive number of bytes. The checks IPC server rejects gRPC messages larg
 
 ### `data_plane.experimental.apm.*`
 
-With `data_plane.experimental.apm.enabled` set, ADP takes over the trace-agent's receiver. It listens where the trace-agent normally does (`apm_config.receiver_port`, `apm_config.receiver_socket`, `apm_config.apm_non_local_traffic`, and `bind_host`) and forwards requests for endpoints it does not handle itself to the trace-agent at `data_plane.experimental.apm.proxy_destination`. The Datadog Agent moves the trace-agent's receiver to that address.
+With `data_plane.experimental.apm.enabled` set, ADP takes over the trace-agent's receiver. It listens where the trace-agent normally does (`apm_config.receiver_port`, `apm_config.receiver_socket`, `apm_config.apm_non_local_traffic`, and `bind_host`) and forwards requests for endpoints it does not handle itself to the trace-agent at `data_plane.experimental.apm.proxy_destination`. The Datadog Agent moves the trace-agent's receiver to that address. When `apm_config.enabled` and `apm_config.error_tracking_standalone.enabled` are both false, ADP doesn't take over the receiver: it binds no port and subscribes to no APM Remote Configuration products.
 
 `data_plane.experimental.apm.proxy_destination` accepts either an HTTP endpoint (`http://host:port`, such as the default `http://127.0.0.1:8127`) or a Unix domain socket (`unix:///path/to/socket`, such as `unix:///var/run/datadog/trace-agent.socket`).
 
@@ -1544,6 +1564,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `apm_config.bucket_size_seconds`                                                           | APM stats bucket size in seconds                   |
 | `apm_config.compute_stats_by_span_kind`                                                    | Compute APM stats per span kind                    |
 | `apm_config.enable_rare_sampler`                                                           | Enable the APM rare-span sampler                   |
+| `apm_config.enabled`                                                                       | Build the traces pipeline                          |
 | `apm_config.env`                                                                           | Trace environment                                  |
 | `apm_config.error_tracking_standalone.enabled`                                             | Enable Error Tracking standalone                   |
 | `apm_config.errors_per_second`                                                             | APM error-span sampling rate (per sec)             |
@@ -1613,7 +1634,6 @@ The following settings work in ADP with the same behavior as the core agent.
 | `data_plane.remote_agent_enabled`                                                          | Enable remote agent mode                           |
 | `data_plane.secure_api_listen_address`                                                     | mTLS-authenticated privileged API address          |
 | `data_plane.serializer_zstd_compressor_level`                                              | ADP zstd compression level                         |
-| `data_plane.stop_timeout`                                                                  | ADP graceful shutdown timeout                      |
 | `data_plane.use_new_config_stream_endpoint`                                                | Use new config stream endpoint                     |
 | `disable_file_logging`                                                                     | Disable writing logs to a file                     |
 | `dogstatsd_buffer_size`                                                                    | Receive buffer size (bytes)                        |
@@ -1803,6 +1823,14 @@ The trace-agent stops on a value of `0` or less, and on a value above 9223372036
 its duration. ADP logs a warning for these values and uses the default of 10 seconds instead. A
 value that doesn't fit in a signed 64-bit integer is clamped first, so it gets the same treatment.
 
+### `apm_config.enabled`
+
+When this key and `apm_config.error_tracking_standalone.enabled` are both false, ADP builds no
+traces pipeline: it accepts no OTLP traces, serves no native trace intake, and sends no traces. With
+`data_plane.experimental.apm.enabled`, it also doesn't start the APM source: it binds no receiver port
+and subscribes to no APM Remote Configuration products. Its other pipelines are unaffected. Either key
+set to true builds the pipeline.
+
 ### `apm_config.receiver_port`
 
 With `data_plane.experimental.apm.enabled` set, ADP binds the trace receiver's TCP port (and
@@ -1972,11 +2000,6 @@ it explicitly, and otherwise uses its own default of 3. Level 3 achieves approxi
 smaller payloads (65.3 MB versus 69.3 MB) without a net CPU increase, since ADP is more
 efficient than the Agent and can afford higher compression. Configure it under `data_plane`
 or with `DD_DATA_PLANE_SERIALIZER_ZSTD_COMPRESSOR_LEVEL`.
-
-### `data_plane.stop_timeout`
-
-ADP uses an explicitly configured value as its topology-wide graceful shutdown timeout. When
-unset, it derives the timeout from `aggregator_stop_timeout + forwarder_stop_timeout`.
 
 ### `data_plane.use_new_config_stream_endpoint`
 

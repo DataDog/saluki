@@ -16,6 +16,13 @@ pub enum BadRequestError {
         source: prost::DecodeError,
     },
 
+    /// The request body is not valid OTLP JSON.
+    #[snafu(display("The request body is not valid OTLP JSON: {source}"))]
+    DecodeJson {
+        /// The decode failure.
+        source: serde_json::Error,
+    },
+
     /// An identifier of a span has a length that OTLP does not allow.
     ///
     /// The message starts with the text that the OpenTelemetry Collector gives for the same error. Clients and tests

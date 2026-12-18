@@ -867,6 +867,10 @@ pub struct ApmConfig {
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub enable_rare_sampler: bool,
 
+    #[serde(default = "defaults::default_bool::<true>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub enabled: bool,
+
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
     pub env: String,
@@ -994,6 +998,7 @@ impl Default for ApmConfig {
             decoders: Default::default(),
             enable_container_tags_buffer: defaults::default_bool::<true>(),
             enable_rare_sampler: Default::default(),
+            enabled: defaults::default_bool::<true>(),
             env: Default::default(),
             error_tracking_standalone: Default::default(),
             errors_per_second: defaults::datadog_configuration_apm_config_errors_per_second(),

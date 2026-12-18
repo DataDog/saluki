@@ -120,6 +120,8 @@ mod tests {
         otlp_proxy_metrics: bool,
         otlp_proxy_traces: bool,
         apm: bool,
+        traces: bool,
+        error_tracking_standalone: bool,
         expected: RcProducts,
     }
 
@@ -145,6 +147,8 @@ mod tests {
         otlp_proxy_metrics: false,
         otlp_proxy_traces: false,
         apm: false,
+        traces: true,
+        error_tracking_standalone: false,
         expected: BOTH,
     };
 
@@ -211,6 +215,23 @@ mod tests {
                 ..ON
             },
             Case {
+                name: "apm relay with traces off: no products",
+                otlp: false,
+                apm: true,
+                traces: false,
+                expected: RcProducts::NONE,
+                ..ON
+            },
+            Case {
+                name: "apm relay with traces off but error tracking standalone on: semantics only",
+                otlp: false,
+                apm: true,
+                traces: false,
+                error_tracking_standalone: true,
+                expected: SEMANTICS,
+                ..ON
+            },
+            Case {
                 name: "apm relay with traces pipeline",
                 apm: true,
                 ..ON
@@ -223,6 +244,8 @@ mod tests {
             config.domains.remote_configuration.apm_semantics_enabled = case.semantics;
             config.control.otlp = case.otlp;
             config.control.apm = case.apm;
+            config.domains.traces.apm_enabled = case.traces;
+            config.domains.traces.error_tracking_standalone_enabled = case.error_tracking_standalone;
             config.domains.otlp.receiver.grpc.endpoint = "localhost:4317".to_string();
             config.domains.otlp.proxy.grpc_endpoint = "127.0.0.1:4319".to_string();
             // OTLP needs at least one signal to run, and traces need their own.

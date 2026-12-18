@@ -305,7 +305,9 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
 - *`with`.* `host_view: true` mounts `/proc` and the cgroup tree of the host, and the Docker socket where there is
   one, and points the software at them. It is not for host processes or Windows. `own_ip: {env: [...], hosts: [...]}`
   sets each variable in `env` to the address of the participant, and maps each name in `hosts` to it. It is for
-  `agent-adp` in a container.
+  `agent-adp` in a container. `trace_agent: false` keeps the trace service of the Agent image from starting in a
+  Linux container or pod, so that it doesn't pre-bind the APM port when APM is enabled. It is for `agent-adp`, and
+  does nothing on macOS or Windows.
 - *Kubelet.* In a pod, both types turn on the realization option `kubelet`. They set `DD_KUBERNETES_KUBELET_HOST` to
   the address of the pod's node, and `DD_KUBELET_TLS_VERIFY` to `false`, because a kind node signs the certificate of
   its kubelet itself. The Agent then gets the pods of the node from the kubelet, and resolves External Data from them.
@@ -772,10 +774,12 @@ with an earlier step, such as `log_contains` or `port_listening`. `http_request`
 endpoint with `tls: true`, because its client does not trust a test certificate.
 
 `test/integration/cases/otlp-rcv-http` is an example. It sends the same requests to the OTLP/HTTP receivers of ADP and
-the Agent, and an ADP step has a `known` entry for a difference that an issue tracks. Its request bodies are files
-in `bodies/`, which `make generate-correctness-fixtures` writes. See [Static fixtures](./testing.md#static-fixtures).
+the Agent. Its request bodies are files in `bodies/`, which `make generate-correctness-fixtures` writes. See
+[Static fixtures](./testing.md#static-fixtures).
 
-This example sends an OTLP JSON payload and checks for the reply that the Agent gives:
+This example sends an OTLP JSON payload and checks for the reply that the Agent gives. Its `known` entry is
+invented for this page, and is not an open ADP gap. It shows how a step records a different reply from ADP, with the
+gap and the issue that track the difference:
 
 ```yaml
 - step: http_request
@@ -791,15 +795,13 @@ This example sends an OTLP JSON payload and checks for the reply that the Agent 
     headers: {content-type: application/json}
     body: {text: '{"partialSuccess":{}}'}
   known:
-    gap: gap/otlp-http-content-type
-    issue: 3480
+    gap: gap/example-empty-reply
+    issue: 1
     reason: >-
-      ADP ignores the content type and decodes every body as protobuf, so it fails a JSON body with status 400 and a
-      protobuf status. The Agent decodes the JSON.
+      An invented gap: ADP leaves the empty partial success out of its reply, so the body is `{}`. The Agent writes
+      `{"partialSuccess":{}}`.
     expect:
-      status: 400
-      headers: {content-type: application/x-protobuf}
-      body_contains: {text: "The request body is not valid protobuf"}
+      body: {text: '{}'}
   timeout: 10s
 ```
 
@@ -901,15 +903,28 @@ For logs, set expectations under `logs`:
 
 - `min_count`: the minimum number of records per intake. It is 1 when you leave it out.
 - `records`: a list of records that each intake must hold. One record of each side must meet every field of an
-  entry. An entry needs at least one of `select`, `fields` or `tags`:
+  entry, or one record of the side that the entry's `side` names. An entry needs at least one of `select`, `fields`
+  or `tags`:
   - `select` and `fields` map a field to the value that it must equal. They match the semantic view of the record:
     the envelope fields, the other top-level keys, and the properties of the content. `select` chooses the records
     that the entry checks. Without `select`, the entry checks every record.
   - `tags` lists tags that the `ddtags` of the record must hold. The record can hold more tags.
+  - `side` limits the entry to `baseline` or `comparison`, as for spans (see
+    [When only one side meets an expectation](#when-only-one-side-meets-an-expectation)). Pair it with a known
+    difference, so that the entries pin the value that each side holds instead of any value at all. To pin both
+    values, write one entry for each side. When the other side meets an entry, the step fails.
+  - `absent_fields` lists fields of the semantic view, and `absent_tag_keys` lists tag keys, that the record must not
+    hold. They apply to every record that meets the rest of the entry, not to one record. A key is the part of a tag
+    before the first colon. Don't name an absent field in `select` or `fields`, or an absent key in `tags`.
 
-  When no record meets an entry, the failure lists up to three records that `select` chooses, and the fields and tags
-  that each one holds wrong. Select a record by the values of its identity fields, such as `fixture_id`. Put what the
-  behavior under test adds in `fields` and `tags`.
+  Two sides that both add a field or a tag by mistake agree, so the comparison can't show it. Use the absences to check
+  that a behavior doesn't add something. One record must still meet the rest of the entry, so an empty side fails.
+
+  When no record meets `select`, `fields` and `tags`, the failure lists up to three records that `select` chooses, and
+  the fields and tags that each one holds wrong. When records meet them but hold an absence, the failure lists up to
+  three of those records, with the forbidden fields and tags that each one holds. Select a
+  record by the values of its identity fields, such as `fixture_id`. Put what the behavior under test adds in `fields`
+  and `tags`.
 
 ```yaml
 logs:
@@ -919,6 +934,14 @@ logs:
     - {select: {fixture_id: enrich-no-service-tags}, fields: {provider_kind: gke-autopilot}}
     - {select: {fixture_id: enrich-known-key}, tags: ["kube_namespace:enrich-namespace"]}
 ```
+
+::: v-pre
+
+A string value in `select` or `fields`, at any depth, and an entry of `tags`, can hold a [reference](#references),
+such as `container_id:{{ load.container_id }}`. Field names stay literal. `compare` fills in each reference when it
+runs, and Panoramic checks it when it plans the case.
+
+:::
 
 A metrics comparison must have a `metrics` section that sets `min_series`, `series` or both, even if the step also
 declares a known difference or `absent`:
@@ -991,8 +1014,9 @@ shows.
 ::: v-pre
 
 A tag of a `series` criterion can hold a [reference](#references), such as `container_id:{{ load.container_id }}`.
-`compare` fills it in when it runs, and Panoramic checks it when it plans the case. A reference in another field of
-the step is an error. `dsd-origin-detection-matrix-legacy-high-cardinality` checks the tags of the load's container:
+`compare` fills it in when it runs, and Panoramic checks it when it plans the case. A reference in a field other than
+these tags and the strings of `logs.records` is an error. `dsd-origin-detection-matrix-legacy-high-cardinality` checks
+the tags of the load's container:
 
 ```yaml
 - step: compare

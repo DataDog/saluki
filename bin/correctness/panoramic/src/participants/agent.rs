@@ -104,6 +104,9 @@ impl ParticipantType for Agent {
         if with.own_ip.is_some() {
             return Err("with.own_ip is agent-adp's".to_string());
         }
+        if !with.trace_agent {
+            return Err("with.trace_agent is agent-adp's".to_string());
+        }
         let ready = Evidence::Output {
             pattern: Template::parse(DOGSTATSD_UDP_STARTED)?,
             process: "agent".to_string(),
