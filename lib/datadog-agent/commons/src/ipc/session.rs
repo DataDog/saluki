@@ -100,6 +100,23 @@ impl SessionIdHandle {
             updated.await;
         }
     }
+
+    /// Waits until the session ID is set to a value other than `previous`, and returns it.
+    ///
+    /// A new session ID means that the remote agent registered again, for example after the Datadog Agent restarted.
+    /// If `previous` is `None`, this behaves like [`wait_for_update`](Self::wait_for_update).
+    pub async fn wait_for_new(&self, previous: Option<&SessionId>) -> SessionId {
+        loop {
+            let updated = self.inner.change_notify.notified();
+            if let Some(session_id) = self.get() {
+                if previous.is_none_or(|previous| previous.as_str() != session_id.as_str()) {
+                    return session_id;
+                }
+            }
+
+            updated.await;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -168,5 +185,41 @@ mod tests {
             .expect("waiter should wake within the timeout")
             .expect("waiter task should not panic");
         assert_eq!(session_id.as_str(), "finally");
+    }
+
+    #[tokio::test]
+    async fn wait_for_new_skips_the_previous_session_id() {
+        let handle = SessionIdHandle::empty();
+        handle.update(Some(SessionId::new("first").unwrap()));
+        let previous = handle.get().unwrap();
+
+        let waiter = handle.clone();
+        let waiter_task = tokio::spawn(async move { waiter.wait_for_new(Some(&previous)).await });
+
+        // Neither a clear nor the same session ID again counts as a new session.
+        tokio::task::yield_now().await;
+        handle.update(None);
+        tokio::task::yield_now().await;
+        handle.update(Some(SessionId::new("first").unwrap()));
+        tokio::task::yield_now().await;
+        assert!(!waiter_task.is_finished());
+
+        handle.update(Some(SessionId::new("second").unwrap()));
+        let session_id = timeout(TEST_TIMEOUT, waiter_task)
+            .await
+            .expect("waiter should wake within the timeout")
+            .expect("waiter task should not panic");
+        assert_eq!(session_id.as_str(), "second");
+    }
+
+    #[tokio::test]
+    async fn wait_for_new_without_a_previous_session_id_returns_the_current_one() {
+        let handle = SessionIdHandle::empty();
+        handle.update(Some(SessionId::new("current").unwrap()));
+
+        let session_id = timeout(TEST_TIMEOUT, handle.wait_for_new(None))
+            .await
+            .expect("should return without waiting on a notification");
+        assert_eq!(session_id.as_str(), "current");
     }
 }

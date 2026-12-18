@@ -10,8 +10,9 @@ use datadog_protos::agent::v1::{
 use datadog_protos::agent::{
     AgentClient, AgentSecureClient, AutodiscoveryStreamResponse, ConfigEvent, ConfigStreamRequest, EntityId,
     FetchEntityRequest, HostTagReply, HostTagRequest, HostnameRequest, RemoteAgentClient as RemoteAgentServiceClient,
-    StreamTagsRequest, StreamTagsResponse, TagCardinality, WorkloadmetaEventType, WorkloadmetaFilter, WorkloadmetaKind,
-    WorkloadmetaSource, WorkloadmetaStreamRequest, WorkloadmetaStreamResponse,
+    ResolvedEnvironment, ResolvedEnvironmentRequest, StreamTagsRequest, StreamTagsResponse, TagCardinality,
+    WorkloadmetaEventType, WorkloadmetaFilter, WorkloadmetaKind, WorkloadmetaSource, WorkloadmetaStreamRequest,
+    WorkloadmetaStreamResponse,
 };
 use datadog_protos::remote_config::{ClientGetConfigsRequest, ClientGetConfigsResponse};
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
@@ -255,6 +256,18 @@ impl RemoteAgentClient {
         let mut client = self.secure_client.clone();
         let response = client.get_host_tags(HostTagRequest {}).await?;
         Ok(response)
+    }
+
+    /// Gets the environment values that the Agent resolved, such as its hostname and the Kubernetes cluster name.
+    ///
+    /// # Errors
+    ///
+    /// Returns the gRPC status unchanged, so that callers can tell `Unimplemented`, which an Agent without this RPC
+    /// returns, from other failures.
+    pub async fn get_resolved_environment(&self) -> Result<ResolvedEnvironment, Status> {
+        let mut client = self.secure_client.clone();
+        let response = client.get_resolved_environment(ResolvedEnvironmentRequest {}).await?;
+        Ok(response.into_inner())
     }
 
     /// Polls the Agent for the Remote Configuration assigned to a client.

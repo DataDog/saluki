@@ -89,8 +89,8 @@ where
 
     /// Selects the configuration authority and reloads logging to match it.
     ///
-    /// In connected mode, this registers with the Datadog Agent and waits for its initial configuration. In standalone
-    /// mode, the local configuration becomes authoritative.
+    /// In connected mode, this registers with the Datadog Agent, waits for its initial configuration, and fetches the
+    /// environment values that it resolved. In standalone mode, the local configuration becomes authoritative.
     ///
     /// `bootstrap_supervisor` is the supervisor returned by the process bootstrap, which runs as the first child of the
     /// root supervisor.
@@ -124,12 +124,12 @@ where
         // Agent's config stream as authority; standalone mode treats the local sources as authoritative. Both block
         // until the first configuration is received and validated, failing the boot if it cannot be -- the strict
         // startup gate.
-        let (config, ra_bootstrap, config_stream_worker, config_updates) = if standalone {
+        let (config, ra_bootstrap, config_stream_worker, config_updates, resolved_environment) = if standalone {
             let config = local
                 .into_standalone()
                 .await
                 .error_context("Failed to load configuration.")?;
-            (config, None, None, None)
+            (config, None, None, None, None)
         } else {
             // Blocks until the Core Agent acknowledges registration.
             let client_config = local.client_configuration()?;
@@ -151,11 +151,14 @@ where
                 .error_context("Failed to load initial configuration from the Datadog Agent.")?;
             info!("Initial configuration received.");
 
+            let resolved_environment = ra_bootstrap.fetch_resolved_environment().await;
+
             (
                 config,
                 Some(ra_bootstrap),
                 Some(config_stream_worker),
                 Some(config_updates),
+                Some(resolved_environment),
             )
         };
 
@@ -185,6 +188,7 @@ where
                 ra_bootstrap,
                 config_stream_worker,
                 config_updates,
+                resolved_environment,
                 bootstrap_supervisor,
                 start_time,
             },
@@ -227,8 +231,14 @@ where
         let component_registry = ComponentRegistry::default();
         let health_registry = HealthRegistry::new();
         let resource_registry = ResourceRegistry::new();
+        let resolved_environment = self
+            .inner
+            .resolved_environment
+            .as_ref()
+            .map(|(provider, _)| provider.clone());
         let (env_provider, env_supervisor) = RemoteAgentEnvironmentProvider::from_authoritative(
             &self.inner.config,
+            resolved_environment,
             &component_registry,
             &health_registry,
         )
@@ -393,6 +403,7 @@ where
             ra_bootstrap,
             config_stream_worker,
             config_updates,
+            resolved_environment,
             bootstrap_supervisor,
             start_time,
         } = started;
@@ -419,6 +430,10 @@ where
 
         if let Some(config_stream_worker) = config_stream_worker {
             internal_supervisor.add_worker(config_stream_worker);
+        }
+
+        if let Some((_, resolved_environment_worker)) = resolved_environment {
+            internal_supervisor.add_worker(resolved_environment_worker);
         }
 
         if let Some(config_updates) = config_updates {

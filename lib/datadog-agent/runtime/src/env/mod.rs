@@ -28,6 +28,10 @@ pub use self::autodiscovery::RemoteAgentAutodiscoveryProvider;
 mod host;
 pub use self::host::RemoteAgentHostProvider;
 
+mod resolved;
+pub(crate) use self::resolved::fetch_resolved_environment;
+pub use self::resolved::{ResolvedEnvironment, ResolvedEnvironmentProvider, ResolvedEnvironmentWorker};
+
 mod workload;
 pub use self::workload::RemoteAgentWorkloadProvider;
 
@@ -126,6 +130,7 @@ pub struct RemoteAgentEnvironmentProvider {
     host_provider: BoxedHostProvider,
     workload_provider: Option<RemoteAgentWorkloadProvider>,
     autodiscovery_provider: Option<BoxedAutodiscoveryProvider>,
+    resolved_environment: Option<ResolvedEnvironmentProvider>,
     features: FeatureDetector,
     health_registry: HealthRegistry,
 }
@@ -139,11 +144,15 @@ impl RemoteAgentEnvironmentProvider {
     /// until something subscribes to it. In standalone mode, the provider reports the configured hostname (empty if
     /// none is configured), everything else is a no-op, and no supervisor is returned.
     ///
+    /// `resolved_environment` holds the environment values that the Datadog Agent resolved, and is `None` in standalone
+    /// mode.
+    ///
     /// # Errors
     ///
     /// If any of the underlying providers can't be created, an error is returned.
     pub async fn from_authoritative<C>(
-        config: &C, component_registry: &ComponentRegistry, health_registry: &HealthRegistry,
+        config: &C, resolved_environment: Option<ResolvedEnvironmentProvider>, component_registry: &ComponentRegistry,
+        health_registry: &HealthRegistry,
     ) -> Result<(Self, Option<Supervisor>), GenericError>
     where
         C: AuthoritativeConfiguration,
@@ -153,8 +162,9 @@ impl RemoteAgentEnvironmentProvider {
             Ok((env, None))
         } else {
             let client_config = config.client_configuration()?;
-            let (env, env_supervisor) =
+            let (mut env, env_supervisor) =
                 Self::connected(&config.workload(), client_config, component_registry, health_registry).await?;
+            env.resolved_environment = resolved_environment;
             Ok((env, Some(env_supervisor)))
         }
     }
@@ -183,6 +193,7 @@ impl RemoteAgentEnvironmentProvider {
             host_provider: BoxedHostProvider::from_provider(FixedHostProvider::new(hostname)),
             workload_provider: None,
             autodiscovery_provider: None,
+            resolved_environment: None,
             features,
             health_registry: health_registry.clone(),
         }
@@ -212,6 +223,7 @@ impl RemoteAgentEnvironmentProvider {
             host_provider: BoxedHostProvider::from_provider(host_provider),
             workload_provider: Some(workload_provider),
             autodiscovery_provider: Some(BoxedAutodiscoveryProvider::from_provider(autodiscovery_provider)),
+            resolved_environment: None,
             features,
             health_registry: health_registry.clone(),
         };
@@ -222,6 +234,11 @@ impl RemoteAgentEnvironmentProvider {
     /// Returns the configuration for connecting to the Datadog Agent, or `None` in standalone mode.
     pub fn client_configuration(&self) -> Option<&RemoteAgentClientConfiguration> {
         self.client_config.as_ref()
+    }
+
+    /// Returns the environment values that the Datadog Agent resolved, or `None` in standalone mode.
+    pub fn resolved_environment(&self) -> Option<&ResolvedEnvironmentProvider> {
+        self.resolved_environment.as_ref()
     }
 
     /// Returns a future that resolves once the environment provider's background subsystems are ready.

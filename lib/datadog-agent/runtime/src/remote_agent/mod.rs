@@ -67,7 +67,10 @@ use tokio::{
 use tonic::{server::NamedService, service::Routes, Status};
 use tracing::{debug, error, info, warn};
 
-use crate::agent_stream::config_event_to_update;
+use crate::{
+    agent_stream::config_event_to_update,
+    env::{fetch_resolved_environment, ResolvedEnvironmentProvider, ResolvedEnvironmentWorker},
+};
 
 mod status;
 pub use self::status::{StatusBuilder, StatusSectionProvider, StatusSectionWriter};
@@ -211,6 +214,16 @@ impl RemoteAgentBootstrap {
         RemoteAgentServicesWorker {
             routes: extend_services(routes, self.session_id.clone()),
         }
+    }
+
+    /// Fetches the environment values that the Core Agent resolved, such as its hostname.
+    ///
+    /// This waits for the first fetch, which retries failed attempts until a deadline passes. If the fetch fails, the
+    /// returned provider stays empty until a later fetch succeeds. The returned worker fetches again each time the
+    /// registration changes, and while the Kubernetes cluster ID is missing. It's named `resolved-environment`, and must
+    /// be added to the supervision tree.
+    pub async fn fetch_resolved_environment(&self) -> (ResolvedEnvironmentProvider, ResolvedEnvironmentWorker) {
+        fetch_resolved_environment(self.client.clone(), self.session_id.clone()).await
     }
 
     /// Creates a config stream that receives configuration events from the Core Agent, along with the worker that

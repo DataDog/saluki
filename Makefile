@@ -93,7 +93,7 @@ export WINDOWS_CROSS_CARGO_ARGS ?= --package agent-data-plane
 #
 # The Datadog Agent is pinned to a commit on `main` until a release branch includes DataDog/datadog-agent#58951 (the
 # optional `process_instance_id` in remote-agent registration). Move this to that release branch when it exists.
-export PROTOBUF_SRC_REPO_DD_AGENT ?= b13554d0c66277f2f30ee190c2540d1d872ce14a
+export PROTOBUF_SRC_REPO_DD_AGENT ?= c38c97428efbb145904a79462dec2472047e361e
 export PROTOBUF_SRC_REPO_AGENT_PAYLOAD ?= v5.0.215
 export PROTOBUF_SRC_REPO_CONTAINERD ?= v2.2.0
 export PROTOBUF_SRC_REPO_SKETCHES_GO ?= v1.4.7
