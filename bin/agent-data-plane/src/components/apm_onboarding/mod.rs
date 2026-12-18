@@ -33,15 +33,16 @@ static META_TAG_INSTALL_TIME: MetaString = MetaString::from_static("_dd.install.
 /// Sampling may also have reduced a trace to the spans it retained, for example under single-span sampling. The tags
 /// then go on the root among the surviving spans, and the service recorded is that span's service.
 ///
-/// The installation info comes from the Datadog Agent when ADP runs under it. In standalone mode, it comes from an
-/// existing `install.json` file, which ADP never creates. Without installation info, the transform adds no metadata.
+/// The installation info comes from the Datadog Agent when ADP runs under it. In standalone mode, or under a Datadog
+/// Agent that doesn't serve its resolved environment, it comes from an existing `install.json` file, which ADP never
+/// creates. Without installation info, the transform adds no metadata.
 pub struct ApmOnboardingConfiguration {
     resolved: Option<ResolvedEnvironmentProvider>,
 }
 
 impl ApmOnboardingConfiguration {
-    /// Creates the configuration. `resolved` is the environment that the Datadog Agent resolved, or `None` in
-    /// standalone mode.
+    /// Creates the configuration. `resolved` is the environment that the Datadog Agent resolved, or `None` when ADP
+    /// uses its own discovery.
     pub fn new(resolved: Option<ResolvedEnvironmentProvider>) -> Self {
         Self { resolved }
     }

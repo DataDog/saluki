@@ -30,7 +30,7 @@ pub(crate) use self::otlp::{
     otlp_context_settings, otlp_debug_verbosity, otlp_logs_settings, otlp_metrics_settings, otlp_proxy_destinations,
     otlp_receiver, otlp_traces_settings,
 };
-pub(crate) use self::static_tags::{is_eks_fargate, static_tags};
+pub(crate) use self::static_tags::{agent_resolved, is_eks_fargate, static_tags};
 pub(crate) use self::traces::{
     apm_stats_configuration, container_tags_buffer, effective_max_resource_len, obfuscation_configuration,
     ottl_error_mode, trace_configuration, trace_sampler_configuration, trace_tag_replacer_configuration,

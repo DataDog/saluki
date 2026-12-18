@@ -25,6 +25,8 @@ use crate::facade::AuthoritativeConfiguration;
 mod autodiscovery;
 pub use self::autodiscovery::RemoteAgentAutodiscoveryProvider;
 
+mod fallback;
+
 mod host;
 pub use self::host::RemoteAgentHostProvider;
 
@@ -242,7 +244,14 @@ impl RemoteAgentEnvironmentProvider {
     ) -> Result<(Self, Supervisor), GenericError> {
         let mut env_supervisor = Supervisor::new("env-provider")?;
 
-        let host_provider = RemoteAgentHostProvider::new(resolved_environment.clone(), component_registry);
+        let host_provider = if resolved_environment.is_unsupported() {
+            fallback::host_provider(&client_config, component_registry).await?
+        } else {
+            BoxedHostProvider::from_provider(RemoteAgentHostProvider::new(
+                resolved_environment.clone(),
+                component_registry,
+            ))
+        };
 
         // The Datadog Agent is the authority for the platform features. The rest describe what this process can reach,
         // such as the containerd socket and the host-mapped filesystems, so they're detected locally.
@@ -267,7 +276,7 @@ impl RemoteAgentEnvironmentProvider {
 
         let env = Self {
             client_config: Some(client_config),
-            host_provider: BoxedHostProvider::from_provider(host_provider),
+            host_provider,
             workload_provider: Some(workload_provider),
             autodiscovery_provider: Some(BoxedAutodiscoveryProvider::from_provider(autodiscovery_provider)),
             resolved_environment: Some(resolved_environment),

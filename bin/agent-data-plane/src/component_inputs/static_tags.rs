@@ -6,11 +6,21 @@ use tracing::{info, warn};
 /// The Datadog Agent's name for the EKS Fargate feature.
 const AGENT_FEATURE_EKS_FARGATE: &str = "eksfargate";
 
+/// Returns the provider when the Datadog Agent serves its resolved environment, or `None` when ADP uses its own
+/// discovery: in standalone mode, or under a Datadog Agent that doesn't implement `GetResolvedEnvironment`.
+///
+/// The second case exists only for the development skew between saluki `main` and the pinned Datadog Agent nightly.
+/// Remove it once the pinned Datadog Agent serves `GetResolvedEnvironment`.
+pub(crate) fn agent_resolved(resolved: Option<&ResolvedEnvironmentProvider>) -> Option<&ResolvedEnvironmentProvider> {
+    resolved.filter(|resolved| !resolved.is_unsupported())
+}
+
 /// Returns the static tags to attach to the telemetry that DogStatsD and OTLP receive.
 ///
 /// `resolved` is the environment that the Datadog Agent resolved, or `None` in standalone mode. Under the Datadog Agent,
-/// the tags are the Agent's static tags, as-is, so that they match what the Agent attaches. In standalone mode, they're
-/// built from the configuration with [`resolve_static_tags`].
+/// the tags are the Agent's static tags, as-is, so that they match what the Agent attaches. In standalone mode, or under
+/// a Datadog Agent that doesn't serve its resolved environment, they're built from the configuration with
+/// [`resolve_static_tags`].
 ///
 /// Like the Datadog Agent, callers compute the static tags once at startup. A value that the Datadog Agent resolves later,
 /// such as a Kubernetes cluster ID, doesn't change them.
@@ -18,7 +28,7 @@ pub(crate) fn static_tags(
     resolved: Option<&ResolvedEnvironmentProvider>, static_tags: &shared::StaticTagSettings,
     global_tags: &shared::GlobalTags, features: &FeatureDetector,
 ) -> Vec<String> {
-    match resolved {
+    match agent_resolved(resolved) {
         Some(resolved) => resolved
             .current()
             .map(|env| env.static_tags().to_vec())
@@ -29,12 +39,12 @@ pub(crate) fn static_tags(
 
 /// Returns `true` if the deployment runs on EKS Fargate.
 ///
-/// Under the Datadog Agent, this is whether the Agent detected EKS Fargate. In standalone mode, it's the `eks_fargate`
-/// setting.
+/// Under the Datadog Agent, this is whether the Agent detected EKS Fargate. In standalone mode, or under a Datadog Agent
+/// that doesn't serve its resolved environment, it's the `eks_fargate` setting.
 pub(crate) fn is_eks_fargate(
     resolved: Option<&ResolvedEnvironmentProvider>, static_tags: &shared::StaticTagSettings,
 ) -> bool {
-    match resolved {
+    match agent_resolved(resolved) {
         Some(resolved) => resolved
             .current()
             .is_some_and(|env| env.has_feature(AGENT_FEATURE_EKS_FARGATE)),
@@ -194,6 +204,26 @@ mod tests {
         );
 
         assert!(tags.is_empty());
+    }
+
+    #[test]
+    fn an_agent_without_the_resolved_environment_falls_back_to_the_builder() {
+        let unsupported = ResolvedEnvironmentProvider::unsupported();
+        let features = FeatureDetector::from_detected_features(Feature::EcsFargate);
+
+        let tags = static_tags(
+            Some(&unsupported),
+            &shared::StaticTagSettings::default(),
+            &global_tags(),
+            &features,
+        );
+
+        assert_eq!(tags, ["env:prod", "team:metrics"]);
+        assert!(is_eks_fargate(Some(&unsupported), &eks_fargate_static_tags("prod")));
+        assert!(!is_eks_fargate(
+            Some(&unsupported),
+            &shared::StaticTagSettings::default()
+        ));
     }
 
     #[test]
