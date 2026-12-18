@@ -2185,9 +2185,9 @@ mod tests {
     }
 
     /// Returns a client payload that sets every client field to a non-default value, with one bucket that has
-    /// non-default metadata. The client's string fields depend on `name`, so two
-    /// clients never share one. The sequence, the process tags hash, and the bucket's start, duration, and time shift
-    /// are the same for every client.
+    /// non-default metadata. The client's string fields depend on `name`, so two clients
+    /// never share one. The sequence, the process tags hash, and the bucket's start, duration, and time shift are the
+    /// same for every client.
     fn make_client_with_metadata(name: &str, groups: usize) -> ClientStatsPayload {
         let stats = (0..groups)
             .map(|i| make_grouped_stats(name, &format!("resource-{}", i)))
