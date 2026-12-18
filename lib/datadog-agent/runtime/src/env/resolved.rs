@@ -229,6 +229,7 @@ impl ResolvedEnvironmentProvider {
     /// Creates a provider that always holds `env`, and never changes.
     ///
     /// This is for tests that stand in for the Datadog Agent.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn fixed(env: Option<ResolvedEnvironment>) -> Self {
         let (_, latest) = watch::channel(env.map(Arc::new));
         Self { latest }

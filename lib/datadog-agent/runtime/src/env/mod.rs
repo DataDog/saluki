@@ -18,7 +18,7 @@ use saluki_env::{
     EnvironmentProvider,
 };
 use saluki_error::{generic_error, GenericError};
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::facade::AuthoritativeConfiguration;
 
@@ -42,7 +42,8 @@ const DEFAULT_CONTAINERD_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The Datadog Agent's names for the platform features that a remote agent takes from it in connected mode.
 ///
-/// See `environment_container_features.go` in the Datadog Agent.
+/// A name that doesn't match what the Datadog Agent sends turns that feature off without an error, so these must match:
+/// https://github.com/DataDog/datadog-agent/blob/d92d1f35a782d230bb2fc9ddbb0ef03c71893cca/pkg/config/env/environment_container_features.go
 const AGENT_PLATFORM_FEATURES: [(&str, Feature); 3] = [
     ("ecsfargate", Feature::EcsFargate),
     ("ecsmanagedinstances", Feature::EcsManagedInstances),
@@ -164,6 +165,8 @@ impl RemoteAgentEnvironmentProvider {
     ///
     /// In connected mode, the hostname and the platform features (ECS Fargate, ECS Managed Instances, and Kubernetes)
     /// come from `resolved_environment`, which holds the environment values that the Datadog Agent resolved. The
+    /// platform features are read once, here: if the first fetch of the resolved environment failed, they're detected
+    /// locally instead, and a later fetch doesn't change them. The
     /// workload and autodiscovery providers each open their own connection to the Datadog Agent, and the supervisor
     /// drives them. The autodiscovery provider doesn't stream events from the Datadog Agent until something subscribes
     /// to it.
@@ -244,8 +247,13 @@ impl RemoteAgentEnvironmentProvider {
         // The Datadog Agent is the authority for the platform features. The rest describe what this process can reach,
         // such as the containerd socket and the host-mapped filesystems, so they're detected locally.
         let mut features = FeatureDetector::automatic(settings.containerd_socket_path.clone());
-        if let Some(env) = resolved_environment.current() {
-            features = features.with_features_from(agent_platform_feature_mask(), agent_platform_features(&env));
+        match resolved_environment.current() {
+            Some(env) => {
+                features = features.with_features_from(agent_platform_feature_mask(), agent_platform_features(&env));
+            }
+            None => debug!(
+                "The Datadog Agent's resolved environment isn't available. Detecting the platform features locally."
+            ),
         }
 
         let (workload_provider, workload_supervisor) =
