@@ -13,7 +13,7 @@ use serde_json::{
 /// Renders an OTLP value as a string, as the Datadog Agent does wherever it needs a string.
 ///
 /// The Agent converts values with `pcommon.Value.AsString` from the OpenTelemetry Collector's `pdata` module
-/// ([source](https://github.com/open-telemetry/opentelemetry-collector/blob/pdata/v1.71.0/pdata/pcommon/value.go)):
+/// ([source](https://github.com/open-telemetry/opentelemetry-collector/blob/pdata/v1.72.0/pdata/pcommon/value.go)):
 ///
 /// | Value | String |
 /// |---|---|
@@ -27,7 +27,7 @@ use serde_json::{
 ///
 /// # Missing
 ///
-/// The JSON of arrays and maps differs from `pcommon` (#3397): U+2028 and U+2029 aren't escaped.
+/// The JSON of arrays and maps differs from `pcommon` (#3920): U+2028 and U+2029 aren't escaped.
 pub(crate) fn otlp_value_as_string(value: Option<&OtlpValue>) -> Cow<'_, str> {
     match value {
         Some(OtlpValue::ArrayValue(_) | OtlpValue::KvlistValue(_)) => {
@@ -217,8 +217,26 @@ mod tests {
     }
 
     #[test]
+    fn otlp_value_as_string_matches_pcommon_for_scalars() {
+        // The Agent's output for each value, from `pcommon.Value.AsString` in `pdata` v1.72.0.
+        for (value, expected) in [
+            (None, ""),
+            (string(""), ""),
+            (string("plain <&> \u{2028} \"text\""), "plain <&> \u{2028} \"text\""),
+            (Some(OtlpValue::BoolValue(true)), "true"),
+            (Some(OtlpValue::BoolValue(false)), "false"),
+            (Some(OtlpValue::IntValue(i64::MIN)), "-9223372036854775808"),
+            (Some(OtlpValue::IntValue(i64::MAX)), "9223372036854775807"),
+            (bytes(&[0x00, 0xff, 0xfe, b'a']), "AP/+YQ=="),
+            (bytes(b""), ""),
+        ] {
+            assert_eq!(otlp_value_as_string(value.as_ref()), expected, "{value:?}");
+        }
+    }
+
+    #[test]
     fn otlp_value_as_string_matches_pcommon_for_arrays_and_maps() {
-        // The Agent's output for each value, from `pcommon.Value.AsString` in `pdata` v1.71.0.
+        // The Agent's output for each value, from `pcommon.Value.AsString` in `pdata` v1.72.0.
         for (name, value, expected) in [
             (
                 "absent and empty bytes are null",
@@ -269,6 +287,86 @@ mod tests {
                 map(vec![("k", double(f64::NAN)), ("k", string("last wins"))]),
                 r#"{"k":"last wins"}"#,
             ),
+            (
+                "the last duplicate wins across types",
+                map(vec![
+                    ("k", Some(map(vec![("x", string("y"))]))),
+                    ("k", Some(OtlpValue::IntValue(2))),
+                ]),
+                r#"{"k":2}"#,
+            ),
+            ("an empty array", array(vec![]), "[]"),
+            ("an empty map", map(vec![]), "{}"),
+            (
+                "an array of every type",
+                array(vec![
+                    None,
+                    string("s"),
+                    Some(OtlpValue::BoolValue(true)),
+                    Some(OtlpValue::IntValue(-1)),
+                    double(1.0),
+                    bytes(b""),
+                    bytes(b"hi"),
+                    Some(array(vec![])),
+                    Some(map(vec![])),
+                ]),
+                r#"[null,"s",true,-1,1,null,"aGk=",[],{}]"#,
+            ),
+            (
+                "keys sort by their bytes",
+                map(["z", "é", "a", "A", "_", "", "aa", "a.b", "😀", "ÿ", "Z", "1"]
+                    .into_iter()
+                    .map(|key| (key, string(key)))
+                    .collect()),
+                r#"{"":"","1":"1","A":"A","Z":"Z","_":"_","a":"a","a.b":"a.b","aa":"aa","z":"z","é":"é","ÿ":"ÿ","😀":"😀"}"#,
+            ),
+            (
+                "control characters are escaped, and HTML characters aren't",
+                array(vec![
+                    string(&(0u8..0x20).map(char::from).collect::<String>()),
+                    string("<script>&amp;</script>"),
+                    string("quote \" backslash \\ slash / DEL \u{7f}"),
+                    string("next \u{85} nbsp \u{a0} é 😀 \u{fffd} \u{feff}"),
+                    Some(map(vec![("<key>&\"\n", string("value"))])),
+                ]),
+                concat!(
+                    r#"["\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f"#,
+                    r#"\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f","#,
+                    r#""<script>&amp;</script>","quote \" backslash \\ slash / DEL "#,
+                    "\u{7f}\",\"next \u{85} nbsp \u{a0} é 😀 \u{fffd} \u{feff}\",",
+                    r#"{"<key>&\"\n":"value"}]"#,
+                ),
+            ),
+            (
+                "deep nesting",
+                (0..20).fold(string("leaf").unwrap(), |inner, level| {
+                    if level % 2 == 0 {
+                        map(vec![(&format!("level{level}"), Some(inner))])
+                    } else {
+                        array(vec![Some(inner)])
+                    }
+                }),
+                concat!(
+                    r#"[{"level18":[{"level16":[{"level14":[{"level12":[{"level10":[{"level8":[{"level6":[{"level4":"#,
+                    r#"[{"level2":[{"level0":"leaf"}]}]}]}]}]}]}]}]}]}]"#,
+                ),
+            ),
+            (
+                "a NaN in an array empties the string",
+                array(vec![string("before"), double(f64::NAN)]),
+                "",
+            ),
+            (
+                "a negative infinity deep in a map empties the string",
+                map(vec![
+                    ("a", string("before")),
+                    (
+                        "b",
+                        Some(array(vec![Some(map(vec![("c", double(f64::NEG_INFINITY))]))])),
+                    ),
+                ]),
+                "",
+            ),
         ] {
             assert_eq!(otlp_value_as_string(Some(&value)), expected, "{name}");
         }
@@ -313,10 +411,31 @@ mod tests {
             (1e16, "10000000000000000"),
             (-1e16, "-10000000000000000"),
             (123456789012345680000.0, "123456789012345680000"),
+            // The neighbors of the thresholds of the decimal layout.
+            (9.999999999999997e-7, "9.999999999999997e-7"),
+            (1.0000000000000002e-6, "0.0000010000000000000002"),
+            (9.999999999999999e20, "999999999999999900000"),
+            (1.0000000000000001e21, "1.0000000000000001e+21"),
+            (-1.0, "-1"),
+            (0.1, "0.1"),
+            (1.0 / 3.0, "0.3333333333333333"),
+            (100.0, "100"),
+            (123456789012345678.0, "123456789012345680"),
+            (9007199254740993.0, "9007199254740992"),
+            (i64::MAX as f64, "9223372036854776000"),
+            (1e100, "1e+100"),
+            (1e-100, "1e-100"),
+            (-f64::MAX, "-1.7976931348623157e+308"),
+            (f64::MIN_POSITIVE, "2.2250738585072014e-308"),
             (f64::MAX, "1.7976931348623157e+308"),
             (5e-324, "5e-324"),
             // Go breaks the tie between `1888570120608320.2` and `1888570120608320.3` to the even digit.
             (1888570120608320.2, "1888570120608320.2"),
+            (1000000000000000.25, "1000000000000000.2"),
+            (1000000000000000.75, "1000000000000000.8"),
+            (-1000000000000000.25, "-1000000000000000.2"),
+            (4503599627370495.5, "4503599627370495.5"),
+            (4503599627370494.5, "4503599627370494.5"),
             (f64::NAN, "NaN"),
             (f64::INFINITY, "Infinity"),
             (f64::NEG_INFINITY, "-Infinity"),
