@@ -20,6 +20,10 @@ const MESSAGE_TYPE_SERVICE_CHECKS: &str = "service_checks";
 const METRIC_ERRORS_TOTAL: &str = "component_errors_total";
 const METRIC_EVENTS_RECEIVED_TOTAL: &str = "component_events_received_total";
 
+/// Records per-origin metric counters, and keeps at most `MAX_ORIGIN_COUNTERS` origins.
+///
+/// When the limit is reached, the oldest origin is evicted and its counters are deleted from the registry. The FIFO is
+/// hand-written: the shared caches and mapped metrics have no eviction callback to delete the counters.
 #[derive(Clone)]
 struct OriginMetricRecorder {
     inner: Arc<Mutex<OriginMetricRecorderInner>>,

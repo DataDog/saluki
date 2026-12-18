@@ -241,6 +241,20 @@ You can run experiments locally with `smp local-run` to debug experiment configs
 replicate, no statistical analysis). This is mainly useful when iterating on a new or broken experiment—for normal
 development, lean on CI.
 
+## Extra checks for some changes
+
+Some changes need checks that CI runs late, or doesn't run on every pull request.
+
+- **Code behind `cfg(windows)`, such as named pipes:** the Windows unit tests in CI find compile errors late. With a
+  MinGW toolchain installed, run `cargo check --target x86_64-pc-windows-gnu --profile test` on Linux to find most of
+  them first.
+- **DogStatsD source runtime (listeners, readers, decoders):** run the `dogstatsd-*` integration cases, and compare
+  the `dsd_uds_*` SMP experiments with the merge base.
+- **DogStatsD codec:** run the codec property tests and the `dogstatsd_decode_packet` fuzz target in
+  `lib/saluki-io/fuzz`, and measure parsing before and after. For a local allocator comparison, override
+  `_RJEM_MALLOC_CONF`. The jemalloc settings in `.cargo/config.toml` (`tcache:false`, `muzzy_decay_ms:0`) give
+  misleading results in allocation-heavy benchmarks.
+
 ## Reviewing test changes
 
 Reviewers check test changes against two checklists: one for the test tools, and one for the test cases.
