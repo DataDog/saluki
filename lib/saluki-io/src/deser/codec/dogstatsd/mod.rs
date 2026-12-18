@@ -1,3 +1,9 @@
+//! DogStatsD codec.
+//!
+//! Metric, event and service check packets each parse their extension fields in their own loop. The loops differ on
+//! purpose: empty and unknown fields are handled per packet type to match the Datadog Agent, so one shared loop would
+//! need a setting for each difference.
+
 use std::fmt;
 
 mod event;

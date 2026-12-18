@@ -199,6 +199,12 @@ your code agrees with your own assumptions about the dependency; a real round-tr
 works. Reserve mocks and test doubles for the specific branch or failure mode that real infrastructure genuinely cannot
 trigger deterministically, but not as a default first choice.
 
+## Metrics in tests
+
+`saluki_metrics::test::TestRecorder` records registrations and values, but doesn't see deletions or metric levels. A
+test that checks eviction through `delete_counter` can't read the result back from a `TestRecorder`. Assert that the
+stored key matches the registered metric instead.
+
 ## Allocation tests
 
 Put each allocation test in its own `harness = false` test binary. Run one `libtest-mimic` trial with
