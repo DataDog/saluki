@@ -91,9 +91,10 @@ export WINDOWS_CROSS_CARGO_ARGS ?= --package agent-data-plane
 
 # Version of source repositories (Git tag, branch, or full commit SHA) for vendored Protocol Buffers definitions.
 #
-# The Datadog Agent is pinned to a commit on `main` until a release branch includes DataDog/datadog-agent#58951 (the
-# optional `process_instance_id` in remote-agent registration). Move this to that release branch when it exists.
-export PROTOBUF_SRC_REPO_DD_AGENT ?= c38c97428efbb145904a79462dec2472047e361e
+# The Datadog Agent is pinned to a commit on the unmerged `jszwedko/resolved-environment-rpc` branch, which adds the
+# `GetResolvedEnvironment` RPC. Re-pin it to the merged commit on `main` once that branch merges, and to a release branch
+# once one includes the RPC.
+export PROTOBUF_SRC_REPO_DD_AGENT ?= 830510de1a9eb54fa1564f0ab25e5d160a6e581c
 export PROTOBUF_SRC_REPO_AGENT_PAYLOAD ?= v5.0.215
 export PROTOBUF_SRC_REPO_CONTAINERD ?= v2.2.0
 export PROTOBUF_SRC_REPO_SKETCHES_GO ?= v1.4.7

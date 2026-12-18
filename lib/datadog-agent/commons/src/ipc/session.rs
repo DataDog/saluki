@@ -15,7 +15,7 @@ use tonic::metadata::{Ascii, MetadataValue};
 /// when refreshing a remote agent's registration, as well as when streaming configuration updates. To ease passing this
 /// in the necessary format, and with the required validation, this struct provides a type-safe to carry around the
 /// session ID compared to a raw string.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct SessionId(MetadataValue<Ascii>);
 
 impl SessionId {

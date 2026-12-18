@@ -124,6 +124,9 @@ pub struct ContainerRoots {
 }
 
 /// Inputs used to derive deployment-wide static tags.
+///
+/// ADP builds static tags from these settings only in standalone mode. Under the Datadog Agent, it uses the Agent's
+/// static tags as-is.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct StaticTagSettings {
     /// Deployment-provider classification added as `provider_kind:<value>` when non-empty.

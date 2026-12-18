@@ -1,0 +1,12 @@
+---
+enhancements:
+  - |
+    When it runs under the Datadog Agent, Agent Data Plane now takes its hostname, its static tags, and its
+    detection of Kubernetes, EKS Fargate, ECS Fargate, and ECS Managed Instances from the Agent. The static tags
+    that DogStatsD and OTLP data get now match the Agent's exactly. On EKS Fargate with the Cluster Agent, they
+    now include ``orch_cluster_id``.
+  - |
+    Agent Data Plane no longer creates ``install.json``. Under the Datadog Agent, the APM onboarding tags use the
+    Agent's install signature, including the ``apm_config.install_id``, ``apm_config.install_type``, and
+    ``apm_config.install_time`` settings. In standalone mode, Agent Data Plane reads ``install.json`` if it exists,
+    and adds no onboarding tags otherwise.

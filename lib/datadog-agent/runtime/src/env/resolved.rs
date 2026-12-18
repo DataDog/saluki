@@ -67,6 +67,35 @@ pub struct ResolvedEnvironment {
     is_sidecar: Option<bool>,
     agent_version: Option<String>,
     agent_flavor: Option<String>,
+    static_tags: Vec<String>,
+    install_info: Option<InstallInfo>,
+}
+
+/// The install signature of the Datadog Agent.
+///
+/// The Datadog Agent takes it from its `apm_config.install_*` settings when any of them is set, and then a field is
+/// `None` when its setting isn't set. Otherwise, it takes it from its `install.json` file.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct InstallInfo {
+    /// A random UUID that identifies the installation.
+    pub install_id: Option<String>,
+
+    /// How the Datadog Agent was installed, such as `manual` or `docker_manual`.
+    pub install_type: Option<String>,
+
+    /// When the installation happened, in seconds since the Unix epoch.
+    pub install_time: Option<u64>,
+}
+
+impl From<proto::InstallInfo> for InstallInfo {
+    /// Converts the install signature. A negative install time is treated as absent.
+    fn from(install: proto::InstallInfo) -> Self {
+        Self {
+            install_id: install.install_id,
+            install_type: install.install_type,
+            install_time: install.install_time.and_then(|time| u64::try_from(time).ok()),
+        }
+    }
 }
 
 impl ResolvedEnvironment {
@@ -120,6 +149,18 @@ impl ResolvedEnvironment {
         self.agent_flavor.as_deref()
     }
 
+    /// Returns the static tags that the Datadog Agent attaches to the data it sends, as `key:value` strings.
+    ///
+    /// Only some environments, such as sidecars, have static tags.
+    pub fn static_tags(&self) -> &[String] {
+        &self.static_tags
+    }
+
+    /// Returns the install signature of the Datadog Agent, or `None` if the Datadog Agent couldn't read or create it.
+    pub fn install_info(&self) -> Option<&InstallInfo> {
+        self.install_info.as_ref()
+    }
+
     /// Returns `true` if the Datadog Agent runs in Kubernetes but hasn't resolved the cluster ID yet.
     fn is_missing_cluster_id(&self) -> bool {
         self.kubernetes && self.cluster_id.is_none()
@@ -146,6 +187,8 @@ impl From<proto::ResolvedEnvironment> for ResolvedEnvironment {
             is_sidecar: deployment.is_sidecar,
             agent_version: agent.version,
             agent_flavor: agent.flavor,
+            static_tags: env.static_tags,
+            install_info: env.install.map(InstallInfo::from),
         }
     }
 }
@@ -178,14 +221,15 @@ impl ResolvedEnvironmentProvider {
         self.latest.borrow().clone()
     }
 
-    /// Returns a receiver that sees each new resolved environment.
+    /// Returns a receiver that sees each resolved environment that differs from the previous one.
     pub fn subscribe(&self) -> watch::Receiver<Option<Arc<ResolvedEnvironment>>> {
         self.latest.clone()
     }
 
-    /// Creates a provider that always holds `env`.
-    #[cfg(test)]
-    pub(crate) fn fixed(env: Option<ResolvedEnvironment>) -> Self {
+    /// Creates a provider that always holds `env`, and never changes.
+    ///
+    /// This is for tests that stand in for the Datadog Agent.
+    pub fn fixed(env: Option<ResolvedEnvironment>) -> Self {
         let (_, latest) = watch::channel(env.map(Arc::new));
         Self { latest }
     }
@@ -260,7 +304,7 @@ impl Fetcher {
                         return Err(FetchError::DeadlineExceeded);
                     }
 
-                    debug!(error = %status, "Failed to fetch the resolved environment from the Datadog Agent. Retrying in {:?}...", backoff);
+                    debug!(error = %status, ?backoff, "Failed to fetch the resolved environment from the Datadog Agent. Retrying.");
                     sleep(backoff).await;
                     backoff = (backoff * 2).min(FETCH_MAX_BACKOFF);
                 }
@@ -268,9 +312,13 @@ impl Fetcher {
         }
     }
 
+    /// Stores `env`, and notifies subscribers if it differs from the previous value.
     fn store(&self, env: ResolvedEnvironment) {
-        let changed = self.latest.borrow().as_deref().is_none_or(|previous| *previous != env);
-        if changed {
+        self.latest.send_if_modified(|latest| {
+            if latest.as_deref() == Some(&env) {
+                return false;
+            }
+
             info!(
                 hostname = env.hostname(),
                 hostname_provider = env.hostname_provider(),
@@ -278,11 +326,12 @@ impl Fetcher {
                 cluster_id = env.cluster_id(),
                 is_sidecar = env.is_sidecar(),
                 agent_version = env.agent_version(),
+                static_tags = ?env.static_tags(),
                 "Received the resolved environment from the Datadog Agent."
             );
-        }
-
-        self.latest.send_replace(Some(Arc::new(env)));
+            *latest = Some(Arc::new(env));
+            true
+        });
     }
 }
 
@@ -357,10 +406,10 @@ async fn keep_current(fetcher: &Fetcher, session_id: &SessionIdHandle, last_sess
             .is_missing_cluster_id()
             .then(|| cluster_id_backoff(cluster_id_attempts))
             .flatten();
-        let previous = last_session_id.lock().await.as_ref().map(|s| s.to_string());
+        let previous = last_session_id.lock().await.clone();
 
         select! {
-            new_session_id = wait_for_new_session(session_id, previous.as_deref()) => {
+            new_session_id = session_id.wait_for_new(previous.as_ref()) => {
                 debug!(session_id = %new_session_id, "Registered with the Datadog Agent again. Fetching the resolved environment again.");
                 *last_session_id.lock().await = Some(new_session_id);
                 cluster_id_attempts = 0;
@@ -378,11 +427,6 @@ async fn keep_current(fetcher: &Fetcher, session_id: &SessionIdHandle, last_sess
             }
         }
     }
-}
-
-async fn wait_for_new_session(session_id: &SessionIdHandle, previous: Option<&str>) -> SessionId {
-    let previous = previous.and_then(|previous| SessionId::new(previous).ok());
-    session_id.wait_for_new(previous.as_ref()).await
 }
 
 /// Returns the delay before the next fetch for a missing cluster ID, or `None` once there are no attempts left.
@@ -404,7 +448,7 @@ mod tests {
         },
     };
 
-    use saluki_common::sync::shutdown::ShutdownCoordinator;
+    use saluki_core::runtime::test_util::TestSupervisor;
 
     use super::*;
 
@@ -472,17 +516,9 @@ mod tests {
         handle
     }
 
-    /// Runs the worker until the returned coordinator shuts it down.
-    async fn run_worker(worker: ResolvedEnvironmentWorker) -> (ShutdownCoordinator, tokio::task::JoinHandle<()>) {
-        let mut coordinator = ShutdownCoordinator::default();
-        let future = worker
-            .initialize(coordinator.register())
-            .await
-            .expect("worker should initialize");
-        let task = tokio::spawn(async move {
-            future.await.expect("worker should stop cleanly");
-        });
-        (coordinator, task)
+    /// Runs the worker under a supervisor until the supervisor shuts down.
+    async fn run_worker(worker: ResolvedEnvironmentWorker) -> TestSupervisor {
+        TestSupervisor::start_with("test-root", |root| root.add_worker(worker)).await
     }
 
     /// Lets spawned tasks run until they block, without advancing the paused clock.
@@ -508,6 +544,12 @@ mod tests {
                 is_sidecar: Some(true),
             }),
             agent: None,
+            install: Some(proto::InstallInfo {
+                install_id: Some("id-1".to_string()),
+                install_type: Some("manual".to_string()),
+                install_time: Some(1_700_000_000),
+            }),
+            static_tags: vec!["kube_distribution:eks".to_string()],
         });
 
         assert_eq!(env.hostname(), Some(""));
@@ -519,7 +561,34 @@ mod tests {
         assert!(env.has_feature("eksfargate"));
         assert!(!env.has_feature("ecsfargate"));
         assert_eq!(env.agent_version(), None);
+        assert_eq!(env.static_tags(), ["kube_distribution:eks"]);
+        assert_eq!(
+            env.install_info(),
+            Some(&InstallInfo {
+                install_id: Some("id-1".to_string()),
+                install_type: Some("manual".to_string()),
+                install_time: Some(1_700_000_000),
+            })
+        );
         assert!(env.is_missing_cluster_id());
+    }
+
+    #[test]
+    fn install_info_keeps_partial_fields_and_drops_a_negative_time() {
+        let partial = InstallInfo::from(proto::InstallInfo {
+            install_id: Some("id-1".to_string()),
+            install_type: None,
+            install_time: Some(-1),
+        });
+
+        assert_eq!(
+            partial,
+            InstallInfo {
+                install_id: Some("id-1".to_string()),
+                install_type: None,
+                install_time: None,
+            }
+        );
     }
 
     #[test]
@@ -606,7 +675,7 @@ mod tests {
         let (provider, worker) = fetch_from_source(Box::new(source.clone()), session_id.clone()).await;
         let mut updates = provider.subscribe();
         updates.mark_unchanged();
-        let (coordinator, task) = run_worker(worker).await;
+        let supervisor = run_worker(worker).await;
         settle().await;
         assert_eq!(source.fetches(), 1);
 
@@ -622,8 +691,7 @@ mod tests {
         assert_eq!(provider.current().unwrap().hostname(), Some("host-b"));
         assert_eq!(source.fetches(), 2);
 
-        coordinator.shutdown();
-        task.await.unwrap();
+        supervisor.shutdown().await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -638,12 +706,11 @@ mod tests {
 
         let mut updates = provider.subscribe();
         updates.mark_unchanged();
-        let (coordinator, task) = run_worker(worker).await;
+        let supervisor = run_worker(worker).await;
         updates.changed().await.unwrap();
         assert_eq!(provider.current().unwrap().hostname(), Some("host-b"));
 
-        coordinator.shutdown();
-        task.await.unwrap();
+        supervisor.shutdown().await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -651,13 +718,13 @@ mod tests {
         let source = FakeSource::new([Ok(kubernetes_env(None)), Ok(kubernetes_env(None))]);
         let (provider, worker) = fetch_from_source(Box::new(source.clone()), registered("s1")).await;
         let mut updates = provider.subscribe();
-        let (coordinator, task) = run_worker(worker).await;
-
-        // The first retry finds no cluster ID yet.
         updates.mark_unchanged();
-        updates.changed().await.unwrap();
+        let supervisor = run_worker(worker).await;
+
+        // The first retry finds no cluster ID yet, which doesn't notify subscribers.
+        tokio::time::sleep(CLUSTER_ID_INITIAL_BACKOFF + Duration::from_secs(1)).await;
         assert_eq!(source.fetches(), 2);
-        assert_eq!(provider.current().unwrap().cluster_id(), None);
+        assert!(!updates.has_changed().unwrap());
 
         // The second retry finds it.
         source.push(Ok(kubernetes_env(Some("cluster-1"))));
@@ -669,33 +736,30 @@ mod tests {
         tokio::time::sleep(CLUSTER_ID_MAX_BACKOFF * 2).await;
         assert_eq!(source.fetches(), 3);
 
-        coordinator.shutdown();
-        task.await.unwrap();
+        supervisor.shutdown().await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
     async fn worker_stops_retrying_a_missing_cluster_id_after_the_last_attempt() {
         let source = FakeSource::new([Ok(kubernetes_env(None))]);
         let (_provider, worker) = fetch_from_source(Box::new(source.clone()), registered("s1")).await;
-        let (coordinator, task) = run_worker(worker).await;
+        let supervisor = run_worker(worker).await;
 
         tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
         assert_eq!(source.fetches(), 1 + CLUSTER_ID_MAX_ATTEMPTS as usize);
 
-        coordinator.shutdown();
-        task.await.unwrap();
+        supervisor.shutdown().await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
     async fn worker_does_not_retry_a_cluster_id_outside_kubernetes() {
         let source = FakeSource::new([Ok(env("host-a"))]);
         let (_provider, worker) = fetch_from_source(Box::new(source.clone()), registered("s1")).await;
-        let (coordinator, task) = run_worker(worker).await;
+        let supervisor = run_worker(worker).await;
 
         tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
         assert_eq!(source.fetches(), 1);
 
-        coordinator.shutdown();
-        task.await.unwrap();
+        supervisor.shutdown().await.unwrap();
     }
 }

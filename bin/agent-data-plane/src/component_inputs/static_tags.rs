@@ -1,6 +1,46 @@
 use agent_data_plane_config::shared::{self, EcsDeploymentMode};
+use datadog_agent_runtime::env::ResolvedEnvironmentProvider;
 use saluki_env::features::{Feature, FeatureDetector};
 use tracing::{info, warn};
+
+/// The Datadog Agent's name for the EKS Fargate feature.
+const AGENT_FEATURE_EKS_FARGATE: &str = "eksfargate";
+
+/// Returns the static tags to attach to the telemetry that DogStatsD and OTLP receive.
+///
+/// `resolved` is the environment that the Datadog Agent resolved, or `None` in standalone mode. Under the Datadog Agent,
+/// the tags are the Agent's static tags, as-is, so that they match what the Agent attaches. In standalone mode, they're
+/// built from the configuration with [`resolve_static_tags`].
+///
+/// Like the Datadog Agent, callers compute the static tags once at startup. A value that the Datadog Agent resolves later,
+/// such as a Kubernetes cluster ID, doesn't change them.
+pub(crate) fn static_tags(
+    resolved: Option<&ResolvedEnvironmentProvider>, static_tags: &shared::StaticTagSettings,
+    global_tags: &shared::GlobalTags, features: &FeatureDetector,
+) -> Vec<String> {
+    match resolved {
+        Some(resolved) => resolved
+            .current()
+            .map(|env| env.static_tags().to_vec())
+            .unwrap_or_default(),
+        None => resolve_static_tags(static_tags, global_tags, EcsEnvironment::from_features(features)),
+    }
+}
+
+/// Returns `true` if the deployment runs on EKS Fargate.
+///
+/// Under the Datadog Agent, this is whether the Agent detected EKS Fargate. In standalone mode, it's the `eks_fargate`
+/// setting.
+pub(crate) fn is_eks_fargate(
+    resolved: Option<&ResolvedEnvironmentProvider>, static_tags: &shared::StaticTagSettings,
+) -> bool {
+    match resolved {
+        Some(resolved) => resolved
+            .current()
+            .is_some_and(|env| env.has_feature(AGENT_FEATURE_EKS_FARGATE)),
+        None => static_tags.eks_fargate,
+    }
+}
 
 /// The Amazon ECS environment that the process runs in.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -36,10 +76,12 @@ impl EcsEnvironment {
     }
 }
 
-/// Resolves tags which must be attached directly to sidecar telemetry.
+/// Resolves tags which must be attached directly to sidecar telemetry, in standalone mode.
 ///
 /// These tags are necessary because sidecars do not have host tags for the backend to associate with their telemetry.
-pub(crate) fn resolve_static_tags(
+/// This follows `GetStaticTagsSlice` in the Datadog Agent, except that it never adds `orch_cluster_id`, which needs the
+/// Cluster Agent.
+fn resolve_static_tags(
     static_tags: &shared::StaticTagSettings, global_tags: &shared::GlobalTags, ecs: EcsEnvironment,
 ) -> Vec<String> {
     let mut tags = Vec::new();
@@ -90,9 +132,93 @@ pub(crate) fn resolve_static_tags(
 #[cfg(test)]
 mod tests {
     use agent_data_plane_config::shared::{self, EcsDeploymentMode};
+    use datadog_agent_runtime::env::{ResolvedEnvironment, ResolvedEnvironmentProvider};
+    use datadog_protos::agent as proto;
     use saluki_env::features::{Feature, FeatureDetector};
 
-    use super::{resolve_static_tags, EcsEnvironment};
+    use super::{is_eks_fargate, resolve_static_tags, static_tags, EcsEnvironment};
+
+    fn agent(detected_features: &[&str], tags: &[&str]) -> ResolvedEnvironmentProvider {
+        ResolvedEnvironmentProvider::fixed(Some(ResolvedEnvironment::from(proto::ResolvedEnvironment {
+            deployment: Some(proto::DeploymentEnvironment {
+                detected_features: detected_features.iter().map(|name| name.to_string()).collect(),
+                is_sidecar: Some(true),
+            }),
+            static_tags: tags.iter().map(|tag| tag.to_string()).collect(),
+            ..Default::default()
+        })))
+    }
+
+    #[test]
+    fn under_the_agent_the_agent_static_tags_are_used_as_is() {
+        // The configuration would make the builder add EKS Fargate tags, but the Agent's list wins.
+        let resolved = agent(
+            &["eksfargate", "kubernetes"],
+            &[
+                "env:prod",
+                "eks_fargate_node:node-b",
+                "orch_cluster_id:abc",
+                "kube_distribution:eks",
+            ],
+        );
+        let features = FeatureDetector::from_detected_features(Feature::none());
+
+        let tags = static_tags(
+            Some(&resolved),
+            &eks_fargate_static_tags("configured-cluster"),
+            &global_tags(),
+            &features,
+        );
+
+        assert_eq!(
+            tags,
+            [
+                "env:prod",
+                "eks_fargate_node:node-b",
+                "orch_cluster_id:abc",
+                "kube_distribution:eks"
+            ]
+        );
+    }
+
+    #[test]
+    fn under_the_agent_without_a_resolved_environment_there_are_no_static_tags() {
+        let resolved = ResolvedEnvironmentProvider::fixed(None);
+        let features = FeatureDetector::from_detected_features(Feature::EcsFargate);
+
+        let tags = static_tags(
+            Some(&resolved),
+            &shared::StaticTagSettings::default(),
+            &global_tags(),
+            &features,
+        );
+
+        assert!(tags.is_empty());
+    }
+
+    #[test]
+    fn standalone_builds_the_static_tags_from_the_configuration() {
+        let features = FeatureDetector::from_detected_features(Feature::EcsFargate);
+
+        let tags = static_tags(None, &shared::StaticTagSettings::default(), &global_tags(), &features);
+
+        assert_eq!(tags, ["env:prod", "team:metrics"]);
+    }
+
+    #[test]
+    fn eks_fargate_comes_from_the_agent_or_the_configuration() {
+        let configured = eks_fargate_static_tags("prod");
+        let not_configured = shared::StaticTagSettings::default();
+
+        assert!(is_eks_fargate(Some(&agent(&["eksfargate"], &[])), &not_configured));
+        assert!(!is_eks_fargate(Some(&agent(&["kubernetes"], &[])), &configured));
+        assert!(!is_eks_fargate(
+            Some(&ResolvedEnvironmentProvider::fixed(None)),
+            &configured
+        ));
+        assert!(is_eks_fargate(None, &configured));
+        assert!(!is_eks_fargate(None, &not_configured));
+    }
 
     fn global_tags() -> shared::GlobalTags {
         shared::GlobalTags {
