@@ -1243,6 +1243,11 @@ ADP sends traces and APM stats to the primary trace intake and to the failover r
 Support is partial because ADP reads this key only at startup. The trace-agent also follows
 Remote Config failover decisions on a running process. To change the value in ADP, restart ADP.
 
+In connected mode, ADP reads the value that the core Agent has at startup, and that value can
+come from a Remote Config failover. If ADP starts during a Remote Config failover, it keeps
+sending traces and APM stats to the failover region until the next restart, even after Remote
+Config withdraws the failover.
+
 ### `otlp_config.debug.verbosity`
 
 ADP logs the OTLP metrics, logs, and traces it receives natively, at the level this key sets:
