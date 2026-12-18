@@ -1074,7 +1074,7 @@ mod tests {
     async fn load_fails_on_translation_invalid_startup_config() {
         // Startup is the strict gate: a value the sources carry but the model rejects fails the load,
         // so the process never boots on bad config.
-        let result = standalone_system(json!({ "dogstatsd_tag_cardinality": "bogus" }));
+        let result = standalone_system(json!({ "dogstatsd_log_file_max_size": "bogus" }));
 
         assert!(matches!(result, Err(Error::Translate { .. })));
     }
@@ -1279,19 +1279,15 @@ mod tests {
 
     #[tokio::test]
     async fn translation_invalid_update_is_rejected_keeping_last_known_good() {
-        let (system, agent_tx) =
-            connected_system(json!({ "log_level": "warn", "dogstatsd_tag_cardinality": "high" })).await;
-        assert_eq!(
-            system.config().domains.dogstatsd.origin.tag_cardinality,
-            OriginTagCardinality::High
-        );
+        let (system, agent_tx) = connected_system(json!({ "log_level": "warn", "dogstatsd_workers_count": 4 })).await;
+        assert_eq!(system.config().domains.dogstatsd.listeners.workers_count, 4);
 
         // Send a translation-invalid update, then a valid update to a different field. Updates are
         // processed in order, so once the second is observed the first has already been handled.
         agent_tx
             .send(ConfigUpdate::Partial(ConfigSetting::explicit(
-                "dogstatsd_tag_cardinality",
-                json!("bogus"),
+                "dogstatsd_workers_count",
+                json!(-1),
             )))
             .await
             .unwrap();
@@ -1309,10 +1305,7 @@ mod tests {
         .await;
         // The invalid update was rejected whole: the field keeps its last-known-good value rather
         // than falling back to a default, and the later valid update still applied.
-        assert_eq!(
-            system.config().domains.dogstatsd.origin.tag_cardinality,
-            OriginTagCardinality::High
-        );
+        assert_eq!(system.config().domains.dogstatsd.listeners.workers_count, 4);
     }
 
     #[tokio::test]
@@ -1381,15 +1374,15 @@ mod tests {
             if i == burst.len() / 2 {
                 agent_tx
                     .send(ConfigUpdate::Partial(ConfigSetting::explicit(
-                        "dogstatsd_tag_cardinality",
-                        json!("bogus"),
+                        "dogstatsd_workers_count",
+                        json!(-1),
                     )))
                     .await
                     .unwrap();
                 agent_tx
                     .send(ConfigUpdate::Partial(ConfigSetting::explicit(
-                        "dogstatsd_tag_cardinality",
-                        json!("high"),
+                        "dogstatsd_workers_count",
+                        json!(4),
                     )))
                     .await
                     .unwrap();
@@ -1492,12 +1485,12 @@ mod tests {
             .check_compatibility(&all_pipelines)
             .expect("nothing unsupported is set yet");
 
-        // The cardinality value fails translation, so the whole snapshot is rejected and the
-        // unsupported key it also carries never reaches the sources.
+        // The worker count fails translation, so the whole snapshot is rejected and the unsupported
+        // key it also carries never reaches the sources.
         agent_tx
             .send(ConfigUpdate::snapshot([
                 ConfigSetting::explicit("heroku_dyno", json!(true)),
-                ConfigSetting::explicit("dogstatsd_tag_cardinality", json!("bogus")),
+                ConfigSetting::explicit("dogstatsd_workers_count", json!(-1)),
             ]))
             .await
             .unwrap();
