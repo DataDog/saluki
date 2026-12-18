@@ -127,28 +127,33 @@ impl DDSketch {
     }
 
     /// Overrides the sample count tracked by this sketch.
-    pub fn set_count(&mut self, count: u64) {
+    pub fn set_count(&mut self, count: u64) -> &mut Self {
         self.count = count;
+        self
     }
 
     /// Overrides the sum of all values tracked by this sketch.
-    pub fn set_sum(&mut self, sum: f64) {
+    pub fn set_sum(&mut self, sum: f64) -> &mut Self {
         self.sum = sum;
+        self
     }
 
     /// Overrides the average value tracked by this sketch.
-    pub fn set_avg(&mut self, avg: f64) {
+    pub fn set_avg(&mut self, avg: f64) -> &mut Self {
         self.avg = avg;
+        self
     }
 
     /// Overrides the minimum value tracked by this sketch.
-    pub fn set_min(&mut self, min: f64) {
+    pub fn set_min(&mut self, min: f64) -> &mut Self {
         self.min = min;
+        self
     }
 
     /// Overrides the maximum value tracked by this sketch.
-    pub fn set_max(&mut self, max: f64) {
+    pub fn set_max(&mut self, max: f64) -> &mut Self {
         self.max = max;
+        self
     }
 
     /// Minimum value seen by this sketch.
@@ -1114,7 +1119,7 @@ mod property_tests {
         /// Mirrors the core bin-count invariant checked throughout the sketches-go suite:
         /// every store operation must leave the store within its configured capacity.
         #[test]
-        fn prop_bin_count_never_exceeds_limit(
+        fn property_test_bin_count_never_exceeds_limit(
             mut bins in arb_bins(64),
             limit in arb_limit(),
         ) {
@@ -1132,7 +1137,7 @@ mod property_tests {
         /// `trim_left` only drains a prefix and modifies bins[num_to_remove].n in place;
         /// it must not disturb the ordering of the surviving bins.
         #[test]
-        fn prop_output_bins_are_sorted_and_distinct(
+        fn property_test_output_bins_are_sorted_and_distinct(
             mut bins in arb_bins(64),
             limit in arb_limit(),
         ) {
@@ -1149,7 +1154,7 @@ mod property_tests {
 
         /// When bins.len() <= limit, `trim_left` is a no-op: bins is unchanged.
         #[test]
-        fn prop_no_op_when_within_limit(
+        fn property_test_no_op_when_within_limit(
             bins in arb_bins(16),
             extra in 0u16..=16,
         ) {
@@ -1171,7 +1176,7 @@ mod property_tests {
         /// Strategy: counts capped at 1000 so that even if all 64 bins collapse
         /// into one the sum (≤ 64_000) is far below u32::MAX.
         #[test]
-        fn prop_total_count_preserved_when_no_overflow(
+        fn property_test_total_count_preserved_when_no_overflow(
             mut bins in proptest::collection::btree_map(any::<i16>(), 1u32..=1000, 1..=64usize)
                 .prop_map(|map| -> SmallVec<[Bin; 4]> {
                     map.into_iter().map(|(k, n)| Bin { k, n }).collect()
@@ -1195,7 +1200,7 @@ mod property_tests {
         /// are removed (their mass folds into minCollapsedIndex). The output keys must
         /// exactly match the top min(len, limit) keys of the input.
         #[test]
-        fn prop_output_keys_are_highest_from_input(
+        fn property_test_output_keys_are_highest_from_input(
             mut bins in arb_bins(64),
             limit in arb_limit(),
         ) {

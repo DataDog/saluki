@@ -46,7 +46,7 @@ the counts.
 | 1 | This plan | In review |
 | 2 | Zero-cost guards: Clippy lints, `clippy.toml` bans, architecture tests | In review |
 | 3 | `ast-grep` rules and the repository convention script | In review |
-| 4 | Builder, setter, and test naming | Not started |
+| 4 | Builder, setter, and test naming | In review |
 | 5 | Rustdoc, `unsafe`, and code-shape backfills; move guidance into the guide; delete this plan | Not started |
 
 ## PR 2: zero-cost guards
@@ -119,19 +119,28 @@ exclude doc comments.
 
 ## PR 4: builder, setter, and test naming
 
-- [ ] Add a `builder-with-takes-self` rule: a `with_*` method doesn't take `&self` or `&mut self`.
-- [ ] Add a `setter-returns-mut-self` rule: a `set_*` method that takes `&mut self` returns `&mut Self`, and no
-  `set_*` method takes `self`. Both rules skip trait implementations, because the rule checks the trait definition.
-- [ ] Change the current violations:
-  - 36 `with_*(&mut self)` methods, most in `TopologyBlueprint` and `topology/graph.rs`: take `self`, or rename to
-    `set_*`
-  - 8 `with_*(&self) -> Self` methods that clone and change a value
-  - 6 `with_*(&self, f)` methods that give a closure scoped access: rename
-  - 69 `set_*(&mut self)` setters that return `()`: return `&mut Self`
-- [ ] Add a `test-fn-no-test-prefix` rule and rename the 144 tests that it finds.
-- [ ] Add a `proptest-name-prefix` rule and rename the 5 property tests in `lib/ddsketch/src/agent/sketch.rs`. They
-  already run in the property test job, because their module is `property_tests`.
-- [ ] Update the API design rules in the style guide and the naming rule in testing patterns. Run
+- [x] Add a `builder-with-takes-self` rule: a `with_*` method doesn't take `&self` or `&mut self`.
+- [x] Add a `setter-returns-mut-self` rule: a `set_*` method that takes `&mut self` returns `&mut Self` or
+  `Result<&mut Self, E>`, and no `set_*` method takes `self`. Both rules skip trait implementations, because the rule
+  checks the trait definition. The setter rule also skips `async fn`, which sends a command, such as
+  `set_log_level` in the CLI client. `saluki-io`'s `set_len` keeps the shape of `Vec::set_len` and has an
+  `ast-grep-ignore` comment.
+- [x] Change the current violations (51 `with_*` and 53 `set_*`):
+  - `TopologyBlueprint`, `RequestBuilder`: `with_*(&mut self)` becomes `set_*`. The two worker pool methods become
+    `use_ambient_worker_pool` and `use_explicit_worker_pool`.
+  - The test helpers on `Graph`: `with_source` and the others become `add_test_source` and so on.
+  - `MemoryBoundsBuilder::with_subcomponent` becomes `add_subcomponent`. The `BoundsBuilder` methods take `self`.
+  - `Context`, `Dimensions`, and panoramic's `MetricCriteria`: the `with_*(&self) -> Self` methods take `self`.
+    Callers that keep the original value clone it first; that clone is a reference count increment, next to the new
+    allocation that the method makes.
+  - Closure methods: `with_resolved` becomes `read_resolved`, `with_latest_snapshot` becomes `for_each_mapping`,
+    `with_tag_sets_mut` becomes `mutate_tag_sets`, `with_current` becomes `run_as_current`, and two panoramic and
+    Antithesis helpers get names that say what they return.
+  - 52 setters return `&mut Self`.
+- [x] Add a `test-fn-no-test-prefix` rule and rename the 135 tests that it finds. 20 tests whose bare name is the name
+  of the function under test get a descriptive name instead, so that the test doesn't shadow that function.
+- [x] Add a `proptest-name-prefix` rule and rename the 5 property tests in `lib/ddsketch/src/agent/sketch.rs`.
+- [x] Update the API design rules in the style guide and the naming rule in testing patterns. Run
   `make generate-review-guidelines`.
 
 ## PR 5: rustdoc, `unsafe`, and code-shape backfills

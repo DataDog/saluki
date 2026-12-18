@@ -130,7 +130,7 @@ impl Step for RunCommand {
             };
             let exited = ended?;
             if exited.code != 0 {
-                let message = exited.with_output(format!("'{}' exited with code {}.", command, exited.code));
+                let message = exited.append_output(format!("'{}' exited with code {}.", command, exited.code));
                 return Ok(StepReport {
                     status: StepStatus::Failed,
                     message,
@@ -145,7 +145,7 @@ impl Step for RunCommand {
                     );
                     return Ok(StepReport {
                         status: StepStatus::Failed,
-                        message: exited.with_output(message),
+                        message: exited.append_output(message),
                     });
                 }
             }

@@ -31,10 +31,8 @@ Follow these high-level conventions when writing basic tests:
       
   }
   ```
-- Prefer a bare, descriptive sentence as the test function name. Do not add the `test_` prefix to the function name. For
-  example, `metric_host_tag_disambiguates_contexts_without_remaining_tag`.
-- When a source file has a differing convention for test function naming, and you're making changes to that file, you
-  **SHOULD** update existing tests to conform to these guidelines.
+- Name a test function with a bare, descriptive sentence, without the `test_` prefix. For example,
+  `metric_host_tag_disambiguates_contexts_without_remaining_tag`. The `test-fn-no-test-prefix` lint checks this.
 - When adding a single-purpose integration test file under a crate's `tests/` directory, the file name **SHOULD**
   reflect our "bare, descriptive sentence" test function naming convention, and the name the file's sole test function
   **SHOULD** be the same as the file's stem. For example, `partial_load_succeeds.rs` should have a test function named
@@ -47,7 +45,7 @@ Two decisions govern how you write a proptest in this repository: the prefix, an
 > [!IMPORTANT]
 > Every property-based test function **must** be named with a `property_test_` prefix, with no exceptions. This
 > isn't a style preference: our test-related Make targets pick which tests to run based on including/excluding tests
-> with the `property_test_` prefix.
+> with the `property_test_` prefix. The `proptest-name-prefix` lint checks this.
 
 Two authoring styles for the test body coexist in the codebase: the classic `proptest! { ... }` block macro (used in
 roughly a dozen files) and the `#[test_strategy::proptest(async = "tokio")]` attribute macro. You **SHOULD** default to

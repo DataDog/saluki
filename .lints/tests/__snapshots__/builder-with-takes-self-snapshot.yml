@@ -1,0 +1,92 @@
+id: builder-with-takes-self
+snapshots:
+  "impl Builder { fn with_limit(&mut self, limit: usize) -> &mut Self { self } }":
+    labels:
+    - source: "fn with_limit(&mut self, limit: usize) -> &mut Self { self }"
+      style: primary
+      start: 15
+      end: 75
+    - source: with_limit
+      style: secondary
+      start: 18
+      end: 28
+    - source: "&mut self"
+      style: secondary
+      start: 29
+      end: 38
+    - source: "&mut self"
+      style: secondary
+      start: 29
+      end: 38
+  "impl Builder { fn with_limit(&self, limit: usize) -> Self { self.clone() } }":
+    labels:
+    - source: "fn with_limit(&self, limit: usize) -> Self { self.clone() }"
+      style: primary
+      start: 15
+      end: 74
+    - source: with_limit
+      style: secondary
+      start: 18
+      end: 28
+    - source: "&self"
+      style: secondary
+      start: 29
+      end: 34
+    - source: "&self"
+      style: secondary
+      start: 29
+      end: 34
+  "impl Store { fn with_snapshot<F: FnOnce(&Snapshot)>(&self, f: F) { f(&self.snapshot) } }":
+    labels:
+    - source: "fn with_snapshot<F: FnOnce(&Snapshot)>(&self, f: F) { f(&self.snapshot) }"
+      style: primary
+      start: 13
+      end: 86
+    - source: with_snapshot
+      style: secondary
+      start: 16
+      end: 29
+    - source: "&self"
+      style: secondary
+      start: 52
+      end: 57
+    - source: "&self"
+      style: secondary
+      start: 52
+      end: 57
+  "impl<'a> Builder<'a> { fn with_limit(&'a mut self, limit: usize) -> &'a mut Self { self } }":
+    labels:
+    - source: "fn with_limit(&'a mut self, limit: usize) -> &'a mut Self { self }"
+      style: primary
+      start: 23
+      end: 89
+    - source: with_limit
+      style: secondary
+      start: 26
+      end: 36
+    - source: "&'a mut self"
+      style: secondary
+      start: 37
+      end: 49
+    - source: "&'a mut self"
+      style: secondary
+      start: 37
+      end: 49
+  "trait Wrap { fn with_limit(&mut self, limit: usize) -> &mut Self; }":
+    labels:
+    - source: "fn with_limit(&mut self, limit: usize) -> &mut Self;"
+      style: primary
+      start: 13
+      end: 65
+    - source: with_limit
+      style: secondary
+      start: 16
+      end: 26
+    - source: "&mut self"
+      style: secondary
+      start: 27
+      end: 36
+    - source: "&mut self"
+      style: secondary
+      start: 27
+      end: 36

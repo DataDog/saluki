@@ -226,8 +226,9 @@ impl Trace {
     }
 
     /// Replaces the spans in this trace with the given spans.
-    pub fn set_spans(&mut self, spans: Vec<Span>) {
+    pub fn set_spans(&mut self, spans: Vec<Span>) -> &mut Self {
         self.spans = spans;
+        self
     }
 
     /// Retains only the spans specified by the predicate.
@@ -452,8 +453,9 @@ impl Span {
     }
 
     /// Sets the resource name.
-    pub fn set_resource(&mut self, resource: impl Into<MetaString>) {
+    pub fn set_resource(&mut self, resource: impl Into<MetaString>) -> &mut Self {
         self.resource = resource.into();
+        self
     }
 
     /// Returns the span identifier.

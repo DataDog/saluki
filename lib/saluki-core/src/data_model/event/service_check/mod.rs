@@ -119,8 +119,9 @@ impl ServiceCheck {
     /// Set the hostname where the service check originated from.
     ///
     /// `None` clears the hostname. `Some("")` sets an explicitly empty hostname, which is distinct from no hostname.
-    pub fn set_hostname(&mut self, hostname: impl Into<Option<MetaString>>) {
+    pub fn set_hostname(&mut self, hostname: impl Into<Option<MetaString>>) -> &mut Self {
         self.hostname = hostname.into();
+        self
     }
 
     /// Set the tags of the service check

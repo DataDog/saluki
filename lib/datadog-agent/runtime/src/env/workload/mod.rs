@@ -198,7 +198,7 @@ impl RemoteAgentWorkloadProvider {
         let origin_resolver = OriginResolver::new(eds_resolver.clone());
 
         // With the aggregator configured, update the memory bounds before handing it off to the supervisor.
-        provider_bounds.with_subcomponent("aggregator", &aggregator);
+        provider_bounds.add_subcomponent("aggregator", &aggregator);
 
         let api_worker = RemoteAgentWorkloadAPIWorker::from_state(tags_querier.clone(), eds_resolver.clone());
 
@@ -322,7 +322,7 @@ where
         .register_component(&collector_id)
         .ok_or_else(|| generic_error!("Component '{collector_id}' already registered in health registry."))?;
     let collector = build(health).await?;
-    bounds_builder.with_subcomponent(collector_name, &collector);
+    bounds_builder.add_subcomponent(collector_name, &collector);
 
     Ok(collector)
 }

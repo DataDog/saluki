@@ -193,7 +193,7 @@ impl MapperKernel {
             return false;
         };
 
-        let mut new_context = metric.context().with_name(mapped.name);
+        let mut new_context = metric.context().clone().with_name(mapped.name);
         if !mapped.extra_tags.is_empty() {
             new_context.mutate_tags(|tags| tags.merge_shared(&mapped.extra_tags));
         }

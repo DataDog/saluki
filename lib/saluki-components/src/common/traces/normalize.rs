@@ -617,7 +617,7 @@ mod tests {
     // Test cases taken from the agent codebase
     // https://github.com/DataDog/datadog-agent/blob/instrument-otlp-traffic/pkg/trace/traceutil/normalize/normalize_test.go#L17
     #[test]
-    fn test_normalize_tag() {
+    fn normalize_tag_matches_agent_cases() {
         let many_dogs = {
             let mut s = String::from("a");
             for _ in 0..799 {
@@ -723,7 +723,7 @@ mod tests {
     }
 
     #[test]
-    fn test_normalize_name() {
+    fn normalize_name_matches_agent_cases() {
         let cases: Vec<(MetaString, MetaString)> = vec![
             (MetaString::from(""), DEFAULT_SPAN_NAME.clone()),
             (MetaString::from("good"), MetaString::from("good")),
@@ -773,7 +773,7 @@ mod tests {
     }
 
     #[test]
-    fn test_normalize_service() {
+    fn normalize_service() {
         let mut sb = StringBuilder::new();
         for (service, expected) in base_service_cases().iter() {
             normalize_service_into(service, &mut sb);
@@ -824,7 +824,7 @@ mod tests {
     }
 
     #[test]
-    fn test_truncate_with_ellipses() {
+    fn truncate_with_ellipses_appends_ellipsis_past_limit() {
         // Within the limit: borrowed, unchanged, no ellipsis.
         assert_eq!(truncate_with_ellipses("short", 200).as_ref(), "short");
         assert_eq!(truncate_with_ellipses("", 0).as_ref(), "");
@@ -844,7 +844,7 @@ mod tests {
     }
 
     #[test]
-    fn test_is_structured_meta_key() {
+    fn is_structured_meta_key_matches_binary_suffixes() {
         for key in ["_dd.appsec.json", "_dd.iast.msgpack", "_dd.something.protobuf"] {
             assert!(is_structured_meta_key(key), "{key} should be structured");
         }
@@ -861,7 +861,7 @@ mod tests {
     }
 
     #[test]
-    fn test_needs_name_normalization() {
+    fn needs_name_normalization_flags_invalid_names() {
         assert!(!needs_name_normalization("good.name"));
         assert!(!needs_name_normalization("a"));
         assert!(needs_name_normalization(""));
@@ -873,7 +873,7 @@ mod tests {
     }
 
     #[test]
-    fn test_truncate_utf8() {
+    fn truncate_utf8_keeps_char_boundaries() {
         let e_acute = MetaString::from("é");
         assert!("é".len() == 2);
         assert_eq!(truncate_utf8(&e_acute, 1), "");

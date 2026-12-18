@@ -508,7 +508,7 @@ fn a_test_publisher_debug_shows_whether_it_is_subscribed() {
 
 #[test]
 #[should_panic(expected = "duplicate configuration ID")]
-fn test_publisher_rejects_duplicate_ids() {
+fn publisher_rejects_duplicate_ids() {
     let (publisher, _) = TestPublisher::<TestInstance>::new();
     publisher.assign::<TestLastValidDecoder>([("same", b"{}"), ("same", b"{}")]);
 }

@@ -311,7 +311,7 @@ mod tests {
     }
 
     #[test]
-    fn test_config_strip_api_key() {
+    fn config_strip_api_key() {
         assert_clean(
             "api_key: aaaaaaaaaaaaaaaaaaaaaaaaaaaabbbb",
             "api_key: \"***************************abbbb\"",
@@ -335,7 +335,7 @@ mod tests {
     }
 
     #[test]
-    fn test_config_app_key() {
+    fn config_app_key() {
         assert_clean(
             "app_key: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaabbbb",
             "app_key: \"***********************************abbbb\"",
@@ -359,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn test_config_rc_app_key() {
+    fn config_rc_app_key() {
         assert_clean(
             "key: \"DDRCM_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABCDE\"",
             "key: \"***********************************ABCDE\"",
@@ -367,7 +367,7 @@ mod tests {
     }
 
     #[test]
-    fn test_text_strip_api_key() {
+    fn text_strip_api_key() {
         assert_clean(
             "Error status code 500 : http://dog.tld/api?key=3290abeefc68e1bbe852a25252bad88c",
             "Error status code 500 : http://dog.tld/api?key=***************************ad88c",
@@ -387,7 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn test_config_strip_url_password() {
+    fn config_strip_url_password() {
         assert_clean(
             "proxy: random_url_key: http://user:password@host:port",
             "proxy: random_url_key: http://user:********@host:port",
@@ -443,18 +443,18 @@ mod tests {
     }
 
     #[test]
-    fn test_password_yaml_double_quoted_value() {
+    fn password_yaml_double_quoted_value() {
         assert_clean("password: \"supersecret\"", "password: \"********\"");
     }
 
     #[test]
-    fn test_password_unquoted_value_still_scrubbed() {
+    fn password_unquoted_value_still_scrubbed() {
         assert_clean("password=supersecret", "password=********");
         assert_clean("password: supersecret", "password: ********");
     }
 
     #[test]
-    fn test_json_password_like_key_scrubs_to_valid_json() {
+    fn json_password_like_key_scrubs_to_valid_json() {
         let scrubber = default_scrubber();
         // spaced (pretty-printed JSON / YAML)
         let input = r#"{"mysql_password": "supersecret"}"#;
@@ -473,7 +473,7 @@ mod tests {
     }
 
     #[test]
-    fn test_json_sensitive_keys_preserve_non_string_values() {
+    fn json_sensitive_keys_preserve_non_string_values() {
         let input = serde_json::json!({
             "password": null,
             "database_password": true,
@@ -511,7 +511,7 @@ mod tests {
     }
 
     #[test]
-    fn test_json_sensitive_keys_scrub_string_values() {
+    fn json_sensitive_keys_scrub_string_values() {
         let input =
             r#"{"mysql_password":"supersecret","AUTH_TOKEN": "cluster-agent-token","service-jwt":"encoded.jwt"}"#;
         let cleaned = default_scrubber().scrub_bytes(input.as_bytes());
@@ -524,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn test_json_single_line_api_key_scrub() {
+    fn json_single_line_api_key_scrub() {
         let scrubber = default_scrubber();
         let input = r#"{"api_key":"aaaaaaaaaaaaaaaaaaaaaaaaaaaabbbb"}"#;
         let cleaned = scrubber.scrub_bytes(input.as_bytes());
@@ -538,7 +538,7 @@ mod tests {
     }
 
     #[test]
-    fn test_large_single_line_json_scrubbed_still_parses() {
+    fn large_single_line_json_scrubbed_still_parses() {
         let mut map = serde_json::Map::new();
         map.insert("api_key".into(), serde_json::json!("aaaaaaaaaaaaaaaaaaaaaaaaaaaabbbb"));
         map.insert("pad".into(), serde_json::json!("x".repeat(25_000)));
@@ -552,7 +552,7 @@ mod tests {
     }
 
     #[test]
-    fn test_text_strip_app_key() {
+    fn text_strip_app_key() {
         assert_clean(
             "hintedAPPKeyReplacer : http://dog.tld/app_key=InvalidLength12345abbbb",
             "hintedAPPKeyReplacer : http://dog.tld/app_key=***********************************abbbb",
@@ -572,7 +572,7 @@ mod tests {
     }
 
     #[test]
-    fn test_config_strip_auth_token() {
+    fn config_strip_auth_token() {
         assert_clean("auth_token: secret", "auth_token: ********");
         assert_clean("auth_token=secret", "auth_token=********");
         assert_clean("   auth_token: cluster-agent-token", "   auth_token: ********");
@@ -588,7 +588,7 @@ mod tests {
     }
 
     #[test]
-    fn test_json_auth_token_scrubs_to_valid_json() {
+    fn json_auth_token_scrubs_to_valid_json() {
         // The reported scenario: `cluster_agent.auth_token` in the JSON the `config` CLI re-parses.
         let scrubber = default_scrubber();
         let input = r#"{"cluster_agent.auth_token":"cluster-agent-token"}"#;
@@ -602,7 +602,7 @@ mod tests {
     }
 
     #[test]
-    fn test_token_replacer_no_false_positive() {
+    fn token_replacer_no_false_positive() {
         // Keys that merely contain `token` but do not end in `token`/`jwt` are left untouched.
         assert_clean("tokenizer: enabled", "tokenizer: enabled");
         assert_clean("max_tokens: 100", "max_tokens: 100");
@@ -610,7 +610,7 @@ mod tests {
     }
 
     #[test]
-    fn test_strip_bearer_token() {
+    fn strip_bearer_token() {
         // Canonical 64-hex bearer token: first 59 characters masked, last 5 kept for correlation.
         let token = format!("{}bcdef", "a".repeat(59));
         let masked = format!("{}bcdef", "*".repeat(59));
@@ -637,7 +637,7 @@ mod tests {
     }
 
     #[test]
-    fn test_bearer_token_in_json_stays_valid() {
+    fn bearer_token_in_json_stays_valid() {
         // A `Bearer <token>` embedded in compact JSON must mask only the token, not span into adjacent fields.
         let scrubber = default_scrubber();
         let input = r#"{"authorization":"Bearer my-arbitrary-token-value","keep":"value"}"#;

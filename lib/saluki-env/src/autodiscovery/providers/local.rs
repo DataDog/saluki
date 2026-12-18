@@ -376,7 +376,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_parse_config_file() {
+    async fn parse_config_file_reads_name_and_init_config() {
         let test_file = test_data_path().join("test-config.yaml");
 
         let (id, config) = parse_config_file(&test_file, "test-config").await.unwrap();
@@ -391,7 +391,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_parse_minimal_config_file() {
+    async fn parse_minimal_config_file() {
         let test_file = test_data_path().join("test-minimal-config.yaml");
 
         let (_, config) = parse_config_file(&test_file, "test-minimal-config").await.unwrap();
@@ -401,7 +401,7 @@ mod tests {
     }
 
     #[test]
-    fn test_null_values_read_as_empty() {
+    fn null_values_read_as_empty() {
         let cases = [
             ("init_config:\ninstances:\n  -\n", 1),
             ("init_config: ~\ninstances: [null, {}]\n", 2),
@@ -419,7 +419,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_scan_and_emit_events_new_config() {
+    async fn scan_and_emit_events_new_config() {
         let dir = tempdir().unwrap();
         let _test_file = copy_test_file("config1.yaml", dir.path()).await;
 
@@ -465,7 +465,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_scan_and_emit_events_preserves_bursts() {
+    async fn scan_and_emit_events_preserves_bursts() {
         let dir = tempdir().unwrap();
         let _test_file1 = copy_test_file_as("config1.yaml", "config1.yaml", dir.path()).await;
         let _test_file2 = copy_test_file_as("config1.yaml", "config2.yaml", dir.path()).await;
@@ -498,7 +498,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_send_to_subscribers_fans_out_and_prunes_closed_receivers() {
+    async fn send_to_subscribers_fans_out_and_prunes_closed_receivers() {
         let (sender1, mut receiver1) = mpsc::channel::<AutodiscoveryEvent>(10);
         let (sender2, mut receiver2) = mpsc::channel::<AutodiscoveryEvent>(10);
         let (closed_sender, closed_receiver) = mpsc::channel::<AutodiscoveryEvent>(10);
@@ -523,7 +523,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_scan_and_emit_events_removed_config() {
+    async fn scan_and_emit_events_removed_config() {
         let dir = tempdir().unwrap();
 
         let mut known_configs = HashSet::new();
@@ -552,7 +552,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_scan_and_emit_events_check_dir() {
+    async fn scan_and_emit_events_check_dir() {
         let dir = tempdir().unwrap();
         copy_test_check_dir("test-check.d", dir.path()).await;
 

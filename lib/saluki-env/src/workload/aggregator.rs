@@ -78,7 +78,7 @@ impl MemoryBounds for MetadataAggregator {
             .try_lock()
             .expect("aggregator state should not be locked during bounds calculation");
         for store in &state.stores {
-            builder.with_subcomponent(store.name(), store);
+            builder.add_subcomponent(store.name(), store);
         }
     }
 }

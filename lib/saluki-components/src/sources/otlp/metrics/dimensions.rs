@@ -17,14 +17,10 @@ pub struct Dimensions {
 }
 
 impl Dimensions {
-    /// Creates a new `Dimensions` with a suffix added to the name.
-    pub fn with_suffix(&self, suffix: &str) -> Self {
-        Self {
-            name: format!("{}.{}", self.name, suffix),
-            tags: self.tags.clone(),
-            host: self.host.clone(),
-            origin_id: self.origin_id.clone(),
-        }
+    /// Adds a suffix to the name.
+    pub fn with_suffix(mut self, suffix: &str) -> Self {
+        self.name = format!("{}.{}", self.name, suffix);
+        self
     }
 
     /// Creates a new `Dimensions` with additional tags, structurally sharing the existing tags.
@@ -49,7 +45,7 @@ impl Dimensions {
         }
     }
 
-    /// Creates a new `Dimensions` with tags from an OTLP attribute map.
+    /// Adds tags from an OTLP attribute map.
     ///
     /// Every attribute value becomes a tag, as [`otlp_value_as_string`] renders it.
     ///
@@ -57,10 +53,10 @@ impl Dimensions {
     /// appears in the resource attributes is skipped. This matches the Agent, where resource
     /// attributes overwrite colliding data-point attributes when they are added as tags.
     pub fn with_attribute_map(
-        &self, attributes: &[otlp_common::KeyValue], shadowing_resource_attributes: Option<&[otlp_common::KeyValue]>,
+        mut self, attributes: &[otlp_common::KeyValue], shadowing_resource_attributes: Option<&[otlp_common::KeyValue]>,
     ) -> Self {
         if attributes.is_empty() {
-            return self.clone();
+            return self;
         }
 
         let mut tag_set = TagSet::default();
@@ -79,13 +75,8 @@ impl Dimensions {
 
         let mut tags = tag_set.into_shared();
         tags.extend_from_shared(&self.tags);
-
-        Self {
-            name: self.name.clone(),
-            tags,
-            host: self.host.clone(),
-            origin_id: self.origin_id.clone(),
-        }
+        self.tags = tags;
+        self
     }
 
     /// Creates a canonical cache key for the dimension set.
@@ -145,7 +136,7 @@ mod tests {
         };
 
         assert_eq!(
-            dimensions.with_suffix("count").origin_id.as_deref(),
+            dimensions.clone().with_suffix("count").origin_id.as_deref(),
             Some("container_id://container-123")
         );
         assert_eq!(

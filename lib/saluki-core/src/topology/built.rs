@@ -700,15 +700,15 @@ mod tests {
 
         // Create a set of components and connect them together.
         graph
-            .with_source("source1", EventType::EventD)
-            .with_transform("transform1", EventType::EventD, EventType::EventD)
-            .with_encoder("encoder1", EventType::EventD, PayloadType::Raw)
-            .with_forwarder("forwarder1", PayloadType::Raw)
-            .with_destination("dest1", EventType::EventD)
-            .with_edge("source1", "transform1")
-            .with_edge("transform1", "encoder1")
-            .with_edge("encoder1", "forwarder1")
-            .with_edge("transform1", "dest1");
+            .add_test_source("source1", EventType::EventD)
+            .add_test_transform("transform1", EventType::EventD, EventType::EventD)
+            .add_test_encoder("encoder1", EventType::EventD, PayloadType::Raw)
+            .add_test_forwarder("forwarder1", PayloadType::Raw)
+            .add_test_destination("dest1", EventType::EventD)
+            .add_test_edge("source1", "transform1")
+            .add_test_edge("transform1", "encoder1")
+            .add_test_edge("encoder1", "forwarder1")
+            .add_test_edge("transform1", "dest1");
 
         // Ensure we can properly build the interconnects for them, which requires adding the outputs
         // before attaching senders to them:
@@ -759,15 +759,15 @@ mod tests {
         let mut graph = Graph::default();
         let topology_id = SubsystemIdentifier::from_segments(["test"]);
         graph
-            .with_source("source", EventType::Metric)
-            .with_destination("always", EventType::Metric)
-            .with_destination("gated", EventType::Metric)
-            .with_encoder("encoder", EventType::Metric, PayloadType::Raw)
-            .with_forwarder("forwarder", PayloadType::Raw)
-            .with_edge("source", "always")
-            .with_edge("source", "gated")
-            .with_edge("source", "encoder")
-            .with_edge("encoder", "forwarder");
+            .add_test_source("source", EventType::Metric)
+            .add_test_destination("always", EventType::Metric)
+            .add_test_destination("gated", EventType::Metric)
+            .add_test_encoder("encoder", EventType::Metric, PayloadType::Raw)
+            .add_test_forwarder("forwarder", PayloadType::Raw)
+            .add_test_edge("source", "always")
+            .add_test_edge("source", "gated")
+            .add_test_edge("source", "encoder")
+            .add_test_edge("encoder", "forwarder");
 
         let mut edge_conditions = EdgeConditions::default();
         edge_conditions.insert(edge_key("source", "gated"), false, futures::stream::empty().boxed());

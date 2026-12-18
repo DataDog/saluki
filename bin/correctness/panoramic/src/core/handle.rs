@@ -66,7 +66,7 @@ pub(crate) struct Exited {
 
 impl Exited {
     /// `message`, then what the command wrote to each stream, as [`quoted`] gives it. An empty stream is left out.
-    pub(crate) fn with_output(&self, mut message: String) -> String {
+    pub(crate) fn append_output(&self, mut message: String) -> String {
         for (label, output) in [("standard output", &self.stdout), ("standard error", &self.stderr)] {
             let output = quoted(output);
             if !output.is_empty() {
@@ -753,7 +753,7 @@ procedure: []
             stderr: Vec::new(),
         };
         assert_eq!(
-            exited.with_output("failed".to_string()),
+            exited.append_output("failed".to_string()),
             "failed\nstandard output:\nprogress"
         );
 
@@ -762,7 +762,7 @@ procedure: []
             ..exited
         };
         assert_eq!(
-            exited.with_output("failed".to_string()),
+            exited.append_output("failed".to_string()),
             "failed\nstandard output:\nprogress\nstandard error:\nerror"
         );
     }

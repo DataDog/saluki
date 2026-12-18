@@ -298,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn test_transform_trace_and_span_conversion() {
+    fn transform_trace_and_span_conversion() {
         let lr = otlp_logs_v1::LogRecord {
             time_unix_nano: 0,
             observed_time_unix_nano: 0,
@@ -343,7 +343,7 @@ mod tests {
     }
 
     #[test]
-    fn test_transform_resource_service() {
+    fn transform_resource_service() {
         let lr = otlp_logs_v1::LogRecord {
             time_unix_nano: 0,
             observed_time_unix_nano: 0,
@@ -375,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn test_transform_ddtags() {
+    fn transform_ddtags() {
         let lr = otlp_logs_v1::LogRecord {
             time_unix_nano: 0,
             observed_time_unix_nano: 0,
@@ -790,7 +790,7 @@ mod tests {
     }
 
     #[test]
-    fn test_transform_service_from_log_attribute() {
+    fn transform_service_from_log_attribute() {
         let lr = otlp_logs_v1::LogRecord {
             time_unix_nano: 0,
             observed_time_unix_nano: 0,
@@ -817,7 +817,7 @@ mod tests {
     }
 
     #[test]
-    fn test_transform_trace_from_attributes() {
+    fn transform_trace_from_attributes() {
         let lr = otlp_logs_v1::LogRecord {
             time_unix_nano: 0,
             observed_time_unix_nano: 0,
@@ -849,7 +849,7 @@ mod tests {
     }
 
     #[test]
-    fn test_transform_invalid_trace() {
+    fn transform_invalid_trace() {
         let lr = otlp_logs_v1::LogRecord {
             time_unix_nano: 0,
             observed_time_unix_nano: 0,
@@ -880,7 +880,7 @@ mod tests {
     }
 
     #[test]
-    fn test_transform_trace_from_attributes_size_error() {
+    fn transform_trace_from_attributes_size_error() {
         let lr = otlp_logs_v1::LogRecord {
             time_unix_nano: 0,
             observed_time_unix_nano: 0,
@@ -911,7 +911,7 @@ mod tests {
     }
 
     #[test]
-    fn test_derive_status_precedence() {
+    fn derive_status_precedence() {
         let lr = otlp_logs_v1::LogRecord {
             time_unix_nano: 0,
             observed_time_unix_nano: 0,
@@ -939,7 +939,7 @@ mod tests {
     }
 
     #[test]
-    fn test_translated_logs_get_an_ingestion_timestamp() {
+    fn translated_logs_get_an_ingestion_timestamp() {
         let before = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -957,7 +957,7 @@ mod tests {
     }
 
     #[test]
-    fn test_transform_body_message_comes_from_body() {
+    fn transform_body_message_comes_from_body() {
         let body = string_to_any_value("This is log");
         let lr = otlp_logs_v1::LogRecord {
             time_unix_nano: 0,
@@ -983,7 +983,7 @@ mod tests {
     }
 
     #[test]
-    fn test_log_level_attribute_sets_status() {
+    fn log_level_attribute_sets_status() {
         let body = string_to_any_value("This is log");
         let lr = otlp_logs_v1::LogRecord {
             time_unix_nano: 0,
@@ -1007,7 +1007,7 @@ mod tests {
     }
 
     #[test]
-    fn test_resource_attributes_in_additional_properties() {
+    fn resource_attributes_in_additional_properties() {
         let lr = otlp_logs_v1::LogRecord {
             time_unix_nano: 0,
             observed_time_unix_nano: 0,
@@ -1040,7 +1040,7 @@ mod tests {
     }
 
     #[test]
-    fn test_dd_hostname_and_service_preserved() {
+    fn dd_hostname_and_service_preserved() {
         let lr = otlp_logs_v1::LogRecord {
             time_unix_nano: 0,
             observed_time_unix_nano: 0,
@@ -1075,7 +1075,7 @@ mod tests {
     }
 
     #[test]
-    fn test_nestings() {
+    fn nestings() {
         let nested = any_value_vec_to_map(vec![
             (
                 "nest1",
@@ -1123,7 +1123,7 @@ mod tests {
     }
 
     #[test]
-    fn test_too_many_nestings() {
+    fn too_many_nestings() {
         // Nested map deeper than MAX_DEPTH(10)
         let deep = any_value_vec_to_map(vec![(
             "nest2",
@@ -1191,7 +1191,7 @@ mod tests {
     }
 
     #[test]
-    fn test_timestamps_formatted_properly() {
+    fn timestamps_formatted_properly() {
         let lr = otlp_logs_v1::LogRecord {
             time_unix_nano: 1_700_499_303_397_000_000u64,
             observed_time_unix_nano: 0,
@@ -1218,7 +1218,7 @@ mod tests {
     }
 
     #[test]
-    fn test_scope_attributes_included() {
+    fn scope_attributes_included() {
         let lr = otlp_logs_v1::LogRecord {
             time_unix_nano: 0,
             observed_time_unix_nano: 0,

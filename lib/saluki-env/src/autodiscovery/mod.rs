@@ -513,13 +513,13 @@ mod tests {
     }
 
     #[test]
-    fn test_event_type_from_config_event_type() {
+    fn event_type_from_config_event_type() {
         assert_eq!(EventType::from(ConfigEventType::Schedule), EventType::Schedule);
         assert_eq!(EventType::from(ConfigEventType::Unschedule), EventType::Unschedule);
     }
 
     #[test]
-    fn test_event_type_from_i32() {
+    fn event_type_from_i32() {
         // Known values
         assert_eq!(EventType::from(0), EventType::Schedule); // Schedule is 0
         assert_eq!(EventType::from(1), EventType::Unschedule); // Unschedule is 1
@@ -530,7 +530,7 @@ mod tests {
     }
 
     #[test]
-    fn test_check_config_instance_id() {
+    fn check_config_instance_id() {
         let proto_config = ProtoConfig {
             name: "test-check".to_string(),
             instances: vec![b"name: test".to_vec(), b"another_key: another_value".to_vec()],
@@ -551,7 +551,7 @@ mod tests {
     }
 
     #[test]
-    fn test_config_from_proto_config() {
+    fn config_from_proto_config() {
         // Create a ProtoConfig with test values
         let mut proto_config = ProtoConfig {
             instances: vec![
@@ -622,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn test_advanced_ad_identifier_from_proto_retains_endpoints_resolve() {
+    fn advanced_ad_identifier_from_proto_retains_endpoints_resolve() {
         fn proto_id(resolve: &str) -> AdvancedAdIdentifier {
             AdvancedAdIdentifier {
                 kube_service: None,
@@ -649,7 +649,7 @@ mod tests {
     }
 
     #[test]
-    fn test_advanced_ad_identifier_from_proto_drops_endpoints_without_namespaced_name() {
+    fn advanced_ad_identifier_from_proto_drops_endpoints_without_namespaced_name() {
         let proto_id = AdvancedAdIdentifier {
             kube_service: None,
             kube_endpoints: Some(ProtoKubeEndpointsIdentifier {
@@ -662,7 +662,7 @@ mod tests {
     }
 
     #[test]
-    fn test_autodiscovery_event_from_proto_config() {
+    fn autodiscovery_event_from_proto_config() {
         // Create a ProtoConfig with test values
         let mut proto_config = ProtoConfig {
             init_config: b"init-data".to_vec(),
@@ -724,7 +724,7 @@ mod tests {
     }
 
     #[test]
-    fn test_yaml_errors_do_not_include_source_lines() {
+    fn yaml_errors_do_not_include_source_lines() {
         let input = "password: hunter2hunter2\nhost: [unclosed\n";
 
         let error = yaml_from_str::<BTreeMap<String, serde_json::Value>>(input)
@@ -735,7 +735,7 @@ mod tests {
     }
 
     #[test]
-    fn test_yaml_parses_long_runs_of_comments() {
+    fn yaml_parses_long_runs_of_comments() {
         let mut input = String::from("username: # optional\n");
         for i in 0..100 {
             input.push_str(&format!("# documentation line {i}\n"));

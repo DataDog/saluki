@@ -58,7 +58,7 @@ mod tests {
     use super::{file_version, valid_header, write_header, DATADOG_FILE_VERSION, DATADOG_HEADER, VERSION_INDEX};
 
     #[test]
-    fn test_header_format() {
+    fn header_format() {
         let mut bytes = Vec::new();
         write_header(&mut bytes).expect("header should write");
 
@@ -78,7 +78,7 @@ mod tests {
     }
 
     #[test]
-    fn test_header_format_error() {
+    fn header_format_error() {
         let test_cases = [
             ("No error but no bytes written", 0, None, ErrorKind::WriteZero),
             (
@@ -115,7 +115,7 @@ mod tests {
     }
 
     #[test]
-    fn test_format_matcher() {
+    fn format_matcher() {
         assert!(valid_header(&DATADOG_HEADER));
 
         let bad_datadog_header = [0xD4, 0x74, 0xD0, 0x66, 0xF0, 0xFF, 0x00, 0x00];

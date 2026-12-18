@@ -155,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn test_shrink() {
+    fn shrink_preserves_first_signatures_and_collapses_later_ones() {
         // Test that shrink preserves first signatures and collapses later ones.
         // The shrink logic activates when size() >= SHRINK_CARDINALITY/2 (100).
         // When it activates, it builds an allow-list from the current `rates` map.
@@ -228,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    fn test_disable() {
+    fn disable() {
         // Create a disabled sampler (TPS = 0)
         let mut sampler = get_test_errors_sampler(0.0);
 
@@ -241,7 +241,7 @@ mod tests {
     }
 
     #[test]
-    fn test_target_tps() {
+    fn sampler_converges_to_target_tps() {
         // Test the effectiveness of the targetTPS option
         // logic taken from here: https://github.com/DataDog/datadog-agent/blob/main/pkg/trace/sampler/scoresampler_test.go#L102
         let target_tps = 10.0;

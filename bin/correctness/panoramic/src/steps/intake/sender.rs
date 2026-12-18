@@ -1142,7 +1142,7 @@ impl IntakeFrom {
     }
 
     /// What a message says of the key that the items of the bound at `index` carry, or nothing if the step names no key.
-    fn with_key(&self, index: usize) -> String {
+    fn key_phrase(&self, index: usize) -> String {
         if self.is_keyed() {
             format!(" with {}", KeyMatch::Listed(index).label())
         } else {
@@ -1205,7 +1205,7 @@ impl IntakeFrom {
                 have(index),
                 on,
                 sender,
-                self.with_key(index),
+                self.key_phrase(index),
                 self.bounds[index].expected()
             ),
             Check::Short(index) => format!(
@@ -1213,7 +1213,7 @@ impl IntakeFrom {
                 have(index),
                 on,
                 sender,
-                self.with_key(index),
+                self.key_phrase(index),
                 self.timeout.text,
                 self.bounds[index].expected()
             ),

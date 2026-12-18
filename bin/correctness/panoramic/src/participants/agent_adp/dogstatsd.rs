@@ -71,7 +71,7 @@ async fn run_adp(on: &Handle<'_>, name: &str, args: &[String], limit: Duration) 
         if let Some(line) = error_line(&exited) {
             message.push_str(&format!(": {}", line));
         }
-        return Err(HandleError::Software(exited.with_output(message)));
+        return Err(HandleError::Software(exited.append_output(message)));
     }
     Ok(exited)
 }

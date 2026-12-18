@@ -315,8 +315,9 @@ impl PrefixFilterKernel {
     }
 
     /// Replaces the compiled [`Blocklist`].
-    pub fn set_matcher(&mut self, matcher: Blocklist) {
+    pub fn set_matcher(&mut self, matcher: Blocklist) -> &mut Self {
         self.matcher = matcher;
+        self
     }
 
     /// Returns a reference to the compiled [`Blocklist`].
@@ -347,7 +348,7 @@ impl PrefixFilterKernel {
             return false;
         }
 
-        let new_context = metric.context().with_name(new_metric_name);
+        let new_context = metric.context().clone().with_name(new_metric_name);
         *metric.context_mut() = new_context;
 
         true

@@ -197,13 +197,14 @@ impl ReferenceInterpreter {
     }
 
     /// Replaces the runtime bindings and refreshes signal-bound route filters.
-    pub fn set_bindings(&mut self, bindings: RuntimeBindings) {
+    pub fn set_bindings(&mut self, bindings: RuntimeBindings) -> &mut Self {
         self.bindings = bindings;
         for node in self.nodes.values_mut() {
             if let RuntimeNode::RouteFilter { kind, static_kernel } = node {
                 *static_kernel = compile_route_filter(kind, &self.bindings);
             }
         }
+        self
     }
 
     /// Returns a reference to the current runtime bindings.

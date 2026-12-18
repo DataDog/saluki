@@ -1,0 +1,14 @@
+id: test-fn-no-test-prefix
+valid:
+  - '#[test] fn parses_empty_input() {}'
+  - '#[tokio::test] async fn parses_empty_input() {}'
+  - 'fn test_config() -> Config { Config::default() }'
+  - '#[test_case(1)] fn handles_case(n: u8) {}'
+invalid:
+  - '#[test] fn test_parses_empty_input() {}'
+  - '#[tokio::test] async fn test_parses_empty_input() {}'
+  - '#[test] #[should_panic] fn test_rejects_bad_input() {}'
+  - |
+    #[test]
+    // Mirrors the Agent's test case.
+    fn test_rejects_bad_input() {}

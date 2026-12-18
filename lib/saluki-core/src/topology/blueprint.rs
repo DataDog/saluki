@@ -159,7 +159,7 @@ impl TopologyBlueprint {
     /// the capacity allows trading off throughput at the expense of memory usage.
     ///
     /// Defaults to 128.
-    pub fn with_interconnect_capacity(&mut self, capacity: NonZeroUsize) -> &mut Self {
+    pub fn set_interconnect_capacity(&mut self, capacity: NonZeroUsize) -> &mut Self {
         self.state_mut().set_interconnect_capacity(capacity);
         self
     }
@@ -167,7 +167,7 @@ impl TopologyBlueprint {
     /// Sets how long the topology waits for components to stop during graceful shutdown.
     ///
     /// Defaults to 30 seconds.
-    pub fn with_shutdown_timeout(&mut self, timeout: Duration) -> &mut Self {
+    pub fn set_shutdown_timeout(&mut self, timeout: Duration) -> &mut Self {
         self.state_mut().shutdown_timeout = timeout;
         self
     }
@@ -175,7 +175,7 @@ impl TopologyBlueprint {
     /// Sets the health registry used when the topology is spawned.
     ///
     /// This must be set before the blueprint is added to a supervisor; initialization fails otherwise.
-    pub fn with_health_registry(&mut self, health_registry: HealthRegistry) -> &mut Self {
+    pub fn set_health_registry(&mut self, health_registry: HealthRegistry) -> &mut Self {
         self.health_registry = Some(health_registry);
         self
     }
@@ -183,7 +183,7 @@ impl TopologyBlueprint {
     /// Sets the memory limiter used when the topology is spawned.
     ///
     /// This must be set before the blueprint is added to a supervisor; initialization fails otherwise.
-    pub fn with_memory_limiter(&mut self, memory_limiter: MemoryLimiter) -> &mut Self {
+    pub fn set_memory_limiter(&mut self, memory_limiter: MemoryLimiter) -> &mut Self {
         self.memory_limiter = Some(memory_limiter);
         self
     }
@@ -195,7 +195,7 @@ impl TopologyBlueprint {
     /// rebuilt.
     ///
     /// This must be set before the blueprint is added to a supervisor; initialization fails otherwise.
-    pub fn with_resource_registry(&mut self, resource_registry: ResourceRegistry) -> &mut Self {
+    pub fn set_resource_registry(&mut self, resource_registry: ResourceRegistry) -> &mut Self {
         self.resource_registry = Some(resource_registry);
         self
     }
@@ -205,7 +205,7 @@ impl TopologyBlueprint {
     /// When set, the topology is still built up front during initialization, but its components are not spawned until
     /// the given future resolves (or the topology is asked to shut down first). This is used to defer the topology from
     /// processing data until its dependencies -- such as the environment provider's metadata collectors -- are ready.
-    pub fn with_environment_readiness<F>(&mut self, ready: F) -> &mut Self
+    pub fn set_environment_readiness<F>(&mut self, ready: F) -> &mut Self
     where
         F: Future<Output = ()> + Send + 'static,
     {
@@ -216,7 +216,7 @@ impl TopologyBlueprint {
     /// Returns a handle for awaiting the readiness of the topology once it's running.
     ///
     /// This handle depends on observing the readiness of the individual topology components, and so must be called after
-    /// [`with_health_registry`][Self::with_health_registry].
+    /// [`set_health_registry`][Self::set_health_registry].
     ///
     /// # Panics
     ///
@@ -242,7 +242,7 @@ impl TopologyBlueprint {
     ///
     /// Component subtasks will be spawned on whatever runtime is currently active when the topology is initialized.
     /// This avoids creating a dedicated thread pool, which is useful for resource-constrained environments.
-    pub fn with_ambient_worker_pool(&mut self) -> &mut Self {
+    pub fn use_ambient_worker_pool(&mut self) -> &mut Self {
         self.state_mut().worker_pool_config = WorkerPoolConfiguration::Ambient;
         self
     }
@@ -250,7 +250,7 @@ impl TopologyBlueprint {
     /// Configures the topology to use an externally provided Tokio runtime for component subtasks.
     ///
     /// Component subtasks will be spawned on the runtime associated with the given handle.
-    pub fn with_explicit_worker_pool(&mut self, handle: Handle) -> &mut Self {
+    pub fn use_explicit_worker_pool(&mut self, handle: Handle) -> &mut Self {
         self.state_mut().worker_pool_config = WorkerPoolConfiguration::Explicit(handle);
         self
     }
@@ -470,9 +470,10 @@ impl TopologyReady {
 }
 
 impl TopologyBuildState {
-    fn set_interconnect_capacity(&mut self, capacity: NonZeroUsize) {
+    fn set_interconnect_capacity(&mut self, capacity: NonZeroUsize) -> &mut Self {
         self.interconnect_capacity = capacity;
         self.recalculate_bounds();
+        self
     }
 
     /// Clears the memory bounds of components that will be pruned when the topology is built.
@@ -1396,9 +1397,9 @@ mod tests {
             .connect_components_in_order(["source", "destination"])
             .expect("should not fail to connect components");
         blueprint
-            .with_health_registry(HealthRegistry::new())
-            .with_memory_limiter(MemoryLimiter::noop())
-            .with_resource_registry(ResourceRegistry::new());
+            .set_health_registry(HealthRegistry::new())
+            .set_memory_limiter(MemoryLimiter::noop())
+            .set_resource_registry(ResourceRegistry::new());
         (blueprint, source_started)
     }
 
@@ -1429,10 +1430,10 @@ mod tests {
             .connect_components_in_order(["source", "destination"])
             .expect("should not fail to connect components");
         blueprint
-            .with_health_registry(HealthRegistry::new())
-            .with_memory_limiter(MemoryLimiter::noop())
-            .with_resource_registry(ResourceRegistry::new())
-            .with_shutdown_timeout(shutdown_timeout);
+            .set_health_registry(HealthRegistry::new())
+            .set_memory_limiter(MemoryLimiter::noop())
+            .set_resource_registry(ResourceRegistry::new())
+            .set_shutdown_timeout(shutdown_timeout);
         (blueprint, destination_started)
     }
 
@@ -1668,9 +1669,9 @@ mod tests {
         // the failure of the topology, and not because a second start failed to initialize.
         let mut blueprint = connected_blueprint();
         blueprint
-            .with_health_registry(HealthRegistry::new())
-            .with_memory_limiter(MemoryLimiter::noop())
-            .with_resource_registry(ResourceRegistry::new());
+            .set_health_registry(HealthRegistry::new())
+            .set_memory_limiter(MemoryLimiter::noop())
+            .set_resource_registry(ResourceRegistry::new());
         assert!(!blueprint.can_restart());
 
         let result = run_blueprint_until_exit(blueprint, RestartStrategy::default()).await;
@@ -1700,10 +1701,10 @@ mod tests {
 
         let mut blueprint = connected_blueprint();
         blueprint
-            .with_health_registry(HealthRegistry::new())
-            .with_memory_limiter(MemoryLimiter::noop())
-            .with_resource_registry(ResourceRegistry::new())
-            .with_environment_readiness(gate);
+            .set_health_registry(HealthRegistry::new())
+            .set_memory_limiter(MemoryLimiter::noop())
+            .set_resource_registry(ResourceRegistry::new())
+            .set_environment_readiness(gate);
 
         let (tx, handle) = spawn_supervised_blueprint(blueprint);
 
@@ -1932,9 +1933,9 @@ mod tests {
             .connect_components_in_order(["spawner", "destination"])
             .expect("should not fail to connect components");
         blueprint
-            .with_health_registry(HealthRegistry::new())
-            .with_memory_limiter(MemoryLimiter::noop())
-            .with_resource_registry(ResourceRegistry::new());
+            .set_health_registry(HealthRegistry::new())
+            .set_memory_limiter(MemoryLimiter::noop())
+            .set_resource_registry(ResourceRegistry::new());
 
         let mut supervisor = Supervisor::new("test-topology").expect("should not fail to create supervisor");
         let tree = supervisor.tree_handle();
@@ -2205,7 +2206,7 @@ mod tests {
         // totals against the documented arithmetic.
         let interconnect_capacity = 4usize;
         let mut blueprint = blueprint_with_components();
-        blueprint.with_interconnect_capacity(NonZeroUsize::new(interconnect_capacity).unwrap());
+        blueprint.set_interconnect_capacity(NonZeroUsize::new(interconnect_capacity).unwrap());
 
         // Component counts once all three components are registered.
         let (sources, transforms, destinations, decoders) = (1usize, 1usize, 1usize, 0usize);
@@ -2261,9 +2262,9 @@ mod tests {
     }
 
     #[test]
-    fn with_ambient_worker_pool_selects_ambient() {
+    fn use_ambient_worker_pool_selects_ambient() {
         let mut blueprint = blueprint_with_components();
-        blueprint.with_ambient_worker_pool();
+        blueprint.use_ambient_worker_pool();
 
         let guard = blueprint.build_state.lock().expect("topology blueprint mutex poisoned");
         let config = &guard
@@ -2274,9 +2275,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn with_explicit_worker_pool_selects_explicit() {
+    async fn use_explicit_worker_pool_selects_explicit() {
         let mut blueprint = blueprint_with_components();
-        blueprint.with_explicit_worker_pool(tokio::runtime::Handle::current());
+        blueprint.use_explicit_worker_pool(tokio::runtime::Handle::current());
 
         let guard = blueprint.build_state.lock().expect("topology blueprint mutex poisoned");
         let config = &guard

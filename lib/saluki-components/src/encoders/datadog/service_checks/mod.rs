@@ -96,8 +96,8 @@ impl IncrementalEncoderBuilder for DatadogServiceChecksConfiguration {
             DEFAULT_SERIALIZER_UNCOMPRESSED_SIZE_LIMIT,
             DEFAULT_SERIALIZER_COMPRESSED_SIZE_LIMIT,
         );
-        request_builder.with_len_limits(uncompressed_limit, compressed_limit)?;
-        request_builder.with_max_inputs_per_payload(MAX_SERVICE_CHECKS_PER_PAYLOAD);
+        request_builder.set_len_limits(uncompressed_limit, compressed_limit)?;
+        request_builder.set_max_inputs_per_payload(MAX_SERVICE_CHECKS_PER_PAYLOAD);
 
         Ok(DatadogServiceChecks {
             request_builder,

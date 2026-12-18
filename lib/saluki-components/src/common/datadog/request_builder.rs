@@ -257,7 +257,7 @@ where
     }
 
     /// Sets the maximum number of inputs that can be encoded in a single payload.
-    pub fn with_max_inputs_per_payload(&mut self, max_inputs_per_payload: usize) -> &mut Self {
+    pub fn set_max_inputs_per_payload(&mut self, max_inputs_per_payload: usize) -> &mut Self {
         self.max_inputs_per_payload = max_inputs_per_payload;
         self
     }
@@ -266,7 +266,7 @@ where
     ///
     /// When an input would cause the cumulative data point count across all inputs in the current payload to exceed this
     /// limit, encoding returns the input to the caller so they can flush the current payload first.
-    pub fn with_max_data_points_per_payload(&mut self, max_data_points_per_payload: usize) -> &mut Self {
+    pub fn set_max_data_points_per_payload(&mut self, max_data_points_per_payload: usize) -> &mut Self {
         self.max_data_points_per_payload = max_data_points_per_payload;
         self
     }
@@ -277,7 +277,7 @@ where
     ///
     /// Returns an error when the uncompressed size limit is too small to contain the endpoint framing and at least one
     /// byte of input data.
-    pub fn with_len_limits(
+    pub fn set_len_limits(
         &mut self, uncompressed_len_limit: usize, compressed_len_limit: usize,
     ) -> Result<&mut Self, RequestBuilderError<E>> {
         Self::validate_uncompressed_len_limit(&self.encoder, uncompressed_len_limit)?;
@@ -290,9 +290,10 @@ where
     ///
     /// Used specifically for testing purposes.
     #[cfg(test)]
-    fn set_custom_len_limits(&mut self, uncompressed_len_limit: usize, compressed_len_limit: usize) {
+    fn set_custom_len_limits(&mut self, uncompressed_len_limit: usize, compressed_len_limit: usize) -> &mut Self {
         self.uncompressed_len_limit = uncompressed_len_limit;
         self.compressed_len_limit = compressed_len_limit;
+        self
     }
 
     /// Returns a reference to the encoder used by the request builder.
@@ -1206,7 +1207,7 @@ mod tests {
         //
         // We should only be able to encode two of the inputs before we're signaled to flush.
         let mut request_builder = create_no_compression_request_builder(encoder).await;
-        request_builder.with_max_inputs_per_payload(2);
+        request_builder.set_max_inputs_per_payload(2);
 
         assert_eq!(None, request_builder.encode(input1).await.unwrap());
         assert_eq!(None, request_builder.encode(input2).await.unwrap());
@@ -1235,7 +1236,7 @@ mod tests {
 
         // Limit of 6 data points — first two inputs fit (3 + 3 = 6), third is returned to caller.
         let mut request_builder = create_no_compression_request_builder(encoder).await;
-        request_builder.with_max_data_points_per_payload(6);
+        request_builder.set_max_data_points_per_payload(6);
 
         assert_eq!(None, request_builder.encode(input1).await.unwrap());
         assert_eq!(None, request_builder.encode(input2).await.unwrap());
@@ -1248,7 +1249,7 @@ mod tests {
         // so the caller is not signaled to flush an empty buffer (which would panic).
         let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit");
         let mut request_builder = create_no_compression_request_builder(encoder).await;
-        request_builder.with_max_data_points_per_payload(2);
+        request_builder.set_max_data_points_per_payload(2);
 
         // "hello" has 5 data points > limit of 2.
         let result = request_builder.encode("hello".to_string()).await;
@@ -1344,7 +1345,7 @@ mod tests {
 
         // Set our "maximum inputs per payload" limit to the average number of inputs to also ensure we have a good
         // chance of exercising that logic as well.
-        request_builder.with_max_inputs_per_payload(PROP_TEST_AVG_PAYLOADS);
+        request_builder.set_max_inputs_per_payload(PROP_TEST_AVG_PAYLOADS);
 
         // Go through for each input, and encode it. We also capture a copy of the input for later verification.
         //

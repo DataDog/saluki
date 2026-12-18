@@ -1,0 +1,92 @@
+id: setter-returns-mut-self
+snapshots:
+  "impl Builder { fn set_limit(&mut self, limit: usize) -> bool { true } }":
+    labels:
+    - source: "fn set_limit(&mut self, limit: usize) -> bool { true }"
+      style: primary
+      start: 15
+      end: 69
+    - source: set_limit
+      style: secondary
+      start: 18
+      end: 27
+    - source: "&mut self"
+      style: secondary
+      start: 28
+      end: 37
+    - source: "&mut self"
+      style: secondary
+      start: 28
+      end: 37
+  "impl Builder { fn set_limit(&mut self, limit: usize) { self.limit = limit; } }":
+    labels:
+    - source: "fn set_limit(&mut self, limit: usize) { self.limit = limit; }"
+      style: primary
+      start: 15
+      end: 76
+    - source: set_limit
+      style: secondary
+      start: 18
+      end: 27
+    - source: "&mut self"
+      style: secondary
+      start: 28
+      end: 37
+    - source: "&mut self"
+      style: secondary
+      start: 28
+      end: 37
+  "impl Builder { fn set_limit(mut self, limit: usize) -> Self { self } }":
+    labels:
+    - source: "fn set_limit(mut self, limit: usize) -> Self { self }"
+      style: primary
+      start: 15
+      end: 68
+    - source: set_limit
+      style: secondary
+      start: 18
+      end: 27
+    - source: mut self
+      style: secondary
+      start: 28
+      end: 36
+    - source: mut self
+      style: secondary
+      start: 28
+      end: 36
+  "impl Builder { fn set_limit(self, limit: usize) -> Self { self } }":
+    labels:
+    - source: "fn set_limit(self, limit: usize) -> Self { self }"
+      style: primary
+      start: 15
+      end: 64
+    - source: set_limit
+      style: secondary
+      start: 18
+      end: 27
+    - source: self
+      style: secondary
+      start: 28
+      end: 32
+    - source: self
+      style: secondary
+      start: 28
+      end: 32
+  "trait Setter { fn set_limit(&mut self, limit: usize); }":
+    labels:
+    - source: "fn set_limit(&mut self, limit: usize);"
+      style: primary
+      start: 15
+      end: 53
+    - source: set_limit
+      style: secondary
+      start: 18
+      end: 27
+    - source: "&mut self"
+      style: secondary
+      start: 28
+      end: 37
+    - source: "&mut self"
+      style: secondary
+      start: 28
+      end: 37

@@ -184,8 +184,8 @@ impl SynchronousTransformBuilder for DogStatsDMapperConfiguration {
 
 impl MemoryBounds for DogStatsDMapperConfiguration {
     fn specify_bounds(&self, builder: &mut MemoryBoundsBuilder) {
-        let mut min = builder.minimum();
-        min
+        let min = builder
+            .minimum()
             // Capture the size of the heap allocation when the component is built.
             .with_single_value::<DogStatsDMapper>("component struct")
             // We also allocate the backing storage for the string interner up front, which is used by our context

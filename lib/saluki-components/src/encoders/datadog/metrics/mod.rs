@@ -534,7 +534,7 @@ impl EncoderBuilder for DatadogMetricsConfiguration {
             let mut builder = v2::create_v2_request_builder(series_endpoint, &v2_endpoint_config)
                 .await
                 .error_context("Failed to create V2 series request builder.")?;
-            builder.with_len_limits(series_uncompressed_limit, series_compressed_limit)?;
+            builder.set_len_limits(series_uncompressed_limit, series_compressed_limit)?;
             Some(builder)
         } else {
             debug!("All metrics series endpoints use authoritative V3; disabling V2 series encoding.");
@@ -545,7 +545,7 @@ impl EncoderBuilder for DatadogMetricsConfiguration {
         let mut v2_sketch_builder = v2::create_v2_request_builder(MetricsEndpoint::Sketches, &v2_endpoint_config)
             .await
             .error_context("Failed to create V2 sketches request builder.")?;
-        v2_sketch_builder.with_len_limits(sketches_uncompressed_limit, sketches_compressed_limit)?;
+        v2_sketch_builder.set_len_limits(sketches_uncompressed_limit, sketches_compressed_limit)?;
         let v2_sketch_builder = Some(v2_sketch_builder);
 
         let flush_timeout = if self.flush_timeout.is_zero() {
@@ -2692,7 +2692,7 @@ mod tests {
                     "max" => sketch.set_max(value),
                     "sum" => sketch.set_sum(value),
                     _ => sketch.set_avg(value),
-                }
+                };
                 sketches.push((format!("{field} {value}"), sketch));
             }
         }
@@ -3978,7 +3978,7 @@ mod tests {
             .await
             .expect("V2 request builder should be created");
         builder
-            .with_len_limits(usize::MAX, usize::MAX)
+            .set_len_limits(usize::MAX, usize::MAX)
             .expect("byte limits should be accepted");
 
         let mut total_points = 0;

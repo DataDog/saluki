@@ -170,7 +170,7 @@ async fn create_topology(
             isn't flushed yet, such as open aggregation windows and pending transactions, is lost at shutdown."
         );
     }
-    blueprint.with_shutdown_timeout(stop_timeout);
+    blueprint.set_shutdown_timeout(stop_timeout);
     let shared = config.shared.clone();
 
     let RemoteConfigSubscriptions {

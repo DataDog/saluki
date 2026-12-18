@@ -1311,10 +1311,13 @@ mod tests {
 
         assert_ne!(context1, context2);
         let service_tag_set = TagSet::from_iter([Tag::from("service:api")]);
-        assert_ne!(context1.with_name("renamed"), context2.with_name("renamed"));
         assert_ne!(
-            context1.with_tags(service_tag_set.clone()),
-            context2.with_tags(service_tag_set)
+            context1.clone().with_name("renamed"),
+            context2.clone().with_name("renamed")
+        );
+        assert_ne!(
+            context1.clone().with_tags(service_tag_set.clone()),
+            context2.clone().with_tags(service_tag_set)
         );
 
         let mut context1_filtered = context1.clone();
@@ -1541,7 +1544,7 @@ mod tests {
         assert!(resolver
             .resolve("metric.strict.extra-long.name-b", ["tag"], None)
             .is_none());
-        let rewritten = initial.with_name("renamed");
+        let rewritten = initial.clone().with_name("renamed");
         drop(initial);
         assert!(resolver
             .resolve("metric.strict.extra-long.name-b", ["tag"], None)

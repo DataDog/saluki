@@ -439,10 +439,10 @@ where
         // Configure our topology blueprint with all of the relevant registries and ambient capabilities, which
         // ultimately get used when creating components, and sometimes exposed to them at runtime.
         blueprint
-            .with_health_registry(health_registry.clone())
-            .with_memory_limiter(memory_limiter)
-            .with_resource_registry(resource_registry.clone())
-            .with_environment_readiness(env_provider.wait_for_ready());
+            .set_health_registry(health_registry.clone())
+            .set_memory_limiter(memory_limiter)
+            .set_resource_registry(resource_registry.clone())
+            .set_environment_readiness(env_provider.wait_for_ready());
 
         // Spawn a simple task to report when the topology is healthy, which we have to do here before spawning
         // the topology as it requires altering the blueprint state to attach itself to the ready signal.

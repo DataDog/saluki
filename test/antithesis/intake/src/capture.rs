@@ -180,24 +180,24 @@ impl State {
 
     pub(crate) fn record_series_v2(&self, target: Target, payload: MetricPayload, now: EpochSeconds) -> usize {
         let contexts = observe_series(payload, now.secs());
-        self.with_lanes(|lanes| lanes.record(target, &contexts, now))
+        self.lock_lanes(|lanes| lanes.record(target, &contexts, now))
     }
 
     pub(crate) fn record_sketches(&self, target: Target, payload: SketchPayload, now: EpochSeconds) -> usize {
         let contexts = observe_sketches(payload);
-        self.with_lanes(|lanes| lanes.record(target, &contexts, now))
+        self.lock_lanes(|lanes| lanes.record(target, &contexts, now))
     }
 
     pub(crate) fn record_series_v3(&self, target: Target, series: Vec<V3Series>, now: EpochSeconds) -> usize {
         let contexts = observe_series_v3(series, now.secs());
-        self.with_lanes(|lanes| lanes.record(target, &contexts, now))
+        self.lock_lanes(|lanes| lanes.record(target, &contexts, now))
     }
 
     pub(crate) fn contexts(&self, target: Target) -> Vec<ContextAt> {
-        self.with_lanes(|lanes| lanes.contexts(target))
+        self.lock_lanes(|lanes| lanes.contexts(target))
     }
 
-    fn with_lanes<T>(&self, f: impl FnOnce(&mut Lanes) -> T) -> T {
+    fn lock_lanes<T>(&self, f: impl FnOnce(&mut Lanes) -> T) -> T {
         f(&mut self.lanes.lock().expect("capture lock poisoned"))
     }
 }

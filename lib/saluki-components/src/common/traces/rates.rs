@@ -81,7 +81,7 @@ impl RateByService {
 
     /// Sets the rate of every `service:X,env:Y` key, removing keys not given, and publishes a new version if anything
     /// changed. Rates are clamped to `[0, 1]`.
-    pub(crate) fn set_all(&mut self, rates: impl IntoIterator<Item = (String, f64)>) {
+    pub(crate) fn set_all(&mut self, rates: impl IntoIterator<Item = (String, f64)>) -> &mut Self {
         self.color = !self.color;
         let mut changed = false;
         for (key, rate) in rates {
@@ -109,6 +109,7 @@ impl RateByService {
                 body: encode_rates(&self.rates),
             }));
         }
+        self
     }
 }
 

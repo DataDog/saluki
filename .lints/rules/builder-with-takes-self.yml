@@ -1,0 +1,29 @@
+id: builder-with-takes-self
+language: Rust
+severity: error
+message: "A builder method named `with_*` takes `self` and returns `Self`."
+note: |
+  Write `fn with_limit(mut self, limit: usize) -> Self`. A setter that takes `&mut self` is named `set_*` and returns
+  `&mut Self`. A method that gives a closure scoped access to a value gets another name, such as `read_*`.
+ignores: ["lib/prost/**", "lib/byteorder/**"]
+rule:
+  all:
+    - any:
+        - kind: function_item
+        - kind: function_signature_item
+    - has:
+        field: name
+        regex: '^with_'
+    - has:
+        field: parameters
+        has:
+          kind: self_parameter
+          regex: '^&'
+    # The trait definition is checked instead of each implementation.
+    - not:
+        inside:
+          kind: impl_item
+          has:
+            field: trait
+            regex: "."
+          stopBy: end

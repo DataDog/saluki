@@ -356,7 +356,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_process_name_root() {
+    fn process_name_root() {
         let cases = [
             ("topology_sup", Some("topology_sup")),
             ("worker", Some("worker")),
@@ -377,7 +377,7 @@ mod tests {
     }
 
     #[test]
-    fn test_process_name_scoped() {
+    fn process_name_scoped() {
         let parent = Name::root("topology_sup").unwrap();
         let cases = [
             ("worker", Some("topology_sup.worker")),

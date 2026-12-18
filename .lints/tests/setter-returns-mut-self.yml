@@ -1,0 +1,15 @@
+id: setter-returns-mut-self
+valid:
+  - 'impl Builder { fn set_limit(&mut self, limit: usize) -> &mut Self { self.limit = limit; self } }'
+  - "impl<'a> Builder<'a> { fn set_name(&mut self, name: &'a str) -> &mut Self { self } }"
+  - 'impl Builder { fn set_limits(&mut self, a: usize, b: usize) -> Result<&mut Self, Error> { Ok(self) } }'
+  - 'impl Handle { fn set_limit(&self, limit: usize) { self.limit.store(limit, Relaxed); } }'
+  - 'impl Client { async fn set_log_level(&mut self, level: String) -> Result<(), Error> { Ok(()) } }'
+  - 'impl Setter for Builder { fn set_limit(&mut self, limit: usize) { self.limit = limit; } }'
+  - 'impl Builder { fn with_limit(mut self, limit: usize) -> Self { self } }'
+invalid:
+  - 'impl Builder { fn set_limit(&mut self, limit: usize) { self.limit = limit; } }'
+  - 'impl Builder { fn set_limit(&mut self, limit: usize) -> bool { true } }'
+  - 'impl Builder { fn set_limit(mut self, limit: usize) -> Self { self } }'
+  - 'impl Builder { fn set_limit(self, limit: usize) -> Self { self } }'
+  - 'trait Setter { fn set_limit(&mut self, limit: usize); }'

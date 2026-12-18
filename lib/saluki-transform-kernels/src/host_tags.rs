@@ -63,8 +63,9 @@ impl HostTagsKernel {
     }
 
     /// Replaces the active host tags.
-    pub fn set_host_tags(&mut self, host_tags: Option<SharedTagSet>) {
+    pub fn set_host_tags(&mut self, host_tags: Option<SharedTagSet>) -> &mut Self {
         self.host_tags = host_tags;
+        self
     }
 
     /// Merges the active host tags into `metric`.

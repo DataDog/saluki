@@ -978,7 +978,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_deadline_timeout_names_the_phase_that_was_active() {
+    async fn deadline_timeout_names_the_phase_that_was_active() {
         let log_base_dir = tempfile::tempdir().expect("temp dir should be creatable");
         let result = run_scripted_test(
             &timing_out_in("container_start"),

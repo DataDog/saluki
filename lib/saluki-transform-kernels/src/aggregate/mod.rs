@@ -617,7 +617,7 @@ pub fn expand_flushed_metric(
                     .collect::<SketchPoints>();
                 let distribution_values = MetricValues::distribution(sketch_points);
                 let metric_context = if !hist_config.copy_to_distribution_prefix().is_empty() {
-                    context.with_name(format!(
+                    context.clone().with_name(format!(
                         "{}{}",
                         hist_config.copy_to_distribution_prefix(),
                         context.name()
@@ -656,7 +656,9 @@ pub fn expand_flushed_metric(
                     metadata.clone()
                 };
 
-                let new_context = context.with_name(format!("{}.{}", context.name(), statistic.suffix()));
+                let new_context = context
+                    .clone()
+                    .with_name(format!("{}.{}", context.name(), statistic.suffix()));
                 emit(Metric::from_parts(new_context, new_values, new_metadata));
             }
         }

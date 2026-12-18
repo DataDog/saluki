@@ -170,7 +170,7 @@ impl WrittenCriteria {
     /// If `fill` fails for a tag, its error is returned.
     pub fn fill<E>(&mut self, fill: impl FnMut(&Template) -> Result<String, E>) -> Result<(), E> {
         let tags = self.tags.iter().map(fill).collect::<Result<_, _>>()?;
-        self.criteria = self.criteria.with_tags(tags);
+        self.criteria = self.criteria.clone().with_tags(tags);
         Ok(())
     }
 }
@@ -275,10 +275,10 @@ impl MetricCriteria {
     }
 
     /// These criteria with `tags` as the expected tags, normalized like those of [`MetricCriteria::new`].
-    pub fn with_tags(&self, mut tags: Vec<String>) -> Self {
+    pub fn with_tags(self, mut tags: Vec<String>) -> Self {
         tags.sort_unstable();
         tags.dedup();
-        Self { tags, ..self.clone() }
+        Self { tags, ..self }
     }
 
     /// Returns whether one context in `metrics` meets every criterion, and no context that meets the others holds an
@@ -545,7 +545,9 @@ mod tests {
         );
 
         assert!(!expected.is_met_by(&observed));
-        let replaced = expected.with_tags(vec!["b:2".to_string(), "a:1".to_string(), "a:1".to_string()]);
+        let replaced = expected
+            .clone()
+            .with_tags(vec!["b:2".to_string(), "a:1".to_string(), "a:1".to_string()]);
         assert!(replaced.is_met_by(&observed));
         assert_eq!(
             replaced.describe(),

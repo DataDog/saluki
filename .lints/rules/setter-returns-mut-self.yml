@@ -1,0 +1,47 @@
+id: setter-returns-mut-self
+language: Rust
+severity: error
+message: "A setter named `set_*` takes `&mut self` and returns `&mut Self`."
+note: |
+  Write `fn set_limit(&mut self, limit: usize) -> &mut Self`, and end it with `self`. A fallible setter returns
+  `Result<&mut Self, E>`. A builder method that takes `self` is named `with_*`. A setter on a shared handle that takes
+  `&self` is fine, and so is an `async fn`, which sends a command rather than sets a field.
+ignores: ["lib/prost/**", "lib/byteorder/**"]
+rule:
+  all:
+    - any:
+        - kind: function_item
+        - kind: function_signature_item
+    - has:
+        field: name
+        regex: '^set_'
+    - not:
+        has:
+          kind: function_modifiers
+          regex: '\basync\b'
+    - any:
+        # Takes `&mut self`, but doesn't return `&mut Self`.
+        - all:
+            - has:
+                field: parameters
+                has:
+                  kind: self_parameter
+                  regex: '^&(''\w+\s+)?mut\s+self$'
+            - not:
+                has:
+                  field: return_type
+                  regex: '^(&(''\w+\s+)?mut\s+Self|Result<\s*&(''\w+\s+)?mut\s+Self\s*,.*>)$'
+        # Takes `self` by value.
+        - has:
+            field: parameters
+            has:
+              kind: self_parameter
+              regex: '^(mut\s+)?self$'
+    # The trait definition is checked instead of each implementation.
+    - not:
+        inside:
+          kind: impl_item
+          has:
+            field: trait
+            regex: "."
+          stopBy: end

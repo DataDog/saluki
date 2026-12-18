@@ -3469,7 +3469,7 @@ mod tests {
 
         let dataspace = DataspaceRegistry::new();
         let forwarder = dataspace
-            .with_current(|| {
+            .run_as_current(|| {
                 TransactionForwarder::<FrozenChunkedBytesBuffer>::from_config(
                     context,
                     forwarder_config,

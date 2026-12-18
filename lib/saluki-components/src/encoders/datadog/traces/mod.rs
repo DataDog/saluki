@@ -284,7 +284,7 @@ impl EncoderBuilder for DatadogTraceConfiguration {
         // Create request builder for traces which is used to generate HTTP requests.
         let mut trace_rb =
             RequestBuilder::new(self.endpoint_encoder(), compression_scheme, RB_BUFFER_CHUNK_SIZE).await?;
-        trace_rb.with_max_inputs_per_payload(MAX_TRACES_PER_PAYLOAD);
+        trace_rb.set_max_inputs_per_payload(MAX_TRACES_PER_PAYLOAD);
 
         let flush_timeout = if self.flush_timeout.is_zero() {
             // We always give ourselves a minimum flush timeout of 10ms to allow for some very minimal amount of
@@ -1757,7 +1757,7 @@ mod tests {
         )
         .await
         .expect("request builder should be created");
-        request_builder.with_max_inputs_per_payload(max_traces_per_request);
+        request_builder.set_max_inputs_per_payload(max_traces_per_request);
 
         let mut bodies = Vec::new();
         for _ in 0..trace_count {
@@ -3128,7 +3128,7 @@ mod tests {
             .await
             .expect("request builder should be created");
         request_builder
-            .with_len_limits(limit, DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT)
+            .set_len_limits(limit, DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT)
             .expect("limits should be valid");
 
         let (events_tx, events_rx) = mpsc::channel(1);

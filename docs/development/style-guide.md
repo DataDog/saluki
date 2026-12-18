@@ -94,8 +94,9 @@ where
 	frobulator.frobulate();
 }
 
-fn set_name(&mut self, name: impl Into<String>) {
+fn set_name(&mut self, name: impl Into<String>) -> &mut Self {
 	self.name = name.into();
+	self
 }
 ```
 
@@ -111,7 +112,12 @@ Keep each API small, and name each item for what it does:
   `Some("")`. Search the repository for each caller. Flag a caller that the new result breaks, such as one that
   expects `Some` to hold a hostname that isn't empty. Put the comment on the changed item, and give the caller's path.
   If the description doesn't mention the new result, ask whether the author intends it.
-- A setter named `set_foo` takes `&mut self`. A builder method named `with_foo` takes `self` and returns `Self`.
+- A builder method named `with_foo` takes `self` and returns `Self`. A setter named `set_foo` takes `&mut self` and
+  returns `&mut Self`, or `Result<&mut Self, E>` if it can fail. A method that takes `&mut self` and adds to a
+  collection is `add_*`, and a method that gives a closure scoped access to a value is `read_*`, `mutate_*`, or
+  similar. Two exceptions: a setter on a shared handle that takes `&self`, and a consuming adapter such as
+  `with_error_context(self, ..)`, which returns another type. The `builder-with-takes-self` and
+  `setter-returns-mut-self` lints check these shapes.
 - A name says what the item does. For example, a function that spawns a task is `spawn_*`, not `new_*`. Method names
   use full words, and variable names can use abbreviations.
 - Use an enum, not strings, for a known set of values. An `Other(String)` variant can hold the values that the enum

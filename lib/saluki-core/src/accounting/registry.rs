@@ -386,7 +386,7 @@ impl MemoryBoundsBuilder<'_> {
     /// Creates a nested subcomponent based on the given component.
     ///
     /// This allows for defining a subcomponent whose bounds come from an object that implements `MemoryBounds` directly.
-    pub fn with_subcomponent<S, C>(&mut self, name: S, component: &C) -> &mut Self
+    pub fn add_subcomponent<S, C>(&mut self, name: S, component: &C) -> &mut Self
     where
         S: AsRef<str>,
         C: MemoryBounds,
@@ -424,7 +424,7 @@ impl<'a, S: BoundsMutator> BoundsBuilder<'a, S> {
     /// This is useful for tracking the expected memory usage of a single instance of a type if that type is heap
     /// allocated. For example, components that are spawned by a topology generally end up being boxed, which means a
     /// heap allocation exists that's the size of the component type.
-    pub fn with_single_value<T>(&mut self, name: impl Into<String>) -> &mut Self {
+    pub fn with_single_value<T>(mut self, name: impl Into<String>) -> Self {
         S::add_usage(&mut self.inner.bounds, UsageExpr::struct_size::<T>(name));
         self
     }
@@ -432,7 +432,7 @@ impl<'a, S: BoundsMutator> BoundsBuilder<'a, S> {
     /// Accounts for a fixed amount of memory usage.
     ///
     /// This is a catch-all for directly accounting for a specific number of bytes.
-    pub fn with_fixed_amount(&mut self, name: impl Into<String>, chunk_size: usize) -> &mut Self {
+    pub fn with_fixed_amount(mut self, name: impl Into<String>, chunk_size: usize) -> Self {
         S::add_usage(&mut self.inner.bounds, UsageExpr::constant(name, chunk_size));
         self
     }
@@ -441,7 +441,7 @@ impl<'a, S: BoundsMutator> BoundsBuilder<'a, S> {
     ///
     /// This can be used to track the expected memory usage of generalized containers like `Vec<T>`, where items are
     /// homogeneous and allocated contiguously.
-    pub fn with_array<T>(&mut self, name: impl Into<String>, len: usize) -> &mut Self {
+    pub fn with_array<T>(mut self, name: impl Into<String>, len: usize) -> Self {
         S::add_usage(
             &mut self.inner.bounds,
             UsageExpr::product(
@@ -457,7 +457,7 @@ impl<'a, S: BoundsMutator> BoundsBuilder<'a, S> {
     ///
     /// This can be used to track the expected memory usage of generalized maps like `HashMap<K, V>`, where keys and
     /// values are
-    pub fn with_map<K, V>(&mut self, name: impl Into<String>, len: usize) -> &mut Self {
+    pub fn with_map<K, V>(mut self, name: impl Into<String>, len: usize) -> Self {
         S::add_usage(
             &mut self.inner.bounds,
             UsageExpr::product(
@@ -473,7 +473,7 @@ impl<'a, S: BoundsMutator> BoundsBuilder<'a, S> {
         self
     }
 
-    pub fn with_expr(&mut self, expr: UsageExpr) -> &mut Self {
+    pub fn with_expr(mut self, expr: UsageExpr) -> Self {
         S::add_usage(&mut self.inner.bounds, expr);
         self
     }

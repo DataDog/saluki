@@ -1,0 +1,58 @@
+id: test-fn-no-test-prefix
+snapshots:
+  "#[test]\n// Mirrors the Agent's test case.\nfn test_rejects_bad_input() {}\n":
+    labels:
+    - source: test_rejects_bad_input
+      style: primary
+      start: 45
+      end: 67
+    - source: "#[test]"
+      style: secondary
+      start: 0
+      end: 7
+    - source: fn test_rejects_bad_input() {}
+      style: secondary
+      start: 42
+      end: 72
+  "#[test] #[should_panic] fn test_rejects_bad_input() {}":
+    labels:
+    - source: test_rejects_bad_input
+      style: primary
+      start: 27
+      end: 49
+    - source: "#[test]"
+      style: secondary
+      start: 0
+      end: 7
+    - source: fn test_rejects_bad_input() {}
+      style: secondary
+      start: 24
+      end: 54
+  "#[test] fn test_parses_empty_input() {}":
+    labels:
+    - source: test_parses_empty_input
+      style: primary
+      start: 11
+      end: 34
+    - source: "#[test]"
+      style: secondary
+      start: 0
+      end: 7
+    - source: fn test_parses_empty_input() {}
+      style: secondary
+      start: 8
+      end: 39
+  "#[tokio::test] async fn test_parses_empty_input() {}":
+    labels:
+    - source: test_parses_empty_input
+      style: primary
+      start: 24
+      end: 47
+    - source: "#[tokio::test]"
+      style: secondary
+      start: 0
+      end: 14
+    - source: async fn test_parses_empty_input() {}
+      style: secondary
+      start: 15
+      end: 52

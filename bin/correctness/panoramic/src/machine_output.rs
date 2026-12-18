@@ -633,7 +633,7 @@ mod tests {
     use crate::reporter::test_support::step;
 
     #[test]
-    fn test_report_pins_the_contract_field_names() {
+    fn report_pins_the_contract_field_names() {
         let mut result = TestResult::from_steps(
             "dsd-plain",
             Duration::from_secs(3),

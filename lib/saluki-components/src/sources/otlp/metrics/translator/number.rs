@@ -41,7 +41,9 @@ impl OtlpMetricsTranslator {
                 .config
                 .resource_attributes_as_tags
                 .then_some(context.resource_attributes);
-            let point_dims = base_dims.with_attribute_map(&dp.attributes, shadowing_resource_attributes);
+            let point_dims = base_dims
+                .clone()
+                .with_attribute_map(&dp.attributes, shadowing_resource_attributes);
             let value = get_number_data_point_value(&dp);
             if is_skippable(value) {
                 warn!(

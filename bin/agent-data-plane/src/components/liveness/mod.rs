@@ -136,7 +136,7 @@ impl Liveness {
             Some(container_tags) => {
                 let mut tags = self.metric_context.tags().to_mutable();
                 tags.merge_shared(container_tags);
-                self.metric_context.with_tags(tags)
+                self.metric_context.clone().with_tags(tags)
             }
             None => self.metric_context.clone(),
         };

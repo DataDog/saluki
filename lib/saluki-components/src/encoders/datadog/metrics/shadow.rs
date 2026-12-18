@@ -391,7 +391,7 @@ mod tests {
             state.encode(&mut builder, metric, context, &mut tx).await.unwrap();
         }
         // Force a split: each large metric fits alone, but their half is silently discarded during re-encoding.
-        builder.with_len_limits(512, 512).unwrap();
+        builder.set_len_limits(512, 512).unwrap();
         state.flush(&mut builder, context, &mut tx).await.unwrap();
         drop(tx);
 

@@ -117,7 +117,7 @@ otherwise keep hand-rolling the thing it replaces.
 - [ ] **G7 — saluki-components transforms test cleanup**
   (`tobz/test-cleanup-transforms-test-cleanup`, `test(components)`)
   aggregate, host_enrichment, chained, metric_router, checks_ipc, trace_obfuscation, trace_sampler, apm_stats
-  - [low/trivial] `metric_router`'s `test_input_validation` inlines three near-identical validation cases instead
+  - [low/trivial] `metric_router`'s `input_validation` inlines three near-identical validation cases instead
     of a case table/loop.
   - [high/medium] `SynchronousTransform` components' core `transform_buffer` logic goes untested across multiple
     transforms; `HostEnrichment`'s only test never exercises its documented hostname-enrichment behavior.

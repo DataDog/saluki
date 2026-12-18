@@ -107,8 +107,9 @@ impl Log {
     }
 
     /// Replaces the log message.
-    pub fn set_message(&mut self, message: impl Into<MetaString>) {
+    pub fn set_message(&mut self, message: impl Into<MetaString>) -> &mut Self {
         self.message = message.into();
+        self
     }
 
     /// Returns when the log entered the pipeline, in nanoseconds since the Unix epoch, if its source recorded it.
