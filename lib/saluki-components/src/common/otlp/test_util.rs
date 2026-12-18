@@ -29,6 +29,7 @@ use saluki_io::net::{BoundListenAddress, ListenAddress};
 use saluki_metrics::MetricsBuilder;
 use tokio::net::TcpListener;
 
+use super::encoding::Encoding;
 use super::proxy::{OtlpProxy, OtlpProxyDestinations};
 use super::{Metrics, OtlpHandler, OtlpServerConfiguration, Signal};
 use crate::common::datadog::test_util::init_crypto_provider;
@@ -186,10 +187,10 @@ pub(super) fn proxy_to(grpc: &FakeUpstream, http: &FakeUpstream) -> OtlpProxy {
     OtlpProxy::new(&destinations, MetricsBuilder::default()).expect("proxy should build")
 }
 
-/// An OTLP handler that records the signal and the body of each request that it handled.
+/// An OTLP handler that records the signal, the body and the encoding of each request that it handled.
 #[derive(Clone, Default)]
 pub(super) struct RecordingHandler {
-    handled: Arc<Mutex<Vec<(Signal, Bytes)>>>,
+    handled: Arc<Mutex<Vec<(Signal, Bytes, Encoding)>>>,
 }
 
 impl RecordingHandler {
@@ -203,32 +204,44 @@ impl RecordingHandler {
         let handled = self.handled.lock().expect("lock should not be poisoned");
         handled
             .iter()
-            .filter(|(handled, _)| *handled == signal)
-            .map(|(_, body)| body.clone())
+            .filter(|(handled, _, _)| *handled == signal)
+            .map(|(_, body, _)| body.clone())
             .collect()
     }
 
-    fn record(&self, signal: Signal, body: Bytes) -> Result<(), GenericError> {
+    /// Returns the encodings of the requests of `signal` that the handler handled, in order.
+    pub(super) fn encodings(&self, signal: Signal) -> Vec<Encoding> {
+        let handled = self.handled.lock().expect("lock should not be poisoned");
+        handled
+            .iter()
+            .filter(|(handled, _, _)| *handled == signal)
+            .map(|(_, _, encoding)| *encoding)
+            .collect()
+    }
+
+    fn record(&self, signal: Signal, body: Bytes, encoding: Encoding) -> Result<(), GenericError> {
         self.handled
             .lock()
             .expect("lock should not be poisoned")
-            .push((signal, body));
+            .push((signal, body, encoding));
         Ok(())
     }
 }
 
 #[async_trait]
 impl OtlpHandler for RecordingHandler {
-    async fn handle_metrics(&self, body: Bytes) -> Result<(), GenericError> {
-        self.record(Signal::Metrics, body)
+    async fn handle_metrics(&self, body: Bytes, encoding: Encoding) -> Result<(), GenericError> {
+        self.record(Signal::Metrics, body, encoding)
     }
 
-    async fn handle_logs(&self, body: Bytes) -> Result<(), GenericError> {
-        self.record(Signal::Logs, body)
+    async fn handle_logs(&self, body: Bytes, encoding: Encoding) -> Result<(), GenericError> {
+        self.record(Signal::Logs, body, encoding)
     }
 
-    async fn handle_traces(&self, body: Bytes, _client_computed_stats: bool) -> Result<(), GenericError> {
-        self.record(Signal::Traces, body)
+    async fn handle_traces(
+        &self, body: Bytes, encoding: Encoding, _client_computed_stats: bool,
+    ) -> Result<(), GenericError> {
+        self.record(Signal::Traces, body, encoding)
     }
 }
 

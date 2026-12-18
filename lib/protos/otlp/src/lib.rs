@@ -13,5 +13,6 @@ pub use otlp_include::*;
 
 mod codec;
 mod lossy;
+pub mod serde;
 
 pub use lossy::decode_utf8_lossy;
