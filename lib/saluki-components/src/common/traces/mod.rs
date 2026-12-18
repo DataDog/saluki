@@ -7,6 +7,7 @@ use saluki_core::data_model::event::trace::{AttributeValue, PayloadFields};
 use saluki_core::data_model::tags::TagSet;
 use stringtheory::MetaString;
 
+pub(crate) mod metrics;
 pub mod normalize;
 pub mod rates;
 

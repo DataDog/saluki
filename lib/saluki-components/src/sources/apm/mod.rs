@@ -795,6 +795,7 @@ mod tests {
     use super::proxy::test_proxy;
     use super::*;
     use crate::common::datadog::test_util::init_tls;
+    use crate::common::traces::metrics::TraceAgentMetric;
 
     /// A proxy whose trace-agent is not listening, so a proxied request is answered `502 Bad Gateway`. That makes
     /// "was this request proxied?" observable without running a trace-agent.
@@ -1725,7 +1726,7 @@ mod tests {
         let payload_accepted: f64 = metrics
             .iter()
             .filter_map(|event| event.try_as_metric())
-            .filter(|metric| metric.context().name() == "datadog.trace_agent.receiver.payload_accepted")
+            .filter(|metric| metric.context().name() == TraceAgentMetric::RECEIVER_PAYLOAD_ACCEPTED.name())
             .filter_map(|metric| match metric.values() {
                 saluki_core::data_model::event::metric::MetricValues::Rate(points, _) => {
                     Some(points.into_iter().map(|(_, value)| value).sum::<f64>())

@@ -28,6 +28,7 @@ use saluki_core::data_model::tags::TagSet;
 use saluki_transform_kernels::histogram::HistogramStatistic;
 use stringtheory::MetaString;
 
+use crate::common::traces::metrics::TraceAgentMetric;
 use crate::common::traces::telemetry_window_interval;
 use crate::transforms::HistogramConfiguration;
 
@@ -46,11 +47,6 @@ pub(super) const SKETCHES_PER_KEY: usize = 3;
 
 /// Most bins one sketch holds, which bounds the memory of a histogram however many samples it takes.
 pub(super) const MAX_SKETCH_BINS: usize = 4_096;
-
-const METRIC_TRACES_DROPPED: &str = "datadog.trace_agent.normalizer.traces_dropped";
-const METRIC_SERVE_TRACES_MS: &str = "datadog.trace_agent.receiver.serve_traces_ms";
-const METRIC_RATE_RESPONSE_BYTES: &str = "datadog.trace_agent.receiver.rate_response_bytes";
-const METRIC_ERROR: &str = "datadog.trace_agent.receiver.error";
 
 /// The tags receiver stats are kept under, as the trace-agent keys them.
 #[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
@@ -268,10 +264,10 @@ impl ReceiverTelemetry {
             let tag_set = tags.tag_set(None);
             // Like the trace-agent without `send_all_internal_stats`, the less used counts are only reported when
             // positive.
-            let mut count = |name: &'static str, value: i64, always: bool| {
+            let mut count = |metric: TraceAgentMetric, value: i64, always: bool| {
                 if always || value > 0 {
                     events.push(counter(
-                        name,
+                        metric,
                         self.hostname.clone(),
                         tag_set.clone(),
                         timestamp,
@@ -280,40 +276,24 @@ impl ReceiverTelemetry {
                     ));
                 }
             };
-            count("datadog.trace_agent.receiver.trace", stats.traces_received, true);
+            count(TraceAgentMetric::RECEIVER_TRACE, stats.traces_received, true);
+            count(TraceAgentMetric::RECEIVER_TRACES_RECEIVED, stats.traces_received, true);
+            count(TraceAgentMetric::RECEIVER_TRACES_BYTES, stats.traces_bytes, true);
+            count(TraceAgentMetric::RECEIVER_SPANS_RECEIVED, stats.spans_received, true);
             count(
-                "datadog.trace_agent.receiver.traces_received",
-                stats.traces_received,
-                true,
-            );
-            count("datadog.trace_agent.receiver.traces_bytes", stats.traces_bytes, true);
-            count(
-                "datadog.trace_agent.receiver.spans_received",
-                stats.spans_received,
-                true,
-            );
-            count(
-                "datadog.trace_agent.receiver.payload_accepted",
+                TraceAgentMetric::RECEIVER_PAYLOAD_ACCEPTED,
                 stats.payload_accepted,
                 true,
             );
+            count(TraceAgentMetric::RECEIVER_PAYLOAD_REFUSED, stats.payload_refused, true);
+            count(TraceAgentMetric::RECEIVER_PAYLOAD_TIMEOUT, stats.payload_timeout, false);
             count(
-                "datadog.trace_agent.receiver.payload_refused",
-                stats.payload_refused,
-                true,
-            );
-            count(
-                "datadog.trace_agent.receiver.payload_timeout",
-                stats.payload_timeout,
-                false,
-            );
-            count(
-                "datadog.trace_agent.receiver.client_dropped_p0_spans",
+                TraceAgentMetric::RECEIVER_CLIENT_DROPPED_P0_SPANS,
                 stats.client_dropped_p0_spans,
                 false,
             );
             count(
-                "datadog.trace_agent.receiver.client_dropped_p0_traces",
+                TraceAgentMetric::RECEIVER_CLIENT_DROPPED_P0_TRACES,
                 stats.client_dropped_p0_traces,
                 false,
             );
@@ -322,7 +302,7 @@ impl ReceiverTelemetry {
                 if value > 0 {
                     let tag_set = tags.tag_set(Some(reason.reason_tag()));
                     events.push(counter(
-                        METRIC_TRACES_DROPPED,
+                        TraceAgentMetric::NORMALIZER_TRACES_DROPPED,
                         self.hostname.clone(),
                         tag_set,
                         timestamp,
@@ -334,22 +314,16 @@ impl ReceiverTelemetry {
 
             for (sketch, success) in [(stats.serve_ok, "success:true"), (stats.serve_failed, "success:false")] {
                 if !sketch.is_empty() {
-                    let context = Context::from_parts(
-                        MetaString::from_static(METRIC_SERVE_TRACES_MS),
-                        tags.tag_set(Some(success)),
-                    )
-                    .with_host(self.hostname.clone());
+                    let context = TraceAgentMetric::RECEIVER_SERVE_TRACES_MS
+                        .context(tags.tag_set(Some(success)), self.hostname.clone());
                     self.push_histogram(&mut events, context, sketch, timestamp, interval);
                 }
             }
 
             if !stats.rate_response_bytes.is_empty() {
                 let endpoint = format!("endpoint:traces_{}", tags.endpoint_version);
-                let context = Context::from_parts(
-                    MetaString::from_static(METRIC_RATE_RESPONSE_BYTES),
-                    tags.tag_set(Some(&endpoint)),
-                )
-                .with_host(self.hostname.clone());
+                let context = TraceAgentMetric::RECEIVER_RATE_RESPONSE_BYTES
+                    .context(tags.tag_set(Some(&endpoint)), self.hostname.clone());
                 self.push_histogram(&mut events, context, stats.rate_response_bytes, timestamp, interval);
             }
         }
@@ -360,7 +334,7 @@ impl ReceiverTelemetry {
             tag_set.insert_tag(MetaString::from(format!("v:{version}")));
             tag_set.insert_tag(MetaString::from(format!("error:{error}")));
             events.push(counter(
-                METRIC_ERROR,
+                TraceAgentMetric::RECEIVER_ERROR,
                 self.hostname.clone(),
                 tag_set,
                 timestamp,
@@ -375,7 +349,7 @@ impl ReceiverTelemetry {
             tag_set.insert_tag(MetaString::from_static("error:format-error"));
             tag_set.insert_tag(MetaString::from(format!("version:{version}")));
             events.push(counter(
-                METRIC_ERROR,
+                TraceAgentMetric::RECEIVER_ERROR,
                 self.hostname.clone(),
                 tag_set,
                 timestamp,
@@ -444,10 +418,11 @@ fn quantile(sketch: &DDSketch, q: f64) -> f64 {
 }
 
 fn counter(
-    name: &'static str, hostname: Option<MetaString>, tags: TagSet, timestamp: u64, value: i64, interval: Duration,
+    metric: TraceAgentMetric, hostname: Option<MetaString>, tags: TagSet, timestamp: u64, value: i64,
+    interval: Duration,
 ) -> Event {
     Event::Metric(Metric::from_parts(
-        Context::from_parts(MetaString::from_static(name), tags).with_host(hostname),
+        metric.context(tags, hostname),
         MetricValues::rate((timestamp, value as f64), interval),
         MetricMetadata::default(),
     ))
@@ -456,6 +431,7 @@ fn counter(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::traces::metrics::with_adp_tags;
 
     const HOST: &str = "test-host";
     const TS: u64 = 1_700_000_000;
@@ -515,7 +491,7 @@ mod tests {
 
         let reported = metrics(&telemetry.take_window_events_at(TS));
 
-        let expected_tags = [
+        let expected_tags = with_adp_tags(&[
             "lang:python",
             "lang_version:3.12",
             "interpreter:CPython",
@@ -523,21 +499,21 @@ mod tests {
             "endpoint_version:v1.0",
             "connection_type:uds",
             "service:checkout",
-        ];
+        ]);
         let expected = [
-            ("datadog.trace_agent.receiver.trace", 2.0),
-            ("datadog.trace_agent.receiver.traces_received", 2.0),
-            ("datadog.trace_agent.receiver.traces_bytes", 100.0),
-            ("datadog.trace_agent.receiver.spans_received", 3.0),
-            ("datadog.trace_agent.receiver.payload_accepted", 1.0),
-            ("datadog.trace_agent.receiver.payload_refused", 0.0),
+            (TraceAgentMetric::RECEIVER_TRACE.name(), 2.0),
+            (TraceAgentMetric::RECEIVER_TRACES_RECEIVED.name(), 2.0),
+            (TraceAgentMetric::RECEIVER_TRACES_BYTES.name(), 100.0),
+            (TraceAgentMetric::RECEIVER_SPANS_RECEIVED.name(), 3.0),
+            (TraceAgentMetric::RECEIVER_PAYLOAD_ACCEPTED.name(), 1.0),
+            (TraceAgentMetric::RECEIVER_PAYLOAD_REFUSED.name(), 0.0),
             // `payload_timeout` and `client_dropped_p0_spans` are zero, so they aren't reported.
-            ("datadog.trace_agent.receiver.client_dropped_p0_traces", 4.0),
+            (TraceAgentMetric::RECEIVER_CLIENT_DROPPED_P0_TRACES.name(), 4.0),
         ];
         assert_eq!(reported.len(), expected.len(), "{reported:?}");
         for ((name, tags, values), (expected_name, expected_value)) in reported.iter().zip(expected) {
             assert_eq!(name, expected_name);
-            assert_eq!(tags, &expected_tags);
+            assert_eq!(*tags, expected_tags);
             assert_eq!(*values, MetricValues::rate((TS, expected_value), WINDOW), "{name}");
         }
         assert!(telemetry.take_window_events_at(TS).is_empty(), "the window resets");
@@ -601,27 +577,33 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} is missing: {reported:?}"))
         };
 
-        let (_, dropped_tags, dropped) = find("datadog.trace_agent.normalizer.traces_dropped");
+        let (_, dropped_tags, dropped) = find(TraceAgentMetric::NORMALIZER_TRACES_DROPPED.name());
         assert_eq!(
-            dropped_tags,
-            &["lang:go", "endpoint_version:v1.0", "reason:unexpected_eof"]
+            *dropped_tags,
+            with_adp_tags(&["lang:go", "endpoint_version:v1.0", "reason:unexpected_eof"])
         );
         assert_eq!(*dropped, MetricValues::rate((TS, 3.0), WINDOW));
 
-        let (_, error_tags, errors) = find("datadog.trace_agent.receiver.error");
-        assert_eq!(error_tags, &["handler:traces", "v:v1.0", "error:unexpected-eof"]);
+        let (_, error_tags, errors) = find(TraceAgentMetric::RECEIVER_ERROR.name());
+        assert_eq!(
+            *error_tags,
+            with_adp_tags(&["handler:traces", "v:v1.0", "error:unexpected-eof"])
+        );
         assert_eq!(*errors, MetricValues::rate((TS, 2.0), WINDOW));
 
         // The serve time is summarized as DogStatsD summarizes histograms.
-        let (_, serve_tags, avg) = find("datadog.trace_agent.receiver.serve_traces_ms.avg");
-        assert_eq!(serve_tags, &["lang:go", "endpoint_version:v1.0", "success:false"]);
+        let (_, serve_tags, avg) = find(&format!("{}.avg", TraceAgentMetric::RECEIVER_SERVE_TRACES_MS.name()));
+        assert_eq!(
+            *serve_tags,
+            with_adp_tags(&["lang:go", "endpoint_version:v1.0", "success:false"])
+        );
         assert_eq!(*avg, MetricValues::gauge((TS, 6.0)));
         assert_eq!(
-            find("datadog.trace_agent.receiver.serve_traces_ms.max").2,
+            find(&format!("{}.max", TraceAgentMetric::RECEIVER_SERVE_TRACES_MS.name())).2,
             MetricValues::gauge((TS, 8.0))
         );
         assert_eq!(
-            find("datadog.trace_agent.receiver.serve_traces_ms.count").2,
+            find(&format!("{}.count", TraceAgentMetric::RECEIVER_SERVE_TRACES_MS.name())).2,
             MetricValues::rate((TS, 2.0), WINDOW)
         );
         assert!(!reported
@@ -644,7 +626,7 @@ mod tests {
         let reported = metrics(&telemetry.take_window_events_at(TS));
         let (_, _, accepted) = reported
             .iter()
-            .find(|(name, _, _)| name == "datadog.trace_agent.receiver.payload_accepted")
+            .find(|(name, _, _)| name == TraceAgentMetric::RECEIVER_PAYLOAD_ACCEPTED.name())
             .unwrap();
         assert_eq!(*accepted, MetricValues::rate((TS, 4.0), Duration::from_secs(13)));
     }
@@ -659,7 +641,7 @@ mod tests {
 
         let reported = metrics(&telemetry.take_window_events());
         assert!(reported.iter().any(|(name, _, values)| {
-            name == "dist.datadog.trace_agent.receiver.serve_traces_ms"
+            *name == format!("dist.{}", TraceAgentMetric::RECEIVER_SERVE_TRACES_MS.name())
                 && matches!(values, MetricValues::Distribution(_))
         }));
     }

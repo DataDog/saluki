@@ -14,7 +14,7 @@ use saluki_common::collections::FastHashMap;
 use saluki_common::time::get_unix_timestamp;
 use saluki_core::data_model::{
     event::{
-        metric::{context::Context, Metric, MetricMetadata, MetricValues},
+        metric::{Metric, MetricMetadata, MetricValues},
         trace::PayloadFields,
         Event,
     },
@@ -22,6 +22,7 @@ use saluki_core::data_model::{
 };
 use stringtheory::MetaString;
 
+use crate::common::traces::metrics::TraceAgentMetric;
 use crate::common::traces::{telemetry_window_interval, TracerTags};
 
 /// How long a telemetry window accumulates counts before reporting.
@@ -32,10 +33,6 @@ pub(super) const WINDOW: Duration = Duration::from_secs(10);
 /// The tags come from tracer payloads, so this bounds the window against a client sending many distinct values.
 /// Combinations beyond the cap count under the untagged key, so the window holds at most `MAX_TAG_KEYS + 1` keys.
 pub(super) const MAX_TAG_KEYS: usize = 1_000;
-
-const METRIC_TRACES_DROPPED: &str = "datadog.trace_agent.normalizer.traces_dropped";
-const METRIC_SPANS_MALFORMED: &str = "datadog.trace_agent.normalizer.spans_malformed";
-const METRIC_SPANS_DROPPED: &str = "datadog.trace_agent.receiver.spans_dropped";
 
 /// Returns the index of `reason` in [`ReasonCounts`].
 ///
@@ -158,7 +155,7 @@ impl NormalizerWindow {
         for (tags, counts) in self.counts.drain() {
             if counts.spans_dropped > 0 {
                 events.push(counter_event(
-                    METRIC_SPANS_DROPPED,
+                    TraceAgentMetric::RECEIVER_SPANS_DROPPED,
                     self.hostname.clone(),
                     tags.tag_set(None),
                     timestamp,
@@ -170,7 +167,7 @@ impl NormalizerWindow {
                 let count = counts.dropped[drop_index(reason)];
                 if count > 0 {
                     events.push(counter_event(
-                        METRIC_TRACES_DROPPED,
+                        TraceAgentMetric::NORMALIZER_TRACES_DROPPED,
                         self.hostname.clone(),
                         tags.tag_set(Some(("reason", reason.as_str()))),
                         timestamp,
@@ -183,7 +180,7 @@ impl NormalizerWindow {
                 let count = counts.malformed[malformed_index(reason)];
                 if count > 0 {
                     events.push(counter_event(
-                        METRIC_SPANS_MALFORMED,
+                        TraceAgentMetric::NORMALIZER_SPANS_MALFORMED,
                         self.hostname.clone(),
                         tags.tag_set(Some(("reason", reason.as_str()))),
                         timestamp,
@@ -198,10 +195,11 @@ impl NormalizerWindow {
 }
 
 fn counter_event(
-    name: &'static str, hostname: Option<MetaString>, tags: TagSet, timestamp: u64, count: u64, interval: Duration,
+    metric: TraceAgentMetric, hostname: Option<MetaString>, tags: TagSet, timestamp: u64, count: u64,
+    interval: Duration,
 ) -> Event {
     Event::Metric(Metric::from_parts(
-        Context::from_parts(MetaString::from_static(name), tags).with_host(hostname),
+        metric.context(tags, hostname),
         MetricValues::rate((timestamp, count as f64), interval),
         MetricMetadata::default(),
     ))
@@ -214,16 +212,24 @@ mod tests {
     use saluki_core::data_model::event::trace::ReceiverMetadata;
 
     use super::*;
+    use crate::common::traces::metrics::version_tag;
 
     const TS: u64 = 1_700_000_000;
     const HOST: &str = "normalizer-host";
 
-    fn has_counter(events: &[Event], name: &str, tags: &[&str], value: f64) -> bool {
+    /// Returns whether `events` holds the counter, under `tags` and the `source:adp` and `version` tags.
+    fn has_counter(events: &[Event], metric_name: TraceAgentMetric, tags: &[&str], value: f64) -> bool {
+        let version = version_tag();
+        let tags = tags
+            .iter()
+            .copied()
+            .chain(["source:adp", version.as_str()])
+            .collect::<Vec<_>>();
         events.iter().any(|event| {
             let Some(metric) = event.try_as_metric() else {
                 return false;
             };
-            metric.context().name() == name
+            metric.context().name() == metric_name.name()
                 && metric.context().host() == Some(HOST)
                 && metric.context().tags().len() == tags.len()
                 && tags.iter().all(|tag| metric.context().tags().has_tag(tag))
@@ -272,7 +278,7 @@ mod tests {
         assert_eq!(events.len(), 3, "{events:?}");
         assert!(has_counter(
             &events,
-            METRIC_SPANS_DROPPED,
+            TraceAgentMetric::RECEIVER_SPANS_DROPPED,
             &[
                 "lang:python",
                 "interpreter:CPython",
@@ -285,7 +291,7 @@ mod tests {
         ));
         assert!(has_counter(
             &events,
-            METRIC_TRACES_DROPPED,
+            TraceAgentMetric::NORMALIZER_TRACES_DROPPED,
             &[
                 "lang:python",
                 "interpreter:CPython",
@@ -299,7 +305,7 @@ mod tests {
         ));
         assert!(has_counter(
             &events,
-            METRIC_SPANS_MALFORMED,
+            TraceAgentMetric::NORMALIZER_SPANS_MALFORMED,
             &[
                 "lang:python",
                 "interpreter:CPython",

@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 
 use saluki_common::collections::FastHashMap;
 use saluki_common::time::get_unix_timestamp;
-use saluki_core::data_model::event::metric::context::Context;
 use saluki_core::data_model::event::metric::{Metric, MetricMetadata, MetricValues};
 use saluki_core::data_model::event::trace::PayloadFields;
 use saluki_core::data_model::event::Event;
@@ -23,6 +22,7 @@ use saluki_core::data_model::tags::TagSet;
 use stringtheory::MetaString;
 
 use super::telemetry::WINDOW;
+use crate::common::traces::metrics::TraceAgentMetric;
 use crate::common::traces::{telemetry_window_interval, TracerTags};
 
 /// Cap on distinct receiver tag combinations held in one window.
@@ -34,8 +34,6 @@ pub(super) const MAX_TAG_KEYS: usize = 1_000;
 
 /// The largest absolute sampling priority the trace-agent counts.
 const MAX_ABS_PRIORITY: i32 = 10;
-
-const METRIC_TRACES_PRIORITY: &str = "datadog.trace_agent.receiver.traces_priority";
 
 /// Counts of traces by sampling priority, for one tag combination.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -135,7 +133,7 @@ impl PriorityWindow {
 
 fn counter(host: &Option<MetaString>, tags: TagSet, timestamp: u64, count: u64, interval: Duration) -> Event {
     Event::Metric(Metric::from_parts(
-        Context::from_parts(MetaString::from_static(METRIC_TRACES_PRIORITY), tags).with_host(host.clone()),
+        TraceAgentMetric::RECEIVER_TRACES_PRIORITY.context(tags, host.clone()),
         MetricValues::rate((timestamp, count as f64), interval),
         MetricMetadata::default(),
     ))
@@ -148,6 +146,7 @@ mod tests {
     use saluki_core::data_model::event::trace::ReceiverMetadata;
 
     use super::*;
+    use crate::common::traces::metrics::version_tag;
 
     const TS: u64 = 1_700_000_000;
     const HOST: &str = "sampler-host";
@@ -212,10 +211,12 @@ mod tests {
                 "connection_type:uds".to_string(),
                 format!("service:{service}"),
                 format!("priority:{priority}"),
+                "source:adp".to_string(),
+                version_tag(),
             ]
             .to_vec()
         };
-        let name = METRIC_TRACES_PRIORITY.to_string();
+        let name = TraceAgentMetric::RECEIVER_TRACES_PRIORITY.name().to_string();
         assert_eq!(
             metrics(&window.take_window_events_at(TS)),
             [

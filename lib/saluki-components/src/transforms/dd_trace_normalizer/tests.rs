@@ -15,6 +15,7 @@ use saluki_core::data_model::event::trace::{
 use saluki_core::data_model::event::Event;
 
 use super::*;
+use crate::common::traces::metrics::{with_adp_tags, TraceAgentMetric};
 use crate::common::traces::normalize::MAX_TYPE_LEN;
 
 const TEST_SPAN_ID: u64 = 0x5eed_5eed;
@@ -601,7 +602,9 @@ async fn transform_drops_invalid_chunks_and_reports_telemetry() {
         assert!(metric.values().all_timestamped(), "missing timestamp on {metric:?}");
         assert_eq!(metric.context().host(), Some("normalizer-test-host"));
     }
+    // Every metric also carries `source:adp` and `version`.
     let rate_value = |name: &str, tags: &[&str]| {
+        let tags = with_adp_tags(tags);
         metrics.iter().find_map(|event| {
             let metric = event.try_as_metric()?;
             let matches = metric.context().name() == name
@@ -619,7 +622,7 @@ async fn transform_drops_invalid_chunks_and_reports_telemetry() {
     };
     assert_eq!(
         rate_value(
-            "datadog.trace_agent.normalizer.spans_malformed",
+            TraceAgentMetric::NORMALIZER_SPANS_MALFORMED.name(),
             &["lang:go", "reason:span_name_empty"]
         ),
         Some((vec![1.0], WINDOW)),
@@ -627,7 +630,7 @@ async fn transform_drops_invalid_chunks_and_reports_telemetry() {
     );
     assert_eq!(
         rate_value(
-            "datadog.trace_agent.normalizer.traces_dropped",
+            TraceAgentMetric::NORMALIZER_TRACES_DROPPED.name(),
             &["reason:trace_id_zero"]
         ),
         Some((vec![1.0], WINDOW)),
@@ -635,7 +638,7 @@ async fn transform_drops_invalid_chunks_and_reports_telemetry() {
     );
     // The dropped trace's spans, under the receiver tags only, as the trace-agent reports them.
     assert_eq!(
-        rate_value("datadog.trace_agent.receiver.spans_dropped", &[]),
+        rate_value(TraceAgentMetric::RECEIVER_SPANS_DROPPED.name(), &[]),
         Some((vec![1.0], WINDOW)),
         "{metrics:?}"
     );

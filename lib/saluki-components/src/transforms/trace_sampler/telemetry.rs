@@ -22,13 +22,12 @@ use std::time::Duration;
 
 use saluki_common::collections::FastHashMap;
 use saluki_core::data_model::{
-    event::{
-        metric::{context::Context, Metric},
-        Event,
-    },
+    event::{metric::Metric, Event},
     tags::TagSet,
 };
 use stringtheory::MetaString;
+
+use crate::common::traces::metrics::TraceAgentMetric;
 
 /// How long a telemetry window accumulates decisions before reporting.
 pub(super) const WINDOW: Duration = Duration::from_secs(10);
@@ -44,13 +43,6 @@ const MAX_DECISION_KEYS: usize = 50_000;
 
 /// Service tag value marking decisions rolled into a sampler's overflow bucket.
 const OVERFLOW_SERVICE: &str = "other";
-
-const METRIC_SAMPLER_SEEN: &str = "datadog.trace_agent.sampler.seen";
-const METRIC_SAMPLER_KEPT: &str = "datadog.trace_agent.sampler.kept";
-const METRIC_SAMPLER_SIZE: &str = "datadog.trace_agent.sampler.size";
-const METRIC_RARE_HITS: &str = "datadog.trace_agent.sampler.rare.hits";
-const METRIC_RARE_MISSES: &str = "datadog.trace_agent.sampler.rare.misses";
-const METRIC_RARE_SHRINKS: &str = "datadog.trace_agent.sampler.rare.shrinks";
 
 /// The sampler that decided a trace's fate.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -323,29 +315,29 @@ impl DecisionWindow {
         for (key, counts) in self.decisions.drain() {
             let tags = key.tag_set();
             events.push(Event::Metric(Metric::counter(
-                Context::from_parts(METRIC_SAMPLER_SEEN, tags.clone()),
+                TraceAgentMetric::SAMPLER_SEEN.context(tags.clone(), None),
                 counts.seen as f64,
             )));
             if counts.kept > 0 {
                 events.push(Event::Metric(Metric::counter(
-                    Context::from_parts(METRIC_SAMPLER_KEPT, tags),
+                    TraceAgentMetric::SAMPLER_KEPT.context(tags, None),
                     counts.kept as f64,
                 )));
             }
         }
 
         events.push(gauge_event(
-            METRIC_SAMPLER_SIZE,
+            TraceAgentMetric::SAMPLER_SIZE,
             &[("sampler", SamplerName::Priority.as_str())],
             priority_tracked as f64,
         ));
         events.push(gauge_event(
-            METRIC_SAMPLER_SIZE,
+            TraceAgentMetric::SAMPLER_SIZE,
             &[("sampler", SamplerName::NoPriority.as_str())],
             no_priority_tracked as f64,
         ));
         events.push(gauge_event(
-            METRIC_SAMPLER_SIZE,
+            TraceAgentMetric::SAMPLER_SIZE,
             &[("sampler", SamplerName::Error.as_str())],
             error_tracked as f64,
         ));
@@ -353,19 +345,19 @@ impl DecisionWindow {
         let hits = self.counters.inner.rare_hits.swap(0, Ordering::Relaxed);
         if hits > 0 {
             events.push(Event::Metric(Metric::counter(
-                Context::from_parts(METRIC_RARE_HITS, TagSet::default()),
+                TraceAgentMetric::SAMPLER_RARE_HITS.context(TagSet::default(), None),
                 hits as f64,
             )));
         }
         let misses = self.counters.inner.rare_misses.swap(0, Ordering::Relaxed);
         if misses > 0 {
             events.push(Event::Metric(Metric::counter(
-                Context::from_parts(METRIC_RARE_MISSES, TagSet::default()),
+                TraceAgentMetric::SAMPLER_RARE_MISSES.context(TagSet::default(), None),
                 misses as f64,
             )));
         }
         events.push(gauge_event(
-            METRIC_RARE_SHRINKS,
+            TraceAgentMetric::SAMPLER_RARE_SHRINKS,
             &[],
             self.counters.inner.rare_shrinks.load(Ordering::Relaxed) as f64,
         ));
@@ -379,12 +371,12 @@ impl DecisionWindow {
     }
 }
 
-fn gauge_event(name: &str, tags: &[(&str, &str)], value: f64) -> Event {
+fn gauge_event(metric: TraceAgentMetric, tags: &[(&str, &str)], value: f64) -> Event {
     let mut tag_set = TagSet::with_capacity(tags.len());
     for (name, value) in tags {
         tag_set.insert_tag(MetaString::from(format!("{}:{}", name, value)));
     }
-    Event::Metric(Metric::gauge(Context::from_parts(name, tag_set), value))
+    Event::Metric(Metric::gauge(metric.context(tag_set, None), value))
 }
 
 #[cfg(test)]
@@ -392,37 +384,52 @@ mod tests {
     use saluki_core::data_model::event::metric::MetricValues;
 
     use super::*;
+    use crate::common::traces::metrics::version_tag;
 
     fn record(telemetry: &mut DecisionWindow, kept: bool, sampler: SamplerName, service: &str, env: &str) {
         telemetry.record_decision(kept, sampler, 1, MetaString::from(service), MetaString::from(env));
     }
 
-    fn metric_with_tags(events: &[Event], name: &str, tags: &[&str]) -> bool {
+    fn metric_with_tags(events: &[Event], metric_name: TraceAgentMetric, tags: &[&str]) -> bool {
         events.iter().any(|event| {
             let Some(metric) = event.try_as_metric() else {
                 return false;
             };
-            metric.context().name() == name && tags.iter().all(|tag| metric.context().tags().has_tag(tag))
+            metric.context().name() == metric_name.name() && tags.iter().all(|tag| metric.context().tags().has_tag(tag))
         })
     }
 
-    fn has_counter(events: &[Event], name: &str, tags: &[&str], value: f64) -> bool {
+    /// Returns whether `events` holds the counter, under `tags` and the `source:adp` and `version` tags.
+    fn has_counter(events: &[Event], metric_name: TraceAgentMetric, tags: &[&str], value: f64) -> bool {
+        let version = version_tag();
+        let tags = tags
+            .iter()
+            .copied()
+            .chain(["source:adp", version.as_str()])
+            .collect::<Vec<_>>();
         events.iter().any(|event| {
             let Some(metric) = event.try_as_metric() else {
                 return false;
             };
-            metric.context().name() == name
+            metric.context().name() == metric_name.name()
                 && tags.iter().all(|tag| metric.context().tags().has_tag(tag))
                 && *metric.values() == MetricValues::counter(value)
         })
     }
 
-    fn has_gauge(events: &[Event], name: &str, tags: &[&str], value: f64) -> bool {
+    /// Returns whether `events` holds the gauge, under `tags` and the `source:adp` and `version` tags.
+    fn has_gauge(events: &[Event], metric_name: TraceAgentMetric, tags: &[&str], value: f64) -> bool {
+        let version = version_tag();
+        let tags = tags
+            .iter()
+            .copied()
+            .chain(["source:adp", version.as_str()])
+            .collect::<Vec<_>>();
         events.iter().any(|event| {
             let Some(metric) = event.try_as_metric() else {
                 return false;
             };
-            metric.context().name() == name
+            metric.context().name() == metric_name.name()
                 && tags.iter().all(|tag| metric.context().tags().has_tag(tag))
                 && *metric.values() == MetricValues::gauge(value)
         })
@@ -495,13 +502,13 @@ mod tests {
         let events = telemetry.take_window_events(0, 0, 0);
         assert!(has_counter(
             &events,
-            METRIC_SAMPLER_SEEN,
+            TraceAgentMetric::SAMPLER_SEEN,
             &["sampler:probabilistic", "target_service:checkout"],
             2.0
         ));
         assert!(has_counter(
             &events,
-            METRIC_SAMPLER_KEPT,
+            TraceAgentMetric::SAMPLER_KEPT,
             &["sampler:probabilistic", "target_service:checkout"],
             1.0
         ));
@@ -511,7 +518,7 @@ mod tests {
         let events = telemetry.take_window_events(0, 0, 0);
         assert!(!metric_with_tags(
             &events,
-            METRIC_SAMPLER_SEEN,
+            TraceAgentMetric::SAMPLER_SEEN,
             &["sampler:probabilistic"]
         ));
     }
@@ -572,16 +579,16 @@ mod tests {
         assert_eq!(telemetry.counters().rare_totals(), (2, 1, 1));
 
         let events = telemetry.take_window_events(0, 0, 0);
-        assert!(has_counter(&events, METRIC_RARE_HITS, &[], 2.0));
-        assert!(has_counter(&events, METRIC_RARE_MISSES, &[], 1.0));
-        assert!(has_gauge(&events, METRIC_RARE_SHRINKS, &[], 1.0));
+        assert!(has_counter(&events, TraceAgentMetric::SAMPLER_RARE_HITS, &[], 2.0));
+        assert!(has_counter(&events, TraceAgentMetric::SAMPLER_RARE_MISSES, &[], 1.0));
+        assert!(has_gauge(&events, TraceAgentMetric::SAMPLER_RARE_SHRINKS, &[], 1.0));
         assert_eq!(telemetry.counters().rare_totals(), (0, 0, 1));
 
         telemetry.counters().record_rare_shrink();
         let events = telemetry.take_window_events(0, 0, 0);
         // A quiet window for hits and misses still republishes the cumulative shrink gauge.
-        assert!(!metric_with_tags(&events, METRIC_RARE_HITS, &[]));
-        assert!(has_gauge(&events, METRIC_RARE_SHRINKS, &[], 2.0));
+        assert!(!metric_with_tags(&events, TraceAgentMetric::SAMPLER_RARE_HITS, &[]));
+        assert!(has_gauge(&events, TraceAgentMetric::SAMPLER_RARE_SHRINKS, &[], 2.0));
     }
 
     #[test]
@@ -592,13 +599,13 @@ mod tests {
         let events = telemetry.take_window_events(0, 0, 0);
         assert!(has_counter(
             &events,
-            METRIC_SAMPLER_SEEN,
+            TraceAgentMetric::SAMPLER_SEEN,
             &["target_service:checkout"],
             1.0
         ));
         assert!(!metric_with_tags(
             &events,
-            METRIC_SAMPLER_KEPT,
+            TraceAgentMetric::SAMPLER_KEPT,
             &["target_service:checkout"]
         ));
 
@@ -606,7 +613,7 @@ mod tests {
         let events = telemetry.take_window_events(0, 0, 0);
         assert!(has_counter(
             &events,
-            METRIC_SAMPLER_KEPT,
+            TraceAgentMetric::SAMPLER_KEPT,
             &["target_service:checkout"],
             1.0
         ));
@@ -619,15 +626,30 @@ mod tests {
         telemetry.counters().record_rare_miss();
         telemetry.counters().record_rare_shrink();
         let events = telemetry.take_window_events(11, 7, 3);
-        assert!(has_gauge(&events, METRIC_SAMPLER_SIZE, &["sampler:priority"], 11.0));
-        assert!(has_gauge(&events, METRIC_SAMPLER_SIZE, &["sampler:no_priority"], 7.0));
-        assert!(has_gauge(&events, METRIC_SAMPLER_SIZE, &["sampler:error"], 3.0));
+        assert!(has_gauge(
+            &events,
+            TraceAgentMetric::SAMPLER_SIZE,
+            &["sampler:priority"],
+            11.0
+        ));
+        assert!(has_gauge(
+            &events,
+            TraceAgentMetric::SAMPLER_SIZE,
+            &["sampler:no_priority"],
+            7.0
+        ));
+        assert!(has_gauge(
+            &events,
+            TraceAgentMetric::SAMPLER_SIZE,
+            &["sampler:error"],
+            3.0
+        ));
 
         // A quiet window leaves the delta counters unreported and republishes the gauges
         // unchanged.
         let events = telemetry.take_window_events(0, 0, 0);
-        assert!(!metric_with_tags(&events, METRIC_RARE_HITS, &[]));
-        assert!(has_gauge(&events, METRIC_RARE_SHRINKS, &[], 1.0));
+        assert!(!metric_with_tags(&events, TraceAgentMetric::SAMPLER_RARE_HITS, &[]));
+        assert!(has_gauge(&events, TraceAgentMetric::SAMPLER_RARE_SHRINKS, &[], 1.0));
     }
 
     #[test]
