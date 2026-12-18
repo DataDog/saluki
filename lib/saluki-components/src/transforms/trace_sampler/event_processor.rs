@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use saluki_common::collections::FastHashMap;
+use saluki_core::data_model::event::metric::context::Context;
 use saluki_core::data_model::event::trace::{AttributeValue, Span, Trace};
 use saluki_core::data_model::event::{metric::Metric, Event};
 use saluki_core::data_model::tags::TagSet;
@@ -20,7 +21,6 @@ use tracing::warn;
 
 use super::rare_sampler::KEY_TOP_LEVEL;
 use super::{sample_by_rate, KEY_ANALYZED_SPANS, PRIORITY_USER_KEEP};
-use crate::common::traces::metrics::TraceAgentMetric;
 
 /// Sampling-rate metadata stamped on extracted events. Values below 1 are written; values of 1
 /// or above are omitted because the backend assumes 1.0 for absent keys.
@@ -28,6 +28,13 @@ const KEY_EVENT_EXTRACTION_RATE: &str = "_dd1.sr.eausr";
 const KEY_MAX_EPS_RATE: &str = "_dd1.sr.eamax";
 const KEY_CLIENT_RATE: &str = "_dd1.sr.rcusr";
 const KEY_PRE_SAMPLE_RATE: &str = "_dd1.sr.rapre";
+
+const METRIC_EVENTS_EXTRACTED: &str = "datadog.trace_agent.receiver.events_extracted";
+const METRIC_EVENTS_SAMPLED: &str = "datadog.trace_agent.receiver.events_sampled";
+const METRIC_MAX_EPS_MAX_RATE: &str = "datadog.trace_agent.events.max_eps.max_rate";
+const METRIC_MAX_EPS_CURRENT_RATE: &str = "datadog.trace_agent.events.max_eps.current_rate";
+const METRIC_MAX_EPS_SAMPLE_RATE: &str = "datadog.trace_agent.events.max_eps.sample_rate";
+const METRIC_MAX_EPS_REACHED_MAX: &str = "datadog.trace_agent.events.max_eps.reached_max";
 
 /// Fraction of the rate-estimate score kept at each decay step.
 ///
@@ -377,47 +384,41 @@ impl EventTelemetry {
 
         let extracted = self.extracted_delta.swap(0, Ordering::Relaxed);
         if extracted > 0 {
-            events.push(counter_event(TraceAgentMetric::RECEIVER_EVENTS_EXTRACTED, extracted));
+            events.push(counter_event(METRIC_EVENTS_EXTRACTED, extracted));
         }
         let sampled = self.sampled_delta.swap(0, Ordering::Relaxed);
         if sampled > 0 {
-            events.push(counter_event(TraceAgentMetric::RECEIVER_EVENTS_SAMPLED, sampled));
+            events.push(counter_event(METRIC_EVENTS_SAMPLED, sampled));
         }
 
         let snapshot = limiter.snapshot();
-        events.push(gauge_event(
-            TraceAgentMetric::EVENTS_MAX_EPS_MAX_RATE,
-            snapshot.max_rate,
-        ));
-        events.push(gauge_event(
-            TraceAgentMetric::EVENTS_MAX_EPS_CURRENT_RATE,
-            snapshot.current_rate,
-        ));
-        events.push(gauge_event(
-            TraceAgentMetric::EVENTS_MAX_EPS_SAMPLE_RATE,
-            snapshot.sample_rate,
-        ));
+        events.push(gauge_event(METRIC_MAX_EPS_MAX_RATE, snapshot.max_rate));
+        events.push(gauge_event(METRIC_MAX_EPS_CURRENT_RATE, snapshot.current_rate));
+        events.push(gauge_event(METRIC_MAX_EPS_SAMPLE_RATE, snapshot.sample_rate));
         if snapshot.sample_rate < 1.0 {
-            events.push(gauge_event(TraceAgentMetric::EVENTS_MAX_EPS_REACHED_MAX, 1.0));
+            events.push(gauge_event(METRIC_MAX_EPS_REACHED_MAX, 1.0));
             warn!(
                 "Max events per second reached (current={:.2}/s, max={:.2}/s). Some events are now being dropped \
                  (sample rate={:.2}). Consider adjusting event sampling rates.",
                 snapshot.current_rate, snapshot.max_rate, snapshot.sample_rate
             );
         } else {
-            events.push(gauge_event(TraceAgentMetric::EVENTS_MAX_EPS_REACHED_MAX, 0.0));
+            events.push(gauge_event(METRIC_MAX_EPS_REACHED_MAX, 0.0));
         }
 
         events
     }
 }
 
-fn counter_event(metric: TraceAgentMetric, value: u64) -> Event {
-    Event::Metric(Metric::counter(metric.context(TagSet::default(), None), value as f64))
+fn counter_event(name: &str, value: u64) -> Event {
+    Event::Metric(Metric::counter(
+        Context::from_parts(name, TagSet::default()),
+        value as f64,
+    ))
 }
 
-fn gauge_event(metric: TraceAgentMetric, value: f64) -> Event {
-    Event::Metric(Metric::gauge(metric.context(TagSet::default(), None), value))
+fn gauge_event(name: &str, value: f64) -> Event {
+    Event::Metric(Metric::gauge(Context::from_parts(name, TagSet::default()), value))
 }
 
 #[cfg(test)]

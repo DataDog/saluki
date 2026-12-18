@@ -41,6 +41,9 @@ pub use crate::common::traces::rates::ServiceRates;
 pub(crate) mod apm_stats;
 pub use self::apm_stats::ApmStatsTransformConfiguration;
 
+mod trace_metrics_tags;
+pub use self::trace_metrics_tags::TraceMetricsTagsConfiguration;
+
 mod trace_obfuscation;
 pub use self::trace_obfuscation::TraceObfuscationConfiguration;
 mod dd_trace_normalizer;

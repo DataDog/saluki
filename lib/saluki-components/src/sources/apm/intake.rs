@@ -716,7 +716,6 @@ mod tests {
     use saluki_io::net::ProcessCredentials;
 
     use super::*;
-    use crate::common::traces::metrics::{with_adp_tags, TraceAgentMetric};
     use crate::common::traces::rates::RateByService;
 
     const LIMIT: u64 = 4096;
@@ -1000,15 +999,11 @@ mod tests {
                 assert_eq!(response, message);
             }
             let counters = counters(&intake);
-            let (tags, errors) = counter(&counters, TraceAgentMetric::RECEIVER_ERROR.name());
-            assert_eq!(
-                tags,
-                with_adp_tags(&["handler:traces", "v:v0.4", error_tag]),
-                "{body:?}"
-            );
+            let (tags, errors) = counter(&counters, "datadog.trace_agent.receiver.error");
+            assert_eq!(tags, ["handler:traces", "v:v0.4", error_tag], "{body:?}");
             assert_eq!(errors, 1.0);
-            let (tags, dropped) = counter(&counters, TraceAgentMetric::NORMALIZER_TRACES_DROPPED.name());
-            assert_eq!(tags[tags.len() - 3], reason_tag, "{body:?}");
+            let (tags, dropped) = counter(&counters, "datadog.trace_agent.normalizer.traces_dropped");
+            assert_eq!(tags.last().map(String::as_str), Some(reason_tag), "{body:?}");
             assert_eq!(dropped, 10.0);
         }
     }
@@ -1028,8 +1023,8 @@ mod tests {
         assert_eq!(body, "unsupported media type: \"application/msgpack\"\n");
         assert!(traces.try_recv().is_err());
         let counters = counters(&intake);
-        let (tags, errors) = counter(&counters, TraceAgentMetric::RECEIVER_ERROR.name());
-        assert_eq!(tags, with_adp_tags(&["error:format-error", "version:v0.2"]));
+        let (tags, errors) = counter(&counters, "datadog.trace_agent.receiver.error");
+        assert_eq!(tags, ["error:format-error", "version:v0.2"]);
         assert_eq!(errors, 1.0);
     }
 
@@ -1046,8 +1041,8 @@ mod tests {
         assert_eq!(body, "unsupported media type: \"application/msgpack\"\n");
         assert!(traces.try_recv().is_err());
         let counters = counters(&intake);
-        let (tags, errors) = counter(&counters, TraceAgentMetric::RECEIVER_ERROR.name());
-        assert_eq!(tags, with_adp_tags(&["error:format-error", "version:v0.1"]));
+        let (tags, errors) = counter(&counters, "datadog.trace_agent.receiver.error");
+        assert_eq!(tags, ["error:format-error", "version:v0.1"]);
         assert_eq!(errors, 1.0);
     }
 
@@ -1075,7 +1070,7 @@ mod tests {
             .collect();
         assert_eq!(span_ids, [vec![1, 3], vec![2]]);
         let accepted = counters(&intake);
-        let (tags, received) = counter(&accepted, TraceAgentMetric::RECEIVER_TRACES_RECEIVED.name());
+        let (tags, received) = counter(&accepted, "datadog.trace_agent.receiver.traces_received");
         assert!(tags.iter().any(|tag| tag == "endpoint_version:v0.1"), "{tags:?}");
         assert_eq!(received, 2.0);
 
@@ -1083,11 +1078,8 @@ mod tests {
         let (status, _, _) = send_to(&intake, EndpointVersion::V01, sized_request(&headers, v04_payload(1))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         let rejected = counters(&intake);
-        let (tags, _) = counter(&rejected, TraceAgentMetric::RECEIVER_ERROR.name());
-        assert_eq!(
-            tags,
-            with_adp_tags(&["handler:traces", "v:v0.1", "error:decoding-error"])
-        );
+        let (tags, _) = counter(&rejected, "datadog.trace_agent.receiver.error");
+        assert_eq!(tags, ["handler:traces", "v:v0.1", "error:decoding-error"]);
     }
 
     #[tokio::test]
@@ -1116,9 +1108,7 @@ mod tests {
         let endpoints: Vec<_> = events
             .iter()
             .filter_map(|event| event.try_as_metric())
-            .filter(|metric| {
-                metric.context().name() == format!("{}.max", TraceAgentMetric::RECEIVER_RATE_RESPONSE_BYTES.name())
-            })
+            .filter(|metric| metric.context().name() == "datadog.trace_agent.receiver.rate_response_bytes.max")
             .map(|metric| {
                 let endpoint = metric
                     .context()
@@ -1312,15 +1302,12 @@ mod tests {
             assert_eq!(status, StatusCode::BAD_REQUEST, "{version:?}");
             assert_eq!(body, "msgp: too few bytes left to read object\n", "{version:?}");
             let counters = counters(&intake);
-            let (tags, errors) = counter(&counters, TraceAgentMetric::RECEIVER_ERROR.name());
+            let (tags, errors) = counter(&counters, "datadog.trace_agent.receiver.error");
             let version_tag = format!("v:{}", version.as_str());
-            assert_eq!(
-                tags,
-                with_adp_tags(&["handler:traces", version_tag.as_str(), "error:decoding-error"])
-            );
+            assert_eq!(tags, ["handler:traces", version_tag.as_str(), "error:decoding-error"]);
             assert_eq!(errors, 1.0);
-            let (tags, dropped) = counter(&counters, TraceAgentMetric::NORMALIZER_TRACES_DROPPED.name());
-            assert_eq!(tags[tags.len() - 3], "reason:msgp_short_bytes", "{version:?}");
+            let (tags, dropped) = counter(&counters, "datadog.trace_agent.normalizer.traces_dropped");
+            assert_eq!(tags.last().unwrap(), "reason:msgp_short_bytes", "{version:?}");
             assert_eq!(dropped, 2.0);
         }
     }
@@ -1350,15 +1337,12 @@ mod tests {
             assert!(body.starts_with(expected), "{version:?} {body}");
             assert!(traces.try_recv().is_err(), "{version:?}");
             let counters = counters(&intake);
-            let (tags, errors) = counter(&counters, TraceAgentMetric::RECEIVER_ERROR.name());
+            let (tags, errors) = counter(&counters, "datadog.trace_agent.receiver.error");
             let version_tag = format!("v:{}", version.as_str());
-            assert_eq!(
-                tags,
-                with_adp_tags(&["handler:traces", version_tag.as_str(), "error:decoding-error"])
-            );
+            assert_eq!(tags, ["handler:traces", version_tag.as_str(), "error:decoding-error"]);
             assert_eq!(errors, 1.0);
-            let (tags, dropped) = counter(&counters, TraceAgentMetric::NORMALIZER_TRACES_DROPPED.name());
-            assert_eq!(tags[tags.len() - 3], "reason:decoding_error", "{version:?}");
+            let (tags, dropped) = counter(&counters, "datadog.trace_agent.normalizer.traces_dropped");
+            assert_eq!(tags.last().unwrap(), "reason:decoding_error", "{version:?}");
             assert_eq!(dropped, 2000.0);
         }
     }
@@ -1452,11 +1436,11 @@ mod tests {
                 assert!(body.starts_with("the strings every trace carries exceed"), "{body}");
                 assert!(traces.try_recv().is_err(), "{version:?} {name}");
                 let counters = counters(&intake);
-                let (tags, errors) = counter(&counters, TraceAgentMetric::RECEIVER_ERROR.name());
-                assert_eq!(tags[tags.len() - 3], "error:decoding-error", "{version:?} {name}");
+                let (tags, errors) = counter(&counters, "datadog.trace_agent.receiver.error");
+                assert_eq!(tags.last().unwrap(), "error:decoding-error", "{version:?} {name}");
                 assert_eq!(errors, 1.0);
-                let (tags, dropped) = counter(&counters, TraceAgentMetric::NORMALIZER_TRACES_DROPPED.name());
-                assert_eq!(tags[tags.len() - 3], "reason:decoding_error", "{version:?} {name}");
+                let (tags, dropped) = counter(&counters, "datadog.trace_agent.normalizer.traces_dropped");
+                assert_eq!(tags.last().unwrap(), "reason:decoding_error", "{version:?} {name}");
                 assert_eq!(dropped, f64::from(CHUNKS));
             }
 
@@ -1584,19 +1568,16 @@ mod tests {
                 .find(|metric| metric.context().name() == name)
                 .unwrap_or_else(|| panic!("{name} is missing"))
         };
-        let max = find(&format!(
-            "{}.max",
-            TraceAgentMetric::RECEIVER_RATE_RESPONSE_BYTES.name()
-        ));
+        let max = find("datadog.trace_agent.receiver.rate_response_bytes.max");
         let tags: Vec<_> = max.context().tags().into_iter().map(|tag| tag.to_string()).collect();
         assert_eq!(
             tags,
-            with_adp_tags(&[
+            [
                 "endpoint_version:v1.0",
                 "connection_type:unknown",
                 "service:checkout-service",
                 "endpoint:traces_v1.0"
-            ])
+            ]
         );
         assert!(max.values().all_timestamped(), "missing timestamp on {max:?}");
         let MetricValues::Gauge(points) = max.values() else {
@@ -1604,10 +1585,7 @@ mod tests {
         };
         let max_value: f64 = points.into_iter().map(|(_, value)| value).sum();
         assert_eq!(max_value, PUBLISHED_RATES_BODY.len() as f64);
-        let count = find(&format!(
-            "{}.count",
-            TraceAgentMetric::RECEIVER_RATE_RESPONSE_BYTES.name()
-        ));
+        let count = find("datadog.trace_agent.receiver.rate_response_bytes.count");
         assert!(count.values().all_timestamped(), "missing timestamp on {count:?}");
         let MetricValues::Rate(points, interval) = count.values() else {
             panic!("count is not a rate: {count:?}");
@@ -1666,23 +1644,27 @@ mod tests {
         assert_eq!(receiver.service, "checkout-service");
 
         let counters = counters(&intake);
-        let expected_tags = with_adp_tags(&[
+        let expected_tags = [
             "lang:python",
             "lang_version:3.12",
             "tracer_version:2.0.0",
             "endpoint_version:v1.0",
             "connection_type:unknown",
             "service:checkout-service",
-        ]);
+        ];
         for (name, expected) in [
-            (TraceAgentMetric::RECEIVER_TRACES_RECEIVED.name(), 2.0),
-            (TraceAgentMetric::RECEIVER_TRACES_BYTES.name(), payload_len as f64),
-            (TraceAgentMetric::RECEIVER_SPANS_RECEIVED.name(), 2.0),
-            (TraceAgentMetric::RECEIVER_PAYLOAD_ACCEPTED.name(), 1.0),
-            (TraceAgentMetric::RECEIVER_CLIENT_DROPPED_P0_TRACES.name(), 5.0),
-            (TraceAgentMetric::RECEIVER_CLIENT_DROPPED_P0_SPANS.name(), 7.0),
+            ("datadog.trace_agent.receiver.traces_received", 2.0),
+            ("datadog.trace_agent.receiver.traces_bytes", payload_len as f64),
+            ("datadog.trace_agent.receiver.spans_received", 2.0),
+            ("datadog.trace_agent.receiver.payload_accepted", 1.0),
+            ("datadog.trace_agent.receiver.client_dropped_p0_traces", 5.0),
+            ("datadog.trace_agent.receiver.client_dropped_p0_spans", 7.0),
         ] {
-            assert_eq!(counter(&counters, name), (expected_tags.clone(), expected), "{name}");
+            assert_eq!(
+                counter(&counters, name),
+                (expected_tags.map(String::from).to_vec(), expected),
+                "{name}"
+            );
         }
     }
 
@@ -1706,25 +1688,22 @@ mod tests {
 
         assert_eq!(status, StatusCode::BAD_REQUEST);
         let counters = counters(&intake);
-        let (tags, errors) = counter(&counters, TraceAgentMetric::RECEIVER_ERROR.name());
-        assert_eq!(
-            tags,
-            with_adp_tags(&["handler:traces", "v:v1.0", "error:decoding-error"])
-        );
+        let (tags, errors) = counter(&counters, "datadog.trace_agent.receiver.error");
+        assert_eq!(tags, ["handler:traces", "v:v1.0", "error:decoding-error"]);
         assert_eq!(errors, 1.0);
-        let (tags, dropped) = counter(&counters, TraceAgentMetric::NORMALIZER_TRACES_DROPPED.name());
+        let (tags, dropped) = counter(&counters, "datadog.trace_agent.normalizer.traces_dropped");
         assert_eq!(
             tags,
-            with_adp_tags(&[
+            [
                 "lang:go",
                 "endpoint_version:v1.0",
                 "connection_type:unknown",
                 "reason:decoding_error"
-            ])
+            ]
         );
         assert_eq!(dropped, 3.0);
         assert_eq!(
-            counter(&counters, TraceAgentMetric::RECEIVER_PAYLOAD_ACCEPTED.name()).1,
+            counter(&counters, "datadog.trace_agent.receiver.payload_accepted").1,
             0.0
         );
     }
@@ -1745,7 +1724,7 @@ mod tests {
         for (request, expected) in cases {
             let (intake, _traces) = intake(config());
             send(&intake, request).await;
-            let (tags, errors) = counter(&counters(&intake), TraceAgentMetric::RECEIVER_ERROR.name());
+            let (tags, errors) = counter(&counters(&intake), "datadog.trace_agent.receiver.error");
             assert_eq!(tags[2], expected);
             assert_eq!(errors, 1.0);
         }
@@ -1864,11 +1843,11 @@ mod tests {
                 "{counters:?}"
             );
             assert_eq!(
-                counter(&counters, TraceAgentMetric::RECEIVER_PAYLOAD_REFUSED.name()).1,
+                counter(&counters, "datadog.trace_agent.receiver.payload_refused").1,
                 1.0
             );
             assert_eq!(
-                counter(&counters, TraceAgentMetric::RECEIVER_PAYLOAD_ACCEPTED.name()).1,
+                counter(&counters, "datadog.trace_agent.receiver.payload_accepted").1,
                 0.0
             );
         }
@@ -1888,7 +1867,7 @@ mod tests {
         assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
         assert!(body.is_empty());
         assert_eq!(
-            counter(&counters(&intake), TraceAgentMetric::RECEIVER_PAYLOAD_TIMEOUT.name()).1,
+            counter(&counters(&intake), "datadog.trace_agent.receiver.payload_timeout").1,
             1.0
         );
     }

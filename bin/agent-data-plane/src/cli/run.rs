@@ -50,7 +50,7 @@ use saluki_components::{
         aggregate_context_snapshot_channel, AggregateConfiguration, AutoscalingFailoverGatewayConfiguration,
         ChainedConfiguration, DatadogTraceNormalizerConfiguration, DogStatsDMapperConfiguration,
         HistogramConfiguration, HostEnrichmentConfiguration, LogsProcessingRulesConfiguration, ServiceRates,
-        TraceObfuscationConfiguration, TraceTruncationConfiguration,
+        TraceMetricsTagsConfiguration, TraceObfuscationConfiguration, TraceTruncationConfiguration,
     },
 };
 use saluki_core::{
@@ -335,13 +335,16 @@ async fn create_topology(
             remote_agent_client_config,
             semantic_registry,
             service_rates,
-            metrics_entry_component(dp),
         )
         .await?;
     }
 
     Ok((blueprint, dogstatsd_api))
 }
+
+/// Tags the trace metrics, and forwards them to the metrics pipeline. The trace pipeline adds it, and the APM source
+/// and the trace normalizer connect their telemetry outputs to it.
+const TRACE_METRICS_TAGS: &str = "trace_metrics_tags";
 
 const NATIVE_METRICS_ENTRY: &str = "metrics_enrich";
 const PROGRAMMABLE_METRICS_REGION: &str = "metrics_region";
@@ -855,6 +858,10 @@ async fn add_baseline_traces_pipeline_to_blueprint(
         .with_transform_builder("trace_tag_replacer", trace_tag_replacer_config);
     let apm_onboarding_config =
         ChainedConfiguration::default().with_transform_builder("apm_onboarding", ApmOnboardingConfiguration);
+    // The trace components emit metrics under the trace-agent's names. The pipeline tags them with `source:adp` and the
+    // ADP version here, and not in the shared metrics pipeline, so that the DogStatsD metrics skip the check.
+    let trace_metrics_tags_config =
+        ChainedConfiguration::default().with_transform_builder("trace_metrics_tags", TraceMetricsTagsConfiguration);
     let mut apm_stats_transform_config = apm_stats_configuration(
         &config.domains.traces,
         agent_env.clone(),
@@ -872,6 +879,7 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     blueprint
         .add_transform("traces_process", traces_process_config)?
         .add_transform("trace_sampler", trace_sampler_config)?
+        .add_transform(TRACE_METRICS_TAGS, trace_metrics_tags_config)?
         .add_transform("apm_onboarding", apm_onboarding_config)?
         .add_transform("dd_apm_stats", apm_stats_transform_config)?
         .add_encoder("dd_stats_encode", dd_apm_stats_encoder)?
@@ -881,8 +889,9 @@ async fn add_baseline_traces_pipeline_to_blueprint(
         .connect_components("apm_onboarding", ["dd_apm_stats", "dd_traces_encode"])?
         // The sampler reports its sampling telemetry as metric events through this dedicated
         // output, delivering the metrics through the metrics pipeline to the backend.
+        .connect_components("trace_sampler.metrics", TRACE_METRICS_TAGS)?
         .connect_components(
-            "trace_sampler.metrics",
+            TRACE_METRICS_TAGS,
             metrics_entry_component(&DataPlaneConfiguration::from_configuration(&config)),
         )?
         .connect_components("dd_apm_stats", "dd_stats_encode")?
@@ -1267,7 +1276,7 @@ async fn add_dsd_pipeline_to_blueprint(
 async fn add_apm_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
     env_provider: &RemoteAgentEnvironmentProvider, agent_client: Option<&RemoteAgentClientConfiguration>,
-    semantic_registry: SemanticRegistryProvider, service_rates: ServiceRates, metrics_destination: &str,
+    semantic_registry: SemanticRegistryProvider, service_rates: ServiceRates,
 ) -> Result<(), GenericError> {
     let config = config_system.config();
     let default_hostname: MetaString = env_provider
@@ -1308,10 +1317,11 @@ async fn add_apm_pipeline_to_blueprint(
         blueprint
             .add_transform("dd_traces_normalize", dd_traces_normalize_config)?
             .connect_components_in_order(["dd_traces_in.traces", "dd_traces_normalize", "traces_process"])?
-            // The normalizer and the intake report their telemetry as metric events, as the sampler does.
+            // The normalizer and the intake report their telemetry as metric events, as the sampler does. The native
+            // intake needs the trace pipeline, so `trace_metrics_tags` exists here.
             .connect_components(
                 ["dd_traces_in.metrics", "dd_traces_normalize.metrics"],
-                metrics_destination,
+                TRACE_METRICS_TAGS,
             )?;
     } else {
         // Without native intake the source proxies trace payloads and emits nothing on its traces output. A topology

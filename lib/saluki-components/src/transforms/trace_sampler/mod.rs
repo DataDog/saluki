@@ -1020,7 +1020,6 @@ mod tests {
 
     use super::*;
     use crate::common::datadog::OTEL_TRACE_ID_META_KEY;
-    use crate::common::traces::metrics::{version_tag, TraceAgentMetric};
 
     const PRIORITY_USER_DROP: i32 = -1;
 
@@ -4054,10 +4053,7 @@ mod tests {
                 .iter()
                 .map(|event| {
                     let metric = event.try_as_metric().unwrap();
-                    assert_eq!(
-                        metric.context().name(),
-                        TraceAgentMetric::RECEIVER_TRACES_PRIORITY.name()
-                    );
+                    assert_eq!(metric.context().name(), "datadog.trace_agent.receiver.traces_priority");
                     let MetricValues::Rate(points, _) = metric.values() else {
                         panic!("expected a rate: {metric:?}");
                     };
@@ -4086,8 +4082,6 @@ mod tests {
                 "lang:go".to_string(),
                 "endpoint_version:v1.0".to_string(),
                 format!("priority:{priority}"),
-                "source:adp".to_string(),
-                version_tag(),
             ]
         };
         assert_eq!(
