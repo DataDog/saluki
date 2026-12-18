@@ -400,6 +400,8 @@ templates:
         # Enable the OTLP pipeline.
         DD_DATA_PLANE_OTLP_ENABLED: "true"
         DD_OTLP_CONFIG: "{}"
+        # Traces and APM stats go to the trace intake of the site, not to `dd_url`. Keep them on the blackhole.
+        DD_APM_DD_URL: http://127.0.0.1:9091
 
   # Base template for OTLP traces experiments at 5 MiB/s with a realistic service topology
   otlp_traces_5mb_base:

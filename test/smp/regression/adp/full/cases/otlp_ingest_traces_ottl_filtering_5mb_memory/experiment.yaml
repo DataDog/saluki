@@ -16,6 +16,7 @@ target:
     DD_METRICS_LEVEL: trace
     DD_DATA_PLANE_OTLP_ENABLED: "true"
     DD_OTLP_CONFIG: "{}"
+    DD_APM_DD_URL: http://127.0.0.1:9091
   profiling_environment:
     DD_SERVICE: agent-data-plane
     DD_PROFILING_NATIVE_PRESET: cpu_live_heap

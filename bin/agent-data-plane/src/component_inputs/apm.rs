@@ -21,9 +21,6 @@ use stringtheory::MetaString;
 use super::{forwarder_configuration, trace_tag_replacer_configuration};
 use crate::config::DataPlaneConfiguration;
 
-/// The Datadog site when none is configured.
-const DEFAULT_SITE: &str = "datadoghq.com";
-
 /// Builds the source inputs with the effective listen host, the workload provider that finds a tracer's container, the
 /// API key tracer flares are sent with, what `/info` reports, and the sampling rates the native intake sends back to
 /// tracers.
@@ -102,11 +99,7 @@ fn validate_endpoint(endpoints: &Endpoints) -> String {
     let base = if endpoints.dd_url.is_explicit() && !endpoints.dd_url.value.is_empty() {
         endpoints.dd_url.value.clone()
     } else {
-        let site = match endpoints.site.value.trim() {
-            "" => DEFAULT_SITE,
-            site => site,
-        };
-        format!("https://api.{site}")
+        format!("https://api.{}", endpoints.effective_site())
     };
     format!("{base}/api/v2/validate")
 }

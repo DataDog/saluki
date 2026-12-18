@@ -18,6 +18,9 @@ use crate::{ConfigValue, Error};
 /// configuration yields the same byte budget in ADP and the Agent.
 pub const MAX_PAYLOAD_SIZE_BYTES: u64 = 2 * 1024 * 1024;
 
+/// The Datadog site that the Agent uses when `site` is empty.
+const DEFAULT_SITE: &str = "datadoghq.com";
+
 /// Cross-cutting configuration shared across domains.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct SharedConfiguration {
@@ -284,6 +287,16 @@ impl Endpoints {
             format!("https://app.{}", self.site.value)
         }
     }
+
+    /// Returns [`site`](Self::site) without surrounding whitespace, or `datadoghq.com` when it is empty.
+    ///
+    /// The Agent resolves the site this way for the hosts that it derives from `site` alone, such as the trace intake.
+    pub fn effective_site(&self) -> &str {
+        match self.site.value.trim() {
+            "" => DEFAULT_SITE,
+            site => site,
+        }
+    }
 }
 
 impl Endpoints {
@@ -291,9 +304,10 @@ impl Endpoints {
     /// normalization.
     ///
     /// An enabled Observability Pipelines Worker intake wins, then an enabled Vector intake, and then
-    /// [`apm_dd_url`](TracesIntake::apm_dd_url). Without any of them traces follow
-    /// [`primary_endpoint`](Self::primary_endpoint). The first enabled alternate intake shadows the later ones even
-    /// without a URL, in which case traces go to `apm_dd_url`, or else to the default.
+    /// [`apm_dd_url`](TracesIntake::apm_dd_url). Without any of them, traces go to the trace intake of the site:
+    /// `https://trace.agent.<site>`, with the [`effective_site`](Self::effective_site). [`dd_url`](Self::dd_url)
+    /// doesn't apply, as in the trace-agent. The first enabled alternate intake shadows the later ones even without a
+    /// URL. In that case, traces go to `apm_dd_url`, or else to the trace intake of the site.
     pub fn traces_primary_endpoint(&self) -> String {
         let traces = &self.traces;
         let alternate = [&traces.opw_intake, &traces.vector_intake]
@@ -302,7 +316,7 @@ impl Endpoints {
         match alternate {
             Some(intake) if !intake.url.is_empty() => intake.url.clone(),
             _ if !traces.apm_dd_url.is_empty() => traces.apm_dd_url.clone(),
-            _ => self.primary_endpoint(),
+            _ => format!("https://trace.agent.{}", self.effective_site()),
         }
     }
 }
@@ -312,7 +326,7 @@ impl Endpoints {
 /// Traces are routed on their own, so none of this affects metrics, logs, or events.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct TracesIntake {
-    /// Intake URL that replaces the primary endpoint for traces and APM stats
+    /// Intake URL for traces and APM stats that replaces the trace intake of the site
     /// (`apm_config.apm_dd_url`).
     ///
     /// Empty when unset.
@@ -952,21 +966,53 @@ mod tests {
     }
 
     #[test]
-    fn traces_follow_the_primary_endpoint_by_default() {
-        let endpoints = endpoints_with_traces(TracesIntake::default());
+    fn traces_default_to_the_trace_intake_of_the_site() {
+        for (site, expected) in [
+            ("datadoghq.eu", "https://trace.agent.datadoghq.eu"),
+            (" us5.datadoghq.com ", "https://trace.agent.us5.datadoghq.com"),
+            ("", "https://trace.agent.datadoghq.com"),
+            ("intake.example.com", "https://trace.agent.intake.example.com"),
+        ] {
+            let endpoints = Endpoints {
+                site: ConfigValue::explicit(site.to_string()),
+                dd_url: ConfigValue::defaulted("https://app.datadoghq.com".to_string()),
+                ..Endpoints::default()
+            };
 
-        assert_eq!("https://app.datadoghq.eu", endpoints.traces_primary_endpoint());
+            assert_eq!(expected, endpoints.traces_primary_endpoint(), "{site:?}");
+        }
+    }
+
+    #[test]
+    fn an_explicit_dd_url_moves_the_primary_endpoint_but_not_traces() {
+        // The trace-agent doesn't route traces by `dd_url`, so traces stay on the trace intake of the site (#3485).
+        for dd_url in ["https://proxy.example.com", "https://app.datadoghq.com"] {
+            let endpoints = Endpoints {
+                dd_url: ConfigValue::explicit(dd_url.to_string()),
+                ..endpoints_with_traces(TracesIntake::default())
+            };
+
+            assert_eq!(dd_url, endpoints.primary_endpoint());
+            assert_eq!(
+                "https://trace.agent.datadoghq.eu",
+                endpoints.traces_primary_endpoint(),
+                "{dd_url}"
+            );
+        }
     }
 
     #[test]
     fn apm_dd_url_overrides_the_traces_endpoint_only() {
-        let endpoints = endpoints_with_traces(TracesIntake {
-            apm_dd_url: "https://apm.example.com".to_string(),
-            ..TracesIntake::default()
-        });
+        let endpoints = Endpoints {
+            dd_url: ConfigValue::explicit("https://proxy.example.com".to_string()),
+            ..endpoints_with_traces(TracesIntake {
+                apm_dd_url: "https://apm.example.com".to_string(),
+                ..TracesIntake::default()
+            })
+        };
 
         assert_eq!("https://apm.example.com", endpoints.traces_primary_endpoint());
-        assert_eq!("https://app.datadoghq.eu", endpoints.primary_endpoint());
+        assert_eq!("https://proxy.example.com", endpoints.primary_endpoint());
     }
 
     #[test]
@@ -1014,7 +1060,7 @@ mod tests {
     fn an_enabled_alternate_traces_intake_without_a_url_falls_back_to_apm_dd_url_or_the_default() {
         for (apm_dd_url, expected) in [
             ("https://apm.example.com", "https://apm.example.com"),
-            ("", "https://app.datadoghq.eu"),
+            ("", "https://trace.agent.datadoghq.eu"),
         ] {
             // The Observability Pipelines Worker intake shadows the Vector one even without a URL.
             let endpoints = endpoints_with_traces(TracesIntake {
