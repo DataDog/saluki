@@ -1,0 +1,8 @@
+fixes:
+  - |
+    Treat an empty ``dd_url``, such as ``dd_url: ""``, as unset, as the Datadog Agent does. Agent Data Plane
+    sends to the intake for ``site``, or to ``datadoghq.com`` when ``site`` is also empty. Previously, an empty
+    ``dd_url`` stopped the metrics pipeline from starting.
+  - |
+    Skip an ``additional_endpoints`` entry that has no API key, as the Datadog Agent does. Previously, an invalid
+    URL in such an entry, such as an empty one, stopped the metrics pipeline from starting.

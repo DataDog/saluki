@@ -4207,6 +4207,29 @@ mod tests {
     }
 
     #[test]
+    fn an_explicit_empty_dd_url_sends_to_the_site() {
+        // Configuration management tools write `dd_url: ""`. The Agent then sends to `site`, and so
+        // must the primary endpoint, whether the value comes from the file or the Agent's stream.
+        let (config, errors) = translate_explicit(json!({ "site": "datadoghq.eu", "dd_url": "" }));
+        assert!(errors.is_none());
+        assert_eq!(config.shared.endpoints.primary_endpoint(), "https://app.datadoghq.eu");
+
+        let (config, errors) = translate_explicit(json!({ "dd_url": "" }));
+        assert!(errors.is_none());
+        assert_eq!(config.shared.endpoints.primary_endpoint(), "https://app.datadoghq.com");
+
+        let (config, errors) = translate_stream(&[
+            ("site", json!("us5.datadoghq.com"), StreamProvenance::Explicit),
+            ("dd_url", json!(""), StreamProvenance::Explicit),
+        ]);
+        assert!(errors.is_none());
+        assert_eq!(
+            config.shared.endpoints.primary_endpoint(),
+            "https://app.us5.datadoghq.com"
+        );
+    }
+
+    #[test]
     fn v3_sketch_payload_limits_resolve_fallbacks_and_overrides() {
         for (compressed, uncompressed, points, expected) in [
             (0, 0, 0, (100_000, 300_000, usize::MAX)),
