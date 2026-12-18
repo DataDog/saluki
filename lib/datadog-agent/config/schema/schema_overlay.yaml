@@ -2160,6 +2160,18 @@ inventory:
     pipelines: [cross_cutting]
     description: "Forwarder HTTP request timeout"
 
+  heroku_dyno:
+    support: none
+    severity: low
+    planned: false
+    pipelines: [cross_cutting]
+    description: "Heroku dyno telemetry mode"
+    documentation: |-
+      In the core Agent, this setting changes only the names of the Agent's own heartbeat and
+      service check to `datadog.heroku_agent.running` and `datadog.heroku_agent.up`. It has no
+      effect on ADP. ADP's own heartbeat and service check keep their fixed names,
+      `datadog.agent_data_plane.running` and `datadog.agent_data_plane.up`.
+
   histogram_aggregates:
     support: full
     pipelines: [dogstatsd, checks, traces]
@@ -5683,7 +5695,6 @@ excluded:
   health_platform.persist_on_kubernetes: "ignored in initial audit 2026-04-23"
   health_platform.persist_remotely_on_kubernetes: "2026-11-05: ADP does not currently support the Health Platform."
   health_port: "ignored in initial audit 2026-04-23"
-  heroku_dyno: "2026-12-17: ADP does not currently support the Heroku Agent name. The setting changes the name in the Core Agent's own heartbeat and service check to `heroku_agent`. It has no effect on ADP."
   host_aliases: "ignored in initial audit 2026-04-23"
   hostname_drift_initial_delay: "ignored in initial audit 2026-04-23"
   hostname_drift_recurring_interval: "ignored in initial audit 2026-04-23"

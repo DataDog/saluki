@@ -344,18 +344,25 @@ mod tests {
     }
 
     #[test]
-    fn heroku_dyno_is_ignored() {
-        // `heroku_dyno` changes only the name in the Core Agent's own heartbeat and service check. ADP
-        // sends its own, so the setting has no effect on ADP and must not stop it.
+    fn heroku_dyno_is_a_low_severity_finding_that_does_not_stop_adp() {
+        // `heroku_dyno` changes only the names of the Core Agent's own heartbeat and service check.
+        // ADP sends its own, so the setting has no effect on ADP. The check logs it at `debug` level
+        // only, and ADP starts.
         let from_file = system_with(json!({ "heroku_dyno": true }));
         let from_stream = system_from_settings(&[("heroku_dyno", json!(true), StreamProvenance::Explicit)]);
 
         for system in [from_file, from_stream] {
-            assert!(classification_of(&system, "heroku_dyno").is_none());
-            assert!(system.compatibility_findings(&pipelines(&[])).is_empty());
-            system
-                .check_compatibility(&pipelines(&[]))
-                .expect("`heroku_dyno` does not stop ADP");
+            assert_eq!(
+                system.compatibility_findings(&pipelines(&[])),
+                vec![("heroku_dyno".to_string(), SupportLevel::Incompatible(Severity::Low))]
+            );
+
+            let (result, events) = super::log_capture::capture(|| system.check_compatibility(&pipelines(&[])));
+            result.expect("`heroku_dyno` does not stop ADP");
+            assert!(
+                events.iter().all(|event| event.level >= tracing::Level::DEBUG),
+                "the check logs `heroku_dyno` at `debug` level or below"
+            );
         }
     }
 

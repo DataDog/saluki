@@ -154,6 +154,7 @@ architecture is fundamentally different or the feature is platform-specific.
 | `enable_json_stream_shared_compressor_buffers`                                           | Pre-allocate shared compressor buffers             | ADP does not use a shared compressor buffer pool; Rust request builders own fixed-capacity scratch and compression buffers.                                                                                                                                               |
 | `entity_id`                                                                              | Agent pod entity ID                                | ADP internal DogStatsD telemetry uses OpenMetrics.                                                                                                                                                                                                                        |
 | `forwarder_requeue_buffer_size`                                                          | In-memory re-queue buffer size                     | See below                                                                                                                                                                                                                                                                 |
+| `heroku_dyno`                                                                            | Heroku dyno telemetry mode                         | See below                                                                                                                                                                                                                                                                 |
 | `logging_frequency`                                                                      | Transaction success log interval                   | The core agent uses `logging_frequency` to throttle repetitive successful transaction logs. ADP logs successful forwarder operations below the default `info` level, so there is no matching info-level success-log stream to throttle. This key is intentionally unused. |
 | `logs_config.delegated_auth.org_uuid`                                                    | Org UUID enabling delegated auth for logs key      | See below                                                                                                                                                                                                                                                                 |
 | `logs_config.delegated_auth.refresh_interval_mins`                                       | Delegated auth key refresh interval (minutes)      | See below                                                                                                                                                                                                                                                                 |
@@ -357,6 +358,13 @@ send failures that need to be retried and owns the retry queue, so ADP does not 
 worker-to-retry-manager communication. Those failures are re-enqueued into the low-priority retry queue, which
 is bounded by payload bytes via `forwarder_retry_queue_payloads_max_size` and optional disk persistence settings.
 See [#1755].
+
+### `heroku_dyno`
+
+In the core Agent, this setting changes only the names of the Agent's own heartbeat and
+service check to `datadog.heroku_agent.running` and `datadog.heroku_agent.up`. It has no
+effect on ADP. ADP's own heartbeat and service check keep their fixed names,
+`datadog.agent_data_plane.running` and `datadog.agent_data_plane.up`.
 
 ### `logs_config.delegated_auth.org_uuid`
 

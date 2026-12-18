@@ -128,19 +128,8 @@ mod tests {
             .unwrap();
         assert!(no_default.presence_matters);
 
-        let unmarked = c
-            .classify("dogstatsd_telemetry_enabled_listener_id", &Value::Bool(false))
-            .unwrap();
+        let unmarked = c.classify("heroku_dyno", &Value::Bool(false)).unwrap();
         assert!(!unmarked.presence_matters);
-    }
-
-    #[test]
-    fn heroku_dyno_is_not_classified() {
-        // `heroku_dyno` changes only the name in the Core Agent's own heartbeat and service check, so
-        // neither value is a finding.
-        let c = classifier();
-        assert!(c.classify("heroku_dyno", &Value::Bool(true)).is_none());
-        assert!(c.classify("heroku_dyno", &Value::Bool(false)).is_none());
     }
 
     #[test]
