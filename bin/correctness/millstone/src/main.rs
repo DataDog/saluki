@@ -17,6 +17,7 @@ use tracing_subscriber::{
 
 const COMPLETION_FILE_ARG: &str = "--completion-file";
 const TRAFFIC_CAPTURE_DIR_ARG: &str = "--traffic-capture-dir";
+const START_FILE_ARG: &str = "--start-file";
 
 mod capture;
 
@@ -58,8 +59,8 @@ fn run() -> Result<(), GenericError> {
         Some(path) => path,
         None => {
             error!(
-                "Usage: millstone <config-path> [--output-file <path>] [{} <path>] [{} <dir>]",
-                COMPLETION_FILE_ARG, TRAFFIC_CAPTURE_DIR_ARG
+                "Usage: millstone <config-path> [--output-file <path>] [{} <path>] [{} <dir>] [{} <path>]",
+                COMPLETION_FILE_ARG, TRAFFIC_CAPTURE_DIR_ARG, START_FILE_ARG
             );
             std::process::exit(1);
         }
@@ -102,10 +103,27 @@ fn run() -> Result<(), GenericError> {
         })
         .map(PathBuf::from);
 
+    // When a start file is requested, the sender waits until it exists before it sends anything.
+    let start_file = args
+        .iter()
+        .position(|a| a == START_FILE_ARG)
+        .map(|i| {
+            args.get(i + 1)
+                .filter(|path| !path.starts_with("--"))
+                .unwrap_or_else(|| {
+                    error!("{} requires a file path argument.", START_FILE_ARG);
+                    std::process::exit(1);
+                })
+        })
+        .map(PathBuf::from);
+
     let config = Config::try_from_file(config_path)?;
     let mut driver = Driver::new(config, output_file)?;
     if let Some(dir) = traffic_capture_dir {
         driver = driver.with_traffic_capture_dir(dir);
+    }
+    if let Some(path) = start_file {
+        driver = driver.with_start_file(path);
     }
     driver.run()?;
 
