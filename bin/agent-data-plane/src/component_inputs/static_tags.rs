@@ -3,9 +3,6 @@ use datadog_agent_runtime::env::ResolvedEnvironmentProvider;
 use saluki_env::features::{Feature, FeatureDetector};
 use tracing::{info, warn};
 
-/// The Datadog Agent's name for the EKS Fargate feature.
-const AGENT_FEATURE_EKS_FARGATE: &str = "eksfargate";
-
 /// Returns the provider when the Datadog Agent serves its resolved environment, or `None` when ADP uses its own
 /// discovery: in standalone mode, or under a Datadog Agent that doesn't implement `GetResolvedEnvironment`.
 ///
@@ -29,10 +26,14 @@ pub(crate) fn static_tags(
     global_tags: &shared::GlobalTags, features: &FeatureDetector,
 ) -> Vec<String> {
     match agent_resolved(resolved) {
-        Some(resolved) => resolved
-            .current()
-            .map(|env| env.static_tags().to_vec())
-            .unwrap_or_default(),
+        Some(resolved) => match resolved.current() {
+            Some(env) => env.static_tags().to_vec(),
+            None => {
+                // Callers get the hostname first, which fails in this case, so this shouldn't happen.
+                warn!("The Datadog Agent's resolved environment isn't available. Attaching no static tags.");
+                Vec::new()
+            }
+        },
         None => resolve_static_tags(static_tags, global_tags, EcsEnvironment::from_features(features)),
     }
 }
@@ -45,9 +46,7 @@ pub(crate) fn is_eks_fargate(
     resolved: Option<&ResolvedEnvironmentProvider>, static_tags: &shared::StaticTagSettings,
 ) -> bool {
     match agent_resolved(resolved) {
-        Some(resolved) => resolved
-            .current()
-            .is_some_and(|env| env.has_feature(AGENT_FEATURE_EKS_FARGATE)),
+        Some(resolved) => resolved.current().is_some_and(|env| env.is_eks_fargate()),
         None => static_tags.eks_fargate,
     }
 }

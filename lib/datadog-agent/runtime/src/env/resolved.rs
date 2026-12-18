@@ -113,6 +113,14 @@ impl ResolvedEnvironment {
         self.detected_features.iter().any(|detected| detected == feature)
     }
 
+    /// Returns `true` if the Datadog Agent detected EKS Fargate.
+    ///
+    /// `eksfargate` is the Datadog Agent's name for the feature, and must match:
+    /// https://github.com/DataDog/datadog-agent/blob/d92d1f35a782d230bb2fc9ddbb0ef03c71893cca/pkg/config/env/environment_container_features.go
+    pub fn is_eks_fargate(&self) -> bool {
+        self.has_feature("eksfargate")
+    }
+
     /// Returns whether the Datadog Agent runs as a sidecar, as on ECS Fargate or EKS Fargate.
     pub fn is_sidecar(&self) -> Option<bool> {
         self.is_sidecar

@@ -42,8 +42,8 @@ impl HostProvider for RemoteAgentHostProvider {
             .and_then(|env| env.hostname().map(String::from))
             .ok_or_else(|| {
                 generic_error!(
-                    "The Datadog Agent didn't provide a hostname. Check that the Datadog Agent is running, and that its \
-                     version matches this one."
+                    "The Datadog Agent didn't provide a hostname in its resolved environment. Check that the Datadog \
+                     Agent is running and reachable."
                 )
             })
     }
