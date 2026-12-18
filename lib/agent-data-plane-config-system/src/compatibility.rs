@@ -441,6 +441,43 @@ mod tests {
             .expect("unclassified keys are not incompatibilities");
     }
 
+    #[test]
+    fn dogstatsd_stats_keys_do_not_log_a_warning() {
+        let system = system_with(json!({
+            "dogstatsd_stats_enable": true,
+            "dogstatsd_stats_buffer": 30,
+            "dogstatsd_stats_port": 5001,
+        }));
+
+        let mut findings = system.compatibility_findings(&pipelines(&[Pipeline::DogStatsD]));
+        findings.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            findings,
+            vec![
+                (
+                    "dogstatsd_stats_buffer".to_string(),
+                    SupportLevel::Incompatible(Severity::Low)
+                ),
+                (
+                    "dogstatsd_stats_enable".to_string(),
+                    SupportLevel::Incompatible(Severity::Low)
+                ),
+                (
+                    "dogstatsd_stats_port".to_string(),
+                    SupportLevel::Incompatible(Severity::Low)
+                ),
+            ]
+        );
+
+        let (result, events) =
+            super::log_capture::capture(|| system.check_compatibility(&pipelines(&[Pipeline::DogStatsD])));
+        result.expect("low-severity keys do not stop ADP");
+        assert!(
+            events.iter().all(|event| event.level > tracing::Level::INFO),
+            "low-severity keys are logged at debug level only"
+        );
+    }
+
     /// The Datadog Agent's ADP pre-flight check reads the compatibility findings from ADP's JSON log.
     /// It identifies them by the log target, and it reads the setting from the `key` field. See
     /// `comp/dataplane/preflightmode/impl/capture.go` in the Datadog Agent. If you change the target
