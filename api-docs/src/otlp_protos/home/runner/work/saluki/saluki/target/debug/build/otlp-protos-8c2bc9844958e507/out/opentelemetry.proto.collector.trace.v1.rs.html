@@ -120,7 +120,7 @@
 <a href=#120 id=120 data-nosnippet>120</a>                        <span class="macro">format!</span>(<span class="string">"Service was not ready: {}"</span>, e.into()),
 <a href=#121 id=121 data-nosnippet>121</a>                    )
 <a href=#122 id=122 data-nosnippet>122</a>                })<span class="question-mark">?</span>;
-<a href=#123 id=123 data-nosnippet>123</a>            <span class="kw">let </span>codec = tonic_prost::ProstCodec::default();
+<a href=#123 id=123 data-nosnippet>123</a>            <span class="kw">let </span>codec = <span class="kw">crate</span>::codec::OtlpCodec::default();
 <a href=#124 id=124 data-nosnippet>124</a>            <span class="kw">let </span>path = http::uri::PathAndQuery::from_static(
 <a href=#125 id=125 data-nosnippet>125</a>                <span class="string">"/opentelemetry.proto.collector.trace.v1.TraceService/Export"</span>,
 <a href=#126 id=126 data-nosnippet>126</a>            );
@@ -263,7 +263,7 @@
 <a href=#263 id=263 data-nosnippet>263</a>                    <span class="kw">let </span>inner = <span class="self">self</span>.inner.clone();
 <a href=#264 id=264 data-nosnippet>264</a>                    <span class="kw">let </span>fut = <span class="kw">async move </span>{
 <a href=#265 id=265 data-nosnippet>265</a>                        <span class="kw">let </span>method = ExportSvc(inner);
-<a href=#266 id=266 data-nosnippet>266</a>                        <span class="kw">let </span>codec = tonic_prost::ProstCodec::default();
+<a href=#266 id=266 data-nosnippet>266</a>                        <span class="kw">let </span>codec = <span class="kw">crate</span>::codec::OtlpCodec::default();
 <a href=#267 id=267 data-nosnippet>267</a>                        <span class="kw">let </span><span class="kw-2">mut </span>grpc = tonic::server::Grpc::new(codec)
 <a href=#268 id=268 data-nosnippet>268</a>                            .apply_compression_config(
 <a href=#269 id=269 data-nosnippet>269</a>                                accept_compression_encodings,
