@@ -16,8 +16,8 @@ pub struct WorkloadCommand {
 }
 
 impl WorkloadCommand {
-    /// Returns `true` when the subcommand writes JSON, which a console log line on standard output would corrupt.
-    pub fn json(&self) -> bool {
+    /// Returns `true` when this subcommand writes structured output to stdout and must suppress bootstrap console logs.
+    pub fn suppresses_console_logs(&self) -> bool {
         match &self.subcommand {
             WorkloadSubcommand::Tags(cmd) => cmd.json,
             WorkloadSubcommand::ExternalData(cmd) => cmd.json,
@@ -81,8 +81,9 @@ struct ExternalDataEntry<'a> {
 }
 
 /// Entrypoint for all `workload` subcommands.
-pub async fn handle_workload_command(api_client: &mut DataPlaneAPIClient, cmd: WorkloadCommand) {
-    let json = cmd.json();
+pub async fn handle_workload_command(
+    api_client: &mut DataPlaneAPIClient, cmd: WorkloadCommand, console_logs_off: bool,
+) {
     let result = match cmd.subcommand {
         WorkloadSubcommand::Tags(cmd) => dump_tags(api_client, cmd)
             .await
@@ -92,7 +93,7 @@ pub async fn handle_workload_command(api_client: &mut DataPlaneAPIClient, cmd: W
             .error_context("Failed to dump workload external data"),
     };
     if let Err(e) = result {
-        exit_with_error(json, format_args!("{:#}", e));
+        exit_with_error(console_logs_off, format_args!("{:#}", e));
     }
 }
 

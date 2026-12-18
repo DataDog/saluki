@@ -24,13 +24,13 @@ pub struct DebugCommand {
 }
 
 impl DebugCommand {
-    /// Returns `true` when this debug subcommand writes output for a program to stdout, such as JSON, and must suppress
-    /// bootstrap console logs.
+    /// Returns `true` when this debug subcommand writes structured output to stdout and must suppress bootstrap
+    /// console logs.
     pub fn suppresses_console_logs(&self) -> bool {
         match &self.subcommand {
             DebugSubcommand::ExplainMetricPlan(cmd) => cmd.json,
-            DebugSubcommand::Workload(cmd) => cmd.json(),
-            DebugSubcommand::Runtime(cmd) => cmd.machine_output(),
+            DebugSubcommand::Workload(cmd) => cmd.suppresses_console_logs(),
+            DebugSubcommand::Runtime(cmd) => cmd.suppresses_console_logs(),
             _ => false,
         }
     }
@@ -100,20 +100,21 @@ pub struct SetMetricLevelCommand {
 
 /// Entrypoint for the `debug` commands.
 pub async fn handle_debug_command(local_config: LoadedConfiguration, cmd: DebugCommand) {
+    let console_logs_off = cmd.suppresses_console_logs();
     if let DebugSubcommand::ExplainMetricPlan(explain_cmd) = cmd.subcommand {
         let dp = crate::config::DataPlaneConfiguration::from_configuration(local_config.local());
         let otlp = crate::config::OtlpPlan::resolve(&dp).await;
         match render_plan_explanation(local_config.local(), &otlp, explain_cmd.json, explain_cmd.raw) {
             Ok(rendered) => println!("{rendered}"),
             Err(e) => exit_with_error(
-                explain_cmd.json,
+                console_logs_off,
                 format_args!("Failed to explain metrics plan: {:#}", e),
             ),
         }
         return;
     }
 
-    let mut api_client = get_api_client_or_exit(&local_config, cmd.suppresses_console_logs()).await;
+    let mut api_client = get_api_client_or_exit(&local_config, console_logs_off).await;
 
     match cmd.subcommand {
         DebugSubcommand::ExplainMetricPlan(_) => unreachable!("handled above"),
@@ -121,8 +122,8 @@ pub async fn handle_debug_command(local_config: LoadedConfiguration, cmd: DebugC
         DebugSubcommand::SetLogLevel(cmd) => set_log_level(&mut api_client, cmd).await,
         DebugSubcommand::ResetMetricLevel(_) => reset_metric_level(&mut api_client).await,
         DebugSubcommand::SetMetricLevel(cmd) => set_metric_level(&mut api_client, cmd).await,
-        DebugSubcommand::Runtime(cmd) => handle_runtime_command(&mut api_client, cmd).await,
-        DebugSubcommand::Workload(cmd) => handle_workload_command(&mut api_client, cmd).await,
+        DebugSubcommand::Runtime(cmd) => handle_runtime_command(&mut api_client, cmd, console_logs_off).await,
+        DebugSubcommand::Workload(cmd) => handle_workload_command(&mut api_client, cmd, console_logs_off).await,
     }
 }
 
@@ -183,7 +184,7 @@ mod tests {
     }
 
     #[test]
-    fn machine_output_suppresses_console_logs() {
+    fn structured_output_suppresses_console_logs() {
         assert!(suppresses(&["workload", "tags", "--json"]));
         assert!(suppresses(&["workload", "external-data", "--json"]));
         assert!(suppresses(&["explain-metric-plan", "--json"]));

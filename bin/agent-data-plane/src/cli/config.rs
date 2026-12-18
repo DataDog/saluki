@@ -22,6 +22,13 @@ pub struct ConfigCommand {
     pub runtime: bool,
 }
 
+impl ConfigCommand {
+    /// Returns `true` when this command writes structured output to stdout and must suppress bootstrap console logs.
+    pub fn suppresses_console_logs(&self) -> bool {
+        self.json
+    }
+}
+
 fn parse_config_response(response_body: &[u8]) -> Result<serde_json::Value, GenericError> {
     let scrubbed_bytes = scrubber::default_scrubber().scrub_bytes(response_body);
     serde_json::from_slice(&scrubbed_bytes)
@@ -30,7 +37,8 @@ fn parse_config_response(response_body: &[u8]) -> Result<serde_json::Value, Gene
 
 /// Entrypoint for the `config` command.
 pub async fn handle_config_command(local_config: LoadedConfiguration, command: ConfigCommand) {
-    let mut api_client = get_api_client_or_exit(&local_config, command.json).await;
+    let console_logs_off = command.suppresses_console_logs();
+    let mut api_client = get_api_client_or_exit(&local_config, console_logs_off).await;
 
     let response_body = match if command.runtime {
         api_client.config_runtime().await
@@ -38,7 +46,7 @@ pub async fn handle_config_command(local_config: LoadedConfiguration, command: C
         api_client.config().await
     } {
         Ok(body) => body,
-        Err(e) => exit_with_error(command.json, format_args!("Failed to get configuration: {:#}.", e)),
+        Err(e) => exit_with_error(console_logs_off, format_args!("Failed to get configuration: {:#}.", e)),
     };
 
     // Both privileged configuration views return JSON. Scrub the response before parsing it so malformed scrubber
@@ -46,7 +54,7 @@ pub async fn handle_config_command(local_config: LoadedConfiguration, command: C
     let config_value = match parse_config_response(response_body.as_bytes()) {
         Ok(v) => v,
         Err(e) => exit_with_error(
-            command.json,
+            console_logs_off,
             format_args!(
                 "Failed to scrub configuration response safely; refusing to emit configuration: {:#}",
                 e
@@ -60,7 +68,7 @@ pub async fn handle_config_command(local_config: LoadedConfiguration, command: C
     } {
         Ok(s) => s,
         Err(e) => exit_with_error(
-            command.json,
+            console_logs_off,
             format_args!("Failed to format configuration response as JSON: {:#}", e),
         ),
     };
