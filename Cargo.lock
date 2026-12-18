@@ -44,6 +44,7 @@ dependencies = [
  "libdd-trace-obfuscation",
  "metrics",
  "ottl",
+ "proptest",
  "prost",
  "prost-types",
  "rcgen",
