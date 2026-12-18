@@ -436,7 +436,7 @@
 <a href=#436 id=436 data-nosnippet>436</a>    </span><span class="kw">async fn </span>load_rejects_translation_invalid_local_sources() {
 <a href=#437 id=437 data-nosnippet>437</a>        <span class="kw">let </span>path = std::env::temp_dir().join(<span class="macro">format!</span>(<span class="string">"adp_local_bad_{}.yaml"</span>, std::process::id()));
 <a href=#438 id=438 data-nosnippet>438</a>        <span class="comment">// The file parses, but typed translation rejects the value.
-<a href=#439 id=439 data-nosnippet>439</a>        </span>std::fs::write(<span class="kw-2">&amp;</span>path, <span class="string">"dogstatsd_tag_cardinality: bogus\n"</span>).unwrap();
+<a href=#439 id=439 data-nosnippet>439</a>        </span>std::fs::write(<span class="kw-2">&amp;</span>path, <span class="string">"dogstatsd_workers_count: -1\n"</span>).unwrap();
 <a href=#440 id=440 data-nosnippet>440</a>
 <a href=#441 id=441 data-nosnippet>441</a>        <span class="kw">let </span>result = LoadedConfiguration::load(<span class="kw-2">&amp;</span>path, EnvPrecedence::Disabled).<span class="kw">await</span>;
 <a href=#442 id=442 data-nosnippet>442</a>
@@ -1815,7 +1815,7 @@
 <a href=#1815 id=1815 data-nosnippet>1815</a>            <span class="string">"Log_Level: [a]\n"</span>,
 <a href=#1816 id=1816 data-nosnippet>1816</a>            <span class="string">"DATA_PLANE: {standalone_mode: maybe}\n"</span>,
 <a href=#1817 id=1817 data-nosnippet>1817</a>            <span class="string">"data_plane.otlp.enabled: maybe\n"</span>,
-<a href=#1818 id=1818 data-nosnippet>1818</a>            <span class="string">"Dogstatsd_Tag_Cardinality: bogus\n"</span>,
+<a href=#1818 id=1818 data-nosnippet>1818</a>            <span class="string">"Dogstatsd_Log_File_Max_Size: bogus\n"</span>,
 <a href=#1819 id=1819 data-nosnippet>1819</a>            <span class="string">"DogStatsD_Port: abc\nLog_Level: debug\n"</span>,
 <a href=#1820 id=1820 data-nosnippet>1820</a>        ];
 <a href=#1821 id=1821 data-nosnippet>1821</a>        <span class="kw">for </span>(index, yaml) <span class="kw">in </span>cases.into_iter().enumerate() {
@@ -1846,7 +1846,7 @@
 <a href=#1846 id=1846 data-nosnippet>1846</a>
 <a href=#1847 id=1847 data-nosnippet>1847</a>        <span class="comment">// A file that cannot be translated either way still fails, with the error its Agent reading
 <a href=#1848 id=1848 data-nosnippet>1848</a>        // raises.
-<a href=#1849 id=1849 data-nosnippet>1849</a>        </span><span class="kw">let </span>yaml = <span class="string">"dogstatsd_tag_cardinality: bogus\nLog_Level: debug\n"</span>;
+<a href=#1849 id=1849 data-nosnippet>1849</a>        </span><span class="kw">let </span>yaml = <span class="string">"dogstatsd_log_file_max_size: bogus\nLog_Level: debug\n"</span>;
 <a href=#1850 id=1850 data-nosnippet>1850</a>        <span class="macro">assert!</span>(!translates_with_keys_as_written(<span class="string">"fallback_fails"</span>, yaml));
 <a href=#1851 id=1851 data-nosnippet>1851</a>        <span class="macro">assert!</span>(<span class="macro">matches!</span>(try_load(<span class="string">"fallback_fails"</span>, yaml), <span class="prelude-val">Err</span>(Error::Translate { .. })));
 <a href=#1852 id=1852 data-nosnippet>1852</a>    }
@@ -2210,7 +2210,7 @@
 <a href=#2210 id=2210 data-nosnippet>2210</a>        <span class="macro">assert_eq!</span>(reading.deprecated_names, [deprecated(<span class="string">"old_port"</span>, <span class="string">"dogstatsd_port"</span>)]);
 <a href=#2211 id=2211 data-nosnippet>2211</a>
 <a href=#2212 id=2212 data-nosnippet>2212</a>        <span class="comment">// Neither reading translates.
-<a href=#2213 id=2213 data-nosnippet>2213</a>        </span><span class="kw">let </span>reading = read(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"{respelled}dogstatsd_tag_cardinality: bogus\n"</span>));
+<a href=#2213 id=2213 data-nosnippet>2213</a>        </span><span class="kw">let </span>reading = read(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">"{respelled}dogstatsd_log_file_max_size: bogus\n"</span>));
 <a href=#2214 id=2214 data-nosnippet>2214</a>        <span class="macro">assert!</span>(reading.local.is_err());
 <a href=#2215 id=2215 data-nosnippet>2215</a>        <span class="macro">assert_eq!</span>(reading.deprecated_names, both);
 <a href=#2216 id=2216 data-nosnippet>2216</a>    }
