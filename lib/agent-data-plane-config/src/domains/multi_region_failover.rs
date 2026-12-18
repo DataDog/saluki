@@ -6,6 +6,9 @@ use serde::Serialize;
 /// Prefix of the Datadog failover-region metrics intake, completed by the failover site.
 const MRF_METRICS_ENDPOINT_PREFIX: &str = "https://app.mrf.";
 
+/// Prefix of the Datadog failover-region trace intake, completed by the failover site.
+const MRF_TRACES_ENDPOINT_PREFIX: &str = "https://trace.agent.mrf.";
+
 /// Resolved Multi-Region Failover configuration.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Domain {
@@ -18,6 +21,11 @@ pub struct Domain {
 
     /// Which metrics are mirrored to the failover region.
     pub metric_mirroring: MetricMirroring,
+
+    /// Whether traces and APM stats are sent to the failover region.
+    ///
+    /// Defaults to `false`. Sending also requires [`enabled`](Self::enabled) and a reachable failover region.
+    pub apm_failover: bool,
 
     /// API key used to authenticate to the failover region.
     pub api_key: Option<String>,
@@ -64,6 +72,19 @@ impl Domain {
                 .map(|site| format!("{MRF_METRICS_ENDPOINT_PREFIX}{site}"))
         })
     }
+
+    /// Returns the failover-region intake URL for traces and APM stats, if the region is addressable.
+    ///
+    /// [`dd_url`](Self::dd_url) takes precedence and is used as provided, as for metrics. When only
+    /// [`site`](Self::site) is set, the Datadog failover trace intake is derived from it. A failover region that is
+    /// configured with neither setting has no endpoint.
+    pub fn traces_endpoint_url(&self) -> Option<String> {
+        self.dd_url.clone().or_else(|| {
+            self.site
+                .as_deref()
+                .map(|site| format!("{MRF_TRACES_ENDPOINT_PREFIX}{site}"))
+        })
+    }
 }
 
 #[cfg(test)]
@@ -82,10 +103,14 @@ mod tests {
             Some("https://custom-mrf.example.com".to_string()),
             domain.metrics_endpoint_url()
         );
+        assert_eq!(
+            Some("https://custom-mrf.example.com".to_string()),
+            domain.traces_endpoint_url()
+        );
     }
 
     #[test]
-    fn the_site_derives_the_failover_metrics_intake() {
+    fn the_site_derives_the_failover_intake_of_each_signal() {
         let domain = Domain {
             site: Some("datadoghq.eu".to_string()),
             ..Default::default()
@@ -95,10 +120,15 @@ mod tests {
             Some("https://app.mrf.datadoghq.eu".to_string()),
             domain.metrics_endpoint_url()
         );
+        assert_eq!(
+            Some("https://trace.agent.mrf.datadoghq.eu".to_string()),
+            domain.traces_endpoint_url()
+        );
     }
 
     #[test]
     fn a_region_configured_with_neither_setting_has_no_endpoint() {
         assert_eq!(None, Domain::default().metrics_endpoint_url());
+        assert_eq!(None, Domain::default().traces_endpoint_url());
     }
 }

@@ -658,6 +658,7 @@ default values.
 | `logs_config.tag_filters`                                       | Include/exclude filters on log tags              |
 | `min_tls_version`                                               | Minimum TLS version for HTTPS connections        |
 | `multi_region_failover.enabled`                                 | Enable multi-region failover mode                |
+| `multi_region_failover.failover_apm`                            | Enable APM forwarding to failover region         |
 | `otlp_config.debug.verbosity`                                   | Verbosity of OTLP debug logging                  |
 | `secret_backend_command`                                        | Path to the Agent secret-fetch executable        |
 | `secret_refresh_on_api_key_failure_interval`                    | Minutes between secret refreshes after a 403     |
@@ -1202,31 +1203,45 @@ OTLP proxying to the core agent, or unrelated HTTP clients.
 
 ### `multi_region_failover.enabled`
 
-ADP supports multi-region failover for metrics. When `multi_region_failover.enabled` and
-`multi_region_failover.failover_metrics` are both `true`, ADP forwards metrics to the
-primary Datadog endpoint and to a second MRF endpoint.
+ADP supports multi-region failover (MRF) for metrics, traces, and APM stats. When MRF is
+enabled, ADP forwards each signal to the primary Datadog endpoint, and also to an MRF
+endpoint while the failover setting of that signal is `true`.
 
-To enable the MRF metrics branch at startup, set `multi_region_failover.enabled` to `true`, and
+To enable the MRF branches at startup, set `multi_region_failover.enabled` to `true`, and
 configure `multi_region_failover.api_key` and one of `multi_region_failover.site` or
 `multi_region_failover.dd_url`. If MRF is disabled or the MRF endpoint configuration is
-incomplete, ADP skips the MRF branch and continues forwarding to the primary endpoint. While
-the MRF branch is enabled, ADP only sends metrics to it while
-`multi_region_failover.failover_metrics` is `true`.
+incomplete, ADP skips the MRF branches and continues forwarding to the primary endpoints.
 
 ADP does not fall back to the primary `api_key`, `site`, or `dd_url` for MRF traffic.
-`multi_region_failover.enabled` and endpoint selection are resolved at startup.
-`multi_region_failover.failover_metrics`, `multi_region_failover.metric_allowlist`, and
-`multi_region_failover.api_key` can refresh from live configuration after the MRF branch
-is enabled.
+`multi_region_failover.enabled` and endpoint selection are resolved at startup. ADP sends
+traces and APM stats to the MRF endpoint only if `multi_region_failover.failover_apm` is
+`true` at startup. `multi_region_failover.failover_metrics`,
+`multi_region_failover.metric_allowlist`, and `multi_region_failover.api_key` can refresh
+from live configuration after an MRF branch is enabled. ADP builds an MRF branch only if
+its API key is set at startup.
 
-| Config Key                               | Behavior                                                                   | Default |
-| ---------------------------------------- | -------------------------------------------------------------------------- | ------- |
-| `multi_region_failover.enabled`          | Enables multi-region failover mode.                                        | `false` |
-| `multi_region_failover.failover_metrics` | Enables metrics forwarding to the failover region when MRF is enabled.     | `false` |
-| `multi_region_failover.metric_allowlist` | Exact metric names to forward to MRF. Empty or unset forwards all metrics. | `[]`    |
-| `multi_region_failover.api_key`          | API key for the failover-region endpoint.                                  | unset   |
-| `multi_region_failover.site`             | Datadog site for the failover region, used as `https://app.mrf.<site>`.    | unset   |
-| `multi_region_failover.dd_url`           | Explicit failover intake URL. Takes precedence over `site` when set.       | unset   |
+| Config Key                               | Behavior                                                                    | Default |
+| ---------------------------------------- | --------------------------------------------------------------------------- | ------- |
+| `multi_region_failover.enabled`          | Enables multi-region failover mode.                                         | `false` |
+| `multi_region_failover.failover_metrics` | Enables metrics forwarding to the failover region when MRF is enabled.      | `false` |
+| `multi_region_failover.metric_allowlist` | Exact metric names to forward to MRF. Empty or unset forwards all metrics.  | `[]`    |
+| `multi_region_failover.failover_apm`     | Enables trace and APM stats forwarding to the failover region at startup.   | `false` |
+| `multi_region_failover.api_key`          | API key for the failover-region endpoints.                                  | unset   |
+| `multi_region_failover.site`             | Datadog site for the failover region. See the URLs below.                   | unset   |
+| `multi_region_failover.dd_url`           | Explicit failover intake URL for all signals. Takes precedence over `site`. | unset   |
+
+With only `multi_region_failover.site`, ADP sends metrics to `https://app.mrf.<site>`, and
+traces and APM stats to `https://trace.agent.mrf.<site>`. ADP sends traces and APM stats to
+`multi_region_failover.dd_url` as provided, as the trace-agent does.
+
+### `multi_region_failover.failover_apm`
+
+When `multi_region_failover.enabled` and `multi_region_failover.failover_apm` are both `true`,
+ADP sends traces and APM stats to the primary trace intake and to the failover region. See
+`multi_region_failover.enabled` for the endpoint and API key that the failover region needs.
+
+Support is partial because ADP reads this key only at startup. The trace-agent also follows
+Remote Config failover decisions on a running process. To change the value in ADP, restart ADP.
 
 ### `otlp_config.debug.verbosity`
 
@@ -2411,6 +2426,7 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#2079]: https://github.com/DataDog/saluki/issues/2079
 [#2398]: https://github.com/DataDog/saluki/issues/2398
 [#2425]: https://github.com/DataDog/saluki/issues/2425
+[#2430]: https://github.com/DataDog/saluki/issues/2430
 [#2557]: https://github.com/DataDog/saluki/issues/2557
 [#2558]: https://github.com/DataDog/saluki/issues/2558
 [#2973]: https://github.com/DataDog/saluki/issues/2973

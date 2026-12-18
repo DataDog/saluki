@@ -136,7 +136,12 @@ pub(crate) fn datadog_metrics_configuration(shared: &SharedConfiguration) -> Dat
 
 /// Builds the Multi-Region Failover settings.
 pub(crate) fn mrf_configuration(mrf: &multi_region_failover::Domain) -> MrfConfiguration {
-    MrfConfiguration::new(mrf.enabled, mrf.api_key.clone(), mrf.metrics_endpoint_url())
+    MrfConfiguration::new(
+        mrf.enabled,
+        mrf.api_key.clone(),
+        mrf.metrics_endpoint_url(),
+        mrf.traces_endpoint_url(),
+    )
 }
 
 fn opw_metrics(endpoints: &shared::Endpoints) -> OpwMetricsConfiguration {
@@ -581,5 +586,12 @@ mod tests {
         assert!(config.is_enabled());
         assert_eq!(Some("mrf-api-key"), config.api_key());
         assert_eq!(Some("https://app.mrf.datadoghq.eu"), config.metrics_endpoint_url());
+        assert_eq!(
+            Some((
+                "https://trace.agent.mrf.datadoghq.eu".to_string(),
+                "mrf-api-key".to_string()
+            )),
+            config.traces_endpoint_override()
+        );
     }
 }

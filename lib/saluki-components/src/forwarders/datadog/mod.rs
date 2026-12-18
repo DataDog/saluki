@@ -19,7 +19,7 @@ use tracing::debug;
 use crate::common::datadog::{
     api_key::{ApiKeyView, LiveApiKeys},
     config::ForwarderConfiguration,
-    endpoints::{EndpointRoute, SingleDestination},
+    endpoints::{EndpointResolution, EndpointRoute, SingleDestination},
     io::{LiveForwarderConfiguration, TransactionForwarder, ENDPOINT_CHANNEL_CAPACITY},
     protocol::MetricsPayloadInfo,
     routing::{MetricsRoutingTargets, RoutingTargetCatalog},
@@ -83,10 +83,38 @@ impl DatadogForwarderConfiguration {
             url: dd_url,
             api_key,
             accepts_v3_series: true,
+            resolution: EndpointResolution::Datadog,
         };
 
+        Self::for_single_destination(forwarder, &destination, api_key_view, secrets_in_use)
+    }
+
+    /// Creates a new `DatadogForwarderConfiguration` that forwards to a single endpoint override, used exactly as
+    /// provided.
+    ///
+    /// This is the same as [`for_endpoint_override`](Self::for_endpoint_override), except for how requests reach
+    /// `dd_url`. The forwarder doesn't add a version prefix to its host, or derive a signal-specific intake host from
+    /// it. Every request goes to the host and base path of `dd_url`, as the trace-agent sends traces and APM stats.
+    pub fn for_exact_endpoint_override(
+        forwarder: ForwarderConfiguration, dd_url: String, api_key: String, api_key_view: Live<Option<String>>,
+        secrets_in_use: Live<bool>,
+    ) -> Self {
+        let destination = SingleDestination {
+            url: dd_url,
+            api_key,
+            accepts_v3_series: true,
+            resolution: EndpointResolution::Exact,
+        };
+
+        Self::for_single_destination(forwarder, &destination, api_key_view, secrets_in_use)
+    }
+
+    fn for_single_destination(
+        forwarder: ForwarderConfiguration, destination: &SingleDestination, api_key_view: Live<Option<String>>,
+        secrets_in_use: Live<bool>,
+    ) -> Self {
         Self {
-            forwarder_config: forwarder.for_single_destination(&destination),
+            forwarder_config: forwarder.for_single_destination(destination),
             api_keys: LiveApiKeys {
                 primary: Some(ApiKeyView::Optional(api_key_view)),
                 additional: None,
@@ -523,5 +551,101 @@ mod tests {
         })
         .await
         .expect("the endpoint override should follow the failover key");
+    }
+
+    #[tokio::test]
+    async fn an_exact_endpoint_override_sends_traces_and_stats_to_the_url_as_provided() {
+        use axum::{
+            body::Bytes,
+            http::{HeaderMap, StatusCode},
+            routing::post,
+            Router,
+        };
+        use saluki_common::buf::FrozenChunkedBytesBuffer;
+        use saluki_core::{
+            components::test_util::TestComponentDriver,
+            data_model::payload::{HttpPayload, Payload},
+        };
+        use tokio::{net::TcpListener, sync::mpsc};
+
+        use crate::common::datadog::endpoints::EndpointConfiguration;
+
+        // The fake key skips API key validation, so the forwarder sends only the payloads.
+        let mrf_api_key = "0".repeat(32);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy = format!("http://{}", listener.local_addr().unwrap());
+        let (requests_tx, mut requests_rx) = mpsc::unbounded_channel();
+        let app = Router::new().fallback(post(move |uri: Uri, headers: HeaderMap, _: Bytes| {
+            requests_tx.send((uri, headers)).unwrap();
+            async { StatusCode::OK }
+        }));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let _ = saluki_tls::initialize_default_crypto_provider();
+
+        // The Datadog resolution sends traces and stats for the first two URLs to a derived intake host, without the
+        // base path.
+        for (dd_url, expected_base) in [
+            (
+                "http://trace.agent.mrf.datadoghq.eu",
+                "http://trace.agent.mrf.datadoghq.eu",
+            ),
+            (
+                "http://app.mrf.datadoghq.eu/prefix/",
+                "http://app.mrf.datadoghq.eu/prefix",
+            ),
+            ("http://proxy.example.com:8443", "http://proxy.example.com:8443"),
+        ] {
+            let live = LiveConfiguration::new(LiveRoot {
+                api_key: "primary-api-key".to_string(),
+                override_api_key: Some(mrf_api_key.clone()),
+                ..LiveRoot::default()
+            });
+            let mut forwarder = forwarder_configuration();
+            forwarder.endpoint = EndpointConfiguration::new(
+                "primary-api-key".to_string(),
+                "http://trace.agent.datadoghq.com".to_string(),
+                HashMap::from([(
+                    "http://trace.agent.datadoghq.eu".to_string(),
+                    vec!["additional-api-key".to_string()],
+                )]),
+            );
+            forwarder.proxy.http = proxy.clone();
+            forwarder.skip_ssl_validation = true;
+            let config = DatadogForwarderConfiguration::for_exact_endpoint_override(
+                forwarder,
+                dd_url.to_string(),
+                mrf_api_key.clone(),
+                live.source.live(|root| &root.override_api_key),
+                live.source.live(|root| &root.secrets_in_use),
+            );
+
+            let forwarder = TestComponentDriver::forwarder(config).await.unwrap();
+            for path in ["/api/v0.2/traces", "/api/v0.2/stats"] {
+                let request = http::Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .body(FrozenChunkedBytesBuffer::from(Bytes::from_static(b"payload")))
+                    .unwrap();
+                let payload = HttpPayload::new(PayloadMetadata::from_event_count(1), request);
+                forwarder.send(Payload::Http(payload)).await;
+            }
+            forwarder
+                .wait_until(|| requests_rx.len() >= 2, || format!("two requests for {dd_url}"))
+                .await;
+            forwarder.shutdown().await.unwrap();
+
+            let mut received: Vec<_> = std::iter::from_fn(|| requests_rx.try_recv().ok()).collect();
+            received.sort_by(|a, b| a.0.path().cmp(b.0.path()));
+            let received: Vec<_> = received
+                .iter()
+                .map(|(uri, headers)| (uri.to_string(), headers.get("dd-api-key").cloned()))
+                .collect();
+            let expected: Vec<_> = ["/api/v0.2/stats", "/api/v0.2/traces"]
+                .map(|path| (format!("{expected_base}{path}"), Some(mrf_api_key.parse().unwrap())))
+                .into();
+            assert_eq!(expected, received, "{dd_url}");
+        }
+
+        server.abort();
     }
 }
