@@ -47,6 +47,15 @@ impl FeatureDetector {
         self.detected_features.contains(feature)
     }
 
+    /// Replaces the detection result for the features in `mask` with `detected`.
+    ///
+    /// Use this when another source is authoritative for some features. Features outside `mask` keep their detection
+    /// result, and features in `detected` outside `mask` are ignored.
+    pub fn with_features_from(mut self, mask: Feature, detected: Feature) -> Self {
+        self.detected_features = (self.detected_features & !mask) | (detected & mask);
+        self
+    }
+
     fn detect_features(containerd_socket_path: Option<PathBuf>, feature_mask: Feature) -> Feature {
         let mut detected_features = Feature::none();
 
@@ -105,5 +114,24 @@ impl FeatureDetector {
     /// without becoming dependent on the environment the tests run in.
     pub fn from_detected_features(detected_features: Feature) -> Self {
         Self { detected_features }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_features_from_replaces_only_the_masked_features() {
+        let detector = FeatureDetector::from_detected_features(Feature::Containerd | Feature::EcsFargate)
+            .with_features_from(
+                Feature::EcsFargate | Feature::Kubernetes,
+                Feature::Kubernetes | Feature::HostMappedProcfs,
+            );
+
+        assert!(detector.is_feature_available(Feature::Containerd));
+        assert!(detector.is_feature_available(Feature::Kubernetes));
+        assert!(!detector.is_feature_available(Feature::EcsFargate));
+        assert!(!detector.is_feature_available(Feature::HostMappedProcfs));
     }
 }

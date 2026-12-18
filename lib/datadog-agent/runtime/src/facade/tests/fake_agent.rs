@@ -16,7 +16,7 @@ use datadog_agent_commons::ipc::{
 use datadog_protos::agent::{
     config_event,
     v1::{RegisterRemoteAgentRequest, RegisterRemoteAgentResponse},
-    ConfigEvent, ConfigSnapshot, HostEnvironment, HostnameReply, ResolvedEnvironment,
+    ConfigEvent, ConfigSnapshot, HostEnvironment, ResolvedEnvironment,
 };
 use futures::{stream, StreamExt as _};
 use hyper::{body::Incoming, server::conn::http2, service::service_fn, Request, Response};
@@ -109,12 +109,6 @@ async fn handle(request: Request<Incoming>, registrations: Registrations) -> Res
     match request.uri().path() {
         // `RemoteAgentClient::connect` checks each new connection with this call.
         "/datadog.api.v1.AgentSecure/TaggerFetchEntity" => unary(request, |()| ()).await,
-        "/datadog.api.v1.Agent/GetHostname" => {
-            unary(request, |()| HostnameReply {
-                hostname: FAKE_AGENT_HOSTNAME.to_string(),
-            })
-            .await
-        }
         "/datadog.api.v1.AgentSecure/GetResolvedEnvironment" => {
             unary(request, |()| ResolvedEnvironment {
                 host: Some(HostEnvironment {

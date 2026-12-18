@@ -1,54 +1,29 @@
 use async_trait::async_trait;
-use datadog_agent_commons::ipc::{client::RemoteAgentClient, config::RemoteAgentClientConfiguration};
 use saluki_core::accounting::{ComponentRegistry, MemoryBounds, MemoryBoundsBuilder};
 use saluki_env::HostProvider;
-use saluki_error::GenericError;
-use tokio::sync::OnceCell;
+use saluki_error::{generic_error, GenericError};
 
-use crate::env::root_provider_id;
+use crate::env::{root_provider_id, ResolvedEnvironmentProvider};
 
 /// Datadog Agent-based host provider.
 ///
-/// This provider is based on the internal gRPC API exposed by the Datadog Agent which exposes a way to get the hostname
-/// as detected by the Datadog Agent.
+/// This provider reports the hostname from the environment values that the Datadog Agent resolved. The hostname is
+/// empty when the Datadog Agent runs as a sidecar, such as on ECS Fargate.
 #[derive(Clone)]
 pub struct RemoteAgentHostProvider {
-    client: RemoteAgentClient,
-    cached_hostname: OnceCell<String>,
+    resolved_environment: ResolvedEnvironmentProvider,
 }
 
 impl RemoteAgentHostProvider {
-    /// Creates a new `RemoteAgentHostProvider` from the given configuration.
-    ///
-    /// # Errors
-    ///
-    /// If the Agent gRPC client can't be created (invalid API endpoint, missing authentication token, etc), or if the
-    /// authentication token is invalid, an error will be returned.
-    pub async fn new(
-        client_config: &RemoteAgentClientConfiguration, component_registry: &ComponentRegistry,
-    ) -> Result<Self, GenericError> {
-        let client = RemoteAgentClient::connect(client_config).await?;
-
-        let host_provider = Self {
-            client,
-            cached_hostname: OnceCell::new(),
-        };
+    /// Creates a new `RemoteAgentHostProvider` that reports the hostname from `resolved_environment`.
+    pub fn new(resolved_environment: ResolvedEnvironmentProvider, component_registry: &ComponentRegistry) -> Self {
+        let host_provider = Self { resolved_environment };
 
         let host_provider_id = root_provider_id().child("host").child("remote_agent");
         let mut bounds_builder = component_registry.bounds_builder(&host_provider_id);
         host_provider.specify_bounds(&mut bounds_builder);
 
-        Ok(host_provider)
-    }
-
-    async fn get_or_fetch_hostname(&self) -> Result<String, GenericError> {
-        self.cached_hostname
-            .get_or_try_init(|| {
-                let mut client = self.client.clone();
-                async move { client.get_hostname().await }
-            })
-            .await
-            .cloned()
+        host_provider
     }
 }
 
@@ -56,8 +31,21 @@ impl RemoteAgentHostProvider {
 impl HostProvider for RemoteAgentHostProvider {
     type Error = GenericError;
 
+    /// Returns the hostname that the Datadog Agent resolved.
+    ///
+    /// # Errors
+    ///
+    /// If the Datadog Agent hasn't sent its resolved environment, or didn't resolve a hostname, an error is returned.
     async fn get_hostname(&self) -> Result<String, Self::Error> {
-        self.get_or_fetch_hostname().await
+        self.resolved_environment
+            .current()
+            .and_then(|env| env.hostname().map(String::from))
+            .ok_or_else(|| {
+                generic_error!(
+                    "The Datadog Agent didn't provide a hostname. Check that the Datadog Agent is running, and that its \
+                     version matches this one."
+                )
+            })
     }
 }
 

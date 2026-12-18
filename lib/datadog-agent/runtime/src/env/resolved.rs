@@ -182,6 +182,13 @@ impl ResolvedEnvironmentProvider {
     pub fn subscribe(&self) -> watch::Receiver<Option<Arc<ResolvedEnvironment>>> {
         self.latest.clone()
     }
+
+    /// Creates a provider that always holds `env`.
+    #[cfg(test)]
+    pub(crate) fn fixed(env: Option<ResolvedEnvironment>) -> Self {
+        let (_, latest) = watch::channel(env.map(Arc::new));
+        Self { latest }
+    }
 }
 
 impl fmt::Debug for ResolvedEnvironmentProvider {

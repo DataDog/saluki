@@ -8,11 +8,10 @@ use datadog_protos::agent::v1::{
     ReportRemoteAgentEventResponse,
 };
 use datadog_protos::agent::{
-    AgentClient, AgentSecureClient, AutodiscoveryStreamResponse, ConfigEvent, ConfigStreamRequest, EntityId,
-    FetchEntityRequest, HostTagReply, HostTagRequest, HostnameRequest, RemoteAgentClient as RemoteAgentServiceClient,
-    ResolvedEnvironment, ResolvedEnvironmentRequest, StreamTagsRequest, StreamTagsResponse, TagCardinality,
-    WorkloadmetaEventType, WorkloadmetaFilter, WorkloadmetaKind, WorkloadmetaSource, WorkloadmetaStreamRequest,
-    WorkloadmetaStreamResponse,
+    AgentSecureClient, AutodiscoveryStreamResponse, ConfigEvent, ConfigStreamRequest, EntityId, FetchEntityRequest,
+    HostTagReply, HostTagRequest, RemoteAgentClient as RemoteAgentServiceClient, ResolvedEnvironment,
+    ResolvedEnvironmentRequest, StreamTagsRequest, StreamTagsResponse, TagCardinality, WorkloadmetaEventType,
+    WorkloadmetaFilter, WorkloadmetaKind, WorkloadmetaSource, WorkloadmetaStreamRequest, WorkloadmetaStreamResponse,
 };
 use datadog_protos::remote_config::{ClientGetConfigsRequest, ClientGetConfigsResponse};
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
@@ -53,7 +52,6 @@ pub fn client_name(app_details: &AppDetails) -> String {
 /// A client for interacting with the Datadog Agent's internal gRPC-based API.
 #[derive(Clone)]
 pub struct RemoteAgentClient {
-    client: AgentClient<InterceptedService<Channel, BearerAuthInterceptor>>,
     secure_client: AgentSecureClient<InterceptedService<Channel, BearerAuthInterceptor>>,
     remote_agent_client: RemoteAgentServiceClient<InterceptedService<Channel, BearerAuthInterceptor>>,
 }
@@ -118,32 +116,15 @@ impl RemoteAgentClient {
             .await
             .error_context("Failed to create Datadog Agent API client.")?;
 
-        let client = AgentClient::new(service.clone()).max_decoding_message_size(config.grpc_max_message_size);
         let secure_client =
             AgentSecureClient::new(service.clone()).max_decoding_message_size(config.grpc_max_message_size);
         let remote_agent_client =
             RemoteAgentServiceClient::new(service).max_decoding_message_size(config.grpc_max_message_size);
 
         Ok(Self {
-            client,
             secure_client,
             remote_agent_client,
         })
-    }
-
-    /// Gets the detected hostname from the Agent.
-    ///
-    /// # Errors
-    ///
-    /// If there is an error querying the Agent API, an error will be returned.
-    pub async fn get_hostname(&mut self) -> Result<String, GenericError> {
-        let response = self
-            .client
-            .get_hostname(HostnameRequest {})
-            .await
-            .map(|r| r.into_inner())?;
-
-        Ok(response.hostname)
     }
 
     /// Gets a stream of tagger entities at the given cardinality, optionally limited to a set of entity ID prefixes.
