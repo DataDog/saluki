@@ -237,7 +237,9 @@ impl OtlpMetricsTranslator {
                 .config
                 .resource_attributes_as_tags
                 .then_some(context.resource_attributes);
-            let point_dims = base_dims.with_attribute_map(&dp.attributes, shadowing_resource_attributes);
+            let point_dims = base_dims
+                .clone()
+                .with_attribute_map(&dp.attributes, shadowing_resource_attributes);
             let now = Instant::now();
 
             let mut hist_info = HistogramInfo {
@@ -245,10 +247,10 @@ impl OtlpMetricsTranslator {
                 ..Default::default()
             };
 
-            let count_dims = point_dims.with_suffix("count");
-            let sum_dims = point_dims.with_suffix("sum");
-            let min_dims = point_dims.with_suffix("min");
-            let max_dims = point_dims.with_suffix("max");
+            let count_dims = point_dims.clone().with_suffix("count");
+            let sum_dims = point_dims.clone().with_suffix("sum");
+            let min_dims = point_dims.clone().with_suffix("min");
+            let max_dims = point_dims.clone().with_suffix("max");
 
             // Handle the histogram's total count.
             let count_val = dp.count as f64;

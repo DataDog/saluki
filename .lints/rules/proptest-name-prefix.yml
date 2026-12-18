@@ -1,0 +1,40 @@
+id: proptest-name-prefix
+language: Rust
+severity: error
+message: "A property test name starts with `property_test_`."
+note: |
+  The test Make targets pick property tests by this prefix, so a property test with another name runs in the wrong job.
+  Write `fn property_test_bins_stay_sorted(...)`.
+ignores: ["lib/prost/**", "lib/byteorder/**"]
+rule:
+  all:
+    - any:
+        # A test in a `proptest! { ... }` block.
+        - all:
+            - kind: identifier
+            - follows:
+                regex: '^fn$'
+            - inside:
+                kind: token_tree
+                inside:
+                  kind: macro_invocation
+                  has:
+                    field: macro
+                    regex: '^(proptest::)?proptest$'
+        # A test with the `#[test_strategy::proptest]` attribute.
+        - all:
+            - kind: identifier
+            - inside:
+                field: name
+                kind: function_item
+                follows:
+                  kind: attribute_item
+                  regex: '^#\[(test_strategy::)?proptest\b'
+                  stopBy:
+                    not:
+                      any:
+                        - kind: attribute_item
+                        - kind: line_comment
+                        - kind: block_comment
+    - not:
+        regex: '^property_test_'

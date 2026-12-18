@@ -122,13 +122,15 @@ impl RawBucket {
     }
 
     /// Store process tags for later export.
-    pub fn set_process_tags(&mut self, hash: u64, tags: MetaString) {
+    pub fn set_process_tags(&mut self, hash: u64, tags: MetaString) -> &mut Self {
         self.process_tags_by_hash.insert(hash, tags);
+        self
     }
 
     /// Store container tags for later export.
-    pub fn set_container_tags(&mut self, container_id: MetaString, tags: impl Into<TagSet>) {
+    pub fn set_container_tags(&mut self, container_id: MetaString, tags: impl Into<TagSet>) -> &mut Self {
         self.container_tags_by_id.insert(container_id, tags.into());
+        self
     }
 
     /// Get container tags by container ID.
@@ -309,7 +311,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_ns_timestamp_to_float() {
+    fn ns_timestamp_to_float_keeps_relative_error_small() {
         let ns: i64 = 1_000_000_000;
         let truncated = ns_timestamp_to_float(ns);
         let relative_error = ((truncated - ns as f64) / (ns as f64)).abs();
@@ -326,14 +328,14 @@ mod tests {
     }
 
     #[test]
-    fn test_round_deterministic_cases() {
+    fn round_deterministic_cases() {
         assert_eq!(round(0.0), 0);
         assert_eq!(round(1.0), 1);
         assert_eq!(round(100.0), 100);
     }
 
     #[test]
-    fn test_round_clamps_out_of_range_values() {
+    fn round_clamps_out_of_range_values() {
         assert_eq!(round(-1.5), 0);
         assert_eq!(round(f64::NAN), 0);
         assert_eq!(round(2.0 * u64::MAX as f64), u64::MAX);
@@ -341,9 +343,9 @@ mod tests {
     }
 
     #[test]
-    fn test_round_stochastic_rounding() {
+    fn round_stochastic_rounding() {
         // `round` performs stochastic rounding: a value with truncated integer part `i` and fractional part `frac`
-        // rounds up to `i + 1` with probability `frac`, and down to `i` otherwise. `test_round_deterministic_cases`
+        // rounds up to `i + 1` with probability `frac`, and down to `i` otherwise. `round_deterministic_cases`
         // only feeds integer inputs (frac == 0), which can never take the round-up branch, so it leaves the stochastic
         // half of `round` unexercised.
         //
@@ -364,7 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn test_grouped_stats_new() {
+    fn grouped_stats_new() {
         let gs = GroupedStats::new();
         assert_eq!(gs.hits, 0.0);
         assert_eq!(gs.top_level_hits, 0.0);
@@ -376,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn test_raw_bucket_new() {
+    fn raw_bucket_new() {
         let bucket = RawBucket::new(1000, 10_000_000_000);
         assert_eq!(bucket.start, 1000);
         assert_eq!(bucket.duration, 10_000_000_000);
@@ -384,7 +386,7 @@ mod tests {
     }
 
     #[test]
-    fn test_grain() {
+    fn grain() {
         let s = StatSpan {
             service: MetaString::from("thing"),
             name: MetaString::from("other"),
@@ -425,7 +427,7 @@ mod tests {
     }
 
     #[test]
-    fn test_grain_with_peer_tags() {
+    fn grain_with_peer_tags() {
         // none present - span.kind = client but no peer tags in meta
         {
             let s = StatSpan {
@@ -543,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    fn test_grain_with_synthetics() {
+    fn grain_with_synthetics() {
         let s = StatSpan {
             service: MetaString::from("thing"),
             name: MetaString::from("other"),

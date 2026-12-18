@@ -162,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn test_new_service_lookup() {
+    fn new_service_lookup() {
         let catalog = ServiceKeyCatalog::with_max_entries(0);
         assert!(catalog.items.is_empty());
         assert_eq!(catalog.entries.len(), 0);
@@ -170,7 +170,7 @@ mod tests {
     }
 
     #[test]
-    fn test_service_key_catalog_register() {
+    fn service_key_catalog_register() {
         let mut catalog = ServiceKeyCatalog::with_max_entries(0);
 
         let sig1 = ServiceSignature::new("service1", "testEnv");
@@ -186,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn test_service_key_catalog_lru_size() {
+    fn service_key_catalog_lru_size() {
         let mut catalog = ServiceKeyCatalog::with_max_entries(3);
 
         let _ = catalog.register(ServiceSignature::new("service1", "env1"));
@@ -258,7 +258,7 @@ mod tests {
     }
 
     #[test]
-    fn test_service_key_catalog_lru_move() {
+    fn service_key_catalog_lru_move() {
         let mut catalog = ServiceKeyCatalog::with_max_entries(3);
 
         let sig1 = catalog.register(ServiceSignature::new("service1", "env1"));

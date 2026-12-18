@@ -45,8 +45,9 @@ impl RelayContext {
     ///
     /// Called once by the runtime, before the component runs, with the shutdown signal of the
     /// component's dedicated supervisor.
-    pub(crate) fn set_shutdown_handle(&mut self, shutdown_handle: ShutdownHandle) {
+    pub(crate) fn set_shutdown_handle(&mut self, shutdown_handle: ShutdownHandle) -> &mut Self {
         self.shutdown_handle = Some(shutdown_handle);
+        self
     }
 
     /// Consumes the shutdown handle of this relay context.

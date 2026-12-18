@@ -1,0 +1,60 @@
+id: proptest-name-prefix
+snapshots:
+  "#[test_strategy::proptest(async = \"tokio\")] async fn drains(#[strategy(0..10u8)] x: u8) {}":
+    labels:
+    - source: drains
+      style: primary
+      start: 53
+      end: 59
+    - source: "#[test_strategy::proptest(async = \"tokio\")]"
+      style: secondary
+      start: 0
+      end: 43
+    - source: "async fn drains(#[strategy(0..10u8)] x: u8) {}"
+      style: secondary
+      start: 44
+      end: 90
+  "proptest! { #![proptest_config(ProptestConfig::with_cases(8))] #[test] fn prop_round_trips(x in 0..10u8) {} }":
+    labels:
+    - source: prop_round_trips
+      style: primary
+      start: 74
+      end: 90
+    - source: fn
+      style: secondary
+      start: 71
+      end: 73
+    - source: proptest
+      style: secondary
+      start: 0
+      end: 8
+    - source: "proptest! { #![proptest_config(ProptestConfig::with_cases(8))] #[test] fn prop_round_trips(x in 0..10u8) {} }"
+      style: secondary
+      start: 0
+      end: 109
+    - source: "{ #![proptest_config(ProptestConfig::with_cases(8))] #[test] fn prop_round_trips(x in 0..10u8) {} }"
+      style: secondary
+      start: 10
+      end: 109
+  "proptest! { #[test] fn round_trips(x in 0..10u8) { prop_assert!(x < 10); } }":
+    labels:
+    - source: round_trips
+      style: primary
+      start: 23
+      end: 34
+    - source: fn
+      style: secondary
+      start: 20
+      end: 22
+    - source: proptest
+      style: secondary
+      start: 0
+      end: 8
+    - source: "proptest! { #[test] fn round_trips(x in 0..10u8) { prop_assert!(x < 10); } }"
+      style: secondary
+      start: 0
+      end: 76
+    - source: "{ #[test] fn round_trips(x in 0..10u8) { prop_assert!(x < 10); } }"
+      style: secondary
+      start: 10
+      end: 76

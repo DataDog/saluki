@@ -219,7 +219,7 @@ impl ExternalDataStoreResolver {
     /// Calls `f` with what the given raw external data resolves to in the latest snapshot, and returns what `f` returns.
     ///
     /// `f` borrows the result from the snapshot, so it can compare the result without cloning it.
-    pub(crate) fn with_resolved<F, R>(&self, external_data: &RawExternalData<'_>, f: F) -> R
+    pub(crate) fn read_resolved<F, R>(&self, external_data: &RawExternalData<'_>, f: F) -> R
     where
         F: FnOnce(Option<&ResolvedExternalData>) -> R,
     {
@@ -228,7 +228,7 @@ impl ExternalDataStoreResolver {
     }
 
     /// Executes the given function for each forward mapping in the latest snapshot.
-    pub fn with_latest_snapshot<F>(&self, mut f: F)
+    pub fn for_each_mapping<F>(&self, mut f: F)
     where
         F: FnMut(&ExternalData, &EntityId),
     {
@@ -298,11 +298,11 @@ mod tests {
         let (raw_ed, ed, resolved_ed) = build_external_data("1234", "redis", &container_eid);
         let ed_ref = RawExternalData::try_from_str(&raw_ed).unwrap();
 
-        assert_eq!(resolver.with_resolved(&ed_ref, |resolved| resolved.cloned()), None);
+        assert_eq!(resolver.read_resolved(&ed_ref, |resolved| resolved.cloned()), None);
 
         store.process_operation(MetadataOperation::attach_external_data(container_eid, ed));
         assert_eq!(
-            resolver.with_resolved(&ed_ref, |resolved| resolved.cloned()),
+            resolver.read_resolved(&ed_ref, |resolved| resolved.cloned()),
             Some(resolved_ed)
         );
     }

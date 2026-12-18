@@ -242,7 +242,7 @@ impl<'a> Serialize for ExternalDataSerializer<'a> {
         let mut last_error = None;
 
         let mut seq = serializer.serialize_seq(None)?;
-        self.eds_resolver.with_latest_snapshot(|ed, cid| {
+        self.eds_resolver.for_each_mapping(|ed, cid| {
             if last_error.is_some() {
                 return;
             }

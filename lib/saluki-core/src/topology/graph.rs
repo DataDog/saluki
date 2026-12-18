@@ -699,19 +699,21 @@ mod tests {
     };
 
     impl Graph {
-        pub fn with_source_fallible(&mut self, id: &str, output_event_ty: EventType) -> Result<&mut Self, GraphError> {
+        pub fn add_test_source_fallible(
+            &mut self, id: &str, output_event_ty: EventType,
+        ) -> Result<&mut Self, GraphError> {
             let builder = TestSourceBuilder::default_output(output_event_ty);
             let _ = self.add_source(id, &builder)?;
             Ok(self)
         }
 
         #[track_caller]
-        pub fn with_source(&mut self, id: &str, output_event_ty: EventType) -> &mut Self {
-            self.with_source_fallible(id, output_event_ty)
+        pub fn add_test_source(&mut self, id: &str, output_event_ty: EventType) -> &mut Self {
+            self.add_test_source_fallible(id, output_event_ty)
                 .expect("should not fail to add source")
         }
 
-        pub fn with_relay_fallible(
+        pub fn add_test_relay_fallible(
             &mut self, id: &str, output_payload_ty: PayloadType,
         ) -> Result<&mut Self, GraphError> {
             let builder = TestRelayBuilder::default_output(output_payload_ty);
@@ -720,13 +722,13 @@ mod tests {
         }
 
         #[track_caller]
-        pub fn with_relay(&mut self, id: &str, output_payload_ty: PayloadType) -> &mut Self {
-            self.with_relay_fallible(id, output_payload_ty)
+        pub fn add_test_relay(&mut self, id: &str, output_payload_ty: PayloadType) -> &mut Self {
+            self.add_test_relay_fallible(id, output_payload_ty)
                 .expect("should not fail to add relay")
         }
 
         #[track_caller]
-        pub fn with_relay_multiple_outputs<'a>(
+        pub fn add_test_relay_multiple_outputs<'a>(
             &mut self, id: &str, outputs: impl IntoIterator<Item = &'a (Option<&'a str>, PayloadType)>,
         ) -> &mut Self {
             let builder = TestRelayBuilder::multiple_outputs(outputs.into_iter());
@@ -734,7 +736,7 @@ mod tests {
             self
         }
 
-        pub fn with_decoder_fallible(
+        pub fn add_test_decoder_fallible(
             &mut self, id: &str, input_payload_ty: PayloadType, output_event_ty: EventType,
         ) -> Result<&mut Self, GraphError> {
             let builder = TestDecoderBuilder::with_input_and_output_type(input_payload_ty, output_event_ty);
@@ -743,14 +745,14 @@ mod tests {
         }
 
         #[track_caller]
-        pub fn with_decoder(
+        pub fn add_test_decoder(
             &mut self, id: &str, input_payload_ty: PayloadType, output_event_ty: EventType,
         ) -> &mut Self {
-            self.with_decoder_fallible(id, input_payload_ty, output_event_ty)
+            self.add_test_decoder_fallible(id, input_payload_ty, output_event_ty)
                 .expect("should not fail to add decoder")
         }
 
-        pub fn with_transform_fallible(
+        pub fn add_test_transform_fallible(
             &mut self, id: &str, input_event_ty: EventType, output_event_ty: EventType,
         ) -> Result<&mut Self, GraphError> {
             let builder = TestTransformBuilder::default_output(input_event_ty, output_event_ty);
@@ -759,13 +761,15 @@ mod tests {
         }
 
         #[track_caller]
-        pub fn with_transform(&mut self, id: &str, input_event_ty: EventType, output_event_ty: EventType) -> &mut Self {
-            self.with_transform_fallible(id, input_event_ty, output_event_ty)
+        pub fn add_test_transform(
+            &mut self, id: &str, input_event_ty: EventType, output_event_ty: EventType,
+        ) -> &mut Self {
+            self.add_test_transform_fallible(id, input_event_ty, output_event_ty)
                 .expect("should not fail to add transform")
         }
 
         #[track_caller]
-        pub fn with_transform_multiple_outputs<'a>(
+        pub fn add_test_transform_multiple_outputs<'a>(
             &mut self, id: &str, input_event_ty: EventType,
             outputs: impl IntoIterator<Item = &'a (Option<&'a str>, EventType)>,
         ) -> &mut Self {
@@ -776,7 +780,7 @@ mod tests {
             self
         }
 
-        pub fn with_destination_fallible(
+        pub fn add_test_destination_fallible(
             &mut self, id: &str, input_event_ty: EventType,
         ) -> Result<&mut Self, GraphError> {
             let builder = TestDestinationBuilder::with_input_type(input_event_ty);
@@ -785,12 +789,12 @@ mod tests {
         }
 
         #[track_caller]
-        pub fn with_destination(&mut self, id: &str, input_event_ty: EventType) -> &mut Self {
-            self.with_destination_fallible(id, input_event_ty)
+        pub fn add_test_destination(&mut self, id: &str, input_event_ty: EventType) -> &mut Self {
+            self.add_test_destination_fallible(id, input_event_ty)
                 .expect("should not fail to add destination")
         }
 
-        pub fn with_encoder_fallible(
+        pub fn add_test_encoder_fallible(
             &mut self, id: &str, input_event_ty: EventType, output_payload_ty: PayloadType,
         ) -> Result<&mut Self, GraphError> {
             let builder = TestEncoderBuilder::with_input_and_output_type(input_event_ty, output_payload_ty);
@@ -799,14 +803,14 @@ mod tests {
         }
 
         #[track_caller]
-        pub fn with_encoder(
+        pub fn add_test_encoder(
             &mut self, id: &str, input_event_ty: EventType, output_payload_ty: PayloadType,
         ) -> &mut Self {
-            self.with_encoder_fallible(id, input_event_ty, output_payload_ty)
+            self.add_test_encoder_fallible(id, input_event_ty, output_payload_ty)
                 .expect("should not fail to add encoder")
         }
 
-        pub fn with_forwarder_fallible(
+        pub fn add_test_forwarder_fallible(
             &mut self, id: &str, input_payload_ty: PayloadType,
         ) -> Result<&mut Self, GraphError> {
             let builder = TestForwarderBuilder::with_input_type(input_payload_ty);
@@ -815,24 +819,24 @@ mod tests {
         }
 
         #[track_caller]
-        pub fn with_forwarder(&mut self, id: &str, input_payload_ty: PayloadType) -> &mut Self {
-            self.with_forwarder_fallible(id, input_payload_ty)
+        pub fn add_test_forwarder(&mut self, id: &str, input_payload_ty: PayloadType) -> &mut Self {
+            self.add_test_forwarder_fallible(id, input_payload_ty)
                 .expect("should not fail to add forwarder")
         }
 
-        pub fn with_edge_fallible(&mut self, from: &str, to: &str) -> Result<&mut Self, GraphError> {
+        pub fn add_test_edge_fallible(&mut self, from: &str, to: &str) -> Result<&mut Self, GraphError> {
             self.add_edge(from, to)?;
             Ok(self)
         }
 
         #[track_caller]
-        pub fn with_edge(&mut self, from: &str, to: &str) -> &mut Self {
-            self.with_edge_fallible(from, to)
+        pub fn add_test_edge(&mut self, from: &str, to: &str) -> &mut Self {
+            self.add_test_edge_fallible(from, to)
                 .expect("should not fail to add graph edge")
         }
 
         #[track_caller]
-        pub fn with_multi_edge(&mut self, froms: &[&str], to: &str) -> &mut Self {
+        pub fn add_test_multi_edge(&mut self, froms: &[&str], to: &str) -> &mut Self {
             for from in froms {
                 self.add_edge(*from, to).expect("should not fail to add graph edge");
             }
@@ -874,15 +878,15 @@ mod tests {
         // Removing the only edge into a branch removes the whole branch, but leaves the rest of the graph intact.
         let mut graph = Graph::default();
         graph
-            .with_source("in", EventType::Metric)
-            .with_destination("primary", EventType::Metric)
-            .with_transform("gateway", EventType::Metric, EventType::Metric)
-            .with_encoder("encode", EventType::Metric, PayloadType::Raw)
-            .with_forwarder("forward", PayloadType::Raw)
-            .with_edge("in", "primary")
-            .with_edge("in", "gateway")
-            .with_edge("gateway", "encode")
-            .with_edge("encode", "forward");
+            .add_test_source("in", EventType::Metric)
+            .add_test_destination("primary", EventType::Metric)
+            .add_test_transform("gateway", EventType::Metric, EventType::Metric)
+            .add_test_encoder("encode", EventType::Metric, PayloadType::Raw)
+            .add_test_forwarder("forward", PayloadType::Raw)
+            .add_test_edge("in", "primary")
+            .add_test_edge("in", "gateway")
+            .add_test_edge("gateway", "encode")
+            .add_test_edge("encode", "forward");
 
         graph.remove_edge(&output_id("in"), &id("gateway"));
         let pruned = graph.prune_components_without_inputs([id("gateway")]);
@@ -900,11 +904,11 @@ mod tests {
         // A candidate that still has another inbound edge isn't removed.
         let mut graph = Graph::default();
         graph
-            .with_source("in1", EventType::Metric)
-            .with_source("in2", EventType::Metric)
-            .with_destination("out", EventType::Metric)
-            .with_edge("in1", "out")
-            .with_edge("in2", "out");
+            .add_test_source("in1", EventType::Metric)
+            .add_test_source("in2", EventType::Metric)
+            .add_test_destination("out", EventType::Metric)
+            .add_test_edge("in1", "out")
+            .add_test_edge("in2", "out");
 
         graph.remove_edge(&output_id("in1"), &id("out"));
         let pruned = graph.prune_components_without_inputs([id("out")]);
@@ -918,12 +922,12 @@ mod tests {
         // Components that were never connected aren't pruned, so validation still reports them.
         let mut graph = Graph::default();
         graph
-            .with_source("in", EventType::Metric)
-            .with_destination("out", EventType::Metric)
-            .with_destination("forgotten", EventType::Metric)
-            .with_destination("folded", EventType::Metric)
-            .with_edge("in", "out")
-            .with_edge("in", "folded");
+            .add_test_source("in", EventType::Metric)
+            .add_test_destination("out", EventType::Metric)
+            .add_test_destination("forgotten", EventType::Metric)
+            .add_test_destination("folded", EventType::Metric)
+            .add_test_edge("in", "out")
+            .add_test_edge("in", "folded");
 
         graph.remove_edge(&output_id("in"), &id("folded"));
         let pruned = graph.prune_components_without_inputs([id("folded")]);
@@ -936,9 +940,9 @@ mod tests {
     fn invalid_input_id() {
         let mut graph = Graph::default();
         let result = graph
-            .with_source("in_eventd", EventType::EventD)
-            .with_destination("out_eventd", EventType::EventD)
-            .with_edge_fallible("in log", "out_eventd")
+            .add_test_source("in_eventd", EventType::EventD)
+            .add_test_destination("out_eventd", EventType::EventD)
+            .add_test_edge_fallible("in log", "out_eventd")
             .map(|_| ()); // ditch mutable self ref to allow for equality check
 
         assert!(result.is_err());
@@ -949,18 +953,18 @@ mod tests {
     fn nonexistent_input_id() {
         let mut graph = Graph::default();
         let result = graph
-            .with_source("in_eventd", EventType::EventD)
-            .with_destination("out_eventd", EventType::EventD)
-            .with_edge_fallible("in_loog", "out_eventd")
+            .add_test_source("in_eventd", EventType::EventD)
+            .add_test_destination("out_eventd", EventType::EventD)
+            .add_test_edge_fallible("in_loog", "out_eventd")
             .map(|_| ()); // ditch mutable self ref to allow for equality check
 
         assert_eq!(result, Err(component_id_doesnt_exist("in_loog")));
 
         let mut graph = Graph::default();
         let result = graph
-            .with_source("in_all_but_logs", EventType::all_bits())
-            .with_destination("out_eventd", EventType::EventD)
-            .with_edge_fallible("in_all_but_logs.logs", "out_eventd")
+            .add_test_source("in_all_but_logs", EventType::all_bits())
+            .add_test_destination("out_eventd", EventType::EventD)
+            .add_test_edge_fallible("in_all_but_logs.logs", "out_eventd")
             .map(|_| ()); // ditch mutable self ref to allow for equality check
 
         assert_eq!(result, Err(output_id_doesnt_exist("in_all_but_logs.logs")));
@@ -970,17 +974,17 @@ mod tests {
     fn multiple_outputs() {
         let mut graph = Graph::default();
         graph
-            .with_source("in_eventd", EventType::EventD)
-            .with_transform_multiple_outputs(
+            .add_test_source("in_eventd", EventType::EventD)
+            .add_test_transform_multiple_outputs(
                 "eventd_to_eventd",
                 EventType::EventD,
                 &[(None, EventType::EventD), (Some("errors"), EventType::EventD)],
             )
-            .with_destination("out_eventd", EventType::EventD)
-            .with_destination("out_errored_eventd", EventType::EventD)
-            .with_edge("in_eventd", "eventd_to_eventd")
-            .with_edge("eventd_to_eventd", "out_eventd")
-            .with_edge("eventd_to_eventd.errors", "out_errored_eventd");
+            .add_test_destination("out_eventd", EventType::EventD)
+            .add_test_destination("out_errored_eventd", EventType::EventD)
+            .add_test_edge("in_eventd", "eventd_to_eventd")
+            .add_test_edge("eventd_to_eventd", "out_eventd")
+            .add_test_edge("eventd_to_eventd.errors", "out_errored_eventd");
 
         assert_eq!(Ok(()), graph.validate());
     }
@@ -989,15 +993,15 @@ mod tests {
     fn detect_cycles() {
         let mut graph = Graph::default();
         graph
-            .with_source("in", EventType::EventD)
-            .with_transform("one", EventType::EventD, EventType::EventD)
-            .with_transform("two", EventType::EventD, EventType::EventD)
-            .with_transform("three", EventType::EventD, EventType::EventD)
-            .with_destination("out", EventType::EventD)
-            .with_multi_edge(&["in", "three"], "one")
-            .with_edge("one", "two")
-            .with_edge("two", "three")
-            .with_edge("three", "out");
+            .add_test_source("in", EventType::EventD)
+            .add_test_transform("one", EventType::EventD, EventType::EventD)
+            .add_test_transform("two", EventType::EventD, EventType::EventD)
+            .add_test_transform("three", EventType::EventD, EventType::EventD)
+            .add_test_destination("out", EventType::EventD)
+            .add_test_multi_edge(&["in", "three"], "one")
+            .add_test_edge("one", "two")
+            .add_test_edge("two", "three")
+            .add_test_edge("three", "out");
 
         assert_eq!(
             Err(GraphError::Cycle {
@@ -1008,15 +1012,15 @@ mod tests {
 
         let mut graph = Graph::default();
         graph
-            .with_source("in", EventType::EventD)
-            .with_transform("one", EventType::EventD, EventType::EventD)
-            .with_transform("two", EventType::EventD, EventType::EventD)
-            .with_transform("three", EventType::EventD, EventType::EventD)
-            .with_destination("out", EventType::EventD)
-            .with_multi_edge(&["in", "three"], "one")
-            .with_edge("one", "two")
-            .with_edge("two", "three")
-            .with_edge("two", "out");
+            .add_test_source("in", EventType::EventD)
+            .add_test_transform("one", EventType::EventD, EventType::EventD)
+            .add_test_transform("two", EventType::EventD, EventType::EventD)
+            .add_test_transform("three", EventType::EventD, EventType::EventD)
+            .add_test_destination("out", EventType::EventD)
+            .add_test_multi_edge(&["in", "three"], "one")
+            .add_test_edge("one", "two")
+            .add_test_edge("two", "three")
+            .add_test_edge("two", "out");
 
         assert_eq!(
             Err(GraphError::Cycle {
@@ -1030,11 +1034,11 @@ mod tests {
     fn disconnected_components() {
         let mut graph = Graph::default();
         graph
-            .with_source("in", EventType::EventD)
-            .with_transform("one", EventType::EventD, EventType::EventD)
-            .with_transform("two", EventType::EventD, EventType::EventD)
-            .with_destination("out", EventType::EventD)
-            .with_edge("in", "out");
+            .add_test_source("in", EventType::EventD)
+            .add_test_transform("one", EventType::EventD, EventType::EventD)
+            .add_test_transform("two", EventType::EventD, EventType::EventD)
+            .add_test_destination("out", EventType::EventD)
+            .add_test_edge("in", "out");
 
         assert_eq!(
             Err(GraphError::DisconnectedComponents {
@@ -1048,15 +1052,15 @@ mod tests {
     fn diamond_edge_formation() {
         let mut graph = Graph::default();
         graph
-            .with_source("in", EventType::EventD)
-            .with_transform("one", EventType::EventD, EventType::EventD)
-            .with_transform("two", EventType::EventD, EventType::EventD)
-            .with_transform("three", EventType::EventD, EventType::EventD)
-            .with_destination("out", EventType::EventD)
-            .with_edge("in", "one")
-            .with_edge("in", "two")
-            .with_multi_edge(&["one", "two"], "three")
-            .with_edge("three", "out");
+            .add_test_source("in", EventType::EventD)
+            .add_test_transform("one", EventType::EventD, EventType::EventD)
+            .add_test_transform("two", EventType::EventD, EventType::EventD)
+            .add_test_transform("three", EventType::EventD, EventType::EventD)
+            .add_test_destination("out", EventType::EventD)
+            .add_test_edge("in", "one")
+            .add_test_edge("in", "two")
+            .add_test_multi_edge(&["one", "two"], "three")
+            .add_test_edge("three", "out");
 
         assert_eq!(Ok(()), graph.validate());
     }
@@ -1065,9 +1069,9 @@ mod tests {
     fn datatype_disjoint_types() {
         let mut graph = Graph::default();
         graph
-            .with_source("in", EventType::Metric)
-            .with_forwarder("out", PayloadType::Raw)
-            .with_edge("in", "out");
+            .add_test_source("in", EventType::Metric)
+            .add_test_forwarder("out", PayloadType::Raw)
+            .add_test_edge("in", "out");
 
         assert_eq!(
             Err(GraphError::DataTypeMismatch {
@@ -1084,9 +1088,9 @@ mod tests {
     fn datatype_disjoint_sets_event() {
         let mut graph = Graph::default();
         graph
-            .with_source("in", EventType::EventD)
-            .with_destination("out", EventType::Metric)
-            .with_edge("in", "out");
+            .add_test_source("in", EventType::EventD)
+            .add_test_destination("out", EventType::Metric)
+            .add_test_edge("in", "out");
 
         assert_eq!(
             Err(GraphError::DataTypeMismatch {
@@ -1103,11 +1107,11 @@ mod tests {
     fn datatype_disjoint_sets_payload() {
         let mut graph = Graph::default();
         graph
-            .with_source("in", EventType::EventD)
-            .with_encoder("eventd_to_payload", EventType::EventD, PayloadType::Raw)
-            .with_forwarder("out", PayloadType::Http)
-            .with_edge("in", "eventd_to_payload")
-            .with_edge("eventd_to_payload", "out");
+            .add_test_source("in", EventType::EventD)
+            .add_test_encoder("eventd_to_payload", EventType::EventD, PayloadType::Raw)
+            .add_test_forwarder("out", PayloadType::Http)
+            .add_test_edge("in", "eventd_to_payload")
+            .add_test_edge("eventd_to_payload", "out");
 
         assert_eq!(
             Err(GraphError::DataTypeMismatch {
@@ -1124,10 +1128,10 @@ mod tests {
     fn datatype_subset_into_superset() {
         let mut graph = Graph::default();
         graph
-            .with_source("in_eventd", EventType::EventD)
-            .with_source("in_metric", EventType::Metric)
-            .with_destination("out", EventType::all_bits())
-            .with_multi_edge(&["in_eventd", "in_metric"], "out");
+            .add_test_source("in_eventd", EventType::EventD)
+            .add_test_source("in_metric", EventType::Metric)
+            .add_test_destination("out", EventType::all_bits())
+            .add_test_multi_edge(&["in_eventd", "in_metric"], "out");
 
         assert_eq!(Ok(()), graph.validate());
     }
@@ -1136,15 +1140,15 @@ mod tests {
     fn datatype_superset_into_subset() {
         let mut graph = Graph::default();
         graph
-            .with_source("in", EventType::all_bits())
-            .with_transform("eventd_to_any", EventType::EventD, EventType::all_bits())
-            .with_transform("any_to_eventd", EventType::all_bits(), EventType::EventD)
-            .with_destination("out_eventd", EventType::EventD)
-            .with_destination("out_metric", EventType::Metric)
-            .with_edge("in", "eventd_to_any")
-            .with_edge("in", "any_to_eventd")
-            .with_multi_edge(&["in", "eventd_to_any", "any_to_eventd"], "out_eventd")
-            .with_multi_edge(&["in", "eventd_to_any"], "out_metric");
+            .add_test_source("in", EventType::all_bits())
+            .add_test_transform("eventd_to_any", EventType::EventD, EventType::all_bits())
+            .add_test_transform("any_to_eventd", EventType::all_bits(), EventType::EventD)
+            .add_test_destination("out_eventd", EventType::EventD)
+            .add_test_destination("out_metric", EventType::Metric)
+            .add_test_edge("in", "eventd_to_any")
+            .add_test_edge("in", "any_to_eventd")
+            .add_test_multi_edge(&["in", "eventd_to_any", "any_to_eventd"], "out_eventd")
+            .add_test_multi_edge(&["in", "eventd_to_any"], "out_metric");
 
         assert_eq!(Ok(()), graph.validate());
     }
@@ -1153,22 +1157,22 @@ mod tests {
     fn allows_both_directions_for_metrics() {
         let mut graph = Graph::default();
         graph
-            .with_source("in_eventd", EventType::EventD)
-            .with_source("in_metric", EventType::Metric)
-            .with_transform("eventd_to_eventd", EventType::EventD, EventType::EventD)
-            .with_transform("metric_to_metric", EventType::Metric, EventType::Metric)
-            .with_transform("any_to_any", EventType::all_bits(), EventType::all_bits())
-            .with_transform("any_to_eventd", EventType::all_bits(), EventType::EventD)
-            .with_transform("any_to_metric", EventType::all_bits(), EventType::Metric)
-            .with_destination("out_eventd", EventType::EventD)
-            .with_destination("out_metric", EventType::Metric)
-            .with_edge("in_eventd", "eventd_to_eventd")
-            .with_edge("in_metric", "metric_to_metric")
-            .with_multi_edge(&["eventd_to_eventd", "metric_to_metric"], "any_to_any")
-            .with_edge("any_to_any", "any_to_eventd")
-            .with_edge("any_to_any", "any_to_metric")
-            .with_edge("any_to_eventd", "out_eventd")
-            .with_edge("any_to_metric", "out_metric");
+            .add_test_source("in_eventd", EventType::EventD)
+            .add_test_source("in_metric", EventType::Metric)
+            .add_test_transform("eventd_to_eventd", EventType::EventD, EventType::EventD)
+            .add_test_transform("metric_to_metric", EventType::Metric, EventType::Metric)
+            .add_test_transform("any_to_any", EventType::all_bits(), EventType::all_bits())
+            .add_test_transform("any_to_eventd", EventType::all_bits(), EventType::EventD)
+            .add_test_transform("any_to_metric", EventType::all_bits(), EventType::Metric)
+            .add_test_destination("out_eventd", EventType::EventD)
+            .add_test_destination("out_metric", EventType::Metric)
+            .add_test_edge("in_eventd", "eventd_to_eventd")
+            .add_test_edge("in_metric", "metric_to_metric")
+            .add_test_multi_edge(&["eventd_to_eventd", "metric_to_metric"], "any_to_any")
+            .add_test_edge("any_to_any", "any_to_eventd")
+            .add_test_edge("any_to_any", "any_to_metric")
+            .add_test_edge("any_to_eventd", "out_eventd")
+            .add_test_edge("any_to_metric", "out_metric");
 
         assert_eq!(Ok(()), graph.validate());
     }
@@ -1177,9 +1181,9 @@ mod tests {
     fn basic_source_destination() {
         let mut graph = Graph::default();
         graph
-            .with_source("in_eventd", EventType::EventD)
-            .with_destination("out_eventd", EventType::EventD)
-            .with_edge("in_eventd", "out_eventd");
+            .add_test_source("in_eventd", EventType::EventD)
+            .add_test_destination("out_eventd", EventType::EventD)
+            .add_test_edge("in_eventd", "out_eventd");
 
         assert_eq!(Ok(()), graph.validate());
     }
@@ -1188,11 +1192,11 @@ mod tests {
     fn basic_source_transform_destination() {
         let mut graph = Graph::default();
         graph
-            .with_source("in_eventd", EventType::EventD)
-            .with_transform("eventd_to_eventd", EventType::EventD, EventType::EventD)
-            .with_destination("out_eventd", EventType::EventD)
-            .with_edge("in_eventd", "eventd_to_eventd")
-            .with_edge("eventd_to_eventd", "out_eventd");
+            .add_test_source("in_eventd", EventType::EventD)
+            .add_test_transform("eventd_to_eventd", EventType::EventD, EventType::EventD)
+            .add_test_destination("out_eventd", EventType::EventD)
+            .add_test_edge("in_eventd", "eventd_to_eventd")
+            .add_test_edge("eventd_to_eventd", "out_eventd");
 
         assert_eq!(Ok(()), graph.validate());
     }
@@ -1201,11 +1205,11 @@ mod tests {
     fn basic_source_encoder_forwarder() {
         let mut graph = Graph::default();
         graph
-            .with_source("in_eventd", EventType::EventD)
-            .with_encoder("eventd_to_payload", EventType::EventD, PayloadType::Http)
-            .with_forwarder("out_http", PayloadType::Http)
-            .with_edge("in_eventd", "eventd_to_payload")
-            .with_edge("eventd_to_payload", "out_http");
+            .add_test_source("in_eventd", EventType::EventD)
+            .add_test_encoder("eventd_to_payload", EventType::EventD, PayloadType::Http)
+            .add_test_forwarder("out_http", PayloadType::Http)
+            .add_test_edge("in_eventd", "eventd_to_payload")
+            .add_test_edge("eventd_to_payload", "out_http");
 
         assert_eq!(Ok(()), graph.validate());
     }
@@ -1214,15 +1218,15 @@ mod tests {
     fn basic_source_fanout_destination_encoder_forwarder() {
         let mut graph = Graph::default();
         graph
-            .with_source("in_eventd", EventType::EventD)
-            .with_transform("eventd_to_eventd", EventType::EventD, EventType::EventD)
-            .with_destination("out_eventd", EventType::EventD)
-            .with_encoder("eventd_to_http_payload", EventType::EventD, PayloadType::Http)
-            .with_forwarder("out_http", PayloadType::Http)
-            .with_edge("in_eventd", "eventd_to_eventd")
-            .with_edge("eventd_to_eventd", "out_eventd")
-            .with_edge("eventd_to_eventd", "eventd_to_http_payload")
-            .with_edge("eventd_to_http_payload", "out_http");
+            .add_test_source("in_eventd", EventType::EventD)
+            .add_test_transform("eventd_to_eventd", EventType::EventD, EventType::EventD)
+            .add_test_destination("out_eventd", EventType::EventD)
+            .add_test_encoder("eventd_to_http_payload", EventType::EventD, PayloadType::Http)
+            .add_test_forwarder("out_http", PayloadType::Http)
+            .add_test_edge("in_eventd", "eventd_to_eventd")
+            .add_test_edge("eventd_to_eventd", "out_eventd")
+            .add_test_edge("eventd_to_eventd", "eventd_to_http_payload")
+            .add_test_edge("eventd_to_http_payload", "out_http");
 
         assert_eq!(Ok(()), graph.validate());
     }
@@ -1232,22 +1236,22 @@ mod tests {
         let mut graph = Graph::default();
 
         // Create a source with default output (connected)
-        graph.with_source("source1", EventType::EventD);
+        graph.add_test_source("source1", EventType::EventD);
 
         // Create a transform with multiple outputs - one connected, one not connected
-        graph.with_transform_multiple_outputs(
+        graph.add_test_transform_multiple_outputs(
             "transform1",
             EventType::EventD,
             &[(None, EventType::EventD), (Some("errors"), EventType::EventD)],
         );
 
         // Create destinations
-        graph.with_destination("dest1", EventType::EventD);
+        graph.add_test_destination("dest1", EventType::EventD);
 
         // Add edges - note that transform1.errors is NOT connected to anything
-        graph.with_edge("source1", "transform1");
-        graph.with_edge("transform1", "dest1");
-        // Intentionally NOT adding: graph.with_edge("transform1.errors", "dest1");
+        graph.add_test_edge("source1", "transform1");
+        graph.add_test_edge("transform1", "dest1");
+        // Intentionally NOT adding: graph.add_test_edge("transform1.errors", "dest1");
 
         let outbound_edges = graph.get_outbound_directed_edges();
 
@@ -1299,11 +1303,11 @@ mod tests {
         // This is the basic pattern where Relay + Decoder emulates a Source
         let mut graph = Graph::default();
         graph
-            .with_relay("relay_in", PayloadType::Raw)
-            .with_decoder("decoder", PayloadType::Raw, EventType::EventD)
-            .with_destination("out", EventType::EventD)
-            .with_edge("relay_in", "decoder")
-            .with_edge("decoder", "out");
+            .add_test_relay("relay_in", PayloadType::Raw)
+            .add_test_decoder("decoder", PayloadType::Raw, EventType::EventD)
+            .add_test_destination("out", EventType::EventD)
+            .add_test_edge("relay_in", "decoder")
+            .add_test_edge("decoder", "out");
 
         assert_eq!(Ok(()), graph.validate());
     }
@@ -1314,13 +1318,13 @@ mod tests {
         // Validates that Decoder output flows correctly through transforms
         let mut graph = Graph::default();
         graph
-            .with_relay("relay_in", PayloadType::Raw)
-            .with_decoder("decoder", PayloadType::Raw, EventType::EventD)
-            .with_transform("transform", EventType::EventD, EventType::EventD)
-            .with_destination("out", EventType::EventD)
-            .with_edge("relay_in", "decoder")
-            .with_edge("decoder", "transform")
-            .with_edge("transform", "out");
+            .add_test_relay("relay_in", PayloadType::Raw)
+            .add_test_decoder("decoder", PayloadType::Raw, EventType::EventD)
+            .add_test_transform("transform", EventType::EventD, EventType::EventD)
+            .add_test_destination("out", EventType::EventD)
+            .add_test_edge("relay_in", "decoder")
+            .add_test_edge("decoder", "transform")
+            .add_test_edge("transform", "out");
 
         assert_eq!(Ok(()), graph.validate());
     }
@@ -1331,15 +1335,15 @@ mod tests {
         // Validates fanout from Decoder output
         let mut graph = Graph::default();
         graph
-            .with_relay("relay_in", PayloadType::Raw)
-            .with_decoder("decoder", PayloadType::Raw, EventType::EventD)
-            .with_destination("out_eventd", EventType::EventD)
-            .with_encoder("encoder", EventType::EventD, PayloadType::Http)
-            .with_forwarder("out_http", PayloadType::Http)
-            .with_edge("relay_in", "decoder")
-            .with_edge("decoder", "out_eventd")
-            .with_edge("decoder", "encoder")
-            .with_edge("encoder", "out_http");
+            .add_test_relay("relay_in", PayloadType::Raw)
+            .add_test_decoder("decoder", PayloadType::Raw, EventType::EventD)
+            .add_test_destination("out_eventd", EventType::EventD)
+            .add_test_encoder("encoder", EventType::EventD, PayloadType::Http)
+            .add_test_forwarder("out_http", PayloadType::Http)
+            .add_test_edge("relay_in", "decoder")
+            .add_test_edge("decoder", "out_eventd")
+            .add_test_edge("decoder", "encoder")
+            .add_test_edge("encoder", "out_http");
 
         assert_eq!(Ok(()), graph.validate());
     }
@@ -1350,9 +1354,9 @@ mod tests {
         // Validates that Relay can't connect directly to event-consuming components
         let mut graph = Graph::default();
         graph
-            .with_relay("relay_in", PayloadType::Raw)
-            .with_destination("out", EventType::EventD)
-            .with_edge("relay_in", "out");
+            .add_test_relay("relay_in", PayloadType::Raw)
+            .add_test_destination("out", EventType::EventD)
+            .add_test_edge("relay_in", "out");
 
         assert_eq!(
             Err(GraphError::DataTypeMismatch {
@@ -1371,11 +1375,11 @@ mod tests {
         // Validates payload type compatibility check between Relay and Decoder
         let mut graph = Graph::default();
         graph
-            .with_relay("relay_in", PayloadType::Raw)
-            .with_decoder("decoder", PayloadType::Http, EventType::EventD)
-            .with_destination("out", EventType::EventD)
-            .with_edge("relay_in", "decoder")
-            .with_edge("decoder", "out");
+            .add_test_relay("relay_in", PayloadType::Raw)
+            .add_test_decoder("decoder", PayloadType::Http, EventType::EventD)
+            .add_test_destination("out", EventType::EventD)
+            .add_test_edge("relay_in", "decoder")
+            .add_test_edge("decoder", "out");
 
         assert_eq!(
             Err(GraphError::DataTypeMismatch {
@@ -1396,20 +1400,20 @@ mod tests {
         // A destination used as an edge source is rejected.
         let mut graph = Graph::default();
         let result = graph
-            .with_source("in", EventType::EventD)
-            .with_destination("out", EventType::EventD)
-            .with_destination("out_downstream", EventType::EventD)
-            .with_edge_fallible("out", "out_downstream")
+            .add_test_source("in", EventType::EventD)
+            .add_test_destination("out", EventType::EventD)
+            .add_test_destination("out_downstream", EventType::EventD)
+            .add_test_edge_fallible("out", "out_downstream")
             .map(|_| ());
         assert_eq!(result, Err(output_id_doesnt_exist("out")));
 
         // A forwarder used as an edge source is rejected the same way.
         let mut graph = Graph::default();
         let result = graph
-            .with_relay("relay_in", PayloadType::Raw)
-            .with_forwarder("fwd", PayloadType::Raw)
-            .with_forwarder("fwd_downstream", PayloadType::Raw)
-            .with_edge_fallible("fwd", "fwd_downstream")
+            .add_test_relay("relay_in", PayloadType::Raw)
+            .add_test_forwarder("fwd", PayloadType::Raw)
+            .add_test_forwarder("fwd_downstream", PayloadType::Raw)
+            .add_test_edge_fallible("fwd", "fwd_downstream")
             .map(|_| ());
         assert_eq!(result, Err(output_id_doesnt_exist("fwd")));
     }
@@ -1420,12 +1424,12 @@ mod tests {
         // Should fail with NonexistentComponentOutputId error
         let mut graph = Graph::default();
         graph
-            .with_relay("relay_in", PayloadType::Raw)
-            .with_decoder("decoder", PayloadType::Raw, EventType::EventD)
-            .with_destination("out", EventType::EventD)
-            .with_edge("relay_in", "decoder");
+            .add_test_relay("relay_in", PayloadType::Raw)
+            .add_test_decoder("decoder", PayloadType::Raw, EventType::EventD)
+            .add_test_destination("out", EventType::EventD)
+            .add_test_edge("relay_in", "decoder");
 
-        let result = graph.with_edge_fallible("decoder.errors", "out").map(|_| ());
+        let result = graph.add_test_edge_fallible("decoder.errors", "out").map(|_| ());
 
         assert_eq!(result, Err(output_id_doesnt_exist("decoder.errors")));
     }
@@ -1436,18 +1440,18 @@ mod tests {
         // Validates named output handling for Relays
         let mut graph = Graph::default();
         graph
-            .with_relay_multiple_outputs(
+            .add_test_relay_multiple_outputs(
                 "relay_in",
                 &[(None, PayloadType::Raw), (Some("http"), PayloadType::Http)],
             )
-            .with_decoder("decoder_raw", PayloadType::Raw, EventType::EventD)
-            .with_decoder("decoder_http", PayloadType::Http, EventType::EventD)
-            .with_destination("out_raw", EventType::EventD)
-            .with_destination("out_http", EventType::EventD)
-            .with_edge("relay_in", "decoder_raw")
-            .with_edge("relay_in.http", "decoder_http")
-            .with_edge("decoder_raw", "out_raw")
-            .with_edge("decoder_http", "out_http");
+            .add_test_decoder("decoder_raw", PayloadType::Raw, EventType::EventD)
+            .add_test_decoder("decoder_http", PayloadType::Http, EventType::EventD)
+            .add_test_destination("out_raw", EventType::EventD)
+            .add_test_destination("out_http", EventType::EventD)
+            .add_test_edge("relay_in", "decoder_raw")
+            .add_test_edge("relay_in.http", "decoder_http")
+            .add_test_edge("decoder_raw", "out_raw")
+            .add_test_edge("decoder_http", "out_http");
 
         assert_eq!(Ok(()), graph.validate());
     }
@@ -1457,11 +1461,11 @@ mod tests {
         // Verify that get_outbound_directed_edges() correctly includes Relay outputs and Decoder default output
         let mut graph = Graph::default();
         graph
-            .with_relay_multiple_outputs("relay1", &[(None, PayloadType::Raw), (Some("alt"), PayloadType::Http)])
-            .with_decoder("decoder1", PayloadType::Raw, EventType::EventD)
-            .with_destination("dest1", EventType::EventD)
-            .with_edge("relay1", "decoder1")
-            .with_edge("decoder1", "dest1");
+            .add_test_relay_multiple_outputs("relay1", &[(None, PayloadType::Raw), (Some("alt"), PayloadType::Http)])
+            .add_test_decoder("decoder1", PayloadType::Raw, EventType::EventD)
+            .add_test_destination("dest1", EventType::EventD)
+            .add_test_edge("relay1", "decoder1")
+            .add_test_edge("decoder1", "dest1");
         // Note: relay1.alt is intentionally not connected
 
         let outbound_edges = graph.get_outbound_directed_edges();

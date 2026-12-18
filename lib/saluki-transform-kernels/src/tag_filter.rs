@@ -237,7 +237,7 @@ impl MatchingFilters<'_> {
         let total_removed = tag_set_view.finish();
 
         if !tag_replacements.is_empty() || !origin_tag_replacements.is_empty() {
-            metric.context_mut().with_tag_sets_mut(|tags, origin_tags| {
+            metric.context_mut().mutate_tag_sets(|tags, origin_tags| {
                 for replacement in tag_replacements {
                     tags.insert_tag(replacement);
                 }

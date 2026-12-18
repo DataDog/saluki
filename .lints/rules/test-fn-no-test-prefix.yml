@@ -1,0 +1,22 @@
+id: test-fn-no-test-prefix
+language: Rust
+severity: error
+message: "A test name is a bare, descriptive sentence, without a `test_` prefix."
+note: |
+  Write `fn metric_host_tag_disambiguates_contexts()`, not `fn test_metric_host_tag()`.
+ignores: ["lib/prost/**", "lib/byteorder/**"]
+rule:
+  kind: identifier
+  regex: '^test_'
+  inside:
+    field: name
+    kind: function_item
+    follows:
+      kind: attribute_item
+      regex: '^#\[(\w+::)*test\b'
+      stopBy:
+        not:
+          any:
+            - kind: attribute_item
+            - kind: line_comment
+            - kind: block_comment

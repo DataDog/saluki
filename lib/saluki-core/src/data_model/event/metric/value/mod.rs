@@ -100,11 +100,12 @@ impl<T, const N: usize> TimestampedValues<T, N> {
         Some(Self::from(new_values))
     }
 
-    fn set_timestamp(&mut self, timestamp: u64) {
+    fn set_timestamp(&mut self, timestamp: u64) -> &mut Self {
         let timestamp = NonZeroU64::new(timestamp);
         for value in &mut self.values {
             value.timestamp = timestamp;
         }
+        self
     }
 
     fn collapse_non_timestamped<F>(&mut self, timestamp: u64, merge: F)
@@ -366,15 +367,22 @@ impl MetricValues {
     ///
     /// This overrides all existing timestamps whether they're set or not. If `timestamp` is zero, all existing
     /// timestamps will be cleared.
-    pub fn set_timestamp(&mut self, timestamp: u64) {
+    pub fn set_timestamp(&mut self, timestamp: u64) -> &mut Self {
         match self {
             Self::Counter(points) | Self::Gauge(points) | Self::Rate(points, _) => {
-                points.inner_mut().set_timestamp(timestamp)
+                points.inner_mut().set_timestamp(timestamp);
             }
-            Self::Set(points) => points.inner_mut().set_timestamp(timestamp),
-            Self::Histogram(points) => points.inner_mut().set_timestamp(timestamp),
-            Self::Distribution(points) => points.inner_mut().set_timestamp(timestamp),
+            Self::Set(points) => {
+                points.inner_mut().set_timestamp(timestamp);
+            }
+            Self::Histogram(points) => {
+                points.inner_mut().set_timestamp(timestamp);
+            }
+            Self::Distribution(points) => {
+                points.inner_mut().set_timestamp(timestamp);
+            }
         }
+        self
     }
 
     /// Splits all timestamped values into a new `MetricValues`, leaving the remaining values in `self`.

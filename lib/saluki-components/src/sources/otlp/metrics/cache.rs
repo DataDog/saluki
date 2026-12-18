@@ -369,7 +369,7 @@ mod tests {
                 value: Some(Value::StringValue("prod".to_string())),
             }),
         };
-        let repeated = resource.with_attribute_map(&[attribute], None);
+        let repeated = resource.clone().with_attribute_map(&[attribute], None);
 
         assert_ne!(cache_key(&resource), cache_key(&repeated));
     }

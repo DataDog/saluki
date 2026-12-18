@@ -51,6 +51,8 @@ impl<const N: usize> AncillaryData<N> {
     /// # Panics
     ///
     /// If `new_len` is greater than the length of the buffer itself, this function will panic.
+    // Matches `Vec::set_len`.
+    // ast-grep-ignore: setter-returns-mut-self
     pub unsafe fn set_len(&mut self, new_len: usize) {
         if new_len > self.buf.len() {
             panic!("new length exceeds buffer length");

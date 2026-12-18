@@ -216,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn test_priority_sample() {
+    fn priority_sample() {
         let test_cases = [
             (PRIORITY_USER_DROP, false), // user drop
             (PRIORITY_AUTO_DROP, false), // auto drop
@@ -315,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn test_priority_sampler_tps_feedback_loop() {
+    fn priority_sampler_tps_feedback_loop() {
         struct TestCase {
             target_tps: f64,
             generated_tps: f64,

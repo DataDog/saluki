@@ -215,8 +215,9 @@ impl EventD {
     /// Set the timestamp.
     ///
     /// Represented as a Unix timestamp, or the number of seconds since the Unix epoch.
-    pub fn set_timestamp(&mut self, timestamp: impl Into<Option<u64>>) {
+    pub fn set_timestamp(&mut self, timestamp: impl Into<Option<u64>>) -> &mut Self {
         self.timestamp = timestamp.into().and_then(NonZeroU64::new);
+        self
     }
 
     /// Set the hostname where the event originated from.
@@ -232,8 +233,9 @@ impl EventD {
     /// Set the hostname where the event originated from.
     ///
     /// `None` clears the hostname. `Some("")` sets an explicitly empty hostname, which is distinct from no hostname.
-    pub fn set_hostname(&mut self, hostname: impl Into<Option<MetaString>>) {
+    pub fn set_hostname(&mut self, hostname: impl Into<Option<MetaString>>) -> &mut Self {
         self.hostname = hostname.into();
+        self
     }
 
     /// Set the aggregation key of the event.
@@ -252,11 +254,12 @@ impl EventD {
     /// Set the hostname where the event originated from.
     ///
     /// Aggregation key is use to group events together in the event stream.
-    pub fn set_aggregation_key(&mut self, aggregation_key: impl Into<Option<MetaString>>) {
+    pub fn set_aggregation_key(&mut self, aggregation_key: impl Into<Option<MetaString>>) -> &mut Self {
         self.aggregation_key = match aggregation_key.into() {
             Some(s) => s,
             None => MetaString::empty(),
         };
+        self
     }
 
     /// Set the priority of the event.
@@ -268,8 +271,9 @@ impl EventD {
     }
 
     /// Set the priority of the event.
-    pub fn set_priority(&mut self, priority: impl Into<Option<Priority>>) {
+    pub fn set_priority(&mut self, priority: impl Into<Option<Priority>>) -> &mut Self {
         self.priority = priority.into();
+        self
     }
 
     /// Set the source type name of the event.
@@ -284,11 +288,12 @@ impl EventD {
     }
 
     /// Set the source type name of the event.
-    pub fn set_source_type_name(&mut self, source_type_name: impl Into<Option<MetaString>>) {
+    pub fn set_source_type_name(&mut self, source_type_name: impl Into<Option<MetaString>>) -> &mut Self {
         self.source_type_name = match source_type_name.into() {
             Some(s) => s,
             None => MetaString::empty(),
         };
+        self
     }
 
     /// Set the alert type of the event.
@@ -300,8 +305,9 @@ impl EventD {
     }
 
     /// Set the alert type name of the event.
-    pub fn set_alert_type(&mut self, alert_type: impl Into<Option<AlertType>>) {
+    pub fn set_alert_type(&mut self, alert_type: impl Into<Option<AlertType>>) -> &mut Self {
         self.alert_type = alert_type.into();
+        self
     }
 
     /// Set the tags of the event.
@@ -313,8 +319,9 @@ impl EventD {
     }
 
     /// Set the tags of the event.
-    pub fn set_tags(&mut self, tags: impl Into<Option<TagSet>>) {
+    pub fn set_tags(&mut self, tags: impl Into<Option<TagSet>>) -> &mut Self {
         self.tags = tags.into().unwrap_or_default();
+        self
     }
 
     /// Set the origin tags of the event.

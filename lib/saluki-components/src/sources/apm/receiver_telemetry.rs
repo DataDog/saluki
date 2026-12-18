@@ -394,7 +394,7 @@ impl ReceiverTelemetry {
         if self.histogram.copy_to_distribution() {
             let name = format!("{}{}", self.histogram.copy_to_distribution_prefix(), context.name());
             events.push(Event::Metric(Metric::from_parts(
-                context.with_name(name),
+                context.clone().with_name(name),
                 MetricValues::distribution((timestamp, sketch.clone())),
                 MetricMetadata::default(),
             )));
@@ -409,7 +409,7 @@ impl ReceiverTelemetry {
             };
             let name = format!("{}.{}", context.name(), statistic.suffix());
             events.push(Event::Metric(Metric::from_parts(
-                context.with_name(name),
+                context.clone().with_name(name),
                 values,
                 MetricMetadata::default(),
             )));

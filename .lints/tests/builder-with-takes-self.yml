@@ -1,0 +1,13 @@
+id: builder-with-takes-self
+valid:
+  - 'impl Builder { fn with_limit(mut self, limit: usize) -> Self { self.limit = limit; self } }'
+  - 'impl Builder { fn with_limit(limit: usize) -> Self { Self { limit } } }'
+  - 'impl<F> Wrap for F { fn with_context(self, ctx: Ctx) -> Context<Self> { Context(self, ctx) } }'
+  - 'impl Wrap for Builder { fn with_limit(&mut self, limit: usize) -> &mut Self { self } }'
+  - 'impl Builder { fn set_limit(&mut self, limit: usize) -> &mut Self { self } }'
+invalid:
+  - 'impl Builder { fn with_limit(&mut self, limit: usize) -> &mut Self { self } }'
+  - 'impl Builder { fn with_limit(&self, limit: usize) -> Self { self.clone() } }'
+  - 'impl Store { fn with_snapshot<F: FnOnce(&Snapshot)>(&self, f: F) { f(&self.snapshot) } }'
+  - "impl<'a> Builder<'a> { fn with_limit(&'a mut self, limit: usize) -> &'a mut Self { self } }"
+  - 'trait Wrap { fn with_limit(&mut self, limit: usize) -> &mut Self; }'

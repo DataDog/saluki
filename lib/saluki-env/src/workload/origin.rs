@@ -216,7 +216,7 @@ impl OriginResolver {
     fn refresh_external_data(
         &self, origin_key: u64, cached: ResolvedOrigin, raw_ed: &RawExternalData<'_>,
     ) -> ResolvedOrigin {
-        let refreshed = self.ed_resolver.with_resolved(raw_ed, |latest| {
+        let refreshed = self.ed_resolver.read_resolved(raw_ed, |latest| {
             (latest != cached.resolved_external_data())
                 .then(|| cached.clone().with_resolved_external_data(latest.cloned()))
         });

@@ -127,17 +127,18 @@ impl TagStore {
         self.remove_entity_alias(entity_id);
     }
 
-    fn set_entity_tags(&mut self, entity_id: EntityId, tags: TagSet, cardinality: OriginTagCardinality) {
+    fn set_entity_tags(&mut self, entity_id: EntityId, tags: TagSet, cardinality: OriginTagCardinality) -> &mut Self {
         if !self.track_entity(&entity_id) {
             trace!(
                 entity_limit = self.entity_limit(),
                 %entity_id,
                 "Entity limit reached, not setting tags for entity."
             );
-            return;
+            return self;
         }
 
         self.entity_tags.set_entity_tags(entity_id, tags, cardinality);
+        self
     }
 
     fn add_entity_alias(&mut self, source_entity_id: EntityId, target_entity_id: EntityId) {
@@ -194,7 +195,7 @@ impl MetadataStore for TagStore {
                 }
                 MetadataAction::SetTags { cardinality, tags } => {
                     self.telemetry.ops_set_tags_total().increment(1);
-                    self.set_entity_tags(entity_id.clone(), tags, cardinality)
+                    self.set_entity_tags(entity_id.clone(), tags, cardinality);
                 }
                 // We don't care about External Data.
                 MetadataAction::AttachExternalData { .. } => {}

@@ -46,8 +46,9 @@ impl MetricMetadata {
     ///
     /// Indicates the source of the metric, such as the product or service that emitted it, or the source component
     /// itself that emitted it.
-    pub fn set_source_type(&mut self, source_type: impl Into<Option<Arc<str>>>) {
+    pub fn set_source_type(&mut self, source_type: impl Into<Option<Arc<str>>>) -> &mut Self {
         self.origin = source_type.into().map(MetricOrigin::SourceType);
+        self
     }
 
     /// Set the metric origin to the given origin.
@@ -65,8 +66,9 @@ impl MetricMetadata {
     ///
     /// Indicates the source of the metric, such as the product or service that emitted it, or the source component
     /// itself that emitted it.
-    pub fn set_origin(&mut self, origin: impl Into<Option<MetricOrigin>>) {
+    pub fn set_origin(&mut self, origin: impl Into<Option<MetricOrigin>>) -> &mut Self {
         self.origin = origin.into();
+        self
     }
 
     /// Returns the unit of the metric values, if set.
@@ -87,8 +89,9 @@ impl MetricMetadata {
     }
 
     /// Set the unit of the metric values.
-    pub fn set_unit(&mut self, unit: impl Into<MetaString>) {
+    pub fn set_unit(&mut self, unit: impl Into<MetaString>) -> &mut Self {
         self.unit = unit.into();
+        self
     }
 }
 

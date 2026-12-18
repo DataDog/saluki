@@ -282,7 +282,7 @@ impl DataspaceRegistry {
     /// [`DataspaceRegistry::try_current`][Self::try_current], which can be difficult to achieve otherwise without fully
     /// executing code under supervision.
     #[cfg(any(test, feature = "test-util"))]
-    pub fn with_current<F, R>(&self, f: F) -> R
+    pub fn run_as_current<F, R>(&self, f: F) -> R
     where
         F: FnOnce() -> R,
     {

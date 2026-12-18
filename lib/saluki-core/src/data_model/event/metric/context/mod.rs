@@ -98,10 +98,10 @@ impl Context {
         }
     }
 
-    /// Clones this context, and uses the given name for the cloned context.
+    /// Returns this context with the given name.
     ///
-    /// The host and both tag sets of this context are preserved. The clone is a new allocation with a new key.
-    pub fn with_name<S: Into<MetaString>>(&self, name: S) -> Self {
+    /// The host and both tag sets of this context are preserved. The result is a new allocation with a new key.
+    pub fn with_name<S: Into<MetaString>>(self, name: S) -> Self {
         let name = name.into();
         self.derive(
             &name,
@@ -113,17 +113,18 @@ impl Context {
         )
     }
 
-    /// Clones this context, and uses the given tags for the cloned context.
+    /// Returns this context with the given tags.
     ///
-    /// The name, host and origin tags are preserved. The clone is a new allocation with a new key.
-    pub fn with_tags(&self, tags: impl Into<TagSet>) -> Self {
-        self.with_tags_and_origin_tags(tags, self.origin_tags().clone())
+    /// The name, host and origin tags are preserved. The result is a new allocation with a new key.
+    pub fn with_tags(self, tags: impl Into<TagSet>) -> Self {
+        let origin_tags = self.origin_tags().clone();
+        self.with_tags_and_origin_tags(tags, origin_tags)
     }
 
-    /// Clones this context, and uses the given origin tags for the cloned context.
+    /// Returns this context with the given origin tags.
     ///
-    /// The name, host and instrumented tags are preserved. The clone is a new allocation with a new key.
-    pub fn with_origin_tags(&self, origin_tags: impl Into<TagSet>) -> Self {
+    /// The name, host and instrumented tags are preserved. The result is a new allocation with a new key.
+    pub fn with_origin_tags(self, origin_tags: impl Into<TagSet>) -> Self {
         self.derive(
             self.name(),
             self.host(),
@@ -134,11 +135,11 @@ impl Context {
         )
     }
 
-    /// Clones this context, replacing both instrumented tags and origin tags in one allocation.
+    /// Returns this context with new instrumented tags and origin tags, in one allocation.
     ///
     /// Use this method instead of separate `with_tags` and `with_origin_tags` calls when you replace both tag sets.
     /// It builds one new allocation and computes one key, instead of two of each.
-    pub fn with_tags_and_origin_tags(&self, tags: impl Into<TagSet>, origin_tags: impl Into<TagSet>) -> Self {
+    pub fn with_tags_and_origin_tags(self, tags: impl Into<TagSet>, origin_tags: impl Into<TagSet>) -> Self {
         let tags = tags.into();
         self.derive(
             self.name(),
@@ -165,8 +166,8 @@ impl Context {
         self.inner.host()
     }
 
-    /// Clones this context, and uses the given host for the cloned context.
-    pub fn with_host<S: Into<Option<MetaString>>>(&self, host: S) -> Self {
+    /// Returns this context with the given host.
+    pub fn with_host<S: Into<Option<MetaString>>>(self, host: S) -> Self {
         let host = host.into();
         self.derive(
             self.name(),
@@ -194,7 +195,7 @@ impl Context {
     /// computes a new context key, even if the closure changed nothing. Other holders of this context keep the old
     /// allocation, so the mutation does not affect them.
     pub fn mutate_tags(&mut self, f: impl FnOnce(&mut TagSet)) {
-        self.with_tag_sets_mut(|tags, _| f(tags));
+        self.mutate_tag_sets(|tags, _| f(tags));
     }
 
     /// Mutates the origin tags of this context via a closure.
@@ -220,7 +221,7 @@ impl Context {
     /// The closure gets owned copies of both tag sets. After the closure returns, this method builds one new
     /// allocation and computes the context key once, even if the closure changed nothing. Other holders of this
     /// context keep the old allocation, so the mutation does not affect them.
-    pub fn with_tag_sets_mut(&mut self, f: impl FnOnce(&mut TagSet, &mut TagSet)) {
+    pub fn mutate_tag_sets(&mut self, f: impl FnOnce(&mut TagSet, &mut TagSet)) {
         let mut tags = self.tags().to_mutable();
         let mut origin = self.origin_tags().clone();
         f(&mut tags, &mut origin);
@@ -653,7 +654,7 @@ mod tests {
     fn reports_inline_allocation_and_shared_origin_size() {
         let context = Context::from_static_parts("metric", &["env:prod", "region:us"]);
         let origin: TagSet = tag_set(&["origin:a"]).into_shared().into();
-        let enriched = context.with_origin_tags(origin.clone());
+        let enriched = context.clone().with_origin_tags(origin.clone());
         assert_eq!(context.size_of(), 96);
         assert_eq!(enriched.size_of(), 96 + size_of::<TagSet>() + origin.size_of());
         assert!(std::ptr::eq(
@@ -835,21 +836,21 @@ mod tests {
     fn host_is_preserved_when_context_is_copied_with_new_parts() {
         let base = context_with_host("metric", "host-a", &["env:prod"], &["origin:a"]);
 
-        let renamed = base.with_name("renamed");
+        let renamed = base.clone().with_name("renamed");
         assert_eq!(
             renamed,
             context_with_host("renamed", "host-a", &["env:prod"], &["origin:a"])
         );
         assert_ne!(renamed, context_with_origin("renamed", &["env:prod"], &["origin:a"]));
 
-        let retagged = base.with_tags(tag_set(&["service:web"]));
+        let retagged = base.clone().with_tags(tag_set(&["service:web"]));
         assert_eq!(
             retagged,
             context_with_host("metric", "host-a", &["service:web"], &["origin:a"])
         );
         assert_ne!(retagged, context_with_origin("metric", &["service:web"], &["origin:a"]));
 
-        let reorigined = base.with_origin_tags(tag_set(&["origin:b"]));
+        let reorigined = base.clone().with_origin_tags(tag_set(&["origin:b"]));
         assert_eq!(
             reorigined,
             context_with_host("metric", "host-a", &["env:prod"], &["origin:b"])
@@ -1228,13 +1229,13 @@ mod tests {
     }
 
     #[test]
-    fn with_tag_sets_mut_mutates_both_and_recomputes_key() {
-        // `with_tag_sets_mut` mutates both tag sets and recomputes the context key a single time
+    fn mutate_tag_sets_mutates_both_and_recomputes_key() {
+        // `mutate_tag_sets` mutates both tag sets and recomputes the context key a single time
         // for the combined change. The observable guarantee is that the result matches a context
         // built from scratch with the combined tags, and matches applying the same two mutations
         // via separate `with_tags`/`with_origin_tags` calls (which would each rehash).
         let mut combined = context_with_origin("metric", &["env:prod"], &["origin:a"]);
-        combined.with_tag_sets_mut(|tags, origin_tags| {
+        combined.mutate_tag_sets(|tags, origin_tags| {
             tags.insert_tag(Tag::from("service:web"));
             origin_tags.insert_tag(Tag::from("origin:b"));
         });

@@ -151,8 +151,9 @@ impl<'a> RawOrigin<'a> {
     /// Sets the process ID of the sender.
     ///
     /// Must be a non-zero value. If the value is zero, it's silently ignored.
-    pub fn set_process_id(&mut self, process_id: u32) {
+    pub fn set_process_id(&mut self, process_id: u32) -> &mut Self {
         self.process_id = NonZeroU32::new(process_id);
+        self
     }
 
     /// Returns the process ID of the sender.
@@ -163,13 +164,15 @@ impl<'a> RawOrigin<'a> {
     /// Sets the Local Data of the sender from its string form.
     ///
     /// See [`RawLocalData::parse`] for the format.
-    pub fn set_local_data(&mut self, local_data: impl Into<Option<&'a str>>) {
+    pub fn set_local_data(&mut self, local_data: impl Into<Option<&'a str>>) -> &mut Self {
         self.local_data = local_data.into().map(RawLocalData::parse).unwrap_or_default();
+        self
     }
 
     /// Sets the Local Data of the sender from its parsed form.
-    pub fn set_raw_local_data(&mut self, local_data: RawLocalData<'a>) {
+    pub fn set_raw_local_data(&mut self, local_data: RawLocalData<'a>) -> &mut Self {
         self.local_data = local_data;
+        self
     }
 
     /// Returns the Local Data of the sender.
@@ -178,8 +181,9 @@ impl<'a> RawOrigin<'a> {
     }
 
     /// Sets the pod UID of the sender.
-    pub fn set_pod_uid(&mut self, pod_uid: impl Into<Option<&'a str>>) {
+    pub fn set_pod_uid(&mut self, pod_uid: impl Into<Option<&'a str>>) -> &mut Self {
         self.pod_uid = pod_uid.into();
+        self
     }
 
     /// Returns the pod UID of the sender.
@@ -188,8 +192,9 @@ impl<'a> RawOrigin<'a> {
     }
 
     /// Sets the desired cardinality of any tags associated with the entity.
-    pub fn set_cardinality(&mut self, cardinality: impl Into<Option<OriginTagCardinality>>) {
+    pub fn set_cardinality(&mut self, cardinality: impl Into<Option<OriginTagCardinality>>) -> &mut Self {
         self.cardinality = cardinality.into();
+        self
     }
 
     /// Returns the desired cardinality of any tags associated with the entity.
@@ -198,13 +203,15 @@ impl<'a> RawOrigin<'a> {
     }
 
     /// Sets the External Data of the sender.
-    pub fn set_external_data(&mut self, external_data: impl Into<Option<&'a str>>) {
+    pub fn set_external_data(&mut self, external_data: impl Into<Option<&'a str>>) -> &mut Self {
         self.external_data = external_data.into().and_then(RawExternalData::try_from_str);
+        self
     }
 
     /// Sets the External Data of the sender from its parsed form.
-    pub fn set_raw_external_data(&mut self, external_data: RawExternalData<'a>) {
+    pub fn set_raw_external_data(&mut self, external_data: RawExternalData<'a>) -> &mut Self {
         self.external_data = Some(external_data);
+        self
     }
 
     /// Returns the External Data of the sender.
@@ -315,7 +322,9 @@ impl<'a> RawLocalData<'a> {
             self.set_container_id(container_id);
         } else if let Some(inode) = item.strip_prefix("in-") {
             match inode.parse::<u64>() {
-                Ok(inode) => self.set_inode(inode),
+                Ok(inode) => {
+                    self.set_inode(inode);
+                }
                 Err(_) => debug!(local_data_item = item, "Ignoring Local Data inode that isn't a number."),
             }
         } else {
@@ -332,12 +341,13 @@ impl<'a> RawLocalData<'a> {
     /// Sets the container ID.
     ///
     /// An empty container ID unsets it.
-    pub fn set_container_id(&mut self, container_id: impl Into<Option<&'a str>>) {
+    pub fn set_container_id(&mut self, container_id: impl Into<Option<&'a str>>) -> &mut Self {
         let container_id = container_id.into();
         if container_id == Some("") {
             debug!("Ignoring empty Local Data container ID.");
         }
         self.container_id = container_id.filter(|container_id| !container_id.is_empty());
+        self
     }
 
     /// Returns the container ID.
@@ -348,11 +358,12 @@ impl<'a> RawLocalData<'a> {
     /// Sets the inode of the container's cgroup controller.
     ///
     /// An inode of zero unsets it.
-    pub fn set_inode(&mut self, inode: u64) {
+    pub fn set_inode(&mut self, inode: u64) -> &mut Self {
         self.inode = NonZeroU64::new(inode);
         if self.inode.is_none() {
             debug!("Ignoring zero Local Data inode.");
         }
+        self
     }
 
     /// Returns the inode of the container's cgroup controller.

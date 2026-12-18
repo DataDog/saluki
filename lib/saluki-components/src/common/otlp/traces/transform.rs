@@ -780,7 +780,7 @@ impl<'a> SpanV1<'a> {
     ///
     /// A string tag never replaces a number stored under the same key, such as a computed `_top_level` or a numeric
     /// `http.status_code`: a Datadog span keeps string tags and numbers in separate maps, so the number would survive.
-    fn set_tag_or_field(&mut self, key: &str, value: &str) {
+    fn set_tag_or_field(&mut self, key: &str, value: &str) -> &mut Self {
         let field = match key {
             OPERATION_NAME_KEY => &mut self.fields.name,
             SERVICE_NAME => &mut self.fields.service,
@@ -793,7 +793,7 @@ impl<'a> SpanV1<'a> {
                         AttributeValue::Float(if enabled { 1.0 } else { 0.0 }),
                     );
                 }
-                return;
+                return self;
             }
             _ => {
                 if self.attrs.get(key).is_none_or(|existing| existing.as_f64().is_none()) {
@@ -802,10 +802,11 @@ impl<'a> SpanV1<'a> {
                         AttributeValue::String(MetaString::from_interner(value, self.interner)),
                     );
                 }
-                return;
+                return self;
             }
         };
         *field = MetaString::from_interner(value, self.interner);
+        self
     }
 
     fn insert_tag(&mut self, key: &'static str, value: MetaString) {
@@ -2475,7 +2476,7 @@ mod tests {
     /// but the logic is embedded in `otel_span_to_dd_span`. This test verifies
     /// the expected behavior based on Go's test cases.
     #[test]
-    fn test_get_otel_env() {
+    fn get_otel_env_matches_agent_cases() {
         let test_cases = vec![
             AttributeExtractionCase {
                 name: "neither set",
@@ -2537,7 +2538,7 @@ mod tests {
     }
 
     #[test]
-    fn test_map_attribute_generic_matches_agent_rules() {
+    fn map_attribute_generic_matches_agent_rules() {
         use saluki_core::data_model::event::trace::AttributeValue;
 
         let mut attrs: FastHashMap<MetaString, AttributeValue> = FastHashMap::default();
@@ -2742,7 +2743,7 @@ mod tests {
 
     /// TestGetOTelVersion - Tests GetOTelVersion function
     #[test]
-    fn test_get_otel_version() {
+    fn get_otel_version_matches_agent_cases() {
         let test_cases = vec![
             AttributeExtractionCase {
                 name: "neither set",
@@ -2793,7 +2794,7 @@ mod tests {
 
     /// TestGetOTelContainerID - Tests GetOTelContainerID function
     #[test]
-    fn test_get_otel_container_id() {
+    fn get_otel_container_id_matches_agent_cases() {
         let test_cases = vec![
             AttributeExtractionCase {
                 name: "neither set",
@@ -2859,7 +2860,7 @@ mod tests {
 
     /// TestGetOTelStatusCode - Tests GetOTelStatusCode function
     #[test]
-    fn test_get_otel_status_code() {
+    fn get_otel_status_code_matches_agent_cases() {
         struct TestCase {
             name: &'static str,
             span_attrs: Vec<KeyValue>,
@@ -2996,7 +2997,7 @@ mod tests {
 
     /// Verifies that `rpc.grpc.status_code` is written to Meta exactly as it was sent.
     #[test]
-    fn test_otel_span_to_dd_span_grpc_status_code_meta() {
+    fn otel_span_to_dd_span_grpc_status_code_meta() {
         struct TestCase {
             name: &'static str,
             span_attrs: Vec<KeyValue>,
@@ -3102,7 +3103,7 @@ mod tests {
 
     /// TestOtelSpanToDDSpanDBNameMapping - Tests db.namespace to db.name mapping
     #[test]
-    fn test_otel_span_to_dd_span_db_name_mapping() {
+    fn otel_span_to_dd_span_db_name_mapping() {
         struct TestCase {
             name: &'static str,
             span_attrs: Vec<KeyValue>,

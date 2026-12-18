@@ -1132,7 +1132,7 @@ mod tests {
     }
 
     #[test]
-    fn test_process_trace_creates_stats() {
+    fn process_trace_creates_stats() {
         let now = now_nanos();
 
         let concentrator = SpanConcentrator::new(true, true, &[], Default::default(), now);
@@ -1319,7 +1319,7 @@ mod tests {
     }
 
     #[test]
-    fn test_weight_applied_to_stats() {
+    fn weight_applied_to_stats() {
         let now = now_nanos();
 
         let concentrator = SpanConcentrator::new(true, true, &[], Default::default(), now);
@@ -1409,7 +1409,7 @@ mod tests {
     }
 
     #[test]
-    fn test_force_flush() {
+    fn force_flush() {
         let now = now_nanos();
         let aligned_now = align_ts(now, BUCKET_DURATION_NS);
 
@@ -1446,7 +1446,7 @@ mod tests {
     }
 
     #[test]
-    fn test_ignores_partial_spans() {
+    fn ignores_partial_spans() {
         let now = now_nanos();
         let aligned_now = align_ts(now, BUCKET_DURATION_NS);
 
@@ -1479,7 +1479,7 @@ mod tests {
     }
 
     #[test]
-    fn test_concentrator_stats_totals() {
+    fn concentrator_stats_totals() {
         let now = now_nanos();
         let aligned_now = align_ts(now, BUCKET_DURATION_NS);
 
@@ -1535,7 +1535,7 @@ mod tests {
     }
 
     #[test]
-    fn test_root_tag() {
+    fn root_tag() {
         let now = now_nanos();
         let aligned_now = align_ts(now, BUCKET_DURATION_NS);
 
@@ -1628,7 +1628,7 @@ mod tests {
     }
 
     #[test]
-    fn test_compute_stats_through_span_kind_check() {
+    fn compute_stats_through_span_kind_check() {
         let now = now_nanos();
 
         // Test with compute_stats_by_span_kind DISABLED
@@ -1743,7 +1743,7 @@ mod tests {
     }
 
     #[test]
-    fn test_peer_tags() {
+    fn peer_tags_aggregate_only_when_enabled() {
         let now = now_nanos();
 
         // Test without peer tags aggregation enabled
@@ -1866,7 +1866,7 @@ mod tests {
     }
 
     #[test]
-    fn test_concentrator_oldest_ts() {
+    fn concentrator_oldest_ts() {
         let now = now_nanos();
         let aligned_now = align_ts(now, BUCKET_DURATION_NS);
 
@@ -1933,7 +1933,7 @@ mod tests {
     }
 
     #[test]
-    fn test_compute_stats_for_span_kind() {
+    fn compute_stats_for_span_kind_accepts_known_kinds() {
         use super::span_concentrator::compute_stats_for_span_kind;
 
         // Valid span kinds (case insensitive)
@@ -1962,7 +1962,7 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_process_tags() {
+    fn extract_process_tags_reads_process_tags_attribute() {
         let otlp = TraceIngestInfo::Otlp {
             receiver_sampling_rate: 1.0,
         };
@@ -2040,7 +2040,7 @@ mod tests {
     }
 
     #[test]
-    fn test_process_tags_hash_computation() {
+    fn process_tags_hash_computation() {
         use super::aggregation::process_tags_hash;
 
         // Empty string should return 0
@@ -2090,13 +2090,13 @@ mod tests {
     }
 
     #[test]
-    fn test_split_into_trace_stats_empty_input() {
+    fn split_into_trace_stats_empty_input() {
         let result = split_into_trace_stats(vec![], 100);
         assert!(result.is_empty());
     }
 
     #[test]
-    fn test_split_into_trace_stats_no_split_needed() {
+    fn split_into_trace_stats_no_split_needed() {
         // 50 stats with max 100 - no split needed
         let bucket = make_bucket_with_stats(50);
         let payload = make_payload_with_buckets("host1", vec![bucket]);
@@ -2108,7 +2108,7 @@ mod tests {
     }
 
     #[test]
-    fn test_split_into_trace_stats_exact_threshold() {
+    fn split_into_trace_stats_exact_threshold() {
         // Exactly 100 stats with max 100 - no split needed
         let bucket = make_bucket_with_stats(100);
         let payload = make_payload_with_buckets("host1", vec![bucket]);
@@ -2120,7 +2120,7 @@ mod tests {
     }
 
     #[test]
-    fn test_split_into_trace_stats_splits_single_bucket() {
+    fn split_into_trace_stats_splits_single_bucket() {
         // 250 stats in one bucket with max 100 - should split into 3 evenly sized TraceStats
         let bucket = make_bucket_with_stats(250);
         let payload = make_payload_with_buckets("host1", vec![bucket]);
@@ -2138,7 +2138,7 @@ mod tests {
     }
 
     #[test]
-    fn test_split_into_trace_stats_splits_across_payloads() {
+    fn split_into_trace_stats_splits_across_payloads() {
         // Two payloads with 60 stats each, max 100 - each payload stays whole, so we get 2 TraceStats
         let payload1 = make_payload_with_buckets("host1", vec![make_bucket_with_stats(60)]);
         let payload2 = make_payload_with_buckets("host2", vec![make_bucket_with_stats(60)]);
@@ -2151,7 +2151,7 @@ mod tests {
     }
 
     #[test]
-    fn test_split_into_trace_stats_splits_single_payload_multiple_buckets() {
+    fn split_into_trace_stats_splits_single_payload_multiple_buckets() {
         // One payload with two buckets (70 + 80 = 150 stats), max 100
         let bucket1 = make_bucket_with_stats(70);
         let bucket2 = make_bucket_with_stats(80);
@@ -2165,7 +2165,7 @@ mod tests {
     }
 
     #[test]
-    fn test_split_into_trace_stats_preserves_metadata() {
+    fn split_into_trace_stats_preserves_metadata() {
         let bucket = make_bucket_with_stats(250);
         let payload = ClientStatsPayload::new("test-host", "prod", "2.0.0")
             .with_stats(vec![bucket])
@@ -2195,7 +2195,7 @@ mod tests {
     }
 
     #[test]
-    fn test_split_into_trace_stats_preserves_bucket_metadata() {
+    fn split_into_trace_stats_preserves_bucket_metadata() {
         // Create a bucket with specific start/duration/time_shift
         let stats: Vec<ClientGroupedStats> = (0..150)
             .map(|i| make_grouped_stats("svc", &format!("res-{}", i)))
@@ -2218,7 +2218,7 @@ mod tests {
     }
 
     #[test]
-    fn test_split_into_trace_stats_handles_empty_bucket() {
+    fn split_into_trace_stats_handles_empty_bucket() {
         let empty_bucket = ClientStatsBucket::new(1000, 10_000_000_000, vec![]);
         let payload = make_payload_with_buckets("host1", vec![empty_bucket]);
 
@@ -2229,7 +2229,7 @@ mod tests {
     }
 
     #[test]
-    fn test_split_into_trace_stats_large_split() {
+    fn split_into_trace_stats_large_split() {
         // 10,000 stats with max 4000 - should produce 3 evenly sized TraceStats
         let bucket = make_bucket_with_stats(10_000);
         let payload = make_payload_with_buckets("host1", vec![bucket]);
@@ -2416,7 +2416,7 @@ mod tests {
     // resource-level version carried in payload.app_version.
     // See: pkg/trace/version/version.go:GetAppVersionFromTrace and pkg/trace/api/otlp.go.
     #[test]
-    fn test_version_span_beats_resource_for_otlp() {
+    fn version_span_beats_resource_for_otlp() {
         let now = now_nanos();
         let concentrator = SpanConcentrator::new(true, true, &[], Default::default(), now);
         let transform = ApmStats {

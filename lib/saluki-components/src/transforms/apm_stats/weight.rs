@@ -26,7 +26,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_weight() {
+    fn weight_uses_global_sampling_rate() {
         // Default - no sampling rate metric
         let span = Span::default();
         assert_eq!(weight(&span), 1.0);

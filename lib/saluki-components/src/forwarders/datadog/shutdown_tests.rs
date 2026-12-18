@@ -411,11 +411,11 @@ impl RunningTopology {
             .connect_components_in_order(["source.warmup", "warmup_encoder", "forwarder"])
             .expect("warm-up path should connect");
         blueprint
-            .with_shutdown_timeout(COMPONENT_STOP_TIMEOUTS)
-            .with_health_registry(HealthRegistry::new())
-            .with_memory_limiter(MemoryLimiter::noop())
-            .with_resource_registry(ResourceRegistry::new())
-            .with_ambient_worker_pool();
+            .set_shutdown_timeout(COMPONENT_STOP_TIMEOUTS)
+            .set_health_registry(HealthRegistry::new())
+            .set_memory_limiter(MemoryLimiter::noop())
+            .set_resource_registry(ResourceRegistry::new())
+            .use_ambient_worker_pool();
 
         let mut supervisor = Supervisor::new("final-flush").expect("supervisor should be created");
         supervisor.add_worker(blueprint);

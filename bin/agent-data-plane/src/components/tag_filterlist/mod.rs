@@ -1514,10 +1514,10 @@ mod tests {
                     ])
                     .expect("DogStatsD post-processing topology should connect");
                 blueprint
-                    .with_health_registry(HealthRegistry::new())
-                    .with_memory_limiter(MemoryLimiter::noop())
-                    .with_resource_registry(ResourceRegistry::new())
-                    .with_ambient_worker_pool();
+                    .set_health_registry(HealthRegistry::new())
+                    .set_memory_limiter(MemoryLimiter::noop())
+                    .set_resource_registry(ResourceRegistry::new())
+                    .use_ambient_worker_pool();
 
                 let mut supervisor =
                     Supervisor::new("dogstatsd-retained-identity").expect("test supervisor should be created");
@@ -1645,10 +1645,10 @@ mod tests {
                     .connect_components("no_agg_split.passthrough", "passthrough_out")
                     .expect("passthrough output should connect");
                 blueprint
-                    .with_health_registry(HealthRegistry::new())
-                    .with_memory_limiter(MemoryLimiter::noop())
-                    .with_resource_registry(ResourceRegistry::new())
-                    .with_ambient_worker_pool();
+                    .set_health_registry(HealthRegistry::new())
+                    .set_memory_limiter(MemoryLimiter::noop())
+                    .set_resource_registry(ResourceRegistry::new())
+                    .use_ambient_worker_pool();
 
                 let mut supervisor =
                     Supervisor::new("dogstatsd-no-agg-split-filterlist").expect("test supervisor should be created");

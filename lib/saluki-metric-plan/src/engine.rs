@@ -349,7 +349,7 @@ impl FusedMetricEngine {
     }
 
     /// Updates runtime bindings (host tags and mirroring signals) in place without rebuilding the schedule.
-    pub fn set_bindings(&mut self, bindings: RuntimeBindings) {
+    pub fn set_bindings(&mut self, bindings: RuntimeBindings) -> &mut Self {
         self.bindings = bindings;
         for step in &mut self.steps {
             match step {
@@ -362,6 +362,7 @@ impl FusedMetricEngine {
                 _ => {}
             }
         }
+        self
     }
 
     /// Executes one batch entering at `stream_idx` at `timestamp_secs`.

@@ -142,7 +142,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_point_kind_classification() {
+    fn point_kind_classification() {
         // Zero
         assert_eq!(PointKind::for_value(0.0), PointKind::Zero);
 
@@ -167,7 +167,7 @@ mod tests {
     }
 
     #[test]
-    fn test_point_kind_union() {
+    fn point_kind_union() {
         // Standard widening (max)
         assert_eq!(PointKind::Zero.union(PointKind::Int24), PointKind::Int24);
         assert_eq!(PointKind::Int24.union(PointKind::Int48), PointKind::Int48);
@@ -181,7 +181,7 @@ mod tests {
     }
 
     #[test]
-    fn test_value_type_for_values() {
+    fn value_type_for_values_picks_narrowest_type() {
         // All zeros
         assert_eq!(value_type_for_values([0.0, 0.0].into_iter()), V3ValueType::Zero);
 

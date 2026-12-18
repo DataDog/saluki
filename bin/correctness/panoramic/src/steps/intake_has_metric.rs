@@ -170,7 +170,7 @@ impl Step for IntakeHasMetric {
                 .iter()
                 .map(|tag| cx.fill(tag, false))
                 .collect::<Result<_, _>>()?;
-            let criteria = self.criteria.with_tags(tags);
+            let criteria = self.criteria.clone().with_tags(tags);
             // The last dump that succeeded, normalized, and the error of the last dump if that one failed.
             let mut snapshot = None;
             let mut failed;

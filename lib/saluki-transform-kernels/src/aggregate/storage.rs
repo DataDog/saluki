@@ -917,7 +917,7 @@ impl<M> Storage<M> {
     ///
     /// Pass values of the row's kind. A live overflow slot must already be released.
     /// When the values cannot fit inline, the row stores the index of a new overflow slot.
-    pub(super) fn set_values(&mut self, slot: Slot, values: MetricValues, last_seen: u64) {
+    pub(super) fn set_values(&mut self, slot: Slot, values: MetricValues, last_seen: u64) -> &mut Self {
         let i = slot.index();
         let epoch = self.epoch.expect("a live row has an epoch");
         let flags = match &values {
@@ -946,7 +946,7 @@ impl<M> Storage<M> {
                     let row = self.rows.set.get_mut(i);
                     row.payload = Single { value, timestamp };
                     row.header.flags = 1;
-                    return;
+                    return self;
                 }
                 None
             }
@@ -996,6 +996,7 @@ impl<M> Storage<M> {
             *self.rows.auxiliary(slot) = self.overflow.insert(values);
             FALLBACK
         };
+        self
     }
 
     fn discard_values(&mut self, slot: Slot) {

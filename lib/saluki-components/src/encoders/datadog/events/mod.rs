@@ -100,8 +100,8 @@ impl IncrementalEncoderBuilder for DatadogEventsConfiguration {
             DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
             DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
         );
-        request_builder.with_len_limits(uncompressed_limit, compressed_limit)?;
-        request_builder.with_max_inputs_per_payload(MAX_EVENTS_PER_PAYLOAD);
+        request_builder.set_len_limits(uncompressed_limit, compressed_limit)?;
+        request_builder.set_max_inputs_per_payload(MAX_EVENTS_PER_PAYLOAD);
 
         Ok(DatadogEvents {
             request_builder,
@@ -516,7 +516,7 @@ mod tests {
             .map(|eventd| encode(&mut encoder, eventd).len())
             .sum::<usize>();
         request_builder
-            .with_len_limits(DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT, payload_len - 1)
+            .set_len_limits(DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT, payload_len - 1)
             .expect("limits should be valid");
 
         let mut decoded_titles = Vec::new();

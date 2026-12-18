@@ -698,7 +698,7 @@ mod tests {
         .expect("request builder should be created");
         // No gzip output fits in one byte.
         request_builder
-            .with_len_limits(DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT, 1)
+            .set_len_limits(DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT, 1)
             .expect("limits should be valid");
         let (events_tx, events_rx) = mpsc::channel(1);
         let (payloads_tx, mut payloads_rx) = mpsc::channel(8);

@@ -207,7 +207,7 @@ mod tests {
     }
 
     #[test]
-    fn test_input_validation() {
+    fn input_validation() {
         // Test empty string validation
         let result = MetricRouter::new(MetricRouterConfiguration {
             metric_names: vec!["valid.metric".to_string(), "".to_string()],

@@ -596,39 +596,43 @@ impl<'a> V3MetricBuilder<'a> {
     /// Sets the tags for this metric.
     ///
     /// Tags should be in "key:value" format.
-    pub fn set_tags<I, S>(&mut self, tags: I)
+    pub fn set_tags<I, S>(&mut self, tags: I) -> &mut Self
     where
         I: Iterator<Item = S>,
         S: AsRef<str>,
     {
         let tagset_id = self.writer.intern_tagset(tags);
         self.writer.data.tags[self.metric_idx] = tagset_id;
+        self
     }
 
     /// Sets tags in first-seen order, deduplicating equal strings.
-    pub fn set_unique_tags<'t>(&mut self, tags: impl Iterator<Item = &'t str>) {
+    pub fn set_unique_tags<'t>(&mut self, tags: impl Iterator<Item = &'t str>) -> &mut Self {
         let tagset_id = self.writer.intern_unique_tagset(tags);
         self.writer.data.tags[self.metric_idx] = tagset_id;
+        self
     }
 
     /// Sets the resources for this metric.
     ///
     /// Resources are (type, name) pairs, for example, (`host`, `server1`).
-    pub fn set_resources(&mut self, resources: &[(&str, &str)]) {
+    pub fn set_resources(&mut self, resources: &[(&str, &str)]) -> &mut Self {
         let res_id = self.writer.intern_resources(resources);
         self.writer.data.resources[self.metric_idx] = res_id;
+        self
     }
 
     /// Sets the interval for this metric (used for rate metrics).
-    pub fn set_interval(&mut self, interval: u64) {
+    pub fn set_interval(&mut self, interval: u64) -> &mut Self {
         self.writer.data.intervals[self.metric_idx] = interval;
+        self
     }
 
     /// Sets the source type name for this metric.
-    pub fn set_source_type(&mut self, source_type: &str) {
+    pub fn set_source_type(&mut self, source_type: &str) -> &mut Self {
         if source_type.is_empty() {
             self.writer.data.source_type_names[self.metric_idx] = 0;
-            return;
+            return self;
         }
         let id = intern_string(
             &mut self.writer.source_type_interner,
@@ -636,10 +640,11 @@ impl<'a> V3MetricBuilder<'a> {
             source_type,
         );
         self.writer.data.source_type_names[self.metric_idx] = id;
+        self
     }
 
     /// Sets the origin metadata for this metric.
-    pub fn set_origin(&mut self, product: u32, category: u32, service: u32, no_index: bool) {
+    pub fn set_origin(&mut self, product: u32, category: u32, service: u32, no_index: bool) -> &mut Self {
         let id = self
             .writer
             .intern_origin(product as i32, category as i32, service as i32);
@@ -647,16 +652,17 @@ impl<'a> V3MetricBuilder<'a> {
         if no_index {
             self.writer.data.types[self.metric_idx] |= FLAG_NO_INDEX;
         }
+        self
     }
 
     /// Sets the unit for this metric.
-    pub fn set_unit(&mut self, unit: &str) {
+    pub fn set_unit(&mut self, unit: &str) -> &mut Self {
         if unit.is_empty() {
             self.writer.data.types[self.metric_idx] &= !FLAG_HAS_UNIT;
             if let Some(unit_ref_idx) = self.unit_ref_idx.take() {
                 self.writer.data.unit_refs.remove(unit_ref_idx);
             }
-            return;
+            return self;
         }
 
         let id = intern_string(
@@ -671,6 +677,7 @@ impl<'a> V3MetricBuilder<'a> {
             self.writer.data.unit_refs.push(id);
         }
         self.writer.data.types[self.metric_idx] |= FLAG_HAS_UNIT;
+        self
     }
 
     /// Adds a data point to this metric.
@@ -879,7 +886,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_delta_encode() {
+    fn delta_encode_stores_differences_after_first_value() {
         let mut data = vec![100, 110, 130, 145];
         delta_encode(&mut data);
         assert_eq!(data, vec![100, 10, 20, 15]);
@@ -947,14 +954,14 @@ mod tests {
     }
 
     #[test]
-    fn test_delta_encode_empty() {
+    fn delta_encode_empty() {
         let mut data: Vec<i64> = vec![];
         delta_encode(&mut data);
         assert!(data.is_empty());
     }
 
     #[test]
-    fn test_delta_encode_single() {
+    fn delta_encode_single() {
         let mut data = vec![42];
         delta_encode(&mut data);
         assert_eq!(data, vec![42]);
@@ -969,7 +976,7 @@ mod tests {
     }
 
     #[test]
-    fn test_writer_basic() {
+    fn writer_basic() {
         let mut writer = V3Writer::new();
 
         {
@@ -988,7 +995,7 @@ mod tests {
     }
 
     #[test]
-    fn test_writer_unit() {
+    fn writer_unit() {
         let mut writer = V3Writer::new();
 
         {
@@ -1019,7 +1026,7 @@ mod tests {
     }
 
     #[test]
-    fn test_writer_multiple_metrics() {
+    fn writer_multiple_metrics() {
         let mut writer = V3Writer::new();
 
         {
@@ -1045,7 +1052,7 @@ mod tests {
     }
 
     #[test]
-    fn test_value_compaction_zero() {
+    fn value_compaction_zero() {
         let mut writer = V3Writer::new();
 
         {
@@ -1064,7 +1071,7 @@ mod tests {
     }
 
     #[test]
-    fn test_value_compaction_int() {
+    fn value_compaction_int() {
         let mut writer = V3Writer::new();
 
         {
@@ -1083,14 +1090,14 @@ mod tests {
     }
 
     #[test]
-    fn test_serialize_empty() {
+    fn serialize_empty() {
         let writer = V3Writer::new();
         let encoded = writer.finalize().unwrap();
         assert!(encoded.payload.is_empty());
     }
 
     #[test]
-    fn test_value_compaction_large_int_plus_float32() {
+    fn value_compaction_large_int_plus_float32() {
         // Regression test: a large integer (> 2^24) mixed with a fractional
         // float32 value must use Float64, not Float32, to avoid precision loss.
         let mut writer = V3Writer::new();
@@ -1114,7 +1121,7 @@ mod tests {
     }
 
     #[test]
-    fn test_value_compaction_small_int_plus_float32() {
+    fn value_compaction_small_int_plus_float32() {
         // Small integers (|v| <= 2^24) mixed with float32 values should
         // compact to Float32, since small ints fit losslessly in f32.
         let mut writer = V3Writer::new();
@@ -1134,7 +1141,7 @@ mod tests {
     }
 
     #[test]
-    fn test_serialize_basic_metric() {
+    fn serialize_basic_metric() {
         let mut writer = V3Writer::new();
 
         {
@@ -1151,7 +1158,7 @@ mod tests {
     }
 
     #[test]
-    fn test_column_stats_for_bytes_column_use_raw_column_stream() {
+    fn column_stats_for_bytes_column_use_raw_column_stream() {
         let mut writer = V3Writer::new();
 
         {
@@ -1172,7 +1179,7 @@ mod tests {
     }
 
     #[test]
-    fn test_column_stats_for_packed_column_use_raw_column_stream() {
+    fn column_stats_for_packed_column_use_raw_column_stream() {
         let mut writer = V3Writer::new();
 
         {
@@ -1199,7 +1206,7 @@ mod tests {
     }
 
     #[test]
-    fn test_column_stats_do_not_include_absent_columns() {
+    fn column_stats_do_not_include_absent_columns() {
         let mut writer = V3Writer::new();
 
         {
