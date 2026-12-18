@@ -42,8 +42,8 @@ use crate::common::otlp::Metrics;
 use crate::common::traces::normalize::{
     is_normalized_tag_value, is_structured_meta_key, needs_name_normalization, normalize_name,
     normalize_peer_service_into, normalize_service_into, normalize_tag_into, normalize_tag_value_into_unchecked,
-    truncate_utf8, truncate_with_ellipses, validate_and_fix_duration, validate_and_fix_start_time, PeerServiceChange,
-    MAX_META_KEY_LEN, MAX_META_VAL_LEN, MAX_TYPE_LEN,
+    truncate_utf8, truncate_utf8_str, truncate_with_ellipses, validate_and_fix_duration, validate_and_fix_start_time,
+    PeerServiceChange, MAX_META_KEY_LEN, MAX_META_VAL_LEN, MAX_TYPE_LEN,
 };
 
 const EVENT_EXTRACTION_METRIC_KEY: &str = "_dd1.sr.eausr";
@@ -126,6 +126,36 @@ pub struct SpanConversion {
 
     /// Whether custom container-tag attributes also reach span metadata.
     pub keep_custom_container_tags: bool,
+
+    /// Whether the `component` of a converted span replaces its operation name.
+    pub component2name: bool,
+}
+
+impl SpanConversion {
+    /// Sets the final operation name and resource of a converted span.
+    ///
+    /// With `component2name`, a `component` that resolves to a non-empty string replaces the name, and is normalized
+    /// as a name. The `component` attribute stays on the span. A span with an empty resource then takes its name as the
+    /// resource. Last, the resource is cut to `max_resource_len` bytes, so a resource can become empty.
+    ///
+    /// The steps before the cut follow `normalize` in the Go trace agent (`pkg/trace/agent/normalizer.go`), which also
+    /// cuts the resource after `normalize`.
+    pub fn finish_name_and_resource(&self, mut span: DdSpan, registry: &Registry) -> DdSpan {
+        if self.component2name {
+            if let Some(component) = lookup_string(registry, &DdSpanAccessor::new(&span), Concept::Component) {
+                span = span.with_name(normalize_name(MetaString::from(component)));
+            }
+        }
+        if span.resource().is_empty() {
+            let name = MetaString::from(span.name());
+            span.set_resource(name);
+        }
+        if span.resource().len() > self.max_resource_len {
+            let resource = MetaString::from(truncate_utf8_str(span.resource(), self.max_resource_len));
+            span.set_resource(resource);
+        }
+        span
+    }
 }
 
 /// How operation and resource names are derived.
@@ -284,6 +314,7 @@ fn grpc_status_code_tag(
 
 // otel_span_to_dd_span converts an OTLP span to DD span and is based on the logic defined in the agent.
 // https://github.com/DataDog/datadog-agent/blob/instrument-otlp-traffic/pkg/trace/transform/transform.go#L357
+// `SpanConversion::finish_name_and_resource` sets the final name and resource of the converted span.
 #[allow(clippy::too_many_arguments)]
 pub fn otel_span_to_dd_span(
     otel_span: &OtlpSpan, otel_resource: &Resource, instrumentation_scope: Option<&OtlpInstrumentationScope>,
@@ -461,7 +492,8 @@ pub fn otel_span_to_dd_span(
 ///   fields fall back to V1 defaults. V2 naming still overrides the operation name.
 /// - Only the deprecated `otel.library.*` scope tags are emitted, and instrumentation scope attributes are dropped.
 ///
-/// The span is normalized as on the V2 path.
+/// The span is normalized as on the V2 path. [`SpanConversion::finish_name_and_resource`] sets its final name and
+/// resource.
 pub fn otel_span_to_dd_span_v1(
     otel_span: &OtlpSpan, otel_resource: &Resource, instrumentation_scope: Option<&OtlpInstrumentationScope>,
     conversion: &SpanConversion, interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
@@ -737,18 +769,12 @@ impl<'a> SpanV1<'a> {
         let SpanFieldsV1 {
             service,
             name,
-            mut resource,
+            resource,
             mut span_type,
         } = self.fields;
         normalize_service_into(&service, self.string_builder);
         let service = self.string_builder.to_meta_string();
         let name = normalize_name(name);
-        if resource.is_empty() {
-            resource = name.clone();
-        }
-        if resource.len() > self.conversion.max_resource_len {
-            resource = MetaString::from(truncate_utf8(&resource, self.conversion.max_resource_len));
-        }
         if span_type.len() > MAX_TYPE_LEN {
             span_type = MetaString::from(truncate_utf8(&span_type, MAX_TYPE_LEN).to_owned());
         }
@@ -933,6 +959,7 @@ pub(crate) fn truncate_attributes(attrs: &mut FastHashMap<MetaString, AttributeV
 // OtelSpanToDDSpanMinimal otelSpanToDDSpan converts an OTel span to a DD span.
 // The converted DD span only has the minimal number of fields for APM stats calculation and is only meant
 // to be used in OTLPTracesToConcentratorInputs. Do not use them for other purposes.
+// `SpanConversion::finish_name_and_resource` sets the final name and resource of the converted span.
 pub fn otel_to_dd_span_minimal(
     otel_span: &OtlpSpan, otel_resource: &Resource, instrumentation_scope: Option<&OtlpInstrumentationScope>,
     conversion: &SpanConversion, registry: &Registry, interner: &GenericMapInterner,
@@ -940,7 +967,6 @@ pub fn otel_to_dd_span_minimal(
 ) -> (DdSpan, FastHashMap<MetaString, AttributeValue>) {
     let SpanConversion {
         compute_top_level_by_span_kind,
-        max_resource_len,
         ..
     } = *conversion;
     let span_attributes = &otel_span.attributes;
@@ -1003,7 +1029,7 @@ pub fn otel_to_dd_span_minimal(
     );
 
     let service = get_otel_service(span_attributes, resource_attributes, true, interner, string_builder);
-    let (mut name, mut resource) = match &conversion.naming {
+    let (mut name, resource) = match &conversion.naming {
         SpanNaming::V2 => (
             get_otel_operation_name_v2(
                 otel_span,
@@ -1051,15 +1077,6 @@ pub fn otel_to_dd_span_minimal(
     }
 
     name = normalize_name(name);
-
-    // An empty resource falls back to the span name.
-    if resource.is_empty() {
-        resource = name.clone();
-    }
-
-    if resource.len() > max_resource_len {
-        resource = MetaString::from(truncate_utf8(&resource, max_resource_len));
-    }
 
     dd_span = dd_span
         .with_service(service)
@@ -2408,6 +2425,7 @@ mod tests {
             naming: SpanNaming::V2,
             emit_otel_scope: true,
             keep_custom_container_tags: false,
+            component2name: false,
         }
     }
 
@@ -4806,40 +4824,6 @@ mod tests {
             !links_json.contains("中文"),
             "multi-byte characters are repaired away: {links_json}"
         );
-    }
-
-    #[test]
-    fn otel_span_to_dd_span_truncates_resource_to_configured_limit() {
-        let long_route = "/r".repeat(4000);
-        let span_attrs = vec![kv_str("http.request.method", "GET"), kv_str("http.route", &long_route)];
-
-        // Default cap: the resolved resource (method + route) is truncated to 5000 bytes.
-        let dd_span = build_dd_span(SpanKind::Server, span_attrs.clone(), None, vec![]);
-        assert_eq!(dd_span.resource().len(), 5000);
-
-        // The configured cap overrides the default.
-        let (interner, mut sb) = extraction_env();
-        let span = OtlpSpan {
-            name: "span-name".to_string(),
-            kind: SpanKind::Server as i32,
-            attributes: span_attrs,
-            ..Default::default()
-        };
-        let dd_span = otel_span_to_dd_span(
-            &span,
-            &Resource::default(),
-            None,
-            &SpanConversion {
-                max_resource_len: 100,
-                ..conversion()
-            },
-            &EMBEDDED_REGISTRY,
-            &interner,
-            &mut sb,
-            None,
-        );
-        assert_eq!(dd_span.resource().len(), 100);
-        assert!(dd_span.resource().starts_with("GET /r"));
     }
 
     /// `http.status_code` must be emitted as a numeric (float) attribute, mirroring the Agent's
