@@ -18,7 +18,7 @@ use std::{
 };
 
 use bytes::{Buf as _, BufMut as _};
-use metrics::{Key, Label};
+use metrics::Key;
 use saluki_core::{
     components::{
         sources::{SourceBuilder as _, SourceContext},
@@ -127,12 +127,7 @@ fn creds_peer(pid: i32) -> ConnectionAddress {
 
 /// Builds the key of a counter that the test source registers, from its name and the labels after the component's own.
 fn source_counter(name: &'static str, labels: &[(&'static str, &str)]) -> Key {
-    let component_labels = [
-        Label::from_static_parts("component_id", "dogstatsd_test"),
-        Label::from_static_parts("component_type", "source"),
-    ];
-    let labels = labels.iter().map(|(key, value)| Label::new(*key, value.to_string()));
-    Key::from_parts(name, component_labels.into_iter().chain(labels).collect::<Vec<_>>())
+    test_component_context().metric_key(name, labels)
 }
 
 fn processed_metric_key(listener_type: &str, origin: Option<&str>) -> Key {

@@ -513,7 +513,6 @@ mod tests {
 
     use std::ops::Deref;
 
-    use metrics::{Key, Label};
     use metrics_util::{
         debugging::{DebugValue, DebuggingRecorder, Snapshotter},
         CompositeKey, MetricKind,
@@ -706,17 +705,11 @@ mod tests {
     fn get_dispatcher_metric_ckey(
         kind: MetricKind, name: &'static str, output_name: &'static str, tags: &[(&'static str, &'static str)],
     ) -> CompositeKey {
-        let mut labels = vec![
-            Label::from_static_parts("component_id", "dispatcher_test"),
-            Label::from_static_parts("component_type", "source"),
-            Label::from_static_parts("output", output_name),
-        ];
-
-        for tag in tags {
-            labels.push(Label::from_static_parts(tag.0, tag.1));
-        }
-
-        let key = Key::from_parts(name, labels);
+        let labels = [("output", output_name)]
+            .into_iter()
+            .chain(tags.iter().copied())
+            .collect::<Vec<_>>();
+        let key = ComponentContext::test_source("dispatcher_test").metric_key(name, &labels);
         CompositeKey::new(kind, key)
     }
 

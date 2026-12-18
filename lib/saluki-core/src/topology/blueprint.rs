@@ -1866,15 +1866,10 @@ mod tests {
 
         wait_until("the source has started", || source_started.load(Ordering::SeqCst) == 1).await;
 
-        fn find<'a>(node: &'a runtime::NodeSnapshot, name: &str) -> Option<&'a runtime::NodeSnapshot> {
-            if node.name == name {
-                return Some(node);
-            }
-            node.children.iter().find_map(|child| find(child, name))
-        }
-
         let root = tree.snapshot().root;
-        let topology = find(&root, "topology.test").expect("the topology supervisor is in the tree");
+        let topology = root
+            .find("topology.test")
+            .expect("the topology supervisor is in the tree");
         for (name, identity) in [
             ("sources.source", "topology.test.sources.source"),
             ("destinations.destination", "topology.test.destinations.destination"),
@@ -1942,17 +1937,11 @@ mod tests {
         let (tx, rx) = oneshot::channel::<()>();
         let handle = tokio::spawn(async move { supervisor.run_with_shutdown(rx).await });
 
-        fn find<'a>(node: &'a runtime::NodeSnapshot, name: &str) -> Option<&'a runtime::NodeSnapshot> {
-            if node.name == name {
-                return Some(node);
-            }
-            node.children.iter().find_map(|child| find(child, name))
-        }
-
         // The source worker gets its name from the component.
         wait_until("the child spawned while building runs beneath its component", || {
             let root = tree.snapshot().root;
-            find(&root, "sources.spawner").is_some_and(|source| find(source, "built_child").is_some())
+            root.find("sources.spawner")
+                .is_some_and(|source| source.find("built_child").is_some())
         })
         .await;
         assert_eq!(source_started.load(Ordering::SeqCst), 1);

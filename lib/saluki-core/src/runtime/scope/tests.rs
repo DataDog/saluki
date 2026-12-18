@@ -17,8 +17,7 @@ use tokio::{
 
 use super::*;
 use crate::runtime::{
-    self, NodeSnapshot, NodeState, RuntimeConfiguration, ShutdownStrategy, SupervisionTreeHandle, Supervisor,
-    SupervisorError,
+    self, NodeState, RuntimeConfiguration, ShutdownStrategy, SupervisionTreeHandle, Supervisor, SupervisorError,
 };
 use crate::test_support::wait_until;
 
@@ -55,17 +54,8 @@ async fn join(run: JoinHandle<Result<(), SupervisorError>>) -> Result<(), Superv
         .expect("supervisor task should not panic")
 }
 
-/// Finds the first node named `name` with a depth-first search.
-fn find<'a>(node: &'a NodeSnapshot, name: &str) -> Option<&'a NodeSnapshot> {
-    if node.name == name {
-        return Some(node);
-    }
-
-    node.children.iter().find_map(|child| find(child, name))
-}
-
 fn node_state(tree: &SupervisionTreeHandle, name: &str) -> Option<NodeState> {
-    find(&tree.snapshot().root, name).map(|node| node.state)
+    tree.snapshot().root.find(name).map(|node| node.state)
 }
 
 fn flag() -> Arc<AtomicBool> {
@@ -1052,10 +1042,10 @@ async fn nested_scope_closes_when_its_guard_is_dropped() {
     // owner.
     wait_until("the driver runs under the nested scope", || {
         let root = tree.snapshot().root;
-        let owner = find(&root, "owner").cloned();
+        let owner = root.find("owner").cloned();
         owner
-            .and_then(|owner| find(&owner, "cache").cloned())
-            .is_some_and(|cache| find(&cache, "driver").is_some())
+            .and_then(|owner| owner.find("cache").cloned())
+            .is_some_and(|cache| cache.find("driver").is_some())
     })
     .await;
 
@@ -1249,9 +1239,9 @@ async fn precreated_scope_holds_its_children_until_adopted() {
     })
     .await;
     let root = tree.snapshot().root;
-    let host = find(&root, "pre").expect("the host is in the tree");
+    let host = root.find("pre").expect("the host is in the tree");
     assert!(
-        find(host, "child").is_some(),
+        host.find("child").is_some(),
         "the child is shown beneath the host that adopted it"
     );
 
@@ -1396,7 +1386,7 @@ async fn ambient_spawn_from_a_supervised_worker_goes_into_its_scope() {
     // The child belongs to the owner. It is not a sibling of the owner on the supervisor.
     assert_eq!(handle.active_children(), 0);
     let root = tree.snapshot().root;
-    assert!(find(find(&root, "owner").unwrap(), "child").is_some());
+    assert!(root.find("owner").unwrap().find("child").is_some());
 
     tx.send(()).unwrap();
     assert!(join(run).await.is_ok());
@@ -1414,7 +1404,7 @@ async fn a_worker_that_never_spawns_has_no_children_in_the_tree() {
     })
     .await;
     let root = tree.snapshot().root;
-    assert!(find(&root, "owner").unwrap().children.is_empty());
+    assert!(root.find("owner").unwrap().children.is_empty());
 
     tx.send(()).unwrap();
     assert!(join(run).await.is_ok());

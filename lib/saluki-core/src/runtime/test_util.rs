@@ -19,8 +19,8 @@ use tokio::task::futures::TaskLocalFuture;
 use tokio::task::JoinHandle;
 
 use crate::runtime::{
-    halt::HaltWatch, state::DataspaceRegistry, ChildId, ChildSpecification, IntoWorkerResult, NodeSnapshot, NodeState,
-    ShutdownStrategy, SupervisionTreeHandle, Supervisor, SupervisorError, SupervisorHandle,
+    halt::HaltWatch, state::DataspaceRegistry, ChildId, ChildSpecification, IntoWorkerResult, ShutdownStrategy,
+    SupervisionTreeHandle, Supervisor, SupervisorError, SupervisorHandle,
 };
 
 /// The default shutdown timeout for a worker run with [`TestSupervisor::spawn_worker`].
@@ -191,14 +191,7 @@ impl TestSupervisor {
     /// [`spawn_worker`][Self::spawn_worker] spawns into its scope. [`active_children`][Self::active_children] does not
     /// count them.
     pub fn running_descendants(&self) -> usize {
-        fn count(node: &NodeSnapshot) -> usize {
-            node.children
-                .iter()
-                .map(|child| usize::from(child.state == NodeState::Running) + count(child))
-                .sum()
-        }
-
-        count(&self.tree.snapshot().root)
+        self.tree.snapshot().root.running_descendants()
     }
 
     /// Waits until exactly `count` processes run under this supervisor.

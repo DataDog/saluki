@@ -663,15 +663,8 @@ mod tests {
     async fn tasks_run_under_the_owning_process_and_stop_when_cache_dropped() {
         use tokio::sync::oneshot;
 
-        use crate::runtime::{NodeSnapshot, Supervisor};
+        use crate::runtime::Supervisor;
         use crate::test_support::wait_until;
-
-        fn find<'a>(node: &'a NodeSnapshot, name: &str) -> Option<&'a NodeSnapshot> {
-            if node.name == name {
-                return Some(node);
-            }
-            node.children.iter().find_map(|child| find(child, name))
-        }
 
         let (weak_tx, weak_rx) = oneshot::channel();
         let (drop_tx, drop_rx) = oneshot::channel::<()>();
@@ -702,14 +695,14 @@ mod tests {
         // that the cache owns holds these tasks.
         wait_until("the cache's tasks run beneath the owner", || {
             let root = tree.snapshot().root;
-            find(&root, "cache_test-drop")
-                .is_some_and(|drivers| find(drivers, "expiration").is_some() && find(drivers, "telemetry").is_some())
+            root.find("cache_test-drop")
+                .is_some_and(|drivers| drivers.find("expiration").is_some() && drivers.find("telemetry").is_some())
         })
         .await;
 
         drop_tx.send(()).expect("owner should be waiting");
         wait_until("dropping the cache stops its tasks", || {
-            find(&tree.snapshot().root, "cache_test-drop").is_none()
+            tree.snapshot().root.find("cache_test-drop").is_none()
         })
         .await;
         wait_until("the raw cache is released", || weak_cache.upgrade().is_none()).await;

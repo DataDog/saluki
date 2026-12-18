@@ -288,8 +288,18 @@ mod tests {
     /// How long the harness waits for another forwarded packet before deciding the flow has stopped.
     const RECEIVE_IDLE_TIMEOUT: Duration = Duration::from_millis(300);
 
+    fn test_context() -> ComponentContext {
+        ComponentContext::test_source("dogstatsd_forwarder_test")
+    }
+
+    /// Builds the key of a counter that the test forwarder registers, from its name and the labels after the
+    /// component's own.
+    fn forwarder_counter(name: &'static str, labels: &[(&'static str, &str)]) -> metrics::Key {
+        test_context().metric_key(name, labels)
+    }
+
     fn build_forwarder(target_addr: SocketAddr) -> PacketForwarder {
-        let context = ComponentContext::test_source("dogstatsd_forwarder_test");
+        let context = test_context();
         PacketForwarder::new(
             target_addr.ip().to_string().into(),
             target_addr.port(),
@@ -355,25 +365,15 @@ mod tests {
             assert_eq!(payload, b"metric.name:1|c", "target {bind_addr}");
 
             assert_eq!(
-                recorder.counter((
+                recorder.counter(forwarder_counter(
                     "component_packets_forwarded_total",
-                    &[
-                        ("component_id", "dogstatsd_forwarder_test"),
-                        ("component_type", "source"),
-                        ("state", "ok"),
-                    ]
+                    &[("state", "ok")]
                 )),
                 Some(1),
                 "target {bind_addr}"
             );
             assert_eq!(
-                recorder.counter((
-                    "component_bytes_forwarded_total",
-                    &[
-                        ("component_id", "dogstatsd_forwarder_test"),
-                        ("component_type", "source"),
-                    ]
-                )),
+                recorder.counter(forwarder_counter("component_bytes_forwarded_total", &[])),
                 Some(payload.len() as u64),
                 "target {bind_addr}"
             );
@@ -493,13 +493,9 @@ mod tests {
         yield_now().await;
 
         assert_eq!(
-            recorder.counter((
+            recorder.counter(forwarder_counter(
                 "component_packets_forwarded_total",
-                &[
-                    ("component_id", "dogstatsd_forwarder_test"),
-                    ("component_type", "source"),
-                    ("state", "error"),
-                ],
+                &[("state", "error")]
             )),
             Some(1)
         );
@@ -541,13 +537,9 @@ mod tests {
         supervisor.shutdown().await.expect("supervisor should stop cleanly");
 
         let forwarded = |state| {
-            recorder.counter((
+            recorder.counter(forwarder_counter(
                 "component_packets_forwarded_total",
-                &[
-                    ("component_id", "dogstatsd_forwarder_test"),
-                    ("component_type", "source"),
-                    ("state", state),
-                ],
+                &[("state", state)],
             ))
         };
         assert_eq!(
