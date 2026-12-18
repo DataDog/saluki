@@ -34,13 +34,8 @@ participants:
     connect: {comparison_target: adp.otlp_grpc, baseline_target: agent.agent_otlp_grpc}
 procedure:
   # Neither side marks top-level spans by span kind: ADP reads the `enable_otlp_compute_top_level_by_span_kind`
-  # feature when its own key isn't set, as the Agent does, and the case leaves out both.
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.traces.enable_compute_top_level_by_span_kind
-    value: false
-    timeout: 60s
+  # feature when its own key isn't set, as the Agent does, and the case leaves out both. The trace checks below show
+  # the marks.
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   # Both intakes hold everything: the spans once their side has sent none for a while, and the statistics once the last
