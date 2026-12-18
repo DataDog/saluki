@@ -585,8 +585,9 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let _ = saluki_tls::initialize_default_crypto_provider();
 
-        // The Datadog resolution sends traces and stats for the first two URLs to a derived intake host, without the
-        // base path.
+        // The forwarder sends to each URL exactly as given. The `app.mrf` URL with a base path tells the exact handling
+        // apart from the Datadog resolution, which would send it to a derived intake host and drop the base path. The
+        // other two URLs would reach the same place under either resolution.
         for (dd_url, expected_base) in [
             (
                 "http://trace.agent.mrf.datadoghq.eu",
