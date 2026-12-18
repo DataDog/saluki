@@ -50,7 +50,7 @@ use crate::{
         },
         io::RB_BUFFER_CHUNK_SIZE,
         protocol::{MetricsPayloadInfo, UseV3ApiConfig, UseV3ApiSeriesConfig, V3ApiConfig, V3SeriesMode},
-        request_builder::{RequestBuilder, RequestBuilderError},
+        request_builder::{FlushedRequest, RequestBuilder, RequestBuilderError},
         routing::{MetricsRoutingTargets, RoutingTargetCatalog, RoutingTargetKind, RoutingTargetSet},
         sketch_shadow::{sketch_shadow_eligible, SketchShadowDestination, SketchShadowMetadata},
         telemetry::ComponentTelemetry,
@@ -1060,10 +1060,15 @@ async fn flush_v2_metrics(
     let maybe_requests = request_builder.flush().await;
     for maybe_request in maybe_requests {
         match maybe_request {
-            Ok((events, data_points, _uncompressed_len, request)) => {
+            Ok(FlushedRequest {
+                inputs,
+                data_points,
+                request,
+                ..
+            }) => {
                 requests_flushed += 1;
 
-                flush_payload(request, events, data_points, payloads_tx, payload_info).await?;
+                flush_payload(request, inputs, data_points, payloads_tx, payload_info).await?;
             }
 
             // TODO: Increment a counter here that metrics were dropped due to a flush failure.
@@ -3991,7 +3996,9 @@ mod tests {
             while let Some(metric) = pending.take() {
                 if let Some(returned) = builder.encode(metric).await.expect("encode should not error") {
                     for request in builder.flush().await {
-                        let (_, points, _, _) = request.expect("request should build");
+                        let FlushedRequest {
+                            data_points: points, ..
+                        } = request.expect("request should build");
                         assert!(
                             points <= 10_000,
                             "payload carried {} points, over the 10000 limit",
@@ -4004,7 +4011,9 @@ mod tests {
             }
         }
         for request in builder.flush().await {
-            let (_, points, _, _) = request.expect("request should build");
+            let FlushedRequest {
+                data_points: points, ..
+            } = request.expect("request should build");
             assert!(
                 points <= 10_000,
                 "final payload carried {} points, over the 10000 limit",
@@ -4039,7 +4048,7 @@ mod tests {
 
         let mut timestamps = Vec::new();
         for request in builder.flush().await {
-            let (_, _, _, request) = request.expect("request should build");
+            let FlushedRequest { request, .. } = request.expect("request should build");
             let payload = SketchPayload::parse_from_bytes(&request.into_body().into_bytes())
                 .expect("sketch payload should decode");
             for sketch in payload.sketches() {
@@ -4105,7 +4114,7 @@ mod tests {
             .flush()
             .await
             .into_iter()
-            .map(|request| request.expect("request should build").1)
+            .map(|request| request.expect("request should build").data_points)
             .collect::<Vec<_>>();
         assert_eq!(points, vec![1]);
     }
