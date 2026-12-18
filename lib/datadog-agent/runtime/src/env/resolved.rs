@@ -13,7 +13,14 @@
 //! Each fetch has a deadline, and retries failed attempts until the deadline passes. A Datadog Agent that doesn't
 //! implement the RPC fails the fetch right away.
 
-use std::{fmt, sync::Arc, time::Duration};
+use std::{
+    fmt,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use datadog_agent_commons::ipc::{
@@ -213,6 +220,7 @@ impl ResolvedEnvironmentSource for RemoteAgentClient {
 #[derive(Clone)]
 pub struct ResolvedEnvironmentProvider {
     latest: watch::Receiver<Option<Arc<ResolvedEnvironment>>>,
+    unsupported: Arc<AtomicBool>,
 }
 
 impl ResolvedEnvironmentProvider {
@@ -224,6 +232,16 @@ impl ResolvedEnvironmentProvider {
     /// Returns a receiver that sees each resolved environment that differs from the previous one.
     pub fn subscribe(&self) -> watch::Receiver<Option<Arc<ResolvedEnvironment>>> {
         self.latest.clone()
+    }
+
+    /// Returns `true` if the Datadog Agent answered that it doesn't implement `GetResolvedEnvironment`.
+    ///
+    /// Callers then fall back to their own discovery. Only `Unimplemented` counts: other errors and timeouts don't.
+    ///
+    /// This exists only for the development skew between saluki `main` and the pinned Datadog Agent nightly. Remove it,
+    /// and the fallbacks that check it, once the pinned Datadog Agent serves `GetResolvedEnvironment`.
+    pub fn is_unsupported(&self) -> bool {
+        self.unsupported.load(Ordering::Relaxed)
     }
 }
 
@@ -239,6 +257,7 @@ impl fmt::Debug for ResolvedEnvironmentProvider {
 struct Fetcher {
     source: Box<dyn ResolvedEnvironmentSource>,
     latest: watch::Sender<Option<Arc<ResolvedEnvironment>>>,
+    unsupported: Arc<AtomicBool>,
 }
 
 /// Why a fetch failed.
@@ -254,9 +273,17 @@ enum FetchError {
 impl Fetcher {
     fn new(source: Box<dyn ResolvedEnvironmentSource>) -> (Self, ResolvedEnvironmentProvider) {
         let (latest, receiver) = watch::channel(None);
+        let unsupported = Arc::new(AtomicBool::new(false));
         (
-            Self { source, latest },
-            ResolvedEnvironmentProvider { latest: receiver },
+            Self {
+                source,
+                latest,
+                unsupported: Arc::clone(&unsupported),
+            },
+            ResolvedEnvironmentProvider {
+                latest: receiver,
+                unsupported,
+            },
         )
     }
 
@@ -270,10 +297,17 @@ impl Fetcher {
     /// Fetches once, and stores the result if the fetch succeeds.
     async fn fetch_once(&self) -> Result<(), Status> {
         let env = match timeout(ATTEMPT_TIMEOUT, self.source.fetch()).await {
-            Ok(result) => result?,
+            Ok(Ok(env)) => env,
+            Ok(Err(status)) => {
+                if status.code() == Code::Unimplemented && !self.unsupported.swap(true, Ordering::Relaxed) {
+                    info!("The Datadog Agent doesn't provide its resolved environment. Using local discovery instead.");
+                }
+                return Err(status);
+            }
             Err(_) => return Err(Status::deadline_exceeded("fetch timed out")),
         };
 
+        self.unsupported.store(false, Ordering::Relaxed);
         self.store(env);
         Ok(())
     }
@@ -286,10 +320,7 @@ impl Fetcher {
         loop {
             match self.fetch_once().await {
                 Ok(()) => return Ok(()),
-                Err(status) if status.code() == Code::Unimplemented => {
-                    warn!("The Datadog Agent doesn't serve its resolved environment. Update the Datadog Agent to a version that matches this one.");
-                    return Err(FetchError::Unimplemented);
-                }
+                Err(status) if status.code() == Code::Unimplemented => return Err(FetchError::Unimplemented),
                 Err(status) => {
                     if Instant::now() + backoff >= deadline {
                         warn!(error = %status, "Failed to fetch the resolved environment from the Datadog Agent. Giving up until the next registration.");
@@ -657,7 +688,45 @@ mod tests {
         let (provider, _worker) = fetch_from_source(Box::new(source.clone()), registered("s1")).await;
 
         assert!(provider.current().is_none());
+        assert!(provider.is_unsupported());
         assert_eq!(source.fetches(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn other_failures_do_not_mark_the_agent_unsupported() {
+        for status in [
+            Status::unavailable("down"),
+            Status::internal("broken"),
+            Status::deadline_exceeded("slow"),
+        ] {
+            let source = FakeSource::new([Err(status.clone())]);
+
+            let (provider, _worker) = fetch_from_source(Box::new(source.clone()), registered("s1")).await;
+
+            assert!(provider.current().is_none());
+            assert!(!provider.is_unsupported(), "{status:?}");
+            assert!(source.fetches() > 1, "{status:?} should be retried");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_success_after_a_registration_clears_unsupported() {
+        let session_id = registered("s1");
+        let source = FakeSource::new([Err(Status::unimplemented("unknown method"))]);
+        let (provider, worker) = fetch_from_source(Box::new(source.clone()), session_id.clone()).await;
+        assert!(provider.is_unsupported());
+        let mut updates = provider.subscribe();
+        updates.mark_unchanged();
+        let supervisor = run_worker(worker).await;
+
+        // The Datadog Agent was upgraded and restarted.
+        source.push(Ok(env("host-a")));
+        session_id.update(Some(SessionId::new("s2").unwrap()));
+        updates.changed().await.unwrap();
+        assert!(!provider.is_unsupported());
+        assert_eq!(provider.current().unwrap().hostname(), Some("host-a"));
+
+        supervisor.shutdown().await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
