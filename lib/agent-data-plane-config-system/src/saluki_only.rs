@@ -7,7 +7,8 @@
 //! Datadog config (a `datadog.yaml`-shaped map / `DD_*` env), so [`SalukiOnly`] is the ADP-only
 //! sibling of the generated Datadog source model: a hand-written `Deserialize` view over that same
 //! merged map. [`seed`] then copies each present value into its home in [`SalukiConfiguration`].
-//! `seed` and the Datadog `drive` write disjoint fields, so they never contend.
+//! `seed` writes fields the Datadog `drive` does not, but it may read what the `drive` wrote, so it
+//! must run after the `drive`.
 //!
 //! # Ownership doctrine
 //!
