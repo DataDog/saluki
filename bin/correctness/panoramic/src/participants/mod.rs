@@ -7,6 +7,8 @@ mod agent_adp;
 mod datadog_agent;
 mod datadog_intake;
 mod millstone;
+#[cfg(test)]
+pub(crate) use self::millstone::Release;
 mod millstone_sender;
 mod tools;
 mod workload;

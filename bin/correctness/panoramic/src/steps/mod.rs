@@ -26,6 +26,7 @@ mod intake_has_metric;
 mod log;
 mod port_listening;
 mod process_stable_for;
+mod release;
 mod send;
 mod workload_has;
 
@@ -57,6 +58,7 @@ pub(crate) fn register(registry: &mut Registry) {
     registry.add_step(Box::new(log::LogNotContainsFactory));
     registry.add_step(Box::new(port_listening::PortListeningFactory));
     registry.add_step(Box::new(process_stable_for::ProcessStableForFactory));
+    registry.add_step(Box::new(release::ReleaseFactory));
     registry.add_step(Box::new(send::SendFactory));
     registry.add_step(Box::new(workload_has::WorkloadHasFactory));
 }
@@ -108,6 +110,7 @@ mod scripted {
     use crate::core::reference::Values;
     use crate::core::registry::Registry;
     use crate::core::step::{Operation, StepContext, StepFactory, StepFields, StepReport, Uses};
+    use crate::participants::Release;
 
     /// The file whose contents `app`'s `dump` answers with.
     pub(super) const DUMP_FILE: &str = "/scripted/dump.json";
@@ -126,14 +129,17 @@ mod scripted {
         pub(super) files: BTreeMap<&'static str, Result<Vec<u8>, HandleError>>,
         pub(super) first_reads: std::sync::Mutex<Vec<(&'static str, Vec<u8>)>>,
         pub(super) exit: Option<(i64, &'static str)>,
+        /// The command line of each command run in the participant, in order.
+        pub(super) ran: std::sync::Mutex<Vec<Vec<String>>>,
     }
 
     #[async_trait]
     impl Realized for Scripted {
         async fn exec(
-            &self, _exec: Exec, _stdout: &mut (dyn AsyncWrite + Send + Unpin),
+            &self, exec: Exec, _stdout: &mut (dyn AsyncWrite + Send + Unpin),
             stderr: &mut (dyn AsyncWrite + Send + Unpin), _deadline: Instant,
         ) -> Result<i64, HandleError> {
+            self.ran.lock().unwrap().push(exec.argv.clone());
             let (code, written) = self
                 .exit
                 .ok_or_else(|| HandleError::Harness("not scripted".to_string()))?;
@@ -172,6 +178,15 @@ mod scripted {
 
     /// The file whose contents `app`'s `workload_external_data` answers with.
     pub(super) const WORKLOAD_EXTERNAL_DATA_FILE: &str = "/scripted/workload_external_data.json";
+
+    /// The file that `app`'s and `peer`'s `release` creates, once `main` and `job` each say that they wait for it.
+    pub(super) const START_FILE: &str = "/scripted/start";
+
+    /// The `release` operation of a `millstone` participant, for the processes of `app` and `peer`.
+    static RELEASE: Release = Release {
+        senders: &["main", "job"],
+        start_file: START_FILE,
+    };
 
     /// An operation that answers with the JSON in `file`, or the error reading it.
     #[derive(Debug)]
@@ -270,6 +285,7 @@ procedure: []
             ] {
                 planned.operations.insert(operation.name, operation);
             }
+            planned.operations.insert(RELEASE.name(), &RELEASE);
         }
         let values = Values::of_plan(&plan.participants);
         let handles = BTreeMap::from([

@@ -111,6 +111,10 @@ pub(crate) enum EndpointOperation {
     Exchange,
 }
 
+/// The operation that a participant offers when it waits for a release before its software acts, such as a sender that
+/// waits before it sends. The plan checks that one `release` step calls it.
+pub(crate) const RELEASE: &str = "release";
+
 /// A capability a participant offers to steps: a name, what it uses of its participant, and a function.
 #[async_trait]
 pub(crate) trait Operation: fmt::Debug + Send + Sync {
