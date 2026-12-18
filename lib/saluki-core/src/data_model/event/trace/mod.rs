@@ -441,6 +441,11 @@ impl Span {
         &self.name
     }
 
+    /// Returns the operation name as a [`MetaString`], so a copy can share its storage.
+    pub fn name_meta_string(&self) -> &MetaString {
+        &self.name
+    }
+
     /// Returns the resource name.
     pub fn resource(&self) -> &str {
         &self.resource

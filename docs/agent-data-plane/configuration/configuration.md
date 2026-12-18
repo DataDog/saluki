@@ -771,9 +771,8 @@ ADP recognizes these values:
   `apm_config.decoder_timeout` for a free decoder is answered with `429 Too Many Requests`
   instead of `200 OK`. A tracer can ask for the same on a single request with the
   `Datadog-Send-Real-Http-Status` header.
-- `component2name`: with the experimental native trace intake, trace normalization replaces
-  the operation name of a span that has a `component` tag with that tag. Unlike the
-  trace-agent, ADP doesn't apply it to OTLP traces.
+- `component2name` replaces the operation name of a span that has a `component` tag with
+  that tag. ADP applies it to traces.
 - `disable-convert-traces` makes the trace-agent decode trace payloads into its legacy span
   model. The native trace intake has no such model, so ADP ignores the feature for the traces
   it serves, with a warning at startup, and processes them as the trace-agent does by default.
