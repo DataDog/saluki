@@ -41,6 +41,17 @@ async fn run_cli(config_path: &Path, args: &[&str]) -> Output {
 /// Runs `agent-data-plane <args>` against a stand-in privileged API server that answers every request with
 /// `response_body`. Returns the output of the command, which must succeed, and the path of the request.
 async fn run_request(args: &[&str], response_body: &'static str) -> (Output, String) {
+    let (output, request_path) = run_request_with_any_status(args, response_body).await;
+    assert!(
+        output.status.success(),
+        "command failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output, request_path)
+}
+
+/// Runs `agent-data-plane <args>` as [`run_request`] does, but returns the output whether the command succeeds or not.
+async fn run_request_with_any_status(args: &[&str], response_body: &'static str) -> (Output, String) {
     let _ = saluki_tls::initialize_default_crypto_provider();
     let CertifiedKey { cert, signing_key } = generate_simple_self_signed(["localhost".to_owned()])
         .expect("self-signed localhost certificate should be generated");
@@ -110,11 +121,6 @@ async fn run_request(args: &[&str], response_body: &'static str) -> (Output, Str
         .await
         .expect("privileged API server should shut down before timeout")
         .expect("privileged API server should stop cleanly");
-    assert!(
-        output.status.success(),
-        "command failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
 
     (output, request_path)
 }
@@ -160,6 +166,39 @@ async fn workload_json_commands_emit_only_the_json_dump() {
         );
         assert!(output.stderr.is_empty(), "{}: stderr was not empty", subcommand);
     }
+}
+
+/// A supervision tree with only the root supervisor, as `/runtime/processes` answers it.
+const SUPERVISION_TREE: &str = r#"{"captured_at":1700000000000,"resource_tracking_enabled":false,"totals":{"supervisors":1,"workers":0,"running":0,"exited":0,"registered":1,"restarts":0,"live_bytes":0,"cpu_time_nanos":0,"max_depth":1},"root":{"name":"adp-root","kind":"supervisor","process_name":null,"process_id":null,"state":"registered","restart":"permanent","significant":false,"created_at":1700000000000,"started_at":null,"uptime_ms":null,"restart_count":0,"exited_at":null,"resource_group":null,"children":[]}}"#;
+
+#[tokio::test]
+async fn show_processes_structured_output_holds_only_the_output() {
+    let (output, request_path) = run_request(&["debug", "runtime", "show-processes", "--json"], SUPERVISION_TREE).await;
+    assert_eq!(request_path, "/runtime/processes");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("{}\n", SUPERVISION_TREE)
+    );
+    assert!(output.stderr.is_empty(), "stderr was not empty");
+
+    let (output, _) = run_request(
+        &["debug", "runtime", "show-processes", "--format", "dot"],
+        SUPERVISION_TREE,
+    )
+    .await;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("digraph supervision_tree {"), "{}", stdout);
+    assert!(output.stderr.is_empty(), "stderr was not empty");
+}
+
+#[tokio::test]
+async fn a_json_command_reports_a_failed_request_on_stderr() {
+    let (output, _) = run_request_with_any_status(&["debug", "workload", "tags", "--json"], "not json").await;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1), "{}", stderr);
+    assert!(output.stdout.is_empty(), "stdout was not empty");
+    assert!(stderr.contains("Failed to dump workload tags"), "{}", stderr);
 }
 
 #[tokio::test]

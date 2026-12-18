@@ -31,7 +31,10 @@ impl DebugCommand {
             DebugSubcommand::ExplainMetricPlan(cmd) => cmd.json,
             DebugSubcommand::Workload(cmd) => cmd.suppresses_console_logs(),
             DebugSubcommand::Runtime(cmd) => cmd.suppresses_console_logs(),
-            _ => false,
+            DebugSubcommand::ResetLogLevel(_)
+            | DebugSubcommand::SetLogLevel(_)
+            | DebugSubcommand::ResetMetricLevel(_)
+            | DebugSubcommand::SetMetricLevel(_) => false,
         }
     }
 }
@@ -190,10 +193,10 @@ mod tests {
         assert!(suppresses(&["explain-metric-plan", "--json"]));
         assert!(suppresses(&["runtime", "show-processes", "--json"]));
         assert!(suppresses(&["runtime", "show-processes", "--format", "json"]));
+        assert!(suppresses(&["runtime", "show-processes", "--format", "dot"]));
         assert!(!suppresses(&["workload", "tags"]));
         assert!(!suppresses(&["workload", "external-data"]));
         assert!(!suppresses(&["runtime", "show-processes"]));
-        assert!(suppresses(&["runtime", "show-processes", "--format", "dot"]));
         assert!(!suppresses(&["runtime", "show-processes", "--format", "tree"]));
     }
 }
