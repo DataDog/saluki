@@ -42,8 +42,7 @@ pub enum ApmFeature {
     /// converting them to the v1 representation.
     DisableConvertTraces,
 
-    /// `component2name`: trace normalization sets a span's operation name from its `component` tag, rather than the
-    /// tracer-provided name.
+    /// `component2name`: a span's `component` tag replaces its operation name.
     Component2Name,
 
     /// `big_resource`: span resources are truncated at 15,000 bytes, rather than at `apm_config.max_resource_len`.

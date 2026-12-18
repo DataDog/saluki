@@ -137,6 +137,7 @@ pub(crate) fn otlp_traces_settings(
         disable_receive_resource_spans_v2: features.contains(&ApmFeature::DisableReceiveResourceSpansV2),
         disable_otlp_container_tags_v2: features.contains(&ApmFeature::DisableOtlpContainerTagsV2),
         disable_otel_scope_convention: features.contains(&ApmFeature::DisableOtelScopeConvention),
+        component2name: features.contains(&ApmFeature::Component2Name),
         agent_env,
     }
 }
@@ -448,6 +449,7 @@ mod tests {
                 disable_receive_resource_spans_v2: false,
                 disable_otlp_container_tags_v2: false,
                 disable_otel_scope_convention: false,
+                component2name: false,
                 agent_env: AgentEnv::resolve(Some("staging"), None, &[], &[]),
             },
             otlp_traces_settings(&traces, &[], AgentEnv::resolve(Some("staging"), None, &[], &[]))
@@ -455,7 +457,7 @@ mod tests {
     }
 
     #[test]
-    fn otlp_traces_settings_take_each_disable_feature_from_its_apm_feature() {
+    fn otlp_traces_settings_take_each_feature_from_its_apm_feature() {
         let traces = otlp::Traces::default();
         let settings = |features: &[ApmFeature]| {
             let settings = otlp_traces_settings(&traces, features, AgentEnv::resolve(None, None, &[], &[]));
@@ -464,25 +466,30 @@ mod tests {
                 settings.disable_receive_resource_spans_v2,
                 settings.disable_otel_scope_convention,
                 settings.disable_otlp_container_tags_v2,
+                settings.component2name,
             )
         };
 
-        assert_eq!(settings(&[ApmFeature::TableNames]), (false, false, false, false));
+        assert_eq!(settings(&[ApmFeature::TableNames]), (false, false, false, false, false));
         assert_eq!(
             settings(&[ApmFeature::DisableOperationAndResourceNameLogicV2]),
-            (true, false, false, false)
+            (true, false, false, false, false)
         );
         assert_eq!(
             settings(&[ApmFeature::DisableReceiveResourceSpansV2]),
-            (false, true, false, false)
+            (false, true, false, false, false)
         );
         assert_eq!(
             settings(&[ApmFeature::DisableOtelScopeConvention]),
-            (false, false, true, false)
+            (false, false, true, false, false)
         );
         assert_eq!(
             settings(&[ApmFeature::DisableOtlpContainerTagsV2]),
-            (false, false, false, true)
+            (false, false, false, true, false)
+        );
+        assert_eq!(
+            settings(&[ApmFeature::Component2Name]),
+            (false, false, false, false, true)
         );
     }
 
