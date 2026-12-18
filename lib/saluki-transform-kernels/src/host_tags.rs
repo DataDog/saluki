@@ -68,6 +68,13 @@ impl HostTagsKernel {
         self.host_tags.is_some()
     }
 
+    /// Returns the active host tags and their precomputed per-tag hashes, if active.
+    pub fn host_tags_and_hashes(&self) -> Option<(&SharedTagSet, &[u64])> {
+        self.host_tags
+            .as_ref()
+            .map(|tags| (tags, self.host_tag_hashes.as_slice()))
+    }
+
     /// Clears the host tags so subsequent calls become no-ops.
     pub fn clear(&mut self) {
         self.host_tags = None;

@@ -19,7 +19,7 @@ pub mod telemetry_check;
 pub mod validate;
 
 pub use self::effects::{operator_spec, EffectFlags, OperatorSpec, PortArity};
-pub use self::engine::FusedMetricEngine;
+pub use self::engine::{EngineFlushCursor, FusedMetricEngine};
 pub use self::explain::explain_plan;
 pub use self::generations::{
     compute_shared_cut_boundary, diff_plans, AdmissionStamp, GenerationId, GenerationManager, InstallOutcome, PlanDiff,
@@ -38,6 +38,7 @@ pub(crate) mod test_plans {
     use saluki_transform_kernels::{
         filterlist::MetricNameFilter,
         histogram::HistogramConfiguration,
+        mapper::DogStatsDMapperProfile,
         routing_filter::MetricMirroring,
         tag_filter::{MetricTagFilterEntry, MetricTagValueAllowlistEntry},
     };
@@ -53,6 +54,7 @@ pub(crate) mod test_plans {
 
     pub(crate) struct TestPlanSpec {
         pub include_passthrough: bool,
+        pub mapper_profiles: Vec<DogStatsDMapperProfile>,
         pub metric_prefix: String,
         pub metric_prefix_blocklist: Vec<String>,
         pub metric_filter: MetricNameFilter,
@@ -61,6 +63,10 @@ pub(crate) mod test_plans {
         pub tag_value_allowlists: Vec<MetricTagValueAllowlistEntry>,
         pub window_secs: u64,
         pub counter_expiry_secs: u64,
+        pub histogram_aggregates: Vec<String>,
+        pub histogram_percentiles: Vec<String>,
+        pub histogram_copy_to_distribution: bool,
+        pub histogram_copy_to_distribution_prefix: String,
         pub host_tags_enabled: bool,
         pub routing_allowlist: Option<(String, Vec<String>)>,
         pub include_mirror_branch: bool,
@@ -71,6 +77,7 @@ pub(crate) mod test_plans {
         fn default() -> Self {
             Self {
                 include_passthrough: false,
+                mapper_profiles: Vec::new(),
                 metric_prefix: String::new(),
                 metric_prefix_blocklist: Vec::new(),
                 metric_filter: MetricNameFilter::default(),
@@ -79,6 +86,15 @@ pub(crate) mod test_plans {
                 tag_value_allowlists: Vec::new(),
                 window_secs: 10,
                 counter_expiry_secs: 0,
+                histogram_aggregates: vec![
+                    "max".to_string(),
+                    "median".to_string(),
+                    "avg".to_string(),
+                    "count".to_string(),
+                ],
+                histogram_percentiles: vec!["0.95".to_string()],
+                histogram_copy_to_distribution: false,
+                histogram_copy_to_distribution_prefix: String::new(),
                 host_tags_enabled: false,
                 routing_allowlist: None,
                 include_mirror_branch: false,
@@ -88,6 +104,12 @@ pub(crate) mod test_plans {
     }
 
     pub(crate) fn build_test_plan(spec: &TestPlanSpec) -> MetricPlan {
+        let histogram = HistogramConfiguration::new(
+            &spec.histogram_aggregates,
+            &spec.histogram_percentiles,
+            spec.histogram_copy_to_distribution,
+            spec.histogram_copy_to_distribution_prefix.clone(),
+        );
         let mut b = MetricPlan::builder()
             .node(
                 "src",
@@ -95,7 +117,12 @@ pub(crate) mod test_plans {
                     stream: STREAM_INGRESS.to_string(),
                 },
             )
-            .node("mapper", Op::Map { profiles: vec![] })
+            .node(
+                "mapper",
+                Op::Map {
+                    profiles: spec.mapper_profiles.clone(),
+                },
+            )
             .node(
                 "prefix_filter",
                 Op::PrefixFilter {
@@ -118,15 +145,15 @@ pub(crate) mod test_plans {
                     context_limit: 10_000,
                     counter_expiry_secs: spec.counter_expiry_secs,
                     flush_open_windows: true,
-                    histogram: HistogramConfiguration::default(),
+                    histogram,
                 },
             )
             .node(
                 "hist_filter",
                 Op::HistogramSuffixFilter {
                     filter: spec.metric_filter.clone(),
-                    histogram_aggregates: vec![],
-                    histogram_percentiles: vec![],
+                    histogram_aggregates: spec.histogram_aggregates.clone(),
+                    histogram_percentiles: spec.histogram_percentiles.clone(),
                 },
             )
             .edge("src", "mapper")
