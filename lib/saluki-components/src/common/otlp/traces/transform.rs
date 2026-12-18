@@ -134,14 +134,16 @@ pub struct SpanConversion {
 impl SpanConversion {
     /// Sets the final operation name and resource of a converted span.
     ///
-    /// With `component2name`, a `component` that resolves to a non-empty string replaces the name, and is normalized
-    /// as a name. The `component` attribute stays on the span. A span with an empty resource then takes its name as the
-    /// resource. Last, the resource is cut to `max_resource_len` bytes, so a resource can become empty.
+    /// Runs these steps in order:
     ///
-    /// The steps before the cut follow `normalize` in the Go trace agent (`pkg/trace/agent/normalizer.go`).
+    /// 1. If `component2name` is on and the span has a non-empty `component` string, the span's name becomes that
+    ///    value, normalized like any other name. The `component` attribute is left on the span.
+    /// 2. If the resource is empty, it is set to the name from step 1.
+    /// 3. If the resource is longer than `max_resource_len` bytes, it is cut at a character boundary to fit. This can
+    ///    leave it empty.
     ///
-    /// The cut is ADP's early cap, applied before obfuscation. It is not the Agent's cut, which `Agent.Truncate` makes
-    /// after obfuscation. The `trace_truncation` transform makes that one.
+    /// The cut only bounds the size of the resource before obfuscation. A later transform applies the final
+    /// truncation.
     pub fn finish_name_and_resource(&self, mut span: DdSpan, registry: &Registry) -> DdSpan {
         if self.component2name {
             if let Some(component) = lookup_string(registry, &DdSpanAccessor::new(&span), Concept::Component) {
@@ -313,10 +315,12 @@ fn grpc_status_code_tag(
     }
 }
 
-/// Converts an OTLP span to a DD span, based on the logic defined in the agent.
-/// <https://github.com/DataDog/datadog-agent/blob/instrument-otlp-traffic/pkg/trace/transform/transform.go#L357>
+/// Converts an OTLP span to a DD span.
 ///
-/// The returned span is not final: its resource may be empty or longer than `max_resource_len`, and its name may not
+/// The name, resource, service, type, and tags of the DD span are derived from the span's attributes, the attributes of
+/// its resource, and its instrumentation scope. The span is then normalized.
+///
+/// The returned span is not final: its resource may be empty or longer than `max_resource_len`, and its name does not
 /// yet reflect `component2name`. The caller must pass it through [`SpanConversion::finish_name_and_resource`], after
 /// the peer service and HTTP status code normalization.
 #[allow(clippy::too_many_arguments)]
