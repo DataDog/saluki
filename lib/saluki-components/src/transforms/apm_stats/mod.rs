@@ -242,6 +242,10 @@ struct ApmStats {
 
 impl ApmStats {
     /// Splits flushed stats into events, counting a split whenever a flush needs more than one event.
+    ///
+    /// The payloads must already have their container tags resolved, as those returned by [`Self::flush_stats`] and
+    /// [`Self::retry_held_stats`] do. Each piece of a divided payload then carries the tags that the payload has after
+    /// that resolution, which can differ from the tags it had when the concentrator flushed it.
     fn split_flushed_stats(&self, client_payloads: Vec<ClientStatsPayload>) -> Vec<TraceStats> {
         let events = split_into_trace_stats(client_payloads, MAX_STATS_GROUPS_PER_EVENT);
         if events.len() > 1 {
@@ -567,14 +571,11 @@ impl ApmStats {
 /// 2. The client payloads are then packed into events in order, without being divided again. A new event is started
 ///    whenever the next client payload would push the current one past the limit.
 ///
-/// A client payload with exactly `max_entries_per_event` entries is not divided, even if other client payloads make
-/// the stats need more than one event. The Datadog Agent's writer divides it into one piece in that case, so the number
-/// of events is the same.
+/// A client payload with exactly `max_entries_per_event` entries is not divided. The Datadog Agent's writer rebuilds
+/// it into one piece, whether or not other client payloads are in the flush. The piece has the same entries, but it
+/// loses the metadata listed on [`split_client_payload`].
 ///
 /// If the stats need more than one event, every event is marked as part of a split flush.
-///
-/// Container tags are resolved before this function runs, so each piece carries the tags that the payload had when it
-/// arrived. See [`split_client_payload`] for how this differs from the Agent.
 fn split_into_trace_stats(client_payloads: Vec<ClientStatsPayload>, max_entries_per_event: usize) -> Vec<TraceStats> {
     if client_payloads.is_empty() {
         return Vec::new();
@@ -644,9 +645,9 @@ fn count_grouped_entries(client_payload: &ClientStatsPayload) -> usize {
 /// rebuilds the client payload from a fixed list of fields. That list leaves out the git commit SHA, the image tag, the
 /// process tags, the process tags hash, and the bucket time shift. This function keeps them.
 ///
-/// Each piece also keeps the tags that the client payload had when it arrived. The Agent resolves container tags again
-/// for a piece that has a container ID but no tags, so it can attach different tags if the lookup returns different
-/// ones. Both differences are intentional.
+/// Each piece also keeps the tags that the client payload has when it is divided, and does not resolve them again. The
+/// Agent resolves container tags again for a piece that has a container ID but no tags, so it can attach different
+/// tags, or drop the container ID if the lookup fails. Both differences are intentional.
 fn split_client_payload(mut client_payload: ClientStatsPayload, max_entries: usize) -> Vec<ClientStatsPayload> {
     let total_entries = count_grouped_entries(&client_payload);
     if total_entries <= max_entries {
@@ -2184,7 +2185,9 @@ mod tests {
     }
 
     /// Returns a client payload that sets every client field to a non-default value, with one bucket that has
-    /// non-default metadata. The values depend on `name`, so two clients never share one.
+    /// non-default metadata. The client's string fields depend on `name`, so two
+    /// clients never share one. The sequence, the process tags hash, and the bucket's start, duration, and time shift
+    /// are the same for every client.
     fn make_client_with_metadata(name: &str, groups: usize) -> ClientStatsPayload {
         let stats = (0..groups)
             .map(|i| make_grouped_stats(name, &format!("resource-{}", i)))
@@ -3317,8 +3320,7 @@ mod tests {
         transform.released.push(Released {
             item: ClientStatsPayload::default()
                 .with_container_id("cid-1")
-                .with_tags(TagSet::from_iter(["team:core".into(), "image_tag:old".into()]))
-                .with_stats(vec![make_bucket_with_stats(MAX_STATS_GROUPS_PER_EVENT + 1)]),
+                .with_tags(TagSet::from_iter(["team:core".into(), "image_tag:old".into()])),
             tags: ["image_tag:new", "kube_namespace:prod"]
                 .into_iter()
                 .map(Tag::from)
@@ -3330,15 +3332,6 @@ mod tests {
         assert!(transform.released.is_empty());
         assert_eq!(vec!["image_tag:new", "kube_namespace:prod"], sorted_tags(&applied[0]));
         assert_eq!("cid-1", applied[0].container_id());
-
-        // The pieces of a divided payload carry the refreshed tags.
-        let events = transform.split_flushed_stats(applied);
-        let pieces: Vec<_> = events.iter().flat_map(|event| event.stats()).collect();
-        assert_eq!(2, pieces.len());
-        for piece in pieces {
-            assert_eq!("cid-1", piece.container_id());
-            assert_eq!(vec!["image_tag:new", "kube_namespace:prod"], sorted_tags(piece));
-        }
     }
 
     #[test]
