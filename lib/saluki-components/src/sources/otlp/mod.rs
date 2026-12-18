@@ -68,7 +68,8 @@ use crate::common::otlp::traces::translator::OtlpTracesTranslator;
 
 /// Parses `otlp_config.metrics.tags` into a set of tags added to every emitted metric.
 ///
-/// The value is a comma-separated list. An empty configuration yields no tags.
+/// The value is a comma-separated list. An empty configuration yields no tags. The function trims each token and drops
+/// empty tokens. The Agent keeps the whitespace around a token. This is a bug that DataDog/datadog-agent#63030 fixes.
 fn parse_configured_metric_tags(raw: &str) -> SharedTagSet {
     let mut tags = TagSet::default();
     for tag in raw.split(',') {
