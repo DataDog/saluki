@@ -563,6 +563,7 @@ mod tests {
     use agent_data_plane_config::shared::V3SeriesMode;
     use agent_data_plane_config::Provenance;
     use agent_data_plane_config::SalukiConfiguration;
+    use datadog_agent_config::classifier::Pipeline;
     use datadog_agent_config::{apply_datadog_env_vars, DatadogConfiguration};
     use futures::StreamExt as _;
     use saluki_config::dynamic::{ConfigSetting, ConfigUpdate, Provenance as StreamProvenance};
@@ -1074,7 +1075,7 @@ mod tests {
     async fn load_fails_on_translation_invalid_startup_config() {
         // Startup is the strict gate: a value the sources carry but the model rejects fails the load,
         // so the process never boots on bad config.
-        let result = standalone_system(json!({ "dogstatsd_tag_cardinality": "bogus" }));
+        let result = standalone_system(json!({ "dogstatsd_log_file_max_size": "bogus" }));
 
         assert!(matches!(result, Err(Error::Translate { .. })));
     }
@@ -1354,19 +1355,15 @@ mod tests {
 
     #[tokio::test]
     async fn translation_invalid_update_is_rejected_keeping_last_known_good() {
-        let (system, agent_tx) =
-            connected_system(json!({ "log_level": "warn", "dogstatsd_tag_cardinality": "high" })).await;
-        assert_eq!(
-            system.config().domains.dogstatsd.origin.tag_cardinality,
-            OriginTagCardinality::High
-        );
+        let (system, agent_tx) = connected_system(json!({ "log_level": "warn", "dogstatsd_workers_count": 4 })).await;
+        assert_eq!(system.config().domains.dogstatsd.listeners.workers_count, 4);
 
         // Send a translation-invalid update, then a valid update to a different field. Updates are
         // processed in order, so once the second is observed the first has already been handled.
         agent_tx
             .send(ConfigUpdate::Partial(ConfigSetting::explicit(
-                "dogstatsd_tag_cardinality",
-                json!("bogus"),
+                "dogstatsd_workers_count",
+                json!(-1),
             )))
             .await
             .unwrap();
@@ -1384,10 +1381,7 @@ mod tests {
         .await;
         // The invalid update was rejected whole: the field keeps its last-known-good value rather
         // than falling back to a default, and the later valid update still applied.
-        assert_eq!(
-            system.config().domains.dogstatsd.origin.tag_cardinality,
-            OriginTagCardinality::High
-        );
+        assert_eq!(system.config().domains.dogstatsd.listeners.workers_count, 4);
     }
 
     #[tokio::test]
@@ -1456,15 +1450,15 @@ mod tests {
             if i == burst.len() / 2 {
                 agent_tx
                     .send(ConfigUpdate::Partial(ConfigSetting::explicit(
-                        "dogstatsd_tag_cardinality",
-                        json!("bogus"),
+                        "dogstatsd_workers_count",
+                        json!(-1),
                     )))
                     .await
                     .unwrap();
                 agent_tx
                     .send(ConfigUpdate::Partial(ConfigSetting::explicit(
-                        "dogstatsd_tag_cardinality",
-                        json!("high"),
+                        "dogstatsd_workers_count",
+                        json!(4),
                     )))
                     .await
                     .unwrap();
@@ -1562,17 +1556,17 @@ mod tests {
         // update the typed path rejected must not appear in them. `check_compatibility` is the reader
         // that shows it: it classifies keys the typed model does not carry.
         let (system, agent_tx) = connected_system(json!({})).await;
-        let all_pipelines = HashSet::new();
+        let otlp_pipeline = HashSet::from([Pipeline::Otlp]);
         system
-            .check_compatibility(&all_pipelines)
+            .check_compatibility(&otlp_pipeline)
             .expect("nothing unsupported is set yet");
 
-        // The cardinality value fails translation, so the whole snapshot is rejected and the
-        // unsupported key it also carries never reaches the sources.
+        // The worker count fails translation, so the whole snapshot is rejected and the unsupported
+        // key it also carries never reaches the sources.
         agent_tx
             .send(ConfigUpdate::snapshot([
-                ConfigSetting::explicit("heroku_dyno", json!(true)),
-                ConfigSetting::explicit("dogstatsd_tag_cardinality", json!("bogus")),
+                ConfigSetting::explicit("otlp_config.receiver.protocols.http.tls.min_version", json!("1.3")),
+                ConfigSetting::explicit("dogstatsd_workers_count", json!(-1)),
             ]))
             .await
             .unwrap();
@@ -1588,13 +1582,13 @@ mod tests {
         })
         .await;
         system
-            .check_compatibility(&all_pipelines)
+            .check_compatibility(&otlp_pipeline)
             .expect("a rejected update does not reach the sources");
 
         agent_tx
             .send(ConfigUpdate::Partial(ConfigSetting::explicit(
-                "heroku_dyno",
-                json!(true),
+                "otlp_config.receiver.protocols.http.tls.min_version",
+                json!("1.3"),
             )))
             .await
             .unwrap();
@@ -1610,7 +1604,7 @@ mod tests {
         })
         .await;
         system
-            .check_compatibility(&all_pipelines)
+            .check_compatibility(&otlp_pipeline)
             .expect_err("an accepted update reaches the sources");
     }
 

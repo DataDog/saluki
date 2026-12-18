@@ -1,6 +1,7 @@
 description: >-
   ADP's OTLP receiver and the Agent's each receive OTLP logs with every kind of record attribute over gRPC, and their
-  intakes must hold the same logs, apart from known differences.
+  intakes must hold the same logs, apart from known differences. The same request also holds logs with invalid UTF-8,
+  which both sides accept. The fixture goes once, so that each `side` record pins the only log of its fixture.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -50,4 +51,53 @@ procedure:
     logs:
       # Every record carries a unique `fixture_id`, so records pair even when a gap changes their message or timestamp.
       identity_fields: ["fixture_id"]
-      min_count: 111
+      min_count: 55
+      # Each side's value for each known difference below, so that the differences can't hide a wrong value.
+      records:
+        - side: baseline
+          select: {fixture_id: invalid-utf8-divergent-body-truncated}
+          fields: {message: "truncated <\uFFFD\uFFFD>"}
+        - side: comparison
+          select: {fixture_id: invalid-utf8-divergent-body-truncated}
+          fields: {message: "truncated <\uFFFD>"}
+        - side: baseline
+          select: {fixture_id: invalid-utf8-divergent-attribute-truncated}
+          fields: {attr: "<\uFFFD\uFFFD\uFFFD>"}
+        - side: comparison
+          select: {fixture_id: invalid-utf8-divergent-attribute-truncated}
+          fields: {attr: "<\uFFFD>"}
+        - side: baseline
+          select: {fixture_id: invalid-utf8-divergent-map-body}
+          fields: {message: "{\"k\":\"v<\\ufffd>\"}"}
+        - side: comparison
+          select: {fixture_id: invalid-utf8-divergent-map-body}
+          fields: {message: "{\"k\":\"v<\uFFFD>\"}"}
+      # These differences are intentional: neither side's replacement of invalid UTF-8 is a goal to match exactly.
+      known_differences:
+        - gap: gap/invalid-utf8
+          issue: 2971
+          paths: ["content.message"]
+          kinds: [value]
+          when:
+            fixture_id: [invalid-utf8-divergent-body-truncated]
+          reason: >-
+            The body holds the first two bytes of a three-byte character. ADP replaces them with one U+FFFD, as Rust's
+            `String::from_utf8_lossy` does, and the Agent with one for each byte.
+        - gap: gap/invalid-utf8
+          issue: 2971
+          paths: ["content.attr"]
+          kinds: [value]
+          when:
+            fixture_id: [invalid-utf8-divergent-attribute-truncated]
+          reason: >-
+            The attribute holds the first three bytes of a four-byte character. ADP replaces them with one U+FFFD, and
+            the Agent with three.
+        - gap: gap/invalid-utf8
+          issue: 2971
+          paths: ["content.message"]
+          kinds: [value]
+          when:
+            fixture_id: [invalid-utf8-divergent-map-body]
+          reason: >-
+            The Agent writes a map body into the message as JSON, with each invalid byte as the text `\ufffd`. ADP
+            writes U+FFFD, since it replaces invalid UTF-8 when it decodes the request.

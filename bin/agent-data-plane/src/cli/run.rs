@@ -44,7 +44,7 @@ use saluki_components::{
     sources::{
         ChecksIPCConfiguration, DogStatsDCaptureAPIHandler, DogStatsDCaptureControl, DogStatsDConfiguration,
         DogStatsDListening, DogStatsDReplayAPIHandler, DogStatsDReplayControl, EnablePayloadsConfiguration,
-        ListenerRequirement, OriginEnrichmentConfiguration, OtlpConfiguration, OtlpRoute, OtlpRoutes,
+        OriginEnrichmentConfiguration, OtlpConfiguration, OtlpRoute, OtlpRoutes,
     },
     transforms::{
         aggregate_context_snapshot_channel, AggregateConfiguration, AutoscalingFailoverGatewayConfiguration,
@@ -163,7 +163,14 @@ async fn create_topology(
     let config_system = agent.config().system();
     let config = config_system.config();
     let mut blueprint = TopologyBlueprint::new("primary", agent.component_registry());
-    blueprint.with_shutdown_timeout(dp.stop_timeout());
+    let stop_timeout = dp.stop_timeout();
+    if stop_timeout.is_zero() {
+        warn!(
+            "`data_plane.stop_timeout` is 0, so ADP doesn't wait for its components to stop at shutdown. Telemetry that \
+            isn't flushed yet, such as open aggregation windows and pending transactions, is lost at shutdown."
+        );
+    }
+    blueprint.with_shutdown_timeout(stop_timeout);
     let shared = config.shared.clone();
 
     let RemoteConfigSubscriptions {
@@ -175,8 +182,9 @@ async fn create_topology(
     if dp.otlp_enabled_without_signals() {
         error!(
             "OTLP ingest is enabled, but OTLP metrics, logs, and traces are all disabled. ADP won't start OTLP \
-            ingest. Enable at least one of `otlp_config.metrics.enabled`, `otlp_config.traces.enabled`, or \
-            `otlp_config.logs.enabled` together with `logs_enabled`."
+            ingest. Enable at least one of `otlp_config.metrics.enabled`, `otlp_config.traces.enabled` with \
+            `apm_config.enabled` or `apm_config.error_tracking_standalone.enabled`, or `otlp_config.logs.enabled` \
+            together with `logs_enabled`."
         );
     }
 
@@ -943,13 +951,7 @@ fn dogstatsd_source_configuration(
         socket_path: listeners.socket.clone(),
         socket_stream_path: listeners.stream_socket.clone(),
         stream_log_too_big: listeners.stream_log_too_big,
-        // The Agent skips a listener that can't be created; `dogstatsd_require_listener` only decides whether running
-        // with none is fatal.
-        listener_requirement: if listeners.require_listener {
-            ListenerRequirement::AtLeastOne
-        } else {
-            ListenerRequirement::Optional
-        },
+        require_listener: listeners.require_listener,
         pipe_name: listeners.pipe_name.clone(),
         windows_pipe_security_descriptor: listeners.windows_pipe_security_descriptor.clone(),
         disable_verbose_logs: dogstatsd.debug_log.disable_verbose_logs,

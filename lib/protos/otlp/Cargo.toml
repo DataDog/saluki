@@ -9,16 +9,31 @@ repository = { workspace = true }
 workspace = true
 
 [dependencies]
+base64 = { workspace = true }
 bytes = { workspace = true }
+faster-hex = { workspace = true, features = ["alloc"] }
 prost = { workspace = true, features = ["derive", "std"] }
 prost-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 tonic = { workspace = true, features = ["codegen"] }
 tonic-prost = { workspace = true }
 
+[dev-dependencies]
+dhat = { workspace = true }
+libtest-mimic = { workspace = true }
+
 [build-dependencies]
+prost-types = { workspace = true }
 tonic-prost-build = { workspace = true }
 
-# All our dependencies are used in the generated code, which `cargo-machete` can't see into, so we
+# The libtest harness runs each test on a worker thread and allocates on the main thread while dhat profiles.
+# `libtest-mimic` runs the allocation test on the main thread instead.
+[[test]]
+name = "json_decode_peak_matches_protobuf"
+harness = false
+
+# These dependencies are used only in the generated code, which `cargo-machete` can't see into, so we
 # ignore them explicitly to avoid false positives.
 [package.metadata.cargo-machete]
 ignored = ["bytes", "prost", "prost-types", "tonic", "tonic-prost"]
