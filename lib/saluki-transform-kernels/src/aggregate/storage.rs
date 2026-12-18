@@ -29,7 +29,7 @@
 //!
 //! Each row includes a 16-byte `Header`. An inline set bucket can still own heap storage for its members.
 //!
-use std::{hash::BuildHasher, mem, num::NonZeroU64, time::Duration};
+use std::{mem, num::NonZeroU64, time::Duration};
 
 use ddsketch::DDSketch;
 use hashbrown::HashTable;
@@ -612,7 +612,6 @@ impl<M> Rows<M> {
 pub(super) struct Storage<M> {
     rows: Rows<M>,
     index: HashTable<u32>,
-    hash_builder: foldhash::quality::RandomState,
     metadata: MetadataStore,
     overflow: SideStore<MetricValues>,
     // The first insertion fixes the epoch. Center the offset range on its arrival time when possible.
@@ -624,7 +623,6 @@ impl<M> Default for Storage<M> {
         Self {
             rows: Rows::default(),
             index: HashTable::new(),
-            hash_builder: foldhash::quality::RandomState::default(),
             metadata: MetadataStore::default(),
             overflow: SideStore::default(),
             epoch: None,
@@ -737,13 +735,66 @@ impl<M> Storage<M> {
     }
 
     /// Finds the current location of `context`, if retained.
+    #[inline]
     pub(super) fn find(&self, context: &Context) -> Option<Slot> {
+        let key = context.key();
         self.index
-            .find(self.hash_builder.hash_one(context), |&slot| {
-                self.header(Slot(slot)).context == *context
-            })
+            .find(key.as_u64(), |&slot| self.header(Slot(slot)).context.key() == key)
             .copied()
             .map(Slot)
+    }
+
+    /// Inserts a new context or updates an existing context in a single hash table probe.
+    ///
+    /// Returns `false` if inserting a new context would exceed `context_limit`.
+    #[inline]
+    pub(super) fn insert_or_update(
+        &mut self, context: Context, values: MetricValues, metadata: MetricMetadata, last_seen: u64,
+        context_limit: usize, on_new_context: impl FnOnce(&Context, Kind) -> M,
+        on_type_change: impl FnOnce(&Context, Kind, Kind),
+    ) -> bool {
+        let key = context.key();
+        let hash = key.as_u64();
+        let current_len = self.index.len();
+        let rows = &self.rows;
+        match self.index.entry(
+            hash,
+            |&slot| rows.header(Slot(slot)).context.key() == key,
+            |&slot| rows.header(Slot(slot)).context.key().as_u64(),
+        ) {
+            hashbrown::hash_table::Entry::Occupied(occupied) => {
+                let slot = Slot(*occupied.get());
+                let new_slot = self.update(slot, values, metadata, last_seen);
+                if slot.kind() != new_slot.kind() {
+                    on_type_change(&self.header(new_slot).context, slot.kind(), new_slot.kind());
+                }
+                true
+            }
+            hashbrown::hash_table::Entry::Vacant(vacant) => {
+                if current_len >= context_limit {
+                    return false;
+                }
+                let kind = Kind::from(&values);
+                let slot = Slot::new(kind, self.rows.len(kind));
+                let attachment = on_new_context(&context, kind);
+                let metadata_id = self.metadata.insert(metadata);
+                // Insert into the index using the already-found vacant bucket before borrowing `self` for `set_values`.
+                vacant.insert(slot.0);
+                self.rows.push(
+                    kind,
+                    Header {
+                        context,
+                        metadata_id,
+                        attachment,
+                        flags: 0,
+                    },
+                );
+                self.epoch
+                    .get_or_insert_with(|| last_seen.saturating_sub(u64::from(u32::MAX) / 2));
+                self.set_values(slot, values, last_seen);
+                true
+            }
+        }
     }
 
     /// Inserts a new context with its attachment.
@@ -752,7 +803,7 @@ impl<M> Storage<M> {
     ) {
         let kind = Kind::from(&values);
         let slot = Slot::new(kind, self.rows.len(kind));
-        let hash = self.hash_builder.hash_one(&context);
+        let hash = context.key().as_u64();
         let metadata_id = self.metadata.insert(metadata);
         self.rows.push(
             kind,
@@ -767,9 +818,8 @@ impl<M> Storage<M> {
             .get_or_insert_with(|| last_seen.saturating_sub(u64::from(u32::MAX) / 2));
         self.set_values(slot, values, last_seen);
         let rows = &self.rows;
-        let hashes = &self.hash_builder;
         self.index
-            .insert_unique(hash, slot.0, |&id| hashes.hash_one(&rows.header(Slot(id)).context));
+            .insert_unique(hash, slot.0, |&id| rows.header(Slot(id)).context.key().as_u64());
     }
 
     /// Merges an update and returns the row's location, which can change when the kind changes.
@@ -780,56 +830,169 @@ impl<M> Storage<M> {
     ) -> Slot {
         let kind = Kind::from(&values);
         let epoch = self.epoch.expect("a live row has an epoch");
-        let header = self.rows.header_mut(slot);
-        if !metadata.unit.is_empty() {
-            self.metadata.fill_unit(&mut header.metadata_id, metadata.unit);
-        }
-        if slot.kind() != kind {
-            self.discard_values(slot);
-            let mut header = self.unlink(slot);
-            header.flags = 0;
-            let new_slot = Slot::new(kind, self.rows.len(kind));
-            let hash = self.hash_builder.hash_one(&header.context);
-            self.rows.push(kind, header);
-            self.set_values(new_slot, values, last_seen);
-            let rows = &self.rows;
-            let hashes = &self.hash_builder;
-            self.index
-                .insert_unique(hash, new_slot.0, |&id| hashes.hash_one(&rows.header(Slot(id)).context));
-            return new_slot;
-        }
-        if header.flags & FALLBACK == 0 {
+
+        // Fast path for same-kind updates: performs a single page lookup, merges inline for scalars and small
+        // histograms, and merges overflow rows directly in place without removing/reinserting the side-store slot.
+        if slot.kind() == kind {
             let i = slot.index();
-            let merged = match &values {
+            match &values {
                 MetricValues::Gauge(points) => {
                     let row = self.rows.gauge.get_mut(i);
-                    row.payload.merge_single(&mut row.header.flags, points, epoch, false)
+                    if !metadata.unit.is_empty() {
+                        self.metadata.fill_unit(&mut row.header.metadata_id, metadata.unit);
+                    }
+                    if row.header.flags & FALLBACK != 0 {
+                        let aux = row.payload.timestamps[0];
+                        self.overflow.get_mut(aux).merge(values);
+                        return slot;
+                    }
+                    if row.payload.merge_single(&mut row.header.flags, points, epoch, false) {
+                        return slot;
+                    }
+                    let mut old_values = self.take_values(slot);
+                    old_values.merge(values);
+                    self.set_values(slot, old_values, last_seen);
+                    return slot;
                 }
                 MetricValues::Counter(points) => {
                     let row = self.rows.count.get_mut(i);
+                    if !metadata.unit.is_empty() {
+                        self.metadata.fill_unit(&mut row.header.metadata_id, metadata.unit);
+                    }
                     row.payload.last_seen = last_seen;
-                    row.payload
+                    if row.header.flags & FALLBACK != 0 {
+                        let aux = row.payload.scalar.timestamps[0];
+                        self.overflow.get_mut(aux).merge(values);
+                        return slot;
+                    }
+                    if row
+                        .payload
                         .scalar
                         .merge_single(&mut row.header.flags, points, epoch, true)
+                    {
+                        return slot;
+                    }
+                    let mut old_values = self.take_values(slot);
+                    old_values.merge(values);
+                    self.set_values(slot, old_values, last_seen);
+                    return slot;
                 }
                 MetricValues::Rate(points, interval) => {
                     let row = self.rows.rate.get_mut(i);
-                    row.payload.interval == *interval
+                    if !metadata.unit.is_empty() {
+                        self.metadata.fill_unit(&mut row.header.metadata_id, metadata.unit);
+                    }
+                    if row.header.flags & FALLBACK != 0 {
+                        let aux = row.payload.scalar.timestamps[0];
+                        self.overflow.get_mut(aux).merge(values);
+                        return slot;
+                    }
+                    if row.payload.interval == *interval
                         && row
                             .payload
                             .scalar
                             .merge_single(&mut row.header.flags, points, epoch, true)
+                    {
+                        return slot;
+                    }
+                    let mut old_values = self.take_values(slot);
+                    old_values.merge(values);
+                    self.set_values(slot, old_values, last_seen);
+                    return slot;
                 }
-                _ => false,
-            };
-            if merged {
-                return slot;
+                MetricValues::Histogram(points) => {
+                    let row = self.rows.histogram.get_mut(i);
+                    if !metadata.unit.is_empty() {
+                        self.metadata.fill_unit(&mut row.header.metadata_id, metadata.unit);
+                    }
+                    if row.header.flags & FALLBACK != 0 {
+                        let aux = row.payload.timestamp;
+                        self.overflow.get_mut(aux).merge(values);
+                        return slot;
+                    }
+                    // Inline single-bucket histogram merge when total sample count stays <= 3.
+                    if row.header.flags != 0 && points.len() == 1 {
+                        let (ts, incoming) = points.into_iter().next().expect("points.len() == 1");
+                        let incoming_samples = incoming.samples();
+                        let existing_count = usize::from((row.header.flags & 0xff) - 1);
+                        if encode_timestamp(epoch, ts) == Some(row.payload.timestamp)
+                            && existing_count + incoming_samples.len() <= 3
+                        {
+                            let mut weights_vary = row.header.flags & WEIGHTS_VARY != 0;
+                            let (inc_weight, inc_varies) = incoming.weighting();
+                            if !weights_vary {
+                                if inc_varies {
+                                    weights_vary = true;
+                                } else if row.payload.value.shared_weight == 0.0 {
+                                    row.payload.value.shared_weight = inc_weight;
+                                } else if inc_weight != 0.0 && row.payload.value.shared_weight != inc_weight {
+                                    weights_vary = true;
+                                }
+                            }
+                            for (dst, sample) in row.payload.value.samples[existing_count..]
+                                .iter_mut()
+                                .zip(incoming_samples)
+                            {
+                                *dst = (sample.value.0, sample.weight.0);
+                            }
+                            let new_count = existing_count + incoming_samples.len();
+                            row.header.flags = (new_count as u16 + 1) | if weights_vary { WEIGHTS_VARY } else { 0 };
+                            return slot;
+                        }
+                    }
+                    let mut old_values = self.take_values(slot);
+                    old_values.merge(values);
+                    self.set_values(slot, old_values, last_seen);
+                    return slot;
+                }
+                MetricValues::Distribution(_) => {
+                    let row = self.rows.distribution.get_mut(i);
+                    if !metadata.unit.is_empty() {
+                        self.metadata.fill_unit(&mut row.header.metadata_id, metadata.unit);
+                    }
+                    if row.header.flags & FALLBACK != 0 {
+                        let aux = row.payload.timestamp;
+                        self.overflow.get_mut(aux).merge(values);
+                        return slot;
+                    }
+                    let mut old_values = self.take_values(slot);
+                    old_values.merge(values);
+                    self.set_values(slot, old_values, last_seen);
+                    return slot;
+                }
+                MetricValues::Set(_) => {
+                    let row = self.rows.set.get_mut(i);
+                    if !metadata.unit.is_empty() {
+                        self.metadata.fill_unit(&mut row.header.metadata_id, metadata.unit);
+                    }
+                    if row.header.flags & FALLBACK != 0 {
+                        let aux = row.payload.timestamp;
+                        self.overflow.get_mut(aux).merge(values);
+                        return slot;
+                    }
+                    let mut old_values = self.take_values(slot);
+                    old_values.merge(values);
+                    self.set_values(slot, old_values, last_seen);
+                    return slot;
+                }
             }
         }
-        let mut old_values = self.take_values(slot);
-        old_values.merge(values);
-        self.set_values(slot, old_values, last_seen);
-        slot
+
+        if !metadata.unit.is_empty() {
+            let header = self.rows.header_mut(slot);
+            self.metadata.fill_unit(&mut header.metadata_id, metadata.unit);
+        }
+        self.discard_values(slot);
+        let mut header = self.unlink(slot);
+        header.flags = 0;
+        let new_slot = Slot::new(kind, self.rows.len(kind));
+        let hash = header.context.key().as_u64();
+        self.rows.push(kind, header);
+        self.set_values(new_slot, values, last_seen);
+        let rows = &self.rows;
+        self.index
+            .insert_unique(hash, new_slot.0, |&id| rows.header(Slot(id)).context.key().as_u64());
+        new_slot
     }
 
     /// Returns the last real update time for a counter, or zero for other kinds.
@@ -852,6 +1015,31 @@ impl<M> Storage<M> {
         }
         let epoch = self.epoch.expect("a live row has an epoch");
         Some((epoch + u64::from(row.payload.timestamps[0]), row.payload.values[0]))
+    }
+
+    /// Reads a packed singleton counter `(timestamp, value, last_seen)` without unpacking or modifying the row.
+    pub(super) fn single_packed_counter(&self, slot: Slot) -> Option<(u64, f64, u64)> {
+        if slot.kind() != Kind::Counter {
+            return None;
+        }
+        let row = self.rows.count.get(slot.index());
+        if row.header.flags != 1 {
+            return None;
+        }
+        let epoch = self.epoch.expect("a live row has an epoch");
+        Some((
+            epoch + u64::from(row.payload.scalar.timestamps[0]),
+            row.payload.scalar.values[0],
+            row.payload.last_seen,
+        ))
+    }
+
+    /// Clears a retained packed counter's inline points in place without unpacking or repacking.
+    pub(super) fn clear_packed_counter_values(&mut self, slot: Slot) {
+        debug_assert!(slot.kind() == Kind::Counter);
+        let row = self.rows.count.get_mut(slot.index());
+        debug_assert!(row.header.flags & FALLBACK == 0);
+        row.header.flags = 0;
     }
 
     /// Takes the values without removing the row or its metadata.
@@ -1014,7 +1202,7 @@ impl<M> Storage<M> {
 
     // Remove the index entry before moving the last row into its place. Repair the moved row's entry by old slot.
     fn unlink(&mut self, slot: Slot) -> Header<M> {
-        let hash = self.hash_builder.hash_one(&self.header(slot).context);
+        let hash = self.header(slot).context.key().as_u64();
         self.index
             .find_entry(hash, |&id| id == slot.0)
             .expect("a live row is indexed")
@@ -1023,7 +1211,7 @@ impl<M> Storage<M> {
         let len = self.rows.len(slot.kind());
         if slot.index() < len {
             let from = Slot::new(slot.kind(), len);
-            let hash = self.hash_builder.hash_one(&self.header(slot).context);
+            let hash = self.header(slot).context.key().as_u64();
             *self
                 .index
                 .find_mut(hash, |&id| id == from.0)
@@ -1038,7 +1226,7 @@ impl<M> Storage<M> {
     pub(super) fn swap(&mut self, first: Slot, second: Slot) {
         debug_assert!(first.kind() == second.kind() && first.index() < second.index());
         let slots = [first, second];
-        let hashes = slots.map(|slot| self.hash_builder.hash_one(&self.header(slot).context));
+        let hashes = slots.map(|slot| self.header(slot).context.key().as_u64());
         let entries = self.index.get_disjoint_mut(hashes, |i, &id| id == slots[i].0);
         let [Some(first_entry), Some(second_entry)] = entries else {
             unreachable!("both live rows are indexed");
@@ -1295,6 +1483,106 @@ mod tests {
         assert_eq!(storage.index.allocation_size(), index_bytes);
         for context in &contexts {
             assert_eq!(&storage.header(storage.find(context).unwrap()).context, context);
+        }
+    }
+
+    #[test]
+    fn inline_histogram_weighted_merges_and_spill_match_reference_merge() {
+        let context = Context::from_static_name("hist.weighted");
+        let make_hist = |samples: &[(f64, f64)]| {
+            let mut h = Histogram::default();
+            for &(v, rate) in samples {
+                h.insert(v, SampleRate::try_from(rate).unwrap());
+            }
+            MetricValues::histogram(HistogramPoints::from_iter([(NonZeroU64::new(10), h)]))
+        };
+
+        // Sequence: empty -> uniform 0.5 -> same 0.5 (2 inline) -> varying 0.25 (3 inline, WEIGHTS_VARY) ->
+        // 4th sample (spills to overflow) -> 5th sample (in-place overflow merge).
+        let sequence = [
+            make_hist(&[]),
+            make_hist(&[(10.0, 0.5)]),
+            make_hist(&[(20.0, 0.5)]),
+            make_hist(&[(30.0, 0.25)]),
+            make_hist(&[(40.0, 1.0)]),
+            make_hist(&[(50.0, 0.5)]),
+        ];
+
+        let mut storage = Storage::<()>::default();
+        let mut expected = sequence[0].clone();
+        storage.insert(context.clone(), sequence[0].clone(), MetricMetadata::default(), 10, ());
+
+        for (step, incoming) in sequence.iter().enumerate().skip(1) {
+            expected.merge(incoming.clone());
+            let slot = storage.find(&context).unwrap();
+            storage.update(slot, incoming.clone(), MetricMetadata::default(), 10 + step as u64);
+            assert_eq!(
+                storage.overflow_contexts(),
+                usize::from(step >= 4),
+                "unexpected overflow state at step {step}"
+            );
+            let snapshot = storage.take_values(slot);
+            assert_eq!(snapshot, expected, "mismatch at step {step}");
+            storage.set_values(slot, snapshot, 10 + step as u64);
+        }
+    }
+
+    #[test]
+    fn in_place_overflow_merge_matches_reference_and_advances_counter_last_seen() {
+        let interval = Duration::from_secs(10);
+        let cases = [
+            (
+                "gauge",
+                MetricValues::gauge([(10, 1.0), (20, 2.0), (30, 3.0)]),
+                MetricValues::gauge((40, 4.0)),
+            ),
+            (
+                "counter",
+                MetricValues::counter([(10, 1.0), (20, 2.0), (30, 3.0)]),
+                MetricValues::counter((30, 5.0)),
+            ),
+            (
+                "rate_same_interval",
+                MetricValues::rate([(10, 1.0), (20, 2.0), (30, 3.0)], interval),
+                MetricValues::rate((20, 4.0), interval),
+            ),
+            (
+                "rate_diff_interval",
+                MetricValues::rate([(10, 1.0), (20, 2.0), (30, 3.0)], interval),
+                MetricValues::rate((40, 9.0), Duration::from_secs(20)),
+            ),
+            (
+                "set",
+                MetricValues::set([(10, "a"), (20, "b")]),
+                MetricValues::set((20, "c")),
+            ),
+            (
+                "distribution",
+                MetricValues::distribution((10, [1.0, 2.0, 4.0, 8.0, 16.0])),
+                MetricValues::distribution((10, 32.0)),
+            ),
+        ];
+
+        for (label, initial, incoming) in cases {
+            let ctx = Context::from_parts(format!("overflow.{label}"), TagSet::default());
+            let mut storage = Storage::<()>::default();
+            storage.insert(ctx.clone(), initial.clone(), MetricMetadata::default(), 100, ());
+            assert_eq!(storage.overflow_contexts(), 1, "{label} should start in overflow");
+
+            let slot = storage.find(&ctx).unwrap();
+            storage.update(slot, incoming.clone(), MetricMetadata::default(), 250);
+            assert_eq!(storage.overflow_contexts(), 1, "{label} remains in overflow");
+            if label == "counter" {
+                assert_eq!(
+                    storage.last_seen(slot),
+                    250,
+                    "counter last_seen must advance on overflow update"
+                );
+            }
+
+            let mut expected = initial;
+            expected.merge(incoming);
+            assert_eq!(storage.take_values(slot), expected, "{label} merged values mismatch");
         }
     }
 }

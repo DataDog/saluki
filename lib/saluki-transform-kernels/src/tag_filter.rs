@@ -215,42 +215,32 @@ pub struct MatchingFilters<'a> {
 impl MatchingFilters<'_> {
     /// Applies the matching rules to `metric` and returns the total number of removed or replaced tags.
     pub fn apply(&self, metric: &mut Metric, state: &mut TagSetMutViewState) -> usize {
-        let mut key_buf = TagBuf::new();
         let mut tag_replacements = Vec::new();
         let mut origin_tag_replacements = Vec::new();
+        self.apply_with_scratch(metric, state, &mut tag_replacements, &mut origin_tag_replacements)
+    }
+
+    /// Applies the matching rules to `metric` using caller-supplied scratch replacement buffers.
+    pub fn apply_with_scratch(
+        &self, metric: &mut Metric, state: &mut TagSetMutViewState, tag_replacements: &mut Vec<Tag>,
+        origin_tag_replacements: &mut Vec<Tag>,
+    ) -> usize {
+        tag_replacements.clear();
+        origin_tag_replacements.clear();
+        let mut key_buf = TagBuf::new();
         let mut tag_set_view = metric.context_mut().tags_mut_view(state);
-        tag_set_view.retain_tags(|tag| {
-            filter_tag(
-                tag,
-                self.key_filter,
-                self.value_filter,
-                &mut key_buf,
-                &mut tag_replacements,
-            )
-        });
+        tag_set_view
+            .retain_tags(|tag| filter_tag(tag, self.key_filter, self.value_filter, &mut key_buf, tag_replacements));
         tag_set_view.retain_origin_tags(|tag| {
             filter_tag(
                 tag,
                 self.key_filter,
                 self.value_filter,
                 &mut key_buf,
-                &mut origin_tag_replacements,
+                origin_tag_replacements,
             )
         });
-        let total_removed = tag_set_view.finish();
-
-        if !tag_replacements.is_empty() || !origin_tag_replacements.is_empty() {
-            metric.context_mut().with_tag_sets_mut(|tags, origin_tags| {
-                for replacement in tag_replacements {
-                    tags.insert_tag(replacement);
-                }
-                for replacement in origin_tag_replacements {
-                    origin_tags.insert_tag(replacement);
-                }
-            });
-        }
-
-        total_removed
+        tag_set_view.finish_with_additions(tag_replacements, origin_tag_replacements)
     }
 }
 
@@ -539,6 +529,8 @@ pub struct TagFilterCacheStats {
 pub struct TagFilterKernel {
     filters: CompiledFilters,
     view_state: TagSetMutViewState,
+    tag_replacements: Vec<Tag>,
+    origin_tag_replacements: Vec<Tag>,
     context_cache: FastHashMap<Context, Option<(Context, usize)>>,
     context_cache_capacity: usize,
     cache_stats: TagFilterCacheStats,
@@ -561,6 +553,8 @@ impl TagFilterKernel {
         Self {
             filters,
             view_state: TagSetMutViewState::default(),
+            tag_replacements: Vec::new(),
+            origin_tag_replacements: Vec::new(),
             context_cache: FastHashMap::default(),
             context_cache_capacity,
             cache_stats: TagFilterCacheStats::default(),
@@ -610,7 +604,18 @@ impl TagFilterKernel {
             self.cache_stats.misses += 1;
         }
         let original_context = (self.context_cache_capacity > 0).then(|| metric.context().clone());
-        let outcome = filter_metric_tags(metric, &mut self.view_state, &self.filters);
+        let outcome = match self.filters.matching(metric.context().name()) {
+            None => FilterMetricTagsOutcome::RuleMiss,
+            Some(matched) => match matched.apply_with_scratch(
+                metric,
+                &mut self.view_state,
+                &mut self.tag_replacements,
+                &mut self.origin_tag_replacements,
+            ) {
+                0 => FilterMetricTagsOutcome::NoChange,
+                removed_tags => FilterMetricTagsOutcome::Modified { removed_tags },
+            },
+        };
 
         if let Some(original_context) = original_context {
             match outcome {

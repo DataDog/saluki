@@ -609,6 +609,110 @@ impl Packed {
         Self(ptr)
     }
 
+    /// Fast path deriving a new inline-only `Packed` context when `self` has no symbol domain or strict lease,
+    /// copying the already-LEB128-encoded tag bytes directly with a single `memcpy` and optionally appending
+    /// `extra_tags` when `additions == 0`.
+    ///
+    /// Returns `None` when `self` uses a symbol domain, strict lease, or has `additions > 0` with non-empty
+    /// `extra_tags` (caller falls back to `Packed::new`).
+    pub(super) fn try_derive_inline(
+        &self, key: ContextKey, name: &str, extra_tags: Option<&SharedTagSet>,
+    ) -> Option<Self> {
+        let header = self.header();
+        if header.domain.is_some() || header.has(ALL_IDS | MIXED | NAME_ID | HOST_ID) {
+            return None;
+        }
+        if matches!(header.prefix, PrefixKind::Lease | PrefixKind::OriginLease) {
+            return None;
+        }
+        let extra = extra_tags.filter(|e| !e.is_empty());
+        if extra.is_some() && header.additions != 0 {
+            return None;
+        }
+
+        let host = self.host();
+        let host_bytes = host.map_or(0, str::len);
+        let existing_tag_bytes = &self.tail()[self.name_bytes() + host_bytes..];
+
+        let mut extra_count = 0usize;
+        let mut extra_bytes = 0usize;
+        if let Some(extra) = extra {
+            for tag in extra {
+                let s = tag.as_str();
+                extra_count += 1;
+                extra_bytes += leb_size(s.len()) + s.len();
+            }
+        }
+
+        let count = (header.tag_count as usize) + extra_count;
+        let origin = self.origin().clone();
+        let has_origin = !origin.is_empty() || origin.is_modified();
+        let prefix = PrefixKind::new(has_origin, false);
+        let mut flags = 0u8;
+        if host.is_some() {
+            flags |= HOST;
+        }
+        if header.has(MODIFIED) {
+            flags |= MODIFIED;
+        }
+
+        let bytes = prefix.size() + name.len() + host_bytes + existing_tag_bytes.len() + extra_bytes;
+        let layout = Header::layout(bytes);
+        let new_header = Header {
+            strong: AtomicUsize::new(1),
+            weak: AtomicUsize::new(1),
+            key,
+            domain: ManuallyDrop::new(None),
+            bytes: u32::try_from(bytes).expect("packed context length fits in u32"),
+            name: u32::try_from(name.len()).expect("name length fits in u32"),
+            host: u32::try_from(host_bytes).expect("host length fits in u32"),
+            tag_count: u32::try_from(count).expect("tag count fits in u32"),
+            additions: header.additions,
+            flags,
+            prefix,
+        };
+
+        // SAFETY: `layout` is nonzero and aligned for `Header`/`WithOrigin`; all tail slices are disjoint and sized
+        // exactly to `bytes`.
+        let ptr = unsafe {
+            let ptr = alloc(layout);
+            let header_ptr = NonNull::new(ptr.cast::<Header>()).unwrap_or_else(|| handle_alloc_error(layout));
+            if has_origin {
+                ptr.cast::<WithOrigin>().write(WithOrigin {
+                    header: new_header,
+                    origin: ManuallyDrop::new(origin),
+                });
+            } else {
+                header_ptr.as_ptr().write(new_header);
+            }
+            let mut cursor = ptr.add(prefix.size());
+            if !name.is_empty() {
+                cursor.copy_from_nonoverlapping(name.as_ptr(), name.len());
+                cursor = cursor.add(name.len());
+            }
+            if let Some(h) = host {
+                cursor.copy_from_nonoverlapping(h.as_ptr(), host_bytes);
+                cursor = cursor.add(host_bytes);
+            }
+            if !existing_tag_bytes.is_empty() {
+                cursor.copy_from_nonoverlapping(existing_tag_bytes.as_ptr(), existing_tag_bytes.len());
+                cursor = cursor.add(existing_tag_bytes.len());
+            }
+            if let Some(extra) = extra {
+                for tag in extra {
+                    let s = tag.as_str();
+                    cursor = write_leb(cursor, s.len());
+                    cursor.copy_from_nonoverlapping(s.as_ptr(), s.len());
+                    cursor = cursor.add(s.len());
+                }
+            }
+            debug_assert_eq!(cursor, ptr.add(bytes));
+            header_ptr
+        };
+
+        Some(Self(ptr))
+    }
+
     /// Returns the header.
     fn header(&self) -> &Header {
         // SAFETY: A strong reference keeps the header and payload live.

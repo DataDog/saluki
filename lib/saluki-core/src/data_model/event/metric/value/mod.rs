@@ -61,12 +61,16 @@ struct TimestampedValues<T, const N: usize> {
 }
 
 impl<T, const N: usize> TimestampedValues<T, N> {
+    #[inline]
     fn all_timestamped(&self) -> bool {
-        self.values.iter().all(|value| value.timestamp.is_some())
+        // Values are sorted by timestamp with `None` first, so checking the first element is O(1).
+        self.values.first().is_none_or(|value| value.timestamp.is_some())
     }
 
+    #[inline]
     fn any_timestamped(&self) -> bool {
-        self.values.iter().any(|value| value.timestamp.is_some())
+        // Values are sorted by timestamp with `Some(_)` last, so checking the last element is O(1).
+        self.values.last().is_some_and(|value| value.timestamp.is_some())
     }
 
     fn drain_timestamped(&mut self) -> Self {
@@ -107,18 +111,21 @@ impl<T, const N: usize> TimestampedValues<T, N> {
         }
     }
 
+    #[inline]
     fn collapse_non_timestamped<F>(&mut self, timestamp: u64, merge: F)
     where
         F: Fn(&mut T, &mut T),
     {
-        self.values.dedup_by(|a, b| {
-            if a.timestamp.is_none() && b.timestamp.is_none() {
-                merge(&mut b.value, &mut a.value);
-                true
-            } else {
-                false
-            }
-        });
+        if self.values.len() > 1 {
+            self.values.dedup_by(|a, b| {
+                if a.timestamp.is_none() && b.timestamp.is_none() {
+                    merge(&mut b.value, &mut a.value);
+                    true
+                } else {
+                    false
+                }
+            });
+        }
 
         // Since all values are ordered by timestamp, with non-timestamped values ordered first, we know that if there
         // were any non-timestamped values that got collapsed, then the single remaining non-timestamped value will be

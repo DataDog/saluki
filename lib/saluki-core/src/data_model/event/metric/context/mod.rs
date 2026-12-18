@@ -13,7 +13,9 @@ mod context_cache;
 
 mod hash;
 use self::hash::{hash_context, hash_context_with_host_and_seen};
-pub use self::hash::{hash_context_with_host, ContextKey};
+pub use self::hash::{
+    hash_context_with_host, hash_context_with_prehashed_tags, hash_tag_str, hash_tags_with_prehashed_extra, ContextKey,
+};
 
 mod packed;
 use self::packed::{Packed, Parts, TagMetadata};
@@ -103,14 +105,158 @@ impl Context {
     /// The host and both tag sets of this context are preserved. The clone is a new allocation with a new key.
     pub fn with_name<S: Into<MetaString>>(&self, name: S) -> Self {
         let name = name.into();
+        self.with_name_str(&name)
+    }
+
+    /// Clones this context, and uses the given borrowed name for the cloned context without allocating an intermediate
+    /// `MetaString`.
+    ///
+    /// The host and both tag sets of this context are preserved. The clone is a new allocation with a new key.
+    pub fn with_name_str(&self, name: &str) -> Self {
         self.derive(
-            &name,
+            name,
             self.host(),
             self.tags().into_iter(),
             self.origin_tags().clone(),
             self.inner.metadata(),
             false,
         )
+    }
+
+    /// Clones this context with a new name and appends `extra_tags` to its base instrumented tags in a single
+    /// allocation.
+    ///
+    /// Matches the semantics of `with_name` followed by `mutate_tags(|t| t.merge_shared(...))` without building an
+    /// intermediate `Context` or mutable `TagSet`.
+    pub fn with_name_and_extra_tags<'a>(
+        &'a self, name: &str, extra_tags: impl Iterator<Item = &'a str> + Clone,
+    ) -> Self {
+        let metadata = self.inner.metadata();
+        let base_count = self.tags().len() - metadata.additions;
+        let merged = self
+            .tags()
+            .into_iter()
+            .take(base_count)
+            .chain(extra_tags)
+            .chain(self.tags().into_iter().skip(base_count));
+        self.derive(name, self.host(), merged, self.origin_tags().clone(), metadata, false)
+    }
+
+    /// Appends `extra_tags` using their precomputed per-tag hashes (`extra_hashes`) so recurring constant tag sets
+    /// (such as host tags) are not re-hashed on every metric.
+    pub fn merge_shared_tags_prehashed(
+        &mut self, extra_tags: &crate::data_model::tags::SharedTagSet, extra_hashes: &[u64],
+    ) {
+        if extra_tags.is_empty() {
+            return;
+        }
+        debug_assert_eq!(extra_tags.len(), extra_hashes.len());
+        let tags_hash = hash_tags_with_prehashed_extra(self.tags(), extra_hashes);
+        let origin_hash = hash_tags_with_prehashed_extra(self.origin_tags().into_iter().map(Tag::as_str), &[]);
+        let key = hash_context_with_prehashed_tags(self.name(), self.host(), tags_hash, origin_hash);
+        if let Some(inner) = self.inner.try_derive_inline(key, self.name(), Some(extra_tags)) {
+            *self = Self { inner };
+            return;
+        }
+        let metadata = self.inner.metadata();
+        let base_count = self.tags().len() - metadata.additions;
+        let merged = self
+            .tags()
+            .into_iter()
+            .take(base_count)
+            .chain(extra_tags.into_iter().map(Tag::as_str))
+            .chain(self.tags().into_iter().skip(base_count));
+        let lease = self
+            .inner
+            .lease()
+            .map(|lease| lease.rewrite(self.name(), self.host(), merged.clone()));
+        *self = Self {
+            inner: Packed::new(
+                Parts {
+                    key,
+                    name: self.name(),
+                    host: self.host(),
+                    origin: self.origin_tags().clone(),
+                    domain: self.inner.domain(),
+                    tracked: self.inner.track_rewrite(),
+                    metadata,
+                    lease: lease.as_ref(),
+                },
+                merged,
+            ),
+        };
+    }
+
+    /// Precomputes `(combined_tags_hash, combined_origin_tags_hash)` for this context merged with optional
+    /// pre-hashed `extra_hashes`, for reuse across multiple derived names (such as histogram statistic expansion).
+    pub fn precompute_tag_hashes(&self, extra_hashes: &[u64]) -> (u64, u64) {
+        let tags_hash = hash_tags_with_prehashed_extra(self.tags(), extra_hashes);
+        let origin_hash = hash_tags_with_prehashed_extra(self.origin_tags().into_iter().map(Tag::as_str), &[]);
+        (tags_hash, origin_hash)
+    }
+
+    /// Derives a new context with `name` (and optional `extra_tags` appended to base tags) reusing precomputed
+    /// `(tags_hash, origin_hash)` from [`Self::precompute_tag_hashes`].
+    pub fn with_name_and_precomputed_hashes(
+        &self, name: &str, extra_tags: Option<&crate::data_model::tags::SharedTagSet>, tags_hash: u64, origin_hash: u64,
+    ) -> Self {
+        let key = hash_context_with_prehashed_tags(name, self.host(), tags_hash, origin_hash);
+        if let Some(inner) = self.inner.try_derive_inline(key, name, extra_tags) {
+            return Self { inner };
+        }
+        let metadata = self.inner.metadata();
+        match extra_tags {
+            Some(extra) if !extra.is_empty() => {
+                let base_count = self.tags().len() - metadata.additions;
+                let merged = self
+                    .tags()
+                    .into_iter()
+                    .take(base_count)
+                    .chain(extra.into_iter().map(Tag::as_str))
+                    .chain(self.tags().into_iter().skip(base_count));
+                let lease = self
+                    .inner
+                    .lease()
+                    .map(|lease| lease.rewrite(name, self.host(), merged.clone()));
+                Self {
+                    inner: Packed::new(
+                        Parts {
+                            key,
+                            name,
+                            host: self.host(),
+                            origin: self.origin_tags().clone(),
+                            domain: self.inner.domain(),
+                            tracked: false,
+                            metadata,
+                            lease: lease.as_ref(),
+                        },
+                        merged,
+                    ),
+                }
+            }
+            _ => {
+                let tags = self.tags().into_iter();
+                let lease = self
+                    .inner
+                    .lease()
+                    .map(|lease| lease.rewrite(name, self.host(), tags.clone()));
+                Self {
+                    inner: Packed::new(
+                        Parts {
+                            key,
+                            name,
+                            host: self.host(),
+                            origin: self.origin_tags().clone(),
+                            domain: self.inner.domain(),
+                            tracked: false,
+                            metadata,
+                            lease: lease.as_ref(),
+                        },
+                        tags,
+                    ),
+                }
+            }
+        }
     }
 
     /// Clones this context, and uses the given tags for the cloned context.
@@ -153,6 +299,11 @@ impl Context {
     /// Returns whether `self` and `other` share the same backing allocation.
     pub fn ptr_eq(&self, other: &Self) -> bool {
         self.inner.ptr_eq(&other.inner)
+    }
+
+    /// Returns the precomputed 64-bit identity key of this context.
+    pub fn key(&self) -> ContextKey {
+        self.inner.key()
     }
 
     /// Returns the name of this context.
@@ -523,26 +674,60 @@ impl TagSetMutView<'_, '_> {
     /// builds a new allocation without the flagged tags and recomputes the context key. Other holders of the old
     /// context see no change.
     pub fn finish(self) -> usize {
+        self.finish_with_additions(&[], &[])
+    }
+
+    /// Applies all recorded removals and appends any non-duplicate `tag_additions` / `origin_additions` in one
+    /// allocation, returning the number of removed tags.
+    ///
+    /// Matches calling [`finish`][Self::finish] followed by inserting each addition with `TagSet::insert_tag`, while
+    /// avoiding a second `Context` allocation and tag-set rehash.
+    pub fn finish_with_additions(self, tag_additions: &[Tag], origin_additions: &[Tag]) -> usize {
         let removed = self.state.tag_removals.len()
             + self.state.origin_base_removals.len()
             + self.state.origin_addition_removals.len();
-        if removed == 0 {
+        if removed == 0 && tag_additions.is_empty() && origin_additions.is_empty() {
             return 0;
         }
 
         let context = &mut *self.context;
         let mut origin = context.origin_tags().clone();
         origin.apply_removals(&self.state.origin_base_removals, &self.state.origin_addition_removals);
+        for replacement in origin_additions {
+            origin.insert_tag(replacement.clone());
+        }
+
         let removals = &self.state.tag_removals;
         let mut metadata = context.inner.metadata();
         let base_count = context.tags().len() - metadata.additions;
         metadata.additions -= removals.into_iter().filter(|&i| i >= base_count).count();
         metadata.modified |= !removals.is_empty();
-        let tags = context
+
+        // Filter out additions that already exist in the retained tags or earlier additions (matching
+        // `TagSet::insert_tag`).
+        let mut unique_additions: smallvec::SmallVec<[&str; 4]> = smallvec::SmallVec::new();
+        for addition in tag_additions {
+            let text = addition.as_str();
+            let already_retained = context
+                .tags()
+                .into_iter()
+                .enumerate()
+                .any(|(i, existing)| !removals.is_set(i) && existing == text);
+            if !already_retained && !unique_additions.contains(&text) {
+                unique_additions.push(text);
+            }
+        }
+        if !unique_additions.is_empty() {
+            metadata.additions += unique_additions.len();
+            metadata.modified = true;
+        }
+
+        let retained_tags = context
             .tags()
             .into_iter()
             .enumerate()
             .filter_map(|(i, tag)| (!removals.is_set(i)).then_some(tag));
+        let tags = retained_tags.chain(unique_additions.iter().copied());
         let name = context.inner.name();
         let host = context.host();
         let key = hash_context_with_host_and_seen(name, host, tags.clone(), &origin, &mut self.state.hash_seen).0;
@@ -1265,5 +1450,227 @@ mod tests {
         // insertion order. Origin tags are intentionally not part of the `Display` output.
         let context = Context::from_static_parts("metric", &["env:prod", "service:web"]);
         assert_eq!(context.to_string(), "metric{env:prod, service:web}");
+    }
+
+    #[test]
+    fn fast_derivation_paths_match_reference_across_full_packed_matrix() {
+        use std::{num::NonZeroUsize, sync::Arc};
+
+        use stringtheory::interning::SymbolTable;
+
+        use crate::data_model::tags::SharedTagSet;
+
+        fn assert_contexts_structurally_equal(label: &str, actual: &Context, expected: &Context) {
+            assert_eq!(actual, expected, "{label}: ContextKey mismatch");
+            assert_eq!(actual.key(), expected.key(), "{label}: key() mismatch");
+            assert_eq!(actual.name(), expected.name(), "{label}: name mismatch");
+            assert_eq!(actual.host(), expected.host(), "{label}: host mismatch");
+            assert_eq!(
+                actual.tags().into_iter().collect::<Vec<_>>(),
+                expected.tags().into_iter().collect::<Vec<_>>(),
+                "{label}: tag sequence mismatch"
+            );
+            assert_eq!(
+                actual.tags().is_modified(),
+                expected.tags().is_modified(),
+                "{label}: is_modified mismatch"
+            );
+            assert_eq!(
+                actual.tags().get_single_tag("k0"),
+                expected.tags().get_single_tag("k0"),
+                "{label}: addition priority mismatch for k0"
+            );
+            assert_eq!(
+                actual.origin_tags().into_iter().collect::<Vec<_>>(),
+                expected.origin_tags().into_iter().collect::<Vec<_>>(),
+                "{label}: origin_tags mismatch"
+            );
+            assert_eq!(
+                actual.tags().to_mutable().into_iter().collect::<Vec<_>>(),
+                expected.tags().to_mutable().into_iter().collect::<Vec<_>>(),
+                "{label}: to_mutable mismatch"
+            );
+        }
+
+        // Build three distinct Context backing modes: inline, Domain symbol-table (ALL_IDS + MIXED), and StrictLease.
+        let symbols = Arc::new(SymbolTable::new(1024 * 1024));
+        let mut domain_resolver = ContextResolverBuilder::for_tests()
+            .with_interner_capacity_bytes(NonZeroUsize::new(1024 * 1024).unwrap())
+            .with_symbol_table(Arc::clone(&symbols))
+            .without_caching()
+            .build();
+        let mut strict_resolver = ContextResolverBuilder::for_tests()
+            .with_interner_capacity_bytes(NonZeroUsize::new(1024 * 1024).unwrap())
+            .with_heap_allocations(false)
+            .without_caching()
+            .build();
+
+        // Warm long recurring tags in the symbol table so `domain_resolver` emits symbol IDs.
+        let recurring_tags: Vec<String> = (0..22).map(|i| format!("k{i}:shared_tag_value_{i:04}")).collect();
+        for tag in &recurring_tags {
+            let _ = symbols.try_intern(tag);
+            let _ = symbols.try_intern(tag);
+        }
+
+        let extra_shared: SharedTagSet = SharedTagSet::from_iter([
+            Tag::from("host_tag:us-east-1a"),
+            Tag::from("k0:shared_tag_value_0000"), // intentional duplicate with base tag to verify dedup hashing
+            Tag::from("cluster:prod-primary-cluster"),
+            Tag::from("tier:backend"),
+        ]);
+        let extra_hashes: Vec<u64> = (&extra_shared).into_iter().map(|t| hash_tag_str(t.as_str())).collect();
+
+        let tag_counts = [0usize, 4, 16, 17, 22];
+        let hosts: [Option<&str>; 3] = [None, Some(""), Some("web-01.prod.example.com")];
+        let origin_variants: [&[&str]; 2] = [&[], &["origin:pod-a", "origin:ns-prod"]];
+
+        for &tag_count in &tag_counts {
+            let raw_tags: Vec<&str> = recurring_tags[..tag_count].iter().map(String::as_str).collect();
+            for &host in &hosts {
+                for &origin_slice in &origin_variants {
+                    for &with_overlay_addition in &[false, true] {
+                        let origin_set = tag_set(origin_slice);
+                        let modes: [(&str, Context); 3] = [
+                            ("inline", {
+                                let mut c = Context::from_parts("base.metric.name.long_enough", tag_set(&raw_tags));
+                                if let Some(h) = host {
+                                    c = c.with_host(Some(MetaString::from(h)));
+                                }
+                                if !origin_set.is_empty() {
+                                    c = c.with_origin_tags(origin_set.clone());
+                                }
+                                c
+                            }),
+                            ("domain_symbols", {
+                                let mut c = domain_resolver
+                                    .resolve_with_optional_host_and_origin_tags(
+                                        "base.metric.name.long_enough",
+                                        host,
+                                        tag_set(&raw_tags),
+                                        origin_set.clone(),
+                                    )
+                                    .expect("domain resolve");
+                                // Include one un-interned short tag when non-empty to also hit MIXED layout.
+                                if tag_count == 4 {
+                                    c.mutate_tags(|t| t.insert_tag("s:1"));
+                                }
+                                c
+                            }),
+                            ("strict_lease", {
+                                strict_resolver
+                                    .resolve_with_optional_host_and_origin_tags(
+                                        "base.metric.name.long_enough",
+                                        host,
+                                        tag_set(&raw_tags),
+                                        origin_set.clone(),
+                                    )
+                                    .expect("strict resolve")
+                            }),
+                        ];
+
+                        for (mode_name, mut base_ctx) in modes {
+                            if with_overlay_addition {
+                                base_ctx.mutate_tags(|t| t.insert_tag("k0:overlay_override"));
+                            }
+                            let label = format!(
+                                "mode={mode_name} tags={tag_count} host={host:?} origin={} overlay={with_overlay_addition}",
+                                origin_slice.len()
+                            );
+
+                            // 1. `with_name_str` vs `with_name`.
+                            let new_name = "rewritten.metric.name.exceeds_inline_metastring";
+                            assert_contexts_structurally_equal(
+                                &format!("{label} [with_name_str]"),
+                                &base_ctx.with_name_str(new_name),
+                                &base_ctx.with_name(new_name),
+                            );
+
+                            // 2. `with_name_and_extra_tags` vs `with_name` + `mutate_tags(merge_shared)`.
+                            let mut ref_name_extra = base_ctx.with_name(new_name);
+                            ref_name_extra.mutate_tags(|t| t.merge_shared(&extra_shared));
+                            let fast_name_extra = base_ctx
+                                .with_name_and_extra_tags(new_name, (&extra_shared).into_iter().map(Tag::as_str));
+                            assert_contexts_structurally_equal(
+                                &format!("{label} [with_name_and_extra_tags]"),
+                                &fast_name_extra,
+                                &ref_name_extra,
+                            );
+
+                            // 3. `merge_shared_tags_prehashed` vs `mutate_tags(merge_shared)`.
+                            let mut ref_merged = base_ctx.clone();
+                            ref_merged.mutate_tags(|t| t.merge_shared(&extra_shared));
+                            let mut fast_merged = base_ctx.clone();
+                            fast_merged.merge_shared_tags_prehashed(&extra_shared, &extra_hashes);
+                            assert_contexts_structurally_equal(
+                                &format!("{label} [merge_shared_tags_prehashed]"),
+                                &fast_merged,
+                                &ref_merged,
+                            );
+
+                            // 4a. `with_name_and_precomputed_hashes` (no extra tags).
+                            let (th_plain, oh_plain) = base_ctx.precompute_tag_hashes(&[]);
+                            let fast_hist_plain =
+                                base_ctx.with_name_and_precomputed_hashes(new_name, None, th_plain, oh_plain);
+                            assert_contexts_structurally_equal(
+                                &format!("{label} [precomputed_hashes plain]"),
+                                &fast_hist_plain,
+                                &base_ctx.with_name(new_name),
+                            );
+
+                            // 4b. `with_name_and_precomputed_hashes` (with extra host tags).
+                            let (th_extra, oh_extra) = base_ctx.precompute_tag_hashes(&extra_hashes);
+                            let fast_hist_extra = base_ctx.with_name_and_precomputed_hashes(
+                                new_name,
+                                Some(&extra_shared),
+                                th_extra,
+                                oh_extra,
+                            );
+                            assert_contexts_structurally_equal(
+                                &format!("{label} [precomputed_hashes extra]"),
+                                &fast_hist_extra,
+                                &ref_name_extra,
+                            );
+
+                            // 5. `TagSetMutView::finish_with_additions` vs `finish()` + `with_tag_sets_mut(insert_tag)`.
+                            let add_tags = [
+                                Tag::from("k1:replaced"),
+                                Tag::from("k1:replaced"),              // duplicate addition
+                                Tag::from("k0:shared_tag_value_0000"), // may already exist in retained tags
+                            ];
+                            let add_origins = [Tag::from("origin:replaced")];
+
+                            let mut ref_view_ctx = base_ctx.clone();
+                            let mut ref_state = TagSetMutViewState::new();
+                            let mut ref_view = ref_view_ctx.tags_mut_view(&mut ref_state);
+                            ref_view.retain_tags(|t| !t.starts_with("k1:"));
+                            ref_view.retain_origin_tags(|t| t != "origin:pod-a");
+                            let ref_removed = ref_view.finish();
+                            ref_view_ctx.with_tag_sets_mut(|tags, origins| {
+                                for a in &add_tags {
+                                    tags.insert_tag(a.clone());
+                                }
+                                for a in &add_origins {
+                                    origins.insert_tag(a.clone());
+                                }
+                            });
+
+                            let mut fast_view_ctx = base_ctx.clone();
+                            let mut fast_state = TagSetMutViewState::new();
+                            let mut fast_view = fast_view_ctx.tags_mut_view(&mut fast_state);
+                            fast_view.retain_tags(|t| !t.starts_with("k1:"));
+                            fast_view.retain_origin_tags(|t| t != "origin:pod-a");
+                            let fast_removed = fast_view.finish_with_additions(&add_tags, &add_origins);
+
+                            assert_eq!(fast_removed, ref_removed, "{label} [finish_with_additions removed]");
+                            assert_contexts_structurally_equal(
+                                &format!("{label} [finish_with_additions]"),
+                                &fast_view_ctx,
+                                &ref_view_ctx,
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

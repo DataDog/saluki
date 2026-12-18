@@ -6258,6 +6258,7 @@ dependencies = [
 name = "saluki-metric-plan"
 version = "0.1.0"
 dependencies = [
+ "criterion",
  "proptest",
  "saluki-core",
  "saluki-error",
