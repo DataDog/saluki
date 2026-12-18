@@ -126,20 +126,13 @@ impl Step for ReleaseParticipants {
 
 #[cfg(test)]
 mod tests {
-    use super::super::scripted::{observation, run, run_with_peer, Scripted, START_FILE};
     use super::*;
+    use crate::core::scripted::{observation, run, run_with_peer, Scripted, RELEASE_FILE};
 
-    /// The line a sender writes before it waits for the start file.
-    fn waiting() -> String {
-        format!(
-            "INFO millstone::driver: Waiting for start file '{}' to exist.",
-            START_FILE
-        )
-    }
-
-    fn touches() -> Scripted {
+    /// A participant whose `release` operation succeeds.
+    fn releases() -> Scripted {
         Scripted {
-            exit: Some((0, "")),
+            files: [(RELEASE_FILE, Ok(b"null".to_vec()))].into(),
             ..Scripted::default()
         }
     }
@@ -156,62 +149,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_release_creates_the_file_once_every_sender_waits() {
-        let observation = observation();
-        observation.line("main", waiting());
-        observation.line("job", waiting());
-        let app = touches();
-        let report = run(&ReleaseFactory, "{on: app, timeout: 5s}", &app, &observation).await;
+    async fn a_release_releases_each_participant() {
+        let report = run_with_peer(
+            &ReleaseFactory,
+            "{on: [app, peer], timeout: 5s}",
+            &releases(),
+            &releases(),
+            &observation(),
+        )
+        .await;
         assert_eq!(report.status, StepStatus::Passed, "{}", report.message);
-        assert_eq!(report.message, "Released 'app'.");
-        // One command creates the file, and only if nothing is there yet.
-        let ran = app.ran.lock().unwrap();
-        assert_eq!(ran.len(), 1, "{:?}", ran);
-        assert_eq!(ran[0][..3], ["sh", "-c", "set -C && : >\"$1\""], "{:?}", ran);
-        assert_eq!(ran[0][3..], ["sh", START_FILE], "{:?}", ran);
-    }
-
-    #[tokio::test]
-    async fn a_release_fails_when_a_sender_does_not_wait() {
-        // `job` sends at once, as a millstone that ignores the start file would.
-        let observation = observation();
-        observation.line("main", waiting());
-        observation.line("job", "INFO millstone::driver: Sent 1000 payloads.".to_string());
-        let report = run(&ReleaseFactory, "{on: app, timeout: 1s}", &touches(), &observation).await;
-        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
-        assert!(report.message.contains("not every sender waits"), "{}", report.message);
-        assert!(report.message.contains("'job'"), "{}", report.message);
-        assert!(!report.message.contains("'main'"), "{}", report.message);
-    }
-
-    #[tokio::test]
-    async fn a_release_fails_when_the_start_file_exists_already() {
-        let observation = observation();
-        observation.line("main", waiting());
-        observation.line("job", waiting());
-        // The shell refuses to replace a file that is there already.
-        let refused = Scripted {
-            exit: Some((2, "sh: 1: cannot create /scripted/start: File exists")),
-            ..Scripted::default()
-        };
-        let report = run(&ReleaseFactory, "{on: app, timeout: 5s}", &refused, &observation).await;
-        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
-        assert!(report.message.contains("exists already"), "{}", report.message);
-        assert!(report.message.contains("File exists"), "{}", report.message);
+        assert_eq!(report.message, "Released 'app', 'peer'.");
     }
 
     #[tokio::test]
     async fn a_failed_release_names_the_participants_released_before_it() {
-        let observation = observation();
-        observation.line("main", waiting());
-        observation.line("job", waiting());
-        // `peer` has no process `job`, so its release fails.
+        // `peer`'s operation answers with no JSON, which is a software error.
         let report = run_with_peer(
             &ReleaseFactory,
             "{on: [app, peer], timeout: 5s}",
-            &touches(),
+            &releases(),
             &Scripted::default(),
-            &observation,
+            &observation(),
         )
         .await;
         assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
@@ -221,32 +180,26 @@ mod tests {
             report.message
         );
         assert!(
-            report.message.ends_with("The step released 'app' before it."),
+            report.message.ends_with(". The step released 'app' before it."),
             "{}",
             report.message
         );
     }
 
     #[tokio::test]
-    async fn a_release_fails_when_a_sender_exited_after_it_said_that_it_waits() {
-        let observation = observation();
-        observation.line("main", waiting());
-        observation.line("job", waiting());
-        // `main` is observed through the container, which has exited.
-        observation.exited(Ok(1));
-        let app = touches();
-        let report = run(&ReleaseFactory, "{on: app, timeout: 5s}", &app, &observation).await;
+    async fn a_release_that_fails_first_names_no_participant_released() {
+        let report = run(
+            &ReleaseFactory,
+            "{on: app, timeout: 5s}",
+            &Scripted::default(),
+            &observation(),
+        )
+        .await;
         assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
         assert!(
-            report.message.contains("not every sender still waits"),
+            report.message.ends_with("The step released no participant before it."),
             "{}",
             report.message
         );
-        assert!(
-            report.message.contains("'main' exited with code 1"),
-            "{}",
-            report.message
-        );
-        assert!(app.ran.lock().unwrap().is_empty(), "the release created the file");
     }
 }
