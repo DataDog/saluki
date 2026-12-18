@@ -18,7 +18,10 @@ use crate::{EvalContextFamily, PathResolverMap, Result, Value};
 ///
 /// The type parameter `F` is the [`EvalContextFamily`] used by resolved path accessors.
 #[derive(Debug)]
-pub struct AstArena<F: EvalContextFamily> {
+pub struct AstArena<F>
+where
+    F: EvalContextFamily,
+{
     pub bool_exprs: Vec<ArenaBoolExpr<F>>,
     pub math_exprs: Vec<ArenaMathExpr>,
     pub value_exprs: Vec<ArenaValueExpr<F>>,

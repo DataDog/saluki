@@ -1,0 +1,110 @@
+id: where-clause-on-types-and-traits
+snapshots:
+  "enum Value<T: Clone> { One(T) }":
+    labels:
+    - source: "T: Clone"
+      style: primary
+      start: 11
+      end: 19
+    - source: "enum Value<T: Clone> { One(T) }"
+      style: secondary
+      start: 0
+      end: 31
+    - source: "<T: Clone>"
+      style: secondary
+      start: 10
+      end: 20
+    - source: ": Clone"
+      style: secondary
+      start: 12
+      end: 19
+  "struct Pool<T: Poolable> { inner: T }":
+    labels:
+    - source: "T: Poolable"
+      style: primary
+      start: 12
+      end: 23
+    - source: "struct Pool<T: Poolable> { inner: T }"
+      style: secondary
+      start: 0
+      end: 37
+    - source: "<T: Poolable>"
+      style: secondary
+      start: 11
+      end: 24
+    - source: ": Poolable"
+      style: secondary
+      start: 13
+      end: 23
+  "struct Sketch<M: IndexMapping = Mapping> { mapping: M }":
+    labels:
+    - source: "M: IndexMapping = Mapping"
+      style: primary
+      start: 14
+      end: 39
+    - source: "struct Sketch<M: IndexMapping = Mapping> { mapping: M }"
+      style: secondary
+      start: 0
+      end: 55
+    - source: "<M: IndexMapping = Mapping>"
+      style: secondary
+      start: 13
+      end: 40
+    - source: ": IndexMapping"
+      style: secondary
+      start: 15
+      end: 29
+  "struct Unsized<T: ?Sized> { value: Box<T> }":
+    labels:
+    - source: "T: ?Sized"
+      style: primary
+      start: 15
+      end: 24
+    - source: "struct Unsized<T: ?Sized> { value: Box<T> }"
+      style: secondary
+      start: 0
+      end: 43
+    - source: "<T: ?Sized>"
+      style: secondary
+      start: 14
+      end: 25
+    - source: ": ?Sized"
+      style: secondary
+      start: 16
+      end: 24
+  "struct Wrapper<T: Send>(T);":
+    labels:
+    - source: "T: Send"
+      style: primary
+      start: 15
+      end: 22
+    - source: "struct Wrapper<T: Send>(T);"
+      style: secondary
+      start: 0
+      end: 27
+    - source: "<T: Send>"
+      style: secondary
+      start: 14
+      end: 23
+    - source: ": Send"
+      style: secondary
+      start: 16
+      end: 22
+  "trait Parser<F: Family>: Send {}":
+    labels:
+    - source: "F: Family"
+      style: primary
+      start: 13
+      end: 22
+    - source: "trait Parser<F: Family>: Send {}"
+      style: secondary
+      start: 0
+      end: 32
+    - source: "<F: Family>"
+      style: secondary
+      start: 12
+      end: 23
+    - source: ": Family"
+      style: secondary
+      start: 14
+      end: 22

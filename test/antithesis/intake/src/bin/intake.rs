@@ -61,7 +61,7 @@ mod unix_intake {
             error!("{:?}", e);
             std::process::exit(1);
         }
-        info!("antithesis-intake stopped.");
+        info!("Antithesis intake stopped.");
     }
 
     /// Build the intake app, bind the listener, and serve until a shutdown signal.
@@ -82,7 +82,7 @@ mod unix_intake {
                 .await
                 .context("Failed to bind ADP-target HTTP intake listener.")?;
             info!(
-                "antithesis-intake started: Agent target on {}, ADP target on {}.",
+                "Antithesis intake started: Agent target on {}, ADP target on {}.",
                 agent_addr, adp_addr
             );
 
@@ -103,7 +103,7 @@ mod unix_intake {
             let listener = TcpListener::bind(&config.listen_addr)
                 .await
                 .context("Failed to bind HTTP intake listener.")?;
-            info!("antithesis-intake started: listening on {}.", config.listen_addr);
+            info!("Antithesis intake started: listening on {}.", config.listen_addr);
 
             axum::serve(
                 listener,

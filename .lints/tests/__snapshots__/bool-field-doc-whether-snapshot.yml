@@ -1,0 +1,62 @@
+id: bool-field-doc-whether
+snapshots:
+  "struct Config {\n    /// Controls Remote Configuration (`remote_configuration.enabled`).\n    ///\n    /// Defaults to `true`.\n    pub enabled: bool,\n}\n":
+    labels:
+    - source: "pub enabled: bool"
+      style: primary
+      start: 128
+      end: 145
+    - source: bool
+      style: secondary
+      start: 141
+      end: 145
+    - source: |
+        /// Controls Remote Configuration (`remote_configuration.enabled`).
+      style: secondary
+      start: 20
+      end: 88
+  "struct Config {\n    /// Enables the listener.\n    enabled: bool,\n}\n":
+    labels:
+    - source: "enabled: bool"
+      style: primary
+      start: 50
+      end: 63
+    - source: bool
+      style: secondary
+      start: 59
+      end: 63
+    - source: |
+        /// Enables the listener.
+      style: secondary
+      start: 20
+      end: 46
+  "struct Config {\n    /// If true, use direct analysis.\n    #[serde(default)]\n    direct: bool,\n}\n":
+    labels:
+    - source: "direct: bool"
+      style: primary
+      start: 80
+      end: 92
+    - source: bool
+      style: secondary
+      start: 88
+      end: 92
+    - source: |
+        /// If true, use direct analysis.
+      style: secondary
+      start: 20
+      end: 54
+  "struct Config {\n    /// When true, proxy settings apply to metadata endpoints.\n    use_proxy: bool,\n}\n":
+    labels:
+    - source: "use_proxy: bool"
+      style: primary
+      start: 83
+      end: 98
+    - source: bool
+      style: secondary
+      start: 94
+      end: 98
+    - source: |
+        /// When true, proxy settings apply to metadata endpoints.
+      style: secondary
+      start: 20
+      end: 79

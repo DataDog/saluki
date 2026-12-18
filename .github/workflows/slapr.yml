@@ -18,7 +18,7 @@ jobs:
       with:
         scope: DataDog/saluki
         policy: self.slapr.read-members
-    - uses: DataDog/slapr@3c19d2a0971acfc3f5a3524b508ed233f8ce0e23
+    - uses: DataDog/slapr@3c19d2a0971acfc3f5a3524b508ed233f8ce0e23 # master
       with:
         github-token: ${{ steps.octo-sts.outputs.token }}
         slack-api-token: ${{ secrets.SLACK_SLAPR_BOT_TOKEN }}

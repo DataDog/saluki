@@ -1,0 +1,37 @@
+id: bool-field-doc-whether
+language: Rust
+severity: error
+message: 'Start the doc comment of a `bool` field with "Whether" and the condition.'
+note: |
+  Write `/// Whether the listener accepts connections.`, not `/// Enables the listener.` or `/// If set, ...`.
+ignores: ["lib/prost/**", "lib/byteorder/**", "**/generated/**"]
+utils:
+  # The attributes and doc comments directly above a field.
+  field-preamble:
+    not:
+      any:
+        - kind: line_comment
+        - kind: attribute_item
+rule:
+  kind: field_declaration
+  has:
+    field: type
+    regex: '^bool$'
+  # A command-line flag uses its doc comment as help text, which reads as an instruction.
+  not:
+    follows:
+      kind: attribute_item
+      regex: '^#\[(arg|argh|clap|command)\b'
+      stopBy:
+        matches: field-preamble
+  follows:
+    # The first line of the doc comment. Attributes can sit between the doc comment and the field.
+    kind: line_comment
+    all:
+      - regex: '^///\s*(If |Set to |Set this |Enables?\b|Disables?\b|Controls\b|When |Indicates|Specifies|Toggles?\b|Flag)'
+      - not:
+          follows:
+            kind: line_comment
+            regex: '^///'
+    stopBy:
+      matches: field-preamble

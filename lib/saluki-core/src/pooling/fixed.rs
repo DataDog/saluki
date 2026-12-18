@@ -22,7 +22,10 @@ use super::{Clearable, ObjectPool, PoolMetrics, Poolable, ReclaimStrategy};
 /// - `object_pool.acquired{pool_name="<pool_name>"}` - total count of the number of objects acquired from the pool (counter)
 /// - `object_pool.released{pool_name="<pool_name>"}` - total count of the number of objects released back to the pool (counter)
 /// - `object_pool.in_use{pool_name="<pool_name>"}` - number of objects from the pool that are currently in use (gauge)
-pub struct FixedSizeObjectPool<T: Poolable> {
+pub struct FixedSizeObjectPool<T>
+where
+    T: Poolable,
+{
     strategy: Arc<FixedSizeStrategy<T>>,
 }
 
@@ -80,7 +83,10 @@ where
     }
 }
 
-struct FixedSizeStrategy<T: Poolable> {
+struct FixedSizeStrategy<T>
+where
+    T: Poolable,
+{
     items: Mutex<VecDeque<T::Data>>,
     available: Arc<Semaphore>,
     metrics: PoolMetrics,
@@ -151,7 +157,10 @@ impl<T: Poolable> ReclaimStrategy<T> for FixedSizeStrategy<T> {
 }
 
 #[pin_project]
-pub struct FixedSizeAcquireFuture<T: Poolable> {
+pub struct FixedSizeAcquireFuture<T>
+where
+    T: Poolable,
+{
     strategy: Option<Arc<FixedSizeStrategy<T>>>,
     semaphore: PollSemaphore,
 }

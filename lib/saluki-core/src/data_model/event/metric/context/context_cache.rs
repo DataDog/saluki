@@ -191,7 +191,7 @@ impl ContextCache {
     /// The cache splits `limit` over a power-of-two number of shards, and the first shards get one extra slot for the
     /// remainder. If `idle` is set, a background task expires contexts that nobody resolved for that long. If
     /// telemetry is enabled, a background task reports the number of resident contexts once each second.
-    pub(super) fn new(
+    pub(super) fn spawn(
         identifier: String, limit: NonZeroUsize, idle: Option<Duration>, telemetry_enabled: bool,
     ) -> Self {
         let limit = limit.get();

@@ -40,7 +40,7 @@ fn main() {
         .init();
 
     match run() {
-        Ok(()) => info!("millstone stopped."),
+        Ok(()) => info!("Millstone stopped."),
         Err(e) => {
             error!("{:?}", e);
             std::process::exit(1);
@@ -49,7 +49,7 @@ fn main() {
 }
 
 fn run() -> Result<(), GenericError> {
-    info!("millstone starting...");
+    info!("Millstone starting...");
 
     let args: Vec<String> = std::env::args().collect();
 

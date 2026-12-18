@@ -1,0 +1,15 @@
+id: log-message-starts-capital
+valid:
+  - 'debug!(%endpoint, "Connected to endpoint.");'
+  - 'info!("Processed {count} items.", count = count);'
+  - 'info!("Processed {} items with {}.", count, "lowercase format argument");'
+  - 'warn!(kind = "batch", "Dropped batch.");'
+  - 'info!(target: "saluki", "Started.");'
+  - 'error!(error = %e, "Failed to parse payload.");'
+  - 'println!("lowercase output is fine outside log macros");'
+invalid:
+  - 'debug!(%endpoint, "connected to endpoint");'
+  - 'info!("datadog-intake stopped.");'
+  - 'warn!(kind = "batch", "dropped batch");'
+  - 'tracing::error!(error = %e, "failed to parse payload");'
+  - 'info!(r"lowercase raw message");'

@@ -23,7 +23,7 @@ pub(crate) async fn handle_check_run_v1(State(state): State<AppState>, body: Bod
     let items = match serde_json::from_slice::<Vec<CheckRunItem>>(&body) {
         Ok(items) => items,
         Err(e) => {
-            error!(target = state.target.as_str(), error = %e, "failed to parse check_run payload");
+            error!(target = state.target.as_str(), error = %e, "Failed to parse check_run payload.");
             return StatusCode::BAD_REQUEST;
         }
     };

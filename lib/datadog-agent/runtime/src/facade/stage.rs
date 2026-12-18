@@ -66,13 +66,19 @@ pub(super) use self::data::{InitializedData, StartedData, UnstartedData};
 mod data {
     use super::*;
 
-    pub struct UnstartedData<R: RemoteAgentSpecification> {
+    pub struct UnstartedData<R>
+    where
+        R: RemoteAgentSpecification,
+    {
         pub local: R::LocalConfiguration,
         pub translator: LoggingTranslator,
         pub start_time: Instant,
     }
 
-    pub struct StartedData<R: RemoteAgentSpecification> {
+    pub struct StartedData<R>
+    where
+        R: RemoteAgentSpecification,
+    {
         pub config: R::AuthoritativeConfiguration,
         pub ra_bootstrap: Option<RemoteAgentBootstrap>,
         pub config_stream_worker: Option<ConfigStreamWorker>,
@@ -81,7 +87,10 @@ mod data {
         pub start_time: Instant,
     }
 
-    pub struct InitializedData<R: RemoteAgentSpecification> {
+    pub struct InitializedData<R>
+    where
+        R: RemoteAgentSpecification,
+    {
         pub started: StartedData<R>,
         pub root_supervisor: Supervisor,
         pub component_registry: ComponentRegistry,

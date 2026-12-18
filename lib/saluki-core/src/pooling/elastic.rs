@@ -42,7 +42,10 @@ const SHRINK_BATCH_DIVISOR: usize = 4;
 /// # Missing
 ///
 /// - Configurability for the shrinking frequency, grace period, and batch fraction.
-pub struct ElasticObjectPool<T: Poolable> {
+pub struct ElasticObjectPool<T>
+where
+    T: Poolable,
+{
     strategy: Arc<ElasticStrategy<T>>,
 }
 
@@ -106,7 +109,10 @@ where
     }
 }
 
-struct ElasticStrategy<T: Poolable> {
+struct ElasticStrategy<T>
+where
+    T: Poolable,
+{
     items: Mutex<VecDeque<T::Data>>,
     builder: Box<dyn Fn() -> T::Data + Send + Sync>,
     available: Arc<Semaphore>,
@@ -267,7 +273,10 @@ impl<T: Poolable> ReclaimStrategy<T> for ElasticStrategy<T> {
 
 /// A [`Future`] that acquires an item from an [`ElasticObjectPool`].
 #[pin_project]
-pub struct ElasticAcquireFuture<T: Poolable> {
+pub struct ElasticAcquireFuture<T>
+where
+    T: Poolable,
+{
     strategy: Option<Arc<ElasticStrategy<T>>>,
     waiting_slow: bool,
     semaphore: PollSemaphore,

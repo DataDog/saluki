@@ -172,7 +172,7 @@ pub struct DogStatsDConfiguration {
     /// If not set, UDS (in stream mode) isn't used.
     pub socket_stream_path: Option<String>,
 
-    /// Controls whether ADP logs oversized DogStatsD stream frames.
+    /// Whether ADP logs oversized DogStatsD stream frames.
     ///
     /// When set to `true`, ADP emits a warning when a UDS stream frame exceeds the
     /// configured DogStatsD buffer size. The frame is still rejected either way.

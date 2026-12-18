@@ -69,11 +69,13 @@ export default defineConfig({
                     { text: "Internal Telemetry", link: "/agent-data-plane/telemetry" },
                     { text: "Supervision Tree", link: "/agent-data-plane/supervision-tree" },
                     { text: "Memory Management", link: "/agent-data-plane/memory" },
+                    { text: "Inspect DogStatsD Contexts", link: "/agent-data-plane/dogstatsd-top" },
                     { text: "Releasing", link: "/agent-data-plane/releasing" },
                     {
                         text: "Configuration",
                         items: [
                             { text: "Configuration", link: "/agent-data-plane/configuration/configuration" },
+                            { text: "Declarative Routing", link: "/agent-data-plane/configuration/declarative-routing" },
                         ],
                     },
                 ],

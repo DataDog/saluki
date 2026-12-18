@@ -268,8 +268,8 @@ impl InternerStorage {
         }
     }
 
-    #[cfg(test)]
     /// Returns the total number of unused bytes that are available for interning.
+    #[cfg(test)]
     fn available(&self) -> usize {
         self.capacity.get() - self.len
     }

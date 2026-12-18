@@ -58,7 +58,7 @@ impl ThrottleCounters {
 }
 
 impl MemoryLimiter {
-    /// Creates a new `MemoryLimiter` based on the given `MemoryGrant`.
+    /// Creates a `MemoryLimiter` for the given `MemoryGrant`, and spawns its checker thread.
     ///
     /// A background task is spawned that frequently checks the used memory for the entire process, and callers of
     /// `wait_for_capacity` will observe waiting once the memory usage approaches the grant's initial limit. The waiting
@@ -68,7 +68,7 @@ impl MemoryLimiter {
     /// is headroom for memory bounds verification, and applying it here as well would start throttling well before the
     /// process is actually close to its limit. Throttling starts above 85% of the limit, reaches its maximum at 95%, and
     /// clears once usage falls to 75% or below. The backoff ranges from 1 ms to 25 ms.
-    pub fn new(grant: MemoryGrant) -> Option<Self> {
+    pub fn spawn(grant: MemoryGrant) -> Option<Self> {
         // Smoke test to see if we can even collect memory stats on this system.
         Querier::default().resident_set_size()?;
 

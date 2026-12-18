@@ -51,7 +51,7 @@ async fn main() {
         .init();
 
     match run().await {
-        Ok(()) => info!("datadog-intake stopped."),
+        Ok(()) => info!("Datadog intake stopped."),
         Err(e) => {
             error!("{:?}", e);
             std::process::exit(1);
@@ -60,7 +60,7 @@ async fn main() {
 }
 
 async fn run() -> Result<(), GenericError> {
-    info!("datadog-intake starting...");
+    info!("Datadog intake starting...");
 
     let http_listen_addr = listen_addr(HTTP_LISTEN_ADDR_VAR, HTTP_LISTEN_ADDR)?;
     let dogstatsd_forwarding_listen_addr =
@@ -100,7 +100,7 @@ async fn run() -> Result<(), GenericError> {
         let grpc_listener = TcpListener::bind(&grpc_listen_addr).await.with_error_context(|| {
             format!("Failed to bind gRPC intake listener on {grpc_listen_addr} ({GRPC_LISTEN_ADDR_VAR}).")
         })?;
-        info!("datadog-intake gRPC started: listening on {grpc_listen_addr}.");
+        info!("Datadog intake gRPC server started: listening on {grpc_listen_addr}.");
 
         let serving_state = grpc_state.clone();
         tokio::spawn(async move {
@@ -114,7 +114,7 @@ async fn run() -> Result<(), GenericError> {
     let listener = TcpListener::bind(&http_listen_addr).await.with_error_context(|| {
         format!("Failed to bind HTTP intake listener on {http_listen_addr} ({HTTP_LISTEN_ADDR_VAR}).")
     })?;
-    info!("datadog-intake started: listening on {http_listen_addr}.");
+    info!("Datadog intake started: listening on {http_listen_addr}.");
 
     axum::serve(listener, router)
         .with_graceful_shutdown(async move { shutdown_rx.recv().await.unwrap_or(()) })

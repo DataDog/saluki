@@ -1,0 +1,56 @@
+id: bool-field-doc-whether
+valid:
+  - |
+    struct Config {
+        /// Whether the listener accepts connections.
+        enabled: bool,
+    }
+  - |
+    struct Config {
+        /// Whether ADP logs oversized frames.
+        ///
+        /// When set to `true`, ADP emits a warning.
+        #[serde(default)]
+        log_oversized: bool,
+    }
+  - |
+    struct Args {
+        /// Disable the interactive TUI.
+        #[arg(long)]
+        no_tui: bool,
+    }
+  - |
+    struct Args {
+        /// Controls whether the command selects the runtime view.
+        #[argh(switch, description = "select the runtime view")]
+        runtime: bool,
+    }
+  - |
+    struct Config {
+        /// Controls the buffer size.
+        buffer_size: usize,
+    }
+invalid:
+  - |
+    struct Config {
+        /// Enables the listener.
+        enabled: bool,
+    }
+  - |
+    struct Config {
+        /// Controls Remote Configuration (`remote_configuration.enabled`).
+        ///
+        /// Defaults to `true`.
+        pub enabled: bool,
+    }
+  - |
+    struct Config {
+        /// If true, use direct analysis.
+        #[serde(default)]
+        direct: bool,
+    }
+  - |
+    struct Config {
+        /// When true, proxy settings apply to metadata endpoints.
+        use_proxy: bool,
+    }

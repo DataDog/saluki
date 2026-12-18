@@ -137,30 +137,30 @@ impl DogStatsDPrefixFilter {
         for entry in &report.dropped_entries {
             warn!(
                 %entry,
-                "metric_filterlist: dropping entry that cannot match any metric name stored by Datadog"
+                "Dropping `metric_filterlist` entry that cannot match any metric name stored by Datadog."
             );
         }
         for prefix in &report.dropped_rules {
             warn!(
                 %prefix,
-                "metric_filterlist_prefix: dropping entry that cannot match any metric name stored by Datadog"
+                "Dropping `metric_filterlist_prefix` entry that cannot match any metric name stored by Datadog."
             );
         }
         for exception in &report.dropped_exceptions {
             warn!(
                 %exception,
-                "metric_filterlist_prefix: dropping exception that cannot match any metric name stored by Datadog"
+                "Dropping `metric_filterlist_prefix` exception that cannot match any metric name stored by Datadog."
             );
         }
         for prefix in &report.shadowed_rules {
             warn!(
                 %prefix,
-                "metric_filterlist_prefix: dropping entry covered by an unconditional metric_filterlist prefix"
+                "Dropping `metric_filterlist_prefix` entry covered by an unconditional `metric_filterlist` prefix."
             );
         }
 
         if matcher.matches_all() {
-            warn!("the metric filterlist matches every metric name: all storable metrics are dropped");
+            warn!("The metric filterlist matches every metric name: all storable metrics are dropped.");
         }
 
         self.telemetry.set_filterlist_size(matcher.len());

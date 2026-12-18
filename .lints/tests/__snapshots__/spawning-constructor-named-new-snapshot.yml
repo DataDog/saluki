@@ -1,0 +1,58 @@
+id: spawning-constructor-named-new
+snapshots:
+  "fn new() -> Self { let handle = Some(()).map(|_| spawn(run())); Self }":
+    labels:
+    - source: fn new() -> Self { let handle = Some(()).map(|_| spawn(run())); Self }
+      style: primary
+      start: 0
+      end: 70
+    - source: new
+      style: secondary
+      start: 3
+      end: 6
+    - source: spawn(run())
+      style: secondary
+      start: 49
+      end: 61
+  "fn new() -> Self { tokio::spawn(run()); Self }":
+    labels:
+    - source: fn new() -> Self { tokio::spawn(run()); Self }
+      style: primary
+      start: 0
+      end: 46
+    - source: new
+      style: secondary
+      start: 3
+      end: 6
+    - source: tokio::spawn(run())
+      style: secondary
+      start: 19
+      end: 38
+  "fn new(scope: &mut Scope) -> Self { scope.spawn(worker()); Self }":
+    labels:
+    - source: "fn new(scope: &mut Scope) -> Self { scope.spawn(worker()); Self }"
+      style: primary
+      start: 0
+      end: 65
+    - source: new
+      style: secondary
+      start: 3
+      end: 6
+    - source: scope.spawn(worker())
+      style: secondary
+      start: 36
+      end: 57
+  "fn new_with_limit(limit: usize) -> Self { std::thread::spawn(move || run(limit)); Self }":
+    labels:
+    - source: "fn new_with_limit(limit: usize) -> Self { std::thread::spawn(move || run(limit)); Self }"
+      style: primary
+      start: 0
+      end: 88
+    - source: new_with_limit
+      style: secondary
+      start: 3
+      end: 17
+    - source: std::thread::spawn(move || run(limit))
+      style: secondary
+      start: 42
+      end: 80

@@ -10,7 +10,10 @@ use super::{Clearable, ObjectPool, PoolMetrics, Poolable, ReclaimStrategy};
 /// An object pool that allocates objects on demand.
 ///
 /// This pool implementation is meant to satisfy the interface of [`ObjectPool`] without performing any actual pooling.
-pub struct OnDemandObjectPool<T: Poolable> {
+pub struct OnDemandObjectPool<T>
+where
+    T: Poolable,
+{
     strategy: Arc<OnDemandStrategy<T>>,
 }
 
@@ -68,7 +71,10 @@ where
     }
 }
 
-struct OnDemandStrategy<T: Poolable> {
+struct OnDemandStrategy<T>
+where
+    T: Poolable,
+{
     builder: Box<dyn Fn() -> T::Data + Send + Sync>,
     resource_group: ResourceGroupToken,
     metrics: PoolMetrics,

@@ -52,7 +52,7 @@ enum CompiledOp {
         core: Box<AggregateCore<()>>,
         flush_open_windows: bool,
         rebucket_timestamped: bool,
-        /// When `true`, another `Aggregate` is reachable downstream so flushed metrics are sorted canonically
+        /// Whether another `Aggregate` is reachable downstream. If so, flushed metrics are sorted canonically
         /// before forwarding (matching `ReferenceInterpreter` for non-commutative gauge merges without adding
         /// sorting overhead to single-aggregate pipelines).
         sort_flushed_output: bool,

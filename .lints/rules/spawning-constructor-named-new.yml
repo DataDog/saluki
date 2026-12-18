@@ -1,0 +1,23 @@
+id: spawning-constructor-named-new
+language: Rust
+severity: error
+message: "A function that spawns a task or a thread is named `spawn_*`, not `new*`."
+note: |
+  Rename the function, for example to `spawn` or `spawn_with_*`, so that the caller knows it starts background work.
+ignores: ["lib/prost/**", "lib/byteorder/**"]
+rule:
+  kind: function_item
+  all:
+    - has:
+        field: name
+        regex: '^new(_|$)'
+    - has:
+        field: body
+        stopBy: end
+        any:
+          - pattern: tokio::spawn($$$)
+          - pattern: spawn($$$)
+          - pattern: $X.spawn($$$)
+          - pattern: thread::spawn($$$)
+          - pattern: std::thread::spawn($$$)
+          - pattern: spawn_traced($$$)

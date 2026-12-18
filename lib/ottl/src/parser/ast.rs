@@ -86,7 +86,10 @@ pub struct FunctionCallRef(pub(crate) u32);
 ///
 /// All data is allocated once during parsing. At execution time the evaluator passes
 /// `&self.fields` by reference -- zero allocation, zero copy.
-pub struct ResolvedPath<F: EvalContextFamily> {
+pub struct ResolvedPath<F>
+where
+    F: EvalContextFamily,
+{
     /// Structured path fields, each carrying its own index keys.
     pub fields: Vec<Field>,
     /// Pre-resolved accessor (resolved once at parse time, not at each execution)
@@ -110,7 +113,10 @@ impl<F: EvalContextFamily> std::fmt::Debug for ResolvedPath<F> {
 
 /// Arena-based BoolExpr using indices instead of Box
 #[derive(Debug)]
-pub enum ArenaBoolExpr<F: EvalContextFamily> {
+pub enum ArenaBoolExpr<F>
+where
+    F: EvalContextFamily,
+{
     Literal(bool),
     Comparison {
         left: ValueExprRef,
@@ -157,7 +163,10 @@ pub enum ArenaMathExpr {
 
 /// Arena-based ValueExpr using indices instead of Box
 #[derive(Debug)]
-pub enum ArenaValueExpr<F: EvalContextFamily> {
+pub enum ArenaValueExpr<F>
+where
+    F: EvalContextFamily,
+{
     Literal(Value),
     /// Path with pre-resolved accessor (no runtime lookup!)
     Path(ResolvedPath<F>),

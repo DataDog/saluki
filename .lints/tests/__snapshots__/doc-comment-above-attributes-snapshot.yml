@@ -1,0 +1,32 @@
+id: doc-comment-above-attributes
+snapshots:
+  "#[cfg(test)]\n/// Returns the length.\nfn len(&self) -> usize { 0 }\n":
+    labels:
+    - source: |
+        /// Returns the length.
+      style: primary
+      start: 13
+      end: 37
+    - source: /
+      style: secondary
+      start: 15
+      end: 16
+    - source: "#[cfg(test)]"
+      style: secondary
+      start: 0
+      end: 12
+  "/// Returns the length.\n#[inline]\n#[cfg(test)]\n/// More text after the attributes.\nfn len(&self) -> usize { 0 }\n":
+    labels:
+    - source: |
+        /// More text after the attributes.
+      style: primary
+      start: 47
+      end: 83
+    - source: /
+      style: secondary
+      start: 49
+      end: 50
+    - source: "#[cfg(test)]"
+      style: secondary
+      start: 34
+      end: 46

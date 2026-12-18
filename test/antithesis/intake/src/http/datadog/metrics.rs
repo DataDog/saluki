@@ -149,7 +149,7 @@ pub(crate) async fn handle_series(State(state): State<AppState>, request: Reques
         debug!(
             bytes = body_bytes.len(),
             series = observation.series_len(),
-            "received /api/v2/series"
+            "Received /api/v2/series payload."
         );
     }
 
@@ -160,7 +160,7 @@ pub(crate) async fn handle_series(State(state): State<AppState>, request: Reques
             EpochSeconds::from_epoch_secs(now_secs),
         );
         if count > 0 {
-            info!(target = state.target.as_str(), count, "captured metrics");
+            info!(target = state.target.as_str(), count, "Captured metrics.");
         }
     }
 
@@ -256,7 +256,7 @@ pub(crate) async fn handle_sketches(State(state): State<AppState>, request: Requ
     let payload = match outcome {
         Ok(payload) => payload,
         Err(rejection) => {
-            error!(target = state.target.as_str(), ?rejection, "rejected sketch payload");
+            error!(target = state.target.as_str(), ?rejection, "Rejected sketch payload.");
             return StatusCode::BAD_REQUEST;
         }
     };
@@ -266,7 +266,7 @@ pub(crate) async fn handle_sketches(State(state): State<AppState>, request: Requ
     let count = state
         .recorder
         .record_sketches(state.target, payload, EpochSeconds::from_epoch_secs(now_secs));
-    info!(target = state.target.as_str(), count, "captured sketch metrics");
+    info!(target = state.target.as_str(), count, "Captured sketch metrics.");
     StatusCode::ACCEPTED
 }
 
@@ -349,14 +349,18 @@ pub(crate) async fn handle_series_v3(State(state): State<AppState>, request: Req
     let series = match outcome {
         Ok(series) => series,
         Err(rejection) => {
-            error!(target = state.target.as_str(), ?rejection, "rejected v3 series payload");
+            error!(
+                target = state.target.as_str(),
+                ?rejection,
+                "Rejected v3 series payload."
+            );
             return StatusCode::BAD_REQUEST;
         }
     };
     let count = state
         .recorder
         .record_series_v3(state.target, series, EpochSeconds::from_epoch_secs(now_secs));
-    info!(target = state.target.as_str(), count, "captured v3 series metrics");
+    info!(target = state.target.as_str(), count, "Captured v3 series metrics.");
     StatusCode::ACCEPTED
 }
 

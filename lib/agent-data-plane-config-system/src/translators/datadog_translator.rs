@@ -601,7 +601,7 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
             let rate = match datadog_agent_config::cast_to_f64(&rate) {
                 Ok(rate) => rate,
                 Err(error) => {
-                    warn!("invalid rate for `apm_config.analyzed_spans` key `{key}`: {error}; skipping");
+                    warn!("Invalid rate for `apm_config.analyzed_spans` key `{key}`: {error}; skipping.");
                     continue;
                 }
             };
@@ -1629,7 +1629,7 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         // streams it at its default even when only `cmd_host` is configured. See `consume_cmd_host`.
         if self.sources.provenance("ipc_address") == Provenance::Explicit {
             // Matches the warning the Datadog Agent logs when it uses `ipc_address`.
-            warn!("ipc_address is deprecated, use cmd_host instead");
+            warn!("The `ipc_address` setting is deprecated. Use `cmd_host` instead.");
             self.config.control.ipc.cmd_host = value;
         }
     }

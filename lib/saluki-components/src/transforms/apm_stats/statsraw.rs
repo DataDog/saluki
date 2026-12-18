@@ -298,7 +298,7 @@ fn convert_to_ddsketch_proto_bytes(sketch: &ApmDDSketch) -> Vec<u8> {
     match proto.write_to_bytes() {
         Ok(bytes) => bytes,
         Err(e) => {
-            error!(error = ?e, "Failed to serialize DDSketch to canonical Protocol Buffers representation.");
+            error!(error = %e, "Failed to serialize DDSketch to canonical Protocol Buffers representation.");
             Vec::new()
         }
     }

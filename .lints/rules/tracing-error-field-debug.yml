@@ -1,0 +1,23 @@
+id: tracing-error-field-debug
+language: Rust
+severity: error
+message: "Don't log an error with its `Debug` form."
+note: |
+  Write `error = %e`, or `error = %e.display_chain()` to show the full source chain. The `Debug` form can contain
+  quotes and data from the peer.
+ignores: ["lib/prost/**", "lib/byteorder/**"]
+rule:
+  # The value of a field: an error variable after `?`, at the end of a macro argument.
+  kind: identifier
+  regex: '^(e|err|error|source|cause)$|_err$|_error$'
+  follows:
+    regex: '^\?$'
+  precedes:
+    regex: '^[,)\]}]$'
+  inside:
+    kind: token_tree
+    inside:
+      kind: macro_invocation
+      has:
+        field: macro
+        regex: '^(tracing::)?(trace|debug|info|warn|error)$'

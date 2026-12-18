@@ -39,7 +39,10 @@ pub trait RemoteAgentSpecification: Sized + 'static {
 /// decides whether the remote agent runs standalone, and how it reaches the Datadog Agent. It then becomes the remote
 /// agent's [`AuthoritativeConfiguration`], either by layering the Datadog Agent's configuration stream on top of it or,
 /// in standalone mode, on its own.
-pub trait LocalConfiguration<R: RemoteAgentSpecification>: Send + Sized + 'static {
+pub trait LocalConfiguration<R>: Send + Sized + 'static
+where
+    R: RemoteAgentSpecification,
+{
     /// Returns `true` if the remote agent runs without the Datadog Agent.
     fn is_standalone(&self) -> bool;
 

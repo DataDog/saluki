@@ -160,7 +160,10 @@ trait Product: Send + Sync {
     fn assign(&self, assignment: Vec<(ConfigId, &[u8])>) -> Evaluation<(), ()>;
 }
 
-struct Decoded<P: ProductDecoder> {
+struct Decoded<P>
+where
+    P: ProductDecoder,
+{
     publisher: Publisher<P::Snapshot, P::Error>,
     decoder: PhantomData<fn() -> P>,
 }

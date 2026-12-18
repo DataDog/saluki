@@ -1,0 +1,112 @@
+id: log-message-starts-capital
+snapshots:
+  "debug!(%endpoint, \"connected to endpoint\");":
+    labels:
+    - source: "\"connected to endpoint\""
+      style: primary
+      start: 18
+      end: 41
+    - source: ","
+      style: secondary
+      start: 16
+      end: 17
+    - source: debug
+      style: secondary
+      start: 0
+      end: 5
+    - source: debug!(%endpoint, "connected to endpoint")
+      style: secondary
+      start: 0
+      end: 42
+    - source: (%endpoint, "connected to endpoint")
+      style: secondary
+      start: 6
+      end: 42
+  info!("datadog-intake stopped.");:
+    labels:
+    - source: "\"datadog-intake stopped.\""
+      style: primary
+      start: 6
+      end: 31
+    - source: (
+      style: secondary
+      start: 5
+      end: 6
+    - source: info
+      style: secondary
+      start: 0
+      end: 4
+    - source: info!("datadog-intake stopped.")
+      style: secondary
+      start: 0
+      end: 32
+    - source: ("datadog-intake stopped.")
+      style: secondary
+      start: 5
+      end: 32
+  info!(r"lowercase raw message");:
+    labels:
+    - source: r"lowercase raw message"
+      style: primary
+      start: 6
+      end: 30
+    - source: (
+      style: secondary
+      start: 5
+      end: 6
+    - source: info
+      style: secondary
+      start: 0
+      end: 4
+    - source: info!(r"lowercase raw message")
+      style: secondary
+      start: 0
+      end: 31
+    - source: (r"lowercase raw message")
+      style: secondary
+      start: 5
+      end: 31
+  "tracing::error!(error = %e, \"failed to parse payload\");":
+    labels:
+    - source: "\"failed to parse payload\""
+      style: primary
+      start: 28
+      end: 53
+    - source: ","
+      style: secondary
+      start: 26
+      end: 27
+    - source: tracing::error
+      style: secondary
+      start: 0
+      end: 14
+    - source: tracing::error!(error = %e, "failed to parse payload")
+      style: secondary
+      start: 0
+      end: 54
+    - source: (error = %e, "failed to parse payload")
+      style: secondary
+      start: 15
+      end: 54
+  "warn!(kind = \"batch\", \"dropped batch\");":
+    labels:
+    - source: "\"dropped batch\""
+      style: primary
+      start: 22
+      end: 37
+    - source: ","
+      style: secondary
+      start: 20
+      end: 21
+    - source: warn
+      style: secondary
+      start: 0
+      end: 4
+    - source: warn!(kind = "batch", "dropped batch")
+      style: secondary
+      start: 0
+      end: 38
+    - source: (kind = "batch", "dropped batch")
+      style: secondary
+      start: 5
+      end: 38

@@ -40,7 +40,8 @@ pub enum AnalysisMode {
 
 /// Options for traces analysis. Used when `AnalysisMode` is `Traces`.
 pub struct TracesAnalysisOptions {
-    /// If true, use OTLP-direct analysis (baseline is OTel-based): skip trace stats comparison and don't require SSI metadata.
+    /// Whether to use OTLP-direct analysis (baseline is OTel-based): skip trace stats comparison and don't require
+    /// SSI metadata.
     pub otlp_direct_analysis_mode: bool,
 
     /// Whether each side must hold a span with Single Step Instrumentation (SSI) metadata. Has no effect in OTLP-direct

@@ -571,11 +571,13 @@ check-aix-cross: ## Checks that agent-data-plane compiles for AIX (type-checks o
 
 .PHONY: check-lints
 check-lints: check-rust-build-tools cargo-install-ast-grep
-check-lints: ## Checks Rust source code against our custom ast-grep lints
+check-lints: ## Checks Rust source code against our custom ast-grep lints, and checks repository conventions
 	@echo "[*] Testing custom lint rules..."
 	@ast-grep test
 	@echo "[*] Checking custom lints..."
 	@ast-grep scan
+	@echo "[*] Checking repository conventions..."
+	@$(PYTHON) ci/tooling/repo_conventions.py check
 
 .PHONY: check-unused-deps
 check-unused-deps: check-rust-build-tools cargo-install-cargo-machete
@@ -1036,6 +1038,10 @@ generate-review-guidelines: ## Generates the codereview_guideline.md files from 
 .PHONY: check-review-guidelines
 check-review-guidelines: ## Checks that the codereview_guideline.md files match docs/development
 	@$(PYTHON) ci/tooling/review_guidelines.py check
+
+.PHONY: test-repo-conventions
+test-repo-conventions: ## Runs unit tests for the repository convention checks
+	@$(PYTHON) -m unittest ci/tooling/test_repo_conventions.py -v
 
 .PHONY: test-review-guidelines
 test-review-guidelines: ## Runs unit tests for the review guideline generator and the review gap tooling

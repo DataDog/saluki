@@ -38,12 +38,12 @@ pub struct ResolverImpl {
 }
 
 impl ResolverImpl {
-    /// Creates a new `ResolverImpl` from the given cgroups configuration.
+    /// Creates a `ResolverImpl` from the given cgroups configuration, and spawns its background tasks.
     ///
     /// # Errors
     ///
     /// If a cgroups hierarchy can't be found, or the internal cache can't be created, an error is returned.
-    pub fn new(cgroups_config: &CgroupsConfiguration, interner: GenericMapInterner) -> Result<Self, GenericError> {
+    pub fn spawn(cgroups_config: &CgroupsConfiguration, interner: GenericMapInterner) -> Result<Self, GenericError> {
         let telemetry = Telemetry::new();
         telemetry
             .interner_capacity_bytes()

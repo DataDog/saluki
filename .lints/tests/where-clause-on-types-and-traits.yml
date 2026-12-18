@@ -1,0 +1,18 @@
+id: where-clause-on-types-and-traits
+valid:
+  - 'struct Pool<T> where T: Poolable { inner: T }'
+  - 'struct Sketch<M = Mapping> where M: IndexMapping { mapping: M }'
+  - 'struct Wrapper<T>(T) where T: Send;'
+  - "struct Borrowed<'a, T> where T: 'a { value: &'a T }"
+  - 'trait Parser<F>: Send where F: Family {}'
+  - 'enum Value<T> where T: Clone { One(T) }'
+  - 'struct Plain<T> { value: T }'
+  - 'impl<T: Clone> Pool<T> {}'
+  - 'fn build<T: Clone>(value: T) -> T { value }'
+invalid:
+  - 'struct Pool<T: Poolable> { inner: T }'
+  - 'struct Sketch<M: IndexMapping = Mapping> { mapping: M }'
+  - 'struct Wrapper<T: Send>(T);'
+  - 'struct Unsized<T: ?Sized> { value: Box<T> }'
+  - 'trait Parser<F: Family>: Send {}'
+  - 'enum Value<T: Clone> { One(T) }'

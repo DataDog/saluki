@@ -163,7 +163,7 @@ impl Connection for HttpsCapableConnection {
         let connected = self.inner.connected();
 
         if let Some(conn_age_limit) = self.conn_age_limit {
-            debug!("setting connection age limit to {:?}", conn_age_limit);
+            debug!("Setting connection age limit to {:?}.", conn_age_limit);
             connected.extra(ConnectionAgeLimit::new(conn_age_limit))
         } else {
             connected
@@ -626,7 +626,7 @@ pub(super) fn check_connection_state(captured_conn: CaptureConnection) {
         // returning it back to the idle connection pool.
         if let Some(conn_age_limit) = extensions.get::<ConnectionAgeLimit>() {
             if conn_age_limit.is_expired() {
-                debug!("connection is expired; poisoning it");
+                debug!("Connection is expired; poisoning it.");
                 conn_metadata.poison();
             }
         }

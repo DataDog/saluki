@@ -1,0 +1,24 @@
+id: doc-comment-above-attributes
+valid:
+  - |
+    /// Returns the length.
+    #[cfg(test)]
+    fn len(&self) -> usize { 0 }
+  - |
+    #[cfg(test)]
+    // Not a doc comment.
+    fn len(&self) -> usize { 0 }
+  - |
+    //! Module documentation.
+    #![deny(missing_docs)]
+invalid:
+  - |
+    #[cfg(test)]
+    /// Returns the length.
+    fn len(&self) -> usize { 0 }
+  - |
+    /// Returns the length.
+    #[inline]
+    #[cfg(test)]
+    /// More text after the attributes.
+    fn len(&self) -> usize { 0 }

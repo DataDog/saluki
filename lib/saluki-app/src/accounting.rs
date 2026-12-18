@@ -106,7 +106,7 @@ pub fn initialize_memory_bounds(
     };
 
     let limiter = match limiter_grant {
-        Some(grant) if configuration.enable_global_limiter => MemoryLimiter::new(grant)
+        Some(grant) if configuration.enable_global_limiter => MemoryLimiter::spawn(grant)
             .ok_or_else(|| generic_error!("Memory statistics cannot be gathered on this system."))?,
         _ => MemoryLimiter::noop(),
     };

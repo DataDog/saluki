@@ -1,0 +1,14 @@
+id: todo-needs-description
+valid:
+  - '// TODO: Retry when the endpoint returns 429.'
+  - '// TODO(#1234): Remove once the Agent sends the new field.'
+  - '/// A TODO list is a list of tasks.'
+  - '// FIXME: Handle a zero sample rate.'
+invalid:
+  - '// TODO'
+  - '// TODO:'
+  - '//TODO'
+  - '// FIXME'
+  - '// TODO(#1234):'
+  - '/// TODO: Document'
+  - '// TODO: document.'

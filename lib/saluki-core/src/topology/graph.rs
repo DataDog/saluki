@@ -540,7 +540,7 @@ impl Graph {
 
             traversal.push_back(d);
             while !traversal.is_empty() {
-                let n = traversal.back().cloned().expect("can't be empty");
+                let n = traversal.back().cloned().expect("traversal should not be empty");
                 if !visited.contains(&n) {
                     visited.insert(n.clone());
                     stack.insert(n.clone());
