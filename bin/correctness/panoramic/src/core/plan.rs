@@ -36,7 +36,7 @@ use super::spec::{
     is_file_name, CollectFile, CommandSpec, Consumed, Contents, Evidence, ExitChannel, FileSource, HostMount,
     OutputChannel, ParticipantSpec, ProcessSpec, DEFAULT_PROCESS,
 };
-use super::step::{EndpointOperation, Need, Operation, ProcedureNode, Step, StepFields, StepPurpose, Uses};
+use super::step::{EndpointOperation, Need, Operation, ProcedureNode, Step, StepFields, StepPurpose, Uses, RELEASE};
 use super::template::Template;
 use super::wiring::{Gate, PlannedConnection, PlannedEndpoint, Reach, TypeWiring, UnwiredUses};
 use super::{order, reference, wiring};
@@ -447,6 +447,9 @@ fn build_procedure(
     // the case does not make.
     if !skipped {
         check_presumptions(&procedure, problems);
+        if let Some(participants) = participants {
+            check_releases(&procedure, participants, problems);
+        }
     }
     procedure
 }
@@ -478,6 +481,50 @@ fn check_presumptions(procedure: &[ProcedureNode<PlannedStep>], problems: &mut P
             );
         }
         established.extend(node.steps().iter().flat_map(|planned| planned.step.establishes()));
+    }
+}
+
+/// Checks that one step releases each participant that waits for a release, and that no other step releases it again.
+/// A participant that is never released never sends, and the case would wait for it until a step's time runs out.
+fn check_releases(
+    procedure: &[ProcedureNode<PlannedStep>], participants: &BTreeMap<String, PlannedParticipant>,
+    problems: &mut Problems<'_>,
+) {
+    let mut releases: BTreeMap<&str, usize> = BTreeMap::new();
+    for (index, node) in procedure.iter().enumerate() {
+        let parallel = matches!(node, ProcedureNode::Parallel(_));
+        for (member, planned) in node.steps().iter().enumerate() {
+            for need in &planned.needs {
+                let Need::Operation(name, operation) = need else {
+                    continue;
+                };
+                if operation != RELEASE {
+                    continue;
+                }
+                let count = releases.entry(name.as_str()).or_default();
+                *count += 1;
+                if *count == 2 {
+                    problems.push(
+                        Some(location(index, member, parallel)),
+                        format!(
+                            "{}: participant '{}' is released by an earlier step already",
+                            planned.name, name
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    for (name, participant) in participants {
+        if participant.operations.contains_key(RELEASE) && !releases.contains_key(name.as_str()) {
+            problems.push(
+                None,
+                format!(
+                    "participant '{}' waits for a release, and no `release` step releases it",
+                    name
+                ),
+            );
+        }
     }
 }
 

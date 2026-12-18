@@ -42,10 +42,30 @@ participants:
   intake-agent: {type: datadog-intake}
   load:
     type: millstone
+    with: {start: on_release}
     files:
       millstone.yaml: {from: millstone.yaml, template: true}
     connect: {comparison_target: adp.dogstatsd_uds, baseline_target: agent.dogstatsd_uds}
 procedure:
+  # Each side tags a payload with what it knows of the sender when the payload arrives. The Agent learns of the load's
+  # pod from the kubelet after the pod starts. ADP learns of it from the Agent. The load sends once both sides know its
+  # pod and its container. ADP must also hold the External Data entry of the container.
+  - parallel:
+      - step: workload_has
+        on: adp
+        entities:
+          - {id: "kubernetes_pod_uid://{{ load.pod_uid }}", tags: [pod_phase:running]}
+          - {id: "container_id://{{ load.container_id }}", tags: [kube_container_name:load]}
+        external_data:
+          - {pod_uid: "{{ load.pod_uid }}", container_name: load, container_id: "{{ load.container_id }}"}
+        timeout: 3m
+      - step: workload_has
+        on: agent
+        entities:
+          - {id: "kubernetes_pod_uid://{{ load.pod_uid }}", tags: [pod_phase:running]}
+          - {id: "container_id://{{ load.container_id }}", tags: [kube_container_name:load]}
+        timeout: 3m
+  - {step: release, on: load, timeout: 30s}
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   # Each intake holds the flush that follows its side's last aggregation bucket.

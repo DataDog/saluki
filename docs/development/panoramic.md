@@ -374,6 +374,11 @@ supplies `millstone.yaml` with `template: true`, and its target is a field of th
 Panoramic derives the file of the baseline sender from it. The processes are `comparison` and `baseline`. In a
 container, the participant also collects the input capture of the baseline sender.
 
+- *`with`.* `start: on_release` makes both senders wait until a `release` step releases the participant. See
+  [Holding a sender until its targets are ready](#holding-a-sender-until-its-targets-are-ready). The default is
+  `start: immediately`.
+- *Operations.* `release`, with `start: on_release` only.
+
 **`millstone-sender`.** It runs one `millstone` that sends to one target and exits. Use it when a case checks that
 traffic reaches the product, and not that two products agree. The case supplies `millstone.yaml` with `template: true`.
 The `target` of the file must be one reference to a field of the `target` connection, and panoramic checks it.
@@ -881,6 +886,63 @@ The step reads the operations `workload_tags` and `workload_external_data` once 
 that errors while the participant starts, counts as unmet. On a timeout, the step lists each unmet entity with the tags
 it holds, and each unmet entry with the entries of the same pod UID. If the last attempt failed, it quotes the error.
 The step is an assertion, so it can run in a `parallel` block with the same step on another participant.
+
+### Holding a sender until its targets are ready
+
+Panoramic starts all participants before the procedure. A sender can send before the first step. A case whose targets
+must know the sender before the first payload, such as a case that checks the origin tags of the sender's
+container, holds the sender back with `start: on_release` and releases it once the targets are ready:
+
+::: v-pre
+
+```yaml
+participants:
+  load:
+    type: millstone
+    with: {start: on_release}
+    files:
+      millstone.yaml: {from: millstone.yaml, template: true}
+    connect: {comparison_target: adp.dogstatsd_uds, baseline_target: agent.dogstatsd_uds}
+procedure:
+  - parallel:
+      - step: workload_has
+        on: adp
+        entities:
+          - {id: "container_id://{{ load.container_id }}", tags: [kube_container_name:load]}
+        timeout: 3m
+      - step: workload_has
+        on: agent
+        entities:
+          - {id: "container_id://{{ load.container_id }}", tags: [kube_container_name:load]}
+        timeout: 3m
+  - {step: release, on: [load], timeout: 30s}
+  - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
+```
+
+:::
+
+The pod and the container of the participant exist from the start, so the targets can learn of them. Only the
+sending waits.
+
+`release` takes one participant or a list of them, and releases each in order. For each, it waits until both senders
+say that they wait for their start file. Then it checks that both still run, and creates the file. These fail the
+step, because the senders may have sent already:
+
+- a sender that does not say that it waits within the step's `timeout`, such as one that has exited or a `millstone`
+  that does not know the start file;
+- a sender that exited after it said that it waits;
+- a start file that is there already.
+
+If a release fails, the step says which participants it released before it. A sender waits for its start file for at
+most 10 minutes.
+
+The plan rejects a participant with `start: on_release` that no `release` step releases, a participant that two
+`release` steps release, and a `release` of a participant without `start: on_release`. With `start: on_release`, it
+also rejects a case that sets `command`, `args` or `MILLSTONE_START_FILE`, or places a file at the start file.
+
+A sender whose `millstone.yaml` sets `aggregation_bucket_width_secs` still waits for the next bucket after the release.
+Do not hold back a participant that another participant waits for at start, such as one whose output is the readiness
+evidence of another. Participants start before the procedure runs, so that start times out before the release.
 
 ## Writing a comparison case
 

@@ -1,11 +1,11 @@
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     thread,
     time::{Duration, Instant, SystemTime},
 };
 
 use bytesize::ByteSize;
-use saluki_error::{ErrorContext as _, GenericError};
+use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use tracing::{info, trace, warn};
 
 use crate::{
@@ -18,6 +18,12 @@ use crate::{
 /// How long to wait for the target to be ready before applying the start delay.
 const TARGET_READY_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How often to check whether the start file exists.
+const START_FILE_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long to wait for the start file. A test case releases its senders well within this time.
+const START_FILE_TIMEOUT: Duration = Duration::from_secs(600);
+
 /// Load driver.
 ///
 /// This struct is the central point of the application, taking the provided configuration and generating the intended
@@ -27,6 +33,7 @@ pub struct Driver {
     corpus: Corpus,
     sender: TargetSender,
     traffic_capture_dir: Option<PathBuf>,
+    start_file: Option<PathBuf>,
 }
 
 impl Driver {
@@ -51,6 +58,7 @@ impl Driver {
             corpus,
             sender,
             traffic_capture_dir: None,
+            start_file: None,
         })
     }
 
@@ -60,6 +68,16 @@ impl Driver {
     /// send rate.
     pub fn with_traffic_capture_dir(mut self, dir: PathBuf) -> Self {
         self.traffic_capture_dir = Some(dir);
+        self
+    }
+
+    /// Sets a file that the driver waits for before it sends.
+    ///
+    /// The run waits until a file exists at `path` before anything else that delays the first payload: the wait for
+    /// the target, the start delay, and the alignment to an aggregation bucket. Another process creates the file when
+    /// the target is ready for the payloads, such as once the target knows the sender's container.
+    pub fn with_start_file(mut self, path: PathBuf) -> Self {
+        self.start_file = Some(path);
         self
     }
 
@@ -77,6 +95,13 @@ impl Driver {
         let mut partial_sends = 0;
 
         let max_payloads = self.config.volume.get();
+
+        if let Some(start_file) = &self.start_file {
+            // panoramic's `release` operation reads this line, with the quoted path, to know that the sender waits.
+            info!("Waiting for start file '{}' to exist.", start_file.display());
+            wait_for_file(start_file, START_FILE_TIMEOUT)?;
+            info!("Start file exists.");
+        }
 
         if self.config.start_delay_secs > 0 {
             // The delay gives the target time to finish starting up, so it only counts from when the target is ready.
@@ -184,5 +209,61 @@ impl Driver {
             Some(e) => Err(e),
             None => Ok(()),
         }
+    }
+}
+
+/// Blocks until a file exists at `path`, for at most `timeout`.
+///
+/// # Errors
+///
+/// If the file does not exist within `timeout`, or its existence cannot be checked, an error is returned.
+fn wait_for_file(path: &Path, timeout: Duration) -> Result<(), GenericError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let exists = path
+            .try_exists()
+            .with_error_context(|| format!("Failed to check whether start file '{}' exists.", path.display()))?;
+        if exists {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(generic_error!(
+                "Start file '{}' did not appear within {:?}.",
+                path.display(),
+                timeout
+            ));
+        }
+        thread::sleep(START_FILE_POLL_INTERVAL);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn waits_until_the_start_file_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("start");
+        // Taken before the creator starts, so the wait cannot seem shorter than the creator's sleep.
+        let started = Instant::now();
+        let creator = {
+            let path = path.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(300));
+                std::fs::File::create(&path).unwrap();
+            })
+        };
+        wait_for_file(&path, Duration::from_secs(30)).unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        assert!(path.exists());
+        creator.join().unwrap();
+    }
+
+    #[test]
+    fn a_start_file_that_does_not_appear_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = wait_for_file(&dir.path().join("start"), Duration::from_millis(200)).unwrap_err();
+        assert!(error.to_string().contains("did not appear within"), "{}", error);
     }
 }

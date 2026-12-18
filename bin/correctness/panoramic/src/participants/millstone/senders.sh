@@ -29,10 +29,16 @@ sender() {
     printf '{"code":%s,"signal":%s,"time":"%s"}\n' "$code" "$signal" "$(date +%s.%N)" >>"$PANORAMIC_EXIT_DIR/$name"
 }
 
-sender comparison /etc/millstone/comparison.yaml --completion-file /tmp/comparison-complete &
+# With a start file, each sender waits until the file exists before it sends.
+set --
+if [ -n "${MILLSTONE_START_FILE:-}" ]; then
+    set -- --start-file "$MILLSTONE_START_FILE"
+fi
+
+sender comparison /etc/millstone/comparison.yaml --completion-file /tmp/comparison-complete "$@" &
 comparison_pid=$!
 sender baseline /etc/millstone/baseline.yaml --completion-file /tmp/baseline-complete \
-    --traffic-capture-dir /var/lib/millstone/baseline &
+    --traffic-capture-dir /var/lib/millstone/baseline "$@" &
 baseline_pid=$!
 
 # On a stop, tell the two senders so each writes its exit record, then exit cleanly.

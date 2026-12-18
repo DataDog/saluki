@@ -307,8 +307,8 @@ impl Step for DogstatsdReplay {
 
 #[cfg(test)]
 mod tests {
-    use super::super::scripted::{observation, run, Scripted, CAPTURE_FILE, REPLAY_FILE, STATS_FILE};
     use super::*;
+    use crate::core::scripted::{observation, run, Scripted, CAPTURE_FILE, REPLAY_FILE, STATS_FILE};
 
     #[tokio::test(start_paused = true)]
     async fn missing_metrics_after_a_replay_fail_the_step() {

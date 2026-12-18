@@ -17,3 +17,9 @@ two-processes-observed-through-the-container: {subject_os: linux, error: "proces
 unwired-after-a-dotted-file-key: {subject_os: linux, error: "datadog.yaml sets 'apm_config.receiver_port', so the default DD_APM_RECEIVER_PORT was withdrawn, and nothing references the endpoint.\n  Write: receiver_port: \"{{ self.endpoints.apm_tcp.port }}\" under apm_config in datadog.yaml"}
 unwired-after-an-adp-only-key: {subject_os: linux, error: "env sets ADP_DD_DOGSTATSD_PORT, so the default DD_DOGSTATSD_PORT was withdrawn"}
 otlp-moved-by-the-agent: {subject_os: linux, error: "With DD_DATA_PLANE_OTLP_ENABLED set, the Agent moves its OTLP listeners off these ports"}
+millstone-never-released: {subject_os: linux, error: "participant 'load' waits for a release, and no `release` step releases it"}
+millstone-released-twice: {subject_os: linux, error: "participant 'load' is released by an earlier step already"}
+release-of-a-sender-that-does-not-wait: {subject_os: linux, error: "participant 'load' offers no operation 'release'"}
+millstone-on-release-with-a-command: {subject_os: linux, error: "with start: on_release, the senders wait for a release step, so the case must not set command or args"}
+millstone-on-release-sets-the-start-file: {subject_os: linux, error: "the participant type sets MILLSTONE_START_FILE to the file the senders wait for, so the case must not set it"}
+millstone-on-release-places-the-start-file: {subject_os: linux, error: "with start: on_release, the senders wait for /tmp/millstone-release to appear, so the case must not place a file there"}
