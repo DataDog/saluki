@@ -17,6 +17,8 @@ use saluki_components::sources::REPLAY_CREDENTIALS_GID;
 use saluki_components::sources::{TimestampResolution, TrafficCaptureReader};
 use saluki_config::DurationString;
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
+#[cfg(unix)]
+use saluki_io::net::util::retry::ExponentialBackoff;
 #[cfg(target_os = "windows")]
 use saluki_io::net::ListenAddress;
 #[cfg(target_os = "linux")]
@@ -642,21 +644,18 @@ impl ReplaySender {
             #[cfg(unix)]
             Self::UnixDatagram(socket) => {
                 #[cfg(target_os = "linux")]
-                {
-                    let credentials = ProcessCredentials {
-                        pid: std::process::id() as i32,
-                        uid: captured_pid as u32,
-                        gid: REPLAY_CREDENTIALS_GID,
-                    };
-                    uds_sendmsg_with_creds(socket, payload, &credentials)
-                        .await
-                        .map_err(|err| {
-                            generic_error!("Replay packet send failed (captured_pid={}): {}", captured_pid, err)
-                        })?;
-                }
+                let credentials = ProcessCredentials {
+                    pid: std::process::id() as i32,
+                    uid: captured_pid as u32,
+                    gid: REPLAY_CREDENTIALS_GID,
+                };
+                #[cfg(target_os = "linux")]
+                let send = || uds_sendmsg_with_creds(socket, payload, &credentials);
 
                 #[cfg(not(target_os = "linux"))]
-                socket.send(payload).await.map_err(|err| {
+                let send = || socket.send(payload);
+
+                send_retrying_no_buffer_space(send).await.map_err(|err| {
                     generic_error!("Replay packet send failed (captured_pid={}): {}", captured_pid, err)
                 })?;
             }
@@ -679,6 +678,41 @@ impl ReplaySender {
         }
 
         Ok(())
+    }
+}
+
+/// The shortest wait before a replay send tries again after `ENOBUFS`.
+#[cfg(unix)]
+const REPLAY_SEND_MIN_BACKOFF: Duration = Duration::from_millis(1);
+
+/// The longest wait before a replay send tries again after `ENOBUFS`.
+#[cfg(unix)]
+const REPLAY_SEND_MAX_BACKOFF: Duration = Duration::from_millis(10);
+
+/// Calls `send` until it succeeds or fails with an error other than `ENOBUFS`.
+///
+/// On macOS and the BSDs, a send to a Unix datagram socket fails at once with `ENOBUFS` when the receive queue of the
+/// peer is full. The socket doesn't tell when the queue has room again, so this function waits with an exponential
+/// backoff and tries again. Linux waits for room in the queue instead, so the retry seldom runs there.
+///
+/// There is no retry limit, which matches the Linux behavior. To stop a replay that waits here, the caller drops the
+/// returned future when the replay is cancelled.
+#[cfg(unix)]
+async fn send_retrying_no_buffer_space<F, Fut>(mut send: F) -> std::io::Result<usize>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = std::io::Result<usize>>,
+{
+    let mut backoff = ExponentialBackoff::new(REPLAY_SEND_MIN_BACKOFF, REPLAY_SEND_MAX_BACKOFF);
+    let mut failures: u32 = 0;
+    loop {
+        match send().await {
+            Err(error) if error.raw_os_error() == Some(libc::ENOBUFS) => {
+                tokio::time::sleep(backoff.get_backoff_duration(failures)).await;
+                failures = failures.saturating_add(1);
+            }
+            result => return result,
+        }
     }
 }
 
@@ -1561,6 +1595,78 @@ mod tests {
         let mut buffer = [0; 128];
         let bytes_read = receiver.recv(&mut buffer).await.expect("receiver should read payload");
         assert_eq!(&buffer[..bytes_read], b"replay.sender:1|c");
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
+    #[tokio::test]
+    async fn non_linux_unix_replay_sender_waits_while_the_receive_queue_is_full() {
+        // The default receive queue of a Unix datagram socket on macOS holds a few kilobytes, so this overfills it.
+        const PACKETS: usize = 1024;
+        const PAYLOAD: &[u8] = b"replay.sender.backpressure:1|c";
+
+        let directory = tempfile::tempdir().expect("temporary directory should be created");
+        let socket_path = directory.path().join("replay.sock");
+        let receiver = tokio::net::UnixDatagram::bind(&socket_path).expect("receiver should bind");
+        let mut sender = super::ReplaySender::connect(ReplayTarget::UnixDatagram(socket_path))
+            .await
+            .expect("sender should connect");
+
+        let receive = tokio::spawn(async move {
+            // Let the sender fill the receive queue before the first read.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let mut buffer = [0; 128];
+            for _ in 0..PACKETS {
+                let bytes_read = receiver.recv(&mut buffer).await.expect("receiver should read payload");
+                assert_eq!(&buffer[..bytes_read], PAYLOAD);
+            }
+        });
+
+        for _ in 0..PACKETS {
+            tokio::time::timeout(Duration::from_secs(10), sender.send(PAYLOAD, 1234))
+                .await
+                .expect("sender should finish once the receiver reads")
+                .expect("sender should wait for room in the receive queue instead of failing");
+        }
+        receive.await.expect("receiver should get every payload");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn replay_send_retries_while_the_receiver_has_no_buffer_space() {
+        let start = tokio::time::Instant::now();
+        let mut attempts = 0;
+
+        let result = super::send_retrying_no_buffer_space(|| {
+            attempts += 1;
+            let result = if attempts <= 3 {
+                Err(std::io::Error::from_raw_os_error(libc::ENOBUFS))
+            } else {
+                Ok(17)
+            };
+            std::future::ready(result)
+        })
+        .await;
+
+        assert_eq!(result.expect("send should succeed once the receiver has room"), 17);
+        assert_eq!(attempts, 4);
+        // The backoff doubles from 1 ms: 1 + 2 + 4 ms.
+        assert!(start.elapsed() >= Duration::from_millis(7), "{:?}", start.elapsed());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn replay_send_returns_other_errors_without_a_retry() {
+        let mut attempts = 0;
+
+        let error = super::send_retrying_no_buffer_space(|| {
+            attempts += 1;
+            std::future::ready(Err(std::io::Error::from_raw_os_error(libc::ECONNREFUSED)))
+        })
+        .await
+        .expect_err("send should fail");
+
+        assert_eq!(error.raw_os_error(), Some(libc::ECONNREFUSED));
+        assert_eq!(attempts, 1);
     }
 
     #[cfg(windows)]
