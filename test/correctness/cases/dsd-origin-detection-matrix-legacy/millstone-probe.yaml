@@ -1,9 +1,6 @@
 seed: [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131]
 target: "{{ self.connections.comparison_target.url }}"
 aggregation_bucket_width_secs: 10
-# The Agent learns of the probe's pod from the kubelet, after the pod starts. Each sender waits, so that both sides can
-# resolve the pod before the first payload.
-start_delay_secs: 15
 volume: 1000
 # The probe and the load share each side's socket. Without a delay, the probe sends its payloads in a few milliseconds,
 # and the socket can drop the payloads that arrive while its buffer is full. A delay of 500 µs sends all payloads in
