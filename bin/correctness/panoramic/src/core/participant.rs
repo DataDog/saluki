@@ -184,8 +184,8 @@ pub(crate) struct SpecContext<'a> {
     pub(crate) options: &'a BTreeMap<String, bool>,
     /// What the case wrote for this OS, with references unresolved.
     pub(crate) case: &'a ParticipantSpec,
-    // TODO: remove the dead_code allowance once a participant type reads the case's connections.
-    #[allow(dead_code)]
+    // TODO: remove the expectation once a participant type reads the case's connections.
+    #[expect(dead_code, reason = "no participant type reads the connections yet")]
     pub(crate) connect: &'a BTreeMap<String, ConnectionTarget>,
     pub(super) with: &'a BTreeMap<String, serde_json::Value>,
     pub(super) sources: &'a CaseSources,

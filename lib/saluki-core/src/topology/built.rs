@@ -96,7 +96,10 @@ pub(crate) struct BuiltTopology {
 }
 
 impl BuiltTopology {
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the blueprint hands over each part that it built"
+    )]
     pub(crate) fn from_parts(
         name: String, topology_id: SubsystemIdentifier, graph: Graph,
         sources: HashMap<ComponentContext, (Box<dyn Source + Send>, ComponentRegistry)>,
@@ -165,7 +168,7 @@ impl BuiltTopology {
     /// ## Errors
     ///
     /// If an error occurs while building the topology supervisor, an error is returned.
-    pub(crate) async fn spawn_inner(
+    pub(crate) fn spawn_inner(
         self, health_registry: &HealthRegistry, memory_limiter: MemoryLimiter, dataspace: DataspaceRegistry,
         shutdown_timeout: Duration,
     ) -> Result<Supervisor, GenericError> {

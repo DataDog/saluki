@@ -230,6 +230,10 @@ pub struct DatadogTraceConfiguration {
 
 impl DatadogTraceConfiguration {
     /// Sets the `default_hostname` using the environment provider
+    ///
+    /// # Errors
+    ///
+    /// If the environment provider can't determine the hostname, an error is returned.
     pub async fn with_environment_provider<E>(mut self, environment_provider: E) -> Result<Self, GenericError>
     where
         E: EnvironmentProvider<Host = BoxedHostProvider>,
@@ -282,8 +286,7 @@ impl EncoderBuilder for DatadogTraceConfiguration {
         let compression_scheme = CompressionScheme::new(&self.compressor_kind, self.zstd_compressor_level);
 
         // Create request builder for traces which is used to generate HTTP requests.
-        let mut trace_rb =
-            RequestBuilder::new(self.endpoint_encoder(), compression_scheme, RB_BUFFER_CHUNK_SIZE).await?;
+        let mut trace_rb = RequestBuilder::new(self.endpoint_encoder(), compression_scheme, RB_BUFFER_CHUNK_SIZE)?;
         trace_rb.set_max_inputs_per_payload(MAX_TRACES_PER_PAYLOAD);
 
         let flush_timeout = if self.flush_timeout.is_zero() {
@@ -1755,7 +1758,6 @@ mod tests {
             CompressionScheme::noop(),
             RB_BUFFER_CHUNK_SIZE,
         )
-        .await
         .expect("request builder should be created");
         request_builder.set_max_inputs_per_payload(max_traces_per_request);
 
@@ -3125,7 +3127,6 @@ mod tests {
         assert!(small_buf.len() + OTEL_GATEWAY_PAYLOAD_PREFIX.len() < limit);
 
         let mut request_builder = RequestBuilder::new(encoder, CompressionScheme::noop(), RB_BUFFER_CHUNK_SIZE)
-            .await
             .expect("request builder should be created");
         request_builder
             .set_len_limits(limit, DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT)
@@ -3194,7 +3195,6 @@ mod tests {
             .sum::<u64>();
 
         let request_builder = RequestBuilder::new(make_encoder(false), CompressionScheme::noop(), RB_BUFFER_CHUNK_SIZE)
-            .await
             .expect("request builder should be created");
         let (events_tx, events_rx) = mpsc::channel(1);
         let (payloads_tx, mut payloads_rx) = mpsc::channel(8);

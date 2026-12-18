@@ -2,9 +2,9 @@
 
 use std::fmt;
 
-/// An error produced while translating a witnessed Datadog configuration value into the
-/// ADP-native model. Names the offending Datadog key, and optionally a human-readable note
-/// and/or the underlying error object.
+/// An error produced while translating a witnessed Datadog configuration value into the ADP-native model.
+///
+/// Names the offending Datadog key, and optionally a human-readable note and the underlying error object.
 #[derive(Debug)]
 pub struct TranslateError {
     key: String,

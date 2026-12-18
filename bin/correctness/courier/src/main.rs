@@ -1,5 +1,7 @@
 //! The `courier` command line. The contract is in the `panoramic_courier` crate documentation.
 
+#![expect(clippy::print_stderr, reason = "the courier reports failures on standard error")]
+
 use std::{
     io::{self, Read as _},
     path::PathBuf,

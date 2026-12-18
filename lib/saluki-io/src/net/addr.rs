@@ -481,7 +481,9 @@ impl<'a> Connected<&'a Connection> for ConnectionAddress {
 ///
 /// [grpc_name_resolution_docs]: https://github.com/grpc/grpc/blob/master/doc/naming.md
 pub enum GrpcTargetAddress {
+    /// A TCP socket address.
     Tcp(SocketAddr),
+    /// A Unix domain socket path.
     Unix(PathBuf),
 }
 

@@ -3,36 +3,89 @@
 //! This crate contains generated code based on the Protocol Buffers definitions used by the Datadog Agent to
 //! communicate with the Datadog Platform, specifically for shipping metrics and traces.
 #![deny(warnings)]
-#![allow(dead_code)]
-#![allow(clippy::enum_variant_names)]
-#![allow(clippy::doc_overindented_list_items)]
 
 pub(crate) mod serde;
 
+#[allow(
+    dead_code,
+    missing_docs,
+    clippy::allow_attributes_without_reason,
+    clippy::missing_errors_doc,
+    clippy::too_long_first_doc_paragraph,
+    reason = "prost and tonic generate this code"
+)]
 mod include {
     include!(concat!(env!("OUT_DIR"), "/protos/mod.rs"));
 }
 
+#[allow(
+    dead_code,
+    missing_docs,
+    clippy::allow_attributes_without_reason,
+    clippy::missing_errors_doc,
+    clippy::too_long_first_doc_paragraph,
+    reason = "prost and tonic generate this code"
+)]
 mod trace_include {
     include!(concat!(env!("OUT_DIR"), "/trace_protos/mod.rs"));
 }
 
+#[allow(
+    dead_code,
+    missing_docs,
+    clippy::allow_attributes_without_reason,
+    clippy::missing_errors_doc,
+    clippy::too_long_first_doc_paragraph,
+    reason = "prost and tonic generate this code"
+)]
 mod agent_include {
     include!(concat!(env!("OUT_DIR"), "/api.mod.rs"));
 }
 
+#[allow(
+    dead_code,
+    missing_docs,
+    clippy::allow_attributes_without_reason,
+    clippy::missing_errors_doc,
+    clippy::too_long_first_doc_paragraph,
+    reason = "prost and tonic generate this code"
+)]
 mod sketch_include {
     include!(concat!(env!("OUT_DIR"), "/sketch_protos/mod.rs"));
 }
 
+#[allow(
+    dead_code,
+    missing_docs,
+    clippy::allow_attributes_without_reason,
+    clippy::missing_errors_doc,
+    clippy::too_long_first_doc_paragraph,
+    reason = "prost and tonic generate this code"
+)]
 mod trace_piecemeal_include {
     include!(concat!(env!("OUT_DIR"), "/trace_piecemeal/mod.rs"));
 }
 
+#[allow(
+    dead_code,
+    missing_docs,
+    clippy::allow_attributes_without_reason,
+    clippy::missing_errors_doc,
+    clippy::too_long_first_doc_paragraph,
+    reason = "prost and tonic generate this code"
+)]
 mod agent_payload_piecemeal_include {
     include!(concat!(env!("OUT_DIR"), "/agent_payload_piecemeal/mod.rs"));
 }
 
+#[allow(
+    dead_code,
+    missing_docs,
+    clippy::allow_attributes_without_reason,
+    clippy::missing_errors_doc,
+    clippy::too_long_first_doc_paragraph,
+    reason = "prost and tonic generate this code"
+)]
 mod checks_include {
     include!(concat!(env!("OUT_DIR"), "/checks.mod.rs"));
 }

@@ -75,7 +75,7 @@ impl LocalConfiguration<AgentDataPlane> for AdpLocalConfig {
     }
 
     async fn into_standalone(self) -> Result<AdpConfig, GenericError> {
-        let system = self.0.standalone().await?;
+        let system = self.0.standalone()?;
         Ok(AdpConfig {
             system,
             standalone: true,

@@ -1,29 +1,29 @@
-/// OTTL Parser Library
-///
-/// This library provides a Rust implementation of the OpenTelemetry Transformation Language (OTTL)
-/// parser with callback binding at parse time.
-///
-/// # Example
-///
-/// <!-- vale off -->
-/// ```ignore
-/// use ottl::{Parser, OttlParser, CallbackMap, EnumMap, PathResolverMap, EvalContextFamily};
-///
-/// struct MyFamily;
-/// impl EvalContextFamily for MyFamily {
-///     type Context<'a> = MyContext<'a>;
-/// }
-///
-/// let editors = ottl::editors::standard();
-/// let converters = CallbackMap::new();
-/// let enums = EnumMap::new();
-/// let path_resolvers = PathResolverMap::<MyFamily>::new();
-///
-/// let parser = Parser::<MyFamily>::new(&editors, &converters, &enums, &path_resolvers, "set(my.attr, 1) where 1 > 0");
-/// let mut ctx = MyContext { /* ... */ };
-/// let result = parser.execute(&mut ctx);
-/// ```
-/// <!-- vale on -->
+//! OTTL Parser Library
+//!
+//! This library provides a Rust implementation of the OpenTelemetry Transformation Language (OTTL)
+//! parser with callback binding at parse time.
+//!
+//! # Example
+//!
+//! <!-- vale off -->
+//! ```ignore
+//! use ottl::{Parser, OttlParser, CallbackMap, EnumMap, PathResolverMap, EvalContextFamily};
+//!
+//! struct MyFamily;
+//! impl EvalContextFamily for MyFamily {
+//!     type Context<'a> = MyContext<'a>;
+//! }
+//!
+//! let editors = ottl::editors::standard();
+//! let converters = CallbackMap::new();
+//! let enums = EnumMap::new();
+//! let path_resolvers = PathResolverMap::<MyFamily>::new();
+//!
+//! let parser = Parser::<MyFamily>::new(&editors, &converters, &enums, &path_resolvers, "set(my.attr, 1) where 1 > 0");
+//! let mut ctx = MyContext { /* ... */ };
+//! let result = parser.execute(&mut ctx);
+//! ```
+//! <!-- vale on -->
 use std::collections::HashMap;
 use std::error::Error;
 use std::fmt;
@@ -144,7 +144,12 @@ pub enum Argument {
     /// Positional argument with just a value
     Positional(Value),
     /// Named argument with name and value
-    Named { name: String, value: Value },
+    Named {
+        /// Name of the argument.
+        name: String,
+        /// Value of the argument.
+        value: Value,
+    },
 }
 
 // =====================================================================================================================
@@ -173,12 +178,20 @@ where
     /// Path interpretation, including indexing (for example, `["key"]`, `[0]`), is **not** implemented by
     /// OTTL; the integrator must implement this method. For applying index keys to a value, use
     /// [`crate::helpers::apply_indexes`].
+    ///
+    /// # Errors
+    ///
+    /// If the integrator can't read the value at the path, an error is returned.
     fn get<'a>(&self, ctx: &F::Context<'a>, fields: &[Field]) -> Result<Value>;
 
     /// Set the value at this path.
     ///
     /// `fields` contains the structured path segments with per-field index keys.
     /// The integrator decides how to interpret the field chain and which keys to honour.
+    ///
+    /// # Errors
+    ///
+    /// If the integrator can't write the value at the path, an error is returned.
     fn set<'a>(&self, ctx: &mut F::Context<'a>, fields: &[Field], value: &Value) -> Result<()>;
 }
 
@@ -206,6 +219,10 @@ pub trait Args {
     }
 
     /// Get argument value by index (lazy evaluation - NO ALLOCATION)
+    ///
+    /// # Errors
+    ///
+    /// If evaluating the argument fails, an error is returned.
     fn get(&mut self, index: usize) -> Result<Value>;
 
     /// Get argument name by index (for named arguments)
@@ -224,6 +241,10 @@ pub trait Args {
     /// Set value at argument path by index.
     /// The argument at `index` must be a path expression.
     /// This calls PathAccessor::set on the resolved path.
+    ///
+    /// # Errors
+    ///
+    /// If the argument isn't a path expression, or setting the value fails, an error is returned.
     fn set(&mut self, index: usize, value: &Value) -> Result<()>;
 }
 
@@ -275,6 +296,10 @@ where
     /// # Returns
     ///   * `Ok(())` - if no errors occurred during parsing
     ///   * `Err(BoxError)` - if parsing failed with error details
+    ///
+    /// # Errors
+    ///
+    /// If the parser encountered an error during creation, that error is returned.
     fn is_error(&self) -> Result<()>;
 
     /// Executes this OTTL statement with the given context.
@@ -291,5 +316,9 @@ where
     ///     return value, returns `Value::Nil`.
     ///   * `Err(BoxError)` - An error if evaluation fails (for example, type mismatch,
     ///     missing path, callback error).
+    ///
+    /// # Errors
+    ///
+    /// If evaluating the expression fails, an error is returned.
     fn execute<'a>(&self, ctx: &mut F::Context<'a>) -> Result<Value>;
 }

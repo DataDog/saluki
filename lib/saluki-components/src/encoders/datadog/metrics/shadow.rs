@@ -339,9 +339,7 @@ mod tests {
         let shadow_config = config.build_sketch_shadow_config(false).unwrap();
         let mut state = SketchShadowState::new(&shadow_config);
         let endpoint_config = EndpointConfiguration::new(CompressionScheme::noop(), 10, usize::MAX, None);
-        let mut builder = v2::create_v2_request_builder(MetricsEndpoint::Sketches, &endpoint_config)
-            .await
-            .unwrap();
+        let mut builder = v2::create_v2_request_builder(MetricsEndpoint::Sketches, &endpoint_config).unwrap();
         let telemetry = ComponentTelemetry::from_builder(&MetricsBuilder::default());
         let serializer_telemetry = V3SerializerTelemetry::from_builder(&MetricsBuilder::default());
         let context = V3FlushContext {
@@ -372,9 +370,7 @@ mod tests {
         let shadow_config = config.build_sketch_shadow_config(false).unwrap();
         let mut state = SketchShadowState::new(&shadow_config);
         let endpoint_config = EndpointConfiguration::new(CompressionScheme::noop(), 10, usize::MAX, None);
-        let mut builder = v2::create_v2_request_builder(MetricsEndpoint::Sketches, &endpoint_config)
-            .await
-            .unwrap();
+        let mut builder = v2::create_v2_request_builder(MetricsEndpoint::Sketches, &endpoint_config).unwrap();
         let telemetry = ComponentTelemetry::from_builder(&MetricsBuilder::default());
         let serializer_telemetry = V3SerializerTelemetry::from_builder(&MetricsBuilder::default());
         let context = V3FlushContext {

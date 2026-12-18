@@ -1,8 +1,12 @@
 //! Core primitives for building Saluki-based data planes.
 #![deny(warnings)]
-#![deny(missing_docs)]
-// This deals with some usages that only show up in test code and which aren't real issues.
-#![cfg_attr(test, allow(clippy::mutable_key_type))]
+#![cfg_attr(
+    test,
+    expect(
+        clippy::mutable_key_type,
+        reason = "test code uses keys whose interior mutability doesn't change the hash"
+    )
+)]
 
 #[doc(hidden)]
 pub mod reexport {

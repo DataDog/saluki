@@ -1,6 +1,5 @@
 //! Primitives for working with typed and untyped configuration data.
 #![deny(warnings)]
-#![deny(missing_docs)]
 
 use std::sync::{Arc, RwLock};
 use std::{borrow::Cow, collections::HashSet};
@@ -204,6 +203,7 @@ impl ConfigurationLoader {
                 self.provider_sources
                     .push(ProviderSource::Static(ArcProvider(Arc::new(resolved_provider))));
             }
+            #[expect(clippy::print_stdout, reason = "the loader can run before logging starts")]
             Err(e) => {
                 println!(
                     "Unable to read YAML configuration file '{}': {}. Ignoring.",
@@ -242,6 +242,7 @@ impl ConfigurationLoader {
                 self.provider_sources
                     .push(ProviderSource::Static(ArcProvider(Arc::new(resolved_provider))));
             }
+            #[expect(clippy::print_stdout, reason = "the loader can run before logging starts")]
             Err(e) => {
                 println!(
                     "Unable to read JSON configuration file '{}': {}. Ignoring.",
@@ -321,7 +322,7 @@ impl ConfigurationLoader {
     ///
     /// If dynamic configuration is enabled and the initial configuration can't be extracted from its providers, an
     /// error will be returned.
-    pub async fn into_generic(mut self) -> Result<(GenericConfiguration, Option<ConfigUpdater>), ConfigurationError> {
+    pub fn into_generic(mut self) -> Result<(GenericConfiguration, Option<ConfigUpdater>), ConfigurationError> {
         let has_dynamic_provider = self
             .provider_sources
             .iter()
@@ -412,6 +413,10 @@ impl ConfigurationLoader {
     ///
     /// This is generally only useful for testing purposes, and is exposed publicly in order to be used in cross-crate testing scenarios.
     #[cfg(any(test, feature = "test-util"))]
+    #[expect(
+        clippy::unused_async,
+        reason = "it spawns a task, so it must run inside a Tokio runtime"
+    )]
     pub async fn for_tests_with_provider_factory<P, F>(
         file_values: Option<serde_json::Value>, env_vars: Option<&[(String, String)]>,
         initial_snapshot: Option<ConfigUpdate>, provider_factory: F,
@@ -466,7 +471,6 @@ impl ConfigurationLoader {
 
         let (cfg, updater) = loader
             .into_generic()
-            .await
             .expect("should not fail to build generic configuration");
         let maybe_sender = updater.map(|mut updater| {
             let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
@@ -1179,7 +1183,6 @@ mod tests {
                 serde_json::json!("from_snapshot"),
             )]))
             .into_generic()
-            .await
             .expect("should not fail to build generic configuration");
         let mut updater = updater.expect("dynamic configuration should return an updater");
         assert_eq!(cfg.get_typed::<String>("key").unwrap(), "from_snapshot");
@@ -1275,7 +1278,6 @@ mod tests {
             .from_yaml(file.path())
             .expect("YAML file should load")
             .into_generic()
-            .await
             .expect("should build generic configuration");
 
         assert_eq!(cfg.get_typed::<String>("top").unwrap(), "value");
@@ -1289,7 +1291,6 @@ mod tests {
         let (cfg, _) = ConfigurationLoader::default()
             .try_from_yaml("/nonexistent/definitely/not/here.yaml")
             .into_generic()
-            .await
             .expect("should build generic configuration even when the file is missing");
 
         assert!(matches!(

@@ -10,6 +10,10 @@ use std::fmt;
 use serde::de::{self, Deserializer, SeqAccess, Visitor};
 
 /// Deserializes a `Vec<String>` from either a sequence or a space-separated string.
+///
+/// # Errors
+///
+/// If the value is neither a sequence of strings nor a string, the deserializer's error is returned.
 pub fn deserialize_space_separated_or_seq<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
     D: Deserializer<'de>,
@@ -42,6 +46,10 @@ where
 /// Deserializes an `Option<Vec<String>>` from either a sequence or a space-separated string.
 ///
 /// Pair with `#[serde(default)]` so that absent fields deserialize to `None`.
+///
+/// # Errors
+///
+/// If the value is neither a sequence of strings nor a string, the deserializer's error is returned.
 pub fn deserialize_opt_space_separated_or_seq<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
 where
     D: Deserializer<'de>,

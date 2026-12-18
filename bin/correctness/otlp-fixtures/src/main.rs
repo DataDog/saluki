@@ -11,6 +11,12 @@
 //!
 //! CI runs the same target and fails if it changes any committed payload.
 
+#![expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the tool reports to the terminal"
+)]
+
 use std::{path::Path, process::ExitCode};
 
 use base64::Engine as _;

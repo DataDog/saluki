@@ -130,7 +130,7 @@ impl NamespaceWatcher {
         }
     }
 
-    async fn process_event(&self, event: ContainerdEvent) -> Option<MetadataOperation> {
+    fn process_event(&self, event: ContainerdEvent) -> Option<MetadataOperation> {
         match event {
             ContainerdEvent::TaskStarted { id, pid } => {
                 self.telemetry.events_task_started_total().increment(1);
@@ -203,7 +203,7 @@ impl NamespaceWatcher {
                         },
                     };
 
-                    if let Some(operation) = self.process_event(event).await {
+                    if let Some(operation) = self.process_event(event) {
                         yield operation;
                     }
                 }

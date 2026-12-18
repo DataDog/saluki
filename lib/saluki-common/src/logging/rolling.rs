@@ -106,10 +106,13 @@ impl RollingFileWriter {
 }
 
 impl Write for RollingFileWriter {
+    #[expect(
+        clippy::print_stderr,
+        reason = "this writer sits underneath logging, so it can't log"
+    )]
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if self.current_size >= self.max_size {
             if let Err(e) = self.roll_over() {
-                // This usually sits underneath the logging subsystem, so it can't report through it.
                 eprintln!("WARNING: Failed to roll over log file '{}': {}", self.path.display(), e);
             }
         }

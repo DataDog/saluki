@@ -1,6 +1,5 @@
 //! Metrics-related helpers and utilities.
 #![deny(warnings)]
-#![deny(missing_docs)]
 
 mod builder;
 mod derived;

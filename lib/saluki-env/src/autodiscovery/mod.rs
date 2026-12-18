@@ -110,6 +110,10 @@ pub trait RawData {
     }
 
     /// Convert the data to bytes
+    ///
+    /// # Errors
+    ///
+    /// If the data can't be serialized to YAML, an error is returned.
     fn to_bytes(&self) -> Result<Vec<u8>, GenericError> {
         let mut buffer = Vec::new();
         serde_saphyr::to_io_writer(&mut buffer, &self.get_value())?;
@@ -432,7 +436,6 @@ impl From<ProtoConfig> for AutodiscoveryEvent {
 
 /// An autodiscovery event
 #[derive(Debug, Clone)]
-#[allow(clippy::large_enum_variant)]
 pub enum AutodiscoveryEvent {
     /// Schedule a check configuration
     CheckSchedule {

@@ -5,10 +5,10 @@
 //! allowing for using a single string type that can handle owned, shared, and interned strings, and providing a way to
 //! efficiently intern strings when possible.
 #![deny(warnings)]
-#![deny(missing_docs)]
-// The tag enum values are shifted into one byte of a `usize`, so their values are never truncated on supported
-// platforms.
-#![allow(clippy::enum_clike_unportable_variant)]
+#![expect(
+    clippy::enum_clike_unportable_variant,
+    reason = "the tag values fit in one byte of a `usize` on supported platforms"
+)]
 
 use std::{
     borrow::{Borrow, Cow},
@@ -164,10 +164,14 @@ impl Drop for InternedUnion {
     fn drop(&mut self) {
         match self._cap {
             Tag::InternedFixedSize => {
+                // SAFETY: `_cap` tags `fixed_size` as the active field of `state`, and `drop` runs once, so nothing
+                // reads `state` after the take.
                 let state = unsafe { ManuallyDrop::take(&mut self.state.fixed_size) };
                 drop(state);
             }
             Tag::InternedGenericMap => {
+                // SAFETY: `_cap` tags `generic_map` as the active field of `state`, and `drop` runs once, so nothing
+                // reads `state` after the take.
                 let state = unsafe { ManuallyDrop::take(&mut self.state.generic_map) };
                 drop(state);
             }
@@ -493,30 +497,40 @@ impl Inner {
 
     #[inline]
     fn as_str(&self) -> &str {
+        // SAFETY: Every variant of `Inner` initializes all three words, so reading the bytes of `discriminant` is
+        // valid.
         let union_type = unsafe { self.discriminant.get_union_type() };
         match union_type {
             UnionType::Empty => "",
             UnionType::Owned => {
+                // SAFETY: `union_type` is `Owned`, so that variant is the active one. See the invariants on `Inner`.
                 let owned = unsafe { &self.owned };
                 owned.as_str()
             }
             UnionType::Static => {
+                // SAFETY: `union_type` is `Static`, so that variant is the active one. See the invariants on `Inner`.
                 let static_ = unsafe { &self.static_ };
                 static_.as_str()
             }
             UnionType::InternedFixedSize => {
+                // SAFETY: `union_type` is `InternedFixedSize`, so `interned` is the active variant and its tag selects
+                // `fixed_size`.
                 let interned = unsafe { &self.interned.state.fixed_size };
                 interned.as_str()
             }
             UnionType::InternedGenericMap => {
+                // SAFETY: `union_type` is `InternedGenericMap`, so `interned` is the active variant and its tag selects
+                // `generic_map`.
                 let interned = unsafe { &self.interned.state.generic_map };
                 interned.as_str()
             }
             UnionType::Shared => {
+                // SAFETY: `union_type` is `Shared`, so that variant is the active one. See the invariants on `Inner`.
                 let shared = unsafe { &self.shared };
                 shared.as_str()
             }
             UnionType::Inlined => {
+                // SAFETY: `union_type` is `Inlined`, so that variant is the active one. See the invariants on `Inner`.
                 let inlined = unsafe { &self.inlined };
                 inlined.as_str()
             }
@@ -525,38 +539,50 @@ impl Inner {
 
     #[inline]
     const fn get_union_type(&self) -> UnionType {
+        // SAFETY: Every variant of `Inner` initializes all three words, so reading the bytes of `discriminant` is
+        // valid.
         unsafe { self.discriminant.get_union_type() }
     }
 
     fn into_owned(mut self) -> String {
+        // SAFETY: Every variant of `Inner` initializes all three words, so reading the bytes of `discriminant` is
+        // valid.
         let union_type = unsafe { self.discriminant.get_union_type() };
         match union_type {
             UnionType::Empty => String::new(),
             UnionType::Owned => {
                 // We're (`Inner`) being consumed here, but we need to update our internal state to ensure that our drop
                 // logic doesn't try to double free the string allocation.
+                // SAFETY: `union_type` is `Owned`, so that variant is the active one. See the invariants on `Inner`.
                 let owned = unsafe { self.owned };
                 self.empty = EmptyUnion::new();
 
                 owned.into_owned()
             }
             UnionType::Static => {
+                // SAFETY: `union_type` is `Static`, so that variant is the active one. See the invariants on `Inner`.
                 let static_ = unsafe { self.static_ };
                 static_.as_str().to_owned()
             }
             UnionType::InternedFixedSize => {
+                // SAFETY: `union_type` is `InternedFixedSize`, so `interned` is the active variant and its tag selects
+                // `fixed_size`.
                 let interned = unsafe { &self.interned.state.fixed_size };
                 interned.as_str().to_owned()
             }
             UnionType::InternedGenericMap => {
+                // SAFETY: `union_type` is `InternedGenericMap`, so `interned` is the active variant and its tag selects
+                // `generic_map`.
                 let interned = unsafe { &self.interned.state.generic_map };
                 interned.as_str().to_owned()
             }
             UnionType::Shared => {
+                // SAFETY: `union_type` is `Shared`, so that variant is the active one. See the invariants on `Inner`.
                 let shared = unsafe { &self.shared };
                 shared.as_str().to_owned()
             }
             UnionType::Inlined => {
+                // SAFETY: `union_type` is `Inlined`, so that variant is the active one. See the invariants on `Inner`.
                 let inlined = unsafe { self.inlined };
                 inlined.as_str().to_owned()
             }
@@ -566,9 +592,12 @@ impl Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
+        // SAFETY: Every variant of `Inner` initializes all three words, so reading the bytes of `discriminant` is
+        // valid.
         let union_type = unsafe { self.discriminant.get_union_type() };
         match union_type {
             UnionType::Owned => {
+                // SAFETY: `union_type` is `Owned`, so that variant is the active one. See the invariants on `Inner`.
                 let owned = unsafe { &mut self.owned };
 
                 let ptr = owned.ptr;
@@ -582,6 +611,7 @@ impl Drop for Inner {
                 drop(data);
             }
             UnionType::InternedFixedSize | UnionType::InternedGenericMap => {
+                // SAFETY: `union_type` is an interned variant, so `interned` is the active variant.
                 let interned = unsafe { &mut self.interned };
 
                 // SAFETY: We're already dropping `Inner`, so nothing else can use the `InternedString` value after we
@@ -590,6 +620,7 @@ impl Drop for Inner {
                 drop(data);
             }
             UnionType::Shared => {
+                // SAFETY: `union_type` is `Shared`, so that variant is the active one. See the invariants on `Inner`.
                 let shared = unsafe { &mut self.shared };
 
                 // Decrement the strong count before we drop, ensuring the `Arc` has a chance to clean itself up if this
@@ -608,10 +639,13 @@ impl Drop for Inner {
 
 impl Clone for Inner {
     fn clone(&self) -> Self {
+        // SAFETY: Every variant of `Inner` initializes all three words, so reading the bytes of `discriminant` is
+        // valid.
         let union_type = unsafe { self.discriminant.get_union_type() };
         match union_type {
             UnionType::Empty => Self::empty(),
             UnionType::Owned => {
+                // SAFETY: `union_type` is `Owned`, so that variant is the active one. See the invariants on `Inner`.
                 let owned = unsafe { self.owned };
                 let s = owned.as_str();
 
@@ -623,12 +657,15 @@ impl Clone for Inner {
                 Self::try_inlined(s).unwrap_or_else(|| Self::owned(s.to_owned()))
             }
             UnionType::Static => Self {
+                // SAFETY: `union_type` is `Static`, so that variant is the active one. See the invariants on `Inner`.
                 static_: unsafe { self.static_ },
             },
             UnionType::InternedFixedSize | UnionType::InternedGenericMap => Self {
+                // SAFETY: `union_type` is an interned variant, so `interned` is the active variant.
                 interned: unsafe { self.interned.clone() },
             },
             UnionType::Shared => {
+                // SAFETY: `union_type` is `Shared`, so that variant is the active one. See the invariants on `Inner`.
                 let shared = unsafe { &self.shared };
 
                 // We have to increment the strong count before cloning.
@@ -647,6 +684,7 @@ impl Clone for Inner {
                 }
             }
             UnionType::Inlined => Self {
+                // SAFETY: `union_type` is `Inlined`, so that variant is the active one. See the invariants on `Inner`.
                 inlined: unsafe { self.inlined },
             },
         }
@@ -975,6 +1013,7 @@ mod tests {
     use crate::interning::{FixedSizeInterner, Interner as _};
 
     fn discriminant_byte(inner: &Inner) -> u8 {
+        // SAFETY: Every variant of `Inner` initializes all three words.
         unsafe { inner.discriminant.data[INLINED_STR_TAG_INDEX] }
     }
 
@@ -1034,6 +1073,7 @@ mod tests {
 
         assert_eq!(meta.inner.get_union_type(), UnionType::Inlined);
         assert_eq!(discriminant_byte(&meta.inner), INLINED_STR_MAX_LEN as u8);
+        // SAFETY: The assertions above show that `try_inline` produced the `Inlined` variant.
         let inlined = unsafe { meta.inner.inlined };
         assert_eq!(&inlined.data[..INLINED_STR_MAX_LEN], input.as_bytes());
     }

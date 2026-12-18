@@ -3,8 +3,6 @@
 //! This crate provides the [`static_metrics`] attribute macro. It is an implementation detail of `saluki-metrics` and
 //! should be used through the re-export there (`saluki_metrics::static_metrics`) rather than depended on directly.
 
-#![deny(missing_docs)]
-
 use proc_macro::TokenStream;
 use proc_macro2::{Literal, Span, TokenStream as TokenStream2};
 use quote::{format_ident, quote};

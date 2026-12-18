@@ -1,6 +1,7 @@
-// serde_with's DeserializeFromStr macro generates code that calls core::str::from_utf8 internally,
-// which we otherwise disallow in favor of simdutf8::basic::from_utf8.
-#![allow(clippy::disallowed_methods)]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "serde_with's `DeserializeFromStr` calls `core::str::from_utf8`"
+)]
 
 use std::{
     collections::hash_map::Entry,
@@ -208,6 +209,10 @@ pub struct BucketedClientStatistics {
 
 impl BucketedClientStatistics {
     /// Merge the given stats into the given bucket, creating the bucket if it doesn't already exist.
+    ///
+    /// # Errors
+    ///
+    /// If the stats don't match the existing stats for the bucket, an error is returned.
     pub fn merge(&mut self, bucket_timeframe: BucketTimeframe, stats: ClientStatistics) -> Result<(), GenericError> {
         match self.buckets.entry(bucket_timeframe) {
             Entry::Occupied(mut entry) => {
@@ -284,6 +289,10 @@ impl ClientStatistics {
     ///
     /// If `other` doesn't have the same aggregation key as `self` (essentially: if any of the string fields differ),
     /// an error is returned.
+    ///
+    /// # Errors
+    ///
+    /// If any fixed field of `other` differs from the same field of `self`, an error is returned.
     pub fn merge(&mut self, other: Self) -> Result<(), GenericError> {
         // Check all "fixed" fields and ensure they're identical.
         if self.service != other.service {
@@ -464,6 +473,11 @@ pub struct ClientStatisticsAggregator {
 
 impl ClientStatisticsAggregator {
     /// Merges the given payload into the aggregator.
+    ///
+    /// # Errors
+    ///
+    /// If the payload's agent or tracer metadata differs from the metadata of an existing group, or the statistics can't be merged,
+    /// an error is returned.
     pub fn merge_payload(&mut self, payload: &proto::StatsPayload) -> Result<(), GenericError> {
         let agent_metadata = AgentMetadata::from(payload);
         for client_stats_payload in payload.stats() {

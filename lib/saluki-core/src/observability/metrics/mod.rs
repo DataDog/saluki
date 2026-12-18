@@ -767,7 +767,7 @@ impl MetricsContextResolver {
 /// # Errors
 ///
 /// If a global recorder was already installed, an error will be returned.
-pub async fn initialize_metrics(
+pub fn initialize_metrics(
     metrics_prefix: String, default_level: Level,
 ) -> Result<(FilterHandle, MetricsFlusherWorker), GenericError> {
     let recorder = MetricsRecorder::new(metrics_prefix, default_level);

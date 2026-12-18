@@ -11,7 +11,7 @@
 // TODO: Remove this crate and its Cargo patch once a crates.io release includes the AIX alignment fix:
 // https://github.com/BurntSushi/byteorder/pull/223
 
-#![deny(missing_docs)]
+#![expect(clippy::missing_errors_doc, reason = "keeps the upstream byteorder documentation")]
 #![cfg_attr(not(feature = "std"), no_std)]
 
 #[cfg(feature = "std")]

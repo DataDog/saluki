@@ -475,8 +475,10 @@ impl Default for Compression {
 /// HTTP protocol the forwarder negotiates with the intake.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub enum ForwarderHttpProtocol {
+    /// Negotiates HTTP/2 with HTTP/1.1 fallback.
     #[default]
     Auto,
+    /// Uses HTTP/1.1 only.
     Http1,
 }
 

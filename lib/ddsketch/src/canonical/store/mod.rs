@@ -51,6 +51,10 @@ pub trait Store: Clone + Send + Sync {
     fn clear(&mut self);
 
     /// Populates this store from a protobuf `Store`.
+    ///
+    /// # Errors
+    ///
+    /// If the protobuf `Store` can't be converted, an error is returned.
     fn merge_from_proto(&mut self, proto: &ProtoStore) -> Result<(), ProtoConversionError>;
 
     /// Converts this store to a protobuf `Store`.

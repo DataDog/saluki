@@ -2,7 +2,6 @@
 //! sent to a target.
 
 #![deny(warnings)]
-#![deny(missing_docs)]
 
 use std::{fs::File, path::PathBuf, thread, time::Duration};
 

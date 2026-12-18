@@ -242,6 +242,7 @@ impl HostScope {
 }
 
 /// Sets the mode of `path`, on the OSes that have one.
+#[cfg_attr(not(unix), expect(clippy::unused_async, reason = "only Unix targets set a mode"))]
 async fn set_mode(path: &Path, mode: u32) -> Result<(), GenericError> {
     #[cfg(unix)]
     tokio::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(mode))

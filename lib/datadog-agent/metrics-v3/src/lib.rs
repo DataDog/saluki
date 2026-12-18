@@ -7,8 +7,6 @@
 //! [`V3Writer`] accumulates metrics one at a time via [`V3Writer::write`], then [`V3Writer::finalize`]
 //! serializes the accumulated columns into a protobuf payload.
 
-#![deny(missing_docs)]
-
 mod constants;
 mod interner;
 mod types;

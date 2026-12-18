@@ -1,4 +1,4 @@
-#![allow(dead_code)]
+#![expect(dead_code, reason = "each test binary uses a different subset of these helpers")]
 
 use datadog_protos::metrics::Dogsketch;
 use ddsketch::DDSketch;

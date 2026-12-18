@@ -8,8 +8,6 @@
 //! [`Opaque`](saluki_common::opaque::Opaque) value. [`TRACKS`] describes each track as the Datadog Agent does. The
 //! producers and the senders of these events share this crate, so that they agree on the encoding and on the tracks.
 
-#![deny(missing_docs)]
-
 mod event;
 pub use self::event::EventPlatformEvent;
 

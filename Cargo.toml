@@ -343,20 +343,28 @@ inherits = "optimized-release"
 lto = false
 
 [workspace.lints.clippy]
+allow_attributes_without_reason = "warn"
 dbg_macro = "warn"
 host_endian_bytes = "warn"
 map_entry = "allow"
+missing_errors_doc = "warn"
 mutable_key_type = "allow"
 mutex_atomic = "warn"
 mutex_integer = "warn"
 new_without_default = "allow"
+print_stderr = "warn"
+print_stdout = "warn"
 rc_mutex = "warn"
 todo = "warn"
+too_long_first_doc_paragraph = "warn"
 unchecked_time_subtraction = "warn"
+undocumented_unsafe_blocks = "warn"
 unimplemented = "warn"
 uninlined_format_args = "allow"
+unused_async = "warn"
 
 [workspace.lints.rust]
+missing_docs = "warn"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(system_allocator)'] }
 
 [patch.crates-io]

@@ -101,6 +101,10 @@ pub struct FusedMetricEngine {
 
 impl FusedMetricEngine {
     /// Optimizes and compiles `validated` into a [`FusedMetricEngine`].
+    ///
+    /// # Errors
+    ///
+    /// If an operator in the plan can't be compiled, an error is returned.
     pub fn compile(validated: &ValidatedPlan, bindings: RuntimeBindings) -> Result<Self, GenericError> {
         let (optimized, optimization_report) = optimize_plan(validated);
         Self::compile_unoptimized(&optimized, bindings, optimization_report)

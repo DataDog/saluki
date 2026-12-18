@@ -40,6 +40,10 @@ impl TrafficCaptureReader {
     ///
     /// Detects zstd-compressed inputs by magic bytes and decompresses transparently. Validates the
     /// Datadog capture header and parses the file version.
+    ///
+    /// # Errors
+    ///
+    /// If the file can't be read, or isn't a valid capture, an error is returned.
     pub fn from_path(path: &Path) -> Result<Self, GenericError> {
         let file = fs::File::open(path)
             .map_err(|e| generic_error!("Failed to read capture file '{}': {}", path.display(), e))?;
@@ -52,6 +56,10 @@ impl TrafficCaptureReader {
     /// Datadog capture header and parses the file version.
     ///
     /// Compressed input is decoded as it is read, so a failing reader also stops decompression.
+    ///
+    /// # Errors
+    ///
+    /// If the source can't be read, or isn't a valid capture, an error is returned.
     pub fn from_reader(reader: impl Read) -> Result<Self, GenericError> {
         Self::read_capture(reader, "capture file")
     }
@@ -112,6 +120,10 @@ impl TrafficCaptureReader {
     ///
     /// Returns `Ok(None)` when the stream of records is exhausted: at EOF, at the four-byte state
     /// separator that introduces the tagger trailer, or at a truncated record boundary.
+    ///
+    /// # Errors
+    ///
+    /// If a record is malformed, an error is returned.
     pub fn read_next(&mut self) -> Result<Option<UnixDogstatsdMsg>, GenericError> {
         if self.offset + LENGTH_PREFIX_SIZE > self.contents.len() {
             return Ok(None);
@@ -154,6 +166,10 @@ impl TrafficCaptureReader {
     ///
     /// Returns `Ok(None)` if the file version predates state support, or if the trailer is empty.
     /// Does not modify the read offset, so it can be called independently of `read_next`.
+    ///
+    /// # Errors
+    ///
+    /// If the state trailer is malformed, an error is returned.
     pub fn read_state(&self) -> Result<Option<TaggerState>, GenericError> {
         if self.version < MIN_STATE_VERSION {
             return Ok(None);

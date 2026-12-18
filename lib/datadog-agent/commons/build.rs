@@ -1,3 +1,5 @@
+//! Derives the Datadog Agent version constants from `DD_AGENT_VERSION`.
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=DD_AGENT_VERSION");

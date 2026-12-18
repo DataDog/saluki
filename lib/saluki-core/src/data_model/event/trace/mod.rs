@@ -317,7 +317,7 @@ pub struct Span {
 
 impl Span {
     /// Creates a new `Span` with all required fields.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "each argument is a required span field")]
     pub fn new(
         service: impl Into<MetaString>, name: impl Into<MetaString>, resource: impl Into<MetaString>,
         span_type: impl Into<MetaString>, span_id: u64, parent_id: u64, start: u64, duration: u64, error: i32,

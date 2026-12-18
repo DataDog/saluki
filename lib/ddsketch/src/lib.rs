@@ -45,7 +45,6 @@
 //!   **Warning**: The serialization format isn't guaranteed to be stable.
 
 #![deny(warnings)]
-#![deny(missing_docs)]
 
 pub mod agent;
 pub mod canonical;

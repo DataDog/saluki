@@ -49,7 +49,7 @@ pub(crate) async fn initialize_metrics(
     // The implementation itself has to live in `saluki_core`, however, to have access to all of the underlying types
     // that are created and used to install the global recorder, such that they need not be exposed publicly.
     let (filter_handle, flusher) =
-        saluki_core::observability::metrics::initialize_metrics(metrics_prefix.into(), default_level).await?;
+        saluki_core::observability::metrics::initialize_metrics(metrics_prefix.into(), default_level)?;
 
     let override_processor = MetricsOverrideWorker::new(filter_handle, minimum_level);
 

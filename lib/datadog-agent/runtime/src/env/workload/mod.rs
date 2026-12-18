@@ -148,7 +148,13 @@ impl RemoteAgentWorkloadProvider {
                 "cgroups",
                 health_registry,
                 &mut collector_bounds,
-                |health| CgroupsMetadataCollector::new(&cgroups_config, health, string_interner.clone()),
+                |health| {
+                    std::future::ready(CgroupsMetadataCollector::new(
+                        &cgroups_config,
+                        health,
+                        string_interner.clone(),
+                    ))
+                },
             )
             .await?;
 

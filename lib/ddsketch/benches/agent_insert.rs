@@ -1,3 +1,5 @@
+//! Benchmarks for inserting into the Agent DDSketch.
+
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use datadog_protos::metrics::Dogsketch;
 use ddsketch::DDSketch;

@@ -74,6 +74,7 @@ impl CompressionScheme {
     }
 }
 
+/// A writer that counts the bytes written to the inner writer.
 #[pin_project]
 pub struct CountingWriter<W> {
     #[pin]

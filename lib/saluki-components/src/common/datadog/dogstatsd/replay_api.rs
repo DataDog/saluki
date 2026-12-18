@@ -30,6 +30,7 @@ impl DogStatsDReplayAPIHandler {
         Self { replay_control }
     }
 
+    #[expect(clippy::unused_async, reason = "axum handlers are async")]
     async fn start_session_handler(
         State(replay_control): State<DogStatsDReplayControl>, body: Bytes,
     ) -> Result<Json<ReplaySessionResponseBody>, (StatusCode, String)> {
@@ -47,6 +48,7 @@ impl DogStatsDReplayAPIHandler {
         Ok(Json(ReplaySessionResponseBody { session_id: session.id }))
     }
 
+    #[expect(clippy::unused_async, reason = "axum handlers are async")]
     async fn finish_session_handler(
         State(replay_control): State<DogStatsDReplayControl>, Path(session_id): Path<String>,
     ) -> Result<StatusCode, (StatusCode, String)> {

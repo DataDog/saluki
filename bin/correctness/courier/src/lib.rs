@@ -56,7 +56,6 @@
 //! - Any other status, such as `101` from a panic or none from a signal, is a harness problem.
 //!
 //! [`Error::fault`] makes the same split for library callers.
-#![deny(missing_docs)]
 
 use std::{io, time::Duration};
 

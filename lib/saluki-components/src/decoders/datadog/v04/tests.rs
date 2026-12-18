@@ -1010,8 +1010,12 @@ pub(crate) mod alloc_tracking {
         });
     }
 
+    // SAFETY: Every method forwards its arguments unchanged to `System`. The bookkeeping only touches thread-local
+    // `Cell` values and never allocates.
     unsafe impl GlobalAlloc for Tracking {
         unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            // SAFETY: The caller of `alloc` upholds the `GlobalAlloc` contract, and we pass `layout` to `System`
+            // unchanged.
             let ptr = unsafe { System.alloc(layout) };
             if !ptr.is_null() {
                 record(layout.size() as isize);
@@ -1020,11 +1024,15 @@ pub(crate) mod alloc_tracking {
         }
 
         unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            // SAFETY: The caller of `dealloc` passes a pointer from `alloc` with the same `layout`, and we pass both to
+            // `System` unchanged.
             unsafe { System.dealloc(ptr, layout) };
             record(-(layout.size() as isize));
         }
 
         unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            // SAFETY: The caller of `realloc` upholds the `GlobalAlloc` contract, and we pass all arguments to `System`
+            // unchanged.
             let new = unsafe { System.realloc(ptr, layout, new_size) };
             if !new.is_null() {
                 record(new_size as isize - layout.size() as isize);

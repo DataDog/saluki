@@ -56,7 +56,7 @@ impl CgroupsMetadataCollector {
     /// # Errors
     ///
     /// If a valid cgroups hierarchy can not be located at the configured path, an error will be returned.
-    pub async fn new(
+    pub fn new(
         cgroups_config: &CgroupsConfiguration, health: Health, interner: GenericMapInterner,
     ) -> Result<Self, GenericError> {
         let reader = match CgroupsReader::try_from_config(cgroups_config, interner)? {

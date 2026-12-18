@@ -9,7 +9,6 @@
 //!
 //! It also provides [`ErrorChain`], which formats an error and its source chain on one line, as `outer: inner: root`.
 #![deny(warnings)]
-#![deny(missing_docs)]
 
 mod chain;
 pub use self::chain::{ErrorChain, ErrorChainExt};
@@ -58,11 +57,19 @@ mod private {
 /// similarly named methods provide by `snafu`.
 pub trait ErrorContext<T, E>: private::Sealed {
     /// Wrap the error value with additional context.
+    ///
+    /// # Errors
+    ///
+    /// If `self` is an error, the returned error wraps it with the given context.
     fn error_context<C>(self, context: C) -> Result<T, GenericError>
     where
         C: Display + Send + Sync + 'static;
 
     /// Wrap the error value with additional context that's evaluated lazily only once an error does occur.
+    ///
+    /// # Errors
+    ///
+    /// If `self` is an error, the returned error wraps it with the context that `f` returns.
     fn with_error_context<C, F>(self, f: F) -> Result<T, GenericError>
     where
         C: Display + Send + Sync + 'static,

@@ -34,7 +34,6 @@
 //! - modules placed outside the scanned directories by `#[path]`
 //!
 //! Check for these gaps during review.
-#![deny(missing_docs)]
 
 pub mod graph;
 pub mod symbols;

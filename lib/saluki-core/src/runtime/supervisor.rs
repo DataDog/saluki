@@ -1065,6 +1065,10 @@ pub struct Supervisor {
 
 impl Supervisor {
     /// Creates an empty `Supervisor` with the default restart strategy.
+    ///
+    /// # Errors
+    ///
+    /// If the supervisor ID is empty, an error is returned.
     pub fn new<S: AsRef<str>>(supervisor_id: S) -> Result<Self, SupervisorError> {
         // We try to throw an error about invalid names as early as possible. This is a manual check, so we might still
         // encounter an error later when actually running the supervisor, but this is a good first step to catch the
@@ -1685,9 +1689,10 @@ impl Supervisor {
 }
 
 #[cfg(test)]
-// Significance and explicit restart types are deprecated, but supervisors still use them. These tests make sure that
-// they continue to work correctly until they are removed.
-#[allow(deprecated)]
+#[expect(
+    deprecated,
+    reason = "the tests check the deprecated significance and restart types until they're removed"
+)]
 mod tests {
     use std::{
         future::pending,

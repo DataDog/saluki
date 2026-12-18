@@ -30,7 +30,6 @@
 #![deny(unreachable_pub)]
 #![deny(missing_copy_implementations)]
 #![deny(missing_debug_implementations)]
-#![deny(missing_docs)]
 #![deny(warnings)]
 
 pub mod capture;

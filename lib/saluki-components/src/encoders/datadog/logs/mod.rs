@@ -169,8 +169,7 @@ impl IncrementalEncoderBuilder for DatadogLogsConfiguration {
             ),
             compression_scheme,
             RB_BUFFER_CHUNK_SIZE,
-        )
-        .await?;
+        )?;
         request_builder.set_max_inputs_per_payload(MAX_LOGS_PER_PAYLOAD);
 
         Ok(DatadogLogs {

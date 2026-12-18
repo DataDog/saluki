@@ -161,10 +161,12 @@ impl RemoteAgentWorkloadAPIHandler {
         }
     }
 
+    #[expect(clippy::unused_async, reason = "axum handlers are async")]
     async fn tags_dump_handler(State(state): State<RemoteAgentWorkloadState>) -> impl IntoResponse {
         state.get_tags_dump_response()
     }
 
+    #[expect(clippy::unused_async, reason = "axum handlers are async")]
     async fn eds_dump_handler(State(state): State<RemoteAgentWorkloadState>) -> impl IntoResponse {
         state.get_eds_dump_response()
     }

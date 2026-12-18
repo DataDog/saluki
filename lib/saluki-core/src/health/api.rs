@@ -90,10 +90,12 @@ impl HealthAPIHandler {
         }
     }
 
+    #[expect(clippy::unused_async, reason = "axum handlers are async")]
     async fn ready_handler(State(state): State<HealthRegistryState>) -> impl IntoResponse {
         state.get_ready_response()
     }
 
+    #[expect(clippy::unused_async, reason = "axum handlers are async")]
     async fn live_handler(State(state): State<HealthRegistryState>) -> impl IntoResponse {
         state.get_live_response()
     }

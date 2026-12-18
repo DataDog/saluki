@@ -206,11 +206,11 @@ mod tests {
         encode(Lz4Encoder::new(Vec::new()), data).await.into_inner()
     }
 
-    async fn snappy_block(data: &[u8]) -> Vec<u8> {
+    fn snappy_block(data: &[u8]) -> Vec<u8> {
         snap::raw::Encoder::new().compress_vec(data).unwrap()
     }
 
-    async fn snappy_framed(data: &[u8]) -> Vec<u8> {
+    fn snappy_framed(data: &[u8]) -> Vec<u8> {
         let mut encoder = snap::write::FrameEncoder::new(Vec::new());
         encoder.write_all(data).unwrap();
         encoder.into_inner().unwrap()
@@ -221,8 +221,8 @@ mod tests {
             DecompressionScheme::Gzip => gzip(data).await,
             DecompressionScheme::Zlib => zlib(data).await,
             DecompressionScheme::Zstd { .. } => zstd(data).await,
-            DecompressionScheme::SnappyBlock => snappy_block(data).await,
-            DecompressionScheme::SnappyFramed => snappy_framed(data).await,
+            DecompressionScheme::SnappyBlock => snappy_block(data),
+            DecompressionScheme::SnappyFramed => snappy_framed(data),
             DecompressionScheme::Lz4 => lz4(data).await,
         }
     }
@@ -311,7 +311,7 @@ mod tests {
         truncated_zlib.truncate(truncated_zlib.len() / 2);
         let mut truncated_zstd = zstd(PAYLOAD).await;
         truncated_zstd.truncate(truncated_zstd.len() / 2);
-        let mut truncated_snappy_framed = snappy_framed(PAYLOAD).await;
+        let mut truncated_snappy_framed = snappy_framed(PAYLOAD);
         truncated_snappy_framed.truncate(truncated_snappy_framed.len() / 2);
         // A frame without its end mark, and a frame with only its magic number.
         let mut lz4_without_end_mark = lz4(PAYLOAD).await;

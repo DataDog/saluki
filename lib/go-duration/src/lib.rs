@@ -14,7 +14,6 @@
 //! [viper]: https://github.com/spf13/viper
 //! [cast]: https://github.com/spf13/cast
 #![deny(warnings)]
-#![deny(missing_docs)]
 
 use std::error::Error;
 use std::fmt::{self, Display, Formatter};
@@ -165,9 +164,11 @@ pub fn parse_duration(s: &str) -> Result<Duration, ParseDurationError> {
     Ok(Duration::from_nanos(total_ns as u64))
 }
 
-/// Parses a duration string the way the Datadog Agent does: first as a strict Go duration via [`parse_duration`],
-/// then as a bare integer count of nanoseconds when the trimmed input contains only an integer. For example, `"30"`
-/// becomes 30 nanoseconds. Surrounding whitespace is ignored.
+/// Parses a duration string the way the Datadog Agent does.
+///
+/// The function first tries a strict Go duration via [`parse_duration`]. Then it tries a bare integer count of
+/// nanoseconds when the trimmed input contains only an integer. For example, `"30"` becomes 30 nanoseconds.
+/// Surrounding whitespace is ignored.
 ///
 /// Use [`parse_duration`] instead when only Go's `time.ParseDuration` grammar should be accepted.
 ///

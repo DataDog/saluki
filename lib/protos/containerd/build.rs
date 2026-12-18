@@ -1,3 +1,5 @@
+//! Generates the Rust code for the containerd protobuf definitions.
+
 use std::{fs, io, path::PathBuf};
 
 const CONTAINERD_PROTO_FILES: &[&str] = &[
@@ -34,6 +36,7 @@ const CONTAINERD_PROTO_FILES: &[&str] = &[
     "proto/github.com/containerd/containerd/api/events/task.proto",
 ];
 
+#[expect(clippy::print_stderr, reason = "a build script reports failures on standard error")]
 fn main() {
     // Always rerun if the build script itself changes.
     println!("cargo:rerun-if-changed=build.rs");

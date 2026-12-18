@@ -1,7 +1,11 @@
 //! Test runner for running integration tests.
 
 #![deny(warnings)]
-#![deny(missing_docs)]
+#![expect(
+    clippy::print_stdout,
+    clippy::print_stderr,
+    reason = "the test runner reports to the terminal"
+)]
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -90,7 +94,7 @@ async fn main() -> ExitCode {
     let is_plan = matches!(cli.command, Command::Plan(_));
     let result = match cli.command {
         Command::Run(cmd) => run_tests(*cmd, use_tui).await,
-        Command::List(cmd) => list_tests(cmd).await,
+        Command::List(cmd) => list_tests(cmd),
         Command::Plan(cmd) => plan_case(cmd),
     };
 
@@ -434,7 +438,7 @@ async fn tear_down_unused_kind(state: KindState, cluster_name: &str, keep: bool)
     }
 }
 
-async fn list_tests(cmd: cli::ListCommand) -> ExitCode {
+fn list_tests(cmd: cli::ListCommand) -> ExitCode {
     if cmd.test_dirs.is_empty() {
         error!("No test directories specified. Use -d <path> to specify one or more directories.");
         return ExitCode::from(2);

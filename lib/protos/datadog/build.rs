@@ -1,3 +1,5 @@
+//! Generates the Rust code for the Datadog Agent protobuf definitions.
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

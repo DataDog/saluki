@@ -54,6 +54,7 @@ fn filter_from_env_value(value: Option<String>, default: Targets) -> Targets {
     match value {
         Some(directives) if !directives.is_empty() => match parse_filter_directives(&directives) {
             Ok(filter) => filter,
+            #[expect(clippy::print_stderr, reason = "this runs while logging starts, so it can't log")]
             Err(e) => {
                 eprintln!(
                     "warning: ignoring {}=`{}` ({}); using default log filter `{}`",

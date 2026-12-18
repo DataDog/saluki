@@ -3,7 +3,6 @@
 //! This crate provides common primitives necessary for bootstrapping an application prior to running, such as
 //! initializing logging, metrics, and resource accounting.
 #![deny(warnings)]
-#![deny(missing_docs)]
 
 pub mod accounting;
 pub mod api;

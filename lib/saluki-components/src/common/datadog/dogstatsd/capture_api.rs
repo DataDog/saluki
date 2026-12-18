@@ -52,6 +52,7 @@ impl DogStatsDCaptureAPIHandler {
         Self { capture_control }
     }
 
+    #[expect(clippy::unused_async, reason = "axum handlers are async")]
     async fn trigger_handler(
         State(capture_control): State<DogStatsDCaptureControl>, Json(body): Json<CaptureTriggerBody>,
     ) -> Result<Json<CaptureTriggerResponseBody>, (StatusCode, String)> {

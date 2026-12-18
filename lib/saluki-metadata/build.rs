@@ -1,3 +1,5 @@
+//! Writes the build metadata that the crate imports.
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=APP_GIT_HASH");

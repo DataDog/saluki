@@ -630,6 +630,10 @@ impl OtlpServerConfiguration {
     /// If the gRPC endpoint isn't a TCP or Unix address, the listen addresses can't be bound, the TLS configuration is
     /// invalid, or a signal is proxied without a proxy or without a destination for the protocol it arrives on, an
     /// error is returned.
+    #[expect(
+        clippy::unused_async,
+        reason = "callers install the ambient supervisor with a task-local scope, which needs a future"
+    )]
     pub async fn build<H: OtlpHandler>(
         self, handler: H, memory_limiter: MemoryLimiter, metrics: Metrics, worker_pool: &Handle,
     ) -> Result<(), GenericError> {

@@ -54,7 +54,10 @@ pub(super) fn remote_config_child(
     supervisor.add_worker(worker);
     // `hosted()` would propagate this subtree's restart exhaustion to the root, which would stop the remote agent.
     // `temporary()` keeps the finite RC-only restart budget isolated.
-    #[allow(deprecated)]
+    #[expect(
+        deprecated,
+        reason = "`temporary()` keeps the restart budget of this subtree isolated"
+    )]
     let child = nested_supervisor(supervisor).temporary().build();
     Ok(child)
 }

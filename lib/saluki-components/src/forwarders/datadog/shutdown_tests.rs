@@ -66,7 +66,7 @@ fn api_key() -> String {
 async fn final_flush_reaches_a_healthy_intake_before_shutdown_returns() {
     run_with_deadline(async {
         let mut intake = FakeIntake::start(IntakeMode::Accept).await;
-        let topology = RunningTopology::start(&intake.url, None, vec![test_metric()], Vec::new()).await;
+        let topology = RunningTopology::start(&intake.url, None, vec![test_metric()], Vec::new());
         topology.wait_for_metric().await;
         assert!(
             intake.take_series(METRIC_NAME).is_empty(),
@@ -97,7 +97,7 @@ async fn final_flush_to_an_unresponsive_intake_is_persisted_and_replayed() {
     run_with_deadline(async {
         let storage = tempfile::tempdir().expect("temporary directory should be created");
         let mut intake = FakeIntake::start(IntakeMode::Hang).await;
-        let topology = RunningTopology::start(&intake.url, Some(storage.path()), vec![test_metric()], Vec::new()).await;
+        let topology = RunningTopology::start(&intake.url, Some(storage.path()), vec![test_metric()], Vec::new());
         topology.wait_for_metric().await;
 
         let outcome = topology.shut_down().await;
@@ -132,8 +132,7 @@ async fn final_flush_to_a_failing_intake_is_persisted_without_backoff_and_replay
             Some(storage.path()),
             vec![test_metric()],
             vec![Metric::counter(WARMUP_NAME, 1.0)],
-        )
-        .await;
+        );
         // The failed warm-up request opens the circuit breaker, with the default backoff of at least 2 seconds.
         intake.wait_for_series(WARMUP_NAME).await;
         // Lets the response reach the breaker before shutdown. The assertions below hold even if it doesn't.
@@ -168,7 +167,7 @@ async fn final_flush_to_a_failing_intake_is_persisted_without_backoff_and_replay
 /// Runs a second topology on `storage_path` against a healthy intake, and asserts that it replays the persisted series.
 async fn assert_replayed(intake: &mut FakeIntake, storage_path: &Path) {
     intake.set_mode(IntakeMode::Accept);
-    let topology = RunningTopology::start(&intake.url, Some(storage_path), Vec::new(), Vec::new()).await;
+    let topology = RunningTopology::start(&intake.url, Some(storage_path), Vec::new(), Vec::new());
     intake.wait_for_series(METRIC_NAME).await;
 
     let outcome = topology.shut_down().await;
@@ -346,7 +345,7 @@ struct RunningTopology {
 impl RunningTopology {
     /// Starts a topology whose source dispatches `metrics` and `warmup`. The forwarder sends to `intake_url`. With a
     /// `storage_path`, it persists its retry queue there.
-    async fn start(intake_url: &str, storage_path: Option<&Path>, metrics: Vec<Metric>, warmup: Vec<Metric>) -> Self {
+    fn start(intake_url: &str, storage_path: Option<&Path>, metrics: Vec<Metric>, warmup: Vec<Metric>) -> Self {
         init_crypto_provider();
 
         let source = PrebuiltSource::new(

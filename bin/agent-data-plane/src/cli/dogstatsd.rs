@@ -614,7 +614,7 @@ enum ReplaySender {
 }
 
 impl ReplaySender {
-    async fn connect(target: ReplayTarget) -> Result<Self, GenericError> {
+    fn connect(target: ReplayTarget) -> Result<Self, GenericError> {
         match target {
             #[cfg(unix)]
             ReplayTarget::UnixDatagram(socket_path) => {
@@ -685,7 +685,7 @@ impl ReplaySender {
 async fn run_dogstatsd_replay(
     reader: &mut TrafficCaptureReader, target: ReplayTarget, loops: u32, cancel: &CancellationToken,
 ) -> Result<(), GenericError> {
-    let mut sender = ReplaySender::connect(target).await?;
+    let mut sender = ReplaySender::connect(target)?;
     let mut iteration: u32 = 0;
     loop {
         if cancel.is_cancelled() {
@@ -1464,6 +1464,7 @@ mod tests {
         use std::os::unix::ffi::OsStrExt as _;
 
         let path = CString::new(path.as_os_str().as_bytes()).expect("FIFO path should not contain a null byte");
+        // SAFETY: `path` is a valid, NUL-terminated C string that outlives the call.
         let result = unsafe { libc::mkfifo(path.as_ptr(), 0o600) };
         assert_eq!(result, 0, "FIFO should be created: {}", std::io::Error::last_os_error());
     }
@@ -1549,9 +1550,8 @@ mod tests {
         let directory = tempfile::tempdir().expect("temporary directory should be created");
         let socket_path = directory.path().join("replay.sock");
         let receiver = tokio::net::UnixDatagram::bind(&socket_path).expect("receiver should bind");
-        let mut sender = super::ReplaySender::connect(ReplayTarget::UnixDatagram(socket_path))
-            .await
-            .expect("sender should connect");
+        let mut sender =
+            super::ReplaySender::connect(ReplayTarget::UnixDatagram(socket_path)).expect("sender should connect");
 
         sender
             .send(b"replay.sender:1|c", 1234)
@@ -1581,9 +1581,8 @@ mod tests {
                 .expect("named pipe server should read payload");
             buffer.to_vec()
         });
-        let mut sender = super::ReplaySender::connect(ReplayTarget::NamedPipe(pipe_path))
-            .await
-            .expect("sender should connect");
+        let mut sender =
+            super::ReplaySender::connect(ReplayTarget::NamedPipe(pipe_path)).expect("sender should connect");
 
         sender
             .send(b"replay.sender:1|c", 1234)

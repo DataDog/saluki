@@ -95,6 +95,10 @@ pub struct ReferenceInterpreter {
 
 impl ReferenceInterpreter {
     /// Instantiates a `ReferenceInterpreter` from a validated plan and initial runtime bindings.
+    ///
+    /// # Errors
+    ///
+    /// If an operator in the plan can't be compiled, an error is returned.
     pub fn new(validated: &ValidatedPlan, bindings: RuntimeBindings) -> Result<Self, GenericError> {
         let plan = validated.plan();
         let mut nodes = BTreeMap::new();
@@ -214,6 +218,10 @@ impl ReferenceInterpreter {
 
     /// Feeds `metrics` into the named `stream` at `timestamp_secs` and returns all metrics emitted immediately by
     /// terminal `Emit` nodes, grouped by target name.
+    ///
+    /// # Errors
+    ///
+    /// If `stream` isn't a source stream of the plan, an error is returned.
     pub fn ingest(
         &mut self, stream: &str, timestamp_secs: u64, metrics: Vec<Metric>,
     ) -> Result<BTreeMap<String, Vec<Metric>>, GenericError> {

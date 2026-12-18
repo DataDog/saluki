@@ -1,3 +1,5 @@
+//! Benchmarks for tag set operations.
+
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use saluki_core::data_model::tags::{SharedTagSet, Tag, TagSet};
 

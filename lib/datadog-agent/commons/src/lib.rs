@@ -4,7 +4,6 @@
 //! handling logic to common logic and more. IF it deals with emulating a specific piece of functionality inherent to
 //! the Agent, it likely exists (or belongs) here.
 
-#![deny(missing_docs)]
 #![deny(warnings)]
 
 pub mod agent_version;

@@ -106,6 +106,8 @@ impl Buf for BytesBuffer {
     }
 }
 
+// SAFETY: `chunk_mut` returns the spare capacity of the `Vec`, and `advance_mut` grows the length by `cnt`. The caller
+// of `advance_mut` must initialize `cnt` bytes in that spare capacity, which is what `Vec::set_len` requires.
 unsafe impl BufMut for BytesBuffer {
     fn remaining_mut(&self) -> usize {
         let data = self.data();

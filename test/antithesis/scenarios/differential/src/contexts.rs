@@ -34,7 +34,9 @@ type Cumulative = BTreeMap<Context, i64>;
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Lane {
+    /// The Datadog Agent lane.
     Agent,
+    /// The ADP lane.
     Adp,
 }
 
@@ -94,9 +96,12 @@ struct Member {
 /// one the Agent did not. The Agent is normative, so either direction is an ADP defect.
 #[derive(Clone, Debug, Serialize)]
 pub struct Diverging {
+    /// The lane that carries the context.
     pub lane: Lane,
+    /// The diverging context.
     #[serde(flatten)]
     pub context: Context,
+    /// Seconds that the context has sat in `D`, against the intake's clock.
     pub age_secs: i64,
 }
 

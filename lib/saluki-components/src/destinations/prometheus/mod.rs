@@ -285,7 +285,6 @@ async fn build_scrape_response(
         .expect("response builder should accept static status and empty body")
 }
 
-#[allow(clippy::mutable_key_type)]
 async fn regenerate_payload(
     metrics: &FastIndexMap<PrometheusContext, FastIndexMap<Context, PrometheusValue>>, payload: &Arc<RwLock<String>>,
     renderer: &mut PrometheusRenderer, tags_deduplicator: &mut ReusableDeduplicator<str>,

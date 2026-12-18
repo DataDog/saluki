@@ -1,3 +1,5 @@
+//! Generates the typed Datadog Agent configuration code from the schema and overlay.
+
 use std::path::PathBuf;
 
 use datadog_agent_config_overlay_model::{load_composed_schema, schema_gen, Files, SchemaOverlay};

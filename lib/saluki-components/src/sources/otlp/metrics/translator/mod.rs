@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::vec::IntoIter;
 
@@ -85,6 +83,7 @@ enum DataType {
 
 struct TranslationContext<'a> {
     resource_attributes: &'a [OtlpKeyValue],
+    #[expect(dead_code, reason = "nothing reads the translator metrics through the context yet")]
     metrics: &'a Metrics,
 }
 

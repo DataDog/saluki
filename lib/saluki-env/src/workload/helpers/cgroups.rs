@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::{
     collections::HashMap,
     fs::{self, OpenOptions},
@@ -340,6 +338,7 @@ impl TraversalResult {
 }
 
 #[derive(Clone)]
+#[expect(dead_code, reason = "nothing reads the parsed controllers yet")]
 enum HierarchyReader {
     V1 {
         base_controller_path: PathBuf,
@@ -465,6 +464,7 @@ impl Cgroup {
 }
 
 struct CgroupControllerEntry<'a> {
+    #[cfg_attr(not(test), expect(dead_code, reason = "only tests read the hierarchy ID"))]
     id: usize,
     name: Option<&'a str>,
     path: &'a Path,

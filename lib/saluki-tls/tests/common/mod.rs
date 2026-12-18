@@ -1,6 +1,6 @@
 //! Shared helpers for `saluki-tls` integration tests.
 
-#![allow(dead_code)]
+#![expect(dead_code, reason = "each test binary uses a different subset of these helpers")]
 
 use std::{fs, path::Path};
 

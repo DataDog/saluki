@@ -55,8 +55,53 @@ root points `ast-grep` to these directories. To add a rule:
 To find out how `ast-grep` parses some code, run `ast-grep run --lang rust --pattern '<code>' --debug-query=cst`. The
 parser doesn't expand macros, so the arguments of a macro are a flat list of tokens.
 
-If a match is correct code, put a `// ast-grep-ignore: <rule-id>` comment on the line before it, and give the reason.
-Run the tool as `ast-grep`, not `sg`: on some Linux systems, `sg` is a different program.
+If a match is correct code, put a `// ast-grep-ignore: <rule-id>` comment on the line before it, and give the reason
+on the line above that. Run the tool as `ast-grep`, not `sg`: on some Linux systems, `sg` is a different program.
+
+### What CI checks
+
+These checks enforce rules from this guide, from [Conventions](./conventions.md), and from
+[Testing patterns](./testing-patterns.md), so reviewers don't need to look for them:
+
+- Clippy lints in `[workspace.lints]` of the root `Cargo.toml`: `missing_docs`, `missing_errors_doc`,
+  `too_long_first_doc_paragraph`, `undocumented_unsafe_blocks`, `unused_async`, `print_stdout` and `print_stderr`
+  outside tests, `allow_attributes_without_reason`, `dbg_macro`, `todo`, `unimplemented`, `host_endian_bytes`,
+  `unchecked_time_subtraction`, and the `Mutex` and `Rc` lints.
+- Bans in `clippy.toml`, each with the reason that Clippy prints: TLS builders that skip the FIPS checks, certificate
+  checks that are turned off, static API routes, unbounded Tokio channels, and `Notify::notify_waiters`.
+- Tests in `test/architecture`: crate layering, and the direct use of `anyhow`, `once_cell`, `lazy_static`, and the raw
+  configuration map.
+- The `ast-grep` rules in `.lints/rules`. Each rule's `note` says what to write instead.
+- `ci/tooling/repo_conventions.py`: Markdown lives under `docs/`, each page is in the sidebar, each workspace
+  dependency sets `default-features = false`, and each GitHub Action is pinned to a commit.
+
+Suppress a Clippy lint with `#[expect(lint, reason = "...")]`, so that the build fails when the suppression is no longer
+needed. Use `#[allow(lint, reason = "...")]` only when the lint fires on some targets or builds but not on others.
+
+### What CI doesn't check
+
+We measured these rules and kept them in review, so that the next survey can start here:
+
+| Rule | Mechanism | Hits | Why not checked |
+|---|---|---|---|
+| No `unwrap()` whose assumption can break | `unwrap_used` | 263 | Can't tell a static invariant from input; needs a ratchet |
+| No `panic!` or `unreachable!` whose assumption can break | `panic`, `unreachable` | 160 | Most are deliberate invariants or build scripts |
+| Don't format the source into a new error | `ast-grep` on `generic_error!` | 103 | Can't see whether a caller logs the error |
+| Values go in structured log fields | `ast-grep` on format arguments | 208 | A large cleanup for a nit |
+| Document panics | `missing_panics_doc` | 77 | The guide asks for `# Panics` only where it applies |
+| Hashing doesn't depend on `HashMap` order | `iter_over_hash_type` | 75 | Useful only in hashing and serialization modules |
+| No banner comments outside tests | `ast-grep` | About 140 | Not done yet |
+| No "i.e." or "e.g." in `//` comments | `ast-grep` | 25 | Not done yet; Vale covers doc comments |
+| No `String` error type | `ast-grep` on `Result<_, String>` | 80 | Most are in configuration crates, trait signatures, and tests |
+
+These lints flag mostly correct code, so we don't use them: `expect_used`, `indexing_slicing`,
+`let_underscore_must_use`, `map_err_ignore`, `arithmetic_side_effects`, `module_name_repetitions`, `absolute_paths`,
+`doc_markdown`, and `tests_outside_test_module`, which flags every integration test file. The same is true of a ban on
+`SystemTime::now`, and of checks for constants at the top of the file, `mod` declarations below imports, and comments
+that describe a change.
+
+No syntactic check can enforce these rules: allocation on hot paths, the choice of log level, scrubbers that fail
+closed, retry loops written by hand, and shutdown behavior.
 
 ## Aesthetics
 
@@ -127,7 +172,6 @@ Keep each API small, and name each item for what it does:
 - Flag parts that the code doesn't need:
   - a wrapper, trait, struct, or task that adds nothing, or a struct that the caller builds only to split it into its
     fields again
-  - an `async fn` that never awaits, unless it implements a trait method that is `async`
   - an `Arc` or a `Mutex` around a value that nothing shares, or that's already safe to share
   - an `Option` parameter that the pull request adds when every caller passes `Some`
   - in a library crate, a new `pub` item that nothing outside the crate uses. A `pub` method on a `pub(crate)` type
@@ -181,13 +225,8 @@ No formatter or lint checks these conventions, so reviewers point them out as ni
 - Put `mod` declarations below the block of external `use` imports. A `mod foo;` line directly above its
   `use self::foo::...` line is fine.
 - Put constants at the top of the file, below the imports.
-- Put the doc comment above the attributes of an item.
-- Write an `expect` message as what the code expects, such as `expect("should not fail to set item on dict")`, not as
-  the failure, such as `expect("Could not set name")`.
 - Derive `Copy` on small enums without fields. Return a `&'static str` from a method instead of allocating a `String`
   for a fixed name.
-- In the root `Cargo.toml`, set `default-features = false` on each dependency. Each crate enables the features that it
-  uses.
 <!-- /review -->
 
 ## Errors and logs
@@ -263,9 +302,10 @@ Reviewers check new and changed log lines against these rules:
 - Flag a `warn!` or `error!` that can repeat for each connection or entity with no bound. Count the case with a
   metric and log the details at `debug`, or log once for each key. (A warning for each tagger entity with an
   unhandled ID prefix grew to over 1.1 billion log lines each week: #2353.)
-- Log diagnostics with the `tracing` macros, not `println!` or `eprintln!`. Tests, build scripts, and command-line
-  output can print.
 <!-- /review -->
+
+Log diagnostics with the `tracing` macros, not `println!` or `eprintln!`. Tests, build scripts, and command-line output
+can print, with an `#[expect]` outside tests.
 
 ## Documentation
 
@@ -448,13 +488,11 @@ Module-level documentation uses `//!` comments and appears at the top of the fil
 //!
 //! This crate provides the foundational types and traits used throughout
 //! the project, including the topology builder and event model.
-
-#![deny(missing_docs)]
 ```
 
 - Begin with a one-sentence purpose statement
 - Add a blank line, then provide detailed explanation if needed
-- All public items **MUST** be documented: use `#![deny(missing_docs)]` in library crates to enforce this
+- All public items **MUST** be documented. The workspace sets the `missing_docs` lint, which enforces this
 
 #### Item documentation
 
@@ -627,7 +665,7 @@ blocking:":
 - Banner comments, such as `// ---- Section ----`, outside tests.
 - Markdown design notes or proof-of-concept files, `TODO: Document` placeholders, and work-in-progress wording. A
   sentence that explains how a module is laid out is fine.
-- A `TODO` that doesn't say what is missing. Known gaps in a type go in a `# Missing` section of its rustdoc.
+- Known gaps in a type go in a `# Missing` section of its rustdoc, not in a `TODO`.
 - Rustdoc that doesn't start with one sentence that says what the item is or does. A fallible public function has an
   `# Errors` section. A configuration field says what it controls and its edge cases, and ends with a sentence that
   states its default.

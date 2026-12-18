@@ -1,8 +1,9 @@
+//! Application details and build metadata for Saluki binaries.
+
 use std::sync::OnceLock;
 
 use serde::{Serialize, Serializer};
 
-#[allow(dead_code)]
 mod details {
     include!(concat!(env!("OUT_DIR"), "/details.rs"));
 }
