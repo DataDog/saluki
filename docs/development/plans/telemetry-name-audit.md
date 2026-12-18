@@ -83,15 +83,19 @@ The `select` of `intake_from` for `metrics` becomes a selector. All the fields o
 
 | Field | Selects |
 |---|---|
-| `name` | The series with this exact name. |
+| `name` | The series with this exact name, or with one of the names of a list. |
 | `name_prefix` | The series whose name starts with the prefix, or with one of the prefixes of a list. |
 | `name_regex` | The series whose name matches the regular expression anywhere. Write `^` and `$` to anchor it. Panoramic already depends on the `regex` crate. |
 | `tags` | The series that hold each of these tags, as `intake_has_metric` matches them with `tags_match: subset`. |
 | `sender` | The items of the requests from this sender, and of the requests that have no known `User-Agent`. |
-| `not` | The series that the selector in it does not select. |
+| `not` | The series that the selector in it does not select. With a list of selectors, the series that none of them selects. |
 
 `{name_prefix: <prefix>}` keeps its meaning, so the existing cases do not change. A selector with no field selects every
 series. Planning rejects a `name_regex` that does not compile.
+
+An exception for one name uses `name`, not `name_prefix`. As a prefix, `datadog.dogstatsd.client.metrics` would also
+exempt `datadog.dogstatsd.client.metrics_extra`. The fields of one selector must all hold, so an exception for names and
+an exception for prefixes are two selectors in the list of `not`.
 
 Changes to `intake_from` that come with the selector:
 
@@ -128,7 +132,9 @@ Examples:
   select:
     sender: adp
     name_prefix: "datadog."
-    not: {name_prefix: ["datadog.agent.", "datadog.dogstatsd.client.metrics"]}
+    not:
+      - {name_prefix: ["datadog.agent."]}
+      - {name: ["datadog.dogstatsd.client.metrics"]}
   count: 0
   settle: 20s
   timeout: 1m
@@ -164,7 +170,12 @@ At plan time, panoramic appends an `intake_from` absence with the namespace rule
 participant that an `agent-adp` participant connects to as `intake`:
 
 ```yaml
-select: {sender: adp, name_prefix: "datadog.", not: {name_prefix: [<approved prefixes>, <allowed names>]}}
+select:
+  sender: adp
+  name_prefix: "datadog."
+  not:
+    - {name_prefix: [<approved prefixes>]}
+    - {name: [<allowed names>]}
 count: 0
 settle: 20s
 ```
@@ -192,7 +203,7 @@ ADP send.
 
 | # | Pull request | Status |
 |---|---|---|
-| 1 | Add the metric selector to `intake_from`: `name`, `name_prefix` with a list, `name_regex`, `tags`, `sender`, and `not`. Add the sender-scoped absence, its absence rule, and the list of names in its failure message. Add the module of approved prefixes, unit tests, and the selector's section in `panoramic.md`. | To do |
+| 1 | Add the metric selector to `intake_from`: `name` and `name_prefix` with lists, `name_regex`, `tags`, `sender`, and `not` with a list. Add the sender-scoped absence, its absence rule, and the list of names in its failure message. Add the module of approved prefixes, unit tests, and the selector's section in `panoramic.md`. | To do |
 | 2 | Add the idle case. Run it against a build from before [#3725](https://github.com/DataDog/saluki/pull/3725) (`41fdf5524e8^`) to show that it fails on `datadog.agent_data_plane.running`, and against `main` to show that it passes. Record the names that ADP sends when it is idle in this file. | To do |
 | 3 | Add the automatic audit to planning, with `telemetry_name_audit`. Run every case. Add `allow` entries, or fix ADP, for each case that fails. | To do |
 | 4 | Optional: let `intake_has_metric` take the selector in place of `name`. | To do |
