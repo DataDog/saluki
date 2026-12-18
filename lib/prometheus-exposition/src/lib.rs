@@ -127,7 +127,15 @@ impl PrometheusRenderer {
         self.metric_buffer.clear();
 
         if let Some(help) = help_text {
-            let _ = writeln!(self.metric_buffer, "# HELP {} {}", self.name_buffer, help);
+            let _ = write!(self.metric_buffer, "# HELP {} ", self.name_buffer);
+            for ch in help.chars() {
+                match ch {
+                    '\\' => self.metric_buffer.push_str("\\\\"),
+                    '\n' => self.metric_buffer.push_str("\\n"),
+                    ch => self.metric_buffer.push(ch),
+                }
+            }
+            self.metric_buffer.push('\n');
         }
         let _ = writeln!(
             self.metric_buffer,
@@ -494,5 +502,20 @@ mod tests {
         assert!(output.contains("rpc_duration_seconds{quantile=\"0.99\"} 0.1\n"));
         assert!(output.contains("rpc_duration_seconds_sum 100\n"));
         assert!(output.contains("rpc_duration_seconds_count 1000\n"));
+    }
+
+    #[test]
+    fn help_text_escaping() {
+        let mut renderer = PrometheusRenderer::new();
+        renderer.render_scalar_group(
+            "my_metric",
+            MetricType::Gauge,
+            Some("line1\nline2\\end"),
+            [(empty_tags(), 1.0)],
+        );
+
+        let output = renderer.output();
+        assert_eq!(output.lines().count(), 3);
+        assert!(output.starts_with("# HELP my_metric line1\\nline2\\\\end\n"));
     }
 }
