@@ -100,16 +100,19 @@ the total length of the strings that the references of one payload resolve to.
 
 ## Metadata on the pieces of a split APM stats flush
 
-The transform splits a flush of 4,000 or more stats groups into several pieces. A service sends that many groups in
-one 10-second flush when it has many distinct resources, status codes or peer tags. This entry covers the metadata
+The transform splits a client's flush of more than 4,000 stats groups into several pieces. A service sends that many
+groups in one 10-second flush when it has many distinct resources, status codes or peer tags. This entry covers the metadata
 that each piece carries.
 
-- **Agent:** drops the git commit SHA, the image tag and the process tags from each piece.
-- **ADP:** keeps all of that metadata on every piece, so every flush carries the same metadata, split or not.
+- **Agent:** drops the git commit SHA, the image tag, the process tags, the process tags hash and the bucket time shift
+  from each piece. It looks up the container tags again for each piece, so a piece can get different tags, or lose its
+  container ID if the lookup fails.
+- **ADP:** keeps all of that metadata on every piece, so every flush carries the same metadata, split or not. It keeps
+  the container tags that it resolved before the split, and doesn't look them up again.
 - **Why:** when a service sets no `version`, the backend infers one from the image tag and the git commit SHA. Without
   them, the hits, errors and latency of a split flush land on `version:N/A`. Version comparisons, deployment tracking
-  and version monitors then count too few of the hits of the busiest services. Missing process tags also mean that the service naming
-  rules that match on them don't apply to that flush.
+  and version monitors then count too few of the hits of the busiest services. Missing process tags also mean that the
+  service naming rules that match on them don't apply to that flush.
 - **Decided in:** [#3515](https://github.com/DataDog/saluki/issues/3515).
 - **Pinned by:** the `test_split_into_trace_stats_preserves_metadata` test in
   `lib/saluki-components/src/transforms/apm_stats/mod.rs`.
