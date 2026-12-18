@@ -355,10 +355,13 @@ pub fn attributes_fixture() -> Vec<u8> {
         ),
     ];
 
-    ExportLogsServiceRequest {
-        resource_logs: resources,
-    }
-    .encode_to_vec()
+    // Logs with invalid UTF-8, in the same request as the logs above, which must arrive too. Only the
+    // `invalid-utf8-divergent-*` records are `gap/invalid-utf8`; the others must match exactly.
+    encode_with_invalid_utf8(|bad| {
+        let mut resource_logs = resources.clone();
+        resource_logs.extend(invalid_utf8_resources(bad));
+        ExportLogsServiceRequest { resource_logs }
+    })
 }
 
 /// Severity, timestamps, bodies, and processing rules.
@@ -1130,4 +1133,200 @@ fn tag_filter_records(start_index: u64) -> Vec<LogRecord> {
             record(start_index + index as u64, id, attributes)
         })
         .collect()
+}
+
+/// Invalid UTF-8 in a fixture string.
+///
+/// Each sequence sits between `<` and `>`, so that it stands alone. A placeholder of the same length takes its place
+/// while the request encodes, since a Rust string can't hold invalid UTF-8.
+#[derive(Clone, Copy)]
+enum InvalidUtf8 {
+    /// A byte that never appears in UTF-8.
+    Ff,
+    /// A continuation byte without a lead byte.
+    Continuation,
+    /// `é` in Latin-1, which is a lead byte without its continuation bytes in UTF-8.
+    Latin1,
+    /// The lead byte of an overlong encoding.
+    Overlong,
+    /// The first two bytes of a three-byte character.
+    TruncatedTwo,
+    /// The first three bytes of a four-byte character, `😀`.
+    TruncatedThree,
+}
+
+impl InvalidUtf8 {
+    const ALL: [Self; 6] = [
+        Self::Ff,
+        Self::Continuation,
+        Self::Latin1,
+        Self::Overlong,
+        Self::TruncatedTwo,
+        Self::TruncatedThree,
+    ];
+
+    fn bytes(self) -> &'static [u8] {
+        match self {
+            Self::Ff => b"<\xff>",
+            Self::Continuation => b"<\x80>",
+            Self::Latin1 => b"<\xe9>",
+            Self::Overlong => b"<\xc0>",
+            Self::TruncatedTwo => b"<\xe0\xa0>",
+            Self::TruncatedThree => b"<\xf0\x9f\x98>",
+        }
+    }
+
+    fn placeholder(self) -> &'static str {
+        match self {
+            Self::Ff => "<F>",
+            Self::Continuation => "<C>",
+            Self::Latin1 => "<L>",
+            Self::Overlong => "<O>",
+            Self::TruncatedTwo => "<TT>",
+            Self::TruncatedThree => "<TTT>",
+        }
+    }
+}
+
+/// Encodes the request that `build` makes, with invalid UTF-8 where it asks for it.
+///
+/// `build` gets a function that returns the text of an [`InvalidUtf8`]. The first build uses placeholders. After
+/// encoding, this function writes the invalid bytes over them. The second build uses the text that a lossy decode
+/// gives. A match between the two shows that each replacement is inside a string.
+fn encode_with_invalid_utf8(build: impl Fn(&dyn Fn(InvalidUtf8) -> String) -> ExportLogsServiceRequest) -> Vec<u8> {
+    let mut wire = build(&|invalid| invalid.placeholder().to_string()).encode_to_vec();
+    for invalid in InvalidUtf8::ALL {
+        let (placeholder, bytes) = (invalid.placeholder().as_bytes(), invalid.bytes());
+        let mut at = 0;
+        while let Some(found) = wire[at..]
+            .windows(placeholder.len())
+            .position(|window| window == placeholder)
+        {
+            at += found;
+            wire[at..at + bytes.len()].copy_from_slice(bytes);
+            at += bytes.len();
+        }
+    }
+
+    let expected = build(&|invalid| String::from_utf8_lossy(invalid.bytes()).into_owned());
+    let decoded = otlp_protos::decode_utf8_lossy::<ExportLogsServiceRequest>(wire.as_slice())
+        .expect("the request should decode with invalid UTF-8 replaced");
+    assert!(
+        decoded == expected,
+        "the decoded fixture should match the expected lossy strings; a placeholder may be outside a string"
+    );
+    wire
+}
+
+/// Resources whose logs hold invalid UTF-8, for `attributes_fixture`: in the body, record attribute keys and values,
+/// the status, `ddtags`, source, severity text, event name, and resource and scope fields.
+///
+/// Outside the `invalid-utf8-divergent-*` records, every sequence is a single byte. The Agent and ADP each replace it
+/// with one U+FFFD, so the intakes hold the same logs. The divergent records differ on purpose (`gap/invalid-utf8`).
+/// ADP replaces a truncated multi-byte character with one U+FFFD, as `String::from_utf8_lossy` does, and the Agent
+/// with one for each byte. The Agent also writes a map body into the message with `\ufffd` escapes, where ADP writes
+/// U+FFFD.
+fn invalid_utf8_resources(bad: &dyn Fn(InvalidUtf8) -> String) -> Vec<ResourceLogs> {
+    use InvalidUtf8::*;
+
+    // Past the indices of the other records of the fixture, so that the timestamps stay apart.
+    let record = |index: u64, id: &str, attributes: Vec<KeyValue>| {
+        record(100 + index, &format!("invalid-utf8-{id}"), attributes)
+    };
+    let records = vec![
+        // The body is the message.
+        LogRecord {
+            body: Some(string(&format!("ff {}", bad(Ff)))),
+            ..record(1, "body-ff", vec![])
+        },
+        LogRecord {
+            body: Some(string(&format!("continuation {}", bad(Continuation)))),
+            ..record(2, "body-continuation", vec![])
+        },
+        LogRecord {
+            body: Some(string(&format!("caf{}", bad(Latin1)))),
+            ..record(3, "body-latin1", vec![])
+        },
+        LogRecord {
+            body: Some(string(&format!("overlong {}", bad(Overlong)))),
+            ..record(4, "body-overlong", vec![])
+        },
+        // A U+FFFD that the client sent stays as it is.
+        LogRecord {
+            body: Some(string("already \u{fffd}")),
+            ..record(5, "body-replacement-character", vec![])
+        },
+        // Record attributes, as keys and values, and inside a map that the Agent flattens.
+        record(6, "attribute-value", vec![kv("attr", string(&format!("v{}", bad(Ff))))]),
+        record(7, "attribute-key", vec![kv(&format!("attr{}", bad(Ff)), string("v"))]),
+        record(
+            8,
+            "attribute-map",
+            vec![kv("attr_map", map(vec![kv("inner", string(&bad(Continuation)))]))],
+        ),
+        // Attributes that set the status, the tags, and the source.
+        record(9, "status", vec![kv("status", string(&format!("warn{}", bad(Ff))))]),
+        record(
+            10,
+            "ddtags",
+            vec![kv("ddtags", string(&format!("team:a{},env:b", bad(Ff))))],
+        ),
+        record(
+            11,
+            "log-source",
+            vec![kv("datadog.log.source", string(&format!("source{}", bad(Ff))))],
+        ),
+        // The severity text and the event name.
+        LogRecord {
+            severity_text: format!("INFO{}", bad(Ff)),
+            ..record(12, "severity-text", vec![])
+        },
+        LogRecord {
+            event_name: format!("event{}", bad(Ff)),
+            ..record(13, "event-name", vec![])
+        },
+        // A bytes value is not text, so it stays as it is.
+        record(14, "bytes-value", vec![kv("attr_bytes", bytes(b"\xe0\xa0\xff"))]),
+        // The records whose logs differ.
+        LogRecord {
+            body: Some(string(&format!("truncated {}", bad(TruncatedTwo)))),
+            ..record(15, "divergent-body-truncated", vec![])
+        },
+        record(
+            16,
+            "divergent-attribute-truncated",
+            vec![kv("attr", string(&bad(TruncatedThree)))],
+        ),
+        LogRecord {
+            body: Some(map(vec![kv("k", string(&format!("v{}", bad(Ff))))])),
+            ..record(17, "divergent-map-body", vec![])
+        },
+    ];
+
+    vec![
+        resource_logs(
+            vec![
+                kv("service.name", string("fixture-attributes")),
+                kv("host.name", string("fixture-host")),
+            ],
+            vec![scope_logs(InstrumentationScope::default(), records)],
+        ),
+        // The host, the service, and the scope, from resource and scope fields.
+        resource_logs(
+            vec![
+                kv("service.name", string(&format!("service{}", bad(Ff)))),
+                kv("host.name", string(&format!("host{}", bad(Ff)))),
+                kv("res_attr", string(&format!("r{}", bad(Ff)))),
+            ],
+            vec![scope_logs(
+                InstrumentationScope {
+                    name: format!("scope{}", bad(Ff)),
+                    version: format!("1.0{}", bad(Ff)),
+                    attributes: vec![kv("scope_attr", string(&format!("s{}", bad(Ff))))],
+                    ..Default::default()
+                },
+                vec![record(18, "resource-and-scope", vec![])],
+            )],
+        ),
+    ]
 }
