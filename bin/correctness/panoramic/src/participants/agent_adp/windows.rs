@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use super::datadog_agent::{self, With, SHARED_ENV_INTAKE};
+use super::datadog_agent::{self, With, DATADOG_YAML, DATADOG_YAML_WINDOWS_PATH, SHARED_ENV_INTAKE};
 use super::{add_endpoints, own_ip, program_command, reject_adp_keys, DOGSTATSD_UDP_STARTED, OPERATIONS};
 use crate::core::participant::SpecContext;
 use crate::core::spec::{Evidence, FileSource, FileSpec, ParticipantSpec};
@@ -58,6 +58,7 @@ pub(super) fn spec(cx: &SpecContext<'_>) -> Result<ParticipantSpec, String> {
         ])?),
         args: Some(parse_all(&["-c", "C:\\ProgramData\\Datadog\\datadog.yaml", "run"])?),
         files,
+        aliases: BTreeMap::from([(DATADOG_YAML, DATADOG_YAML_WINDOWS_PATH)]),
         ready: BTreeMap::from([("dogstatsd_udp".to_string(), ready)]),
         processes: Some(vec![
             datadog_agent::supervised_process("adp", "data-plane", "adp.log")?,

@@ -563,6 +563,7 @@ mod tests {
     use agent_data_plane_config::shared::V3SeriesMode;
     use agent_data_plane_config::Provenance;
     use agent_data_plane_config::SalukiConfiguration;
+    use datadog_agent_config::classifier::Pipeline;
     use datadog_agent_config::{apply_datadog_env_vars, DatadogConfiguration};
     use futures::StreamExt as _;
     use saluki_config::dynamic::{ConfigSetting, ConfigUpdate, Provenance as StreamProvenance};
@@ -1555,16 +1556,16 @@ mod tests {
         // update the typed path rejected must not appear in them. `check_compatibility` is the reader
         // that shows it: it classifies keys the typed model does not carry.
         let (system, agent_tx) = connected_system(json!({})).await;
-        let all_pipelines = HashSet::new();
+        let otlp_pipeline = HashSet::from([Pipeline::Otlp]);
         system
-            .check_compatibility(&all_pipelines)
+            .check_compatibility(&otlp_pipeline)
             .expect("nothing unsupported is set yet");
 
         // The worker count fails translation, so the whole snapshot is rejected and the unsupported
         // key it also carries never reaches the sources.
         agent_tx
             .send(ConfigUpdate::snapshot([
-                ConfigSetting::explicit("heroku_dyno", json!(true)),
+                ConfigSetting::explicit("otlp_config.receiver.protocols.http.tls.min_version", json!("1.3")),
                 ConfigSetting::explicit("dogstatsd_workers_count", json!(-1)),
             ]))
             .await
@@ -1581,13 +1582,13 @@ mod tests {
         })
         .await;
         system
-            .check_compatibility(&all_pipelines)
+            .check_compatibility(&otlp_pipeline)
             .expect("a rejected update does not reach the sources");
 
         agent_tx
             .send(ConfigUpdate::Partial(ConfigSetting::explicit(
-                "heroku_dyno",
-                json!(true),
+                "otlp_config.receiver.protocols.http.tls.min_version",
+                json!("1.3"),
             )))
             .await
             .unwrap();
@@ -1603,7 +1604,7 @@ mod tests {
         })
         .await;
         system
-            .check_compatibility(&all_pipelines)
+            .check_compatibility(&otlp_pipeline)
             .expect_err("an accepted update reaches the sources");
     }
 

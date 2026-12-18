@@ -405,7 +405,7 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
     },
     ClassifierEntry {
         yaml_path: "heroku_dyno",
-        support_level: SupportLevel::Incompatible(Severity::High),
+        support_level: SupportLevel::Incompatible(Severity::Low),
         pipeline_affinity: PipelineAffinity::CrossCutting,
         default: DefaultValue::Json("false"),
         presence_matters: false,
