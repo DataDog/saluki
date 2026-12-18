@@ -355,6 +355,20 @@ fn eks_probe() -> ResourceMetrics {
     )
 }
 
+/// The probe `map.ecs_cluster`, which the default profile holds: a resource whose `aws.ecs.cluster.arn` is the cluster
+/// ARN `arn:aws:ecs:us-east-1:123456789012:cluster/prod`. Both receivers give the cluster name on
+/// `ecs_cluster_name:prod` and the ARN on `cluster_arn:arn:aws:ecs:us-east-1:123456789012:cluster/prod`.
+fn ecs_cluster_probe() -> ResourceMetrics {
+    probe(
+        &name("map", "ecs_cluster"),
+        vec![kv(
+            "aws.ecs.cluster.arn",
+            string("arn:aws:ecs:us-east-1:123456789012:cluster/prod"),
+        )],
+        vec![],
+    )
+}
+
 /// The probes `map.device_series` and `map.device_sketch`, which the default profile holds: a gauge and a delta
 /// histogram whose data point has the attribute `device` of `eth0`. Both receivers move the tag `device:eth0` of the
 /// gauge to a `device` resource of its series. The comparison does not read that resource, so the series has no
@@ -378,11 +392,13 @@ fn device_probes() -> Vec<ResourceMetrics> {
     ]
 }
 
-/// One request for `core_resource_attributes_fixture`: the mapping probes, `image_tags`, `eks` and the device probes.
+/// One request for `core_resource_attributes_fixture`: the mapping probes, `image_tags`, `eks`, `ecs_cluster` and the
+/// device probes.
 pub fn core_resource_attributes_fixture() -> Vec<u8> {
     let mut resources = mapping_probes();
     resources.push(image_tags_probe());
     resources.push(eks_probe());
+    resources.push(ecs_cluster_probe());
     resources.extend(device_probes());
     request(resources)
 }
