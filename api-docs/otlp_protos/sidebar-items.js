@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["google","opentelemetry"]};
+window.SIDEBAR_ITEMS = {"fn":["decode_utf8_lossy"],"mod":["google","opentelemetry"]};
