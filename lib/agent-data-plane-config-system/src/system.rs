@@ -560,6 +560,7 @@ mod tests {
     use std::time::Duration;
 
     use agent_data_plane_config::domains::dogstatsd::{MetricFilter, MetricPrefixRule, OriginTagCardinality};
+    use agent_data_plane_config::domains::traces::ApmFeature;
     use agent_data_plane_config::shared::V3SeriesMode;
     use agent_data_plane_config::Provenance;
     use agent_data_plane_config::SalukiConfiguration;
@@ -581,6 +582,9 @@ mod tests {
     /// the base rather than in a streamed snapshot keeps it in place across the snapshot replacements
     /// these tests exercise.
     const TEST_API_KEY: &str = "test-api-key";
+
+    /// APM feature that marks OTLP spans top-level by span kind.
+    const TOP_LEVEL_FEATURE: &str = "enable_otlp_compute_top_level_by_span_kind";
 
     /// Builds a standalone system whose authority is the local sources.
     ///
@@ -980,6 +984,109 @@ mod tests {
         let system = standalone_system(json!({ "data_plane": { "standalone_mode": true } })).expect("system builds");
 
         assert!(system.config().control.standalone_mode);
+    }
+
+    /// The OTLP marking of top-level spans by span kind follows the APM feature only when its own key is unset. The
+    /// feature ID matches exactly, and an explicit `false` overrides the feature.
+    #[test]
+    fn otlp_top_level_by_span_kind_falls_back_to_the_apm_feature() {
+        let cases = [
+            ("neither", json!({}), false),
+            (
+                "the feature",
+                json!({ "apm_config": { "features": [TOP_LEVEL_FEATURE] } }),
+                true,
+            ),
+            (
+                "an explicit true",
+                json!({ "otlp_config": { "traces": { "enable_otlp_compute_top_level_by_span_kind": true } } }),
+                true,
+            ),
+            (
+                "an explicit false with the feature",
+                json!({
+                    "apm_config": { "features": [TOP_LEVEL_FEATURE] },
+                    "otlp_config": { "traces": { "enable_otlp_compute_top_level_by_span_kind": false } }
+                }),
+                false,
+            ),
+            (
+                "the feature in the wrong case",
+                json!({ "apm_config": { "features": ["Enable_OTLP_Compute_Top_Level_By_Span_Kind"] } }),
+                false,
+            ),
+        ];
+        for (name, file, expected) in cases {
+            let config =
+                translate_strict(&SourceTree::all_explicit(file)).unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(
+                config.domains.otlp.traces.enable_compute_top_level_by_span_kind, expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn otlp_top_level_by_span_kind_reads_the_apm_feature_from_the_environment() {
+        let system = standalone_system_with_env(
+            json!({}),
+            &[("DD_APM_FEATURES", "sqllexer,enable_otlp_compute_top_level_by_span_kind")],
+        )
+        .expect("system builds");
+        let config = system.config();
+
+        assert_eq!(
+            config.domains.traces.features,
+            [ApmFeature::Sqllexer, ApmFeature::EnableOtlpComputeTopLevelBySpanKind]
+        );
+        // The typed feature serializes back to the ID it was read from.
+        assert_eq!(
+            serde_json::to_value(&config.domains.traces.features).unwrap(),
+            json!(["sqllexer", TOP_LEVEL_FEATURE])
+        );
+        assert!(config.domains.otlp.traces.enable_compute_top_level_by_span_kind);
+    }
+
+    /// The fallback reads the feature list of the authoritative snapshot. A streamed list replaces the local one, and a
+    /// local explicit key still overrides the streamed feature.
+    #[tokio::test]
+    async fn connected_otlp_top_level_by_span_kind_falls_back_to_the_streamed_apm_feature() {
+        let cases = [
+            ("the streamed feature", json!({}), json!([TOP_LEVEL_FEATURE]), true),
+            (
+                "a local feature replaced by the streamed list",
+                json!({ "apm_config": { "features": [TOP_LEVEL_FEATURE] } }),
+                json!(["sqllexer"]),
+                false,
+            ),
+            (
+                "the streamed feature with a local explicit false",
+                json!({ "otlp_config": { "traces": { "enable_otlp_compute_top_level_by_span_kind": false } } }),
+                json!([TOP_LEVEL_FEATURE]),
+                false,
+            ),
+        ];
+        for (name, mut base, streamed_features, expected) in cases {
+            let (agent_tx, agent_rx) = mpsc::channel(1);
+            agent_tx
+                .send(ConfigUpdate::snapshot([ConfigSetting::explicit(
+                    "apm_config.features",
+                    streamed_features,
+                )]))
+                .await
+                .unwrap();
+            base["api_key"] = json!(TEST_API_KEY);
+
+            // The updates only include later updates. This test does not need them, so it never runs them.
+            let (system, _updates) = ConfigurationSystem::connected(agent_rx, SourceTree::all_explicit(base))
+                .await
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let config = system.config();
+            assert_eq!(
+                config.domains.otlp.traces.enable_compute_top_level_by_span_kind, expected,
+                "{name}"
+            );
+        }
     }
 
     #[tokio::test]

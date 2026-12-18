@@ -33,6 +33,13 @@ participants:
       millstone.yaml: {from: millstone.yaml, template: true}
     connect: {comparison_target: adp.otlp_grpc, baseline_target: agent.agent_otlp_grpc}
 procedure:
+  # ADP takes the marking of top-level spans by span kind from the feature, because the case doesn't set its key.
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.otlp.traces.enable_compute_top_level_by_span_kind
+    value: true
+    timeout: 60s
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   # Both intakes hold everything: the spans once their side has sent none for a while, and the statistics once the last
