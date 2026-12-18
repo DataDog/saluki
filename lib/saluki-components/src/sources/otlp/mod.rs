@@ -1473,7 +1473,9 @@ mod tests {
                 "{error:#}"
             );
             assert!(
-                error.to_string().starts_with("The request body is not valid OTLP JSON: "),
+                error
+                    .to_string()
+                    .starts_with("The request body is not valid OTLP JSON: "),
                 "{error:#}"
             );
         }

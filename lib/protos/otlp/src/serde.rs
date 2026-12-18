@@ -2,7 +2,7 @@
 //!
 //! OTLP JSON is the protobuf JSON mapping, with trace and span identifiers in hex. The build script derives serde on
 //! every message and `oneof`, and points the fields at the helpers here. For a message with a `oneof`, it derives only
-//! `Serialize`, and writes the `Deserialize` through [`OneofMessage`]. Only the generated code calls the helpers, so
+//! `Serialize`, and writes the `Deserialize` through `OneofMessage`. Only the generated code calls the helpers, so
 //! they are private to the crate. Decoding follows what the OpenTelemetry Collector's `pdata` accepts:
 //!
 //! - A field takes its JSON name or its proto name. Unknown fields are ignored.
