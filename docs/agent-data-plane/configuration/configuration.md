@@ -923,6 +923,9 @@ sends logs to the matching logs intake host; with any other `dd_url`, it sends l
 Only the logs ADP handles itself are affected: native OTLP logs, when it doesn't relay them to the
 core Agent, and check logs.
 
+As in the trace-agent, `dd_url` doesn't apply to traces and APM stats. Without a traces intake
+setting, such as `apm_config.apm_dd_url`, they go to `https://trace.agent.<site>`.
+
 ### `dogstatsd_mapper_cache_size`
 
 ADP and the core agent both cache mapper results to skip regex evaluation on repeat
