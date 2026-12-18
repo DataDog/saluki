@@ -5,4 +5,9 @@ features:
     ``multi_region_failover.failover_apm`` are both ``true``, ADP sends traces and APM stats to the primary trace intake
     and to the failover region, with ``multi_region_failover.api_key``. The failover region needs the API key and one
     of ``multi_region_failover.dd_url`` or ``multi_region_failover.site``. With only the site, ADP sends to
-    ``https://trace.agent.mrf.<site>``.
+    ``https://trace.agent.mrf.<site>``. In connected mode, ADP follows changes to
+    ``multi_region_failover.failover_apm`` while it runs, including Remote Config failover decisions, and goes back to
+    the configured value when Remote Config withdraws a decision. For this, when the failover region is configured,
+    connected mode builds the failover traces forwarder at startup even if ``multi_region_failover.failover_apm`` is
+    ``false``. This forwarder adds to the memory bounds that ADP declares, which matters with ``memory_mode: strict``.
+    In standalone mode, ADP reads ``multi_region_failover.failover_apm`` only at startup.

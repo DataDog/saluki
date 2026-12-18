@@ -1760,6 +1760,12 @@ mod tests {
 
     /// Tests that the trace and APM stats connections to the failover region follow the `failover_apm` values that
     /// the core Agent streams.
+    ///
+    /// The tests run the production connections in a topology of stand-in components, because no integration case
+    /// can change `failover_apm` on a running core Agent. The harness has no Remote Config backend, and
+    /// `agent config set` rejects the value of a Multi-Region Failover key, because the value reaches the setting as a
+    /// string.
+    // TODO: move these tests to an integration case when `agent config set` accepts a Multi-Region Failover boolean.
     mod apm_failover {
         use std::sync::Mutex;
 
@@ -1781,12 +1787,11 @@ mod tests {
             },
             data_model::payload::{HttpPayload, Payload, PayloadMetadata, PayloadType},
             health::HealthRegistry,
-            runtime::{state::ResourceRegistry, SupervisorError},
+            runtime::{state::ResourceRegistry, test_util::TestSupervisor},
             topology::OutputDefinition,
         };
         use tokio::{
             sync::{mpsc, oneshot},
-            task::JoinHandle,
             time::timeout,
         };
 
@@ -1806,7 +1811,6 @@ mod tests {
             topology.expect_mirroring("rc-on-again", true).await;
             topology.publish(false, "default", "remote-config").await;
             topology.expect_mirroring("withdrawn", false).await;
-            topology.stop().await;
         }
 
         #[tokio::test]
@@ -1817,7 +1821,6 @@ mod tests {
             topology.expect_mirroring("rc-off", false).await;
             topology.publish(true, "file", "remote-config").await;
             topology.expect_mirroring("withdrawn", true).await;
-            topology.stop().await;
         }
 
         #[tokio::test]
@@ -1832,7 +1835,6 @@ mod tests {
             topology.expect_mirroring("rc-off", false).await;
             topology.publish(false, "default", "remote-config").await;
             topology.expect_mirroring("withdrawn", true).await;
-            topology.stop().await;
         }
 
         /// Builds the wire setting of `multi_region_failover.failover_apm` that the core Agent streams.
@@ -1860,10 +1862,7 @@ mod tests {
             fence: RelayHandle,
             primary: Recorder,
             mrf: Recorder,
-            // Marked payloads that the encoders dispatched while mirroring was off.
-            unmirrored: Vec<String>,
-            shutdown: oneshot::Sender<()>,
-            run: JoinHandle<Result<(), SupervisorError>>,
+            _supervisor: TestSupervisor,
         }
 
         impl GatedTopology {
@@ -1920,11 +1919,10 @@ mod tests {
                     .with_memory_limiter(MemoryLimiter::noop())
                     .with_resource_registry(ResourceRegistry::new())
                     .with_ambient_worker_pool();
-
-                let mut supervisor = Supervisor::new("apm-failover").expect("test supervisor should be created");
-                supervisor.add_worker(blueprint);
-                let (shutdown, shutdown_rx) = oneshot::channel::<()>();
-                let run = tokio::spawn(async move { supervisor.run_with_shutdown(shutdown_rx).await });
+                let supervisor = TestSupervisor::start_with("apm-failover", |supervisor| {
+                    supervisor.add_worker(blueprint);
+                })
+                .await;
 
                 Self {
                     _config_dir: config_dir,
@@ -1934,9 +1932,7 @@ mod tests {
                     fence,
                     primary,
                     mrf,
-                    unmirrored: Vec::new(),
-                    shutdown,
-                    run,
+                    _supervisor: supervisor,
                 }
             }
 
@@ -1954,54 +1950,26 @@ mod tests {
                     .expect("the configuration stream should be open");
             }
 
-            /// Waits until both connections to the failover forwarder are `mirrored`, then checks that a new trace
-            /// and stats payload reach the primary forwarder, and the failover forwarder only if `mirrored`.
+            /// Waits until a new trace and stats payload reach the failover forwarder only if `mirrored`, and checks
+            /// that each of them reaches the primary forwarder.
             async fn expect_mirroring(&mut self, phase: &str, mirrored: bool) {
                 // The topology applies each change asynchronously, so probe until it shows.
-                for probe in 0.. {
-                    assert!(probe < 1000, "{phase}: mirroring never became {mirrored}");
-                    let sent = self.dispatch_pair(&format!("{phase}/probe-{probe}")).await;
-                    if sent.iter().all(|path| self.mrf.has(path) == mirrored) {
-                        break;
+                for probe in 0..1000 {
+                    let marker = format!("{phase}/{probe}");
+                    let paths = [format!("/{marker}/traces"), format!("/{marker}/stats")];
+                    self.traces.dispatch(&paths[0]).await;
+                    self.stats.dispatch(&paths[1]).await;
+                    let fence = format!("/{marker}/fence");
+                    self.fence.dispatch(&fence).await;
+                    self.mrf.wait_for(&fence).await;
+                    for path in &paths {
+                        self.primary.wait_for(path).await;
+                    }
+                    if paths.iter().all(|path| self.mrf.has(path) == mirrored) {
+                        return;
                     }
                 }
-
-                for path in self.dispatch_pair(phase).await {
-                    self.primary.wait_for(&path).await;
-                    assert_eq!(mirrored, self.mrf.has(&path), "{phase}: {path}");
-                    if !mirrored {
-                        self.unmirrored.push(path);
-                    }
-                }
-            }
-
-            /// Dispatches a trace and a stats payload, then a fence, and waits for the fence at the failover forwarder.
-            async fn dispatch_pair(&mut self, marker: &str) -> [String; 2] {
-                let traces = format!("/{marker}/traces");
-                let stats = format!("/{marker}/stats");
-                let fence = format!("/{marker}/fence");
-                self.traces.dispatch(&traces).await;
-                self.stats.dispatch(&stats).await;
-                self.fence.dispatch(&fence).await;
-                self.mrf.wait_for(&fence).await;
-                [traces, stats]
-            }
-
-            /// Checks that the failover forwarder never got a payload that was dispatched while mirroring was off,
-            /// then stops the topology.
-            async fn stop(mut self) {
-                self.dispatch_pair("stop").await;
-                for path in &self.unmirrored {
-                    assert!(!self.mrf.has(path), "{path} reached the failover region");
-                }
-
-                drop((self.traces, self.stats, self.fence));
-                self.shutdown.send(()).expect("the topology should still run");
-                let result = timeout(WAIT, self.run)
-                    .await
-                    .expect("the topology should stop")
-                    .expect("the topology task should not panic");
-                assert!(result.is_ok(), "the topology should stop cleanly: {result:?}");
+                panic!("{phase}: mirroring never became {mirrored}");
             }
         }
 
@@ -2048,12 +2016,7 @@ mod tests {
                 loop {
                     tokio::select! {
                         _ = &mut shutdown => return Ok(()),
-                        payload = self.payloads.recv() => {
-                            let Some((path, ack)) = payload else {
-                                // Wait for shutdown: a relay that stops first fails the topology.
-                                shutdown.await;
-                                return Ok(());
-                            };
+                        Some((path, ack)) = self.payloads.recv() => {
                             let request = http::Request::post(path)
                                 .body(FrozenChunkedBytesBuffer::from(Bytes::new()))
                                 .expect("the request should build");

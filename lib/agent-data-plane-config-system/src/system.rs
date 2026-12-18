@@ -86,8 +86,6 @@ pub struct ConfigurationSystem {
     // Retained for by-key readers that need source values and provenance. The update task holds the write lock
     // until it has also published the typed configuration. Loading each separately can still return different versions.
     sources: Arc<RwLock<Arc<SourceTree>>>,
-    // `true` when nothing publishes updates, so that every live view is fixed.
-    fixed: bool,
 }
 
 impl ConfigurationSystem {
@@ -141,25 +139,16 @@ impl ConfigurationSystem {
             })),
         };
 
-        Ok((
-            Self {
-                current,
-                sources,
-                fixed: false,
-            },
-            updates,
-        ))
+        Ok((Self { current, sources }, updates))
     }
 
     /// Installs a static configuration without an update task.
     ///
     /// Live views are fixed because nothing publishes an update.
     pub(crate) fn standalone(config: SalukiConfiguration, sources: SourceTree) -> Self {
-        let (_, current) = live::channel(config);
         Self {
-            current,
+            current: LiveSource::fixed(config),
             sources: Arc::new(RwLock::new(Arc::new(sources))),
-            fixed: true,
         }
     }
 
@@ -172,9 +161,6 @@ impl ConfigurationSystem {
     where
         T: Clone + PartialEq + 'static,
     {
-        if self.fixed {
-            return Live::new_fixed(project(&self.config()).clone());
-        }
         self.current.live(project)
     }
 
@@ -2160,8 +2146,12 @@ mod tests {
         let multi_region_failover = system.live(|c| &c.domains.multi_region_failover);
         assert_eq!(&*multi_region_failover, &config.domains.multi_region_failover);
 
-        // Nothing publishes an update, so each view is fixed.
+        // Nothing publishes an update, so each view is fixed, also through the handle.
         assert!(debug_log.is_fixed() && prefix_filter.is_fixed() && multi_region_failover.is_fixed());
+        assert!(system
+            .current_handle()
+            .live(|c| &c.domains.multi_region_failover)
+            .is_fixed());
     }
 
     #[test]
