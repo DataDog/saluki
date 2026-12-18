@@ -90,6 +90,7 @@ tikv-jemallocator = { workspace = true, features = ["background_threads", "stats
 [dev-dependencies]
 # Build-script-only dependency: regenerates the configuration documentation during test builds.
 datadog-agent-config-docs = { workspace = true }
+datadog-agent-runtime = { workspace = true, features = ["taskdump", "test-util"] }
 derive-where = { workspace = true }
 rcgen = { workspace = true, features = ["crypto", "pem"] }
 saluki-common = { workspace = true, features = ["test-util"] }

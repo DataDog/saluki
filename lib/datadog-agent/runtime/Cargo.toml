@@ -7,6 +7,8 @@ repository = { workspace = true }
 
 [features]
 default = []
+# Test helpers, such as a resolved environment provider with a fixed value.
+test-util = []
 # Collects a Tokio task dump into flares on targets where Tokio supports task dumps, and does nothing elsewhere. Those
 # targets also require `--cfg tokio_unstable`.
 #

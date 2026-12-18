@@ -133,6 +133,10 @@ impl RemoteAgentClient {
 
     /// Gets the detected hostname from the Agent.
     ///
+    /// Only for an Agent that doesn't serve [`get_resolved_environment`](Self::get_resolved_environment), which also
+    /// returns the hostname. This exists only for the development skew between saluki `main` and the pinned Agent
+    /// nightly, and can be removed once the pinned Agent serves `GetResolvedEnvironment`.
+    ///
     /// # Errors
     ///
     /// If there is an error querying the Agent API, an error will be returned.

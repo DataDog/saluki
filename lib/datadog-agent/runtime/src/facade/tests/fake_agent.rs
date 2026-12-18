@@ -30,6 +30,10 @@ use tonic_prost::{prost::Message, ProstCodec};
 
 pub const FAKE_AGENT_HOSTNAME: &str = "fake-agent-host";
 
+/// The hostname that `GetHostname` returns. It differs from [`FAKE_AGENT_HOSTNAME`], so that tests can tell which RPC
+/// the hostname came from.
+pub const FAKE_AGENT_GET_HOSTNAME_HOSTNAME: &str = "fake-agent-get-hostname-host";
+
 type Registrations = Arc<Mutex<Vec<RegisterRemoteAgentRequest>>>;
 
 pub struct FakeAgent {
@@ -41,6 +45,15 @@ pub struct FakeAgent {
 impl FakeAgent {
     /// Starts serving on a task of the current runtime. The default cryptography provider must already be installed.
     pub async fn start() -> Self {
+        Self::start_with(true).await
+    }
+
+    /// Starts serving like an older Datadog Agent, which answers `GetResolvedEnvironment` with `Unimplemented`.
+    pub async fn start_without_resolved_environment() -> Self {
+        Self::start_with(false).await
+    }
+
+    async fn start_with(serves_resolved_environment: bool) -> Self {
         let ipc_dir = tempfile::tempdir().expect("IPC directory should be created");
         let cert = SelfSignedCert::localhost();
         let cert_path = ipc_dir.path().join("ipc_cert.pem");
@@ -63,6 +76,7 @@ impl FakeAgent {
             listener,
             TlsAcceptor::from(Arc::new(tls_config)),
             Arc::clone(&registrations),
+            serves_resolved_environment,
         ));
 
         let auth = IpcAuthConfiguration::new(auth_token_path, cert_path);
@@ -85,7 +99,9 @@ impl FakeAgent {
     }
 }
 
-async fn serve(listener: TcpListener, acceptor: TlsAcceptor, registrations: Registrations) {
+async fn serve(
+    listener: TcpListener, acceptor: TlsAcceptor, registrations: Registrations, serves_resolved_environment: bool,
+) {
     loop {
         let (stream, _) = listener.accept().await.expect("fake Agent should accept connections");
         let acceptor = acceptor.clone();
@@ -96,7 +112,7 @@ async fn serve(listener: TcpListener, acceptor: TlsAcceptor, registrations: Regi
             };
             let handler = service_fn(move |request| {
                 let registrations = Arc::clone(&registrations);
-                async move { Ok::<_, Infallible>(handle(request, registrations).await) }
+                async move { Ok::<_, Infallible>(handle(request, registrations, serves_resolved_environment).await) }
             });
             let _ = http2::Builder::new(TokioExecutor::new())
                 .serve_connection(TokioIo::new(stream), handler)
@@ -105,17 +121,19 @@ async fn serve(listener: TcpListener, acceptor: TlsAcceptor, registrations: Regi
     }
 }
 
-async fn handle(request: Request<Incoming>, registrations: Registrations) -> Response<Body> {
+async fn handle(
+    request: Request<Incoming>, registrations: Registrations, serves_resolved_environment: bool,
+) -> Response<Body> {
     match request.uri().path() {
         // `RemoteAgentClient::connect` checks each new connection with this call.
         "/datadog.api.v1.AgentSecure/TaggerFetchEntity" => unary(request, |()| ()).await,
         "/datadog.api.v1.Agent/GetHostname" => {
             unary(request, |()| HostnameReply {
-                hostname: FAKE_AGENT_HOSTNAME.to_string(),
+                hostname: FAKE_AGENT_GET_HOSTNAME_HOSTNAME.to_string(),
             })
             .await
         }
-        "/datadog.api.v1.AgentSecure/GetResolvedEnvironment" => {
+        "/datadog.api.v1.AgentSecure/GetResolvedEnvironment" if serves_resolved_environment => {
             unary(request, |()| ResolvedEnvironment {
                 host: Some(HostEnvironment {
                     hostname: Some(FAKE_AGENT_HOSTNAME.to_string()),

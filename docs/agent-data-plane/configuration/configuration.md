@@ -724,8 +724,10 @@ trace-agent fails to start.
 
 ### `apm_config.enable_container_tags_buffer`
 
-The buffer is active only in Kubernetes, including EKS Fargate. ADP detects Kubernetes from the
-`KUBERNETES_SERVICE_PORT` or `KUBERNETES` environment variable. The buffer looks up high
+The buffer is active only in Kubernetes, including EKS Fargate. Under the Datadog Agent, ADP
+uses the Agent's detection of Kubernetes and EKS Fargate. In standalone mode, ADP detects
+Kubernetes from the `KUBERNETES_SERVICE_PORT` or `KUBERNETES` environment variable, and EKS
+Fargate from the `eks_fargate` setting. The buffer looks up high
 cardinality container tags, and a container with a `kube_` tag is complete. It retries each
 second, and releases pending items on the first tick after their 12-second wait. A timed-out
 container stays denied for two minutes after the last lookup. Pending items use at most 10% of

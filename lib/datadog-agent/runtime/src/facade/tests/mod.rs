@@ -24,7 +24,7 @@ use crate::{
 };
 
 mod fake_agent;
-use self::fake_agent::{FakeAgent, FAKE_AGENT_HOSTNAME};
+use self::fake_agent::{FakeAgent, FAKE_AGENT_GET_HOSTNAME_HOSTNAME, FAKE_AGENT_HOSTNAME};
 
 const APP_DETAILS: AppDetails = saluki_metadata::declare_app_details!(
     full_name = "Facade Test Agent",
@@ -421,6 +421,29 @@ async fn connected_registers_and_runs_the_agent_workers_until_shutdown() {
     }
 
     running.shutdown().await.unwrap();
+}
+
+// The fallback for an Agent without `GetResolvedEnvironment` exists only for the development skew between saluki
+// `main` and the pinned Agent nightly. Remove this test with it.
+#[tokio::test]
+async fn connected_falls_back_to_get_hostname_when_the_agent_lacks_the_resolved_environment() {
+    let mut bootstrap_guard = lock_bootstrap().await;
+    let fake_agent = FakeAgent::start_without_resolved_environment().await;
+    let agent = start(&mut bootstrap_guard, TestConfig::connected(&fake_agent))
+        .await
+        .unwrap();
+
+    let agent = agent.initialize().await.unwrap();
+    let resolved_environment = agent
+        .env_provider()
+        .resolved_environment()
+        .expect("connected mode should have a resolved environment provider");
+    assert!(resolved_environment.is_unsupported());
+    assert!(resolved_environment.current().is_none());
+    assert_eq!(
+        agent.env_provider().host().get_hostname().await.unwrap(),
+        FAKE_AGENT_GET_HOSTNAME_HOSTNAME
+    );
 }
 
 #[tokio::test]

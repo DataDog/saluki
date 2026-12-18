@@ -17,13 +17,15 @@ use saluki_env::{
     host::providers::{BoxedHostProvider, FixedHostProvider},
     EnvironmentProvider,
 };
-use saluki_error::GenericError;
-use tracing::warn;
+use saluki_error::{generic_error, GenericError};
+use tracing::{debug, warn};
 
 use crate::facade::AuthoritativeConfiguration;
 
 mod autodiscovery;
 pub use self::autodiscovery::RemoteAgentAutodiscoveryProvider;
+
+mod fallback;
 
 mod host;
 pub use self::host::RemoteAgentHostProvider;
@@ -39,6 +41,30 @@ pub use self::workload::RemoteAgentWorkloadProvider;
 const DEFAULT_STRING_INTERNER_SIZE_BYTES: NonZeroUsize = NonZeroUsize::new(512 * 1024).unwrap();
 const DEFAULT_CONTAINERD_CONNECTION_TIMEOUT: Duration = Duration::from_secs(1);
 const DEFAULT_CONTAINERD_QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The Datadog Agent's names for the platform features that a remote agent takes from it in connected mode.
+///
+/// A name that doesn't match what the Datadog Agent sends turns that feature off without an error, so these must match:
+/// https://github.com/DataDog/datadog-agent/blob/d92d1f35a782d230bb2fc9ddbb0ef03c71893cca/pkg/config/env/environment_container_features.go
+const AGENT_PLATFORM_FEATURES: [(&str, Feature); 3] = [
+    ("ecsfargate", Feature::EcsFargate),
+    ("ecsmanagedinstances", Feature::EcsManagedInstances),
+    ("kubernetes", Feature::Kubernetes),
+];
+
+fn agent_platform_feature_mask() -> Feature {
+    AGENT_PLATFORM_FEATURES
+        .iter()
+        .fold(Feature::none(), |mask, (_, feature)| mask | *feature)
+}
+
+/// Returns the platform features among the Datadog Agent's detected features.
+fn agent_platform_features(env: &ResolvedEnvironment) -> Feature {
+    AGENT_PLATFORM_FEATURES
+        .iter()
+        .filter(|(name, _)| env.has_feature(name))
+        .fold(Feature::none(), |features, (_, feature)| features | *feature)
+}
 
 pub(crate) fn root_provider_id() -> SubsystemIdentifier {
     SubsystemIdentifier::from_segments(["env_provider"])
@@ -139,17 +165,22 @@ impl RemoteAgentEnvironmentProvider {
     /// Creates a `RemoteAgentEnvironmentProvider` from the given configuration, along with the [`Supervisor`] that
     /// drives the provider's background work, if it has any.
     ///
-    /// In connected mode, the host, workload, and autodiscovery providers each open their own connection to the Datadog
-    /// Agent, and the supervisor drives them. The autodiscovery provider doesn't stream events from the Datadog Agent
-    /// until something subscribes to it. In standalone mode, the provider reports the configured hostname (empty if
-    /// none is configured), everything else is a no-op, and no supervisor is returned.
+    /// In connected mode, the hostname and the platform features (ECS Fargate, ECS Managed Instances, and Kubernetes)
+    /// come from `resolved_environment`, which holds the environment values that the Datadog Agent resolved. The
+    /// platform features are read once, here: if the first fetch of the resolved environment failed, they're detected
+    /// locally instead, and a later fetch doesn't change them. The
+    /// workload and autodiscovery providers each open their own connection to the Datadog Agent, and the supervisor
+    /// drives them. The autodiscovery provider doesn't stream events from the Datadog Agent until something subscribes
+    /// to it.
     ///
-    /// `resolved_environment` holds the environment values that the Datadog Agent resolved, and is `None` in standalone
-    /// mode.
+    /// In standalone mode, `resolved_environment` is unused. The provider reports the configured hostname (empty if
+    /// none is configured), detects the platform features from environment variables, everything else is a no-op, and
+    /// no supervisor is returned.
     ///
     /// # Errors
     ///
-    /// If any of the underlying providers can't be created, an error is returned.
+    /// If any of the underlying providers can't be created, or `resolved_environment` is `None` in connected mode, an
+    /// error is returned.
     pub async fn from_authoritative<C>(
         config: &C, resolved_environment: Option<ResolvedEnvironmentProvider>, component_registry: &ComponentRegistry,
         health_registry: &HealthRegistry,
@@ -162,9 +193,16 @@ impl RemoteAgentEnvironmentProvider {
             Ok((env, None))
         } else {
             let client_config = config.client_configuration()?;
-            let (mut env, env_supervisor) =
-                Self::connected(&config.workload(), client_config, component_registry, health_registry).await?;
-            env.resolved_environment = resolved_environment;
+            let resolved_environment = resolved_environment
+                .ok_or_else(|| generic_error!("Connected mode requires the Datadog Agent's resolved environment."))?;
+            let (env, env_supervisor) = Self::connected(
+                &config.workload(),
+                client_config,
+                resolved_environment,
+                component_registry,
+                health_registry,
+            )
+            .await?;
             Ok((env, Some(env_supervisor)))
         }
     }
@@ -201,13 +239,31 @@ impl RemoteAgentEnvironmentProvider {
 
     async fn connected(
         settings: &WorkloadSettings, client_config: RemoteAgentClientConfiguration,
-        component_registry: &ComponentRegistry, health_registry: &HealthRegistry,
+        resolved_environment: ResolvedEnvironmentProvider, component_registry: &ComponentRegistry,
+        health_registry: &HealthRegistry,
     ) -> Result<(Self, Supervisor), GenericError> {
         let mut env_supervisor = Supervisor::new("env-provider")?;
 
-        let host_provider = RemoteAgentHostProvider::new(&client_config, component_registry).await?;
+        let host_provider = if resolved_environment.is_unsupported() {
+            fallback::host_provider(&client_config, component_registry).await?
+        } else {
+            BoxedHostProvider::from_provider(RemoteAgentHostProvider::new(
+                resolved_environment.clone(),
+                component_registry,
+            ))
+        };
 
-        let features = FeatureDetector::automatic(settings.containerd_socket_path.clone());
+        // The Datadog Agent is the authority for the platform features. The rest describe what this process can reach,
+        // such as the containerd socket and the host-mapped filesystems, so they're detected locally.
+        let mut features = FeatureDetector::automatic(settings.containerd_socket_path.clone());
+        match resolved_environment.current() {
+            Some(env) => {
+                features = features.with_features_from(agent_platform_feature_mask(), agent_platform_features(&env));
+            }
+            None => debug!(
+                "The Datadog Agent's resolved environment isn't available. Detecting the platform features locally."
+            ),
+        }
 
         let (workload_provider, workload_supervisor) =
             RemoteAgentWorkloadProvider::new(settings, &client_config, &features, component_registry, health_registry)
@@ -220,10 +276,10 @@ impl RemoteAgentEnvironmentProvider {
 
         let env = Self {
             client_config: Some(client_config),
-            host_provider: BoxedHostProvider::from_provider(host_provider),
+            host_provider,
             workload_provider: Some(workload_provider),
             autodiscovery_provider: Some(BoxedAutodiscoveryProvider::from_provider(autodiscovery_provider)),
-            resolved_environment: None,
+            resolved_environment: Some(resolved_environment),
             features,
             health_registry: health_registry.clone(),
         };
@@ -281,9 +337,64 @@ impl EnvironmentProvider for RemoteAgentEnvironmentProvider {
 
 #[cfg(test)]
 mod tests {
+    use datadog_protos::agent as proto;
     use saluki_env::HostProvider as _;
 
     use super::*;
+
+    fn resolved(hostname: Option<&str>, detected_features: &[&str]) -> ResolvedEnvironment {
+        ResolvedEnvironment::from(proto::ResolvedEnvironment {
+            host: Some(proto::HostEnvironment {
+                hostname: hostname.map(String::from),
+                hostname_provider: None,
+            }),
+            deployment: Some(proto::DeploymentEnvironment {
+                detected_features: detected_features.iter().map(|name| name.to_string()).collect(),
+                is_sidecar: None,
+            }),
+            ..Default::default()
+        })
+    }
+
+    async fn connected_hostname(env: Option<ResolvedEnvironment>) -> Result<String, GenericError> {
+        let provider = ResolvedEnvironmentProvider::fixed(env);
+        RemoteAgentHostProvider::new(provider, &ComponentRegistry::default())
+            .get_hostname()
+            .await
+    }
+
+    #[tokio::test]
+    async fn connected_reports_the_hostname_that_the_agent_resolved() {
+        let hostname = connected_hostname(Some(resolved(Some("agent-host"), &[]))).await;
+        assert_eq!(hostname.unwrap(), "agent-host");
+    }
+
+    #[tokio::test]
+    async fn connected_reports_the_empty_hostname_of_a_sidecar() {
+        let hostname = connected_hostname(Some(resolved(Some(""), &["ecsfargate"]))).await;
+        assert_eq!(hostname.unwrap(), "");
+    }
+
+    #[tokio::test]
+    async fn connected_without_a_resolved_hostname_fails() {
+        assert!(connected_hostname(None).await.is_err());
+        assert!(connected_hostname(Some(resolved(None, &[]))).await.is_err());
+    }
+
+    #[test]
+    fn platform_features_come_from_the_agent_feature_names() {
+        let env = resolved(Some("host"), &["containerd", "docker", "ecsfargate", "kubernetes"]);
+        assert_eq!(agent_platform_features(&env), Feature::EcsFargate | Feature::Kubernetes);
+
+        let env = resolved(Some("host"), &["ecsmanagedinstances"]);
+        assert_eq!(agent_platform_features(&env), Feature::EcsManagedInstances);
+
+        assert_eq!(agent_platform_features(&resolved(Some("host"), &[])), Feature::none());
+        assert_eq!(
+            agent_platform_feature_mask(),
+            Feature::EcsFargate | Feature::EcsManagedInstances | Feature::Kubernetes
+        );
+    }
 
     async fn standalone_hostname(hostname: Option<&str>) -> String {
         let settings = HostSettings {
