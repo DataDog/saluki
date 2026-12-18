@@ -919,10 +919,10 @@ For logs, set expectations under `logs`:
 
   Two sides that both add a field or a tag by mistake agree, so the comparison can't show it. Use the absences to check
   that a behavior doesn't add something. One record must still meet the rest of the entry, so an empty side fails.
-  `otlp-logs-k8s-origin` uses both.
 
-  When no record meets an entry, the failure lists up to three records that `select` chooses, and the fields and tags
-  that each one holds wrong. When records meet the entry but hold an absence, it lists up to three of them. Select a
+  When no record meets `select`, `fields` and `tags`, the failure lists up to three records that `select` chooses, and
+  the fields and tags that each one holds wrong. When records meet them but hold an absence, the failure lists up to
+  three of those records, with the forbidden fields and tags that each one holds. Select a
   record by the values of its identity fields, such as `fixture_id`. Put what the behavior under test adds in `fields`
   and `tags`.
 
