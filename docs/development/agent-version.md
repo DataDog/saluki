@@ -126,33 +126,53 @@ Discovery starts from an Agent version and derives every other location from it:
 | Artifact | Nightly | RC | Stable release |
 |---|---|---|---|
 | Linux image | `datadog/agent-dev:nightly-full-main-<sha8>-jmx` | `registry.datadoghq.com/agent:<version>-full` | Same as RC |
-| Windows image | The `ltsc2022` child of the floating `datadog/agent-dev:nightly-py3-jmx-win-servercore` | The `ltsc2022` child of `registry.datadoghq.com/agent:<version>-servercore-ltsc2022-jmx` | Same as RC |
+| Windows image | The `ltsc2022` child of `datadog/agent-dev:nightly-main-<sha8>-<pipeline>-py3-jmx-win-servercore` | The `ltsc2022` child of `registry.datadoghq.com/agent:<version>-servercore-ltsc2022-jmx` | Same as RC |
 | macOS DMGs | `s3.amazonaws.com/dd-agent-macostesting/nightly/` | `s3.amazonaws.com/dd-agent-macostesting/beta/` | `s3.amazonaws.com/dd-agent/` |
 | Debug packages | `apt.datad0g.com` | `apt.datad0g.com` | `apt.datadoghq.com` |
 
-For a nightly, the version comes from the Windows image's labels. For an RC or stable release, it comes from the
-Agent's Git tags. Discovery resolves each image tag to a digest and requires the image's version and revision labels
-to match. It then downloads each package and records its SHA-256. If an artifact isn't published yet, it skips that
+For a nightly, the version comes from the name of a published macOS DMG. For an RC or stable release, it comes from the
+Agent's Git tags. Discovery resolves each image tag to a digest and requires the image's version and revision labels to
+match. It then downloads each package and records its SHA-256. If an artifact isn't published yet, it skips that
 version, and a later run tries again.
 
 ### On `main`
 
-The **Update Agent Nightly** workflow (`.github/workflows/update-agent-nightly.yml`) looks for a newer Agent `main`
-nightly. It runs daily at 12:30 UTC and on manual dispatch. It resolves the floating Windows nightly image once, then
-requires the Linux nightly built from the same commit and pipeline, and all four packages. The candidate must have a
-higher pipeline ID than the current nightly and an Agent commit equal to or ahead of it.
+The **Update Agent Nightly** workflow (`.github/workflows/update-agent-nightly.yml`) looks for the newest complete
+Agent `main` nightly. It runs daily at 12:30 UTC and on manual dispatch. It keeps no state between runs:
+
+1. It finds the Agent minors to scan: the current nightly's minor, then each later one that has a
+   `<major>.<minor>.0-devel` tag in the Agent repository, which starts that minor on `main`. It follows the next
+   minor's tag, or the next major's `<major>.0.0-devel` tag, so the scan doesn't depend on how version strings sort.
+2. It lists the published nightly DMGs of each of those minors in `s3://dd-agent-macostesting/nightly/`, one prefix per
+   minor, such as `nightly/datadog-agent-7.88.`. The Agent publishes these DMGs only after the whole pipeline passes, so
+   every complete nightly has one. A listed DMG is only a candidate: discovery still checks every artifact.
+3. It keeps the candidates with a higher pipeline ID than the current nightly, and checks at most the newest 10, newest
+   pipeline first.
+4. For each candidate, it resolves the full Agent commit and the Windows image published for that pipeline. It
+   requires an Agent commit on `main`, equal to or ahead of the current one, the Linux nightly from the same commit and
+   pipeline, and all four packages. It proposes the first candidate that passes.
+
+A nightly whose packages are late is skipped, and a later run finds it once they're published, even if a newer nightly
+has run since. A scan usually makes two tag lookups and one listing request per minor, plus a few small requests per
+candidate; it downloads only the packages of the nightly it proposes. It covers at most six minors, and at most two
+listing pages per minor. It fails, rather than scans less, when Agent `main` is further ahead or a minor has more DMGs.
+
+The per-pipeline Windows tags start at upstream pipeline 160605523. Discovery can't find the Windows image of an older
+nightly, so it skips those.
 
 The workflow keeps one bot branch, `ci/update-agent-nightly`, and at most one open pull request. It refreshes that pull
-request only while the pull request holds nothing but the automated update. Each refresh is based on the current
-`main`, and it moves the bot branch only by fast-forward, so a push that arrives during a run makes the run fail rather
-than overwriting it. If the new Agent needs an ADP change, push it to the bot branch: the pull request then keeps its
-candidate, and the workflow proposes nothing newer until it merges or closes. After a pull request closes without
-merging, the next run restarts the bot branch from `main` and opens a new pull request. If `main`'s version file changes
-while a run is in progress, that run proposes nothing, and the next run discovers again.
+request only while the pull request holds nothing but the automated update. Each refresh is based on the current `main`,
+and it moves the bot branch only by fast-forward, so a push that arrives during a run makes the run fail rather than
+overwriting it. A refresh never replaces the pull request's nightly with one from an older pipeline. If the new Agent
+needs an ADP change, push it to the bot branch: the pull request then keeps its candidate, and the workflow proposes
+nothing newer until it merges or closes. After a pull request closes without merging, the next run restarts the bot
+branch from `main` and opens a new pull request. If `main`'s version file changes while a run is in progress, that run
+proposes nothing, and the next run discovers again.
 
-The Windows nightly is published under a floating tag, so a missed run can't find an older Windows build later. To
-bootstrap the file or recover a missed nightly, take the `ltsc2022` child digest from the upstream Windows build job's
-push log and pass it as the workflow's `windows_digest` input, or run the tool yourself:
+Discovery scans from the current nightly, so it needs a version file to start from. To bootstrap the file, or to use a
+nightly that the scan can't find, such as one from before the per-pipeline Windows tags, take the `ltsc2022` child
+digest from the upstream Windows build job's push log. Pass it as the workflow's `windows_digest` input, or run the tool
+yourself:
 
 ```shell
 python3 ci/tooling/update-agent-version/discover_agent_version.py nightly --output-dir /tmp/agent-version \
@@ -183,8 +203,8 @@ Discovery separates two outcomes:
   the top of the run names the artifact, what it found, and what it expected.
 
 Errors usually mean the Agent changed how it names or labels its artifacts. Fix the matching constant or pattern:
-`NIGHTLY_VERSION_RE` and the URL helpers in `ci/tooling/agent_version.py`, or the tag names at the top of
-`discover_agent_version.py`. The tests next to each file cover the formats they expect. A registry error is often
+`NIGHTLY_VERSION_RE` and the URL helpers in `ci/tooling/agent_version.py`, or the tag names and the DMG name parsing
+in `discover_agent_version.py`. The tests next to each file cover the formats they expect. A registry error is often
 transient: rerun the workflow before changing code.
 
 The workflows can't post to Slack themselves. To get a message for each scheduled run, subscribe a channel through
