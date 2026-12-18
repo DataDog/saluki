@@ -774,6 +774,9 @@ ADP recognizes these values:
 - `disable_otlp_container_tags_v2` keeps container-tag attributes on OTLP spans and uses
   `k8s.pod.uid` when `container.id` is absent or empty. It affects only the V2 receive path.
 - `disable_otel_scope_convention` stops emitting the `otel.scope.*` tags on OTLP spans.
+- `enable_otlp_compute_top_level_by_span_kind` marks top-level spans on OTLP traces by span
+  kind. ADP reads it only when `otlp_config.traces.enable_otlp_compute_top_level_by_span_kind`
+  isn't set.
 - `429`: with the experimental native trace intake
   (`data_plane.experimental.apm.native_trace_intake`), a payload that waits longer than
   `apm_config.decoder_timeout` for a free decoder is answered with `429 Too Many Requests`
@@ -1538,6 +1541,10 @@ By default, ADP parses DogStatsD packets with the same leniency as the core agen
 ### `dogstatsd_string_interner_size_bytes`
 
 Accepts a bare integer number of bytes or a human-readable byte-size string such as `12MiB`. When unset, ADP derives the byte budget from `dogstatsd_string_interner_size`.
+
+### `otlp_config.traces.enable_otlp_compute_top_level_by_span_kind`
+
+This key selects how ADP marks top-level spans on OTLP traces. With `true`, a root, `SERVER`, or `CONSUMER` span is top-level, and a `CLIENT` or `PRODUCER` span is measured. With `false`, a span is top-level when it is a root, when its parent isn't in the trace, or when its parent is in a different service. When the key isn't set, ADP uses `true` if `apm_config.features` contains `enable_otlp_compute_top_level_by_span_kind`, as the Agent's OTLP ingest does, and `false` otherwise. The marks change which spans have APM stats, and their stats groups. Restart ADP to apply a change.
 
 ### `apm_config.obfuscation.sql.dbms`
 

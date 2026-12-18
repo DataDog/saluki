@@ -1,0 +1,10 @@
+---
+upgrade:
+  - |
+    By default, Agent Data Plane now marks the top-level spans of OTLP traces as the Datadog Agent does: a span is
+    top-level when it is a root, when its parent isn't in the trace, or when its parent is in a different service.
+    Before, it marked spans by span kind, which made ``CLIENT`` and ``PRODUCER`` spans measured. This can change which
+    OTLP spans are top-level or measured, and so the APM stats groups of these traces. Agent Data Plane marks spans by
+    span kind when ``apm_config.features`` contains ``enable_otlp_compute_top_level_by_span_kind``, as the Agent does.
+    ``otlp_config.traces.enable_otlp_compute_top_level_by_span_kind``, when set, overrides the feature. To keep the
+    previous behavior, set this key to ``true``, or enable the feature, which also applies to the Agent's OTLP ingest.

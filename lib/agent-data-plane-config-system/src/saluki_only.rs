@@ -71,7 +71,7 @@ use agent_data_plane_config::defaults::{
     DEFAULT_STRING_INTERNER_SIZE_BYTES, MAX_STRING_INTERNER_SIZE_BYTES,
 };
 use agent_data_plane_config::domains::dogstatsd::{validate_metric_tag_value_allowlists, MetricTagValueAllowlistEntry};
-use agent_data_plane_config::domains::traces::{OttlErrorMode, OttlFilter, OttlTransform};
+use agent_data_plane_config::domains::traces::{ApmFeature, OttlErrorMode, OttlFilter, OttlTransform};
 use agent_data_plane_config::SalukiConfiguration;
 use bytesize::ByteSize;
 use saluki_config::DurationString;
@@ -469,6 +469,8 @@ pub struct OtlpConfigTraces {
     pub string_interner_size: NonZeroUsize,
     /// Compute top-level spans by span kind
     /// (`otlp_config.traces.enable_otlp_compute_top_level_by_span_kind`).
+    ///
+    /// When unset, the `enable_otlp_compute_top_level_by_span_kind` APM feature decides.
     pub enable_otlp_compute_top_level_by_span_kind: Option<bool>,
 }
 
@@ -572,8 +574,9 @@ impl From<OttlErrorModeSource> for OttlErrorMode {
 impl SalukiOnly {
     /// Copies each present Saluki-only value into its destination in `config`.
     ///
-    /// Absent values leave the field at its model default. The Datadog `drive` writes a disjoint set
-    /// of fields, so it does not matter whether `seed` runs before or after the drive.
+    /// Absent values leave the field at its model default, unless the Datadog configuration supplies a
+    /// fallback. The Datadog `drive` writes a disjoint set of fields, but `seed` reads the fallbacks
+    /// from them, so it must run after the drive.
     pub(crate) fn seed(&self, config: &mut SalukiConfiguration) {
         // control
         if let Some(v) = self.data_plane.standalone_mode {
@@ -660,6 +663,18 @@ impl SalukiOnly {
         }
 
         // domains.otlp
+        // An explicit key overrides the APM feature, including an explicit `false`.
+        let compute_top_level_by_span_kind = self
+            .otlp_config
+            .traces
+            .enable_otlp_compute_top_level_by_span_kind
+            .unwrap_or_else(|| {
+                config
+                    .domains
+                    .traces
+                    .features
+                    .contains(&ApmFeature::EnableOtlpComputeTopLevelBySpanKind)
+            });
         let otlp = &mut config.domains.otlp;
         if let Some(v) = self.otlp_allow_context_heap_allocs {
             otlp.contexts.allow_context_heap_allocs = v;
@@ -677,9 +692,7 @@ impl SalukiOnly {
             otlp.receiver.http.transport = v;
         }
         otlp.traces.string_interner_size = self.otlp_config.traces.string_interner_size;
-        if let Some(v) = self.otlp_config.traces.enable_otlp_compute_top_level_by_span_kind {
-            otlp.traces.enable_compute_top_level_by_span_kind = v;
-        }
+        otlp.traces.enable_compute_top_level_by_span_kind = compute_top_level_by_span_kind;
 
         // domains.traces
         let traces = &mut config.domains.traces;
@@ -1207,6 +1220,7 @@ mod tests {
 
         let otlp = &config.domains.otlp;
         assert_eq!(otlp.traces.string_interner_size, DEFAULT_STRING_INTERNER_SIZE_BYTES);
+        assert!(!otlp.traces.enable_compute_top_level_by_span_kind);
 
         assert_eq!(
             config.shared.metrics_encoding.flush_timeout,
