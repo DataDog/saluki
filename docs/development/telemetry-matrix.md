@@ -53,19 +53,23 @@ either kind.
 | Status | Meaning | Requires |
 |---|---|---|
 | `emitted` | ADP emits it under the Go name | |
-| `mapped` | ADP has an equivalent under another name | `adp_name` |
+| `mapped` | ADP has a similar series under another name. It is a separate metric, not the Go metric, and `adp_name` names it. | `adp_name` |
 | `planned` | ADP plans to emit it | `issue` |
 | `forwarded` | The trace-agent emits it while ADP only forwards the endpoint. ADP emits nothing. | |
 | `not_planned` | ADP could emit it, but no one plans to | `reason` |
 | `ignored` | A Go-only concept that ADP deliberately doesn't reproduce | `reason` |
 | `unknown` | Not investigated yet, or the answer depends on a decision in `issue` | |
 
+Use `emitted` only when the ADP series is the same metric. A series that differs in unit, scope, counting point or tags is
+a separate metric.
+
 ### Choose a status
 
 Pick the first line that fits:
 
 1. ADP emits the metric under the Go name: `emitted`.
-2. ADP emits an equivalent series under another name: `mapped`. Write that name in `adp_name`.
+2. ADP emits a similar series under another name: `mapped`. It is a separate metric. Write that name in `adp_name`, and
+   say in `notes` how it differs.
 3. The trace-agent still emits the metric, because ADP only forwards the endpoint: `forwarded`.
 4. The metric reports a Go-only concept, such as a feature flag that ADP doesn't have: `ignored`. Write the reason.
 5. Someone plans to emit it: `planned`. Link the issue. Don't use `planned` without one.

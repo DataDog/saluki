@@ -26,7 +26,8 @@
 #
 # Statuses:
 # - emitted:     ADP emits it under the Go name
-# - mapped:      ADP has an equivalent under another name, given in `adp_name`
+# - mapped:      ADP has a similar series under another name. It is a separate metric, not the Go metric, and
+#                `adp_name` names it.
 # - planned:     ADP plans to emit it. `issue` is required.
 # - forwarded:   the trace-agent emits it while ADP only forwards the endpoint. ADP emits nothing.
 # - not_planned: ADP could emit it, but no one plans to. `reason` is required.
@@ -78,7 +79,7 @@ trace_agent_metrics:
     description: "Time to process an OTLP gRPC request"
     applies_to: [otlp]
     status: unknown
-    issue: "#3983"
+    issue: "#3978"
 
   - name: "datadog.trace_agent.otlp.span_name_as_resource_name_enabled"
     family: otlp
@@ -103,7 +104,7 @@ trace_agent_metrics:
     status: planned
     adp_name: "component_events_received_total{message_type:otlp_spans}"
     issue: "#3978"
-    notes: "ADP counts these spans per client today in the internal series named in adp_name, not under the Go name."
+    notes: "ADP's registry counter is a separate metric and stays. The issue builds a Go-named series that counts like Go."
 
   - name: "datadog.trace_agent.otlp.traces"
     family: otlp
@@ -181,7 +182,7 @@ trace_agent_metrics:
     description: "Fill ratio of the channel from the receiver to the agent"
     applies_to: [otlp, native_traces]
     status: unknown
-    issue: "#3983"
+    issue: "#4034"
 
   - name: "datadog.trace_agent.receiver.payload_accepted"
     family: receiver
@@ -433,18 +434,18 @@ trace_agent_metrics:
     description: "Compressed bytes sent"
     applies_to: [otlp, native_traces]
     status: unknown
-    adp_name: "component_payload_size_bytes"
-    issue: "#3979"
-    notes: "The counting point is undecided: at the encoder or at the shared forwarder. The adp_name is a candidate only."
+    adp_name: "component_payload_size_bytes{component_id:dd_traces_encode}"
+    issue: "#4033"
+    notes: "Different counting point. Go counts payloads and compressed bytes only for payloads sent successfully. The ADP histogram records each flushed payload, before sending. The adp_name is a candidate only."
 
   - name: "datadog.trace_agent.trace_writer.bytes_uncompressed"
     family: trace_writer
     description: "Uncompressed bytes of what was sent"
     applies_to: [otlp, native_traces]
     status: mapped
-    adp_name: "component_bytes_uncompressed_total"
-    issue: "#3979"
-    notes: "ADP counts this when the data is written into a payload. Confirm whether Go counts at that point."
+    adp_name: "component_bytes_uncompressed_total{component_id:dd_traces_encode}"
+    issue: "#4033"
+    notes: "Similar series, separate metric. Go adds it only when a payload was sent successfully. ADP adds it when the encoder flushes a payload, before sending."
 
   - name: "datadog.trace_agent.trace_writer.connection_fill"
     family: trace_writer
@@ -458,16 +459,16 @@ trace_agent_metrics:
     description: "Payloads dropped without being sent"
     applies_to: [otlp, native_traces]
     status: unknown
-    adp_name: "component_events_dropped_total{drop_reason:encoder_failure}"
-    issue: "#3979"
-    notes: "The counting point is undecided: at the encoder or at the shared forwarder. The adp_name is a candidate only."
+    adp_name: "component_events_dropped_total{drop_reason:encoder_failure,component_id:dd_traces_encode}"
+    issue: "#4033"
+    notes: "Counts events, not payloads. The adp_name is a candidate only."
 
   - name: "datadog.trace_agent.trace_writer.dropped_bytes"
     family: trace_writer
     description: "Bytes in the dropped payloads"
     applies_to: [otlp, native_traces]
     status: unknown
-    issue: "#3979"
+    issue: "#4033"
     notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
 
   - name: "datadog.trace_agent.trace_writer.encode_ms"
@@ -482,7 +483,7 @@ trace_agent_metrics:
     description: "Send errors"
     applies_to: [otlp, native_traces]
     status: unknown
-    issue: "#3979"
+    issue: "#4033"
     notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
 
   - name: "datadog.trace_agent.trace_writer.events"
@@ -490,9 +491,9 @@ trace_agent_metrics:
     description: "APM events sent"
     applies_to: [otlp, native_traces]
     status: mapped
-    adp_name: "component_trace_events_encoded_total"
+    adp_name: "component_trace_events_encoded_total{component_id:dd_traces_encode}"
     issue: "#3979"
-    notes: "ADP counts this when the data is written into a payload. Confirm whether Go counts at that point."
+    notes: "Similar series, separate metric. ADP counts the analyzed spans of dropped traces as events, as Go does. Confirm with a test."
 
   - name: "datadog.trace_agent.trace_writer.flush_duration"
     family: trace_writer
@@ -506,9 +507,9 @@ trace_agent_metrics:
     description: "Trace payloads sent"
     applies_to: [otlp, native_traces]
     status: unknown
-    adp_name: "component_payload_size_bytes"
-    issue: "#3979"
-    notes: "The counting point is undecided: at the encoder or at the shared forwarder. The adp_name is a candidate only."
+    adp_name: "component_payload_size_bytes{component_id:dd_traces_encode}"
+    issue: "#4033"
+    notes: "Different counting point. Go counts payloads and compressed bytes only for payloads sent successfully. The ADP histogram records each flushed payload, before sending. The adp_name is a candidate only."
 
   - name: "datadog.trace_agent.trace_writer.queue_fill"
     family: trace_writer
@@ -533,25 +534,25 @@ trace_agent_metrics:
     description: "Spans sent"
     applies_to: [otlp, native_traces]
     status: mapped
-    adp_name: "component_spans_encoded_total"
+    adp_name: "component_spans_encoded_total{component_id:dd_traces_encode}"
     issue: "#3979"
-    notes: "ADP counts this when the data is written into a payload. Confirm whether Go counts at that point."
+    notes: "Similar series, separate metric. Both count the spans of kept traces only. They differ when the encoder fails."
 
   - name: "datadog.trace_agent.trace_writer.traces"
     family: trace_writer
     description: "Traces sent"
     applies_to: [otlp, native_traces]
     status: mapped
-    adp_name: "component_traces_encoded_total"
+    adp_name: "component_traces_encoded_total{component_id:dd_traces_encode}"
     issue: "#3979"
-    notes: "ADP counts this when the data is written into a payload. Confirm whether Go counts at that point."
+    notes: "Similar series, separate metric. Go counts when chunks reach the writer. ADP counts when they are written into a payload. They differ when the encoder fails."
 
   - name: "datadog.trace_agent.stats_writer.bytes"
     family: stats_writer
     description: "Bytes sent"
     applies_to: [otlp, native_traces]
     status: unknown
-    issue: "#3979"
+    issue: "#4033"
     notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
 
   - name: "datadog.trace_agent.stats_writer.client_payloads"
@@ -559,9 +560,9 @@ trace_agent_metrics:
     description: "Client-computed stats payloads included in what was sent"
     applies_to: [otlp, native_traces]
     status: mapped
-    adp_name: "component_stats_client_payloads_encoded_total"
+    adp_name: "component_stats_client_payloads_encoded_total{component_id:dd_stats_encode}"
     issue: "#3979"
-    notes: "ADP counts this when the data is written into a payload. Confirm whether Go counts at that point."
+    notes: "Similar series, separate metric. Both count when the payload is built, before sending. They differ when a payload is split, because the split thresholds differ."
 
   - name: "datadog.trace_agent.stats_writer.connection_fill"
     family: stats_writer
@@ -575,16 +576,16 @@ trace_agent_metrics:
     description: "Payloads dropped without being sent"
     applies_to: [otlp, native_traces]
     status: unknown
-    adp_name: "component_events_dropped_total{drop_reason:encoder_failure}"
-    issue: "#3979"
-    notes: "The counting point is undecided: at the encoder or at the shared forwarder. The adp_name is a candidate only."
+    adp_name: "component_events_dropped_total{drop_reason:encoder_failure,component_id:dd_stats_encode}"
+    issue: "#4033"
+    notes: "Counts events, not payloads. The adp_name is a candidate only."
 
   - name: "datadog.trace_agent.stats_writer.dropped_bytes"
     family: stats_writer
     description: "Bytes in the dropped payloads"
     applies_to: [otlp, native_traces]
     status: unknown
-    issue: "#3979"
+    issue: "#4033"
     notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
 
   - name: "datadog.trace_agent.stats_writer.encode_ms"
@@ -599,7 +600,7 @@ trace_agent_metrics:
     description: "Send errors"
     applies_to: [otlp, native_traces]
     status: unknown
-    issue: "#3979"
+    issue: "#4033"
     notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
 
   - name: "datadog.trace_agent.stats_writer.flush_duration"
@@ -614,7 +615,7 @@ trace_agent_metrics:
     description: "Stats payloads sent"
     applies_to: [otlp, native_traces]
     status: unknown
-    issue: "#3979"
+    issue: "#4033"
     notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
 
   - name: "datadog.trace_agent.stats_writer.queue_fill"
@@ -640,7 +641,7 @@ trace_agent_metrics:
     description: "Payloads split to fit the size limit"
     applies_to: [otlp, native_traces]
     status: unknown
-    issue: "#3979"
+    issue: "#4033"
     notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
 
   - name: "datadog.trace_agent.stats_writer.stats_buckets"
@@ -648,18 +649,18 @@ trace_agent_metrics:
     description: "Stats buckets sent"
     applies_to: [otlp, native_traces]
     status: mapped
-    adp_name: "component_stats_buckets_encoded_total"
+    adp_name: "component_stats_buckets_encoded_total{component_id:dd_stats_encode}"
     issue: "#3979"
-    notes: "ADP counts this when the data is written into a payload. Confirm whether Go counts at that point."
+    notes: "Similar series, separate metric. Both count when the payload is built, before sending. They differ when a payload is split, because the split thresholds differ."
 
   - name: "datadog.trace_agent.stats_writer.stats_entries"
     family: stats_writer
     description: "Stats entries sent"
     applies_to: [otlp, native_traces]
     status: mapped
-    adp_name: "component_stats_entries_encoded_total"
+    adp_name: "component_stats_entries_encoded_total{component_id:dd_stats_encode}"
     issue: "#3979"
-    notes: "ADP counts this when the data is written into a payload. Confirm whether Go counts at that point."
+    notes: "Similar series, separate metric. Same unit and counting point. The sum doesn't change when a payload is split. ADP counts only the stats the encoder accepted."
 
   - name: "datadog.trace_agent.sender.delegated_auth_dropped"
     family: sender
@@ -739,14 +740,14 @@ trace_agent_metrics:
     description: "Time to process a payload (v0 model)"
     applies_to: [otlp, native_traces]
     status: unknown
-    issue: "#3983"
+    issue: "#4034"
 
   - name: "datadog.trace_agent.internal.process_payload_v1_ms"
     family: internal
     description: "Time to process a payload (v1 model)"
     applies_to: [otlp, native_traces]
     status: unknown
-    issue: "#3983"
+    issue: "#4034"
 
   - name: "datadog.trace_agent.debugger"
     family: proxy
@@ -918,17 +919,17 @@ adp_only_metrics:
   - name: "component_requests_relayed_total"
     description: "Requests the APM relay forwarded to the trace-agent that it answered, whatever the status"
     status: emitted
-    issue: "#3985"
+    issue: "#3982"
     notes: "ADP registers this series internally. Decide whether to publish it."
 
   - name: "component_requests_failed_total"
     description: "Forwarded requests the trace-agent never answered"
     status: emitted
-    issue: "#3985"
+    issue: "#3982"
     notes: "ADP registers this series internally. Decide whether to publish it."
 
   - name: "component_requests_served_locally_total"
     description: "Requests the relay handled itself"
     status: emitted
-    issue: "#3985"
+    issue: "#3982"
     notes: "ADP registers this series internally. Decide whether to publish it."
