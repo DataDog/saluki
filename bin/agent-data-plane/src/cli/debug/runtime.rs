@@ -26,10 +26,12 @@ enum RuntimeSubcommand {
 
 impl RuntimeCommand {
     /// Returns `true` when this subcommand writes structured output to stdout and must suppress bootstrap console logs.
-    /// A Graphviz graph is structured output too.
     pub fn suppresses_console_logs(&self) -> bool {
         match &self.subcommand {
-            RuntimeSubcommand::ShowProcesses(cmd) => cmd.output_format() != OutputFormat::Tree,
+            RuntimeSubcommand::ShowProcesses(cmd) => match cmd.output_format() {
+                OutputFormat::Tree => false,
+                OutputFormat::Json | OutputFormat::Dot => true,
+            },
         }
     }
 }
