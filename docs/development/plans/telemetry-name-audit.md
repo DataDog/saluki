@@ -43,19 +43,29 @@ This plan adds the check from the outside: the harness looks at what reaches the
   `/metrics/dump_requests`.
 - `bin/correctness/panoramic/src/steps/intake/sender.rs` maps the `User-Agent` header of a request to a sender:
   `agent-data-plane/` is `adp`, `datadog-agent/` is `agent`, and `Datadog Trace Agent/` is `trace-agent`.
-- `intake_from` selects items by a positive `name_prefix`. No step can select the names that do *not* match a set of
-  prefixes.
+- `intake_from` checks presence, exact counts, and absence (`count: 0`) of the selected items, and which sender
+  delivered them. An absence needs an earlier step that expects the same items from a sender, so that it cannot pass
+  because nothing was sent.
+- `intake_has_metric` checks the type, the tags, and the value of one series.
+- The gap is selection. `intake_from` selects metrics by one positive `name_prefix`, and `intake_has_metric` by one
+  exact name. No step can select by a pattern, by a sender, or by the names that do *not* match a set of prefixes.
 
 ## Decisions
 
+- **Extend the intake steps instead of adding a step for this problem.** A general metric selector lets cases check the
+  presence, absence, counts, and values of any telemetry, not only telemetry names. The audit is one use of it. The
+  expectations stay in the steps that have them: presence, counts, and absence in `intake_from`, and type, tags, and
+  value in `intake_has_metric`. This follows the review of
+  [#3973](https://github.com/DataDog/saluki/pull/3973#pullrequestreview-6415437429).
 - **The approved prefixes are our own policy, not a copy of the billing allowlist.** The billing allowlist lives in
   `ddoghq/dd-analytics`, which another team owns. It is large, and it now holds `datadog.agent_data_plane.*`, which ADP
   must not use again. The approved list starts as `datadog.agent.` only. Each other entry needs a comment that names the
   billing allowlist entry that covers it, and the reason that ADP does not send the name under `datadog.agent.`.
-- **One list.** The step, the idle case, and the automatic audit read the approved prefixes from one module of
-  panoramic. Cases can add names, but cannot remove prefixes.
+- **One list.** The approved prefixes live in one module of panoramic. The automatic audit reads the module. The idle
+  case writes the prefixes in its YAML, and a unit test checks that they are the same as the module's. Cases can allow
+  extra names, but cannot remove prefixes.
 - **The sender decides what is ADP's.** A name belongs to ADP when it arrives in a request from the `adp` sender. A
-  request that has no known `User-Agent` fails the check: the check cannot tell who sent it.
+  request that has no known `User-Agent` cannot be ruled out, so a selector with `sender` also selects its items.
 - **Two strengths of the rule.**
   - *Strict*: every name from ADP must start with an approved prefix. This is only correct when the case sends no
     load, because otherwise ADP also forwards the names of the load.
@@ -67,35 +77,67 @@ This plan adds the check from the outside: the harness looks at what reaches the
 
 ## Design
 
-### The `intake_metric_names` step
+### A metric selector
 
-A new assertion in `bin/correctness/panoramic/src/steps/intake/`:
+The `select` of `intake_from` for `metrics` becomes a selector. All the fields of a selector must hold:
+
+| Field | Selects |
+|---|---|
+| `name` | The series with this exact name. |
+| `name_prefix` | The series whose name starts with the prefix, or with one of the prefixes of a list. |
+| `name_regex` | The series whose name matches the regular expression anywhere. Write `^` and `$` to anchor it. Panoramic already depends on the `regex` crate. |
+| `tags` | The series that hold each of these tags, as `intake_has_metric` matches them with `tags_match: subset`. |
+| `sender` | The items of the requests from this sender, and of the requests that have no known `User-Agent`. |
+| `not` | The series that the selector in it does not select. |
+
+`{name_prefix: <prefix>}` keeps its meaning, so the existing cases do not change. A selector with no field selects every
+series. Planning rejects a `name_regex` that does not compile.
+
+Changes to `intake_from` that come with the selector:
+
+- **Sender-scoped absence.** With `select.sender`, a `count: 0` step checks that the sender sent none of the selected
+  items. Today an absence covers every sender.
+- **The absence rule.** An absence with `select.sender` needs an earlier procedure entry with a step that expects any
+  item from that sender at the same intake. This shows that the sender delivered to the intake, so the absence is not
+  empty by accident. An absence without `select.sender` keeps today's rule: an earlier step with the same `select`.
+- **No top-level `sender` with `select.sender`.** The selector already names the sender.
+- **The failure message lists names.** A failed absence of metrics lists each selected name once, with the sequence
+  number of the first request that carried it. The step already keeps the requests that carried selected items, with
+  the keys redacted.
+
+An absence watches only the selected items. The liveness gauge every 15 seconds does not restart `settle`, because the
+gauge has an approved name and the audit does not select it.
+
+Examples:
 
 ```yaml
-- step: intake_metric_names
-  on: intake-adp
-  sender: adp
-  rule: strict              # or: namespace
-  allow: [app.legacy_name]  # optional: extra full names that the case accepts
-  min_names: 1              # optional: fail when fewer names than this arrived from the sender
-  select: {name_contains: [data_plane]}  # optional: check only the names that hold one of these substrings
-  observe: 20s
-  timeout: 2m
+# Presence: ADP sent at least one metric to this intake.
+- {step: intake_from, on: intake, telemetry: metrics, select: {sender: adp}, timeout: 2m}
+# Absence, strict rule: ADP sent no name outside the approved prefixes.
+- step: intake_from
+  on: intake
+  telemetry: metrics
+  select: {sender: adp, not: {name_prefix: ["datadog.agent."]}}
+  count: 0
+  settle: 20s
+  timeout: 1m
+# Absence, namespace rule, with a name that the fixture sends.
+- step: intake_from
+  on: intake
+  telemetry: metrics
+  select:
+    sender: adp
+    name_prefix: "datadog."
+    not: {name_prefix: ["datadog.agent.", "datadog.dogstatsd.client.metrics"]}
+  count: 0
+  settle: 20s
+  timeout: 1m
+# Count: exactly 3 points of series that match a pattern and hold a tag.
+- {step: intake_from, on: intake, telemetry: metrics, select: {sender: adp, name_regex: '^app\.(count|rate)$', tags: ["env:test"]}, count: 3, timeout: 2m}
 ```
 
-- The step reads `/metrics/dump_requests` and keeps the requests from `sender`.
-- It observes the intake for a fixed `observe` window, and then reads the requests once. A new request does not start
-  the window again. ADP sends the liveness gauge every 15 seconds, so a wait for a quiet period would never end while
-  ADP runs. The default window, 20 seconds, holds at least one liveness interval and one flush. `intake_settled` uses a
-  quiet window for a different purpose and keeps every window shorter than 15 seconds for the same reason.
-- With `select`, the step checks only the names that hold one of the substrings. Use substrings that do not occur in
-  unrelated names: `data_plane`, or a delimited token such as `.adp.`, not a bare `adp`.
-- It fails on each name that the rule rejects. The message lists each rejected name once, with the sequence number of
-  the first request that carried it. A failure keeps the requests that carried rejected names as a file of the intake,
-  with the same header redaction as `intake_from`.
-- It fails on each metrics request that has no known `User-Agent`.
-- `min_names` keeps the step from passing on an empty intake.
-- The unit tests use the scripted intake that `settled.rs` and `sender.rs` already use.
+Later, `intake_has_metric` can take the same selector in place of `name`, so that a value check can select its series
+by a pattern or by tags. The audit does not need this, so it is an optional row of the stack.
 
 ### The idle case
 
@@ -104,20 +146,31 @@ A new integration case, `test/integration/cases/adp-self-telemetry-names`:
 - One `agent-adp` participant and one `datadog-intake`. ADP has the DogStatsD, OTLP, and APM receivers on, so that
   each source that emits telemetry at startup runs.
 - No load. A `process_stable_for` step lets several flush intervals pass. The liveness gauge comes every 15 seconds.
-- `intake_metric_names` with `sender: adp`, `rule: strict`, and `min_names: 1`, so that the case cannot pass when ADP
-  sends nothing.
-- `intake_has_metric` for `datadog.agent.data_plane.running`, after the name check. Panoramic does not run the steps
-  after a failed step. If this step came first, a build that sends the liveness gauge under a wrong name would fail it,
-  and the name check would never run.
-- The telemetry that the Core Agent forwards for ADP arrives from the `agent` sender. A second `intake_metric_names`
-  step on the `agent` sender has `select: {name_contains: [data_plane, .adp.]}`. Each name that it selects must start
-  with `datadog.agent.data_plane.`. The `.adp.` token catches the old `datadog.agent.adp.*` names.
+- One entry with two presence steps: `select: {sender: adp}` and `select: {sender: agent}`. These pass on a build with
+  any liveness name, and they satisfy the absence rule for the next entry.
+- One entry with two absences:
+  - Strict rule on ADP: `select: {sender: adp, not: {name_prefix: ["datadog.agent."]}}`.
+  - The names of ADP that the Core Agent forwards:
+    `select: {sender: agent, name_regex: 'data_plane|\.adp\.', not: {name_prefix: "datadog.agent.data_plane."}}`. The
+    `\.adp\.` token catches the old `datadog.agent.adp.*` names. A bare `adp` matches unrelated names, such as
+    `loadpercent`.
+- Last, `intake_has_metric` for `datadog.agent.data_plane.running`. Panoramic does not run the steps after a failed
+  step. If this step came first, a build that sends the liveness gauge under a wrong name would fail it, and the name
+  check would never run.
 
 ### The automatic audit
 
-At plan time, panoramic appends one `intake_metric_names` step with `rule: namespace` for each `datadog-intake`
-participant that an `agent-adp` participant connects to as `intake`. The step runs after the last entry of the
-procedure, in its own entry, so that it sees everything that the case made ADP send.
+At plan time, panoramic appends an `intake_from` absence with the namespace rule for each `datadog-intake`
+participant that an `agent-adp` participant connects to as `intake`:
+
+```yaml
+select: {sender: adp, name_prefix: "datadog.", not: {name_prefix: [<approved prefixes>, <allowed names>]}}
+count: 0
+settle: 20s
+```
+
+The step runs after the last entry of the procedure, in its own entry, so that it sees everything that the case made
+ADP send.
 
 - A case changes the audit with a top-level key:
 
@@ -128,6 +181,9 @@ procedure, in its own entry, so that it sees everything that the case made ADP s
 
   `telemetry_name_audit: {enabled: false, reason: <text>}` turns the audit off. Planning rejects `enabled: false`
   without a `reason`.
+- Not every case has a step that shows that ADP delivered metrics, so the audit does not need the absence rule. Its
+  report says how many metrics requests from ADP it read, so that an empty pass is visible. The idle case covers the
+  audit without that gap.
 - The audit has its own time budget, outside the case timeout. This budget works like the observation period after
   the procedure. Without it, a case that uses its whole timeout fails on the audit.
 - The audit does not run when the procedure did not pass. Its result is then `not_run`, like any later step.
@@ -136,10 +192,11 @@ procedure, in its own entry, so that it sees everything that the case made ADP s
 
 | # | Pull request | Status |
 |---|---|---|
-| 1 | Add the `intake_metric_names` step with `rule`, `allow`, `min_names`, `select`, and `observe`, the module of approved prefixes, unit tests, and the step's section in `panoramic.md`. | To do |
+| 1 | Add the metric selector to `intake_from`: `name`, `name_prefix` with a list, `name_regex`, `tags`, `sender`, and `not`. Add the sender-scoped absence, its absence rule, and the list of names in its failure message. Add the module of approved prefixes, unit tests, and the selector's section in `panoramic.md`. | To do |
 | 2 | Add the idle case. Run it against a build from before [#3725](https://github.com/DataDog/saluki/pull/3725) (`41fdf5524e8^`) to show that it fails on `datadog.agent_data_plane.running`, and against `main` to show that it passes. Record the names that ADP sends when it is idle in this file. | To do |
 | 3 | Add the automatic audit to planning, with `telemetry_name_audit`. Run every case. Add `allow` entries, or fix ADP, for each case that fails. | To do |
-| 4 | Move the lasting guidance into `panoramic.md` and `testing.md`, link the audit from the comment on `is_internal_telemetry_name`, and delete this file. | To do |
+| 4 | Optional: let `intake_has_metric` take the selector in place of `name`. | To do |
+| 5 | Move the lasting guidance into `panoramic.md` and `testing.md`, link the audit from the comment on `is_internal_telemetry_name`, and delete this file. | To do |
 
 To run a case against the old build, build the integration image with `ADP_IMAGE` set to an ADP image from that
 commit, and pass the image to panoramic with `--set`.
@@ -162,6 +219,6 @@ commit, and pass the image to panoramic with `--set`.
 ## Out of scope
 
 - Telemetry that no case makes ADP send, such as names on error paths. A case that triggers the path covers it.
-- Service checks. They are not billed. The step can take service checks later, for name consistency.
+- Service checks. They are not billed. The selector can take service checks later, for name consistency.
 - The Datadog Agent's own telemetry. The audit checks only what the `adp` sender sends, plus the names of ADP that the
   Core Agent forwards in the idle case.
