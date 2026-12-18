@@ -32,8 +32,11 @@ macro_rules! unsafe_ascii_while1 {
 /// DogStatsD message type.
 #[derive(Eq, PartialEq)]
 pub enum MessageType {
+    /// A metric sample.
     MetricSample,
+    /// An event.
     Event,
+    /// A service check.
     ServiceCheck,
 }
 

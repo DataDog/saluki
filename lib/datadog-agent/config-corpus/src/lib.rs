@@ -19,7 +19,6 @@
 //! getter selection and result encoding in `getter-map.md`. The reader follows these documents
 //! independently of the Go writer, so a writer bug is not copied into both implementations.
 //! Unit tests also check that the saved recordings match the current schema and recorder inputs.
-#![deny(missing_docs)]
 
 mod getter;
 mod json;

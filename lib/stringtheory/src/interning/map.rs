@@ -45,7 +45,8 @@ pub(crate) struct StringState {
 impl StringState {
     #[inline]
     pub const fn as_str(&self) -> &str {
-        // SAFETY: We ensure `self.header` is well-aligned and points to an initialized `EntryHeader` value when creating `StringState`.
+        // SAFETY: We ensure `self.header` is well-aligned and points to an initialized `EntryHeader` value when
+        // creating `StringState`.
         unsafe { get_entry_string(self.header) }
     }
 }
@@ -223,6 +224,7 @@ impl EntryHeader {
 // do to the entry header is through atomic operations, so it's safe to both send and share `StringState` between
 // threads.
 unsafe impl Send for StringState {}
+// SAFETY: The reasoning for the `Send` impl above also applies to `Sync`.
 unsafe impl Sync for StringState {}
 
 #[derive(Debug)]
@@ -250,9 +252,9 @@ impl InternerStorage {
 
         // Allocate our data buffer. This is the main backing allocation for all interned strings, and is well-aligned
         // for `EntryHeader`.
-        //
-        // SAFETY: `layout_for_data` ensures the layout is non-zero.
         let data_layout = layout_for_data::<EntryHeader>(capacity);
+
+        // SAFETY: `layout_for_data` ensures the layout has a non-zero size.
         let data_ptr = unsafe { std::alloc::alloc(data_layout) };
         let ptr = match NonNull::new(data_ptr) {
             Some(ptr) => ptr,
@@ -306,11 +308,17 @@ impl InternerStorage {
         let entry_len = entry_header.entry_len();
 
         // Write the entry header.
+        //
+        // SAFETY: `entry_ptr` is aligned for `EntryHeader`, and the entry lies within the data buffer. The region is
+        // unoccupied or reclaimed, so no live reference points to it.
         unsafe { entry_ptr.as_ptr().write(entry_header) };
 
         let s_buf = s.as_bytes();
 
         // Write the string.
+        //
+        // SAFETY: The entry has at least `s.len()` bytes of string capacity after the header, inside the data buffer.
+        // We hold `&mut self`, so nothing else accesses those bytes.
         let entry_s_buf = unsafe {
             // Take the entry pointer and add 1, which sets our pointer to right _after_ the header.
             let entry_s_ptr = entry_ptr.as_ptr().add(1).cast::<u8>();
@@ -368,13 +376,13 @@ impl InternerStorage {
     fn clear_reclaimed_entry(&mut self, entry: ReclaimedEntry) {
         let entry_ptr = self.get_entry_ptr(entry.offset);
 
+        let tombstone = EntryHeader::tombstone(entry);
+        let str_cap = tombstone.capacity();
+
         // Write the entry tombstone itself, which clears out the hash and sets the reference count to zero.
         //
         // SAFETY: We know that `entry_ptr` is valid for writes (reclaimed entries are, by definition, inactive regions
         // in the data buffer) and is well-aligned for `EntryHeader`.
-        let tombstone = EntryHeader::tombstone(entry);
-        let str_cap = tombstone.capacity();
-
         unsafe {
             entry_ptr.as_ptr().write(EntryHeader::tombstone(entry));
         }
@@ -412,6 +420,7 @@ impl InternerStorage {
     fn mark_for_reclamation(&mut self, header_ptr: NonNull<EntryHeader>) {
         let entry_offset = self.offset_of(header_ptr);
 
+        // SAFETY: The caller guarantees that `header_ptr` points to an initialized `EntryHeader` in this data buffer.
         let header = unsafe { header_ptr.as_ref() };
         let entry_len = header.entry_len();
 
@@ -476,6 +485,8 @@ impl InternerState {
             return;
         }
 
+        // SAFETY: `header_ptr` points to an initialized header (see above), and `entry_str` stops being used before the
+        // entry is reclaimed.
         let entry_str = unsafe { get_entry_string(header_ptr) };
         let entry_offset = self.storage.offset_of(header_ptr);
         if self.entries.get(entry_str) == Some(&entry_offset) {
@@ -497,6 +508,8 @@ impl InternerState {
         if let Some(entry_offset) = self.entries.get(s) {
             let entry_ptr = self.storage.get_entry_ptr(*entry_offset);
 
+            // SAFETY: The `entries` map only holds offsets of live entries, so `entry_ptr` points to an initialized
+            // header.
             let header = unsafe { entry_ptr.as_ref() };
             header.increment_active_refs();
 
@@ -539,6 +552,7 @@ impl InternerState {
 // SAFETY: We don't take references to the data buffer pointer that outlast `InternerState`, and all access to
 // `InternerState` itself is mediated through a mutex, so we're safe to send it around and share it between threads.
 unsafe impl Send for InternerState {}
+// SAFETY: The reasoning for the `Send` impl above also applies to `Sync`.
 unsafe impl Sync for InternerState {}
 
 /// A string interner based on a single, fixed-size backing buffer with support for reclamation.
@@ -714,7 +728,10 @@ mod tests {
         };
 
         let ptr = state.interner.lock().unwrap().storage.ptr.as_ptr();
+        // SAFETY: The live `InternedString` keeps `state.header` pointing to an initialized `EntryHeader`.
         let header = unsafe { state.header.as_ref() };
+        // SAFETY: `state.header` and `ptr` point into the same data buffer, and the header is never before the base
+        // pointer.
         let offset = unsafe { state.header.as_ptr().cast::<u8>().offset_from(ptr) as usize };
         ReclaimedEntry::new(offset, header.entry_len())
     }

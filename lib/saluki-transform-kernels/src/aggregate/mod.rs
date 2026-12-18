@@ -313,7 +313,14 @@ impl<M> AggregateCore<M> {
     /// An unvisited row is closed before applying the update. If the cursor already has a deferred output, or if a
     /// new context must wait for unvisited rows to expire, returns the untouched metric for a later retry.
     /// Returns `Ok(false)` when the context limit rejects the metric.
-    #[allow(clippy::too_many_arguments, clippy::result_large_err)]
+    ///
+    /// # Errors
+    ///
+    /// If the metric can't be inserted yet, the untouched metric is returned as the error so that the caller can retry.
+    #[expect(
+        clippy::result_large_err,
+        reason = "the error hands the metric back so that the caller can retry"
+    )]
     pub fn insert_during_flush(
         &mut self, cursor: &mut FlushCursor, timestamp: u64, metric: Metric,
         on_new_context: impl FnOnce(&Context, AggregateMetricType) -> M,

@@ -29,6 +29,7 @@ impl SupervisionTreeAPIHandler {
         }
     }
 
+    #[expect(clippy::unused_async, reason = "axum handlers are async")]
     async fn processes_handler(State(state): State<SupervisionTreeState>) -> impl IntoResponse {
         Json(state.tree.snapshot())
     }

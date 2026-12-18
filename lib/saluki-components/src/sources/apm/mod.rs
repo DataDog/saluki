@@ -605,11 +605,13 @@ impl ApmAPIHandler {
     // Handlers count the requests they serve themselves, so a request a handler forwards to the trace-agent is only
     // counted as relayed.
 
+    #[expect(clippy::unused_async, reason = "axum handlers are async")]
     async fn handle_info(State(ApmState { info, metrics, .. }): State<ApmState>) -> Response {
         metrics.requests_served_locally_total().increment(1);
         info.response()
     }
 
+    #[expect(clippy::unused_async, reason = "axum handlers are async")]
     async fn handle_services(State(ApmState { metrics, .. }): State<ApmState>) -> Response {
         metrics.requests_served_locally_total().increment(1);
         "OK\n".into_response()

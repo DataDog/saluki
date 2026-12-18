@@ -1,3 +1,5 @@
+//! Typed Datadog Agent configuration, generated from the schema and the overlay.
+
 /// Deserializers that coerce a scalar leaf the way the Agent's own type cast does.
 mod cast_de;
 

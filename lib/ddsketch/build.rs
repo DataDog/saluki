@@ -1,3 +1,5 @@
+//! Generates the Agent-specific DDSketch configuration constants.
+
 // Define our Agent-specific sketch configuration parameters and constants related to DDSketch.
 const AGENT_DEFAULT_BIN_LIMIT: u16 = 4096;
 const AGENT_DEFAULT_EPS: f64 = 1.0 / 128.0;

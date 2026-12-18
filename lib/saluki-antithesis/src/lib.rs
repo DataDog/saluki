@@ -10,8 +10,6 @@
 //! A more precise assertion gives Antithesis better exploration. Prefer the
 //! numeric macros like `always_gt!(x, y, ...)` over `always!(x > y, ...)`.
 
-#![deny(missing_docs)]
-
 /// Hidden SDK handle. The macros forward through this path so call sites never
 /// name `antithesis_sdk`.
 #[cfg(feature = "antithesis")]

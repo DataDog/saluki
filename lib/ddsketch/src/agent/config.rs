@@ -1,6 +1,6 @@
 //! Agent-specific DDSketch configuration.
 
-#[allow(dead_code)]
+#[expect(dead_code, reason = "build.rs generates constants that the sketch doesn't all use")]
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/agent_config.rs"));
 }
@@ -65,7 +65,7 @@ impl Config {
     ///
     /// The key corresponds to the bin where this value would be represented. The value returned here is such that: γ^k
     /// <= v < γ^(k+1).
-    #[allow(clippy::cast_possible_truncation)]
+    #[expect(clippy::cast_possible_truncation, reason = "the key of a finite value fits in `i16`")]
     #[inline]
     pub(crate) fn key(&self, v: f64) -> i16 {
         if v < 0.0 {

@@ -1,3 +1,6 @@
+//! Compile tests for the metrics macros.
+
+/// Runs the `trybuild` pass and compile-fail cases for the macros.
 #[cfg_attr(not(miri), test)]
 pub fn macros() {
     let t = trybuild::TestCases::new();

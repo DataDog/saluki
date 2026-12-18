@@ -631,7 +631,10 @@ impl AggregationState {
         )
     }
 
-    #[allow(clippy::result_large_err)]
+    #[expect(
+        clippy::result_large_err,
+        reason = "the error hands the metric back so that the caller can retry"
+    )]
     fn insert_during_flush(
         &mut self, cursor: &mut FlushCursor, counts: &mut FlushCounts, timestamp: u64, metric: Metric,
     ) -> Result<bool, Metric> {

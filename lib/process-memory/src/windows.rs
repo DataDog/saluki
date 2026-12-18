@@ -21,6 +21,8 @@ impl Querier {
         let mut pmc = MaybeUninit::<PROCESS_MEMORY_COUNTERS>::uninit();
         let pmc_len = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
 
+        // SAFETY: `GetCurrentProcess` returns a pseudo-handle that is always valid, and `pmc` points to writable memory
+        // of `pmc_len` bytes.
         let result = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), pmc.as_mut_ptr(), pmc_len) };
         match result {
             // Failed to get the process memory counters.
@@ -29,7 +31,7 @@ impl Querier {
             0 => None,
 
             _ => {
-                // SAFETY: We know the structure has been populated by `process_memory_counters` at this point.
+                // SAFETY: `GetProcessMemoryInfo` returned nonzero, so it filled in `pmc`.
                 let pmc = unsafe { pmc.assume_init() };
                 Some(pmc.WorkingSetSize)
             }

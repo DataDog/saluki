@@ -31,7 +31,7 @@ struct Case {
     name: String,
     format: String,
     #[serde(default)]
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "the fixture files hold it, but no test reads it")]
     description: Option<String>,
     #[serde(default)]
     body: Option<String>,

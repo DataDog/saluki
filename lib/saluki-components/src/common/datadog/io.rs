@@ -3121,8 +3121,7 @@ mod tests {
             DEFAULT_PRIMARY_ENDPOINT,
             LiveForwarderConfiguration::default(),
             |config| config.min_tls_version = "invalid".to_string(),
-        )
-        .await;
+        );
         let warning_count = || {
             std::fs::read_to_string(logs.path())
                 .expect("logs should be readable")
@@ -3408,7 +3407,7 @@ mod tests {
         None
     }
 
-    async fn build_test_forwarder(
+    fn build_test_forwarder(
         forwarder_url: &str, secrets_in_use: Live<bool>,
     ) -> (DataspaceRegistry, TransactionForwarder<FrozenChunkedBytesBuffer>) {
         let live = LiveForwarderConfiguration {
@@ -3416,31 +3415,30 @@ mod tests {
             ..Default::default()
         };
 
-        build_test_forwarder_following(forwarder_url, live).await
+        build_test_forwarder_following(forwarder_url, live)
     }
 
     /// Builds a forwarder pointed at `forwarder_url` that follows `live` while it runs.
-    async fn build_test_forwarder_following(
+    fn build_test_forwarder_following(
         forwarder_url: &str, live: LiveForwarderConfiguration,
     ) -> (DataspaceRegistry, TransactionForwarder<FrozenChunkedBytesBuffer>) {
         // A tight timeout keeps the test under a couple seconds even with retries.
-        build_test_forwarder_with_request_timeout(forwarder_url, live, 1).await
+        build_test_forwarder_with_request_timeout(forwarder_url, live, 1)
     }
 
     /// Builds a forwarder pointed at `forwarder_url` that follows `live`, and whose requests time out after
     /// `request_timeout_secs`.
-    async fn build_test_forwarder_with_request_timeout(
+    fn build_test_forwarder_with_request_timeout(
         forwarder_url: &str, live: LiveForwarderConfiguration, request_timeout_secs: u64,
     ) -> (DataspaceRegistry, TransactionForwarder<FrozenChunkedBytesBuffer>) {
         build_test_forwarder_configured(forwarder_url, live, |config| {
             config.request_timeout_secs = request_timeout_secs;
         })
-        .await
     }
 
     /// Builds a forwarder pointed at `forwarder_url` that follows `live`, after `configure` has adjusted the test
     /// configuration.
-    async fn build_test_forwarder_configured(
+    fn build_test_forwarder_configured(
         forwarder_url: &str, live: LiveForwarderConfiguration, configure: impl FnOnce(&mut ForwarderConfiguration),
     ) -> (DataspaceRegistry, TransactionForwarder<FrozenChunkedBytesBuffer>) {
         // The HTTP client builder requires the process-wide TLS crypto provider to be initialized, even when the
@@ -3629,7 +3627,7 @@ mod tests {
         // The main I/O loop, the per-endpoint I/O loop, and the secrets gate refresher are supervised children rather
         // than detached tasks, so all of them are accounted for while the forwarder runs.
         let (server_url, _counter) = start_recording_http_server(vec![StatusCode::OK]).await;
-        let (_, forwarder) = build_test_forwarder(&server_url, Live::new_fixed(false)).await;
+        let (_, forwarder) = build_test_forwarder(&server_url, Live::new_fixed(false));
 
         let supervisor = TestSupervisor::start("test_forwarder").await;
         let handle = spawn_test_forwarder(&supervisor, forwarder).await;
@@ -3667,8 +3665,7 @@ mod tests {
             config.request_timeout_secs = 30;
             config.stop_wait_for_inflight = true;
             config.stop_timeout = Duration::from_secs(10);
-        })
-        .await;
+        });
 
         let supervisor = TestSupervisor::start_with_worker_timeout("test_forwarder", Duration::from_secs(30)).await;
         supervisor.spawn_worker("forwarder", move |shutdown| async move {
@@ -3796,8 +3793,7 @@ mod tests {
             config.retry.storage_path = storage_path.clone();
             config.retry.storage_max_size_bytes = 10 * 1024 * 1024;
             config.retry.storage_max_disk_ratio = 1.0;
-        })
-        .await;
+        });
         let [endpoint] = forwarder.endpoints.as_slice() else {
             panic!("the forwarder should have a single endpoint");
         };
@@ -3886,8 +3882,7 @@ mod tests {
             };
             config.stop_wait_for_inflight = stop_wait_for_inflight;
             config.stop_timeout = defaults.stop_timeout;
-        })
-        .await;
+        });
         let [endpoint] = forwarder.endpoints.as_slice() else {
             panic!("the forwarder should have a single endpoint");
         };
@@ -4075,11 +4070,11 @@ mod tests {
             persist: bool, configure: impl FnOnce(&mut ForwarderConfiguration),
         ) -> Self {
             let server = start_recording_http_server_with_gate(statuses, delay, first_response_gate).await;
-            Self::start_with_server(server, persist, configure).await
+            Self::start_with_server(server, persist, configure)
         }
 
         /// Starts an endpoint loop like [`start`][Self::start], against a server that the test started.
-        async fn start_with_server(
+        fn start_with_server(
             server: (String, Arc<AtomicUsize>, mpsc::Receiver<String>), persist: bool,
             configure: impl FnOnce(&mut ForwarderConfiguration),
         ) -> Self {
@@ -4098,8 +4093,7 @@ mod tests {
                     config.retry.storage_max_disk_ratio = 1.0;
                 }
                 configure(config);
-            })
-            .await;
+            });
             assert_eq!(forwarder.config.effective_endpoint_concurrency(), 1);
 
             let (route, endpoint, _) = forwarder.endpoints.pop().expect("endpoint should exist").into_parts();
@@ -4179,7 +4173,7 @@ mod tests {
 
         /// Closes the input and polls the loop once without yielding, so that the loop takes in its queued input and
         /// the close before a request in flight can finish. This relies on the current-thread test runtime.
-        async fn close_without_yielding(&mut self) {
+        fn close_without_yielding(&mut self) {
             self.close();
             assert!(
                 tokio::task::unconstrained(&mut self.run).now_or_never().is_none(),
@@ -4249,7 +4243,7 @@ mod tests {
             // The only send slot is busy, so the final flush waits in the queue until input closes.
             harness.send(FINAL_SERIES_URI).await;
             harness.send(FINAL_SKETCHES_URI).await;
-            harness.close_without_yielding().await;
+            harness.close_without_yielding();
             if stop_wait_for_inflight {
                 release_first.send(()).expect("first response should be held");
             }
@@ -4345,7 +4339,7 @@ mod tests {
         for uri in [FINAL_SERIES_URI, FINAL_SKETCHES_URI, FINAL_EVENTS_URI] {
             harness.send(uri).await;
         }
-        harness.close_without_yielding().await;
+        harness.close_without_yielding();
 
         let outcome = harness.finish().await;
         assert!(outcome.elapsed < Duration::from_secs(1), "{:?}", outcome.elapsed);
@@ -4366,7 +4360,7 @@ mod tests {
         harness.send(SERIES_URI).await;
         harness.next_request().await;
         harness.send(FINAL_SERIES_URI).await;
-        harness.close_without_yielding().await;
+        harness.close_without_yielding();
 
         let outcome = harness.finish().await;
         assert!(outcome.elapsed >= STOP_TIMEOUT, "{:?}", outcome.elapsed);
@@ -4387,7 +4381,7 @@ mod tests {
         harness.send(SERIES_URI).await;
         harness.next_request().await;
         harness.send(FINAL_SERIES_URI).await;
-        harness.close_without_yielding().await;
+        harness.close_without_yielding();
 
         let outcome = harness.finish().await;
         assert!(outcome.elapsed < Duration::from_secs(1), "{:?}", outcome.elapsed);
@@ -4428,7 +4422,7 @@ mod tests {
         .await;
         harness.send(SERIES_URI).await;
         harness.next_request().await;
-        harness.close_without_yielding().await;
+        harness.close_without_yielding();
         release_first.send(()).expect("first response should be held");
         let outcome = harness.finish().await;
         assert!(outcome.elapsed < Duration::from_secs(1), "{:?}", outcome.elapsed);
@@ -4486,8 +4480,7 @@ mod tests {
         };
         let (_, mut forwarder) = build_test_forwarder_configured(&server_url, live, |config| {
             config.stop_timeout = stop_timeout;
-        })
-        .await;
+        });
         let (route, endpoint, _) = forwarder.endpoints.pop().expect("endpoint should exist").into_parts();
         let shared_telemetry = SharedTransactionQueueTelemetry::from_builder(&forwarder.metrics_builder);
         let telemetry = EndpointTelemetry::from_builder(
@@ -4636,8 +4629,7 @@ mod tests {
         let harness = EndpointLoopHarness::start_with_server(server, true, |config| {
             config.stop_wait_for_inflight = true;
             config.stop_timeout = grace;
-        })
-        .await;
+        });
         harness.send(FINAL_SERIES_URI).await;
         harness.send(FINAL_SKETCHES_URI).await;
         let outcome = harness.finish().await;
@@ -4695,8 +4687,7 @@ mod tests {
         let (url, answered, open, requests) = start_always_stalled_error_body_server().await;
         let mut harness = EndpointLoopHarness::start_with_server((url, answered, requests), false, |config| {
             config.request_timeout_secs = 2;
-        })
-        .await;
+        });
         for _ in 0..4 {
             harness.send(FINAL_SERIES_URI).await;
         }
@@ -4731,7 +4722,7 @@ mod tests {
             StatusCode::OK,
         ])
         .await;
-        let (_, forwarder) = build_test_forwarder(&server_url, Live::new_fixed(false)).await;
+        let (_, forwarder) = build_test_forwarder(&server_url, Live::new_fixed(false));
 
         let supervisor = TestSupervisor::start("test_forwarder").await;
         let handle = spawn_test_forwarder(&supervisor, forwarder).await;
@@ -4801,7 +4792,7 @@ mod tests {
         ])
         .await;
         let endpoint_url = format!("{}/prefix", server_url.trim_end_matches('/'));
-        let (_, forwarder) = build_test_forwarder(&endpoint_url, Live::new_fixed(false)).await;
+        let (_, forwarder) = build_test_forwarder(&endpoint_url, Live::new_fixed(false));
 
         let supervisor = TestSupervisor::start("test_forwarder").await;
         let handle = spawn_test_forwarder(&supervisor, forwarder).await;
@@ -4840,8 +4831,7 @@ mod tests {
         let (_, forwarder) = build_test_forwarder_configured(&server_url, live, |config| {
             config.request_timeout_secs = 10;
             config.stop_wait_for_inflight = true;
-        })
-        .await;
+        });
         let in_flight_key = || {
             metrics::Key::from_parts(
                 "network_http_in_flight_requests",
@@ -4876,7 +4866,7 @@ mod tests {
             StatusCode::OK,
         ])
         .await;
-        let (_, forwarder) = build_test_forwarder(&server_url, Live::new_fixed(false)).await;
+        let (_, forwarder) = build_test_forwarder(&server_url, Live::new_fixed(false));
         // Each read of the clock moves it forward by a millisecond.
         let now_ms = Arc::new(AtomicU64::new(1_700_000_000_000));
         let forwarder = forwarder.with_clock(Arc::new(move || now_ms.fetch_add(1, Ordering::SeqCst)));
@@ -4911,7 +4901,7 @@ mod tests {
         let (server_url, _counter, mut requests) =
             start_recording_http_server_with_requests(vec![StatusCode::OK]).await;
         let endpoint_url = format!("{}/prefix", server_url.trim_end_matches('/'));
-        let (_, forwarder) = build_test_forwarder(&endpoint_url, Live::new_fixed(false)).await;
+        let (_, forwarder) = build_test_forwarder(&endpoint_url, Live::new_fixed(false));
         let forwarder = forwarder.with_clock(Arc::new(|| 1_700_000_000_000));
 
         let supervisor = TestSupervisor::start("test_forwarder").await;
@@ -4940,7 +4930,7 @@ mod tests {
             api_keys: live.api_keys(),
             ..Default::default()
         };
-        let (_, forwarder) = build_test_forwarder_following(&server_url, following).await;
+        let (_, forwarder) = build_test_forwarder_following(&server_url, following);
 
         // Spawning the forwarder is what starts key refreshing in production.
         let supervisor = TestSupervisor::start("test_forwarder").await;
@@ -4989,8 +4979,7 @@ mod tests {
                 config.v3_api.sketches.shadow_sample_rate = 1.0;
                 config.retry.backoff_base = 60.0;
                 config.retry.backoff_max = 60.0;
-            })
-            .await;
+            });
             let supervisor = TestSupervisor::start("test_forwarder").await;
             let handle = spawn_test_forwarder(&supervisor, forwarder).await;
             handle
@@ -5075,7 +5064,7 @@ mod tests {
         // The server returns 403 to the first request and 200 to every subsequent request; the forwarder must drive
         // at least one retry to observe the second request.
         let (server_url, counter) = start_recording_http_server(vec![StatusCode::FORBIDDEN, StatusCode::OK]).await;
-        let (_, forwarder) = build_test_forwarder(&server_url, secrets_in_use()).await;
+        let (_, forwarder) = build_test_forwarder(&server_url, secrets_in_use());
 
         let supervisor = TestSupervisor::start("test_forwarder").await;
         let handle = spawn_test_forwarder(&supervisor, forwarder).await;
@@ -5101,7 +5090,7 @@ mod tests {
         let (server_url, _counter) = start_recording_http_server(vec![StatusCode::FORBIDDEN]).await;
 
         // Build a forwarder and then subscribe to diagnostic events from the dataspace it's attached to.
-        let (dataspace, forwarder) = build_test_forwarder(&server_url, Live::new_fixed(false)).await;
+        let (dataspace, forwarder) = build_test_forwarder(&server_url, Live::new_fixed(false));
         let mut events = dataspace.subscribe::<DiagnosticEvent>(IdentifierFilter::all());
 
         let supervisor = TestSupervisor::start("test_forwarder").await;
@@ -5132,7 +5121,7 @@ mod tests {
         let secrets = secrets_in_use();
 
         // Build a forwarder and then subscribe to diagnostic events from the dataspace it's attached to.
-        let (dataspace, forwarder) = build_test_forwarder(&server_url, secrets).await;
+        let (dataspace, forwarder) = build_test_forwarder(&server_url, secrets);
         let mut events = dataspace.subscribe::<DiagnosticEvent>(IdentifierFilter::all());
 
         let supervisor = TestSupervisor::start("test_forwarder").await;

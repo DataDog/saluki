@@ -12,12 +12,19 @@ use serde_json::{Map, Value};
 ///
 /// `Unknown` covers missing or unsupported types, including arrays of non-string items.
 pub enum FieldType {
+    /// A string.
     String,
+    /// A boolean.
     Bool,
+    /// An integer.
     Integer,
+    /// A floating-point number.
     Float,
+    /// A list of strings.
     StringList,
+    /// A duration.
     Duration,
+    /// A missing or unsupported type.
     Unknown,
 }
 
@@ -27,13 +34,21 @@ pub enum FieldType {
 /// type-based cast. Codegen maps supported parsers onto runtime decoders and rejects unsupported
 /// parsers for modeled keys. A setting without `env_parser` falls back to its declared type.
 pub enum EnvParser {
+    /// Parses the string as a JSON document.
     Json,
+    /// Splits the string on `,`, without trimming.
     CommaSeparated,
+    /// Reads the first CSV record of the string.
     CsvCommaSeparated,
+    /// Splits the string on `,` or space, and drops empty items.
     CommaAndSpaceSeparated,
+    /// Splits the string on `,` if present, otherwise on space.
     CommaThenSpaceSeparated,
+    /// Reads a JSON list, or else splits the string on `,`.
     JsonListOrCommaSeparated,
+    /// Reads a JSON list, or else splits the string on space.
     JsonListOrSpaceSeparated,
+    /// Parses `svc|op=rate,...` into a map of names to rates.
     TracesSpan,
 }
 

@@ -180,6 +180,10 @@ impl ValidatedPlan {
 }
 
 /// Validates `plan` against all structural, edge-count, port, cycle, and operator rules.
+///
+/// # Errors
+///
+/// If the plan breaks any validation rule, all the validation errors are returned.
 pub fn validate_plan(plan: &MetricPlan) -> Result<ValidatedPlan, Vec<ValidationError>> {
     let mut errors = Vec::new();
 

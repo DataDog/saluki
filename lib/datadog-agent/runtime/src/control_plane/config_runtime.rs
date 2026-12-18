@@ -61,6 +61,7 @@ impl ConfigRuntimeAPIHandler {
         }
     }
 
+    #[expect(clippy::unused_async, reason = "axum handlers are async")]
     async fn config_handler(State(state): State<ConfigRuntimeState>) -> impl IntoResponse {
         match state.snapshot.to_json() {
             Ok(body) => (StatusCode::OK, body).into_response(),

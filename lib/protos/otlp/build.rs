@@ -1,3 +1,5 @@
+//! Generates the Rust code for the OpenTelemetry protobuf definitions.
+
 fn main() {
     // Always rerun if the build script itself changes.
     println!("cargo:rerun-if-changed=build.rs");

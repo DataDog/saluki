@@ -140,6 +140,7 @@ fn select_stat_source(has_smaps_rollup: bool, has_smaps: bool, page_size: Option
 }
 
 fn page_size() -> Option<usize> {
+    // SAFETY: `sysconf` takes an integer name and reads no memory. A failure returns -1, which the check below handles.
     let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     if page_size <= 0 {
         None

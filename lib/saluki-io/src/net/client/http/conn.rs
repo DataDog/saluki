@@ -562,6 +562,10 @@ impl HttpsCapableConnectorBuilder {
     }
 
     /// Builds the `HttpsCapableConnector` from the given TLS configuration.
+    ///
+    /// # Errors
+    ///
+    /// This method doesn't currently return an error.
     pub fn build(self, mut tls_config: ClientConfig) -> Result<HttpsCapableConnector, GenericError> {
         let connect_timeout = self.connect_timeout.unwrap_or(Duration::from_secs(30));
         let tls_handshake_timeout = self.tls_handshake_timeout.unwrap_or(Duration::from_secs(10));

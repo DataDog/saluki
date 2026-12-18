@@ -5,7 +5,5 @@
 //! - [`sampling`] receives trace sampling settings from Remote Configuration and resolves them against a consumer's
 //!   local settings.
 
-#![deny(missing_docs)]
-
 pub mod sampling;
 pub mod semantics;

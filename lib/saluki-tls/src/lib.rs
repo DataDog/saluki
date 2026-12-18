@@ -254,6 +254,7 @@ pub struct ClientTLSConfigBuilder {
 }
 
 impl ClientTLSConfigBuilder {
+    /// Creates a new `ClientTLSConfigBuilder` with the default options.
     pub fn new() -> Self {
         Self {
             key_log_file_path: None,

@@ -22,12 +22,19 @@ fn permissive_service_check_name(input: &[u8]) -> IResult<&[u8], &str> {
 
 /// A DogStatsD service check packet.
 pub struct ServiceCheckPacket<'a> {
+    /// Name of the service check.
     pub name: MetaString,
+    /// Status that the check reports.
     pub status: CheckStatus,
+    /// Timestamp of the check in seconds since the Unix epoch, if the client sent one.
     pub timestamp: Option<u64>,
+    /// Hostname that the check comes from, if the client sent one.
     pub hostname: Option<&'a str>,
+    /// Message that describes the status, if the client sent one.
     pub message: Option<&'a str>,
+    /// Tags attached to the check.
     pub tags: RawTags<'a>,
+    /// Origin of the check, as the client reported it.
     pub origin: ClientOrigin<'a>,
 }
 

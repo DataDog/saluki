@@ -1088,7 +1088,7 @@ mod tests {
         create_test_span(span_id, 0).with_attributes(attrs)
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "a test helper that no test uses yet")]
     fn create_test_span_with_meta(span_id: u64, meta: HashMap<String, String>) -> DdSpan {
         let attrs: saluki_common::collections::FastHashMap<MetaString, AttributeValue> = meta
             .into_iter()

@@ -221,6 +221,10 @@ impl MetricValues {
     ///
     /// If `sample_rate` is `None`, no values will be modified. Otherwise, each value will be scaled proportionally to
     /// the quotient of `1 / sample_rate`.
+    ///
+    /// # Errors
+    ///
+    /// If the iterator yields an error, that error is returned.
     pub fn counter_sampled_fallible<I, E>(iter: I, sample_rate: Option<SampleRate>) -> Result<Self, E>
     where
         I: Iterator<Item = Result<f64, E>>,
@@ -244,6 +248,10 @@ impl MetricValues {
     }
 
     /// Creates a set of gauge values from a fallible iterator of values.
+    ///
+    /// # Errors
+    ///
+    /// If the iterator yields an error, that error is returned.
     pub fn gauge_fallible<I, E>(iter: I) -> Result<Self, E>
     where
         I: Iterator<Item = Result<f64, E>>,
@@ -275,6 +283,10 @@ impl MetricValues {
     ///
     /// If `sample_rate` is `None`, only the values present in the iterator will be used. Otherwise, each value will be
     /// inserted at a scaled count of `1 / sample_rate`.
+    ///
+    /// # Errors
+    ///
+    /// If the iterator yields an error, that error is returned.
     pub fn histogram_sampled_fallible<I, E>(iter: I, sample_rate: Option<SampleRate>) -> Result<Self, E>
     where
         I: Iterator<Item = Result<f64, E>>,
@@ -301,6 +313,10 @@ impl MetricValues {
     ///
     /// If `sample_rate` is `None`, only the values present in the iterator will be used. Otherwise, each value will be
     /// inserted at a scaled count of `1 / sample_rate`.
+    ///
+    /// # Errors
+    ///
+    /// If the iterator yields an error, that error is returned.
     pub fn distribution_sampled_fallible<I, E>(iter: I, sample_rate: Option<SampleRate>) -> Result<Self, E>
     where
         I: Iterator<Item = Result<f64, E>>,

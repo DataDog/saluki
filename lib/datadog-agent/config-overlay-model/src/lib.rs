@@ -24,7 +24,9 @@ use serde_json::{Map, Value};
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SchemaOverlay {
+    /// Keys that the overlay classifies by support level.
     pub inventory: IndexMap<String, KnownEntry>,
+    /// Keys that the overlay ignores, with the reason for each.
     pub excluded: IndexMap<String, String>,
 }
 
@@ -140,8 +142,11 @@ impl KnownEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Severity {
+    /// Low impact.
     Low,
+    /// Medium impact.
     Medium,
+    /// High impact.
     High,
 }
 
@@ -149,11 +154,16 @@ pub enum Severity {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Pipeline {
+    /// The DogStatsD pipeline.
     #[serde(rename = "dogstatsd")]
     DogStatsD,
+    /// The checks pipeline.
     Checks,
+    /// The OTLP pipeline.
     Otlp,
+    /// The traces pipeline.
     Traces,
+    /// The logs pipeline.
     Logs,
 }
 
@@ -250,10 +260,15 @@ impl Default for Files {
 #[serde(untagged)]
 enum LintSection {
     Mapping(IndexMap<String, serde::de::IgnoredAny>),
-    Other(#[allow(dead_code)] serde::de::IgnoredAny),
+    Other(serde::de::IgnoredAny),
 }
 
 impl SchemaOverlay {
+    /// Loads the schema overlay and validates it against the schemas.
+    ///
+    /// # Errors
+    ///
+    /// If the overlay file can't be read, isn't valid YAML, or breaks a validation rule, an error is returned.
     pub fn load(files: Files) -> Result<Self, Error> {
         let loaded = Self::from_file(&files.overlay)?;
         loaded.validate(&files.datadog_schema, &files.otel_schema_dir)?;
@@ -513,6 +528,10 @@ fn resolve_refs(value: &mut Value, schema_dir: &Path) -> Result<(), Error> {
 }
 
 /// Load the Datadog schema with the OTel receiver schema patched in.
+///
+/// # Errors
+///
+/// If a schema file can't be read or parsed, or the OTel receiver schema can't be patched in, an error is returned.
 pub fn load_composed_schema(datadog_schema: &Path, otel_schema_dir: &Path) -> Result<Value, Error> {
     let mut datadog_schema = load_resolved_schema(datadog_schema)?;
     let otel_receiver = load_otel_receiver(otel_schema_dir)?;
@@ -854,8 +873,11 @@ const VALIDATION_RULES: &str = "\n\
 /// Errors that can occur when loading a schema overlay.
 #[derive(Debug)]
 pub enum Error {
+    /// A file couldn't be read.
     Io((PathBuf, std::io::Error)),
+    /// A file isn't valid YAML, or doesn't match the expected structure.
     Yaml(serde_saphyr::Error),
+    /// The overlay breaks a validation rule.
     Validation(String),
 }
 
@@ -939,7 +961,7 @@ mod tests {
     fn pipeline_affinity_cross_cutting_must_be_alone() {
         let yaml = "pipelines: [cross_cutting, dogstatsd]";
         #[derive(Deserialize)]
-        #[allow(dead_code)]
+        #[expect(dead_code, reason = "the test only deserializes the struct")]
         struct W {
             pipelines: PipelineAffinity,
         }

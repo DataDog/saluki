@@ -31,15 +31,16 @@ where
 
     // Create the message header struct that will be populated by the call to `recvmsg`, which includes the peer
     // address, message data, and any ancillary (out-of-band) data.
-    //
-    // SAFETY: We're allocating `sockaddr_storage`, which is always large enough to hold any address family's socket
-    // address structure.
     let sock_storage = SockAddrStorage::zeroed();
     let sock_storage_len = sock_storage.size_of();
+
+    // SAFETY: `sockaddr_storage` is large enough for any address family's socket address. The zeroed value is a valid
+    // placeholder, and the kernel overwrites it during `recvmsg`.
     let mut sock_addr = unsafe { SockAddr::new(sock_storage, sock_storage_len) };
 
     let mut ancillary_data = SocketCredentialsAncillaryData::new();
 
+    // SAFETY: `recvmsg` only writes initialized bytes to this slice and never reads from it.
     let data_buf = unsafe { MaybeUninitSlice::new(buf.chunk_mut().as_uninit_slice_mut()) };
     let mut data_bufs = [data_buf];
 
@@ -96,6 +97,8 @@ where
     let conn_addr = ConnectionAddress::ProcessLike(process_identity);
 
     // Finally, update our buffer to reflect the bytes we've read.
+    // SAFETY: `recvmsg` wrote `n` bytes at the start of the chunk that we passed in, and `n` cannot exceed the chunk
+    // length.
     unsafe {
         buf.advance_mut(n);
     }
@@ -215,6 +218,7 @@ mod tests {
     // Creates a connected AF_UNIX/SOCK_DGRAM socket pair, returning `(sender, receiver)`.
     fn unix_dgram_socketpair() -> (Socket, Socket) {
         let mut fds: [libc::c_int; 2] = [-1, -1];
+        // SAFETY: `fds` has room for the two descriptors that `socketpair` writes.
         let rc = unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, fds.as_mut_ptr()) };
         assert_eq!(rc, 0, "socketpair failed: {}", io::Error::last_os_error());
 
@@ -242,7 +246,9 @@ mod tests {
             .process_credentials()
             .expect("peer credentials should be present after SO_PASSCRED");
         assert_eq!(creds.pid, std::process::id() as libc::pid_t);
+        // SAFETY: `getuid` has no preconditions and cannot fail.
         assert_eq!(creds.uid, unsafe { libc::getuid() });
+        // SAFETY: `getgid` has no preconditions and cannot fail.
         assert_eq!(creds.gid, unsafe { libc::getgid() });
     }
 
@@ -271,6 +277,7 @@ mod tests {
     // via an `SCM_RIGHTS` ancillary block.
     fn sendmsg_with_fds(fd: libc::c_int, payload: &[u8], fds: &[libc::c_int]) -> io::Result<usize> {
         let fds_len = mem::size_of_val(fds);
+        // SAFETY: `CMSG_SPACE` only does arithmetic on its argument.
         let control_len = unsafe { libc::CMSG_SPACE(fds_len as u32) as usize };
         let control_words = control_len.div_ceil(mem::size_of::<usize>());
         let mut control_buf = vec![0usize; control_words];
@@ -370,6 +377,8 @@ mod tests {
     fn sendmsg_with_current_credentials_round_trips_payload() {
         // Construct a socketpair, send a payload with our own creds, read it back from the receiver, assert payload
         // bytes match. This exercises the sendmsg construction path without requiring elevated capabilities.
+        // SAFETY: `fds` has room for the two descriptors, and the assertion checks that `socketpair` succeeded. So
+        // `from_raw_fd` takes ownership of two valid descriptors that nothing else owns.
         let (sender, receiver) = unsafe {
             let mut fds: [libc::c_int; 2] = [-1, -1];
             let rc = libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, fds.as_mut_ptr());
@@ -379,7 +388,9 @@ mod tests {
 
         let creds = libc::ucred {
             pid: std::process::id() as libc::pid_t,
+            // SAFETY: `getuid` has no preconditions and cannot fail.
             uid: unsafe { libc::getuid() },
+            // SAFETY: `getgid` has no preconditions and cannot fail.
             gid: unsafe { libc::getgid() },
         };
         let payload = b"uds-sendmsg-test-payload";
@@ -388,6 +399,7 @@ mod tests {
 
         // Read back to confirm the receiver got the bytes.
         let mut buf = [0u8; 64];
+        // SAFETY: `buf` is valid for writes of `buf.len()` bytes, and `receiver` is an open descriptor.
         let read = unsafe {
             libc::recv(
                 receiver.as_raw_fd(),

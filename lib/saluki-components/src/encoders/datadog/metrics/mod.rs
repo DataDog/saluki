@@ -532,7 +532,6 @@ impl EncoderBuilder for DatadogMetricsConfiguration {
         };
         let v2_series_builder = if self.requires_v2_series(metrics_v3_disabled_by_compressor)? {
             let mut builder = v2::create_v2_request_builder(series_endpoint, &v2_endpoint_config)
-                .await
                 .error_context("Failed to create V2 series request builder.")?;
             builder.set_len_limits(series_uncompressed_limit, series_compressed_limit)?;
             Some(builder)
@@ -543,7 +542,6 @@ impl EncoderBuilder for DatadogMetricsConfiguration {
 
         let (sketches_uncompressed_limit, sketches_compressed_limit) = generic_payload_limits;
         let mut v2_sketch_builder = v2::create_v2_request_builder(MetricsEndpoint::Sketches, &v2_endpoint_config)
-            .await
             .error_context("Failed to create V2 sketches request builder.")?;
         v2_sketch_builder.set_len_limits(sketches_uncompressed_limit, sketches_compressed_limit)?;
         let v2_sketch_builder = Some(v2_sketch_builder);
@@ -774,7 +772,10 @@ fn log_metric_payload(metric: &Metric) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the task takes the parts of the encoder by value"
+)]
 async fn run_request_builder(
     mut v2_series_builder: Option<RequestBuilder<v2::MetricsEndpointEncoder>>,
     mut v2_sketch_builder: Option<RequestBuilder<v2::MetricsEndpointEncoder>>, series_mode: MetricsEncoderMode,
@@ -1497,7 +1498,6 @@ async fn split_and_encode_oversized_v3_range(
     requests
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn encode_and_flush_v3_payload_requests(
     endpoint_uri: &str, metrics: &[Metric], context: V3FlushContext<'_>, payload_kind: &'static str,
     workspace: &mut V3EncodingWorkspace, payloads_tx: &mut mpsc::Sender<Payload>,
@@ -1516,7 +1516,6 @@ async fn encode_and_flush_v3_payload_requests(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn encode_v3_payload_requests(
     endpoint_uri: &str, metrics: &[Metric], context: V3FlushContext<'_>, payload_kind: &'static str,
     workspace: &mut V3EncodingWorkspace, payloads_tx: &mut Sender<Payload>, payload_info: Option<MetricsPayloadInfo>,
@@ -3617,7 +3616,7 @@ mod tests {
 
         /// Spawns [`run_request_builder`] for this scenario, returning a harness for pushing metrics and draining
         /// flushed payloads.
-        async fn spawn(self) -> RequestBuilderHarness {
+        fn spawn(self) -> RequestBuilderHarness {
             let v3_endpoint_config = EndpointConfiguration::new(CompressionScheme::noop(), 10_000, usize::MAX, None);
             let metrics_builder = MetricsBuilder::default();
             let telemetry = ComponentTelemetry::from_builder(&metrics_builder);
@@ -3804,8 +3803,7 @@ mod tests {
         let mut harness = RequestBuilderScenario::new(MetricsEncoderMode::V2Only, MetricsEncoderMode::V3Enabled)
             .with_max_points_per_payload(3)
             .with_flush_timeout(Duration::from_millis(250))
-            .spawn()
-            .await;
+            .spawn();
 
         harness
             .push_metrics([
@@ -3975,7 +3973,6 @@ mod tests {
     async fn v2_series_builder_enforces_max_series_points_per_payload() {
         let v2_endpoint_config = EndpointConfiguration::new(CompressionScheme::noop(), 10_000, 10_000, None);
         let mut builder = v2::create_v2_request_builder(MetricsEndpoint::SeriesV2, &v2_endpoint_config)
-            .await
             .expect("V2 request builder should be created");
         builder
             .set_len_limits(usize::MAX, usize::MAX)
@@ -4024,7 +4021,6 @@ mod tests {
     async fn encode_v2_sketches(metrics: Vec<Metric>) -> (Vec<i64>, usize) {
         let v2_endpoint_config = EndpointConfiguration::new(CompressionScheme::noop(), 10_000, 10_000, None);
         let mut builder = v2::create_v2_request_builder(MetricsEndpoint::Sketches, &v2_endpoint_config)
-            .await
             .expect("V2 request builder should be created");
 
         let mut rejected = 0;
@@ -4097,7 +4093,6 @@ mod tests {
 
         let v2_endpoint_config = EndpointConfiguration::new(CompressionScheme::noop(), 10_000, 10_000, None);
         let mut builder = v2::create_v2_request_builder(MetricsEndpoint::Sketches, &v2_endpoint_config)
-            .await
             .expect("V2 request builder should be created");
         assert!(builder.encode(metric).await.expect("encode should not error").is_none());
 

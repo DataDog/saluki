@@ -259,6 +259,10 @@ impl TestSupervisor {
     /// The result is the supervisor's own: `Err(SupervisorError::ShutdownTimedOut { .. })` means a child didn't stop in
     /// time and was halted, which is usually what a test wants to assert did *not* happen.
     ///
+    /// # Errors
+    ///
+    /// If the supervisor fails or a child doesn't stop in time, the supervisor's error is returned.
+    ///
     /// # Panics
     ///
     /// Panics if the supervisor task panicked.
@@ -269,6 +273,10 @@ impl TestSupervisor {
     /// Signals shutdown and waits for the supervisor to finish draining its children.
     ///
     /// See [`wait`][Self::wait] for how to read the result.
+    ///
+    /// # Errors
+    ///
+    /// If the supervisor fails or a child doesn't stop in time, the supervisor's error is returned.
     ///
     /// # Panics
     ///

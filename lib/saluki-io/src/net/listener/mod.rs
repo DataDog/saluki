@@ -192,7 +192,7 @@ impl Listener {
                     warn!("SO_REUSEPORT not supported on the current platform. Falling back to the default behavior.");
                 }
 
-                let (sockets, bound_addr) = bind_udp_sockets(*addr, udp_streams).await.context(FailedToBind {
+                let (sockets, bound_addr) = bind_udp_sockets(*addr, udp_streams).context(FailedToBind {
                     address: listen_address.clone(),
                 })?;
                 ListenerInner::Udp {
@@ -599,7 +599,7 @@ fn bind_udp_socket(addr: SocketAddr, _allow_multi_bind: bool) -> io::Result<Toki
 }
 
 #[cfg(target_os = "linux")]
-async fn bind_udp_sockets(
+fn bind_udp_sockets(
     addr: SocketAddr, maybe_socket_count: Option<NonZeroUsize>,
 ) -> io::Result<(VecDeque<TokioUdpSocket>, SocketAddr)> {
     let socket_count = maybe_socket_count.map(NonZeroUsize::get).unwrap_or(1);
@@ -625,9 +625,7 @@ async fn bind_udp_sockets(
 }
 
 #[cfg(not(target_os = "linux"))]
-async fn bind_udp_sockets(
-    addr: SocketAddr, _: Option<NonZeroUsize>,
-) -> io::Result<(VecDeque<TokioUdpSocket>, SocketAddr)> {
+fn bind_udp_sockets(addr: SocketAddr, _: Option<NonZeroUsize>) -> io::Result<(VecDeque<TokioUdpSocket>, SocketAddr)> {
     let socket = bind_udp_socket(addr, false)?;
     let local_addr = socket.local_addr()?;
 

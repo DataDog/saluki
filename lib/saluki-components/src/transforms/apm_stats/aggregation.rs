@@ -435,13 +435,13 @@ impl AggregationRegistry {
     }
 
     /// Returns the number of unique keys currently in the registry.
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "only tests use it")]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
     /// Returns true if the registry contains no keys.
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "only tests use it")]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

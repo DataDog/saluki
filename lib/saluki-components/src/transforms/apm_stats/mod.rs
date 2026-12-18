@@ -145,6 +145,10 @@ pub struct ApmStatsTransformConfiguration {
 
 impl ApmStatsTransformConfiguration {
     /// Sets the default hostname using the environment provider.
+    ///
+    /// # Errors
+    ///
+    /// If the environment provider can't determine the hostname, an error is returned.
     pub async fn with_environment_provider<E>(mut self, env_provider: E) -> Result<Self, GenericError>
     where
         E: EnvironmentProvider<Host = BoxedHostProvider>,
@@ -901,7 +905,7 @@ mod tests {
     }
 
     /// Creates a test span with the given parameters.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "a test helper that sets each span field")]
     fn test_span(
         aligned_now: u64, span_id: u64, parent_id: u64, duration: u64, bucket_offset: u64, service: &str,
         resource: &str, error: i32, meta: Option<FastHashMap<MetaString, MetaString>>,
@@ -1239,7 +1243,7 @@ mod tests {
         // The trace sampler copies the root span origin to the chunk before single-span sampling drops the root, so
         // stats read the chunk origin only. A span `_dd.origin` never counts.
         // (name, chunk origin, [(span_id, parent_id, span has a synthetics `_dd.origin`)], expected synthetics)
-        #[allow(clippy::type_complexity)]
+        #[expect(clippy::type_complexity, reason = "a table of test cases")]
         let cases: [(&str, &str, &[(u64, u64, bool)], bool); 5] = [
             ("no origin", "", &[(1, 0, false)], false),
             ("chunk origin", "synthetics-browser", &[(1, 0, false)], true),
@@ -1373,7 +1377,7 @@ mod tests {
     fn stats_weight_comes_from_the_root_span_like_the_trace_agent() {
         // (name, [(span_id, parent_id, sample rate)], expected hits of every span). A rate of 0.5 weighs 2, and 0.25
         // weighs 4.
-        #[allow(clippy::type_complexity)]
+        #[expect(clippy::type_complexity, reason = "a table of test cases")]
         let cases: [(&str, &[(u64, u64, f64)], u64); 7] = [
             ("single root", &[(1, 0, 0.5)], 2),
             ("non-root first span", &[(2, 1, 0.25), (1, 0, 0.5)], 2),

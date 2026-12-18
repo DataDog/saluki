@@ -52,7 +52,6 @@ impl fmt::Display for PayloadType {
 
 /// An output payload.
 #[derive(Clone)]
-#[allow(clippy::large_enum_variant)]
 pub enum Payload {
     /// A raw payload.
     ///

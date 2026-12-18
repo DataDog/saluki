@@ -336,7 +336,7 @@ mod tests {
         struct MapperCase {
             description: &'static str,
             config: Vec<DogStatsDMapperProfile>,
-            #[allow(clippy::type_complexity)]
+            #[expect(clippy::type_complexity, reason = "a table of test cases")]
             checks: Vec<(
                 &'static str,
                 &'static [&'static str],

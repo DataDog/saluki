@@ -29,6 +29,7 @@ impl ResourceRegistryAPIHandler {
         }
     }
 
+    #[expect(clippy::unused_async, reason = "axum handlers are async")]
     async fn status_handler(State(state): State<ResourceRegistryState>) -> impl IntoResponse {
         Json(state.registry.snapshot())
     }

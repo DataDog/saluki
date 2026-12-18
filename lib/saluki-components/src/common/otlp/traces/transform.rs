@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::convert::TryFrom;
@@ -95,7 +93,6 @@ const OTEL_SCOPE_VERSION_META_KEY: &str = "otel.scope.version";
 const OTEL_STATUS_CODE_META_KEY: &str = "otel.status_code";
 const OTEL_STATUS_DESCRIPTION_META_KEY: &str = "otel.status_description";
 pub(super) const INTERNAL_DD_HOSTNAME_KEY: &str = "_dd.hostname";
-const DATADOG_HOSTNAME_ATTR: &str = "datadog.host.name";
 
 // Behavior gated on the Datadog Agent version ADP was built against. The Agent version is baked in at build time (see
 // `datadog_agent_commons::agent_version`), so each gate resolves to a compile-time constant and the unused branch is
@@ -284,7 +281,6 @@ fn grpc_status_code_tag(
 
 // otel_span_to_dd_span converts an OTLP span to DD span and is based on the logic defined in the agent.
 // https://github.com/DataDog/datadog-agent/blob/instrument-otlp-traffic/pkg/trace/transform/transform.go#L357
-#[allow(clippy::too_many_arguments)]
 pub fn otel_span_to_dd_span(
     otel_span: &OtlpSpan, otel_resource: &Resource, instrumentation_scope: Option<&OtlpInstrumentationScope>,
     conversion: &SpanConversion, registry: &Registry, interner: &GenericMapInterner,

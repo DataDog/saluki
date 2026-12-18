@@ -204,10 +204,10 @@ mod tests {
     }
 
     /// Loads `yaml` through the production local-configuration path and translates its logging settings.
-    async fn logging_config_from_yaml(name: &str, yaml: &str) -> LoggingConfiguration {
+    fn logging_config_from_yaml(name: &str, yaml: &str) -> LoggingConfiguration {
         let path = std::env::temp_dir().join(format!("adp_logging_{name}_{}.yaml", std::process::id()));
         std::fs::write(&path, yaml).expect("write configuration file");
-        let loaded = LoadedConfiguration::load(&path, EnvPrecedence::Disabled).await;
+        let loaded = LoadedConfiguration::load(&path, EnvPrecedence::Disabled);
         std::fs::remove_file(&path).ok();
 
         let loaded = loaded.expect("local sources load");
@@ -216,14 +216,14 @@ mod tests {
 
     #[tokio::test]
     async fn configured_log_file_max_size_reaches_the_logging_stack_in_binary_units() {
-        let config = logging_config_from_yaml("unset", "{}\n").await;
+        let config = logging_config_from_yaml("unset", "{}\n");
         assert_eq!(config.log_file_max_size, ByteSize::mib(10));
 
         // `10MB` selects the same rotation threshold in ADP and the Agent.
-        let config = logging_config_from_yaml("mb", "log_file_max_size: 10MB\n").await;
+        let config = logging_config_from_yaml("mb", "log_file_max_size: 10MB\n");
         assert_eq!(config.log_file_max_size, ByteSize::mib(10));
 
-        let config = logging_config_from_yaml("kb", "log_file_max_size: 5KB\n").await;
+        let config = logging_config_from_yaml("kb", "log_file_max_size: 5KB\n");
         assert_eq!(config.log_file_max_size, ByteSize::b(5_120));
     }
 }

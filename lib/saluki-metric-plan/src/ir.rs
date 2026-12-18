@@ -262,11 +262,19 @@ impl MetricPlan {
     }
 
     /// Serializes this plan to pretty-printed JSON.
+    ///
+    /// # Errors
+    ///
+    /// If the plan can't be serialized, an error is returned.
     pub fn to_json_pretty(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string_pretty(self)
     }
 
     /// Deserializes a plan from JSON.
+    ///
+    /// # Errors
+    ///
+    /// If `json` isn't a valid plan, an error is returned.
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(json)
     }

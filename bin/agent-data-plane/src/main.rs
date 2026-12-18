@@ -1,7 +1,6 @@
 //! Agent Data Plane binary.
 
 #![deny(warnings)]
-#![deny(missing_docs)]
 use std::{path::Path, time::Instant};
 
 use agent_data_plane_config_system::{EnvPrecedence, LoadedConfiguration};
@@ -90,7 +89,7 @@ async fn async_main(started: Instant) -> Result<(), GenericError> {
     // Load our "bootstrap" configuration -- static configuration on disk or from environment variables -- so we can
     // initialize basic subsystems before executing the given subcommand.
     let bootstrap_config_path = cli.config_file.unwrap_or_else(PlatformSettings::get_config_file_path);
-    let local_config = load_bootstrap_config(&bootstrap_config_path).await?;
+    let local_config = load_bootstrap_config(&bootstrap_config_path)?;
 
     // Translate the bootstrap configuration into ADP's logging configuration, applying ADP-specific rules (ADP's own
     // log file key, never sharing a file with the Core Agent).
@@ -181,15 +180,13 @@ fn initialize_antithesis() {
 
 /// Loads bootstrap configuration from the on-disk file and environment
 /// variables.
-async fn load_bootstrap_config(bootstrap_config_path: &Path) -> Result<LoadedConfiguration, GenericError> {
-    let loaded = LoadedConfiguration::load(bootstrap_config_path, EnvPrecedence::AfterFile)
-        .await
-        .with_error_context(|| {
-            format!(
-                "Failed to load local configuration from {} and the environment",
-                bootstrap_config_path.display()
-            )
-        });
+fn load_bootstrap_config(bootstrap_config_path: &Path) -> Result<LoadedConfiguration, GenericError> {
+    let loaded = LoadedConfiguration::load(bootstrap_config_path, EnvPrecedence::AfterFile).with_error_context(|| {
+        format!(
+            "Failed to load local configuration from {} and the environment",
+            bootstrap_config_path.display()
+        )
+    });
     // A graceful config rejection exits 1 rather than crashing; classify that against a clean boot.
     saluki_antithesis::always_or_unreachable!(
         loaded.is_ok(),

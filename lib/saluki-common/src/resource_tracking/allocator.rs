@@ -56,6 +56,10 @@ impl<A> TrackingAllocator<A> {
     }
 }
 
+// SAFETY: Every call forwards to the wrapped allocator with a layout that includes the group trailer. `alloc` writes
+// the trailer, and `dealloc` rebuilds the same layout from the caller's layout, which `GlobalAlloc` requires to match
+// the allocation. The default `realloc` and `alloc_zeroed` go through `alloc` and `dealloc`, so the trailer stays
+// valid.
 unsafe impl<A> GlobalAlloc for TrackingAllocator<A>
 where
     A: GlobalAlloc,

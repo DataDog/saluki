@@ -1218,7 +1218,7 @@ mod tests {
     }
 
     #[track_caller]
-    #[allow(clippy::type_complexity)]
+    #[expect(clippy::type_complexity, reason = "a test helper that returns each part it builds")]
     fn initialize_registry_with_component_and_shutdown(
         component_id: &str,
     ) -> (

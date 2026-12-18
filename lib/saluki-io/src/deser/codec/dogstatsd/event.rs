@@ -13,15 +13,25 @@ use super::{helpers::*, DogStatsDCodecConfiguration, NomParserError};
 
 /// A DogStatsD event packet.
 pub struct EventPacket<'a> {
+    /// Title of the event.
     pub title: MetaString,
+    /// Text body of the event.
     pub text: MetaString,
+    /// Timestamp of the event in seconds since the Unix epoch, if the client sent one.
     pub timestamp: Option<u64>,
+    /// Hostname that the event comes from, if the client sent one.
     pub hostname: Option<&'a str>,
+    /// Key used to group related events, if the client sent one.
     pub aggregation_key: Option<&'a str>,
+    /// Priority of the event, if the client sent one.
     pub priority: Option<Priority>,
+    /// Alert type of the event, if the client sent one.
     pub alert_type: Option<AlertType>,
+    /// Name of the source type of the event, if the client sent one.
     pub source_type_name: Option<&'a str>,
+    /// Tags attached to the event.
     pub tags: RawTags<'a>,
+    /// Origin of the event, as the client reported it.
     pub origin: ClientOrigin<'a>,
 }
 

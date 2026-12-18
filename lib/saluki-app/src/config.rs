@@ -44,6 +44,7 @@ impl ConfigAPIHandler {
         }
     }
 
+    #[expect(clippy::unused_async, reason = "axum handlers are async")]
     async fn config_handler(State(state): State<ConfigState>) -> impl IntoResponse {
         let config = (state.snapshot)();
         (StatusCode::OK, serde_json::to_string(&config).unwrap()).into_response()

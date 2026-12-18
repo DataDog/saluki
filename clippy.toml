@@ -1,4 +1,5 @@
 too-many-arguments-threshold = 8
+allow-print-in-tests = true
 
 # Each entry below enforces a rule from `docs/development/style-guide.md` or `docs/development/conventions.md`. Mark a
 # justified call with `#[expect(clippy::disallowed_methods, reason = "...")]`. These bans have no test exemption, so a

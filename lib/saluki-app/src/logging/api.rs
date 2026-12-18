@@ -69,6 +69,10 @@ impl LoggingOverrideController {
     /// Replaces the current base filter.
     ///
     /// Applied immediately if no override is active; otherwise stored and applied when the override expires.
+    ///
+    /// # Errors
+    ///
+    /// If the logging task can't receive the update, an error is returned.
     pub async fn update_base(&self, filter: Targets) -> Result<(), GenericError> {
         self.send(LoggingOverrideAction::UpdateBase(filter)).await
     }

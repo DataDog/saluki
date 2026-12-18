@@ -45,16 +45,30 @@ impl PersistedEntry {
     }
 }
 
+/// Reports the disk usage of the volume that holds a queue.
 pub trait DiskUsageRetriever {
+    /// Returns the total space of the volume in bytes.
+    ///
+    /// # Errors
+    ///
+    /// If the total space can't be read, an error is returned.
     fn total_space(&self) -> Result<u64, GenericError>;
+
+    /// Returns the available space of the volume in bytes.
+    ///
+    /// # Errors
+    ///
+    /// If the available space can't be read, an error is returned.
     fn available_space(&self) -> Result<u64, GenericError>;
 }
 
+/// A [`DiskUsageRetriever`] that reads the usage of the volume that holds a root path.
 pub struct DiskUsageRetrieverImpl {
     root_path: PathBuf,
 }
 
 impl DiskUsageRetrieverImpl {
+    /// Creates a new `DiskUsageRetrieverImpl` for the volume that holds `root_path`.
     pub fn new(root_path: PathBuf) -> Self {
         Self { root_path }
     }

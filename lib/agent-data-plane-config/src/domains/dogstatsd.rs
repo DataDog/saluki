@@ -206,10 +206,14 @@ pub struct OriginDetection {
 /// Tag cardinality applied during origin detection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub enum OriginTagCardinality {
+    /// Low cardinality tags.
     #[default]
     Low,
+    /// Orchestrator cardinality tags, which add orchestrator tags to the low cardinality tags.
     Orchestrator,
+    /// High cardinality tags, which add high cardinality tags to the orchestrator cardinality tags.
     High,
+    /// No origin-detected tags.
     None,
 }
 
@@ -629,7 +633,9 @@ pub enum TagValueMismatchAction {
 /// Whether a tag-filterlist entry includes or excludes the listed tags.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub enum FilterAction {
+    /// Keeps only the listed tags.
     Include,
+    /// Removes the listed tags.
     #[default]
     Exclude,
 }

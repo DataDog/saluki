@@ -6,7 +6,6 @@
 //! This crate provides implementations of various "providers" -- specific facets of the environment that can be queried
 //! -- for a number of different environments, such as bare metal hosts, Kubernetes clusters, and so on.
 #![deny(warnings)]
-#![deny(missing_docs)]
 
 pub mod autodiscovery;
 pub mod features;

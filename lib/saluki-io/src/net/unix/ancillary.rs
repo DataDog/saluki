@@ -81,9 +81,10 @@ impl<'a> ControlMessages<'a> {
 
     /// Returns `true` if the given control message, including its data, lies entirely within the buffer.
     fn contains(&self, cmsg: &libc::cmsghdr) -> bool {
-        // The type of `cmsg_len` varies between MUSL and glibc, so we need to handle both cases, hence the unnecessary
-        // cast in some cases which is cleaner than target-specific code.
-        #[allow(clippy::unnecessary_cast)]
+        #[allow(
+            clippy::unnecessary_cast,
+            reason = "the type of `cmsg_len` differs between musl and glibc"
+        )]
         let cmsg_len = cmsg.cmsg_len as usize;
 
         // `CMSG_FIRSTHDR` and `CMSG_NXTHDR` only return headers that fit within the buffer, so this can't underflow.
@@ -98,6 +99,9 @@ impl<'a> Iterator for ControlMessages<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
+            // SAFETY: `msg` is zeroed except for a control pointer into `self.buf`, which holds initialized bytes.
+            // `CMSG_FIRSTHDR` and `CMSG_NXTHDR` return null or a header inside that buffer. `contains` then checks that
+            // the whole message lies in the buffer, which `try_from_cmsghdr` requires.
             unsafe {
                 // Create a temporary message header that we can use to pull out control message headers from.
                 let mut msg: libc::msghdr = mem::zeroed();
@@ -156,13 +160,16 @@ impl<'a> ControlMessage<'a> {
     /// The caller must ensure that the control message, including the data that follows its header as indicated by
     /// `cmsg_len`, lies entirely within an initialized buffer that lives at least as long as `'a`.
     unsafe fn try_from_cmsghdr(cmsg: &'a libc::cmsghdr) -> Option<Self> {
+        // SAFETY: The caller guarantees that the message and its data lie in an initialized buffer that outlives `'a`.
+        // So `CMSG_DATA` stays in bounds, and the `data_len` bytes after it are valid to read.
         unsafe {
             // Calculate the size of the control message header, so we can figure out the byte offset to actually get at
             // the raw message data, and then create a slice to that data.
 
-            // The type of `cmsg_len` varies between MUSL and glibc, so we need to handle both cases, hence the
-            // unnecessary cast in some cases which is cleaner than target-specific code.
-            #[allow(clippy::unnecessary_cast)]
+            #[allow(
+                clippy::unnecessary_cast,
+                reason = "the type of `cmsg_len` differs between musl and glibc"
+            )]
             let cmsg_len = cmsg.cmsg_len as usize;
             let data_len = cmsg_len.saturating_sub(CONTROL_MESSAGE_HEADER_LEN);
             let data_ptr = libc::CMSG_DATA(cmsg).cast();
@@ -258,8 +265,8 @@ mod tests {
     }
 
     fn as_bytes<T>(value: &T) -> &[u8] {
-        // SAFETY: we only call this with `cmsghdr` and `ucred`, which are made up entirely of integer fields and have no
-        // implicit padding, so every byte is initialized.
+        // SAFETY: we only call this with `cmsghdr` and `ucred`, which are made up entirely of integer fields and have
+        // no implicit padding, so every byte is initialized.
         unsafe { std::slice::from_raw_parts((value as *const T).cast::<u8>(), mem::size_of::<T>()) }
     }
 
@@ -284,7 +291,9 @@ mod tests {
         let mut start = 0;
         let mut len = 0;
         for (level, ty, data) in messages {
+            // SAFETY: `cmsghdr` has only integer and pointer-free fields, so all-zero bytes are a valid value.
             let mut header: libc::cmsghdr = unsafe { mem::zeroed() };
+            // SAFETY: `CMSG_LEN` only does arithmetic on its argument.
             header.cmsg_len = unsafe { libc::CMSG_LEN(data.len() as u32) } as _;
             header.cmsg_level = *level;
             header.cmsg_type = *ty;
@@ -297,6 +306,7 @@ mod tests {
                 dst.write(*src);
             }
             len = data_start + data.len();
+            // SAFETY: `CMSG_SPACE` only does arithmetic on its argument.
             start += unsafe { libc::CMSG_SPACE(data.len() as u32) } as usize;
         }
 
@@ -410,6 +420,7 @@ mod tests {
         // that applies to the first control message as well as to any that follow it.
         let timestamp = [0u8; 16];
         let creds = ucred_with_pid(4242);
+        // SAFETY: `CMSG_SPACE` only does arithmetic on its argument.
         let creds_offset = unsafe { libc::CMSG_SPACE(timestamp.len() as u32) } as usize;
 
         for (offset, messages) in [
@@ -442,6 +453,7 @@ mod tests {
             // The same goes for when the buffer ends before the control message does, even if the control message
             // itself is otherwise valid credentials.
             let mut ancillary = ancillary_with_messages(&messages);
+            // SAFETY: `ancillary_with_messages` initialized the whole buffer, so a shorter length is also initialized.
             unsafe {
                 ancillary.set_len(ancillary_len - 1);
             }
@@ -463,6 +475,8 @@ mod tests {
             uid: 1000,
             gid: 2000,
         };
+        // SAFETY: `ucred` has only integer fields and no padding, so every byte of `creds` is initialized. The slice
+        // does not outlive `creds`.
         let bytes = unsafe {
             std::slice::from_raw_parts(
                 (&creds as *const libc::ucred).cast::<u8>(),

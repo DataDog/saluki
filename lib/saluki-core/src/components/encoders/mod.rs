@@ -13,7 +13,10 @@ mod context;
 pub use self::context::EncoderContext;
 
 /// Encoder process result.
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the large variant is the common case, so boxing it adds an allocation"
+)]
 pub enum ProcessResult {
     /// The encoder processed the event successfully and is ready to process more events.
     Continue,

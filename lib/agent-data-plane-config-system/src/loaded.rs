@@ -86,7 +86,7 @@ impl LoadedConfiguration {
     /// # Errors
     ///
     /// Returns an error if a local source cannot be read, decoded, deserialized, or translated.
-    pub async fn load(path: impl AsRef<Path>, env: EnvPrecedence) -> Result<Self, Error> {
+    pub fn load(path: impl AsRef<Path>, env: EnvPrecedence) -> Result<Self, Error> {
         let path = path.as_ref();
         let text = std::fs::read_to_string(path).map_err(|e| Error::Base {
             message: format!("read `{}`: {e}", path.display()),
@@ -144,7 +144,7 @@ impl LoadedConfiguration {
     /// # Errors
     ///
     /// Returns an error if the local configuration fails validation.
-    pub async fn standalone(self) -> Result<ConfigurationSystem, Error> {
+    pub fn standalone(self) -> Result<ConfigurationSystem, Error> {
         validate(&self.local)?;
         Ok(ConfigurationSystem::standalone(self.local, self.base))
     }
@@ -396,9 +396,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("adp_local_{}.yaml", std::process::id()));
         std::fs::write(&path, "log_level: warn\ndogstatsd_port: 9125\n").unwrap();
 
-        let loaded = LoadedConfiguration::load(&path, EnvPrecedence::Disabled)
-            .await
-            .expect("local sources load");
+        let loaded = LoadedConfiguration::load(&path, EnvPrecedence::Disabled).expect("local sources load");
         let config = loaded.local();
 
         assert_eq!(config.control.logging.level, "warn");
@@ -422,7 +420,7 @@ mod tests {
                 "",
             ]
             .join(line_ending);
-            let loaded = load_from_file(name, &contents).await;
+            let loaded = load_from_file(name, &contents);
             let config = loaded.local();
 
             assert_eq!(config.shared.endpoints.api_key, "test-api-key", "{name}");
@@ -438,7 +436,7 @@ mod tests {
         // The file parses, but typed translation rejects the value.
         std::fs::write(&path, "dogstatsd_tag_cardinality: bogus\n").unwrap();
 
-        let result = LoadedConfiguration::load(&path, EnvPrecedence::Disabled).await;
+        let result = LoadedConfiguration::load(&path, EnvPrecedence::Disabled);
 
         std::fs::remove_file(&path).ok();
         assert!(matches!(result, Err(Error::Translate { .. })));
@@ -453,12 +451,11 @@ mod tests {
         std::fs::write(&path, "log_level: warn\n").unwrap();
 
         let loaded = LoadedConfiguration::load(&path, EnvPrecedence::Disabled)
-            .await
             .expect("a local snapshot without an API key loads");
         assert_eq!("", loaded.local().shared.endpoints.api_key);
 
         // Standalone mode makes that same snapshot authoritative, so the missing key is fatal there.
-        let result = loaded.standalone().await;
+        let result = loaded.standalone();
 
         std::fs::remove_file(&path).ok();
         assert!(matches!(result, Err(Error::MissingApiKey)));
@@ -467,12 +464,10 @@ mod tests {
     /// Loads the local sources from a temporary configuration file with the given contents.
     ///
     /// `test` names the file, so that tests which run at the same time do not share one.
-    async fn load_from_file(test: &str, contents: &str) -> LoadedConfiguration {
+    fn load_from_file(test: &str, contents: &str) -> LoadedConfiguration {
         let path = std::env::temp_dir().join(format!("adp_{test}_{}.yaml", std::process::id()));
         std::fs::write(&path, contents).unwrap();
-        let loaded = LoadedConfiguration::load(&path, EnvPrecedence::Disabled)
-            .await
-            .expect("local sources load");
+        let loaded = LoadedConfiguration::load(&path, EnvPrecedence::Disabled).expect("local sources load");
         std::fs::remove_file(&path).ok();
         loaded
     }
@@ -494,7 +489,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_applies_later_updates_only_once_the_updates_run() {
-        let loaded = load_from_file("run_updates", "api_key: test-api-key\nlog_level: info\n").await;
+        let loaded = load_from_file("run_updates", "api_key: test-api-key\nlog_level: info\n");
 
         // `run` itself applies the initial snapshot. This is the startup gate.
         let (agent_tx, agent_rx) = mpsc::channel(8);
@@ -514,7 +509,7 @@ mod tests {
 
     #[tokio::test]
     async fn updates_continue_where_a_stopped_run_left_off() {
-        let loaded = load_from_file("run_restart", "api_key: test-api-key\nlog_level: info\n").await;
+        let loaded = load_from_file("run_restart", "api_key: test-api-key\nlog_level: info\n");
 
         let (agent_tx, agent_rx) = mpsc::channel(8);
         agent_tx.send(ConfigUpdate::snapshot([])).await.unwrap();
@@ -536,7 +531,7 @@ mod tests {
 
     #[tokio::test]
     async fn updates_fail_once_the_stream_closes() {
-        let loaded = load_from_file("run_ended", "api_key: test-api-key\n").await;
+        let loaded = load_from_file("run_ended", "api_key: test-api-key\n");
 
         let (agent_tx, agent_rx) = mpsc::channel(8);
         agent_tx.send(ConfigUpdate::snapshot([])).await.unwrap();
@@ -550,7 +545,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_fails_if_the_stream_closes_before_the_initial_snapshot() {
-        let loaded = load_from_file("run_closed", "api_key: test-api-key\n").await;
+        let loaded = load_from_file("run_closed", "api_key: test-api-key\n");
 
         let (agent_tx, agent_rx) = mpsc::channel::<ConfigUpdate>(1);
         drop(agent_tx);
@@ -559,9 +554,8 @@ mod tests {
         assert!(matches!(result, Err(Error::StreamClosed)));
     }
 
-    // `LoadedConfiguration::load` is `async` only for symmetry with the rest of the API; it awaits
-    // nothing. The environment tests below drive it on a local runtime rather than with
-    // `#[tokio::test]`, so the blocking environment guard is never held across an await point.
+    // The tests below drive async code on a local runtime rather than with `#[tokio::test]`, so the blocking
+    // environment guard is never held across an await point.
     fn block_on<F: std::future::Future>(future: F) -> F::Output {
         tokio::runtime::Builder::new_current_thread()
             .enable_time()
@@ -611,7 +605,7 @@ mod tests {
             }
         }
 
-        let loaded = load_from_file("saluki_only_sample", &yaml).await;
+        let loaded = load_from_file("saluki_only_sample", &yaml);
 
         assert_saluki_only_sample_reached(loaded.local());
     }
@@ -625,7 +619,7 @@ mod tests {
             std::env::set_var(var, value);
         }
 
-        let loaded = block_on(LoadedConfiguration::load(&path, EnvPrecedence::AfterFile));
+        let loaded = LoadedConfiguration::load(&path, EnvPrecedence::AfterFile);
 
         for (_, var, _) in SALUKI_ONLY_SAMPLE {
             std::env::remove_var(var);
@@ -643,7 +637,7 @@ mod tests {
         std::fs::write(&path, "{}\n").unwrap();
         std::env::set_var("DD_DATA_PLANE_STANDALONE_MODE", "true");
 
-        let loaded = block_on(LoadedConfiguration::load(&path, EnvPrecedence::AfterFile)).expect("local sources load");
+        let loaded = LoadedConfiguration::load(&path, EnvPrecedence::AfterFile).expect("local sources load");
 
         std::env::remove_var("DD_DATA_PLANE_STANDALONE_MODE");
         std::fs::remove_file(&path).ok();
@@ -687,7 +681,7 @@ mod tests {
         .unwrap();
         std::env::set_var("DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT", "");
 
-        let loaded = block_on(LoadedConfiguration::load(&path, EnvPrecedence::AfterFile)).expect("local sources load");
+        let loaded = LoadedConfiguration::load(&path, EnvPrecedence::AfterFile).expect("local sources load");
 
         std::env::remove_var("DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT");
         std::fs::remove_file(&path).ok();
@@ -716,8 +710,7 @@ mod tests {
                 Some(value) => std::env::set_var("DD_APM_ENABLED", value),
                 None => std::env::remove_var("DD_APM_ENABLED"),
             }
-            let loaded =
-                block_on(LoadedConfiguration::load(&path, EnvPrecedence::AfterFile)).expect("local sources load");
+            let loaded = LoadedConfiguration::load(&path, EnvPrecedence::AfterFile).expect("local sources load");
             std::env::remove_var("DD_APM_ENABLED");
 
             assert_eq!(
@@ -742,11 +735,11 @@ mod tests {
 
         std::env::set_var("DD_APM_ENV", "apm");
         std::env::set_var("DD_ENV", "prod");
-        let set = block_on(LoadedConfiguration::load(&path, EnvPrecedence::AfterFile)).expect("local sources load");
+        let set = LoadedConfiguration::load(&path, EnvPrecedence::AfterFile).expect("local sources load");
 
         std::env::set_var("DD_APM_ENV", "");
         std::env::set_var("DD_ENV", "");
-        let empty = block_on(LoadedConfiguration::load(&path, EnvPrecedence::AfterFile)).expect("local sources load");
+        let empty = LoadedConfiguration::load(&path, EnvPrecedence::AfterFile).expect("local sources load");
 
         for var in ["DD_APM_ENV", "DD_ENV", "DD_TAGS", "DD_EXTRA_TAGS"] {
             std::env::remove_var(var);
@@ -777,7 +770,7 @@ mod tests {
         std::fs::write(&path, "{}\n").unwrap();
         std::env::set_var("DD_OTTL_FILTER_CONFIG_ERROR_MODE", "silent");
 
-        let loaded = block_on(LoadedConfiguration::load(&path, EnvPrecedence::AfterFile)).expect("local sources load");
+        let loaded = LoadedConfiguration::load(&path, EnvPrecedence::AfterFile).expect("local sources load");
 
         std::env::remove_var("DD_OTTL_FILTER_CONFIG_ERROR_MODE");
         std::fs::remove_file(&path).ok();
@@ -797,7 +790,7 @@ mod tests {
             r#"[{"metric_prefix":"requests.","tag_name":"customer_id","values":["customer-1"],"on_miss":"replace","replacement":"other"}]"#,
         );
 
-        let loaded = block_on(LoadedConfiguration::load(&path, EnvPrecedence::AfterFile)).expect("local sources load");
+        let loaded = LoadedConfiguration::load(&path, EnvPrecedence::AfterFile).expect("local sources load");
 
         std::env::remove_var("DD_METRIC_TAG_VALUE_ALLOWLIST");
         std::fs::remove_file(&path).ok();
@@ -822,7 +815,7 @@ mod tests {
         )
         .unwrap();
 
-        let loaded = block_on(LoadedConfiguration::load(&path, EnvPrecedence::Disabled))
+        let loaded = LoadedConfiguration::load(&path, EnvPrecedence::Disabled)
             .expect("allow-list strings containing whitespace should load");
 
         std::fs::remove_file(&path).ok();
@@ -844,7 +837,7 @@ mod tests {
             r#"[{"metric_prefix":"requests.","tag_name":"customer_id"},{"metric_prefix":"requests.api.","tag_name":"customer_id"}]"#,
         );
 
-        let result = block_on(LoadedConfiguration::load(&path, EnvPrecedence::AfterFile));
+        let result = LoadedConfiguration::load(&path, EnvPrecedence::AfterFile);
 
         std::env::remove_var("DD_METRIC_TAG_VALUE_ALLOWLIST");
         std::fs::remove_file(&path).ok();
@@ -865,7 +858,7 @@ mod tests {
         std::fs::write(&path, "{}\n").unwrap();
         std::env::set_var("DD_DATA_PLANE_SERIALIZER_ZSTD_COMPRESSOR_LEVEL", "7");
 
-        let loaded = block_on(LoadedConfiguration::load(&path, EnvPrecedence::AfterFile)).expect("local sources load");
+        let loaded = LoadedConfiguration::load(&path, EnvPrecedence::AfterFile).expect("local sources load");
         let level = loaded.local().shared.endpoints.compression.effective_zstd_level();
 
         std::env::remove_var("DD_DATA_PLANE_SERIALIZER_ZSTD_COMPRESSOR_LEVEL");
@@ -880,7 +873,7 @@ mod tests {
         std::fs::write(&path, "{}\n").unwrap();
         std::env::set_var("DD_DATA_PLANE_STOP_TIMEOUT", "45");
 
-        let loaded = block_on(LoadedConfiguration::load(&path, EnvPrecedence::AfterFile)).expect("local sources load");
+        let loaded = LoadedConfiguration::load(&path, EnvPrecedence::AfterFile).expect("local sources load");
         let stop_timeout = loaded.local().control.stop_timeout;
 
         std::env::remove_var("DD_DATA_PLANE_STOP_TIMEOUT");
@@ -919,7 +912,7 @@ mod tests {
         std::fs::write(&path, contents).unwrap();
         let _env = ScopedEnv::set(vars);
 
-        let loaded = block_on(LoadedConfiguration::load(&path, EnvPrecedence::AfterFile));
+        let loaded = LoadedConfiguration::load(&path, EnvPrecedence::AfterFile);
 
         std::fs::remove_file(&path).ok();
         loaded
@@ -1429,11 +1422,11 @@ mod tests {
 
     #[tokio::test]
     async fn yaml_1_1_scalars_in_datadog_keys_reach_the_model_as_the_agent_reads_them() {
-        let loaded = load_from_file("agent_scalars", "env: yes\ndogstatsd_buffer_size: 010\n").await;
+        let loaded = load_from_file("agent_scalars", "env: yes\ndogstatsd_buffer_size: 010\n");
         assert_eq!(loaded.local().domains.traces.env.as_deref(), Some("true"));
         assert_eq!(loaded.local().domains.dogstatsd.listeners.buffer_size, 8);
 
-        let loaded = load_from_file("agent_octal_env", "env: 0755\n").await;
+        let loaded = load_from_file("agent_octal_env", "env: 0755\n");
         assert_eq!(loaded.local().domains.traces.env.as_deref(), Some("493"));
     }
 
@@ -1445,7 +1438,7 @@ mod tests {
             "non_string_tags",
             "data_plane:\n  enabled: false\ntags:\n  - product: contentcontrol\n  - env:prod\n  - 123\nextra_tags:\n  - team: core\n  - true\n",
         )
-        .await;
+        ;
 
         let tags = &loaded.local().shared.tags;
         assert_eq!(tags.tags, ["", "env:prod", "123"]);
@@ -1457,8 +1450,7 @@ mod tests {
         let loaded = load_from_file(
             "agent_endpoint_keys",
             "additional_endpoints:\n  true: [k]\n  010: [j]\n  'https://x.test': [i]\n  '010 ': [h]\n",
-        )
-        .await;
+        );
 
         let endpoints = &loaded.local().shared.endpoints.additional_endpoints;
         let mut keys: Vec<_> = endpoints.keys().map(String::as_str).collect();
@@ -1473,8 +1465,7 @@ mod tests {
         let loaded = load_from_file(
             "dotted_keys",
             "data_plane.api_listen_address: 127.0.0.1:9111\nLog_Level: debug\ndata_plane:\n  otlp.enabled: true\n",
-        )
-        .await;
+        );
 
         let control = &loaded.local().control;
         assert_eq!(control.api_listen_address, "127.0.0.1:9111");
@@ -1500,7 +1491,7 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let loaded = load_from_file(&format!("receiver_tls_{index}"), &receiver(tls)).await;
+            let loaded = load_from_file(&format!("receiver_tls_{index}"), &receiver(tls));
 
             let otlp = &loaded.local().domains.otlp;
             assert!(otlp.proxy.enabled(), "{tls:?}");
@@ -1614,7 +1605,7 @@ mod tests {
     fn try_load(test: &str, yaml: &str) -> Result<LoadedConfiguration, Error> {
         let path = std::env::temp_dir().join(format!("adp_{test}_load_{}.yaml", std::process::id()));
         std::fs::write(&path, yaml).unwrap();
-        let loaded = block_on(LoadedConfiguration::load(&path, EnvPrecedence::Disabled));
+        let loaded = LoadedConfiguration::load(&path, EnvPrecedence::Disabled);
         std::fs::remove_file(&path).ok();
         loaded
     }
@@ -1736,8 +1727,7 @@ mod tests {
                 "log_level: warn\n",
                 "additional_endpoints: {010: [a], '8': [b]}\n",
             ),
-        )
-        .await;
+        );
 
         let config = loaded.local();
         assert_eq!(config.control.api_listen_address, "127.0.0.1:2222");
@@ -1759,7 +1749,7 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let loaded = load_from_file(&format!("null_leaf_entry_{index}"), yaml).await;
+            let loaded = load_from_file(&format!("null_leaf_entry_{index}"), yaml);
             let rates = &loaded.local().domains.traces.analyzed_rate_by_service;
             assert_eq!(*rates, HashMap::from([("true".to_owned(), 0.5)]), "{yaml:?}");
         }
@@ -1859,7 +1849,7 @@ mod tests {
         assert_eq!(base["data_plane.standalone_mode"], json!(true));
         assert!(base.get("data_plane").is_none());
 
-        let loaded = load_from_file("saluki_only", yaml).await;
+        let loaded = load_from_file("saluki_only", yaml);
 
         assert!(!loaded.local().control.standalone_mode);
     }
@@ -1873,8 +1863,7 @@ mod tests {
                 "  metrics_endpoint_routing:\n",
                 "    metric_allowlist: {'https://x.test': [a], 010: [b], yes: [c]}\n",
             ),
-        )
-        .await;
+        );
 
         assert_eq!(
             serde_json::to_value(&loaded.local().domains.metrics_endpoint_routing.metric_allowlists).unwrap(),
@@ -1893,7 +1882,7 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let loaded = load_from_file(&format!("respelled_section_{index}"), yaml).await;
+            let loaded = load_from_file(&format!("respelled_section_{index}"), yaml);
             assert!(loaded.local().control.standalone_mode, "{yaml:?}");
         }
     }
@@ -1914,8 +1903,8 @@ mod tests {
             let path = std::env::temp_dir().join(format!("adp_dotted_precedence_{index}_{}.yaml", std::process::id()));
             std::fs::write(&path, yaml).unwrap();
 
-            let before = block_on(LoadedConfiguration::load(&path, EnvPrecedence::BeforeFile));
-            let after = block_on(LoadedConfiguration::load(&path, EnvPrecedence::AfterFile));
+            let before = LoadedConfiguration::load(&path, EnvPrecedence::BeforeFile);
+            let after = LoadedConfiguration::load(&path, EnvPrecedence::AfterFile);
 
             std::fs::remove_file(&path).ok();
             assert_eq!(
@@ -1934,7 +1923,7 @@ mod tests {
 
     #[tokio::test]
     async fn former_setting_names_in_the_file_reach_the_current_settings() {
-        let loaded = load_from_file("renamed_list", "statsd_metric_blocklist: [a]\n").await;
+        let loaded = load_from_file("renamed_list", "statsd_metric_blocklist: [a]\n");
         let filter = &loaded.local().domains.dogstatsd.metric_filter;
         assert_eq!(filter.values, ["a"]);
         assert!(!filter.match_prefix);
@@ -1946,7 +1935,7 @@ mod tests {
             "{keys:?}"
         );
 
-        let loaded = load_from_file("renamed_prefix", "statsd_metric_blocklist_match_prefix: true\n").await;
+        let loaded = load_from_file("renamed_prefix", "statsd_metric_blocklist_match_prefix: true\n");
         let filter = &loaded.local().domains.dogstatsd.metric_filter;
         assert!(filter.values.is_empty());
         assert!(filter.match_prefix);
@@ -1955,7 +1944,7 @@ mod tests {
             "renamed_both",
             "metric_filterlist: [b]\nmetric_filterlist_match_prefix: false\nstatsd_metric_blocklist: [a]\nstatsd_metric_blocklist_match_prefix: true\n",
         )
-        .await;
+        ;
         let filter = &loaded.local().domains.dogstatsd.metric_filter;
         assert_eq!(filter.values, ["a"]);
         assert!(filter.match_prefix);
@@ -2222,7 +2211,7 @@ mod tests {
             let path = std::env::temp_dir().join(format!("adp_non_finite_{index}_{}.yaml", std::process::id()));
             std::fs::write(&path, yaml).unwrap();
 
-            let result = block_on(LoadedConfiguration::load(&path, EnvPrecedence::Disabled));
+            let result = LoadedConfiguration::load(&path, EnvPrecedence::Disabled);
 
             std::fs::remove_file(&path).ok();
             let error = match result {

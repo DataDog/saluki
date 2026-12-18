@@ -235,6 +235,7 @@ impl Sampler {
         }
     }
 
+    #[cfg(test)]
     pub fn target_tps(&self) -> f64 {
         self.target_tps
     }

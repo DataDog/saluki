@@ -78,7 +78,7 @@ impl FakeUpstream {
 
     /// Starts a fake upstream on a Unix domain socket at `path`.
     #[cfg(unix)]
-    pub(super) async fn unix<F>(path: &Path, respond: F) -> Self
+    pub(super) fn unix<F>(path: &Path, respond: F) -> Self
     where
         F: Fn(&SeenRequest) -> Response + Send + Sync + 'static,
     {

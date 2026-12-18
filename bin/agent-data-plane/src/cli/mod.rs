@@ -1,3 +1,8 @@
+#![expect(
+    clippy::print_stdout,
+    reason = "the CLI commands write their output to standard output"
+)]
+
 use std::path::PathBuf;
 
 use argh::FromArgs;

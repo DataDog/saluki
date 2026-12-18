@@ -1107,9 +1107,8 @@ impl Supervisable for TopologyBlueprint {
 
             // Build the topology supervisor. It is a single supervisor that owns failure detection and graceful
             // shutdown, with one worker for each component. Each worker owns everything that it spawns.
-            let mut topology_sup = built
-                .spawn_inner(&health_registry, memory_limiter, dataspace.clone(), shutdown_timeout)
-                .await?;
+            let mut topology_sup =
+                built.spawn_inner(&health_registry, memory_limiter, dataspace.clone(), shutdown_timeout)?;
 
             // Signal that the topology has registered all of its components in the health registry, so any readiness
             // handle can begin waiting on those components. `spawn_inner` registers every component before returning, so

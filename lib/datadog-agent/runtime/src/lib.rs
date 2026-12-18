@@ -123,7 +123,6 @@
 //! - `taskdump`: includes a Tokio task dump (`runtime-dump.txt`) in flares. Tokio only supports task dumps on Linux, on
 //!   `aarch64`, `x86`, `x86_64`, and `s390x`, so the feature does nothing on any other target. On those targets, the
 //!   build also requires `--cfg tokio_unstable`.
-#![deny(missing_docs)]
 
 pub mod agent_stream;
 pub mod control_plane;

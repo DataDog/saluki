@@ -468,9 +468,10 @@ impl DDSketch {
                 remainder += fkn - fkn.trunc();
             }
 
-            // SAFETY: This integer cast is intentional: we want to get the non-fractional part, as we've captured the
-            // fractional part in the above conditional.
-            #[allow(clippy::cast_possible_truncation)]
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "the cast keeps the whole part; `remainder` holds the fraction"
+            )]
             let mut kn = fkn as u64;
             if remainder > 1.0 {
                 kn += 1;
@@ -552,7 +553,7 @@ impl DDSketch {
     ///
     /// Used only for unit testing so that we can create a sketch with an exact layout, which allows testing around the
     /// resulting bins when feeding in specific values, as well as generating explicitly bad layouts for testing.
-    #[allow(dead_code)]
+    #[expect(dead_code, reason = "only tests use it")]
     pub(crate) fn insert_raw_bin(&mut self, k: i16, n: u32) {
         let v = SKETCH_CONFIG.bin_lower_bound(k);
         self.adjust_basic_stats(v, u64::from(n));
@@ -747,7 +748,6 @@ fn rank(count: u64, q: f64) -> f64 {
     rank.round_ties_even()
 }
 
-#[allow(clippy::cast_possible_truncation)]
 fn buf_count_leading_equal(keys: &[i16], start_idx: usize) -> u64 {
     if start_idx == keys.len() - 1 {
         return 1;
@@ -795,7 +795,10 @@ fn trim_left(bins: &mut SmallVec<[Bin; 4]>, bin_limit: u16) {
     saluki_antithesis::always_le!(bins.len(), bin_limit, "DDSketch bin count within bin_limit");
 }
 
-#[allow(clippy::cast_possible_truncation)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "each cast value is less than `MAX_BIN_WIDTH`"
+)]
 fn generate_bins(bins: &mut SmallVec<[Bin; 4]>, k: i16, n: u64) {
     if n < u64::from(MAX_BIN_WIDTH) {
         // SAFETY: `n < MAX_BIN_WIDTH = u32::MAX`, so it fits in u32.

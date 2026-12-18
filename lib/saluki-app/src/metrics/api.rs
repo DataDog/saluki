@@ -276,9 +276,8 @@ mod tests {
 
     #[tokio::test]
     async fn override_reset_and_expiration_toggle_the_runtime_filter_level() {
-        let (filter_handle, _flusher) = initialize_metrics("test".to_string(), Level::INFO)
-            .await
-            .expect("metrics subsystem should initialize");
+        let (filter_handle, _flusher) =
+            initialize_metrics("test".to_string(), Level::INFO).expect("metrics subsystem should initialize");
 
         let (override_tx, override_rx) = mpsc::channel(1);
         let mut state = MetricsOverrideWorkerState {

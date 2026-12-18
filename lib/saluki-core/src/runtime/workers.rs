@@ -16,6 +16,10 @@ const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// passed to [`FnWorker::new`] without wrapping.
 pub trait IntoWorkerResult {
     /// Converts this output into a worker result.
+    ///
+    /// # Errors
+    ///
+    /// If the worker failed, its error is returned.
     fn into_worker_result(self) -> Result<(), GenericError>;
 }
 

@@ -92,8 +92,6 @@
 //! # }
 //! ```
 
-#![deny(missing_docs)]
-
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;

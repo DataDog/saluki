@@ -52,7 +52,7 @@ impl LocalAutodiscoveryProvider {
     }
 
     /// Starts a background task that periodically scans for configuration changes
-    async fn start_background_monitor(&self, interval_sec: u64) {
+    fn start_background_monitor(&self, interval_sec: u64) {
         let mut interval = interval(Duration::from_secs(interval_sec));
         let subscribers = self.subscribers.clone();
         let search_paths = self.search_paths.clone();
@@ -293,7 +293,7 @@ impl AutodiscoveryProvider for LocalAutodiscoveryProvider {
     async fn subscribe(&self) -> Option<Receiver<AutodiscoveryEvent>> {
         self.listener_init
             .get_or_init(|| async {
-                self.start_background_monitor(BG_MONITOR_INTERVAL).await;
+                self.start_background_monitor(BG_MONITOR_INTERVAL);
             })
             .await;
 

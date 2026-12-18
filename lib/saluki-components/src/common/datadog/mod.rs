@@ -344,7 +344,7 @@ mod tests {
     #[test]
     fn root_span_index_follows_the_trace_agent_and_is_deterministic() {
         // (name, [(span_id, parent_id)], expected index)
-        #[allow(clippy::type_complexity)]
+        #[expect(clippy::type_complexity, reason = "a table of test cases")]
         let cases: [(&str, &[(u64, u64)], Option<usize>); 7] = [
             ("empty", &[], None),
             ("the last span with no parent", &[(1, 0), (2, 0)], Some(1)),

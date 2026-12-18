@@ -1,3 +1,5 @@
+//! Generates the configuration reference documentation from the schema and overlay.
+
 use std::path::{Path, PathBuf};
 
 use datadog_agent_config_overlay_model::{Files, SchemaOverlay};
@@ -13,7 +15,7 @@ fn workspace_dir() -> PathBuf {
         .output()
         .unwrap()
         .stdout;
-    #[allow(clippy::disallowed_methods)] // not production code
+    #[expect(clippy::disallowed_methods, reason = "a build script doesn't need simdutf8")]
     let cargo_path = Path::new(std::str::from_utf8(&output).unwrap().trim());
     cargo_path.parent().unwrap().to_path_buf()
 }

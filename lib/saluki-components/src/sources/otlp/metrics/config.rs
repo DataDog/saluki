@@ -94,7 +94,6 @@ pub struct OtlpMetricsSettings {
 }
 
 #[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
 pub struct OtlpMetricsTranslatorConfig {
     /// Cardinality of entity and global tags resolved from an OTLP resource.
     pub tag_cardinality: OriginTagCardinality,
@@ -123,7 +122,7 @@ pub struct OtlpMetricsTranslatorConfig {
     pub infer_delta_interval: bool,
 }
 
-#[allow(dead_code)]
+#[expect(dead_code, reason = "only tests use some of these methods")]
 impl OtlpMetricsTranslatorConfig {
     /// Creates a translator configuration from the source's metrics settings.
     pub fn from_settings(settings: &OtlpMetricsSettings) -> Self {

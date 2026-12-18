@@ -100,6 +100,10 @@ impl<'de> DeserializeAs<'de, bool> for PermissiveBool {
 }
 
 /// Deserializes an optional string field, returning `None` if a string is found but is empty.
+///
+/// # Errors
+///
+/// If the deserializer fails to deserialize an optional string, the deserializer's error is returned.
 pub fn empty_string_as_none<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
     D: Deserializer<'de>,

@@ -230,8 +230,6 @@ In tests and harness code, flag only an ignored error that lets a test pass when
 - Flag a `warn!` or `error!` that can repeat for each connection or entity with no bound. Count the case with a
   metric and log the details at `debug`, or log once for each key. (A warning for each tagger entity with an
   unhandled ID prefix grew to over 1.1 billion log lines each week: #2353.)
-- Log diagnostics with the `tracing` macros, not `println!` or `eprintln!`. Tests, build scripts, and command-line
-  output can print.
 
 ### Internal telemetry
 
@@ -296,7 +294,6 @@ In tests and harness code, flag only an ignored error that lets a test pass when
 - Flag parts that the code doesn't need:
   - a wrapper, trait, struct, or task that adds nothing, or a struct that the caller builds only to split it into its
     fields again
-  - an `async fn` that never awaits, unless it implements a trait method that is `async`
   - an `Arc` or a `Mutex` around a value that nothing shares, or that's already safe to share
   - an `Option` parameter that the pull request adds when every caller passes `Some`
   - in a library crate, a new `pub` item that nothing outside the crate uses. A `pub` method on a `pub(crate)` type
@@ -314,19 +311,11 @@ In tests and harness code, flag only an ignored error that lets a test pass when
 - Put `mod` declarations below the block of external `use` imports. A `mod foo;` line directly above its
   `use self::foo::...` line is fine.
 - Put constants at the top of the file, below the imports.
-- Put the doc comment above the attributes of an item.
-- Write an `expect` message as what the code expects, such as `expect("should not fail to set item on dict")`, not as
-  the failure, such as `expect("Could not set name")`.
 - Derive `Copy` on small enums without fields. Return a `&'static str` from a method instead of allocating a `String`
   for a fixed name.
-- In the root `Cargo.toml`, set `default-features = false` on each dependency. Each crate enables the features that it
-  uses.
 
 ### Tests
 
-- Flag a property test whose name doesn't start with `property_test_`. The Make targets select property tests by this
-  name, so a property test with another name can run in the unit test job instead.
-- Report a new test function whose name starts with `test_` as a nit.
 - Flag a test that can't fail when the production behavior that it covers regresses. Examples are a test with no
   assertions, a property test with no `prop_assert!`, an assertion inside an `if let` with no `else`, a test that
   asserts only on values that it built, a test that restates a constant, and a test of a test helper. An `#[ignore]`
@@ -361,7 +350,7 @@ blocking:":
 - Banner comments, such as `// ---- Section ----`, outside tests.
 - Markdown design notes or proof-of-concept files, `TODO: Document` placeholders, and work-in-progress wording. A
   sentence that explains how a module is laid out is fine.
-- A `TODO` that doesn't say what is missing. Known gaps in a type go in a `# Missing` section of its rustdoc.
+- Known gaps in a type go in a `# Missing` section of its rustdoc, not in a `TODO`.
 - Rustdoc that doesn't start with one sentence that says what the item is or does. A fallible public function has an
   `# Errors` section. A configuration field says what it controls and its edge cases, and ends with a sentence that
   states its default.

@@ -63,6 +63,10 @@ impl DatadogApmStatsEncoderConfiguration {
     }
 
     /// Sets the agent hostname using the environment provider.
+    ///
+    /// # Errors
+    ///
+    /// If the environment provider can't determine the hostname, an error is returned.
     pub async fn with_environment_provider<E>(mut self, environment_provider: E) -> Result<Self, GenericError>
     where
         E: EnvironmentProvider<Host = BoxedHostProvider>,
@@ -98,7 +102,7 @@ impl EncoderBuilder for DatadogApmStatsEncoderConfiguration {
         let payload_telemetry = StatsPayloadTelemetry::from_builder(&metrics_builder);
         let compression_scheme = CompressionScheme::gzip_default();
 
-        let stats_rb = RequestBuilder::new(self.endpoint_encoder(), compression_scheme, RB_BUFFER_CHUNK_SIZE).await?;
+        let stats_rb = RequestBuilder::new(self.endpoint_encoder(), compression_scheme, RB_BUFFER_CHUNK_SIZE)?;
 
         Ok(Box::new(DatadogStats {
             stats_rb,
@@ -694,7 +698,6 @@ mod tests {
             CompressionScheme::gzip_default(),
             RB_BUFFER_CHUNK_SIZE,
         )
-        .await
         .expect("request builder should be created");
         // No gzip output fits in one byte.
         request_builder
@@ -758,7 +761,6 @@ mod tests {
             CompressionScheme::noop(),
             RB_BUFFER_CHUNK_SIZE,
         )
-        .await
         .expect("request builder should be created");
         let (events_tx, events_rx) = mpsc::channel(1);
         let (payloads_tx, mut payloads_rx) = mpsc::channel(8);

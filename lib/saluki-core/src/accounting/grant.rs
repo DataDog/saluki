@@ -47,8 +47,10 @@ impl MemoryGrant {
     /// This grant will have a slop factor of 0.0 to indicate that the effective limit is already inclusive of any
     /// necessary slop factor.
     ///
-    /// If the effective limit is greater than 9007199254740992 bytes (2^53 bytes, or roughly 9 petabytes), then `None`
-    /// is returned. This is a hardcoded limit.
+    /// # Errors
+    ///
+    /// If the effective limit is greater than 9007199254740992 bytes (2^53 bytes, or roughly 9 petabytes), an error is
+    /// returned. This is a hardcoded limit.
     pub fn effective(effective_limit_bytes: usize) -> Result<Self, GrantError> {
         Self::with_slop_factor(effective_limit_bytes, 0.0)
     }
@@ -59,9 +61,11 @@ impl MemoryGrant {
     /// slop factor of 0.1 would indicate that only 90% of the initial limit should be used, and a slop factor of 0.25
     /// would indicate that only 75% of the initial limit should be used, and so on.
     ///
-    /// If the slop factor isn't valid (must be 0.0 < `slop_factor` <= 1.0), then `None` is returned. If the effective
-    /// limit is greater than 9007199254740992 bytes (2^53 bytes, or roughly 9 petabytes), then `None` is returned. This
-    /// is a hardcoded limit.
+    /// # Errors
+    ///
+    /// If the slop factor isn't valid (must be 0.0 < `slop_factor` <= 1.0), an error is returned. If the initial limit
+    /// is greater than 9007199254740992 bytes (2^53 bytes, or roughly 9 petabytes), an error is returned. This is a
+    /// hardcoded limit.
     pub fn with_slop_factor(initial_limit_bytes: usize, slop_factor: f64) -> Result<Self, GrantError> {
         let slop_factor = if !(0.0..1.0).contains(&slop_factor) {
             return Err(GrantError::InvalidSlopFactor);

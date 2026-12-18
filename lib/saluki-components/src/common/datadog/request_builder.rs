@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::io;
 
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Uri};
@@ -224,7 +222,7 @@ where
     /// Creates a new `RequestBuilder` with the given encoder and compression scheme.
     ///
     /// The encoder will be used to encode input events as well as help construct the resulting HTTP requests.
-    pub async fn new(
+    pub fn new(
         encoder: E, compression_scheme: CompressionScheme, buffer_chunk_size: usize,
     ) -> Result<Self, RequestBuilderError<E>> {
         let compressed_len_limit = encoder.compressed_size_limit();
@@ -297,6 +295,7 @@ where
     }
 
     /// Returns a reference to the encoder used by the request builder.
+    #[cfg(test)]
     pub const fn encoder(&self) -> &E {
         &self.encoder
     }
@@ -813,20 +812,19 @@ mod tests {
     /// An input that `TestEncoder` fails to encode.
     const FAILING_INPUT: &str = "!fail";
 
-    async fn create_request_builder(
+    fn create_request_builder(
         encoder: TestEncoder, compression_scheme: CompressionScheme,
     ) -> RequestBuilder<TestEncoder> {
         RequestBuilder::new(encoder, compression_scheme, RB_BUFFER_CHUNK_SIZE)
-            .await
             .expect("should not fail to create request builder")
     }
 
-    async fn create_no_compression_request_builder(encoder: TestEncoder) -> RequestBuilder<TestEncoder> {
-        create_request_builder(encoder, CompressionScheme::noop()).await
+    fn create_no_compression_request_builder(encoder: TestEncoder) -> RequestBuilder<TestEncoder> {
+        create_request_builder(encoder, CompressionScheme::noop())
     }
 
-    async fn create_zstd_compression_request_builder(encoder: TestEncoder) -> RequestBuilder<TestEncoder> {
-        create_request_builder(encoder, CompressionScheme::zstd_default()).await
+    fn create_zstd_compression_request_builder(encoder: TestEncoder) -> RequestBuilder<TestEncoder> {
+        create_request_builder(encoder, CompressionScheme::zstd_default())
     }
 
     async fn flush_and_validate_requests(
@@ -1019,7 +1017,7 @@ mod tests {
     async fn basic_not_delimited() {
         // Create a basic request builder with no (un)compressed size limits, and no prefix/suffix.
         let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit");
-        let mut request_builder = create_no_compression_request_builder(encoder.clone()).await;
+        let mut request_builder = create_no_compression_request_builder(encoder.clone());
 
         // Without any prefix/suffix, and no compression, the request body should simply be concatenation of the inputs.
         let inputs = vec!["hello, world!".to_string(), "foo".to_string(), "bar".to_string()];
@@ -1038,7 +1036,7 @@ mod tests {
         // Create a basic request builder with no (un)compressed size limits. Our encoder will write a prefix and suffix
         // that simulates writing a JSON payload, where the body is a JSON array with individual inputs as array items.
         let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit").with_delimiters(b"[", b"]", b",");
-        let mut request_builder = create_no_compression_request_builder(encoder.clone()).await;
+        let mut request_builder = create_no_compression_request_builder(encoder.clone());
 
         // We have to do a little extra work here to construct the expected body, since we have a prefix and suffix and
         // separator and all of that.
@@ -1058,7 +1056,7 @@ mod tests {
         // Create a basic request builder with no (un)compressed size limits. Our encoder will write a prefix and suffix
         // that simulates writing a JSON payload, where the body is a JSON array with individual inputs as array items.
         let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit").with_delimiters(b"[", b"]", b",");
-        let mut request_builder = create_no_compression_request_builder(encoder.clone()).await;
+        let mut request_builder = create_no_compression_request_builder(encoder.clone());
 
         // We have to do a little extra work here to construct the expected body, since we have a prefix and suffix and
         // separator and all of that.
@@ -1089,7 +1087,7 @@ mod tests {
 
         // Create a basic request builder with no (un)compressed size limits, and no prefix/suffix.
         let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit");
-        let mut request_builder = create_no_compression_request_builder(encoder).await;
+        let mut request_builder = create_no_compression_request_builder(encoder);
 
         // Encode the inputs, which should all fit into the request payload.
         for input in &inputs {
@@ -1115,7 +1113,7 @@ mod tests {
         let inputs = vec!["aaaa".to_string(), "bb".to_string(), "ccc".to_string(), "d".to_string()];
 
         let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit");
-        let mut request_builder = create_no_compression_request_builder(encoder).await;
+        let mut request_builder = create_no_compression_request_builder(encoder);
 
         for input in &inputs {
             request_builder.encode(input.clone()).await.unwrap();
@@ -1164,7 +1162,7 @@ mod tests {
 
         // Create a basic request builder with no (un)compressed size limits, and no prefix/suffix.
         let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit").with_delimiters(b"[", b"]", b",");
-        let mut request_builder = create_no_compression_request_builder(encoder).await;
+        let mut request_builder = create_no_compression_request_builder(encoder);
 
         // Encode the inputs, which should all fit into the request payload.
         for input in &inputs {
@@ -1197,7 +1195,7 @@ mod tests {
         //
         // We should be able to encode three inputs without issue.
         let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit");
-        let mut request_builder = create_no_compression_request_builder(encoder.clone()).await;
+        let mut request_builder = create_no_compression_request_builder(encoder.clone());
 
         assert_eq!(None, request_builder.encode(input1.clone()).await.unwrap());
         assert_eq!(None, request_builder.encode(input2.clone()).await.unwrap());
@@ -1206,7 +1204,7 @@ mod tests {
         // Now create a request builder with unlimited (un)compressed size limits, but a limit of 2 inputs per payload.
         //
         // We should only be able to encode two of the inputs before we're signaled to flush.
-        let mut request_builder = create_no_compression_request_builder(encoder).await;
+        let mut request_builder = create_no_compression_request_builder(encoder);
         request_builder.set_max_inputs_per_payload(2);
 
         assert_eq!(None, request_builder.encode(input1).await.unwrap());
@@ -1228,14 +1226,14 @@ mod tests {
 
         // No data point limit — all three fit.
         let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit");
-        let mut request_builder = create_no_compression_request_builder(encoder.clone()).await;
+        let mut request_builder = create_no_compression_request_builder(encoder.clone());
 
         assert_eq!(None, request_builder.encode(input1.clone()).await.unwrap());
         assert_eq!(None, request_builder.encode(input2.clone()).await.unwrap());
         assert_eq!(None, request_builder.encode(input3.clone()).await.unwrap());
 
         // Limit of 6 data points — first two inputs fit (3 + 3 = 6), third is returned to caller.
-        let mut request_builder = create_no_compression_request_builder(encoder).await;
+        let mut request_builder = create_no_compression_request_builder(encoder);
         request_builder.set_max_data_points_per_payload(6);
 
         assert_eq!(None, request_builder.encode(input1).await.unwrap());
@@ -1248,7 +1246,7 @@ mod tests {
         // An input whose data point count exceeds the limit alone must return an error (not Ok(Some)),
         // so the caller is not signaled to flush an empty buffer (which would panic).
         let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit");
-        let mut request_builder = create_no_compression_request_builder(encoder).await;
+        let mut request_builder = create_no_compression_request_builder(encoder);
         request_builder.set_max_data_points_per_payload(2);
 
         // "hello" has 5 data points > limit of 2.
@@ -1279,7 +1277,7 @@ mod tests {
             TestEncoder::new(usize::MAX, prefix.len() + suffix.len(), "/submit").with_delimiters(prefix, suffix, b"");
 
         let maybe_request_builder =
-            RequestBuilder::new(encoder, CompressionScheme::zstd_default(), RB_BUFFER_CHUNK_SIZE).await;
+            RequestBuilder::new(encoder, CompressionScheme::zstd_default(), RB_BUFFER_CHUNK_SIZE);
         match maybe_request_builder {
             Ok(_) => panic!("building request builder should not succeed"),
             Err(e) => match e {
@@ -1340,7 +1338,6 @@ mod tests {
 
         let encoder = TestEncoder::new(compressed_limit, uncompressed_limit, "/fake/endpoint");
         let mut request_builder = RequestBuilder::new(encoder, CompressionScheme::zstd_default(), 2048)
-            .await
             .expect("should not fail to create request builder");
 
         // Set our "maximum inputs per payload" limit to the average number of inputs to also ensure we have a good
@@ -1451,7 +1448,7 @@ mod tests {
 
         // Compressed limit set below the uncompressed input length to trigger the old bug.
         let encoder = TestEncoder::new(1_000, usize::MAX, "/submit");
-        let mut request_builder = create_zstd_compression_request_builder(encoder).await;
+        let mut request_builder = create_zstd_compression_request_builder(encoder);
 
         // This must not panic. The input may produce an oversized payload on flush, but that is
         // handled gracefully — the important invariant is that encode itself does not panic.
@@ -1463,7 +1460,7 @@ mod tests {
     async fn input_over_uncompressed_limit_leaves_payload_unchanged() {
         // `[a,b]` is 5 bytes, so `c` and its separator would take the payload over the limit.
         let encoder = TestEncoder::new(usize::MAX, 6, "/submit").with_delimiters(b"[", b"]", b",");
-        let mut request_builder = create_no_compression_request_builder(encoder).await;
+        let mut request_builder = create_no_compression_request_builder(encoder);
 
         assert_eq!(None, request_builder.encode("a".to_string()).await.unwrap());
         assert_eq!(None, request_builder.encode("b".to_string()).await.unwrap());
@@ -1484,7 +1481,7 @@ mod tests {
     async fn flushed_request_reports_uncompressed_size_with_framing() {
         // The reported size is that of the payload before compression, framing included, not the size of the body.
         let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit").with_delimiters(b"[", b"]", b",");
-        let mut request_builder = create_zstd_compression_request_builder(encoder).await;
+        let mut request_builder = create_zstd_compression_request_builder(encoder);
 
         assert_eq!(None, request_builder.encode("alpha".to_string()).await.unwrap());
         assert_eq!(None, request_builder.encode("beta".to_string()).await.unwrap());
@@ -1501,7 +1498,7 @@ mod tests {
         // `aaaaa` fits under the limit by itself, but not once the prefix and suffix are added, so even an empty payload
         // rejects it.
         let encoder = TestEncoder::new(usize::MAX, 5, "/submit").with_delimiters(b"[", b"]", b",");
-        let mut request_builder = create_no_compression_request_builder(encoder).await;
+        let mut request_builder = create_no_compression_request_builder(encoder);
 
         for _ in 0..2 {
             assert_eq!(
@@ -1520,14 +1517,14 @@ mod tests {
         let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit").with_delimiters(b"[", b"]", b",");
 
         // A failure before the first input mustn't leave a payload prefix behind.
-        let mut request_builder = create_no_compression_request_builder(encoder.clone()).await;
+        let mut request_builder = create_no_compression_request_builder(encoder.clone());
         let result = request_builder.encode(FAILING_INPUT.to_string()).await;
         assert!(matches!(result, Err(RequestBuilderError::FailedToEncode { .. })));
         request_builder.encode("a".to_string()).await.unwrap();
         flush_and_validate_requests(request_builder, vec!["[a]".to_string()]).await;
 
         // A failure after the first input mustn't leave an input separator behind.
-        let mut request_builder = create_no_compression_request_builder(encoder).await;
+        let mut request_builder = create_no_compression_request_builder(encoder);
         request_builder.encode("a".to_string()).await.unwrap();
         let result = request_builder.encode(FAILING_INPUT.to_string()).await;
         assert!(matches!(result, Err(RequestBuilderError::FailedToEncode { .. })));
@@ -1548,7 +1545,7 @@ mod tests {
             ];
 
             let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit").with_delimiters(b"[", b"]", b",");
-            let mut request_builder = create_no_compression_request_builder(encoder).await;
+            let mut request_builder = create_no_compression_request_builder(encoder);
             for input in &inputs {
                 request_builder.encode(input.clone()).await.unwrap();
             }

@@ -10,6 +10,7 @@ pub use self::vec::{BytesBuffer, FixedSizeVec};
 
 /// An I/O buffer that can be read from.
 pub trait ReadIoBuffer: Buf {
+    /// Returns the capacity of the buffer in bytes.
     fn capacity(&self) -> usize;
 }
 

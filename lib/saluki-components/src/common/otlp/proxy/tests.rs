@@ -662,8 +662,8 @@ async fn forwards_to_unix_socket_destinations() {
     use crate::common::otlp::test_util::grpc_ok;
 
     let dir = tempfile::tempdir().expect("temp dir should be created");
-    let grpc_upstream = FakeUpstream::unix(&dir.path().join("grpc.sock"), grpc_ok).await;
-    let http_upstream = FakeUpstream::unix(&dir.path().join("http.sock"), http_ok).await;
+    let grpc_upstream = FakeUpstream::unix(&dir.path().join("grpc.sock"), grpc_ok);
+    let http_upstream = FakeUpstream::unix(&dir.path().join("http.sock"), http_ok);
     let servers = start_proxy(
         "proxy-unix",
         &grpc_upstream.destination,

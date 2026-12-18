@@ -1,3 +1,5 @@
+//! HTTP and gRPC API building blocks for Saluki.
+
 pub use axum::response;
 pub use axum::routing;
 pub use axum::Json;
@@ -5,18 +7,23 @@ use axum::Router;
 pub use http::StatusCode;
 use tonic::service::Routes;
 
+/// Request extractors.
 pub mod extract {
     pub use axum::extract::*;
     pub use axum_extra::extract::Query;
 }
 
-// An API handler.
-//
-// API handlers define the initial state and routes for a portion of an API.
+/// An API handler.
+///
+/// API handlers define the initial state and routes for a portion of an API.
 pub trait APIHandler {
+    /// State that the routes share.
     type State: Clone + Send + Sync + 'static;
 
+    /// Returns the initial state for the routes.
     fn generate_initial_state(&self) -> Self::State;
+
+    /// Returns the routes that this handler serves.
     fn generate_routes(&self) -> Router<Self::State>;
 }
 

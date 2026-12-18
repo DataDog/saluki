@@ -5,7 +5,6 @@
 //! remain bindings.
 
 #![deny(warnings)]
-#![deny(missing_docs)]
 
 pub mod effects;
 pub mod engine;

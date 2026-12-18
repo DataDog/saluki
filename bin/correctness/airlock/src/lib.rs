@@ -1,3 +1,5 @@
+//! Runs containers and Docker images for correctness and integration tests.
+
 pub mod container;
 pub mod docker;
 pub mod exec;

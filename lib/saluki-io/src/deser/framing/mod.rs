@@ -12,7 +12,12 @@ pub enum FramingError {
     /// limitations, or the buffer is corrupt and spurious bytes are contributing to a decoded frame length that's
     /// nonsensical.
     #[snafu(display("invalid frame (frame length: {}, {})", frame_len, reason))]
-    InvalidFrame { frame_len: usize, reason: &'static str },
+    InvalidFrame {
+        /// Length of the frame in bytes.
+        frame_len: usize,
+        /// Why the frame is invalid.
+        reason: &'static str,
+    },
 
     /// Failed to read frame due to a partial frame after reaching EOF.
     ///
@@ -23,5 +28,10 @@ pub enum FramingError {
         needed,
         remaining
     ))]
-    PartialFrame { needed: usize, remaining: usize },
+    PartialFrame {
+        /// Number of bytes that the frame needs.
+        needed: usize,
+        /// Number of bytes that remain in the stream.
+        remaining: usize,
+    },
 }

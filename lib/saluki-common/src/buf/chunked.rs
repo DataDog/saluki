@@ -80,6 +80,8 @@ impl AsyncWrite for ChunkedBytesBuffer {
     }
 }
 
+// SAFETY: `chunk_mut` returns the spare capacity of the last chunk, and `advance_mut` advances that same chunk.
+// `BytesMut` enforces the `BufMut` contract for each chunk.
 unsafe impl BufMut for ChunkedBytesBuffer {
     fn remaining_mut(&self) -> usize {
         usize::MAX - self.len()

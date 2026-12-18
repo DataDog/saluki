@@ -766,6 +766,10 @@ pub struct TagsResolverBuilder {
 
 impl TagsResolverBuilder {
     /// Creates a new [`TagsResolverBuilder`] with the given name and interner.
+    ///
+    /// # Errors
+    ///
+    /// If the name is empty, an error is returned.
     pub fn new<S: Into<String>>(name: S, interner: GenericMapInterner) -> Result<Self, GenericError> {
         let name = name.into();
         if name.is_empty() {

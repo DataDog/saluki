@@ -68,7 +68,6 @@
 //!   leaves every capture group unnamed, since Go allows duplicate and digit-leading names that Rust's `regex`
 //!   rejects, and since `regex-syntax` parses many names in quadratic time.
 #![deny(warnings)]
-#![deny(missing_docs)]
 #![forbid(unsafe_code)]
 #![deny(
     clippy::get_unwrap,
@@ -78,7 +77,7 @@
     clippy::unimplemented,
     clippy::unwrap_used
 )]
-#![cfg_attr(test, allow(clippy::panic, clippy::unwrap_used))]
+#![cfg_attr(test, expect(clippy::panic, clippy::unwrap_used, reason = "tests fail by panicking"))]
 
 mod ast;
 mod error;

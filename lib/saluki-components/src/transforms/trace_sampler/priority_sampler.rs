@@ -3,7 +3,6 @@
 //! As the trace-agent's priority sampler, it keeps the decision the tracer made, and feeds the auto-priority traces
 //! into a TPS feedback loop whose rates, by service and environment, it publishes to the [`ServiceRates`] the trace
 //! intake answers tracers with.
-#![allow(dead_code)]
 use std::time::SystemTime;
 
 #[cfg(test)]
@@ -58,6 +57,7 @@ impl PrioritySampler {
     }
 
     /// Returns the current target traces per second.
+    #[cfg(test)]
     pub(super) fn get_target_tps(&self) -> f64 {
         self.sampler.target_tps()
     }

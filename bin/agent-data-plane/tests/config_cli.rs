@@ -1,3 +1,5 @@
+//! Tests for the `config` subcommands of Agent Data Plane.
+
 use std::{convert::Infallible, fs, path::Path, process::Output, time::Duration};
 
 use datadog_agent_commons::ipc::tls::build_ipc_server_tls_config;

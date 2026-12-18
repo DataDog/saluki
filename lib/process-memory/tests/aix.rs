@@ -1,3 +1,5 @@
+//! Tests for the AIX process memory querier.
+
 #![cfg(target_os = "aix")]
 
 use std::{fs, path::PathBuf};

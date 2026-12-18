@@ -1,7 +1,6 @@
 //! A mock intake that simulates real Datadog intake APIs and allows for the dumping of ingested telemetry data in a simplified form.
 
 #![deny(warnings)]
-#![deny(missing_docs)]
 
 use std::env::{self, VarError};
 

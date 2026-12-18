@@ -10,7 +10,7 @@
 //! `lib/datadog-agent/config/schema/schema_overlay.yaml`. `SchemaOverlay::load()` fails the build
 //! if a key in the vendored schema is missing from the overlay.
 
-#[allow(clippy::module_inception)]
+#[expect(clippy::module_inception, reason = "the module re-exports its only submodule")]
 mod classifier;
 
 pub use classifier::{Classification, ConfigClassifier};
@@ -67,10 +67,8 @@ pub enum SupportLevel {
     /// Explicitly incompatible.
     Incompatible(Severity),
     /// Intentionally ignored.
-    #[allow(unused)]
     Ignored,
     /// Unrecognized.
-    #[allow(unused)]
     Unrecognized,
 }
 

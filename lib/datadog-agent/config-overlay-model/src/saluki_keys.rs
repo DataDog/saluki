@@ -1,14 +1,19 @@
 //! Descriptions and displayed defaults for documented Saluki-only configuration keys.
 
+/// Documentation for a Saluki-only configuration key.
 pub struct SalukiKey {
+    /// Path of the key in the YAML configuration file.
     pub yaml_path: &'static str,
+    /// Short description of the key for the documentation tables.
     pub description: &'static str,
+    /// Default value of the key, as displayed in the documentation.
     pub default: &'static str,
     /// Multi-line documentation rendered as a prose section below the ADP-Only table.
     /// If the text starts with `#`, the heading is taken from the text itself.
     pub documentation: Option<&'static str>,
 }
 
+/// Documented Saluki-only configuration keys.
 pub static SALUKI_KEYS: &[SalukiKey] = &[
     SalukiKey {
         yaml_path: "data_plane.checks.max_message_size",
