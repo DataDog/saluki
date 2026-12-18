@@ -138,8 +138,10 @@ impl SpanConversion {
     /// as a name. The `component` attribute stays on the span. A span with an empty resource then takes its name as the
     /// resource. Last, the resource is cut to `max_resource_len` bytes, so a resource can become empty.
     ///
-    /// The steps before the cut follow `normalize` in the Go trace agent (`pkg/trace/agent/normalizer.go`), which also
-    /// cuts the resource after `normalize`.
+    /// The steps before the cut follow `normalize` in the Go trace agent (`pkg/trace/agent/normalizer.go`).
+    ///
+    /// The cut is ADP's early cap, applied before obfuscation. It is not the Agent's cut, which `Agent.Truncate` makes
+    /// after obfuscation. The `trace_truncation` transform makes that one.
     pub fn finish_name_and_resource(&self, mut span: DdSpan, registry: &Registry) -> DdSpan {
         if self.component2name {
             if let Some(component) = lookup_string(registry, &DdSpanAccessor::new(&span), Concept::Component) {
@@ -147,8 +149,7 @@ impl SpanConversion {
             }
         }
         if span.resource().is_empty() {
-            let name = MetaString::from(span.name());
-            span.set_resource(name);
+            span.set_resource(span.name_meta_string().clone());
         }
         if span.resource().len() > self.max_resource_len {
             let resource = MetaString::from(truncate_utf8_str(span.resource(), self.max_resource_len));
@@ -312,9 +313,12 @@ fn grpc_status_code_tag(
     }
 }
 
-// otel_span_to_dd_span converts an OTLP span to DD span and is based on the logic defined in the agent.
-// https://github.com/DataDog/datadog-agent/blob/instrument-otlp-traffic/pkg/trace/transform/transform.go#L357
-// `SpanConversion::finish_name_and_resource` sets the final name and resource of the converted span.
+/// Converts an OTLP span to a DD span, based on the logic defined in the agent.
+/// <https://github.com/DataDog/datadog-agent/blob/instrument-otlp-traffic/pkg/trace/transform/transform.go#L357>
+///
+/// The returned span is not final: its resource may be empty or longer than `max_resource_len`, and its name may not
+/// yet reflect `component2name`. The caller must pass it through [`SpanConversion::finish_name_and_resource`], after
+/// the peer service and HTTP status code normalization.
 #[allow(clippy::too_many_arguments)]
 pub fn otel_span_to_dd_span(
     otel_span: &OtlpSpan, otel_resource: &Resource, instrumentation_scope: Option<&OtlpInstrumentationScope>,
@@ -492,8 +496,8 @@ pub fn otel_span_to_dd_span(
 ///   fields fall back to V1 defaults. V2 naming still overrides the operation name.
 /// - Only the deprecated `otel.library.*` scope tags are emitted, and instrumentation scope attributes are dropped.
 ///
-/// The span is normalized as on the V2 path. [`SpanConversion::finish_name_and_resource`] sets its final name and
-/// resource.
+/// The span is normalized as on the V2 path. Like the span from [`otel_span_to_dd_span`], it is not final: the caller
+/// must pass it through [`SpanConversion::finish_name_and_resource`].
 pub fn otel_span_to_dd_span_v1(
     otel_span: &OtlpSpan, otel_resource: &Resource, instrumentation_scope: Option<&OtlpInstrumentationScope>,
     conversion: &SpanConversion, interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
@@ -959,7 +963,7 @@ pub(crate) fn truncate_attributes(attrs: &mut FastHashMap<MetaString, AttributeV
 // OtelSpanToDDSpanMinimal otelSpanToDDSpan converts an OTel span to a DD span.
 // The converted DD span only has the minimal number of fields for APM stats calculation and is only meant
 // to be used in OTLPTracesToConcentratorInputs. Do not use them for other purposes.
-// `SpanConversion::finish_name_and_resource` sets the final name and resource of the converted span.
+// The span's name and resource are not final until `SpanConversion::finish_name_and_resource` has run.
 pub fn otel_to_dd_span_minimal(
     otel_span: &OtlpSpan, otel_resource: &Resource, instrumentation_scope: Option<&OtlpInstrumentationScope>,
     conversion: &SpanConversion, registry: &Registry, interner: &GenericMapInterner,
