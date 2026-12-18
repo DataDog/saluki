@@ -94,7 +94,7 @@ export WINDOWS_CROSS_CARGO_ARGS ?= --package agent-data-plane
 # The Datadog Agent is pinned to a commit on the unmerged `jszwedko/resolved-environment-rpc` branch, which adds the
 # `GetResolvedEnvironment` RPC. Re-pin it to the merged commit on `main` once that branch merges, and to a release branch
 # once one includes the RPC.
-export PROTOBUF_SRC_REPO_DD_AGENT ?= 830510de1a9eb54fa1564f0ab25e5d160a6e581c
+export PROTOBUF_SRC_REPO_DD_AGENT ?= 043adc3f31c69b61ca22ec6fd6c51ee93c604e10
 export PROTOBUF_SRC_REPO_AGENT_PAYLOAD ?= v5.0.215
 export PROTOBUF_SRC_REPO_CONTAINERD ?= v2.2.0
 export PROTOBUF_SRC_REPO_SKETCHES_GO ?= v1.4.7

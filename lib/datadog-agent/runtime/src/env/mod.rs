@@ -30,7 +30,7 @@ pub use self::host::RemoteAgentHostProvider;
 
 mod resolved;
 pub(crate) use self::resolved::fetch_resolved_environment;
-pub use self::resolved::{InstallInfo, ResolvedEnvironment, ResolvedEnvironmentProvider, ResolvedEnvironmentWorker};
+pub use self::resolved::{ResolvedEnvironment, ResolvedEnvironmentProvider, ResolvedEnvironmentWorker};
 
 mod workload;
 pub use self::workload::RemoteAgentWorkloadProvider;

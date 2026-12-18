@@ -75,34 +75,6 @@ pub struct ResolvedEnvironment {
     agent_version: Option<String>,
     agent_flavor: Option<String>,
     static_tags: Vec<String>,
-    install_info: Option<InstallInfo>,
-}
-
-/// The install signature of the Datadog Agent.
-///
-/// The Datadog Agent takes it from its `apm_config.install_*` settings when any of them is set, and then a field is
-/// `None` when its setting isn't set. Otherwise, it takes it from its `install.json` file.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct InstallInfo {
-    /// A random UUID that identifies the installation.
-    pub install_id: Option<String>,
-
-    /// How the Datadog Agent was installed, such as `manual` or `docker_manual`.
-    pub install_type: Option<String>,
-
-    /// When the installation happened, in seconds since the Unix epoch.
-    pub install_time: Option<u64>,
-}
-
-impl From<proto::InstallInfo> for InstallInfo {
-    /// Converts the install signature. A negative install time is treated as absent.
-    fn from(install: proto::InstallInfo) -> Self {
-        Self {
-            install_id: install.install_id,
-            install_type: install.install_type,
-            install_time: install.install_time.and_then(|time| u64::try_from(time).ok()),
-        }
-    }
 }
 
 impl ResolvedEnvironment {
@@ -163,11 +135,6 @@ impl ResolvedEnvironment {
         &self.static_tags
     }
 
-    /// Returns the install signature of the Datadog Agent, or `None` if the Datadog Agent couldn't read or create it.
-    pub fn install_info(&self) -> Option<&InstallInfo> {
-        self.install_info.as_ref()
-    }
-
     /// Returns `true` if the Datadog Agent runs in Kubernetes but hasn't resolved the cluster ID yet.
     fn is_missing_cluster_id(&self) -> bool {
         self.kubernetes && self.cluster_id.is_none()
@@ -195,7 +162,6 @@ impl From<proto::ResolvedEnvironment> for ResolvedEnvironment {
             agent_version: agent.version,
             agent_flavor: agent.flavor,
             static_tags: env.static_tags,
-            install_info: env.install.map(InstallInfo::from),
         }
     }
 }
@@ -567,11 +533,6 @@ mod tests {
                 is_sidecar: Some(true),
             }),
             agent: None,
-            install: Some(proto::InstallInfo {
-                install_id: Some("id-1".to_string()),
-                install_type: Some("manual".to_string()),
-                install_time: Some(1_700_000_000),
-            }),
             static_tags: vec!["kube_distribution:eks".to_string()],
         });
 
@@ -585,33 +546,7 @@ mod tests {
         assert!(!env.has_feature("ecsfargate"));
         assert_eq!(env.agent_version(), None);
         assert_eq!(env.static_tags(), ["kube_distribution:eks"]);
-        assert_eq!(
-            env.install_info(),
-            Some(&InstallInfo {
-                install_id: Some("id-1".to_string()),
-                install_type: Some("manual".to_string()),
-                install_time: Some(1_700_000_000),
-            })
-        );
         assert!(env.is_missing_cluster_id());
-    }
-
-    #[test]
-    fn install_info_keeps_partial_fields_and_drops_a_negative_time() {
-        let partial = InstallInfo::from(proto::InstallInfo {
-            install_id: Some("id-1".to_string()),
-            install_type: None,
-            install_time: Some(-1),
-        });
-
-        assert_eq!(
-            partial,
-            InstallInfo {
-                install_id: Some("id-1".to_string()),
-                install_type: None,
-                install_time: None,
-            }
-        );
     }
 
     #[test]
