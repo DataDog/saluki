@@ -1379,6 +1379,7 @@ fn append_tags(target: &mut String, tags: &str) {
 mod buffered_container_tags;
 
 #[cfg(test)]
+#[path = "tests/oversized_requests.rs"]
 mod oversized_requests;
 
 #[cfg(test)]
