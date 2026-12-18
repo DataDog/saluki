@@ -42,7 +42,7 @@ use crate::common::datadog::{
     container_tags::{self, ContainerTagsResolver, Released, RETRY_INTERVAL},
     get_tracer_hostname,
     io::RB_BUFFER_CHUNK_SIZE,
-    request_builder::{EndpointEncoder, RequestBuilder},
+    request_builder::{EndpointEncoder, FlushResult, RequestBuilder},
     telemetry::ComponentTelemetry,
     version_data::ContainerVersionData,
     DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT, KEY_ANALYZED_SPANS,
@@ -664,25 +664,7 @@ async fn run_request_builder(
                         continue;
                     }
 
-                    for maybe_request in maybe_requests {
-                        match maybe_request {
-                            Ok((events, _data_points, uncompressed_len, request)) => {
-                                payload_telemetry.track_payload(uncompressed_len, request.body().len());
-                                let payload_meta = PayloadMetadata::from_event_count(events);
-                                let http_payload = HttpPayload::new(payload_meta, request);
-                                let payload = Payload::Http(http_payload);
-
-                                payloads_tx.send(payload).await
-                                    .map_err(|_| generic_error!("Failed to send payload to encoder."))?;
-                            },
-                            Err(e) => if e.is_recoverable() {
-                                // If the error is recoverable, we'll hold on to the trace to retry it later.
-                                continue;
-                            } else {
-                                return Err(GenericError::from(e).context("Failed to flush request."));
-                            }
-                        }
-                    }
+                    send_requests(maybe_requests, &telemetry, &payload_telemetry, &payloads_tx).await?;
 
                     // Now try to encode the trace again.
                     match trace_request_builder.encode(trace_to_retry).await {
@@ -714,24 +696,7 @@ async fn run_request_builder(
                 // Once we've encoded and written all traces, we flush the request builders to generate a request with
                 // anything left over. Again, we'll enqueue those requests to be sent immediately.
                 let maybe_trace_requests = trace_request_builder.flush().await;
-                for maybe_request in maybe_trace_requests {
-                    match maybe_request {
-                        Ok((events, _data_points, uncompressed_len, request)) => {
-                            payload_telemetry.track_payload(uncompressed_len, request.body().len());
-                            let payload_meta = PayloadMetadata::from_event_count(events);
-                            let http_payload = HttpPayload::new(payload_meta, request);
-                            let payload = Payload::Http(http_payload);
-
-                            payloads_tx.send(payload).await
-                                .map_err(|_| generic_error!("Failed to send payload to encoder."))?;
-                        },
-                        Err(e) => if e.is_recoverable() {
-                            continue;
-                        } else {
-                            return Err(GenericError::from(e).context("Failed to flush request."));
-                        }
-                    }
-                }
+                send_requests(maybe_trace_requests, &telemetry, &payload_telemetry, &payloads_tx).await?;
 
                 debug!("All flushed requests sent to I/O task. Waiting for next event buffer...");
             },
@@ -739,6 +704,49 @@ async fn run_request_builder(
             // Event buffers channel has been closed, and we have no pending flushing, so we're all done.
             else => break,
         }
+    }
+
+    Ok(())
+}
+
+/// Sends the requests of a flush to the payloads channel.
+///
+/// The request builder drops a trace that is too large for a request by itself, and gives a size error in place of its
+/// request. Each of these traces counts as dropped, and the drops of a flush are logged once.
+///
+/// # Errors
+///
+/// Returns an error if a request failed for another reason, or if the payloads channel is closed.
+async fn send_requests(
+    requests: Vec<FlushResult<TraceEndpointEncoder>>, telemetry: &ComponentTelemetry,
+    payload_telemetry: &TracePayloadTelemetry, payloads_tx: &Sender<PayloadsBuffer>,
+) -> Result<(), GenericError> {
+    let mut dropped_traces = 0;
+    let mut size_error = None;
+    for maybe_request in requests {
+        match maybe_request {
+            Ok((events, _data_points, uncompressed_len, request)) => {
+                payload_telemetry.track_payload(uncompressed_len, request.body().len());
+                let payload_meta = PayloadMetadata::from_event_count(events);
+                let http_payload = HttpPayload::new(payload_meta, request);
+                let payload = Payload::Http(http_payload);
+
+                payloads_tx
+                    .send(payload)
+                    .await
+                    .map_err(|_| generic_error!("Failed to send payload to encoder."))?;
+            }
+            Err(e) if e.is_recoverable() => {
+                telemetry.events_dropped_encoder().increment(1);
+                dropped_traces += 1;
+                size_error.get_or_insert(e);
+            }
+            Err(e) => return Err(GenericError::from(e).context("Failed to flush request.")),
+        }
+    }
+
+    if let Some(error) = size_error {
+        error!(dropped_traces, %error, "Traces did not fit in a request by themselves; dropping them.");
     }
 
     Ok(())
@@ -1364,6 +1372,9 @@ fn append_tags(target: &mut String, tags: &str) {
 
 #[cfg(test)]
 mod buffered_container_tags;
+
+#[cfg(test)]
+mod oversized_requests;
 
 #[cfg(test)]
 mod sampling_round_trip;

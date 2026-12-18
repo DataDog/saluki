@@ -141,7 +141,7 @@ impl<'a> SketchShadowState<'a> {
                 }
             }
         }
-        // Splitting can discard a V2 subrequest without returning an error.
+        // The baseline is complete only if its requests hold every metric.
         baseline_failed |= requests.iter().map(|(events, _, _, _)| *events).sum::<usize>() != metrics.len();
         let request_count = requests.len();
         for (request_index, (events, points, _uncompressed_len, request)) in requests.into_iter().enumerate() {
@@ -386,11 +386,16 @@ mod tests {
             is_shadow: false,
         };
         let (mut tx, mut rx) = mpsc::channel(8);
-        for name in ["a".repeat(256), "b".repeat(256), "small.one".into(), "small.two".into()] {
+        for name in [
+            "a".repeat(1024),
+            "b".repeat(1024),
+            "small.one".into(),
+            "small.two".into(),
+        ] {
             let metric = Metric::distribution(Context::from_parts(name, TagSet::default()), [(123, 1.0)]);
             state.encode(&mut builder, metric, context, &mut tx).await.unwrap();
         }
-        // Force a split: each large metric fits alone, but their half is silently discarded during re-encoding.
+        // Force a split in which each large metric is too large for a request by itself, so the split drops them.
         builder.with_len_limits(512, 512).unwrap();
         state.flush(&mut builder, context, &mut tx).await.unwrap();
         drop(tx);
