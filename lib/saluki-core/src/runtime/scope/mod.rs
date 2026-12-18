@@ -224,6 +224,10 @@ struct ScopeShared {
 
 impl Scope {
     /// Creates a scope, and returns the handle to it together with its spawn queue.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The supervisor drains this queue of children to spawn while it runs"
+    )]
     fn with_queue(name: String) -> (Self, SpawnQueue) {
         let (tx, rx) = mpsc::unbounded_channel();
         let scope = Self {

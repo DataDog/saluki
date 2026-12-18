@@ -1,6 +1,22 @@
 too-many-arguments-threshold = 8
 
+# Each entry below enforces a rule from `docs/development/style-guide.md` or `docs/development/conventions.md`. Mark a
+# justified call with `#[expect(clippy::disallowed_methods, reason = "...")]`. These bans have no test exemption, so a
+# test module that needs one marks itself the same way.
 disallowed-methods = [
   { path = "std::str::from_utf8", reason = "Use simdutf8::basic::from_utf8 instead" },
   { path = "core::str::from_utf8", reason = "Use simdutf8::basic::from_utf8 instead" },
+  { path = "rustls::ClientConfig::builder", reason = "Use the saluki-tls builders, or call ensure_client_config_fips_compliant on the result" },
+  { path = "rustls::ClientConfig::builder_with_provider", reason = "Use the saluki-tls builders, or call ensure_client_config_fips_compliant on the result" },
+  { path = "rustls::ClientConfig::builder_with_protocol_versions", reason = "Use the saluki-tls builders, or call ensure_client_config_fips_compliant on the result" },
+  { path = "rustls::ServerConfig::builder", reason = "Use the saluki-tls builders, or call ensure_server_config_fips_compliant on the result" },
+  { path = "rustls::ServerConfig::builder_with_provider", reason = "Use the saluki-tls builders, or call ensure_server_config_fips_compliant on the result" },
+  { path = "rustls::ServerConfig::builder_with_protocol_versions", reason = "Use the saluki-tls builders, or call ensure_server_config_fips_compliant on the result" },
+  { path = "rustls::ConfigBuilder::dangerous", reason = "Turn off certificate checks only behind a setting that logs a warning" },
+  { path = "saluki_tls::ClientTLSConfigBuilder::danger_accept_invalid_certs", reason = "Turn off certificate checks only behind a setting that logs a warning" },
+  { path = "saluki_app::api::APIBuilder::with_handler", reason = "Publish routes from a worker with a DynamicRoute" },
+  { path = "saluki_app::api::APIBuilder::with_optional_handler", reason = "Publish routes from a worker with a DynamicRoute" },
+  { path = "saluki_app::api::APIBuilder::with_grpc_service", reason = "Publish routes from a worker with a DynamicRoute" },
+  { path = "tokio::sync::mpsc::unbounded_channel", reason = "Use a bounded channel, usually with 64 to 128 items" },
+  { path = "tokio::sync::Notify::notify_waiters", reason = "notify_waiters stores no permit: it wakes only the Notified futures that exist when it runs" },
 ]

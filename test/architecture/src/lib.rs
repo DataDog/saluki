@@ -284,6 +284,88 @@ mod tests {
         );
     }
 
+    /// The generic Saluki crates are general-purpose infrastructure, so Agent-specific logic stays out of them.
+    /// The allowlisted crates implement Datadog protocols and formats, so a crate can reach Agent crates through them.
+    #[test]
+    fn generic_saluki_crates_do_not_depend_on_agent_crates() {
+        let allowed = ["saluki-components", "saluki-transform-kernels"];
+        let workspace = workspace();
+        let links: Vec<String> = workspace
+            .members()
+            .filter(|member| member.name().starts_with("saluki-") && !allowed.contains(&member.name()))
+            .flat_map(|member| {
+                member
+                    .direct_links()
+                    .filter(|link| is_agent_crate(link.to().name()))
+                    .map(move |link| format!("{} -[{}]-> {}", member.name(), LinkKinds(&link), link.to().name()))
+            })
+            .collect();
+        assert!(
+            links.is_empty(),
+            "`saluki-*` crates other than {allowed:?} must not depend on `agent-data-plane*` or `datadog-agent-*` \
+             crates. Move Agent-specific logic to `bin/agent-data-plane`, `lib/datadog-agent/`, or \
+             `lib/agent-data-plane-config*`:\n{}",
+            links.join("\n")
+        );
+    }
+
+    fn is_agent_crate(name: &str) -> bool {
+        name.starts_with("agent-data-plane") || name.starts_with("datadog-agent-")
+    }
+
+    /// Production code uses `saluki_error::GenericError`, so only its wrapper crate names `anyhow`.
+    /// Crates under `test/` are harness code and can use `anyhow`.
+    #[test]
+    fn only_saluki_error_depends_directly_on_anyhow_outside_test_harnesses() {
+        const WRAPPER: &str = "saluki-error";
+        let workspace = workspace();
+        let test_dir = workspace.root().join("test");
+        let mut wrapper_links_anyhow = false;
+        let mut links = Vec::new();
+        for member in workspace.members() {
+            if member.manifest_path().as_std_path().starts_with(&test_dir) {
+                continue;
+            }
+            for link in member.direct_links().filter(|link| link.to().name() == "anyhow") {
+                if member.name() == WRAPPER {
+                    wrapper_links_anyhow = true;
+                } else {
+                    links.push(format!("{} -[{}]-> anyhow", member.name(), LinkKinds(&link)));
+                }
+            }
+        }
+        assert!(
+            links.is_empty(),
+            "only `{WRAPPER}` may depend on `anyhow`; use `saluki_error::GenericError` instead:\n{}",
+            links.join("\n")
+        );
+        assert!(
+            wrapper_links_anyhow,
+            "`{WRAPPER}` no longer depends on `anyhow`; update this test"
+        );
+    }
+
+    /// The standard library has `LazyLock` and `OnceLock`, so no workspace crate needs `once_cell` or `lazy_static`.
+    #[test]
+    fn no_workspace_crate_depends_directly_on_once_cell_or_lazy_static() {
+        let banned = ["once_cell", "lazy_static"];
+        let workspace = workspace();
+        let links: Vec<String> = workspace
+            .members()
+            .flat_map(|member| {
+                member
+                    .direct_links()
+                    .filter(|link| banned.contains(&link.to().name()))
+                    .map(move |link| format!("{} -[{}]-> {}", member.name(), LinkKinds(&link), link.to().name()))
+            })
+            .collect();
+        assert!(
+            links.is_empty(),
+            "use `std::sync::LazyLock` or `std::sync::OnceLock` instead of {banned:?}:\n{}",
+            links.join("\n")
+        );
+    }
+
     /// The model is pure data, independent of other workspace crates.
     #[test]
     fn configuration_model_links_no_workspace_crate() {
@@ -398,6 +480,23 @@ mod tests {
         assert_no_mentions(
             "the binary must not name the raw configuration map",
             workspace.root(),
+            &tree.mentions(&names),
+        );
+    }
+
+    /// Components take typed, component-owned inputs, not the raw configuration map.
+    /// `bin_names_no_raw_configuration_map_type` covers the binary's components.
+    #[test]
+    fn saluki_components_names_no_raw_configuration_map_type() {
+        let workspace = workspace();
+        let root = workspace.root();
+        let names = BTreeSet::from(["GenericConfiguration".to_string()]);
+        let tree =
+            SourceTree::read(&[root.join("lib/saluki-components/src")]).unwrap_or_else(|error| panic!("{error}"));
+
+        assert_no_mentions(
+            "components must not name the raw configuration map; take a typed configuration instead",
+            root,
             &tree.mentions(&names),
         );
     }

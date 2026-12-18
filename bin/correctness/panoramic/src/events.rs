@@ -40,6 +40,10 @@ pub enum TestEvent {
 }
 
 /// Create a channel for sending test events.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The channel bound rule doesn't cover the correctness tools"
+)]
 pub fn create_event_channel() -> (mpsc::UnboundedSender<TestEvent>, mpsc::UnboundedReceiver<TestEvent>) {
     mpsc::unbounded_channel()
 }

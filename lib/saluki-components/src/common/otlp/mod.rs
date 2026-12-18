@@ -1015,6 +1015,7 @@ impl<H: OtlpHandler> TraceService for GrpcServiceImpl<H> {
 }
 
 #[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "Tests build TLS configurations directly")]
 mod tests {
     use std::sync::Arc;
 

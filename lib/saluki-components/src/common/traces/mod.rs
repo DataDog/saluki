@@ -129,12 +129,18 @@ mod tests {
         // As the final window at shutdown, reported soon after it starts.
         assert_eq!(telemetry_window_interval(Instant::now(), window), window);
         assert_eq!(
-            telemetry_window_interval(Instant::now() - Duration::from_millis(4_200), window),
+            telemetry_window_interval(
+                Instant::now().checked_sub(Duration::from_millis(4_200)).unwrap(),
+                window
+            ),
             window
         );
         // A window that a slow dispatch delays keeps its measured length.
         assert_eq!(
-            telemetry_window_interval(Instant::now() - Duration::from_millis(13_400), window),
+            telemetry_window_interval(
+                Instant::now().checked_sub(Duration::from_millis(13_400)).unwrap(),
+                window
+            ),
             Duration::from_secs(13)
         );
     }

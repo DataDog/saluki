@@ -33,6 +33,10 @@ impl Default for Querier {
     }
 }
 
+#[expect(
+    clippy::host_endian_bytes,
+    reason = "The kernel writes `psinfo` in native byte order"
+)]
 fn resident_set_size_from_psinfo(psinfo: &[u8]) -> Option<usize> {
     let raw_rss_kib = psinfo.get(PR_RSSIZE_OFFSET..PR_RSSIZE_OFFSET + PR_RSSIZE_SIZE)?;
     let rss_kib = u64::from_ne_bytes(raw_rss_kib.try_into().ok()?);
@@ -42,6 +46,10 @@ fn resident_set_size_from_psinfo(psinfo: &[u8]) -> Option<usize> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::host_endian_bytes,
+    reason = "Tests build `psinfo` in native byte order, as the kernel does"
+)]
 mod tests {
     use super::{resident_set_size_from_psinfo, KIB, PR_RSSIZE_OFFSET, PR_RSSIZE_SIZE};
 

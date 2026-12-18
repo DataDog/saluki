@@ -320,7 +320,7 @@ mod tests {
         counts.drop(DropReason::SpanIdZero, 1);
         // As when a slow dispatch delays the window's report.
         let mut window = NormalizerWindow {
-            started: Instant::now() - Duration::from_millis(13_400),
+            started: Instant::now().checked_sub(Duration::from_millis(13_400)).unwrap(),
             ..NormalizerWindow::default()
         };
         window.record(&PayloadFields::default(), &counts);

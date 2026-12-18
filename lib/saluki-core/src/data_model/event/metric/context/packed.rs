@@ -942,6 +942,7 @@ enum RawTag<'a> {
 impl<'a> Iterator for RawTags<'a> {
     type Item = RawTag<'a>;
 
+    #[expect(clippy::host_endian_bytes, reason = "The packed tags stay in process memory")]
     fn next(&mut self) -> Option<Self::Item> {
         if self.index == self.count {
             return None;

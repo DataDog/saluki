@@ -73,6 +73,10 @@ impl SessionIdHandle {
     }
 
     /// Updates the current session ID to the given value.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Waiters create `Notified` before they read the session ID, so they can't miss an update"
+    )]
     pub fn update(&self, new_session_id: Option<SessionId>) {
         if let Ok(mut session_id) = self.inner.session_id.lock() {
             *session_id = new_session_id;

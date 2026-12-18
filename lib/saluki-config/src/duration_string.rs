@@ -177,7 +177,7 @@ impl<'de> Visitor<'de> for DurationStringVisitor {
 
 #[cfg(test)]
 mod tests {
-    use anyhow::Context as _;
+    use saluki_error::{ErrorContext as _, GenericError};
     use serde_json::json;
 
     use super::*;
@@ -223,39 +223,39 @@ mod tests {
         format!("value: {input_value}")
     }
 
-    fn run_success_case(input: &str, expected: Duration, serialized: &str) -> anyhow::Result<()> {
+    fn run_success_case(input: &str, expected: Duration, serialized: &str) -> Result<(), GenericError> {
         let expected_struct: SerdeTest = expected.into();
         let json = test_json(input);
         let yaml = test_yaml(input);
         let msg = format!("failure for duration test case '{input}'");
-        let parsed_duration = DurationString::from_str(input).context(msg.clone())?;
-        anyhow::ensure!(
+        let parsed_duration = DurationString::from_str(input).error_context(msg.clone())?;
+        assert!(
             expected == parsed_duration.as_duration(),
             "{msg}, expected: {expected:?}, got {:?}",
             parsed_duration.as_duration()
         );
-        let deserialized_from_json: SerdeTest = serde_json::from_str(&json).context(msg.clone())?;
-        anyhow::ensure!(
+        let deserialized_from_json: SerdeTest = serde_json::from_str(&json).error_context(msg.clone())?;
+        assert!(
             expected_struct == deserialized_from_json,
             "{msg}, expected: {expected_struct:?}, got {deserialized_from_json:?}"
         );
         let roundtrip_json = serde_json::from_str(&serde_json::to_string(&expected_struct)?)?;
-        anyhow::ensure!(
+        assert!(
             expected_struct == roundtrip_json,
             "{msg}, expected json roundrip to produce {expected_struct:?}, but got {roundtrip_json:?}"
         );
-        let deserialized_from_yaml: SerdeTest = crate::yaml::from_str(&yaml).context(msg.clone())?;
-        anyhow::ensure!(
+        let deserialized_from_yaml: SerdeTest = crate::yaml::from_str(&yaml).error_context(msg.clone())?;
+        assert!(
             expected_struct == deserialized_from_yaml,
             "{msg}, expected: {expected_struct:?}, got {deserialized_from_yaml:?}"
         );
         let roundtrip_yaml = crate::yaml::from_str(&serde_saphyr::to_string(&expected_struct)?)?;
-        anyhow::ensure!(
+        assert!(
             expected_struct == roundtrip_yaml,
             "{msg}, expected json roundrip to produce {expected_struct:?}, but got {roundtrip_yaml:?}"
         );
         let actual_serialized = parsed_duration.to_string();
-        anyhow::ensure!(
+        assert!(
             serialized == actual_serialized,
             "Expected the input '{input}' to be serialized as '{serialized}' but got '{actual_serialized}'"
         );
@@ -345,14 +345,14 @@ mod tests {
         }
     }
 
-    fn run_failure_case(input: &str, expected_msg: &str) -> anyhow::Result<()> {
+    fn run_failure_case(input: &str, expected_msg: &str) -> Result<(), GenericError> {
         let result = DurationString::from_str(input);
         match result {
             Ok(value) => {
-                anyhow::bail!("Expected an error when parsing '{input}', but instead received the value '{value:?}'")
+                panic!("Expected an error when parsing '{input}', but instead received the value '{value:?}'")
             }
             Err(e) => {
-                anyhow::ensure!(
+                assert!(
                     e.to_string().contains(expected_msg),
                     "Expected the error message when parsing '{input}' to contain {expected_msg:?}, but the message is {e}"
                 );

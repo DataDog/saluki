@@ -210,6 +210,10 @@ impl<'a> FileDescriptors<'a> {
 impl Iterator for FileDescriptors<'_> {
     type Item = RawFd;
 
+    #[expect(
+        clippy::host_endian_bytes,
+        reason = "The kernel writes file descriptors in native byte order"
+    )]
     fn next(&mut self) -> Option<Self::Item> {
         self.fds.next().map(|fd| RawFd::from_ne_bytes(*fd))
     }

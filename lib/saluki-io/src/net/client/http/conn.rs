@@ -634,6 +634,7 @@ pub(super) fn check_connection_state(captured_conn: CaptureConnection) {
 }
 
 #[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "Tests build TLS configurations directly")]
 mod tests {
     use std::{io, time::Duration};
 

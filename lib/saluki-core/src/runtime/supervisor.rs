@@ -1322,6 +1322,10 @@ impl Supervisor {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The supervisor drains this queue of children to spawn while it runs"
+    )]
     async fn run_inner(
         &self, process: Process, process_shutdown: ShutdownHandle, halt: HaltWatch,
     ) -> Result<(), SupervisorError> {
@@ -3891,8 +3895,9 @@ mod tests {
         // A timeout just under `Duration::MAX` overflows when added to an instant without `checked_add`.
         let mut sup = Supervisor::new("test-sup").unwrap();
         sup.add_worker(
-            ChildSpecification::worker(MockWorker::long_running("prompt").one_shot())
-                .with_shutdown_strategy(ShutdownStrategy::Graceful(Duration::MAX - Duration::from_nanos(1))),
+            ChildSpecification::worker(MockWorker::long_running("prompt").one_shot()).with_shutdown_strategy(
+                ShutdownStrategy::Graceful(Duration::MAX.saturating_sub(Duration::from_nanos(1))),
+            ),
         );
 
         let (tx, handle) = run_supervisor_with_trigger(sup).await;

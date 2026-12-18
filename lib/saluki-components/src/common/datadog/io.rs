@@ -314,6 +314,10 @@ impl TlsCertificateValidation {
     fn apply_to(self, client_builder: HttpClientBuilder) -> HttpClientBuilder {
         match self {
             Self::Enabled => client_builder,
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "The `skip_ssl_validation` setting turns this on, and the code logs a warning"
+            )]
             Self::Disabled => {
                 #[cfg(feature = "fips")]
                 warn!(
@@ -2068,6 +2072,7 @@ impl<T: Retryable> PendingTransactions<T> {
 }
 
 #[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "Tests build TLS configurations directly")]
 mod tests {
     use std::collections::HashMap;
     use std::{

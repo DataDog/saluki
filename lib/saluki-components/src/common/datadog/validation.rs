@@ -347,6 +347,10 @@ fn validation_base_url(endpoint: &Url) -> Url {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Tests connect to servers with self-signed certificates"
+)]
 mod tests {
     use std::collections::HashMap;
     use std::sync::{

@@ -988,6 +988,7 @@ fn get_bound_address_id(server_id: &str) -> Identifier {
 }
 
 #[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "Tests build TLS configurations directly")]
 mod tests {
     use std::net::{SocketAddr, TcpListener as StdTcpListener};
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

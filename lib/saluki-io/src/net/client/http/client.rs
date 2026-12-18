@@ -443,6 +443,10 @@ impl Default for HttpClientBuilder {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Tests build TLS configurations directly and use unbounded channels"
+)]
 mod tests {
     use std::{convert::Infallible, net::SocketAddr, sync::Arc, time::Duration};
 

@@ -8,6 +8,7 @@
 //! October 20, 2026. The chain has the leaf, the distrusted `EM DV TLS CA - G3B` intermediate, and the
 //! `emSign Root TLS CA - G3` intermediate. `data/distrusted/roots.pem` holds `emSign ECC Root CA - G3`, which issues
 //! the chain.
+#![expect(clippy::disallowed_methods, reason = "Tests build TLS configurations directly")]
 
 use std::{sync::Arc, time::Duration};
 

@@ -6081,7 +6081,6 @@ dependencies = [
 name = "saluki-config"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "figment",
  "go-duration",
  "saluki-antithesis",

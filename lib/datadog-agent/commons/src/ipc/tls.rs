@@ -151,6 +151,10 @@ pub async fn build_ipc_client_ipc_tls_config<P: AsRef<Path>>(cert_path: P) -> Re
 }
 
 /// Builds the IPC client configuration from a parsed identity and an explicit cryptography provider.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Pins the Agent certificate with a custom verifier, and checks FIPS compliance"
+)]
 fn build_ipc_client_tls_config_with_provider(
     cert: CertificateDer<'static>, key: PrivateKeyDer<'static>, provider: Arc<CryptoProvider>,
 ) -> Result<ClientConfig, GenericError> {
@@ -203,6 +207,10 @@ fn ipc_client_protocol_versions(provider: &CryptoProvider) -> &'static [&'static
 ///
 /// If the IPC TLS identity file cannot be read or does not contain a valid PEM-encoded certificate and private key, an
 /// error is returned.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Verifies clients with the Agent certificate, and checks FIPS compliance"
+)]
 pub async fn build_ipc_server_tls_config<P: AsRef<Path>>(cert_path: P) -> Result<ServerConfig, GenericError> {
     // Read the certificate file, and extract the certificate and private key from it.
     let (parsed_cert, parsed_key) = read_and_parse_certificate_file(
@@ -286,6 +294,7 @@ async fn read_and_parse_certificate_file(
 }
 
 #[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "Tests build TLS configurations directly")]
 mod tests {
     use std::{fs, io, path::PathBuf, sync::Arc, time::Duration};
 

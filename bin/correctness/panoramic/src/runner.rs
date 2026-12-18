@@ -845,6 +845,7 @@ pub(crate) mod test_support {
 }
 
 #[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "Tests can use unbounded channels")]
 mod tests {
     use std::collections::BTreeMap;
 

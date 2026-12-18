@@ -55,6 +55,10 @@ impl Health {
         self.update_readiness(false);
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`all_ready` creates `Notified` before it checks readiness, so it can't miss a change"
+    )]
     fn update_readiness(&self, ready: bool) {
         self.shared.ready.store(ready, Relaxed);
         self.shared.telemetry.update_readiness(ready);

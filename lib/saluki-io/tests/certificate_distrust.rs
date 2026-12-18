@@ -6,6 +6,7 @@
 //! checks the distrust list on that certificate before it checks validity dates or the server name, so the result
 //! doesn't depend on the current date. The server signs with an unrelated key, but the client checks the certificate
 //! chain first, so the chain decides the result.
+#![expect(clippy::disallowed_methods, reason = "Tests build TLS configurations directly")]
 
 use std::{env, sync::Arc, time::Duration};
 

@@ -1382,6 +1382,7 @@ mod tests {
         );
     }
 
+    #[expect(clippy::disallowed_methods, reason = "Tests can use unbounded channels")]
     mod pipeline_integration {
         use std::{
             num::{NonZeroU64, NonZeroUsize},
