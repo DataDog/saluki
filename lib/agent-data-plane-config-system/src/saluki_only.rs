@@ -678,7 +678,7 @@ impl SalukiOnly {
         }
         otlp.traces.string_interner_size = self.otlp_config.traces.string_interner_size;
         if let Some(v) = self.otlp_config.traces.enable_otlp_compute_top_level_by_span_kind {
-            otlp.traces.enable_compute_top_level_by_span_kind = v;
+            otlp.traces.enable_compute_top_level_by_span_kind = Some(v);
         }
 
         // domains.traces
@@ -905,7 +905,7 @@ mod tests {
         assert_eq!(otlp.contexts.string_interner_size, 333);
         assert_eq!(otlp.receiver.http.transport, "tcp");
         assert_eq!(otlp.traces.string_interner_size.get(), 777);
-        assert!(otlp.traces.enable_compute_top_level_by_span_kind);
+        assert_eq!(otlp.traces.enable_compute_top_level_by_span_kind, Some(true));
 
         // domains.traces
         let traces = &config.domains.traces;
