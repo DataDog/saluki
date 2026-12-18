@@ -296,6 +296,10 @@ fn ip_in_cidr(network: IpAddr, prefix_len: u8, addr: IpAddr) -> bool {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Tests connect to servers with self-signed certificates"
+)]
 mod tests {
     use super::*;
     use crate::common::datadog::test_util::init_tls;

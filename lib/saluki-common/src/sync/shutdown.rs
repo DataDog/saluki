@@ -31,6 +31,10 @@ impl ShutdownInner {
     }
 
     /// Records a dropped handle, releasing completion waiters once the last handle goes away.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "`signal_and_await_handles` creates `Notified` before it signals and checks the handle count"
+    )]
     fn deregister(&self) {
         if self.outstanding.fetch_sub(1, AcqRel) == 1 {
             // Use `notify_waiters` (rather than storing a permit): the last handle may drop _before_ shutdown is
@@ -40,6 +44,10 @@ impl ShutdownInner {
     }
 
     /// Signals shutdown, releasing any blocked waiters.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Each handle creates its `OwnedNotified` before it checks the shutdown flag"
+    )]
     fn signal(&self) {
         if !self.flag.swap(true, AcqRel) {
             self.notify.notify_waiters();

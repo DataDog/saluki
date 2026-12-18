@@ -163,7 +163,7 @@ impl BackoffPolicy {
             // the band, we back off by 100ms + (0.5 * 900ms) => 550ms.
             let band = limit * (self.full_ratio - self.start_ratio);
             let position = ((actual - start) / band).min(1.0);
-            let backoff_range = self.backoff_max - self.backoff_min;
+            let backoff_range = self.backoff_max.saturating_sub(self.backoff_min);
             Some(self.backoff_min + backoff_range.mul_f64(position))
         } else if throttling && actual > limit * self.clear_ratio {
             Some(self.backoff_min)

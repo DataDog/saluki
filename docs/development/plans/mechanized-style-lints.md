@@ -44,40 +44,45 @@ the counts.
 | PR | Scope | Status |
 |---|---|---|
 | 1 | This plan | In review |
-| 2 | Zero-cost guards: Clippy lints, `clippy.toml` bans, architecture tests | Not started |
+| 2 | Zero-cost guards: Clippy lints, `clippy.toml` bans, architecture tests | In review |
 | 3 | `ast-grep` rules and the repository convention script | Not started |
 | 4 | Builder, setter, and test naming | Not started |
 | 5 | Rustdoc, `unsafe`, and code-shape backfills; move guidance into the guide; delete this plan | Not started |
 
 ## PR 2: zero-cost guards
 
-- [ ] Add `[lints] workspace = true` to `lib/datadog-agent/metrics-v3` and `test/antithesis/harness`, which don't
-  inherit the workspace lints yet.
-- [ ] Add these Clippy lints to `[workspace.lints.clippy]`:
+- [x] Add `[lints] workspace = true` to `lib/datadog-agent/metrics-v3`. `test/antithesis/harness` keeps its own, stricter
+  lint table, and Cargo doesn't let a crate combine both.
+- [x] Add these Clippy lints to `[workspace.lints.clippy]`:
 
-  | Lint | Rule | Current hits |
+  | Lint | Rule | Hits fixed or marked |
   |---|---|---|
   | `todo`, `unimplemented`, `dbg_macro` | No work-in-progress placeholders | 0 |
   | `mutex_atomic`, `mutex_integer`, `rc_mutex` | No `Mutex` where an atomic works | 0 |
-  | `unchecked_time_subtraction` | `Duration` arithmetic panics in every build | 1 production (`accounting/limiter.rs`) |
-  | `host_endian_bytes` | Don't assume little-endian byte order | 2, both correct native-endian uses |
+  | `unchecked_time_subtraction` | `Duration` arithmetic panics in every build | 1 production (`accounting/limiter.rs`), 7 in tests |
+  | `host_endian_bytes` | Don't assume little-endian byte order | 3 native-endian uses, marked |
 
-- [ ] Add these `clippy.toml` bans, each with a reason that says what to use instead:
+- [x] Add these `clippy.toml` bans, each with a reason that says what to use instead:
 
-  | Entry | Rule | Production sites to mark |
+  | Entry | Rule | Production sites marked |
   |---|---|---|
-  | `anyhow::Error`, `anyhow::Result`, `anyhow!`, `bail!`, `ensure!` | Use `GenericError` | The `saluki-error` wrapper |
-  | `once_cell` `Lazy` and `OnceCell`, `lazy_static!` | Use `std::sync::LazyLock` and `OnceLock` | 0 |
-  | `rustls::ClientConfig::builder*`, `rustls::ServerConfig::builder*` | Use the `saluki-tls` builders, or call the FIPS checks | 7 |
+  | `rustls::ClientConfig::builder*`, `rustls::ServerConfig::builder*` | Use the `saluki-tls` builders, or call the FIPS checks | 6 |
   | `rustls::ConfigBuilder::dangerous`, `ClientTLSConfigBuilder::danger_accept_invalid_certs` | Only behind a setting that logs a warning | 3 |
   | `APIBuilder::with_handler`, `with_grpc_service`, `with_optional_handler` | Publish routes with a `DynamicRoute` | 1, inside `saluki-app` |
-  | `tokio::sync::mpsc::unbounded_channel`, `std::sync::mpsc::channel` | Use a bounded channel | 2, supervisor queues |
-  | `tokio::sync::Notify::notify_waiters` | It stores no permit | 5 |
+  | `tokio::sync::mpsc::unbounded_channel` | Use a bounded channel | 2 supervisor queues, 3 in `panoramic` |
+  | `tokio::sync::Notify::notify_waiters` | It stores no permit | 6 |
 
-- [ ] Add architecture tests to `test/architecture`:
-  - The `lib/saluki-*` crates don't depend on `agent-data-plane*` or `datadog-agent-*` crates. `saluki-components` and
-    `saluki-transform-kernels` are on the allowlist.
-  - `lib/saluki-components` and `bin/agent-data-plane/src/components` don't name `GenericConfiguration`.
+  We left out `std::sync::mpsc::channel`, which only tests use, and `futures::channel::mpsc::unbounded`, which no
+  crate uses and which Clippy can't resolve in most crates.
+- [x] Add architecture tests to `test/architecture`. A dependency guard replaces a `clippy.toml` ban where a crate-level
+  rule is enough, because it needs no suppressions in the test harnesses:
+  - Only `saluki-error` depends directly on `anyhow`, outside `test/`. The `saluki-config` tests now use
+    `GenericError`.
+  - No workspace crate depends directly on `once_cell` or `lazy_static`.
+  - The `lib/saluki-*` crates don't depend directly on `agent-data-plane*` or `datadog-agent-*` crates.
+    `saluki-components` and `saluki-transform-kernels` are on the allowlist.
+  - `lib/saluki-components` doesn't name `GenericConfiguration`. `bin_names_no_raw_configuration_map_type` already
+    covers `bin/agent-data-plane`.
 
 ## PR 3: `ast-grep` rules and repository checks
 

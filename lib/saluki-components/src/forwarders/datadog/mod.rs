@@ -288,6 +288,7 @@ fn get_dd_endpoint_name(uri: &Uri) -> Option<MetaString> {
 mod shutdown_tests;
 
 #[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "Tests can use unbounded channels")]
 mod tests {
     use saluki_core::runtime::test_util::TestSupervisor;
 

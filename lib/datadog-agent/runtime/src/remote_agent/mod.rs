@@ -1058,6 +1058,7 @@ fn diagnostic_to_remote_agent_event(event: &DiagnosticEvent) -> Option<RemoteAge
 }
 
 #[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "Tests can use unbounded channels")]
 mod tests {
     use std::collections::VecDeque;
 

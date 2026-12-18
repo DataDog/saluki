@@ -638,7 +638,7 @@ mod tests {
         );
 
         // As when a slow dispatch delays the window's report.
-        telemetry.window.lock().unwrap().started = Instant::now() - Duration::from_millis(13_400);
+        telemetry.window.lock().unwrap().started = Instant::now().checked_sub(Duration::from_millis(13_400)).unwrap();
         telemetry.record(tags(), |stats| stats.payload_accepted += 4);
 
         let reported = metrics(&telemetry.take_window_events_at(TS));

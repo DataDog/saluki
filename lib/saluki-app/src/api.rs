@@ -109,6 +109,7 @@ impl APIBuilder {
     ///
     /// If `handler` is `Some`, its initial state and routes are merged into the base router. Otherwise the builder is
     /// returned unchanged.
+    #[expect(clippy::disallowed_methods, reason = "Forwards to `with_handler`")]
     pub fn with_optional_handler<H>(self, handler: Option<H>) -> Self
     where
         H: APIHandler,
@@ -154,6 +155,7 @@ impl APIBuilder {
     ///
     /// If the certificate cannot be generated, the TLS configuration cannot be built, or the resulting TLS
     /// configuration is not FIPS compliant, an error is returned.
+    #[expect(clippy::disallowed_methods, reason = "Checks FIPS compliance of the result")]
     pub fn try_with_self_signed_tls(self) -> Result<Self, GenericError> {
         let CertifiedKey { cert, signing_key } = generate_simple_self_signed(["localhost".to_owned()])?;
         let cert_chain = vec![cert.der().clone()];
@@ -402,6 +404,7 @@ fn apply_fallback(router: Router) -> Router {
 }
 
 #[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "Tests check static handlers")]
 mod tests {
     use std::{net::SocketAddr, time::Duration};
 

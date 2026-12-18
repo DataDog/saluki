@@ -218,6 +218,10 @@ impl<T: Poolable> ElasticStrategy<T> {
         idle_excess.min(capacity_excess)
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Each acquire future creates its `OwnedNotified` before it checks capacity"
+    )]
     fn record_deletion(&self) {
         self.metrics.deleted().increment(1);
         self.metrics.capacity().decrement(1.0);
@@ -676,7 +680,7 @@ mod tests {
         let mut shrinker = spawn(shrinker);
         assert_pending!(shrinker.poll());
 
-        tokio::time::advance(SHRINK_GRACE_PERIOD - SHRINKER_SLEEP_DURATION).await;
+        tokio::time::advance(SHRINK_GRACE_PERIOD.checked_sub(SHRINKER_SLEEP_DURATION).unwrap()).await;
         assert_pending!(shrinker.poll());
         assert_eq!(pool.strategy.active.load(Acquire), 10);
 
@@ -713,7 +717,7 @@ mod tests {
         drop(second_item);
         assert_eq!(pool.strategy.active.load(Acquire), 2);
 
-        tokio::time::advance(SHRINK_GRACE_PERIOD - SHRINKER_SLEEP_DURATION).await;
+        tokio::time::advance(SHRINK_GRACE_PERIOD.checked_sub(SHRINKER_SLEEP_DURATION).unwrap()).await;
         assert_pending!(shrinker.poll());
         assert_eq!(pool.strategy.active.load(Acquire), 2);
 

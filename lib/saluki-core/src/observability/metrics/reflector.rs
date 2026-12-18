@@ -53,6 +53,10 @@ impl<P: Processor> Store<P> {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Waiters wait for the next update and read the current state themselves"
+    )]
     pub fn process<I>(&self, inputs: I)
     where
         I: IntoIterator<Item = P::Input>,
@@ -208,6 +212,7 @@ impl<P: Processor> Reflector<P> {
 }
 
 #[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "Tests can use unbounded channels")]
 mod tests {
     use std::{
         pin::Pin,

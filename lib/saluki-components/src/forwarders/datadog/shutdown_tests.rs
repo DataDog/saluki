@@ -3,6 +3,7 @@
 //! Each test runs a source, an aggregate transform, the Datadog metrics encoder, and the Datadog forwarder under
 //! [`COMPONENT_STOP_TIMEOUTS`]. The aggregate transform flushes only at shutdown, so the final flush is the only data
 //! that can reach the intake.
+#![expect(clippy::disallowed_methods, reason = "Tests can use unbounded channels")]
 
 use std::{
     collections::HashMap,

@@ -35,6 +35,10 @@ impl Interrupts {
     /// Installs signal handlers and forwarding tasks, logging and skipping installation failures.
     ///
     /// Installed handlers replace default termination. Forwarded requests stay queued until [`Interrupts::recv`].
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The channel bound rule doesn't cover the correctness tools"
+    )]
     pub(crate) fn install() -> Self {
         let (tx, rx) = mpsc::unbounded_channel();
 
@@ -64,6 +68,10 @@ impl Interrupts {
 
     /// Creates an interrupt channel for tests to drive directly.
     #[cfg(test)]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "The channel bound rule doesn't cover the correctness tools"
+    )]
     pub(crate) fn manual() -> (mpsc::UnboundedSender<&'static str>, Self) {
         let (tx, rx) = mpsc::unbounded_channel();
         (tx, Self { rx })

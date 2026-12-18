@@ -320,6 +320,10 @@ impl ClientTLSConfigBuilder {
     /// If the default root cert store (see [`load_platform_root_certificates`]) hasn't been initialized, and a root
     /// cert store hasn't been provided, or if the resulting configuration isn't FIPS compliant, an error will be
     /// returned.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Checks FIPS compliance of the result; turns off certificate checks only when the caller asks"
+    )]
     pub fn build(self) -> Result<ClientConfig, GenericError> {
         let max_tls12_resumption_sessions = self
             .max_tls12_resumption_sessions
@@ -433,6 +437,7 @@ impl ServerTLSConfigBuilder {
     ///
     /// If the certificate or key files cannot be read or parsed, or if the resulting configuration isn't FIPS
     /// compliant, an error will be returned.
+    #[expect(clippy::disallowed_methods, reason = "Checks FIPS compliance of the result")]
     pub fn build(self) -> Result<ServerConfig, GenericError> {
         let cert_file = self
             .cert_file
@@ -480,6 +485,10 @@ impl ServerTLSConfigBuilder {
 ///
 /// The server requests client certificates and verifies them if presented, but does not require them (optional
 /// verification). This matches the OpenTelemetry Collector's `ca_file` semantics for a server.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The caller checks FIPS compliance of the result"
+)]
 fn build_server_config_with_client_verifier(
     ca_file: &Path, cert_chain: Vec<CertificateDer<'static>>, private_key: PrivateKeyDer<'static>,
 ) -> Result<ServerConfig, GenericError> {
@@ -795,6 +804,7 @@ pub fn load_platform_root_certificates_inner() -> Result<RootCertStore, GenericE
 }
 
 #[cfg(test)]
+#[expect(clippy::disallowed_methods, reason = "Tests build TLS configurations directly")]
 mod tests {
     use std::fs;
     #[cfg(all(unix, not(feature = "fips")))]

@@ -1,3 +1,4 @@
+#![expect(clippy::disallowed_methods, reason = "Tests can use unbounded channels")]
 use std::convert::Infallible;
 use std::io;
 use std::pin::Pin;

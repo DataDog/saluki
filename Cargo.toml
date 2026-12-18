@@ -343,10 +343,18 @@ inherits = "optimized-release"
 lto = false
 
 [workspace.lints.clippy]
-new_without_default = "allow"
-uninlined_format_args = "allow"
+dbg_macro = "warn"
+host_endian_bytes = "warn"
 map_entry = "allow"
 mutable_key_type = "allow"
+mutex_atomic = "warn"
+mutex_integer = "warn"
+new_without_default = "allow"
+rc_mutex = "warn"
+todo = "warn"
+unchecked_time_subtraction = "warn"
+unimplemented = "warn"
+uninlined_format_args = "allow"
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(system_allocator)'] }

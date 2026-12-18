@@ -3,6 +3,7 @@
 //! Every test runs under Tokio's paused clock, so waits between polls take no real time and are measured exactly. The
 //! metrics and log tests additionally run under a thread-local recorder or subscriber, which is what lets them assert
 //! the client's own counters and log lines.
+#![expect(clippy::disallowed_methods, reason = "Tests can use unbounded channels")]
 
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
