@@ -72,6 +72,18 @@ pub enum DecodeError {
         len: usize,
     },
 
+    /// A streaming string was sent as a literal, but the string table already held it.
+    ///
+    /// Streaming-string indexes are positional, so a string sent twice would shift every later reference. Strings that
+    /// become equal only after invalid UTF-8 is repaired aren't duplicates.
+    #[snafu(display("duplicate streaming string at index {index} (first seen at index {first})"))]
+    DuplicateStreamingString {
+        /// The index that the duplicate would have taken.
+        index: u32,
+        /// The index of the string that the table already held.
+        first: u32,
+    },
+
     /// A v0.5 string reference was past the end of the payload's dictionary.
     #[snafu(display("dictionary index {index} out of range"))]
     DictionaryIndexOutOfRange {
