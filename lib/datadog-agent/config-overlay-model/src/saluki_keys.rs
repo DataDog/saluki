@@ -235,7 +235,14 @@ pub static SALUKI_KEYS: &[SalukiKey] = &[
         yaml_path: "otlp_config.traces.enable_otlp_compute_top_level_by_span_kind",
         description: "Enable OTLP top-level-by-span-kind",
         default: "",
-        documentation: None,
+        documentation: Some(
+            "This key selects how ADP marks top-level spans on OTLP traces. With `true`, a root, `SERVER`, or \
+             `CONSUMER` span is top-level, and a `CLIENT` or `PRODUCER` span is measured. With `false`, a span is \
+             top-level when it is a root, when its parent isn't in the trace, or when its parent is in a different \
+             service. When the key isn't set, ADP uses `true` if `apm_config.features` contains \
+             `enable_otlp_compute_top_level_by_span_kind`, as the Agent's OTLP ingest does, and `false` otherwise. \
+             The marks change which spans have APM stats, and their stats groups. Restart ADP to apply a change.",
+        ),
     },
     SalukiKey {
         yaml_path: "otlp_config.traces.string_interner_size",

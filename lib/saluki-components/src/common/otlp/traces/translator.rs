@@ -513,7 +513,8 @@ pub struct OtlpTracesSettings {
     pub agent_env: AgentEnv,
 }
 
-/// Returns trace translation settings carrying the configuration defaults.
+/// Returns trace translation settings carrying the configuration defaults, except that spans are marked top-level by
+/// their span kind.
 #[cfg(test)]
 pub(crate) fn traces_settings() -> OtlpTracesSettings {
     OtlpTracesSettings {
