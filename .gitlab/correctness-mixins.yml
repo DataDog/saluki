@@ -48,7 +48,7 @@
     - docker inspect --format 'Bundled Agent image {{ index .Config.Labels "agent.image" }}' "${BUNDLED_IMAGE}"
     # The kind setup limit is under the kind jobs' RUNNER_SCRIPT_TIMEOUT of 25m, so panoramic reports a stalled setup
     # before the runner kills the script. Jobs whose cases run no pods skip kind setup.
-    - echo "Running correctness shard ${CORRECTNESS_SHARD_NAME} (parallelism=${CORRECTNESS_PARALLELISM}): ${CORRECTNESS_TEST_CASES}"
+    - 'echo "Running correctness shard ${CORRECTNESS_SHARD_NAME} (parallelism=${CORRECTNESS_PARALLELISM}): ${CORRECTNESS_TEST_CASES}"'
     - target/release/panoramic run -d $(pwd)/test/correctness/cases -t "${CORRECTNESS_TEST_CASES}"
       -p "${CORRECTNESS_PARALLELISM}" --no-tui --kind-setup-timeout 10m --kind-node-image "${KIND_NODE_IMAGE}"
   after_script:
