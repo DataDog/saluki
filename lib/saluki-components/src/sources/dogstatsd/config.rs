@@ -508,7 +508,7 @@ impl DogStatsDConfiguration {
             return None;
         }
 
-        // The repeated condition keeps the code below reachable, so it doesn't warn on these platforms.
+        // The repeated condition keeps the code below reachable, so the compiler doesn't warn on these platforms.
         #[cfg(not(target_os = "linux"))]
         if self.autoscale_udp_listeners {
             warn!("UDP stream handler autoscaling not supported on non-Linux platforms. Default to single stream handler.");
