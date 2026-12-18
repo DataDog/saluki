@@ -1,9 +1,10 @@
 description: >-
   ADP sends the traces and the APM statistics that it builds from OTLP to the intakes that its trace endpoint settings
   name, with the API keys that go with them, and sends the metrics next to them to the intakes of the metrics settings.
-  Three ADPs each run an arm. The first sets `apm_dd_url` and several API keys. The second turns off the main endpoint
-  for traces. The third sets an Observability Pipelines Worker, which wins over a Vector intake and `apm_dd_url`. Each
-  intake must hold the expected items with the expected key, and the other intakes must hold none of them.
+  Four ADPs each run an arm. The first sets `apm_dd_url` and several API keys. The second turns off the main endpoint
+  for traces. The third sets an Observability Pipelines Worker, which wins over a Vector intake and `apm_dd_url`. The
+  fourth sets `dd_url` and no traces intake, so traces go to the trace intake of the site. Each intake must hold the
+  expected items with the expected key, and the other intakes must hold none of them.
 timeout: 6m
 subject_os: [linux]
 
@@ -52,6 +53,19 @@ participants:
     files:
       datadog.yaml: {from: datadog-opw.yaml, template: true}
     connect: {main: intake-opw-main.api, opw: intake-opw-opw.api, shadowed: intake-opw-shadowed.api}
+  # The arm with `dd_url`, no traces intake, and an additional endpoint for traces.
+  adp-site:
+    type: agent-adp
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-traces-endpoints-site"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    files:
+      datadog.yaml: {from: datadog-site.yaml, template: true}
+    connect: {main: intake-site-main.api, extra: intake-site-extra.api}
   intake-split-main: {type: datadog-intake}
   intake-split-apm: {type: datadog-intake}
   intake-split-extra: {type: datadog-intake}
@@ -60,7 +74,9 @@ participants:
   intake-opw-main: {type: datadog-intake}
   intake-opw-opw: {type: datadog-intake}
   intake-opw-shadowed: {type: datadog-intake}
-  # The sender waits idle. The procedure runs millstone in it once the receivers of the three ADPs listen.
+  intake-site-main: {type: datadog-intake}
+  intake-site-extra: {type: datadog-intake}
+  # The sender waits idle. The procedure runs millstone in it once the receivers of the four ADPs listen.
   sender:
     image: saluki-images/correctness-tools:latest
     command: [sleep, infinity]
@@ -71,7 +87,9 @@ participants:
       /etc/millstone/traces-skipmain.yaml: {from: millstone-traces-skipmain.yaml, template: true}
       /etc/millstone/metrics-opw.yaml: {from: millstone-metrics-opw.yaml, template: true}
       /etc/millstone/traces-opw.yaml: {from: millstone-traces-opw.yaml, template: true}
-    connect: {split: adp.otlp_http, skipmain: adp-skipmain.otlp_http, opw: adp-opw.otlp_http}
+      /etc/millstone/metrics-site.yaml: {from: millstone-metrics-site.yaml, template: true}
+      /etc/millstone/traces-site.yaml: {from: millstone-traces-site.yaml, template: true}
+    connect: {split: adp.otlp_http, skipmain: adp-skipmain.otlp_http, opw: adp-opw.otlp_http, site: adp-site.otlp_http}
 
 procedure:
   # Each ADP listens on the endpoint that env sets, and its Agent leaves OTLP to ADP.
@@ -106,12 +124,24 @@ procedure:
         process: agent
         pattern: "Not starting the OTLP ingest pipeline because the data plane handles OTLP ingest"
         timeout: 60s
+      - step: log_contains
+        on: adp-site
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp-site.endpoints.otlp_http.port }}",tls_enabled:false | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: adp-site
+        process: agent
+        pattern: "Not starting the OTLP ingest pipeline because the data plane handles OTLP ingest"
+        timeout: 60s
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/metrics-split.yaml], timeout: 2m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/traces-split.yaml], timeout: 2m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/metrics-skipmain.yaml], timeout: 2m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/traces-skipmain.yaml], timeout: 2m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/metrics-opw.yaml], timeout: 2m}
   - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/traces-opw.yaml], timeout: 2m}
+  - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/metrics-site.yaml], timeout: 2m}
+  - {step: exec, on: sender, command: [/usr/local/bin/millstone, /etc/millstone/traces-site.yaml], timeout: 2m}
   # Each intake that must receive an item gets it from ADP. Each step lists every key that may deliver to its intake, so
   # a request with another key fails the step. A map gives the exact number of items of each key. A list expects at
   # least one item of each key, because `trace_stats` takes no count.
@@ -218,6 +248,32 @@ procedure:
         path: /api/v0.2/stats
         api_keys: ["00000000000000000000000000000000"]
         timeout: 2m
+      # Site arm. The metrics go to `dd_url`. The traces and the statistics go to the trace intake of the site, which
+      # does not resolve, and to the additional endpoint. The trace-agent picks the same destinations, because it
+      # derives its main trace intake from `site` and not from `dd_url`.
+      - step: intake_from
+        on: intake-site-main
+        telemetry: metrics
+        select: {name_prefix: "otlp.routing.endpoints-site.http."}
+        sender: adp
+        api_keys: {"00000000000000000000000000000000": 3}
+        timeout: 2m
+      - step: intake_from
+        on: intake-site-extra
+        telemetry: spans
+        select: {service: otlp-routing-endpoints-site-http}
+        sender: adp
+        path: /api/v0.2/traces
+        api_keys: {"11111111111111111111111111111111": 3}
+        timeout: 2m
+      - step: intake_from
+        on: intake-site-extra
+        telemetry: trace_stats
+        select: {service: otlp-routing-endpoints-site-http}
+        sender: adp
+        path: /api/v0.2/stats
+        api_keys: ["11111111111111111111111111111111"]
+        timeout: 2m
   # The other intakes get none of them. These steps follow the steps above, which saw each fixture arrive where it
   # belongs. An item that went astray had the time to arrive during those steps, and the settle covers a late request.
   # The settle of 30s stays above the slowest flush of ADP. The APM statistics leave on a tick of 10s after a bucket of
@@ -314,6 +370,29 @@ procedure:
         count: 0
         settle: 30s
         timeout: 1m
+      # Site arm. `dd_url` gets no traces and no statistics, and the additional endpoint of `apm_config` gets no
+      # metrics.
+      - step: intake_from
+        on: intake-site-main
+        telemetry: spans
+        select: {service: otlp-routing-endpoints-site-http}
+        count: 0
+        settle: 30s
+        timeout: 1m
+      - step: intake_from
+        on: intake-site-main
+        telemetry: trace_stats
+        select: {service: otlp-routing-endpoints-site-http}
+        count: 0
+        settle: 30s
+        timeout: 1m
+      - step: intake_from
+        on: intake-site-extra
+        telemetry: metrics
+        select: {name_prefix: "otlp.routing.endpoints-site.http."}
+        count: 0
+        settle: 30s
+        timeout: 1m
   - parallel:
       - {step: process_stable_for, on: adp, duration: 10s}
       - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
@@ -321,3 +400,5 @@ procedure:
       - {step: log_not_contains, on: adp-skipmain, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
       - {step: process_stable_for, on: adp-opw, duration: 10s}
       - {step: log_not_contains, on: adp-opw, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: process_stable_for, on: adp-site, duration: 10s}
+      - {step: log_not_contains, on: adp-site, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
