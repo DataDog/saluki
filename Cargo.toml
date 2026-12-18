@@ -1,4 +1,7 @@
 [workspace]
+# `lib/prost` is a copy of a published crate, with a patch of our own on top, built through `[patch.crates-io]`. It
+# stays out of the workspace so that our lints and formatting leave its code as upstream wrote it.
+exclude = ["lib/prost"]
 members = [
   "bin/agent-data-plane",
   "bin/correctness/airlock",
@@ -178,7 +181,8 @@ proc-macro2 = { version = "1", default-features = false, features = ["proc-macro
 quote = { version = "1", default-features = false, features = ["proc-macro"] }
 derive-where = { version = "1.6", default-features = false }
 proptest = { version = "1.11", default-features = false, features = ["std"] }
-prost = { version = "0.14", default-features = false }
+# Pinned to the release that `lib/prost` holds, so that `cargo update` can't pick a newer one over the copy.
+prost = { version = "=0.14.6", default-features = false }
 crossterm = { version = "0.29", default-features = false }
 rand = { version = "0.10", default-features = false }
 rand_distr = { version = "0.6", default-features = false }
@@ -351,3 +355,5 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(system_allocator)'] }
 # byteorder's `read_f64_into` asserts `align_of::<u64>() <= align_of::<f64>()`, which does not hold on AIX, breaking
 # the build: https://github.com/BurntSushi/byteorder/issues/221. We replace it with the subset our dependencies use.
 byteorder = { path = "lib/byteorder" }
+# prost has no option to decode a string field that holds invalid UTF-8, so we build a copy that we can patch.
+prost = { path = "lib/prost" }
