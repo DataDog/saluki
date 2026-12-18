@@ -539,8 +539,9 @@ fn deserialize_sources(merged: &Value) -> Result<Sources> {
 ///
 /// The Datadog `drive` feeds every supported key to a `DatadogTranslator`; a value that cannot be
 /// converted leaves its field at the model default and records an error. The Saluki-only values
-/// then seed their disjoint destinations, which cannot fail. The returned configuration is always
-/// complete: every valid value is present, and every invalid one holds its default.
+/// then seed their destinations, which cannot fail. `seed` must run after the `drive`, because a
+/// Saluki-only value can be resolved against what the `drive` wrote. The returned configuration is
+/// always complete: every valid value is present, and every invalid one holds its default.
 ///
 /// `sources` is the same merged layer the models were deserialized from. The translator consults it
 /// for provenance, which a deserialized source model cannot supply: a schema key with a default is
@@ -732,7 +733,8 @@ mod tests {
             .unwrap();
         let base = SourceTree::all_explicit(json!({ "api_key": TEST_API_KEY }));
 
-        // The updates only include later updates. This test does not need them, so it never runs them.
+        // The update stream carries only changes after startup. This test checks the startup snapshot, so it
+        // doesn't run the stream.
         let (system, _updates) = ConfigurationSystem::connected(agent_rx, base)
             .await
             .expect("startup accepts the streamed JSON strings");
@@ -793,7 +795,8 @@ mod tests {
             .unwrap();
         let base = SourceTree::all_explicit(json!({ "api_key": TEST_API_KEY }));
 
-        // The updates only include later updates. This test does not need them, so it never runs them.
+        // The update stream carries only changes after startup. This test checks the startup snapshot, so it
+        // doesn't run the stream.
         let (system, _updates) = ConfigurationSystem::connected(agent_rx, base)
             .await
             .expect("startup accepts the streamed JSON strings");
@@ -1077,7 +1080,8 @@ mod tests {
                 .unwrap();
             base["api_key"] = json!(TEST_API_KEY);
 
-            // The updates only include later updates. This test does not need them, so it never runs them.
+            // The update stream carries only changes after startup. This test checks the startup snapshot, so it
+            // doesn't run the stream.
             let (system, _updates) = ConfigurationSystem::connected(agent_rx, SourceTree::all_explicit(base))
                 .await
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
