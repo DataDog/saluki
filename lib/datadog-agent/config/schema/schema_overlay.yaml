@@ -3348,16 +3348,16 @@ inventory:
       changes to `false`, payloads already queued for the failover region can still go out. ADP
       never sends the payloads that it skipped while the value was `false`.
 
-      In connected mode, if the failover region is configured, ADP builds the failover traces
-      forwarder at startup even if the value is `false`, so that it can start later. This
-      forwarder adds to the memory bounds that ADP declares, and it validates the failover API
+      In connected mode, ADP builds the failover traces forwarder at startup if the failover
+      region is configured. It builds the forwarder even if the value is `false`, so that sending
+      can start later. This forwarder adds to the memory bounds that ADP declares, and it validates the failover API
       key against the failover region at intervals. With `memory_mode: strict` and a memory
       limit, make sure that the limit covers this forwarder, or ADP doesn't start.
 
-      The core Agent streams a change only if it changes the core Agent's value. If the ADP
-      configuration sets `true` and the core Agent's configuration leaves the key unset, a Remote
-      Config `false` doesn't change the core Agent's value, so it doesn't stop ADP. Also, the core
-      Agent gets Remote Config failover decisions only if its own `multi_region_failover.enabled`
+      The core Agent streams a change only if it changes the core Agent's value. Suppose that the
+      ADP configuration sets `true`, and the core Agent's configuration leaves the key unset. Then
+      a Remote Config `false` doesn't change the core Agent's value, so it doesn't stop ADP. Also,
+      the core Agent gets Remote Config failover decisions only if its own `multi_region_failover.enabled`
       is `true`. If only the ADP configuration enables MRF, ADP gets no Remote Config failover
       decisions. To prevent both problems, set the `multi_region_failover.*` keys in the
       configuration that the core Agent reads.
