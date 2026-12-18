@@ -19,10 +19,7 @@ use super::{
 };
 use crate::{
     cache::{weight::ItemCountWeighter, Cache, CacheBuilder},
-    data_model::{
-        origin::{OriginTagsResolver, RawOrigin},
-        tags::{SharedTagSet, Tag, TagSet},
-    },
+    data_model::tags::{SharedTagSet, Tag, TagSet},
     runtime::{self, ScopeGuard},
 };
 
@@ -70,7 +67,6 @@ pub struct ContextResolverBuilder {
     tags_resolver: Option<TagsResolver>,
     interner: Option<GenericMapInterner>,
     symbols: Option<Arc<SymbolTable>>,
-    origin_tags_resolver: Option<Arc<dyn OriginTagsResolver>>,
     telemetry_enabled: bool,
 }
 
@@ -100,7 +96,6 @@ impl ContextResolverBuilder {
             tags_resolver: None,
             interner: None,
             symbols: None,
-            origin_tags_resolver: None,
             telemetry_enabled: true,
         })
     }
@@ -341,7 +336,6 @@ impl ContextResolverBuilder {
                     .with_cached_tagsets_limit(cached_context_limit.get())
                     .with_idle_tagsets_expiration(self.idle_context_expiration.unwrap_or_default())
                     .with_heap_allocations(allow_heap_allocations)
-                    .with_origin_tags_resolver(self.origin_tags_resolver.clone())
                     .build(),
             };
 
@@ -569,21 +563,17 @@ impl ContextResolver {
     /// Resolves the given context.
     ///
     /// If the context hasn't yet been resolved, the name and tags are interned and a new context is created and
-    /// stored. Otherwise, the existing context is returned. If an origin tags resolver is configured, and origin info
-    /// is available, any enriched tags will be added to the context.
+    /// stored. Otherwise, the existing context is returned. The context has no origin tags.
     ///
     /// `None` may be returned if the interner is full and outside allocations are disallowed. See
     /// `allow_heap_allocations` for more information.
-    pub fn resolve<N, I, T>(&mut self, name: N, tags: I, maybe_origin: Option<RawOrigin<'_>>) -> Option<Context>
+    pub fn resolve<N, I, T>(&mut self, name: N, tags: I) -> Option<Context>
     where
         N: AsRef<str> + CheapMetaString,
         I: IntoIterator<Item = T> + Clone,
         T: AsRef<str> + CheapMetaString,
     {
-        // Try and resolve our origin tags from the provided origin information, if any.
-        let origin_tags = self.tags_resolver.resolve_origin_tags(maybe_origin);
-
-        self.resolve_inner(name, tags, origin_tags)
+        self.resolve_inner(name, tags, SharedTagSet::default())
     }
 
     /// Resolves the given context using the provided origin tags.
@@ -593,13 +583,6 @@ impl ContextResolver {
     ///
     /// `None` may be returned if the interner is full and outside allocations are disallowed. See
     /// `allow_heap_allocations` for more information.
-    ///
-    /// ## Origin tags resolver mismatch
-    ///
-    /// When passing in origin tags, they will be inherently tied to a specific `OriginTagsResolver`, which may
-    /// differ from the configured origin tags resolver in this context resolver. This means that the context that's
-    /// generated and cached may not be reused in the future if an attempt is made to resolve it using the raw origin
-    /// information instead.
     ///
     /// This method is intended primarily to allow for resolving contexts in a consistent way while _reusing_ the origin
     /// tags from another context, such as when remapping the name and/or instrumented tags of a given metric, while
@@ -644,31 +627,25 @@ impl ContextResolver {
     /// Resolves the given context with an explicit host dimension.
     ///
     /// The host participates in context identity but is not part of the visible tag set.
-    pub fn resolve_with_host<N, H, I, T>(
-        &mut self, name: N, host: H, tags: I, maybe_origin: Option<RawOrigin<'_>>,
-    ) -> Option<Context>
+    pub fn resolve_with_host<N, H, I, T>(&mut self, name: N, host: H, tags: I) -> Option<Context>
     where
         N: AsRef<str> + CheapMetaString,
         H: AsRef<str> + CheapMetaString,
         I: IntoIterator<Item = T> + Clone,
         T: AsRef<str> + CheapMetaString,
     {
-        self.resolve_with_optional_host(name, Some(host), tags, maybe_origin)
+        self.resolve_with_optional_host(name, Some(host), tags)
     }
 
     /// Resolves the given context with an optional host dimension.
-    pub fn resolve_with_optional_host<N, H, I, T>(
-        &mut self, name: N, host: Option<H>, tags: I, maybe_origin: Option<RawOrigin<'_>>,
-    ) -> Option<Context>
+    pub fn resolve_with_optional_host<N, H, I, T>(&mut self, name: N, host: Option<H>, tags: I) -> Option<Context>
     where
         N: AsRef<str> + CheapMetaString,
         H: AsRef<str> + CheapMetaString,
         I: IntoIterator<Item = T> + Clone,
         T: AsRef<str> + CheapMetaString,
     {
-        let origin_tags = self.tags_resolver.resolve_origin_tags(maybe_origin);
-
-        self.resolve_inner_with_host(name, host, tags, origin_tags)
+        self.resolve_inner_with_host(name, host, tags, SharedTagSet::default())
     }
 
     fn resolve_inner<N, I, T>(&mut self, name: N, tags: I, origin_tags: SharedTagSet) -> Option<Context>
@@ -759,7 +736,6 @@ pub struct TagsResolverBuilder {
     cached_tagset_limit: Option<NonZeroUsize>,
     idle_tagset_expiration: Option<Duration>,
     allow_heap_allocations: Option<bool>,
-    origin_tags_resolver: Option<Arc<dyn OriginTagsResolver>>,
     telemetry_enabled: bool,
     interner: GenericMapInterner,
 }
@@ -778,7 +754,6 @@ impl TagsResolverBuilder {
             cached_tagset_limit: None,
             idle_tagset_expiration: None,
             allow_heap_allocations: None,
-            origin_tags_resolver: None,
             telemetry_enabled: true,
             interner,
         })
@@ -864,23 +839,6 @@ impl TagsResolverBuilder {
         self
     }
 
-    /// Sets the origin tags resolver to use when building a context.
-    ///
-    /// In some cases, metrics, events, and service checks may have enriched tags based on their origin -- the
-    /// application/host/container/etc that emitted the metric -- which has to be considered when building the context
-    /// itself. As this can be expensive, it's useful to split the logic of actually grabbing the enriched tags based
-    /// on the available origin info into a separate phase, and implementation, that can run separately from the
-    /// initial hash-based approach of checking if a context has already been resolved.
-    ///
-    /// When set, any origin information provided will be considered during hashing when looking up a context, and any
-    /// enriched tags attached to the detected origin will be accessible from the context.
-    ///
-    /// Defaults to unset.
-    pub fn with_origin_tags_resolver(mut self, resolver: Option<Arc<dyn OriginTagsResolver>>) -> Self {
-        self.origin_tags_resolver = resolver;
-        self
-    }
-
     /// Sets whether or not to enable telemetry for this resolver.
     ///
     /// Reporting the telemetry of the resolver requires running an asynchronous task to override adding additional
@@ -920,7 +878,6 @@ impl TagsResolverBuilder {
             interner: self.interner,
             caching_enabled: self.caching_enabled,
             tagset_cache,
-            origin_tags_resolver: self.origin_tags_resolver,
             allow_heap_allocations,
         }
     }
@@ -952,7 +909,6 @@ pub struct TagsResolver {
     interner: GenericMapInterner,
     caching_enabled: bool,
     tagset_cache: TagSetCache,
-    origin_tags_resolver: Option<Arc<dyn OriginTagsResolver>>,
     allow_heap_allocations: bool,
 }
 
@@ -1001,16 +957,6 @@ impl TagsResolver {
         Some(tag_set.into_shared())
     }
 
-    /// Resolves the origin tags for the given origin.
-    ///
-    /// This will return the origin tags for the given origin, or an empty tag set if no origin tags resolver is set.
-    pub fn resolve_origin_tags(&self, maybe_origin: Option<RawOrigin<'_>>) -> SharedTagSet {
-        self.origin_tags_resolver
-            .as_ref()
-            .and_then(|resolver| maybe_origin.map(|origin| resolver.resolve_origin_tags(origin)))
-            .unwrap_or_default()
-    }
-
     fn get_tag_set(&self, key: TagSetKey) -> Option<SharedTagSet> {
         self.tagset_cache.get(&key)
     }
@@ -1027,7 +973,6 @@ impl Clone for TagsResolver {
             interner: self.interner.clone(),
             caching_enabled: self.caching_enabled,
             tagset_cache: self.tagset_cache.clone(),
-            origin_tags_resolver: self.origin_tags_resolver.clone(),
             allow_heap_allocations: self.allow_heap_allocations,
         }
     }
@@ -1040,7 +985,6 @@ mod tests {
         debugging::{DebugValue, DebuggingRecorder},
         CompositeKey,
     };
-    use saluki_common::hash::hash_single_fast;
 
     use super::*;
     use crate::data_model::tags::Tag;
@@ -1190,18 +1134,6 @@ mod tests {
         stop(shutdown_tx, run).await;
     }
 
-    struct DummyOriginTagsResolver;
-
-    impl OriginTagsResolver for DummyOriginTagsResolver {
-        fn resolve_origin_tags(&self, origin: RawOrigin<'_>) -> SharedTagSet {
-            let origin_key = hash_single_fast(origin);
-
-            let mut tags = TagSet::default();
-            tags.insert_tag(format!("origin_key:{}", origin_key));
-            tags.into_shared()
-        }
-    }
-
     #[test]
     fn basic() {
         let mut resolver = ContextResolverBuilder::for_tests().build();
@@ -1213,12 +1145,8 @@ mod tests {
 
         assert_ne!(&tags1[..], &tags2[..]);
 
-        let context1 = resolver
-            .resolve(name, &tags1[..], None)
-            .expect("should not fail to resolve");
-        let context2 = resolver
-            .resolve(name, &tags2[..], None)
-            .expect("should not fail to resolve");
+        let context1 = resolver.resolve(name, &tags1[..]).expect("should not fail to resolve");
+        let context2 = resolver.resolve(name, &tags2[..]).expect("should not fail to resolve");
 
         // The contexts should not be equal to each other, and should have distinct underlying pointers to the shared
         // context state:
@@ -1226,12 +1154,8 @@ mod tests {
         assert!(!context1.ptr_eq(&context2));
 
         // If we create the context references again, we _should_ get back the same contexts as before:
-        let context1_redo = resolver
-            .resolve(name, &tags1[..], None)
-            .expect("should not fail to resolve");
-        let context2_redo = resolver
-            .resolve(name, &tags2[..], None)
-            .expect("should not fail to resolve");
+        let context1_redo = resolver.resolve(name, &tags1[..]).expect("should not fail to resolve");
+        let context2_redo = resolver.resolve(name, &tags2[..]).expect("should not fail to resolve");
 
         assert_ne!(context1_redo, context2_redo);
         assert_eq!(context1, context1_redo);
@@ -1251,12 +1175,8 @@ mod tests {
 
         assert_ne!(&tags1[..], &tags2[..]);
 
-        let context1 = resolver
-            .resolve(name, &tags1[..], None)
-            .expect("should not fail to resolve");
-        let context2 = resolver
-            .resolve(name, &tags2[..], None)
-            .expect("should not fail to resolve");
+        let context1 = resolver.resolve(name, &tags1[..]).expect("should not fail to resolve");
+        let context2 = resolver.resolve(name, &tags2[..]).expect("should not fail to resolve");
 
         // The contexts should be equal to each other, and should have the same underlying pointer to the shared context
         // state:
@@ -1269,13 +1189,13 @@ mod tests {
         let mut resolver = ContextResolverBuilder::for_tests().build();
 
         let context1 = resolver
-            .resolve_with_host("metric_name", "host-a", &[] as &[&str], None)
+            .resolve_with_host("metric_name", "host-a", &[] as &[&str])
             .expect("should not fail to resolve");
         let context2 = resolver
-            .resolve_with_host("metric_name", "host-b", &[] as &[&str], None)
+            .resolve_with_host("metric_name", "host-b", &[] as &[&str])
             .expect("should not fail to resolve");
         let context1_redo = resolver
-            .resolve_with_host("metric_name", "host-a", &[] as &[&str], None)
+            .resolve_with_host("metric_name", "host-a", &[] as &[&str])
             .expect("should not fail to resolve");
 
         assert_ne!(context1, context2);
@@ -1288,10 +1208,10 @@ mod tests {
 
         let mut uncached_resolver = ContextResolverBuilder::for_tests().without_caching().build();
         let uncached1 = uncached_resolver
-            .resolve_with_host("metric_name", "host-a", &[] as &[&str], None)
+            .resolve_with_host("metric_name", "host-a", &[] as &[&str])
             .expect("should not fail to resolve");
         let uncached2 = uncached_resolver
-            .resolve_with_host("metric_name", "host-b", &[] as &[&str], None)
+            .resolve_with_host("metric_name", "host-b", &[] as &[&str])
             .expect("should not fail to resolve");
 
         assert_ne!(uncached1, uncached2);
@@ -1303,10 +1223,10 @@ mod tests {
         let mut resolver = ContextResolverBuilder::for_tests().build();
 
         let context1 = resolver
-            .resolve_with_host("metric_name", "host-a", &["env:prod"][..], None)
+            .resolve_with_host("metric_name", "host-a", &["env:prod"][..])
             .expect("should not fail to resolve");
         let context2 = resolver
-            .resolve_with_host("metric_name", "host-b", &["env:prod"][..], None)
+            .resolve_with_host("metric_name", "host-b", &["env:prod"][..])
             .expect("should not fail to resolve");
 
         assert_ne!(context1, context2);
@@ -1348,7 +1268,7 @@ mod tests {
         let context = metrics::with_local_recorder(&recorder, || {
             let mut resolver = ContextResolverBuilder::for_tests().build();
             resolver
-                .resolve("name", &["tag"][..], None)
+                .resolve("name", &["tag"][..])
                 .expect("should not fail to resolve")
         });
 
@@ -1370,7 +1290,7 @@ mod tests {
         let snapshotter = recorder.snapshotter();
         let mut context = metrics::with_local_recorder(&recorder, || {
             let mut resolver = ContextResolverBuilder::for_tests().without_caching().build();
-            resolver.resolve("name", &["tag"][..], None).unwrap()
+            resolver.resolve("name", &["tag"][..]).unwrap()
         });
         let active_contexts = || get_gauge_value(&snapshotter.snapshot().into_vec(), Telemetry::active_contexts_name());
         assert_eq!(active_contexts(), 1.0);
@@ -1395,17 +1315,13 @@ mod tests {
         let tags2 = ["tag2"];
         let tags2_duplicated = ["tag2", "tag2"];
 
-        let context1 = resolver
-            .resolve(name, &tags1[..], None)
-            .expect("should not fail to resolve");
+        let context1 = resolver.resolve(name, &tags1[..]).expect("should not fail to resolve");
         let context1_duplicated = resolver
-            .resolve(name, &tags1_duplicated[..], None)
+            .resolve(name, &tags1_duplicated[..])
             .expect("should not fail to resolve");
-        let context2 = resolver
-            .resolve(name, &tags2[..], None)
-            .expect("should not fail to resolve");
+        let context2 = resolver.resolve(name, &tags2[..]).expect("should not fail to resolve");
         let context2_duplicated = resolver
-            .resolve(name, &tags2_duplicated[..], None)
+            .resolve(name, &tags2_duplicated[..])
             .expect("should not fail to resolve");
 
         // Each non-duplicated/duplicated context pair should be equal to one another:
@@ -1427,72 +1343,44 @@ mod tests {
     }
 
     #[test]
-    fn differing_origins_with_without_resolver() {
-        // Create a regular context resolver, without any origin tags resolver, which should result in contexts being
-        // the same so long as the name and tags are the same, disregarding any difference in origin information:
+    fn differing_origin_tags_produce_distinct_contexts() {
         let mut resolver = ContextResolverBuilder::for_tests().build();
 
         let name = "metric_name";
         let tags = ["tag1"];
-        let mut origin1 = RawOrigin::default();
-        origin1.set_local_data("container1");
-        let mut origin2 = RawOrigin::default();
-        origin2.set_local_data("container2");
+        let origin_tags = |container: &str| {
+            let mut origin_tags = TagSet::default();
+            origin_tags.insert_tag(format!("container_id:{container}"));
+            origin_tags.into_shared()
+        };
 
         let context1 = resolver
-            .resolve(name, &tags[..], Some(origin1.clone()))
+            .resolve_with_origin_tags(name, &tags[..], origin_tags("container1"))
             .expect("should not fail to resolve");
         let context2 = resolver
-            .resolve(name, &tags[..], Some(origin2.clone()))
+            .resolve_with_origin_tags(name, &tags[..], origin_tags("container2"))
             .expect("should not fail to resolve");
-
-        assert_eq!(context1, context2);
-
-        let tags_resolver = TagsResolverBuilder::for_tests()
-            .with_origin_tags_resolver(Some(Arc::new(DummyOriginTagsResolver)))
-            .build();
-        // Now build a context resolver with an origin tags resolver that trivially returns the hash of the origin info
-        // as a tag, which should result in differeing sets of origin tags between the two origins, thus no longer
-        // comparing as equal:
-        let mut resolver = ContextResolverBuilder::for_tests()
-            .with_tags_resolver(Some(tags_resolver))
-            .build();
-
-        let context1 = resolver
-            .resolve(name, &tags[..], Some(origin1))
-            .expect("should not fail to resolve");
-        let context2 = resolver
-            .resolve(name, &tags[..], Some(origin2))
-            .expect("should not fail to resolve");
-
         assert_ne!(context1, context2);
+
+        let context3 = resolver
+            .resolve_with_origin_tags(name, &tags[..], origin_tags("container1"))
+            .expect("should not fail to resolve");
+        assert_eq!(context1, context3);
     }
 
     #[test]
     fn caching_disabled() {
-        let tags_resolver = TagsResolverBuilder::for_tests()
-            .with_origin_tags_resolver(Some(Arc::new(DummyOriginTagsResolver)))
-            .build();
-        let mut resolver = ContextResolverBuilder::for_tests()
-            .without_caching()
-            .with_tags_resolver(Some(tags_resolver))
-            .build();
+        let mut resolver = ContextResolverBuilder::for_tests().without_caching().build();
 
         let name = "metric_name";
         let tags = ["tag1"];
-        let mut origin1 = RawOrigin::default();
-        origin1.set_local_data("container1");
 
         // Create a context with caching disabled, and verify that the context is not cached:
-        let context1 = resolver
-            .resolve(name, &tags[..], Some(origin1.clone()))
-            .expect("should not fail to resolve");
+        let context1 = resolver.resolve(name, &tags[..]).expect("should not fail to resolve");
         assert!(resolver.context_cache.is_none());
 
         // Create a second context with the same name and tags, and verify that it is not cached:
-        let context2 = resolver
-            .resolve(name, &tags[..], Some(origin1))
-            .expect("should not fail to resolve");
+        let context2 = resolver.resolve(name, &tags[..]).expect("should not fail to resolve");
 
         // The contexts should be equal to each other, but the underlying `Arc` pointers should be different since
         // they're two distinct contexts in terms of not being cached:
@@ -1515,13 +1403,13 @@ mod tests {
                     .with_heap_allocations(allow_heap)
                     .build();
 
-                let context = resolver.resolve("metric", tags, None);
+                let context = resolver.resolve("metric", tags);
                 if allow_heap {
                     let context = context.unwrap();
                     assert!(tags.iter().all(|tag| context.tags().has_tag(tag)));
                 } else {
                     assert!(context.is_none());
-                    let context = resolver.resolve("metric", [tags[0]], None).unwrap();
+                    let context = resolver.resolve("metric", [tags[0]]).unwrap();
                     assert!(context.tags().has_tag(tags[0]));
                 }
             }
@@ -1535,17 +1423,11 @@ mod tests {
             .with_heap_allocations(false)
             .without_caching()
             .build();
-        let initial = resolver
-            .resolve("metric.strict.extra-long.name-a", ["tag"], None)
-            .unwrap();
-        assert!(resolver
-            .resolve("metric.strict.extra-long.name-b", ["tag"], None)
-            .is_none());
+        let initial = resolver.resolve("metric.strict.extra-long.name-a", ["tag"]).unwrap();
+        assert!(resolver.resolve("metric.strict.extra-long.name-b", ["tag"]).is_none());
         let rewritten = initial.with_name("renamed");
         drop(initial);
-        assert!(resolver
-            .resolve("metric.strict.extra-long.name-b", ["tag"], None)
-            .is_some());
+        assert!(resolver.resolve("metric.strict.extra-long.name-b", ["tag"]).is_some());
         assert_eq!(rewritten.name(), "renamed");
     }
 
@@ -1573,9 +1455,7 @@ mod tests {
         assert_eq!(resolver.interner.len(), 0);
         assert_eq!(resolver.interner.len_bytes(), 0);
 
-        let context = resolver
-            .resolve(&name, &tags[..], None)
-            .expect("should not fail to resolve");
+        let context = resolver.resolve(&name, &tags[..]).expect("should not fail to resolve");
         assert_eq!(resolver.interner.len(), 0);
         assert_eq!(resolver.interner.len_bytes(), 0);
 

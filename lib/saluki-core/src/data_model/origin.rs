@@ -372,32 +372,6 @@ impl fmt::Display for RawLocalData<'_> {
     }
 }
 
-/// A resolver for mapping origins to their associated tags.
-pub trait OriginTagsResolver: Send + Sync {
-    /// Resolves the origin tags for the given raw origin.
-    fn resolve_origin_tags(&self, origin: RawOrigin<'_>) -> SharedTagSet;
-}
-
-impl<T> OriginTagsResolver for Arc<T>
-where
-    T: OriginTagsResolver,
-{
-    fn resolve_origin_tags(&self, origin: RawOrigin<'_>) -> SharedTagSet {
-        (**self).resolve_origin_tags(origin)
-    }
-}
-
-impl<T> OriginTagsResolver for Option<T>
-where
-    T: OriginTagsResolver,
-{
-    fn resolve_origin_tags(&self, origin: RawOrigin<'_>) -> SharedTagSet {
-        self.as_ref()
-            .map(|resolver| resolver.resolve_origin_tags(origin))
-            .unwrap_or_else(|| SharedTagSet::default())
-    }
-}
-
 /// External Data associated with an origin.
 ///
 /// "External Data" is a concept that's used to aid origin detection of workloads running in Kubernetes environments

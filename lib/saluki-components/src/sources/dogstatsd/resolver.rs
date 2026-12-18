@@ -170,14 +170,14 @@ mod tests {
 
         let primary = resolvers
             .primary()
-            .resolve("my.metric", ["env:prod"], None)
+            .resolve("my.metric", ["env:prod"])
             .expect("primary resolver should resolve a context");
         assert_eq!(primary.name(), "my.metric");
         assert!(primary.tags().has_tag("env:prod"));
 
         let no_agg = resolvers
             .no_agg()
-            .resolve("my.metric", ["env:prod"], None)
+            .resolve("my.metric", ["env:prod"])
             .expect("no-agg resolver should resolve a context");
         assert_eq!(no_agg.name(), "my.metric");
         assert!(no_agg.tags().has_tag("env:prod"));
