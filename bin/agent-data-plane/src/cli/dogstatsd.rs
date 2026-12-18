@@ -31,6 +31,8 @@ use tokio::net::windows::named_pipe::ClientOptions;
 #[cfg(unix)]
 use tokio::net::UnixDatagram;
 use tokio_util::sync::CancellationToken;
+#[cfg(unix)]
+use tracing::warn;
 use tracing::{debug, error};
 
 use crate::cli::{
@@ -689,6 +691,10 @@ const REPLAY_SEND_MIN_BACKOFF: Duration = Duration::from_millis(1);
 #[cfg(unix)]
 const REPLAY_SEND_MAX_BACKOFF: Duration = Duration::from_millis(10);
 
+/// How long a replay send waits for room in the receive queue before it logs a warning.
+#[cfg(unix)]
+const REPLAY_SEND_WAIT_WARNING: Duration = Duration::from_secs(1);
+
 /// Calls `send` until it succeeds or fails with an error other than `ENOBUFS`.
 ///
 /// On macOS and the BSDs, a send to a Unix datagram socket fails at once with `ENOBUFS` when the receive queue of the
@@ -696,7 +702,8 @@ const REPLAY_SEND_MAX_BACKOFF: Duration = Duration::from_millis(10);
 /// backoff and tries again. Linux waits for room in the queue instead, so the retry seldom runs there.
 ///
 /// There is no retry limit, which matches the Linux behavior. To stop a replay that waits here, the caller drops the
-/// returned future when the replay is cancelled.
+/// returned future when the replay is cancelled. When the wait for one send is longer than `REPLAY_SEND_WAIT_WARNING`,
+/// this function logs a warning, so that a receiver that stops reading is easy to find.
 #[cfg(unix)]
 async fn send_retrying_no_buffer_space<F, Fut>(mut send: F) -> std::io::Result<usize>
 where
@@ -705,9 +712,18 @@ where
 {
     let mut backoff = ExponentialBackoff::new(REPLAY_SEND_MIN_BACKOFF, REPLAY_SEND_MAX_BACKOFF);
     let mut failures: u32 = 0;
+    let start = tokio::time::Instant::now();
+    let mut warned = false;
     loop {
         match send().await {
             Err(error) if error.raw_os_error() == Some(libc::ENOBUFS) => {
+                if !warned && start.elapsed() >= REPLAY_SEND_WAIT_WARNING {
+                    warn!(
+                        waited = ?start.elapsed(),
+                        "Replay packet send is waiting for room in the receive queue of the DogStatsD socket."
+                    );
+                    warned = true;
+                }
                 tokio::time::sleep(backoff.get_backoff_duration(failures)).await;
                 failures = failures.saturating_add(1);
             }
@@ -1651,6 +1667,29 @@ mod tests {
         assert_eq!(attempts, 4);
         // The backoff doubles from 1 ms: 1 + 2 + 4 ms.
         assert!(start.elapsed() >= Duration::from_millis(7), "{:?}", start.elapsed());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn replay_send_keeps_waiting_after_the_wait_warning() {
+        let start = tokio::time::Instant::now();
+        let mut attempts = 0;
+
+        let result = super::send_retrying_no_buffer_space(|| {
+            attempts += 1;
+            let result = if start.elapsed() < super::REPLAY_SEND_WAIT_WARNING * 2 {
+                Err(std::io::Error::from_raw_os_error(libc::ENOBUFS))
+            } else {
+                Ok(17)
+            };
+            std::future::ready(result)
+        })
+        .await;
+
+        assert_eq!(result.expect("send should succeed once the receiver has room"), 17);
+        assert!(start.elapsed() >= super::REPLAY_SEND_WAIT_WARNING * 2);
+        // After the first few doublings, each wait is the 10 ms maximum.
+        assert!(attempts > 150, "{attempts}");
     }
 
     #[cfg(unix)]
