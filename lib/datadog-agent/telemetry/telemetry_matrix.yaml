@@ -683,6 +683,7 @@ trace_agent_metrics:
     status: mapped
     adp_name: "component_stats_future_bucket_clamps_total"
     issue: "#3983"
+    notes: "Similar series, separate metric. ADP's concentrator counts these clamps in its own series. The two were not compared line by line."
 
   - name: "datadog.trace_agent.tag_buffer.buffered_payloads"
     family: tag_buffer
@@ -691,6 +692,7 @@ trace_agent_metrics:
     status: mapped
     adp_name: "tag_buffer_buffered_payloads_total"
     issue: "#3983"
+    notes: "Similar series, separate metric. ADP's container tags buffer is its own implementation, and it names its series by its own conventions. The two were not compared line by line."
 
   - name: "datadog.trace_agent.tag_buffer.denied_payloads"
     family: tag_buffer
@@ -699,6 +701,7 @@ trace_agent_metrics:
     status: mapped
     adp_name: "tag_buffer_denied_payloads_total"
     issue: "#3983"
+    notes: "Similar series, separate metric. ADP's container tags buffer is its own implementation, and it names its series by its own conventions. The two were not compared line by line."
 
   - name: "datadog.trace_agent.tag_buffer.denylist.expires"
     family: tag_buffer
@@ -707,7 +710,7 @@ trace_agent_metrics:
     status: mapped
     adp_name: "tag_buffer_denylist_expired_total"
     issue: "#3983"
-    notes: "ADP registers this series in common/datadog/container_tags/telemetry.rs."
+    notes: "Similar series, separate metric. ADP's container tags buffer is its own implementation, and it names its series by its own conventions. The two were not compared line by line. ADP registers this series in common/datadog/container_tags/telemetry.rs."
 
   - name: "datadog.trace_agent.tag_buffer.denylist.size"
     family: tag_buffer
@@ -716,7 +719,7 @@ trace_agent_metrics:
     status: mapped
     adp_name: "tag_buffer_denylist_size"
     issue: "#3983"
-    notes: "ADP registers this series in common/datadog/container_tags/telemetry.rs."
+    notes: "Similar series, separate metric. ADP's container tags buffer is its own implementation, and it names its series by its own conventions. The two were not compared line by line. ADP registers this series in common/datadog/container_tags/telemetry.rs."
 
   - name: "datadog.trace_agent.tag_buffer.memory_usage"
     family: tag_buffer
@@ -725,7 +728,7 @@ trace_agent_metrics:
     status: mapped
     adp_name: "tag_buffer_memory_usage_bytes"
     issue: "#3983"
-    notes: "ADP registers this series in common/datadog/container_tags/telemetry.rs."
+    notes: "Similar series, separate metric. ADP's container tags buffer is its own implementation, and it names its series by its own conventions. The two were not compared line by line. ADP registers this series in common/datadog/container_tags/telemetry.rs."
 
   - name: "datadog.trace_agent.tag_buffer.pending_payloads"
     family: tag_buffer
@@ -734,6 +737,7 @@ trace_agent_metrics:
     status: mapped
     adp_name: "tag_buffer_pending_payloads"
     issue: "#3983"
+    notes: "Similar series, separate metric. ADP's container tags buffer is its own implementation, and it names its series by its own conventions. The two were not compared line by line."
 
   - name: "datadog.trace_agent.internal.process_payload_ms"
     family: internal
