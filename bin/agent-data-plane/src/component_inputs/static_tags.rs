@@ -11,7 +11,7 @@ const AGENT_FEATURE_EKS_FARGATE: &str = "eksfargate";
 ///
 /// The second case exists only for the development skew between saluki `main` and the pinned Datadog Agent nightly.
 /// Remove it once the pinned Datadog Agent serves `GetResolvedEnvironment`.
-pub(crate) fn agent_resolved(resolved: Option<&ResolvedEnvironmentProvider>) -> Option<&ResolvedEnvironmentProvider> {
+fn agent_resolved(resolved: Option<&ResolvedEnvironmentProvider>) -> Option<&ResolvedEnvironmentProvider> {
     resolved.filter(|resolved| !resolved.is_unsupported())
 }
 

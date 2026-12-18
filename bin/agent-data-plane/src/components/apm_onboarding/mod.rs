@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-use datadog_agent_runtime::env::ResolvedEnvironmentProvider;
 use saluki_common::{
     collections::{FastHashSet, PrehashedHashMap},
     strings::unsigned_integer_to_string,
@@ -32,47 +31,21 @@ static META_TAG_INSTALL_TIME: MetaString = MetaString::from_static("_dd.install.
 ///
 /// Sampling may also have reduced a trace to the spans it retained, for example under single-span sampling. The tags
 /// then go on the root among the surviving spans, and the service recorded is that span's service.
-///
-/// The installation info comes from the Datadog Agent when ADP runs under it. In standalone mode, or under a Datadog
-/// Agent that doesn't serve its resolved environment, it comes from an existing `install.json` file, which ADP never
-/// creates. Without installation info, the transform adds no metadata.
-pub struct ApmOnboardingConfiguration {
-    resolved: Option<ResolvedEnvironmentProvider>,
-}
-
-impl ApmOnboardingConfiguration {
-    /// Creates the configuration. `resolved` is the environment that the Datadog Agent resolved, or `None` when ADP
-    /// uses its own discovery.
-    pub fn new(resolved: Option<ResolvedEnvironmentProvider>) -> Self {
-        Self { resolved }
-    }
-
-    async fn install_info(&self) -> Option<InstallInfo> {
-        match &self.resolved {
-            Some(resolved) => {
-                let install_info = resolved
-                    .current()
-                    .and_then(|env| env.install_info().and_then(InstallInfo::from_agent));
-                if install_info.is_none() {
-                    debug!("The Datadog Agent didn't provide an install ID. Skipping APM onboarding metadata.");
-                }
-                install_info
-            }
-            None => match InstallInfo::load().await {
-                Ok(install_info) => install_info,
-                Err(e) => {
-                    debug!(error = %e, "Failed to load install info. Skipping APM onboarding metadata.");
-                    None
-                }
-            },
-        }
-    }
-}
+#[derive(Default)]
+pub struct ApmOnboardingConfiguration;
 
 #[async_trait]
 impl SynchronousTransformBuilder for ApmOnboardingConfiguration {
     async fn build(&self, _context: BuildContext) -> Result<Box<dyn SynchronousTransform + Send>, GenericError> {
-        Ok(Box::new(ApmOnboarding::from_install_info(self.install_info().await)))
+        let install_info = match InstallInfo::load_or_create().await {
+            Ok(info) => Some(info),
+            Err(e) => {
+                debug!(error = %e, "Failed to load or create install info. Skipping.");
+                None
+            }
+        };
+
+        Ok(Box::new(ApmOnboarding::from_install_info(install_info)))
     }
 }
 
