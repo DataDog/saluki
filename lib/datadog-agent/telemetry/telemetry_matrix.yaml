@@ -433,16 +433,18 @@ trace_agent_metrics:
     description: "Compressed bytes sent"
     applies_to: [otlp, native_traces]
     status: unknown
+    adp_name: "component_payload_size_bytes"
     issue: "#3979"
-    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+    notes: "The counting point is undecided: at the encoder or at the shared forwarder. The adp_name is a candidate only."
 
   - name: "datadog.trace_agent.trace_writer.bytes_uncompressed"
     family: trace_writer
     description: "Uncompressed bytes of what was sent"
     applies_to: [otlp, native_traces]
-    status: unknown
+    status: mapped
+    adp_name: "component_bytes_uncompressed_total"
     issue: "#3979"
-    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+    notes: "ADP counts this when the data is written into a payload. Confirm whether Go counts at that point."
 
   - name: "datadog.trace_agent.trace_writer.connection_fill"
     family: trace_writer
@@ -456,8 +458,9 @@ trace_agent_metrics:
     description: "Payloads dropped without being sent"
     applies_to: [otlp, native_traces]
     status: unknown
+    adp_name: "component_events_dropped_total{drop_reason:encoder_failure}"
     issue: "#3979"
-    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+    notes: "The counting point is undecided: at the encoder or at the shared forwarder. The adp_name is a candidate only."
 
   - name: "datadog.trace_agent.trace_writer.dropped_bytes"
     family: trace_writer
@@ -486,9 +489,10 @@ trace_agent_metrics:
     family: trace_writer
     description: "APM events sent"
     applies_to: [otlp, native_traces]
-    status: unknown
+    status: mapped
+    adp_name: "component_trace_events_encoded_total"
     issue: "#3979"
-    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+    notes: "ADP counts this when the data is written into a payload. Confirm whether Go counts at that point."
 
   - name: "datadog.trace_agent.trace_writer.flush_duration"
     family: trace_writer
@@ -502,8 +506,9 @@ trace_agent_metrics:
     description: "Trace payloads sent"
     applies_to: [otlp, native_traces]
     status: unknown
+    adp_name: "component_payload_size_bytes"
     issue: "#3979"
-    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+    notes: "The counting point is undecided: at the encoder or at the shared forwarder. The adp_name is a candidate only."
 
   - name: "datadog.trace_agent.trace_writer.queue_fill"
     family: trace_writer
@@ -527,17 +532,19 @@ trace_agent_metrics:
     family: trace_writer
     description: "Spans sent"
     applies_to: [otlp, native_traces]
-    status: unknown
+    status: mapped
+    adp_name: "component_spans_encoded_total"
     issue: "#3979"
-    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+    notes: "ADP counts this when the data is written into a payload. Confirm whether Go counts at that point."
 
   - name: "datadog.trace_agent.trace_writer.traces"
     family: trace_writer
     description: "Traces sent"
     applies_to: [otlp, native_traces]
-    status: unknown
+    status: mapped
+    adp_name: "component_traces_encoded_total"
     issue: "#3979"
-    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+    notes: "ADP counts this when the data is written into a payload. Confirm whether Go counts at that point."
 
   - name: "datadog.trace_agent.stats_writer.bytes"
     family: stats_writer
@@ -551,9 +558,10 @@ trace_agent_metrics:
     family: stats_writer
     description: "Client-computed stats payloads included in what was sent"
     applies_to: [otlp, native_traces]
-    status: unknown
+    status: mapped
+    adp_name: "component_stats_client_payloads_encoded_total"
     issue: "#3979"
-    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+    notes: "ADP counts this when the data is written into a payload. Confirm whether Go counts at that point."
 
   - name: "datadog.trace_agent.stats_writer.connection_fill"
     family: stats_writer
@@ -567,8 +575,9 @@ trace_agent_metrics:
     description: "Payloads dropped without being sent"
     applies_to: [otlp, native_traces]
     status: unknown
+    adp_name: "component_events_dropped_total{drop_reason:encoder_failure}"
     issue: "#3979"
-    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+    notes: "The counting point is undecided: at the encoder or at the shared forwarder. The adp_name is a candidate only."
 
   - name: "datadog.trace_agent.stats_writer.dropped_bytes"
     family: stats_writer
@@ -638,17 +647,19 @@ trace_agent_metrics:
     family: stats_writer
     description: "Stats buckets sent"
     applies_to: [otlp, native_traces]
-    status: unknown
+    status: mapped
+    adp_name: "component_stats_buckets_encoded_total"
     issue: "#3979"
-    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+    notes: "ADP counts this when the data is written into a payload. Confirm whether Go counts at that point."
 
   - name: "datadog.trace_agent.stats_writer.stats_entries"
     family: stats_writer
     description: "Stats entries sent"
     applies_to: [otlp, native_traces]
-    status: unknown
+    status: mapped
+    adp_name: "component_stats_entries_encoded_total"
     issue: "#3979"
-    notes: "The team hasn't decided where to count it: at the encoder or at the shared forwarder."
+    notes: "ADP counts this when the data is written into a payload. Confirm whether Go counts at that point."
 
   - name: "datadog.trace_agent.sender.delegated_auth_dropped"
     family: sender
