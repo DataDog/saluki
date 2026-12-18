@@ -1,7 +1,8 @@
 //! gRPC codec of the generated OTLP services and clients.
 //!
 //! The codec encodes as `tonic_prost::ProstCodec` does. It decodes each message with [`DecodeMessage`], so that a
-//! message type can choose how it decodes.
+//! message type can choose how it decodes. Logs requests decode with [`crate::decode_utf8_lossy`], and every other
+//! message decodes strictly.
 
 use std::marker::PhantomData;
 
@@ -37,8 +38,16 @@ macro_rules! decode_strictly {
     };
 }
 
+/// Logs requests replace invalid UTF-8 in their strings, as the HTTP server does, so that one bad string doesn't lose
+/// the whole request.
+impl DecodeMessage for ExportLogsServiceRequest {
+    fn decode_message(buf: impl Buf) -> Result<Self, DecodeError> {
+        crate::decode_utf8_lossy(buf)
+    }
+}
+
+// Every other request and response rejects invalid UTF-8.
 decode_strictly!(
-    ExportLogsServiceRequest,
     ExportLogsServiceResponse,
     ExportMetricsServiceRequest,
     ExportMetricsServiceResponse,
@@ -86,5 +95,30 @@ impl<U: DecodeMessage> Decoder for OtlpDecoder<U> {
         U::decode_message(buf)
             .map(Some)
             .map_err(|error| Status::internal(error.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn invalid_utf8_in_first_string() -> Vec<u8> {
+        // Field 1 of the outer message, holding field 1 of the next one, and so on, ends in two bytes of invalid UTF-8.
+        // Each request reads this as a resource whose first string is invalid.
+        vec![0x0a, 0x08, 0x0a, 0x06, 0x0a, 0x04, 0x0a, 0x02, 0xe0, 0xa0]
+    }
+
+    #[test]
+    fn logs_requests_replace_invalid_utf8() {
+        let request = ExportLogsServiceRequest::decode_message(invalid_utf8_in_first_string().as_slice()).unwrap();
+        let attribute = &request.resource_logs[0].resource.as_ref().unwrap().attributes[0];
+        assert_eq!(attribute.key, "\u{fffd}");
+    }
+
+    #[test]
+    fn other_requests_reject_invalid_utf8() {
+        let wire = invalid_utf8_in_first_string();
+        assert!(ExportMetricsServiceRequest::decode_message(wire.as_slice()).is_err());
+        assert!(ExportTraceServiceRequest::decode_message(wire.as_slice()).is_err());
     }
 }
