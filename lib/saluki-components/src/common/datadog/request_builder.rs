@@ -159,7 +159,9 @@ where
 {
     /// Returns `true` if the error is recoverable, allowing the request builder to continue to be used.
     ///
-    /// Only size errors are recoverable. The builder drops the input that is too large, and leaves its state consistent.
+    /// The recoverable errors are `PayloadTooLarge` and `InputExceedsUncompressedLimit`. The builder drops the input that
+    /// is too large, and leaves its state consistent. Other errors, including `InputExceedsDataPointLimit`, are not
+    /// recoverable.
     pub fn is_recoverable(&self) -> bool {
         match self {
             Self::PayloadTooLarge { .. } | Self::InputExceedsUncompressedLimit { .. } => true,
@@ -564,7 +566,7 @@ where
     /// Flushes the current request payload.
     ///
     /// This resets the internal state and prepares the request builder for further encoding. If there is no data to
-    /// flush, this method will return an empty vector.
+    /// flush, this method returns an empty vector.
     ///
     /// If the request payload exceeds a size limit, the inputs are split into as many requests as needed. Each request
     /// holds a contiguous range of the inputs, in the order they were encoded. An input that exceeds a size limit by
@@ -598,35 +600,39 @@ where
 
     /// Builds the requests for `inputs`, whose payload the compressor holds.
     async fn flush_inputs(&mut self, inputs: &[E::Input]) -> Vec<FlushResult<E>> {
-        let result = self.finish_request(inputs).await;
-        match result {
-            Err(e) if e.is_recoverable() && inputs.len() > 1 => {}
-            result => return vec![self.log_if_unrecoverable(inputs, result)],
-        }
-
-        trace!(
-            encoder = E::encoder_name(),
-            endpoint = ?self.encoder.endpoint_uri(),
-            encoded_inputs = inputs.len(),
-            "Splitting oversized request."
-        );
-
         // Each range on the stack is a range of inputs to try in a request of its own. A range that's too large is split
         // in half, until each half fits or holds a single input. The stack holds at most one waiting range for each
         // level of splitting, and there are at most `log2(inputs.len())` levels, rounded up.
         //
-        // The right half goes on the stack first, so that requests come out in the order the inputs were encoded. We
-        // already know that the full range is too large, so we start with its halves.
+        // The right half goes on the stack first, so that requests come out in the order the inputs were encoded.
         let mut requests = Vec::new();
-        let mut ranges = vec![inputs.len() / 2..inputs.len(), 0..inputs.len() / 2];
+        let mut ranges = Vec::new();
+        ranges.push(0..inputs.len());
+
+        // The compressor already holds the payload for the full range, so only the ranges after it need replaying.
+        let mut replay = false;
         while let Some(range) = ranges.pop() {
             let range_inputs = &inputs[range.clone()];
-            let result = match self.replay_inputs(range_inputs).await {
+            let replayed = if replay {
+                self.replay_inputs(range_inputs).await
+            } else {
+                Ok(())
+            };
+            replay = true;
+
+            let result = match replayed {
                 Ok(()) => self.finish_request(range_inputs).await,
                 Err(e) => Err(e),
             };
             match result {
                 Err(e) if e.is_recoverable() && range.len() > 1 => {
+                    trace!(
+                        encoder = E::encoder_name(),
+                        endpoint = ?self.encoder.endpoint_uri(),
+                        encoded_inputs = range.len(),
+                        "Splitting oversized request."
+                    );
+
                     let pivot = range.start + range.len() / 2;
                     ranges.push(pivot..range.end);
                     ranges.push(range.start..pivot);
@@ -634,13 +640,6 @@ where
                 result => requests.push(self.log_if_unrecoverable(range_inputs, result)),
             }
         }
-
-        trace!(
-            encoder = E::encoder_name(),
-            endpoint = ?self.encoder.endpoint_uri(),
-            results = requests.len(),
-            "Finished splitting oversized request."
-        );
 
         requests
     }
