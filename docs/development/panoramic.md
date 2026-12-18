@@ -319,9 +319,10 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
 - *Files.* In a Linux container or pod, `datadog.yaml` is a name that stands for the file the software reads. `agent`
   also has `otel-config.yaml`. Other realizations take a destination. See [Files](#files).
 - *Processes.* `agent-adp` has `adp` and `agent`. `agent` has `agent`.
-- *Commands.* `agent-adp` names `adp` and `agent`.
-- *Operations.* `agent-adp` offers `config_dump`, `config_set`, `dogstatsd_capture`, `dogstatsd_replay` and
-  `dogstatsd_stats`.
+- *Commands.* `agent-adp` names `adp` and `agent`. `agent` names `agent`.
+- *Operations.* `agent-adp` offers `config_dump`, `config_set`, `dogstatsd_capture`, `dogstatsd_replay`,
+  `dogstatsd_stats`, `workload_tags` and `workload_external_data`. `agent` offers `workload_tags`. See
+  [Waiting for a workload](#waiting-for-a-workload).
 - *macOS.* ADP and the Agent are two programs. The paths are `target/release/agent-data-plane` and
   `/tmp/saluki-dda/datadog-agent/bin/agent/agent`. `--set` replaces each. `host_view` and `ADP_DD_` keys are errors.
 - *Windows.* The image is `saluki-images/agent-data-plane:testing-windows`. It adds no entrypoint of its own.
@@ -844,6 +845,42 @@ a part with the same value, or to check a part that `expect` does not check.
 
 A request that gets no reply in time fails, and a known entry does not cover it. Each message shows the method, the
 path, the status, the value of each header that `expect` names, and the first 200 bytes of the body.
+
+### Waiting for a workload
+
+Each side tags telemetry with what it knows of the sender's workload when the telemetry arrives. A case that checks
+those tags must wait until each side knows the workload. `workload_has` reads the workload state of a participant
+until it holds the entities and External Data entries that the step lists:
+
+::: v-pre
+
+```yaml
+- step: workload_has
+  on: adp
+  entities:
+    - id: "container_id://{{ load.container_id }}"
+      tags: [service:my-service, kube_container_name:load]
+    - id: "kubernetes_pod_uid://{{ load.pod_uid }}"
+      tags: [pod_phase:running]
+  external_data:
+    - {pod_uid: "{{ load.pod_uid }}", container_name: load, container_id: "{{ load.container_id }}"}
+  timeout: 3m
+```
+
+:::
+
+- `entities`: each entity must exist and hold every tag of `tags`. It can hold more tags. On `agent-adp`, the step
+  matches the low-cardinality tags. On `agent`, the tagger list has no cardinality, so the step matches every tag of
+  the entity.
+- `external_data`: each entry must exist with all three fields. Write `container_id` without its `container_id://`
+  prefix. Only `agent-adp` lists External Data, so the plan rejects `external_data` on `agent`.
+- The strings of both fields take [references](#references).
+
+The step reads the operations `workload_tags` and `workload_external_data` once a second. They run the debug commands
+`agent-data-plane debug workload` and `agent tagger-list` with JSON output. An attempt that fails, such as a command
+that errors while the participant starts, counts as unmet. On a timeout, the step lists each unmet entity with the tags
+it holds, and each unmet entry with the entries of the same pod UID. If the last attempt failed, it quotes the error.
+The step is an assertion, so it can run in a `parallel` block with the same step on another participant.
 
 ## Writing a comparison case
 

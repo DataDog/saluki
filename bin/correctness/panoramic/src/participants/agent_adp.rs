@@ -17,6 +17,8 @@ use super::datadog_agent::{
     self, ListenAt, Listener, With, DATADOG_YAML, DATADOG_YAML_PATH, DOGSTATSD_FORWARD, EVERY_OS, IMAGE, INTAKE,
     NOT_WINDOWS, SHARED_ENV_INTAKE,
 };
+use super::datadog_agent::{program_command, AGENT_COMMAND};
+use super::workload::{AdpWorkloadExternalData, AdpWorkloadTags};
 use crate::core::handle::{Handle, HandleError};
 use crate::core::participant::{Enclosure, Os, ParticipantType, SpecContext};
 use crate::core::spec::{CommandSpec, Evidence, FileSource, FileSpec, ParticipantSpec, Program, Protocol, Wiring};
@@ -126,9 +128,8 @@ const LISTENERS: &[Listener] = &[
 /// ADP's line once its DogStatsD UDP listener is bound, whatever interface it binds.
 const DOGSTATSD_UDP_STARTED: &str = r#":{{ self.endpoints.dogstatsd_udp.port }}" | DogStatsD listener started."#;
 
-/// The command lines of ADP and the Agent, the same in a container and in a pod.
+/// The command line of ADP, the same in a container and in a pod.
 const ADP_COMMAND: &str = "/opt/datadog-agent/embedded/bin/agent-data-plane";
-const AGENT_COMMAND: &str = "/opt/datadog-agent/bin/agent/agent";
 
 /// ADP as `make build-adp-host` builds it. A run replaces it with `--set`.
 const ADP_PROGRAM: &str = "target/release/agent-data-plane";
@@ -143,7 +144,15 @@ const EMPTY_DATADOG_YAML: FileSource = FileSource::Bytes {
 };
 
 /// What every realization of `agent-adp` offers.
-const OPERATIONS: [&dyn Operation; 5] = [&ConfigDump, &ConfigSet, &Capture, &Replay, &Stats];
+const OPERATIONS: [&dyn Operation; 7] = [
+    &ConfigDump,
+    &ConfigSet,
+    &Capture,
+    &Replay,
+    &Stats,
+    &AdpWorkloadTags,
+    &AdpWorkloadExternalData,
+];
 
 /// The most of a command's output an error quotes: the last bytes of its standard output and error.
 const MAX_QUOTED_OUTPUT_BYTES: usize = 1024;
@@ -337,15 +346,6 @@ fn host_processes(cx: &SpecContext<'_>) -> Result<ParticipantSpec, String> {
     add_endpoints(cx, &mut spec)?;
     datadog_agent::set_defaults(cx, true, &mut spec)?;
     Ok(spec)
-}
-
-/// A command that runs the program at `path` in the participant, with no arguments of its own.
-fn program_command(path: &str) -> Result<CommandSpec, String> {
-    Ok(CommandSpec {
-        program: None,
-        argv: vec![Template::parse(path)?],
-        env: BTreeMap::new(),
-    })
 }
 
 /// Rejects each `ADP_DD_` key the case's `env` sets, where `place` ("On macOS") has no image that gives the key to ADP
