@@ -72,10 +72,10 @@
 <a href=#72 id=72 data-nosnippet>72</a>    <span class="doccomment">/// Grace period the aggregator is given to flush before shutdown.
 <a href=#73 id=73 data-nosnippet>73</a>    </span><span class="kw">pub </span>aggregator_stop_timeout: Duration,
 <a href=#74 id=74 data-nosnippet>74</a>
-<a href=#75 id=75 data-nosnippet>75</a>    <span class="doccomment">/// Override for the topology shutdown grace period.
+<a href=#75 id=75 data-nosnippet>75</a>    <span class="doccomment">/// Topology shutdown timeout, set only when `data_plane.stop_timeout` is set explicitly.
 <a href=#76 id=76 data-nosnippet>76</a>    ///
-<a href=#77 id=77 data-nosnippet>77</a>    /// Defaults to `None`. When absent, the topology timeout is the sum of
-<a href=#78 id=78 data-nosnippet>78</a>    /// `aggregator_stop_timeout` and `forwarder_stop_timeout`.
+<a href=#77 id=77 data-nosnippet>77</a>    /// See [`SalukiConfiguration::stop_timeout`][crate::SalukiConfiguration::stop_timeout] for how the topology
+<a href=#78 id=78 data-nosnippet>78</a>    /// timeout is derived from it.
 <a href=#79 id=79 data-nosnippet>79</a>    </span><span class="kw">pub </span>stop_timeout: <span class="prelude-ty">Option</span>&lt;Duration&gt;,
 <a href=#80 id=80 data-nosnippet>80</a>
 <a href=#81 id=81 data-nosnippet>81</a>    <span class="doccomment">/// Process memory ceiling, in bytes, that bounds validation and the global limiter work against.
