@@ -5,4 +5,4 @@ This directory contains Protocol Buffers definitions for the Datadog Agent.
 ## Source
 
 **Repository:** https://github.com/DataDog/datadog-agent.git
-**Branch / Tag / Commit**: c38c97428efbb145904a79462dec2472047e361e
+**Branch / Tag / Commit**: 830510de1a9eb54fa1564f0ab25e5d160a6e581c
