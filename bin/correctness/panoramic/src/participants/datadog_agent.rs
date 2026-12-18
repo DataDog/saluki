@@ -28,10 +28,22 @@ use serde_json::Value;
 use crate::core::backends::KUBELET;
 use crate::core::participant::{Enclosure, Os, SpecContext};
 use crate::core::spec::{
-    Address, Consumed, EndpointSpec, ExitChannel, FileSource, FileSpec, HostMount, OutputChannel, ParticipantSpec,
-    ProcessSpec, Protocol, Wiring,
+    Address, CommandSpec, Consumed, EndpointSpec, ExitChannel, FileSource, FileSpec, HostMount, OutputChannel,
+    ParticipantSpec, ProcessSpec, Protocol, Wiring,
 };
 use crate::core::template::{Reference, Template};
+
+/// The command line of the Agent, the same in a container and in a pod.
+pub(super) const AGENT_COMMAND: &str = "/opt/datadog-agent/bin/agent/agent";
+
+/// A command that runs the program at `path` in the participant, with no arguments of its own.
+pub(super) fn program_command(path: &str) -> Result<CommandSpec, String> {
+    Ok(CommandSpec {
+        program: None,
+        argv: vec![Template::parse(path)?],
+        env: BTreeMap::new(),
+    })
+}
 
 /// The Agent image the `Makefile` builds with ADP in it.
 pub(super) const IMAGE: &str = "saluki-images/datadog-agent:testing-devel";
@@ -257,6 +269,14 @@ pub(super) struct With {
     /// Gives the participant the address of its own container, in environment variables and in its hosts file.
     #[serde(default)]
     pub(super) own_ip: Option<OwnIp>,
+    /// Starts the image's trace service. `false` keeps it down in a Linux container or pod. macOS and Windows run no
+    /// trace service.
+    #[serde(default = "trace_agent_default")]
+    pub(super) trace_agent: bool,
+}
+
+fn trace_agent_default() -> bool {
+    true
 }
 
 /// What `with.own_ip` asks for: each variable in `env` is set to the participant's own address, and each name in

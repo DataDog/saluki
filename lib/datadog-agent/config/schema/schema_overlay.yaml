@@ -140,13 +140,13 @@ inventory:
       is enabled, the same timeout also bounds draining in-flight DogStatsD time sampler batches before
       that final flush.
 
-      ADP uses `aggregator_stop_timeout` together with `forwarder_stop_timeout` to configure its
-      topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
-      `data_plane.stop_timeout` to override the combined timeout directly.
+      When `data_plane.stop_timeout` is not set explicitly, ADP uses the sum of
+      `aggregator_stop_timeout` and `forwarder_stop_timeout` as its topology-wide shutdown timeout,
+      but never less than 10 seconds. See `data_plane.stop_timeout`.
 
-      Support is partial because ADP does not apply this timeout only to an aggregator component.
-      Shutdown is coordinated by the Saluki topology: sources stop first, downstream inputs close,
-      and the aggregate transform performs its final flush when its input stream ends. Whether open
+      Support is partial because ADP does not apply this timeout to its aggregator. Shutdown is
+      coordinated by the Saluki topology: sources stop first, downstream inputs close, and the
+      aggregate transform performs its final flush when its input stream ends. Whether open
       aggregation windows are included is controlled by `dogstatsd_flush_incomplete_buckets`.
     issue: "#1681"
 
@@ -287,6 +287,17 @@ inventory:
     support: full
     pipelines: [traces]
     description: "Enable the APM rare-span sampler"
+
+  apm_config.enabled:
+    support: full
+    pipelines: [traces]
+    description: "Build the traces pipeline"
+    documentation: |-
+      When this key and `apm_config.error_tracking_standalone.enabled` are both false, ADP builds no
+      traces pipeline: it accepts no OTLP traces, serves no native trace intake, and sends no traces. With
+      `data_plane.experimental.apm.enabled`, it also doesn't start the APM source: it binds no receiver port
+      and subscribes to no APM Remote Configuration products. Its other pipelines are unaffected. Either key
+      set to true builds the pipeline.
 
   apm_config.env:
     support: full
@@ -1060,12 +1071,26 @@ inventory:
       or with `DD_DATA_PLANE_SERIALIZER_ZSTD_COMPRESSOR_LEVEL`.
 
   data_plane.stop_timeout:
-    support: full
+    support: partial
     pipelines: [cross_cutting]
     description: "ADP graceful shutdown timeout"
     documentation: |-
-      ADP uses an explicitly configured value as its topology-wide graceful shutdown timeout. When
-      unset, it derives the timeout from `aggregator_stop_timeout + forwarder_stop_timeout`.
+      ADP uses this value as written as its topology-wide shutdown timeout. The timeout starts when
+      shutdown starts, and ADP halts each component that is still running when it elapses.
+      Components stop as soon as they finish. When this key is not set explicitly, ADP uses
+      `aggregator_stop_timeout + forwarder_stop_timeout`, but never less than 10 seconds.
+
+      The forwarder stop grace starts later, when the input of the forwarder closes after the final
+      flush of the aggregator. ADP doesn't bound that flush with `aggregator_stop_timeout`. If the
+      flush is slow, this timeout can halt the forwarder before it persists its retry queue to disk.
+
+      A value of `0` makes ADP halt its components as soon as shutdown starts. ADP then loses
+      telemetry that it didn't flush yet, such as open aggregation windows and pending payloads.
+      ADP logs a warning at startup when the value is `0`.
+
+      Support is partial because the core Agent derives this key from that sum when it is not set,
+      and uses the value as written, as its own budget for ADP to stop. ADP ignores the derived
+      value, and applies the 10-second floor instead.
 
   data_plane.telemetry_enabled:
     support: none
@@ -2118,12 +2143,12 @@ inventory:
       then persisted to disk if disk storage is enabled, unless the topology-wide timeout halts the
       forwarder first. A value of `0` gives no grace.
 
-      ADP also uses `forwarder_stop_timeout` together with `aggregator_stop_timeout` to configure
-      its topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
-      `data_plane.stop_timeout` to override the combined timeout directly.
+      When `data_plane.stop_timeout` is not set explicitly, ADP also uses the sum of
+      `aggregator_stop_timeout` and `forwarder_stop_timeout` as its topology-wide shutdown timeout,
+      but never less than 10 seconds. See `data_plane.stop_timeout`.
 
-      Support is partial because this timeout also bounds graceful shutdown for the full Saluki
-      topology.
+      Support is partial because the core Agent applies this timeout to the whole forwarder, while
+      ADP applies it to each endpoint.
     issue: "#1754"
 
   forwarder_stop_wait_for_inflight:
@@ -5037,7 +5062,6 @@ excluded:
   apm_config.debugger_diagnostics_api_key: "ignored in initial audit 2026-04-23"
   apm_config.debugger_diagnostics_dd_url: "ignored in initial audit 2026-04-23"
   apm_config.debugger_logs_enabled_override: "2026-06-10 APM trace/profiling pipeline feature (comp/trace); ADP does not run the trace agent."
-  apm_config.enabled: "ignored in initial audit 2026-04-23"
   apm_config.install_id: "ignored in initial audit 2026-04-23"
   apm_config.install_time: "ignored in initial audit 2026-04-23"
   apm_config.install_type: "ignored in initial audit 2026-04-23"

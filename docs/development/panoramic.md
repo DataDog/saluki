@@ -306,7 +306,9 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
 - *`with`.* `host_view: true` mounts `/proc` and the cgroup tree of the host, and the Docker socket where there is
   one, and points the software at them. It is not for host processes or Windows. `own_ip: {env: [...], hosts: [...]}`
   sets each variable in `env` to the address of the participant, and maps each name in `hosts` to it. It is for
-  `agent-adp` in a container.
+  `agent-adp` in a container. `trace_agent: false` keeps the trace service of the Agent image from starting in a
+  Linux container or pod, so that it doesn't pre-bind the APM port when APM is enabled. It is for `agent-adp`, and
+  does nothing on macOS or Windows.
 - *Kubelet.* In a pod, both types turn on the realization option `kubelet`. They set `DD_KUBERNETES_KUBELET_HOST` to
   the address of the pod's node, and `DD_KUBELET_TLS_VERIFY` to `false`, because a kind node signs the certificate of
   its kubelet itself. The Agent then gets the pods of the node from the kubelet, and resolves External Data from them.
@@ -319,9 +321,10 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
   and in a Linux container or pod of `agent`. `agent` also has `otel-config.yaml`. Other realizations take a
   destination. See [Files](#files).
 - *Processes.* `agent-adp` has `adp` and `agent`. `agent` has `agent`.
-- *Commands.* `agent-adp` names `adp` and `agent`.
-- *Operations.* `agent-adp` offers `config_dump`, `config_set`, `dogstatsd_capture`, `dogstatsd_replay` and
-  `dogstatsd_stats`.
+- *Commands.* `agent-adp` names `adp` and `agent`. `agent` names `agent`.
+- *Operations.* `agent-adp` offers `config_dump`, `config_set`, `dogstatsd_capture`, `dogstatsd_replay`,
+  `dogstatsd_stats`, `workload_tags` and `workload_external_data`. `agent` offers `workload_tags`. See
+  [Waiting for a workload](#waiting-for-a-workload).
 - *macOS.* ADP and the Agent are two programs. The paths are `target/release/agent-data-plane` and
   `/tmp/saluki-dda/datadog-agent/bin/agent/agent`. `--set` replaces each. `host_view` and `ADP_DD_` keys are errors.
 - *Windows.* The image is `saluki-images/agent-data-plane:testing-windows`. It adds no entrypoint of its own.
@@ -774,10 +777,12 @@ with an earlier step, such as `log_contains` or `port_listening`. `http_request`
 endpoint with `tls: true`, because its client does not trust a test certificate.
 
 `test/integration/cases/otlp-rcv-http` is an example. It sends the same requests to the OTLP/HTTP receivers of ADP and
-the Agent, and an ADP step has a `known` entry for a difference that an issue tracks. Its request bodies are files
-in `bodies/`, which `make generate-correctness-fixtures` writes. See [Static fixtures](./testing.md#static-fixtures).
+the Agent. Its request bodies are files in `bodies/`, which `make generate-correctness-fixtures` writes. See
+[Static fixtures](./testing.md#static-fixtures).
 
-This example sends an OTLP JSON payload and checks for the reply that the Agent gives:
+This example sends an OTLP JSON payload and checks for the reply that the Agent gives. Its `known` entry is
+invented for this page, and is not an open ADP gap. It shows how a step records a different reply from ADP, with the
+gap and the issue that track the difference:
 
 ```yaml
 - step: http_request
@@ -793,15 +798,13 @@ This example sends an OTLP JSON payload and checks for the reply that the Agent 
     headers: {content-type: application/json}
     body: {text: '{"partialSuccess":{}}'}
   known:
-    gap: gap/otlp-http-content-type
-    issue: 3480
+    gap: gap/example-empty-reply
+    issue: 1
     reason: >-
-      ADP ignores the content type and decodes every body as protobuf, so it fails a JSON body with status 400 and a
-      protobuf status. The Agent decodes the JSON.
+      An invented gap: ADP leaves the empty partial success out of its reply, so the body is `{}`. The Agent writes
+      `{"partialSuccess":{}}`.
     expect:
-      status: 400
-      headers: {content-type: application/x-protobuf}
-      body_contains: {text: "The request body is not valid protobuf"}
+      body: {text: '{}'}
   timeout: 10s
 ```
 
@@ -844,6 +847,42 @@ a part with the same value, or to check a part that `expect` does not check.
 
 A request that gets no reply in time fails, and a known entry does not cover it. Each message shows the method, the
 path, the status, the value of each header that `expect` names, and the first 200 bytes of the body.
+
+### Waiting for a workload
+
+Each side tags telemetry with what it knows of the sender's workload when the telemetry arrives. A case that checks
+those tags must wait until each side knows the workload. `workload_has` reads the workload state of a participant
+until it holds the entities and External Data entries that the step lists:
+
+::: v-pre
+
+```yaml
+- step: workload_has
+  on: adp
+  entities:
+    - id: "container_id://{{ load.container_id }}"
+      tags: [service:my-service, kube_container_name:load]
+    - id: "kubernetes_pod_uid://{{ load.pod_uid }}"
+      tags: [pod_phase:running]
+  external_data:
+    - {pod_uid: "{{ load.pod_uid }}", container_name: load, container_id: "{{ load.container_id }}"}
+  timeout: 3m
+```
+
+:::
+
+- `entities`: each entity must exist and hold every tag of `tags`. It can hold more tags. On `agent-adp`, the step
+  matches the low-cardinality tags. On `agent`, the tagger list has no cardinality, so the step matches every tag of
+  the entity.
+- `external_data`: each entry must exist with all three fields. Write `container_id` without its `container_id://`
+  prefix. Only `agent-adp` lists External Data, so the plan rejects `external_data` on `agent`.
+- The strings of both fields take [references](#references).
+
+The step reads the operations `workload_tags` and `workload_external_data` once a second. They run the debug commands
+`agent-data-plane debug workload` and `agent tagger-list` with JSON output. An attempt that fails, such as a command
+that errors while the participant starts, counts as unmet. On a timeout, the step lists each unmet entity with the tags
+it holds, and each unmet entry with the entries of the same pod UID. If the last attempt failed, it quotes the error.
+The step is an assertion, so it can run in a `parallel` block with the same step on another participant.
 
 ## Writing a comparison case
 
@@ -903,15 +942,28 @@ For logs, set expectations under `logs`:
 
 - `min_count`: the minimum number of records per intake. It is 1 when you leave it out.
 - `records`: a list of records that each intake must hold. One record of each side must meet every field of an
-  entry. An entry needs at least one of `select`, `fields` or `tags`:
+  entry, or one record of the side that the entry's `side` names. An entry needs at least one of `select`, `fields`
+  or `tags`:
   - `select` and `fields` map a field to the value that it must equal. They match the semantic view of the record:
     the envelope fields, the other top-level keys, and the properties of the content. `select` chooses the records
     that the entry checks. Without `select`, the entry checks every record.
   - `tags` lists tags that the `ddtags` of the record must hold. The record can hold more tags.
+  - `side` limits the entry to `baseline` or `comparison`, as for spans (see
+    [When only one side meets an expectation](#when-only-one-side-meets-an-expectation)). Pair it with a known
+    difference, so that the entries pin the value that each side holds instead of any value at all. To pin both
+    values, write one entry for each side. When the other side meets an entry, the step fails.
+  - `absent_fields` lists fields of the semantic view, and `absent_tag_keys` lists tag keys, that the record must not
+    hold. They apply to every record that meets the rest of the entry, not to one record. A key is the part of a tag
+    before the first colon. Don't name an absent field in `select` or `fields`, or an absent key in `tags`.
 
-  When no record meets an entry, the failure lists up to three records that `select` chooses, and the fields and tags
-  that each one holds wrong. Select a record by the values of its identity fields, such as `fixture_id`. Put what the
-  behavior under test adds in `fields` and `tags`.
+  Two sides that both add a field or a tag by mistake agree, so the comparison can't show it. Use the absences to check
+  that a behavior doesn't add something. One record must still meet the rest of the entry, so an empty side fails.
+
+  When no record meets `select`, `fields` and `tags`, the failure lists up to three records that `select` chooses, and
+  the fields and tags that each one holds wrong. When records meet them but hold an absence, the failure lists up to
+  three of those records, with the forbidden fields and tags that each one holds. Select a
+  record by the values of its identity fields, such as `fixture_id`. Put what the behavior under test adds in `fields`
+  and `tags`.
 
 ```yaml
 logs:
@@ -921,6 +973,14 @@ logs:
     - {select: {fixture_id: enrich-no-service-tags}, fields: {provider_kind: gke-autopilot}}
     - {select: {fixture_id: enrich-known-key}, tags: ["kube_namespace:enrich-namespace"]}
 ```
+
+::: v-pre
+
+A string value in `select` or `fields`, at any depth, and an entry of `tags`, can hold a [reference](#references),
+such as `container_id:{{ load.container_id }}`. Field names stay literal. `compare` fills in each reference when it
+runs, and Panoramic checks it when it plans the case.
+
+:::
 
 A metrics comparison must have a `metrics` section that sets `min_series`, `series` or both, even if the step also
 declares a known difference or `absent`:
@@ -993,8 +1053,9 @@ shows.
 ::: v-pre
 
 A tag of a `series` criterion can hold a [reference](#references), such as `container_id:{{ load.container_id }}`.
-`compare` fills it in when it runs, and Panoramic checks it when it plans the case. A reference in another field of
-the step is an error. `dsd-origin-detection-matrix-legacy-high-cardinality` checks the tags of the load's container:
+`compare` fills it in when it runs, and Panoramic checks it when it plans the case. A reference in a field other than
+these tags and the strings of `logs.records` is an error. `dsd-origin-detection-matrix-legacy-high-cardinality` checks
+the tags of the load's container:
 
 ```yaml
 - step: compare

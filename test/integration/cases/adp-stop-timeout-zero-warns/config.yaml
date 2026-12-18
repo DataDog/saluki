@@ -1,0 +1,40 @@
+description: "Starts ADP with a zero data_plane.stop_timeout, and asserts that ADP warns at startup about the risk of data loss and still exits 0 when it stops"
+timeout: 180s
+subject_os: [linux]
+
+participants:
+  intake:
+    type: datadog-intake
+  adp:
+    type: agent-adp
+    subject: true
+    connect:
+      intake: intake.api
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-stop-timeout-zero"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_DOGSTATSD_ENABLED: "true"
+      # `ADP_DD_*` variables reach only ADP (see `docker/cont-init.d/99-agent-data-plane.sh`).
+      ADP_DD_DATA_PLANE_STOP_TIMEOUT: "0"
+
+procedure:
+  # ADP uses an explicit zero as written.
+  - {step: config_key_equals, on: adp, view: runtime, key: control.stop_timeout.secs, value: 0, timeout: 60s}
+  - step: log_contains
+    on: adp
+    pattern: "`data_plane.stop_timeout` is 0, so ADP doesn't wait for its components to stop at shutdown."
+    timeout: 60s
+  # s6 sends SIGTERM. The finish script disables the service when ADP exits 0, so s6 doesn't start it again.
+  - step: exec
+    on: adp
+    command: ["/bin/s6-svc", "-d", "/var/run/s6/services/data-plane/"]
+    timeout: 10s
+  # The topology halts its components at once. ADP reports an unclean shutdown, but still exits 0.
+  - step: exits_with
+    on: adp
+    process: adp
+    code: 0
+    timeout: 30s
+  - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 2s}

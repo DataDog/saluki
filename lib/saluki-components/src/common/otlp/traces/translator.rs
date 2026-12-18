@@ -1817,8 +1817,14 @@ mod tests {
 
     /// Returns the container tags of the only trace translated from a resource with `attributes`, sorted.
     fn container_tags(attributes: Vec<KeyValue>) -> Vec<String> {
+        container_tags_with_settings(translator_config(), attributes)
+    }
+
+    /// Returns the container tags of the only trace that `settings` translate from a resource with `attributes`,
+    /// sorted.
+    fn container_tags_with_settings(settings: OtlpTracesSettings, attributes: Vec<KeyValue>) -> Vec<String> {
         let rs = build_resource_spans(attributes, vec![span([1u8; 16], [1u8; 8], vec![])]);
-        let traces = translate(rs);
+        let traces = translate_with_settings(settings, rs);
         assert_eq!(traces.len(), 1);
         let mut tags: Vec<String> = traces[0]
             .payload
@@ -2272,6 +2278,64 @@ mod tests {
         let tags: Vec<_> = tags.into_iter().map(|tag| tag.as_str().to_string()).collect();
         assert!(tags.contains(&"kube_namespace:payments".to_string()), "got {tags:?}");
         assert!(tags.contains(&"pod_name:web-1".to_string()), "got {tags:?}");
+    }
+
+    #[test]
+    fn translate_spans_splits_ecs_cluster_arn_into_container_tags() {
+        const ARN: &str = "arn:aws:ecs:us-east-1:123456789012:cluster/prod";
+        let cluster = |value: &str| string_kv("aws.ecs.cluster.arn", value);
+        let custom_arn = || string_kv("datadog.container.tag.cluster_arn", "custom");
+        let split = vec![format!("cluster_arn:{ARN}"), "ecs_cluster_name:prod".to_string()];
+        // `disable_otlp_container_tags_v2` resolves container tags with the metrics rule, as the Agent does.
+        let legacy_container_tags = |attributes: Vec<KeyValue>| {
+            let settings = OtlpTracesSettings {
+                disable_otlp_container_tags_v2: true,
+                ..translator_config()
+            };
+            container_tags_with_settings(settings, attributes)
+        };
+
+        assert_eq!(container_tags(vec![cluster(ARN)]), split);
+        assert_eq!(legacy_container_tags(vec![cluster(ARN)]), split);
+        assert_eq!(legacy_container_tags(vec![custom_arn(), cluster(ARN)]), split);
+        assert_eq!(legacy_container_tags(vec![cluster(ARN), custom_arn()]), split);
+        // The legacy path keeps the last semantic-convention name and the last ARN, where the default path keeps
+        // the first.
+        assert_eq!(legacy_container_tags(vec![cluster("prod-bare"), cluster(ARN)]), split);
+        assert_eq!(
+            legacy_container_tags(vec![cluster(ARN), cluster("other")]),
+            vec![format!("cluster_arn:{ARN}"), "ecs_cluster_name:other".to_string()]
+        );
+        assert_eq!(container_tags(vec![custom_arn(), cluster(ARN)]), split);
+        assert_eq!(container_tags(vec![cluster(ARN), custom_arn()]), split);
+        assert_eq!(container_tags(vec![cluster("prod")]), vec!["ecs_cluster_name:prod"]);
+        // A pre-mapped `ecs_cluster_name` keeps its value.
+        assert_eq!(
+            container_tags(vec![string_kv("ecs_cluster_name", ARN)]),
+            vec![format!("ecs_cluster_name:{ARN}")]
+        );
+
+        // `cluster_arn` exists only as a container tag, while the semantic-convention attribute stays on spans.
+        let rs = build_resource_spans(vec![cluster(ARN)], vec![span([1u8; 16], [1u8; 8], vec![])]);
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(span_attr(&traces[0], "aws.ecs.cluster.arn").as_deref(), Some(ARN));
+        assert_eq!(span_attr(&traces[0], "cluster_arn"), None);
+        let mut tags = TagSet::default();
+        extract_container_tags_from_attributes_map(&traces[0].attributes, &mut tags);
+        let mut tags: Vec<_> = tags.into_iter().map(|tag| tag.as_str().to_string()).collect();
+        tags.sort();
+        assert_eq!(tags, split);
+
+        // A pre-mapped `cluster_arn` is not a container tag, so it stays on spans.
+        let rs = build_resource_spans(
+            vec![string_kv("cluster_arn", "x")],
+            vec![span([1u8; 16], [1u8; 8], vec![])],
+        );
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 1);
+        assert!(traces[0].payload.resolved_container_tags().is_empty());
+        assert_eq!(span_attr(&traces[0], "cluster_arn").as_deref(), Some("x"));
     }
 
     #[test]
