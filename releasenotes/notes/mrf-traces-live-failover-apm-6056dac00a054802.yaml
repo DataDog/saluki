@@ -1,8 +1,8 @@
 ---
 issues:
   - |
-    In connected mode, ADP sees a change to ``multi_region_failover.failover_apm`` only if it changes the core Agent's
-    value. If the ADP configuration sets ``true`` and the core Agent's configuration leaves the key unset, a Remote
+    In connected mode, ADP sees a ``multi_region_failover.failover_apm`` change only if the core Agent's value changes.
+    If the ADP configuration sets ``true`` and the core Agent's configuration leaves the key unset, a Remote
     Config ``false`` doesn't stop ADP from sending traces and APM stats to the failover region. Also, if only the ADP
     configuration enables multi-region failover, the core Agent doesn't get Remote Config failover decisions, so ADP
     doesn't get them either. Set the ``multi_region_failover.*`` keys in the configuration that the core Agent reads.
