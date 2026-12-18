@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use agent_data_plane_config::domains::traces;
-use agent_data_plane_config::shared::Endpoints;
+use agent_data_plane_config::shared::{Endpoints, DEFAULT_SITE};
 use agent_data_plane_config::SalukiConfiguration;
 use datadog_agent_apm::semantics::SemanticRegistryProvider;
 use datadog_agent_commons::ipc::config::RemoteAgentClientConfiguration;
@@ -17,9 +17,6 @@ use saluki_env::workload::CaptureEntityResolver;
 use saluki_env::WorkloadProvider;
 
 use super::{forwarder_configuration, trace_tag_replacer_configuration};
-
-/// The Datadog site when none is configured.
-const DEFAULT_SITE: &str = "datadoghq.com";
 
 /// Builds the relay inputs with the effective listen host, the tracer container resolver, the API key tracer flares
 /// are sent with, and what `/info` reports.
