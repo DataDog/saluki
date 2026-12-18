@@ -79,8 +79,8 @@ When a test compares a metric against the trace-agent, write the test in `verifi
 ## Keep it current
 
 <!-- review:telemetry-matrix -->
-A change updates `lib/datadog-agent/telemetry/telemetry_matrix.yaml` in the same pull request when it does any of
-these:
+Ensure that `lib/datadog-agent/telemetry/telemetry_matrix.yaml` is updated accordingly when a PR takes any of these
+actions:
 
 - adds, renames, or removes a `datadog.trace_agent.*` metric
 - changes what a `datadog.trace_agent.*` metric measures

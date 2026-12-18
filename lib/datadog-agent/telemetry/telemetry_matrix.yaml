@@ -703,25 +703,28 @@ trace_agent_metrics:
     family: tag_buffer
     description: "Deny list entries that expired"
     applies_to: [otlp, native_traces]
-    status: unknown
+    status: mapped
+    adp_name: "tag_buffer_denylist_expired_total"
     issue: "#3983"
-    notes: "ADP has tag_buffer_* series. Confirm the match in common/datadog/container_tags/buffer.rs."
+    notes: "ADP registers this series in common/datadog/container_tags/telemetry.rs."
 
   - name: "datadog.trace_agent.tag_buffer.denylist.size"
     family: tag_buffer
     description: "Containers on the buffer deny list"
     applies_to: [otlp, native_traces]
-    status: unknown
+    status: mapped
+    adp_name: "tag_buffer_denylist_size"
     issue: "#3983"
-    notes: "ADP has tag_buffer_* series. Confirm the match in common/datadog/container_tags/buffer.rs."
+    notes: "ADP registers this series in common/datadog/container_tags/telemetry.rs."
 
   - name: "datadog.trace_agent.tag_buffer.memory_usage"
     family: tag_buffer
     description: "Memory used by buffered payloads"
     applies_to: [otlp, native_traces]
-    status: unknown
+    status: mapped
+    adp_name: "tag_buffer_memory_usage_bytes"
     issue: "#3983"
-    notes: "ADP has tag_buffer_* series. Confirm the match in common/datadog/container_tags/buffer.rs."
+    notes: "ADP registers this series in common/datadog/container_tags/telemetry.rs."
 
   - name: "datadog.trace_agent.tag_buffer.pending_payloads"
     family: tag_buffer
