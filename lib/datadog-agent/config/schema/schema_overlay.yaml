@@ -3285,31 +3285,49 @@ inventory:
     pipelines: [cross_cutting]
     description: "Enable multi-region failover mode"
     documentation: |
-      ADP supports multi-region failover for metrics. When `multi_region_failover.enabled` and
-      `multi_region_failover.failover_metrics` are both `true`, ADP forwards metrics to the
-      primary Datadog endpoint and to a second MRF endpoint.
+      ADP supports multi-region failover (MRF) for metrics, traces, and APM stats. When MRF is
+      enabled, ADP forwards each signal to the primary Datadog endpoint, and also to an MRF
+      endpoint while the failover setting of that signal is `true`.
 
-      To enable the MRF metrics branch at startup, set `multi_region_failover.enabled` to `true`, and
+      To enable the MRF branches at startup, set `multi_region_failover.enabled` to `true`, and
       configure `multi_region_failover.api_key` and one of `multi_region_failover.site` or
       `multi_region_failover.dd_url`. If MRF is disabled or the MRF endpoint configuration is
-      incomplete, ADP skips the MRF branch and continues forwarding to the primary endpoint. While
-      the MRF branch is enabled, ADP only sends metrics to it while
-      `multi_region_failover.failover_metrics` is `true`.
+      incomplete, ADP skips the MRF branches and continues forwarding to the primary endpoints.
 
       ADP does not fall back to the primary `api_key`, `site`, or `dd_url` for MRF traffic.
-      `multi_region_failover.enabled` and endpoint selection are resolved at startup.
-      `multi_region_failover.failover_metrics`, `multi_region_failover.metric_allowlist`, and
-      `multi_region_failover.api_key` can refresh from live configuration after the MRF branch
-      is enabled.
+      `multi_region_failover.enabled` and endpoint selection are resolved at startup. ADP sends
+      traces and APM stats to the MRF endpoint only if `multi_region_failover.failover_apm` is
+      `true` at startup. `multi_region_failover.failover_metrics`,
+      `multi_region_failover.metric_allowlist`, and `multi_region_failover.api_key` can refresh
+      from live configuration after an MRF branch is enabled. ADP builds an MRF branch only if
+      its API key is set at startup.
 
-      | Config Key                               | Behavior                                                                   | Default |
-      | ---------------------------------------- | -------------------------------------------------------------------------- | ------- |
-      | `multi_region_failover.enabled`          | Enables multi-region failover mode.                                        | `false` |
-      | `multi_region_failover.failover_metrics` | Enables metrics forwarding to the failover region when MRF is enabled.     | `false` |
-      | `multi_region_failover.metric_allowlist` | Exact metric names to forward to MRF. Empty or unset forwards all metrics. | `[]`    |
-      | `multi_region_failover.api_key`          | API key for the failover-region endpoint.                                  | unset   |
-      | `multi_region_failover.site`             | Datadog site for the failover region, used as `https://app.mrf.<site>`.    | unset   |
-      | `multi_region_failover.dd_url`           | Explicit failover intake URL. Takes precedence over `site` when set.       | unset   |
+      | Config Key                               | Behavior                                                                    | Default |
+      | ---------------------------------------- | --------------------------------------------------------------------------- | ------- |
+      | `multi_region_failover.enabled`          | Enables multi-region failover mode.                                         | `false` |
+      | `multi_region_failover.failover_metrics` | Enables metrics forwarding to the failover region when MRF is enabled.      | `false` |
+      | `multi_region_failover.metric_allowlist` | Exact metric names to forward to MRF. Empty or unset forwards all metrics.  | `[]`    |
+      | `multi_region_failover.failover_apm`     | Enables trace and APM stats forwarding to the failover region at startup.   | `false` |
+      | `multi_region_failover.api_key`          | API key for the failover-region endpoints.                                  | unset   |
+      | `multi_region_failover.site`             | Datadog site for the failover region. See the URLs below.                   | unset   |
+      | `multi_region_failover.dd_url`           | Explicit failover intake URL for all signals. Takes precedence over `site`. | unset   |
+
+      With only `multi_region_failover.site`, ADP sends metrics to `https://app.mrf.<site>`, and
+      traces and APM stats to `https://trace.agent.mrf.<site>`. ADP sends traces and APM stats to
+      `multi_region_failover.dd_url` as provided, as the trace-agent does.
+
+  multi_region_failover.failover_apm:
+    support: partial
+    pipelines: [traces]
+    description: "Enable APM forwarding to failover region"
+    issue: "#2430"
+    documentation: |-
+      When `multi_region_failover.enabled` and `multi_region_failover.failover_apm` are both `true`,
+      ADP sends traces and APM stats to the primary trace intake and to the failover region. See
+      `multi_region_failover.enabled` for the endpoint and API key that the failover region needs.
+
+      Support is partial because ADP reads this key only at startup. The trace-agent also follows
+      Remote Config failover decisions on a running process. To change the value in ADP, restart ADP.
 
   multi_region_failover.failover_logs:
     support: none
@@ -5995,7 +6013,6 @@ excluded:
   metric_lookback.enabled_checks: "2026-09-08 ADP does not currently support checks."
   metric_tag_filterlist_adp_only: "2026-11-05: Gate controlling whether the core Agent applies `metric_tag_filterlist` only when ADP is enabled; ADP always applies the filter."
   metrics_port: "ignored in initial audit 2026-04-23"
-  multi_region_failover.failover_apm: "ignored in initial audit 2026-04-23"
   multi_region_failover.remote_configuration.clients.cache_bypass_limit: "ignored in initial audit 2026-04-23"
   multi_region_failover.remote_configuration.clients.ttl_seconds: "ignored in initial audit 2026-04-23"
   multi_region_failover.remote_configuration.config_root: "ignored in initial audit 2026-04-23"

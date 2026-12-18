@@ -288,6 +288,20 @@ pub(crate) fn resolve_additional_endpoints(
     Ok(resolved)
 }
 
+/// How a configured endpoint URL becomes the URL that requests go to.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) enum EndpointResolution {
+    /// Treats the URL as a possible Datadog intake.
+    ///
+    /// An official Datadog application host gets the data plane version prefix. A request for logs or traces goes to
+    /// the intake host that a version-prefixed host implies, without the base path of the URL.
+    #[default]
+    Datadog,
+
+    /// Sends every request to the URL as provided, with its base path.
+    Exact,
+}
+
 /// A single destination that replaces every configured Datadog intake endpoint.
 ///
 /// Multi-Region Failover and the Cluster Agent each send to one destination that the operator did
@@ -304,6 +318,9 @@ pub(crate) struct SingleDestination {
 
     /// Whether the destination accepts V3 series payloads.
     pub(crate) accepts_v3_series: bool,
+
+    /// How the URL becomes the URL that requests go to.
+    pub(crate) resolution: EndpointResolution,
 }
 
 /// Endpoint configuration for sending payloads to the Datadog platform.
@@ -322,6 +339,9 @@ pub struct EndpointConfiguration {
 
     /// Whether payloads skip the primary endpoint and go only to the additional endpoints.
     skip_primary: bool,
+
+    /// How the primary endpoint becomes the URL that requests go to.
+    primary_resolution: EndpointResolution,
 }
 
 impl EndpointConfiguration {
@@ -335,6 +355,7 @@ impl EndpointConfiguration {
             primary_endpoint,
             additional_endpoints,
             skip_primary: false,
+            primary_resolution: EndpointResolution::Datadog,
         }
     }
 
@@ -360,6 +381,7 @@ impl EndpointConfiguration {
             primary_endpoint: destination.url.clone(),
             additional_endpoints: HashMap::new(),
             skip_primary: false,
+            primary_resolution: destination.resolution,
         }
     }
 
@@ -370,7 +392,7 @@ impl EndpointConfiguration {
     /// If the primary endpoint isn't a valid URL, or a valid URL couldn't be constructed after applying the
     /// necessary normalization / modifications to the endpoint, an error will be returned.
     pub(crate) fn build_primary_endpoint(&self) -> Result<ResolvedEndpoint, GenericError> {
-        ResolvedEndpoint::from_raw_endpoint(&self.primary_endpoint, &self.api_key)
+        ResolvedEndpoint::resolve(&self.primary_endpoint, &self.api_key, self.primary_resolution)
             .error_context("Failed parsing/resolving the primary destination endpoint.")
     }
 
@@ -491,9 +513,25 @@ impl ResolvedEndpoint {
     ///
     /// Returns an error if the endpoint URL is invalid or the API key cannot be used as an HTTP header value.
     pub(crate) fn from_raw_endpoint(raw_endpoint: &str, api_key: &str) -> Result<Self, EndpointError> {
-        let endpoint = parse_and_normalize_endpoint(raw_endpoint)?;
-        let logs_authority = compute_logs_authority(&endpoint);
-        let traces_authority = compute_traces_authority(&endpoint);
+        Self::resolve(raw_endpoint, api_key, EndpointResolution::Datadog)
+    }
+
+    /// Creates a new `ResolvedEndpoint` instance from the given endpoint and API key, resolving the endpoint as
+    /// `resolution` says.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the endpoint URL is invalid or the API key cannot be used as an HTTP header value.
+    fn resolve(raw_endpoint: &str, api_key: &str, resolution: EndpointResolution) -> Result<Self, EndpointError> {
+        let (endpoint, logs_authority, traces_authority) = match resolution {
+            EndpointResolution::Datadog => {
+                let endpoint = parse_and_normalize_endpoint(raw_endpoint)?;
+                let logs_authority = compute_logs_authority(&endpoint);
+                let traces_authority = compute_traces_authority(&endpoint);
+                (endpoint, logs_authority, traces_authority)
+            }
+            EndpointResolution::Exact => (parse_endpoint(raw_endpoint)?, None, None),
+        };
         Ok(Self {
             endpoint,
             configured_endpoint: raw_endpoint.to_string(),
@@ -574,13 +612,14 @@ pub(crate) fn endpoint_with_default_scheme(raw_endpoint: &str) -> String {
     }
 }
 
-fn parse_and_normalize_endpoint(raw_endpoint: &str) -> Result<Url, EndpointError> {
-    // Start out by parsing the given domain/endpoint, which means ensuring first that it has a scheme.
-    //
-    // If no scheme is present, we assume HTTPS.
+/// Parses `raw_endpoint` as a URL. If no scheme is present, we assume HTTPS.
+fn parse_endpoint(raw_endpoint: &str) -> Result<Url, EndpointError> {
     let raw_endpoint = endpoint_with_default_scheme(raw_endpoint);
+    Url::parse(&raw_endpoint).context(Parse { endpoint: raw_endpoint })
+}
 
-    let endpoint = Url::parse(&raw_endpoint).context(Parse { endpoint: raw_endpoint })?;
+fn parse_and_normalize_endpoint(raw_endpoint: &str) -> Result<Url, EndpointError> {
+    let endpoint = parse_endpoint(raw_endpoint)?;
 
     // With our valid endpoint URL, we'll optionally prefix it with a subdomain that represents the data plane version,
     // which differentiates the traffic between different versions of the data plane application.
@@ -945,6 +984,7 @@ mod tests {
             url: "https://cluster-agent.example.com:5005".to_string(),
             api_key: "secret-token".to_string(),
             accepts_v3_series: false,
+            resolution: EndpointResolution::Datadog,
         };
         let config = EndpointConfiguration::for_single_destination(&destination);
 

@@ -1,8 +1,7 @@
 description: >-
-  With multi-region failover on for metrics and for APM, the Agent sends the traces and the APM statistics that it
-  builds from OTLP to the failover region, as well as to the main intake. ADP does not yet: it sends them to the main
-  intake alone, and sends only the metrics to the failover region. The Agent side shows that the case turns the
-  failover on, so the missing delivery of ADP is not a fault of the case.
+  With multi-region failover on for metrics and for APM, ADP and the Agent send the metrics, and the traces and the
+  APM statistics that they build from OTLP, to the main intake and to the failover region. The failover region gets
+  each signal with the failover key.
 timeout: 5m
 subject_os: [linux]
 
@@ -75,8 +74,7 @@ procedure:
   # count.
   - parallel:
       # The Agent sends each signal to the main intake with the main key, and to the failover intake with the failover
-      # key. The core Agent sends the metrics, and its trace-agent sends the traces and the statistics. These steps show
-      # that the case turns the failover on for APM.
+      # key. The core Agent sends the metrics, and its trace-agent sends the traces and the statistics.
       - step: intake_from
         on: intake-agent-main
         telemetry: metrics
@@ -123,8 +121,7 @@ procedure:
         path: /api/v0.2/stats
         api_keys: ["44444444444444444444444444444444"]
         timeout: 2m
-      # ADP sends each signal to the main intake with the main key, and the metrics to the failover intake with the
-      # failover key. The metrics at the failover intake show that the failover intake is reachable from ADP.
+      # ADP sends each signal to the main intake with the main key, and to the failover intake with the failover key.
       - step: intake_from
         on: intake-adp-main
         telemetry: metrics
@@ -155,30 +152,22 @@ procedure:
         sender: adp
         api_keys: {"44444444444444444444444444444444": 3}
         timeout: 2m
-  # ADP does not fail over APM data: its failover covers metrics only and ignores `multi_region_failover.failover_apm`.
-  # The failover intake of ADP gets the metrics above, and no traces and no statistics, although the trace-agent of the
-  # Agent sends both there. This is DataDog/saluki#2429. When ADP fails over APM data, these two steps fail. Then
-  # replace them with the steps that the Agent side has for `intake-agent-mrf`.
-  #
-  # The settle of 30s stays above the slowest flush of ADP. The APM statistics leave on a tick of 10s after a bucket of
-  # 10s has closed, so they can take 20s to arrive, and the encoder adds up to 2s.
-  - parallel:
-      # DataDog/saluki#2429: ADP sends no spans to the failover region.
       - step: intake_from
         on: intake-adp-mrf
         telemetry: spans
         select: {service: otlp-routing-endpoints-mrf-adp-http}
-        count: 0
-        settle: 30s
-        timeout: 1m
-      # DataDog/saluki#2429: ADP sends no APM statistics to the failover region.
+        sender: adp
+        path: /api/v0.2/traces
+        api_keys: {"44444444444444444444444444444444": 3}
+        timeout: 2m
       - step: intake_from
         on: intake-adp-mrf
         telemetry: trace_stats
         select: {service: otlp-routing-endpoints-mrf-adp-http}
-        count: 0
-        settle: 30s
-        timeout: 1m
+        sender: adp
+        path: /api/v0.2/stats
+        api_keys: ["44444444444444444444444444444444"]
+        timeout: 2m
   - parallel:
       - {step: process_stable_for, on: adp, duration: 10s}
       - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
