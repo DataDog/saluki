@@ -380,11 +380,12 @@ mod tests {
         let system = system_with(json!({
             "min_tls_version": "tlsv1.3",
             "dogstatsd_telemetry_enabled_listener_id": true,
-            "heroku_dyno": true,
+            "otlp_config": { "receiver": { "protocols": { "http": { "tls": { "min_version": "1.3" } } } } },
         }));
 
-        let (result, events) =
-            super::log_capture::capture(|| system.check_compatibility(&pipelines(&[Pipeline::DogStatsD])));
+        let (result, events) = super::log_capture::capture(|| {
+            system.check_compatibility(&pipelines(&[Pipeline::DogStatsD, Pipeline::Otlp]))
+        });
         result.expect_err("the high-severity key stops ADP");
 
         let mut findings: Vec<_> = events
@@ -399,7 +400,7 @@ mod tests {
                 (
                     tracing::Level::ERROR,
                     "agent_data_plane_config_system::compatibility",
-                    "heroku_dyno"
+                    "otlp_config.receiver.protocols.http.tls.min_version"
                 ),
                 (
                     tracing::Level::WARN,
