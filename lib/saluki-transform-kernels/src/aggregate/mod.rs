@@ -7,12 +7,14 @@
 use std::{num::NonZeroU64, ops::Range, sync::Arc, time::Duration};
 
 use ddsketch::DDSketch;
-use saluki_core::data_model::event::metric::{
-    context::Context, Metric, MetricMetadata, MetricValues, ScalarPoints, SketchPoints,
+use saluki_core::data_model::{
+    event::metric::{context::Context, Metric, MetricMetadata, MetricValues, ScalarPoints, SketchPoints},
+    tags::SharedTagSet,
 };
 use stringtheory::MetaString;
 use tracing::{debug, trace};
 
+use crate::filterlist::PostAggregateFilterKernel;
 use crate::histogram::{HistogramConfiguration, HistogramStatistic};
 
 mod storage;
@@ -216,24 +218,87 @@ impl AggregateCore<()> {
     /// Flushes all closed buckets (or open buckets when `flush_open_buckets` is `true`), invoking `on_closed` on each
     /// pre-expansion closed `MetricValues` and `on_metric` for every emitted metric.
     pub fn flush_into_with_closed(
-        &mut self, current_time: u64, flush_open_buckets: bool, mut on_closed: impl FnMut(&MetricValues),
+        &mut self, current_time: u64, flush_open_buckets: bool, on_closed: impl FnMut(&MetricValues),
         mut on_metric: impl FnMut(Metric),
+    ) {
+        self.flush_into_fused(
+            current_time,
+            flush_open_buckets,
+            None,
+            false,
+            None,
+            on_closed,
+            || {},
+            |metric, _| on_metric(metric),
+        );
+    }
+
+    /// Flushes all closed buckets (or open buckets when `flush_open_buckets` is `true`), invoking `on_closed` on each
+    /// pre-expansion closed `MetricValues`, `on_post_filtered` on each metric dropped by `post_filter`, and
+    /// `on_metric(metric, histogram_host_tags_applied)` for every emitted metric.
+    #[allow(clippy::too_many_arguments)]
+    pub fn flush_into_fused(
+        &mut self, current_time: u64, flush_open_buckets: bool, post_filter: Option<&PostAggregateFilterKernel>,
+        filter_all_scalars: bool, histogram_host_tags: Option<(&SharedTagSet, &[u64])>,
+        mut on_closed: impl FnMut(&MetricValues), mut on_post_filtered: impl FnMut(),
+        mut on_metric: impl FnMut(Metric, bool),
     ) {
         let mut cursor = self.begin_flush(current_time, flush_open_buckets);
         while let Some(slot) = cursor.next_slot() {
             if let Some(metric) = self.close_slot(&mut cursor, slot, &mut on_closed, |_, _, _| {}).1 {
                 let (context, values, metadata) = metric.into_parts();
-                expand_flushed_metric(
+                expand_flushed_metric_filtered(
                     context,
                     values,
                     metadata,
                     self.bucket_width_secs,
                     &self.hist_config,
+                    post_filter,
+                    filter_all_scalars,
+                    histogram_host_tags,
+                    &mut on_post_filtered,
                     &mut on_metric,
                 );
             }
         }
         self.finish_flush(cursor);
+    }
+
+    /// Flushes up to `max_rows` retained contexts from `cursor`, invoking `on_closed` on each pre-expansion closed
+    /// `MetricValues`, `on_post_filtered` on each metric dropped by `post_filter`, and `on_metric` for every emitted
+    /// metric.
+    ///
+    /// Returns `true` when unvisited rows remain in `cursor`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn flush_chunk_fused(
+        &mut self, cursor: &mut FlushCursor, max_rows: usize, post_filter: Option<&PostAggregateFilterKernel>,
+        filter_all_scalars: bool, histogram_host_tags: Option<(&SharedTagSet, &[u64])>,
+        mut on_closed: impl FnMut(&MetricValues), mut on_post_filtered: impl FnMut(),
+        mut on_metric: impl FnMut(Metric, bool),
+    ) -> bool {
+        debug_assert!(self.flush_active);
+        let limit = max_rows.max(1);
+        for _ in 0..limit {
+            let Some(slot) = cursor.next_slot() else {
+                return false;
+            };
+            if let Some(metric) = self.close_slot(cursor, slot, &mut on_closed, |_, _, _| {}).1 {
+                let (context, values, metadata) = metric.into_parts();
+                expand_flushed_metric_filtered(
+                    context,
+                    values,
+                    metadata,
+                    self.bucket_width_secs,
+                    &self.hist_config,
+                    post_filter,
+                    filter_all_scalars,
+                    histogram_host_tags,
+                    &mut on_post_filtered,
+                    &mut on_metric,
+                );
+            }
+        }
+        !cursor.is_done()
     }
 }
 
@@ -731,15 +796,41 @@ impl<M> AggregateCore<M> {
 
 /// Transforms closed bucket values for emission (expanding histograms and converting counters to rates).
 pub fn expand_flushed_metric(
-    context: Context, mut values: MetricValues, metadata: MetricMetadata, bucket_width_secs: NonZeroU64,
+    context: Context, values: MetricValues, metadata: MetricMetadata, bucket_width_secs: NonZeroU64,
     hist_config: &HistogramConfiguration, mut emit: impl FnMut(Metric),
+) {
+    expand_flushed_metric_filtered(
+        context,
+        values,
+        metadata,
+        bucket_width_secs,
+        hist_config,
+        None,
+        false,
+        None,
+        || {},
+        |metric, _| emit(metric),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expand_flushed_metric_filtered(
+    context: Context, mut values: MetricValues, metadata: MetricMetadata, bucket_width_secs: NonZeroU64,
+    hist_config: &HistogramConfiguration, post_filter: Option<&PostAggregateFilterKernel>, filter_all_scalars: bool,
+    histogram_host_tags: Option<(&SharedTagSet, &[u64])>, mut on_post_filtered: impl FnMut(),
+    mut emit: impl FnMut(Metric, bool),
 ) {
     let bucket_width = Duration::from_secs(bucket_width_secs.get());
 
     match values {
         MetricValues::Histogram(ref mut points) => {
+            let (host_tags, host_hashes) = match histogram_host_tags {
+                Some((tags, hashes)) if !tags.is_empty() => (Some(tags), hashes),
+                _ => (None, &[][..]),
+            };
+            let host_applied = host_tags.is_some();
             // Compute the order-oblivious tag hashes ONCE for all expanded statistics (and optional distribution copy).
-            let (tags_hash, origin_hash) = context.precompute_tag_hashes(&[]);
+            let (tags_hash, origin_hash) = context.precompute_tag_hashes(host_hashes);
 
             if hist_config.copy_to_distribution() {
                 let sketch_points = points
@@ -762,19 +853,20 @@ pub fn expand_flushed_metric(
                         stack_buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
                         stack_buf[prefix.len()..total_len].copy_from_slice(name.as_bytes());
                         let full = simdutf8::basic::from_utf8(&stack_buf[..total_len]).expect("valid UTF-8");
-                        context.with_name_and_precomputed_hashes(full, None, tags_hash, origin_hash)
+                        context.with_name_and_precomputed_hashes(full, host_tags, tags_hash, origin_hash)
                     } else {
                         let full = format!("{prefix}{name}");
-                        context.with_name_and_precomputed_hashes(&full, None, tags_hash, origin_hash)
+                        context.with_name_and_precomputed_hashes(&full, host_tags, tags_hash, origin_hash)
                     }
+                } else if host_applied {
+                    context.with_name_and_precomputed_hashes(context.name(), host_tags, tags_hash, origin_hash)
                 } else {
                     context.clone()
                 };
-                emit(Metric::from_parts(
-                    metric_context,
-                    distribution_values,
-                    metadata.clone(),
-                ));
+                emit(
+                    Metric::from_parts(metric_context, distribution_values, metadata.clone()),
+                    host_applied,
+                );
             }
 
             let base_name = context.name();
@@ -800,6 +892,12 @@ pub fn expand_flushed_metric(
                         heap_name = format!("{base_name}.{suffix}");
                         heap_name.as_str()
                     };
+                    if let Some(pf) = post_filter {
+                        if pf.should_filter_scalar_name(full) {
+                            on_post_filtered();
+                            continue;
+                        }
+                    }
 
                     let val = statistic.value_from_histogram(&summary);
                     let new_points = [(ts, val)].into_iter().collect::<ScalarPoints>();
@@ -813,8 +911,8 @@ pub fn expand_flushed_metric(
                     } else {
                         metadata.clone()
                     };
-                    let new_context = context.with_name_and_precomputed_hashes(full, None, tags_hash, origin_hash);
-                    emit(Metric::from_parts(new_context, new_values, new_metadata));
+                    let new_context = context.with_name_and_precomputed_hashes(full, host_tags, tags_hash, origin_hash);
+                    emit(Metric::from_parts(new_context, new_values, new_metadata), host_applied);
                 }
             } else {
                 let mut sorted_points = Vec::with_capacity(points.len());
@@ -833,6 +931,12 @@ pub fn expand_flushed_metric(
                         heap_name = format!("{base_name}.{suffix}");
                         heap_name.as_str()
                     };
+                    if let Some(pf) = post_filter {
+                        if pf.should_filter_scalar_name(full) {
+                            on_post_filtered();
+                            continue;
+                        }
+                    }
 
                     let new_points = sorted_points
                         .iter()
@@ -852,14 +956,23 @@ pub fn expand_flushed_metric(
                         metadata.clone()
                     };
 
-                    let new_context = context.with_name_and_precomputed_hashes(full, None, tags_hash, origin_hash);
-                    emit(Metric::from_parts(new_context, new_values, new_metadata));
+                    let new_context = context.with_name_and_precomputed_hashes(full, host_tags, tags_hash, origin_hash);
+                    emit(Metric::from_parts(new_context, new_values, new_metadata), host_applied);
                 }
             }
         }
         values => {
             let adjusted_values = counter_values_to_rate(values, bucket_width_secs);
-            emit(Metric::from_parts(context, adjusted_values, metadata));
+            let metric = Metric::from_parts(context, adjusted_values, metadata);
+            if filter_all_scalars {
+                if let Some(pf) = post_filter {
+                    if !pf.should_keep(&metric) {
+                        on_post_filtered();
+                        return;
+                    }
+                }
+            }
+            emit(metric, false);
         }
     }
 }
