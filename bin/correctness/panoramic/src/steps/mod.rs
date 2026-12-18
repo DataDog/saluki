@@ -27,6 +27,7 @@ mod log;
 mod port_listening;
 mod process_stable_for;
 mod send;
+mod send_otlp_logs;
 mod workload_has;
 
 /// How often a step that waits for something looks again.
@@ -58,6 +59,7 @@ pub(crate) fn register(registry: &mut Registry) {
     registry.add_step(Box::new(port_listening::PortListeningFactory));
     registry.add_step(Box::new(process_stable_for::ProcessStableForFactory));
     registry.add_step(Box::new(send::SendFactory));
+    registry.add_step(Box::new(send_otlp_logs::SendOtlpLogsFactory));
     registry.add_step(Box::new(workload_has::WorkloadHasFactory));
 }
 
