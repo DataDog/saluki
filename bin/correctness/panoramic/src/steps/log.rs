@@ -278,8 +278,8 @@ impl<'a> Output<'a> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::scripted::{observation, run, Scripted};
     use super::*;
+    use crate::core::scripted::{observation, run, Scripted};
 
     #[tokio::test(start_paused = true)]
     async fn log_contains_fails_without_the_line_and_errors_for_a_process_it_cannot_read() {

@@ -109,8 +109,8 @@ impl Step for ProcessStableFor {
 
 #[cfg(test)]
 mod tests {
-    use super::super::scripted::{observation, run, Scripted};
     use super::*;
+    use crate::core::scripted::{observation, run, Scripted};
 
     #[tokio::test(start_paused = true)]
     async fn an_exit_fails_and_an_undetermined_exit_errors() {

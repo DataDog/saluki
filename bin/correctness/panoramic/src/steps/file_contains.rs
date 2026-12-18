@@ -105,8 +105,8 @@ impl Step for FileContains {
 
 #[cfg(test)]
 mod tests {
-    use super::super::scripted::{observation, run, Scripted};
     use super::*;
+    use crate::core::scripted::{observation, run, Scripted};
 
     #[tokio::test(start_paused = true)]
     async fn a_file_without_the_text_fails_and_a_read_that_fails_errors() {

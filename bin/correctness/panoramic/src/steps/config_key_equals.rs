@@ -132,8 +132,8 @@ impl Step for ConfigKeyEquals {
 
 #[cfg(test)]
 mod tests {
-    use super::super::scripted::{observation, run, Scripted, CONFIG_FILE};
     use super::*;
+    use crate::core::scripted::{observation, run, Scripted, CONFIG_FILE};
 
     #[tokio::test(start_paused = true)]
     async fn a_key_that_differs_fails_with_the_last_value() {

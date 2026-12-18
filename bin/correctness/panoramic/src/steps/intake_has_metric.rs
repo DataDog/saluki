@@ -327,8 +327,8 @@ mod tests {
 
     use serde_json::json;
 
-    use super::super::scripted::{observation, run, Scripted, DUMP_FILE};
     use super::*;
+    use crate::core::scripted::{observation, run, Scripted, DUMP_FILE};
     use crate::steps::intake::fixtures::{count, gauge, sketch};
 
     const FIELDS: &str = "{on: app, name: app.count, metric_type: count, value: 3, timeout: 2s}";

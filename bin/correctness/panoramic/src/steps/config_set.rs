@@ -124,8 +124,8 @@ impl Step for ConfigSet {
 
 #[cfg(test)]
 mod tests {
-    use super::super::scripted::{observation, run, Scripted};
     use super::*;
+    use crate::core::scripted::{observation, run, Scripted};
 
     #[tokio::test(start_paused = true)]
     async fn an_agent_that_never_sets_the_key_fails_at_the_deadline() {

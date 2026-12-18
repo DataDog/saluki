@@ -363,8 +363,8 @@ mod tests {
     use serde_json::json;
 
     use super::super::intake::fixtures::{count, gauge, metric_json};
-    use super::super::scripted::{observation, run_with_peer, Scripted, DUMP_FILE};
     use super::*;
+    use crate::core::scripted::{observation, run_with_peer, Scripted, DUMP_FILE};
     use crate::core::step::StepFields;
 
     const FIELDS: &str = "{telemetry: metrics, comparison: app, baseline: peer, metrics: {min_series: 1}}";

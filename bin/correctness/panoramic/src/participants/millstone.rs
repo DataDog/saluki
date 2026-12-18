@@ -13,8 +13,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-pub(crate) use self::release::Release;
-use self::release::{SENDER_PROCESSES, START_FILE};
+use self::release::{Release, SENDER_PROCESSES, START_FILE};
 use super::tools;
 use crate::core::participant::{Enclosure, Os, ParticipantType, SpecContext, LINUX_CONTAINER_OR_POD};
 use crate::core::spec::{

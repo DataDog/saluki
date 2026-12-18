@@ -36,9 +36,9 @@ const CREATE_SLACK: Duration = Duration::from_secs(5);
 /// The operation of a `millstone` participant with `start: on_release`: it releases the processes `senders`, which each
 /// wait for `start_file`.
 #[derive(Debug)]
-pub(crate) struct Release {
-    pub(crate) senders: &'static [&'static str],
-    pub(crate) start_file: &'static str,
+pub(super) struct Release {
+    pub(super) senders: &'static [&'static str],
+    pub(super) start_file: &'static str,
 }
 
 #[async_trait]
@@ -126,4 +126,102 @@ async fn states(on: &Handle<'_>, senders: &[&str]) -> String {
         format!("'{}' {}", sender, state)
     });
     futures::future::join_all(states).await.join(", ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::scripted::{observation, run_operation, Scripted};
+
+    /// The file the release creates, once the scripted participant's processes `main` and `job` say that they wait.
+    const START: &str = "/scripted/start";
+
+    static RELEASE: Release = Release {
+        senders: &["main", "job"],
+        start_file: START,
+    };
+
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    /// The line a sender writes before it waits for the start file.
+    fn waiting() -> String {
+        format!("INFO millstone::driver: Waiting for start file '{}' to exist.", START)
+    }
+
+    fn creates() -> Scripted {
+        Scripted {
+            exit: Some((0, "")),
+            ..Scripted::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_release_creates_the_file_once_every_sender_waits() {
+        let observation = observation();
+        observation.line("main", waiting());
+        observation.line("job", waiting());
+        let app = creates();
+        run_operation(&RELEASE, &app, &observation, LIMIT).await.unwrap();
+        // One command creates the file, and only if nothing is there yet.
+        let ran = app.ran.lock().unwrap();
+        assert_eq!(ran.len(), 1, "{:?}", ran);
+        assert_eq!(ran[0][..3], ["sh", "-c", "set -C && : >\"$1\""], "{:?}", ran);
+        assert_eq!(ran[0][3..], ["sh", START], "{:?}", ran);
+    }
+
+    #[tokio::test]
+    async fn a_release_fails_when_a_sender_does_not_wait() {
+        // `job` sends at once, as a millstone that ignores the start file would.
+        let observation = observation();
+        observation.line("main", waiting());
+        observation.line("job", "INFO millstone::driver: Sent 1000 payloads.".to_string());
+        let app = creates();
+        let error = run_operation(&RELEASE, &app, &observation, Duration::from_secs(1))
+            .await
+            .unwrap_err();
+        let HandleError::Software(message) = error else {
+            panic!("expected a software error, got {:?}", error);
+        };
+        assert!(message.contains("not every sender waits"), "{}", message);
+        assert!(message.contains("'job'"), "{}", message);
+        assert!(!message.contains("'main'"), "{}", message);
+        assert!(app.ran.lock().unwrap().is_empty(), "the release created the file");
+    }
+
+    #[tokio::test]
+    async fn a_release_fails_when_a_sender_exited_after_it_said_that_it_waits() {
+        let observation = observation();
+        observation.line("main", waiting());
+        observation.line("job", waiting());
+        // `main` is observed through the container, which has exited.
+        observation.exited(Ok(1));
+        let app = creates();
+        let error = run_operation(&RELEASE, &app, &observation, LIMIT).await.unwrap_err();
+        let HandleError::Software(message) = error else {
+            panic!("expected a software error, got {:?}", error);
+        };
+        assert!(message.contains("not every sender still waits"), "{}", message);
+        assert!(message.contains("'main' exited with code 1"), "{}", message);
+        assert!(app.ran.lock().unwrap().is_empty(), "the release created the file");
+    }
+
+    #[tokio::test]
+    async fn a_release_fails_when_the_start_file_exists_already() {
+        let observation = observation();
+        observation.line("main", waiting());
+        observation.line("job", waiting());
+        // The shell refuses to replace a file that is there already.
+        let refused = Scripted {
+            exit: Some((2, "sh: 1: cannot create /scripted/start: File exists")),
+            ..Scripted::default()
+        };
+        let error = run_operation(&RELEASE, &refused, &observation, LIMIT)
+            .await
+            .unwrap_err();
+        let HandleError::Software(message) = error else {
+            panic!("expected a software error, got {:?}", error);
+        };
+        assert!(message.contains("exists already"), "{}", message);
+        assert!(message.contains("File exists"), "{}", message);
+    }
 }
