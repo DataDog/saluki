@@ -163,7 +163,10 @@ pub enum Argument {
 /// The type parameter `F` is the [`EvalContextFamily`] that determines the concrete context type.
 /// The lifetime on `F::Context<'a>` is introduced per method call, so `PathAccessor<F>` itself
 /// carries no lifetime and can be stored in `Arc<dyn PathAccessor<F>>`.
-pub trait PathAccessor<F: EvalContextFamily>: fmt::Debug + Send + Sync {
+pub trait PathAccessor<F>: fmt::Debug + Send + Sync
+where
+    F: EvalContextFamily,
+{
     /// Get the value at this path.
     ///
     /// `fields` contains the structured path segments with per-field index keys.
@@ -260,7 +263,10 @@ pub type EnumMap = HashMap<String, i64>;
 /// let result = parser.execute(&mut ctx)?;
 /// ```
 /// <!-- vale on -->
-pub trait OttlParser<F: EvalContextFamily> {
+pub trait OttlParser<F>
+where
+    F: EvalContextFamily,
+{
     /// Checks if the parser encountered any errors during creation.
     ///
     /// Call this method after creating a parser to verify that the OTTL expression

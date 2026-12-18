@@ -207,7 +207,7 @@ impl TransformBuilder for TraceSamplerConfiguration {
 
     async fn build(&self, _context: BuildContext) -> Result<Box<dyn Transform + Send>, GenericError> {
         if !self.analyzed_rate_by_service.is_empty() {
-            warn!("analyzed_rate_by_service is deprecated, please use analyzed_spans instead");
+            warn!("The `analyzed_rate_by_service` setting is deprecated. Use `analyzed_spans` instead.");
         }
         Ok(Box::new(self.build_sampler()))
     }

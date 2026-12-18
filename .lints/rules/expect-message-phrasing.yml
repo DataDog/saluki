@@ -1,0 +1,21 @@
+id: expect-message-phrasing
+language: Rust
+severity: error
+message: "Write an `expect` message as what the code expects, not as the failure."
+note: |
+  Write `expect("SIGTERM handler should install")`, not `expect("failed to install SIGTERM handler")`.
+ignores: ["lib/prost/**", "lib/byteorder/**", "**/build.rs", "**/build/**"]
+rule:
+  kind: call_expression
+  all:
+    - has:
+        field: function
+        kind: field_expression
+        has:
+          field: field
+          regex: '^expect$'
+    - has:
+        field: arguments
+        has:
+          kind: string_literal
+          regex: '(?i)^"(could not|couldn.t|failed|unable|cannot|can.t)'

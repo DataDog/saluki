@@ -65,7 +65,7 @@ pub async fn wait_for_shutdown_signal() {
     {
         use tokio::signal::unix::{signal, SignalKind};
 
-        let mut sigterm = signal(SignalKind::terminate()).expect("failed to install SIGTERM handler");
+        let mut sigterm = signal(SignalKind::terminate()).expect("SIGTERM handler should install");
 
         tokio::select! {
             _ = tokio::signal::ctrl_c() => info!("Received SIGINT, shutting down..."),
@@ -75,7 +75,7 @@ pub async fn wait_for_shutdown_signal() {
 
     #[cfg(windows)]
     {
-        let mut ctrl_break = tokio::signal::windows::ctrl_break().expect("failed to install CTRL_BREAK handler");
+        let mut ctrl_break = tokio::signal::windows::ctrl_break().expect("CTRL_BREAK handler should install");
 
         tokio::select! {
             _ = tokio::signal::ctrl_c() => info!("Received CTRL_C, shutting down..."),

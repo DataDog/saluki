@@ -18,7 +18,10 @@ use crate::{collections::PrehashedHashSet, hash::hash_single_fast};
 /// collision detected. Consistent with other code in this repository that deals with things like metric tags, we use a
 /// high-quality hash function and make a calculated bet that collisions are _extremely_ unlikely.
 #[derive(Debug)]
-pub struct ReusableDeduplicator<T: ?Sized> {
+pub struct ReusableDeduplicator<T>
+where
+    T: ?Sized,
+{
     seen: PrehashedHashSet<u64>,
     _item: PhantomData<T>,
 }

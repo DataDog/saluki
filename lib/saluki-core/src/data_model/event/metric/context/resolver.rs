@@ -324,7 +324,7 @@ impl ContextResolverBuilder {
             // NOTE: We should switch to using a size-based weighter so that we can do more firm bounding of what we
             // cache. The context cache limit counts contexts, not bytes.
             let context_cache = self.caching_enabled.then(|| {
-                ContextCache::new(
+                ContextCache::spawn(
                     format!("{}/contexts", self.name),
                     cached_context_limit,
                     self.idle_context_expiration,

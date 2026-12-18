@@ -8,7 +8,9 @@ pub fn serialize_proto_enum<E: Enum, S: Serializer>(e: &EnumOrUnknown<E>, s: S) 
 }
 
 pub fn deserialize_proto_enum<'de, E: Enum, D: Deserializer<'de>>(d: D) -> Result<EnumOrUnknown<E>, D::Error> {
-    struct DeserializeEnumVisitor<E: Enum>(PhantomData<E>);
+    struct DeserializeEnumVisitor<E>(PhantomData<E>)
+    where
+        E: Enum;
 
     impl<'de, E: Enum> serde::de::Visitor<'de> for DeserializeEnumVisitor<E> {
         type Value = EnumOrUnknown<E>;

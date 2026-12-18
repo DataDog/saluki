@@ -65,7 +65,7 @@ pub async fn handle_v02_stats(State(state): State<TracesState>, head: RequestHea
     let payload = match rmp_serde::from_slice::<StatsPayload>(&body[..]) {
         Ok(payload) => payload,
         Err(e) => {
-            error!(error = ?e, "Failed to parse stats payload.");
+            error!(error = %e, "Failed to parse stats payload.");
             return StatusCode::BAD_REQUEST;
         }
     };

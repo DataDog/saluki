@@ -80,10 +80,9 @@ pub(crate) struct DogStatsdConfig {
     dogstatsd_origin_detection_client: bool,
     /// Let clients opt out of origin detection via cardinality `none`.
     dogstatsd_origin_optout_enabled: bool,
-    /// When an `Entity-ID` is set, skip origin-detection tag enrichment.
+    /// Whether a set `Entity-ID` skips origin-detection tag enrichment.
     dogstatsd_entity_id_precedence: bool,
-    /// Enable the no-aggregation pipeline (forward timestamped metrics with
-    /// tagging only).
+    /// Whether the no-aggregation pipeline is on. It forwards timestamped metrics with tagging only.
     dogstatsd_no_aggregation_pipeline: bool,
     /// Flush incomplete metric time buckets on shutdown.
     dogstatsd_flush_incomplete_buckets: bool,

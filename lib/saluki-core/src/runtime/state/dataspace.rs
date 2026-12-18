@@ -101,7 +101,10 @@ trait AnyChannel: Send + Sync {
 }
 
 /// Concrete implementation of [`AnyChannel`] that wraps a `broadcast::Sender<DataspaceUpdate<T>>`.
-struct TypedChannel<T: Clone + Send + Sync + 'static> {
+struct TypedChannel<T>
+where
+    T: Clone + Send + Sync + 'static,
+{
     tx: broadcast::Sender<DataspaceUpdate<T>>,
 }
 

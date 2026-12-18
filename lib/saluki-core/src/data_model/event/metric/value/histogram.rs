@@ -26,7 +26,7 @@ pub struct Histogram {
     samples: SmallVec<[WeightedSample; 3]>,
     /// Weight shared by every sample so far; `0.0` means no samples have been inserted yet.
     shared_weight: OrderedFloat<f64>,
-    /// Set to `true` on the first insertion whose weight differs from [`shared_weight`].
+    /// Whether any insertion had a weight different from [`shared_weight`].
     weights_vary: bool,
 }
 

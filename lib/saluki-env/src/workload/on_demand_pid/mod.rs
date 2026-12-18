@@ -46,7 +46,7 @@ impl OnDemandPIDResolver {
                 cgroupfs_root,
                 feature_detector,
             );
-            let resolver_inner = linux::ResolverImpl::new(&cgroups_config, interner)?;
+            let resolver_inner = linux::ResolverImpl::spawn(&cgroups_config, interner)?;
             Ok(Self {
                 inner: Arc::new(resolver_inner),
             })

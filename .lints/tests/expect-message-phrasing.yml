@@ -1,0 +1,13 @@
+id: expect-message-phrasing
+valid:
+  - 'let value = map.get(key).expect("key should be present");'
+  - 'let handler = signal(kind).expect("SIGTERM handler should install");'
+  - 'let parsed = input.parse::<u32>().expect("input is a valid number");'
+  - 'result.expect_err("failed to parse");'
+invalid:
+  - 'let handler = signal(kind).expect("failed to install SIGTERM handler");'
+  - 'let handler = signal(kind).expect("Failed to install SIGTERM handler");'
+  - 'let value = map.get(key).expect("could not find key");'
+  - 'let value = map.get(key).expect("Unable to find key");'
+  - 'let body = buffer.collect().expect("cannot fail");'
+  - "let node = queue.back().expect(\"can't be empty\");"

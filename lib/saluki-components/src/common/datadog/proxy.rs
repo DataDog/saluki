@@ -38,12 +38,12 @@ pub struct ProxyConfiguration {
     /// - A wildcard `*`: bypasses the proxy for all destinations. Only used in nonexact mode.
     pub no_proxy: Vec<String>,
 
-    /// When true, `no_proxy` uses full domain/CIDR/wildcard matching, mirroring the behavior of Go's
+    /// Whether `no_proxy` uses full domain/CIDR/wildcard matching, mirroring the behavior of Go's
     /// [`golang.org/x/net/http/httpproxy`](https://pkg.go.dev/golang.org/x/net/http/httpproxy) package.
     /// When false, only exact host matches are applied; suffix and CIDR entries are ignored.
     pub no_proxy_nonexact_match: bool,
 
-    /// When true, proxy settings apply to requests for cloud provider metadata endpoints.
+    /// Whether proxy settings apply to requests for cloud provider metadata endpoints.
     ///
     /// When false, the well-known cloud metadata addresses are automatically added to the `no_proxy` list so they
     /// always bypass the proxy.

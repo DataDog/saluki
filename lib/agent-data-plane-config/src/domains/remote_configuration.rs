@@ -8,17 +8,17 @@ use serde::Serialize;
 /// [`enabled`](Self::enabled) to be `true`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Domain {
-    /// Controls Remote Configuration (`remote_configuration.enabled`).
+    /// Whether Remote Configuration is on (`remote_configuration.enabled`).
     ///
     /// Defaults to `true`.
     pub enabled: bool,
 
-    /// Controls remote trace sampling updates (`remote_configuration.apm_sampling.enabled`).
+    /// Whether remote trace sampling updates apply (`remote_configuration.apm_sampling.enabled`).
     ///
     /// Defaults to `true`. Has no effect when [`enabled`](Self::enabled) is `false`.
     pub apm_sampling_enabled: bool,
 
-    /// Controls remote OTLP trace attribute mappings (`remote_configuration.apm_semantics.enabled`).
+    /// Whether remote OTLP trace attribute mappings apply (`remote_configuration.apm_semantics.enabled`).
     ///
     /// Defaults to `false`. Has no effect when [`enabled`](Self::enabled) is `false`.
     pub apm_semantics_enabled: bool,

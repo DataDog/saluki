@@ -85,7 +85,7 @@ fn connect_inner() -> Result<Docker, GenericError> {
         for path in &candidates {
             if path.exists() {
                 let path = path.display();
-                debug!("using non-standard Docker socket: {path}");
+                debug!("Using non-standard Docker socket: {path}.");
                 return Docker::connect_with_unix(&path.to_string(), DEFAULT_TIMEOUT, API_DEFAULT_VERSION)
                     .with_error_context(|| format!("Failed to connect to Docker using socket discovered at {path}"));
             }

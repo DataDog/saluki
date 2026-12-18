@@ -121,7 +121,7 @@ where
                     if let Some(cancelled) = this.cancelled.as_pin_mut() {
                         ready!(cancelled.poll(cx));
 
-                        debug!("request cancelled while in flight, returning error");
+                        debug!("Request cancelled while in flight, returning error.");
                         return Poll::Ready(Err(Error::Cancelled(
                             this.req.take().expect("response future polled after completion"),
                         )));
@@ -138,24 +138,24 @@ where
                         // breaker by setting the backoff future to use. Another request's retry decision may have
                         // already beat us to the punch, though, so don't overwrite it if it's already set.
                         if state.backoff.is_none() {
-                            debug!("no existing backoff future present, setting delay backoff");
+                            debug!("No existing backoff future present, setting delay backoff.");
                             state.backoff = Some(backoff.boxed());
                         }
 
                         Poll::Ready(Err(Error::Retry(req)))
                     }
                     None => {
-                        debug!("request completed, no retry indicated");
+                        debug!("Request completed, no retry indicated.");
                         Poll::Ready(result.map_err(Error::Service))
                     }
                 },
                 None => {
-                    debug!("request completed, but request not cloneable so returning response as-is");
+                    debug!("Request completed, but request not cloneable so returning response as-is.");
                     Poll::Ready(result.map_err(Error::Service))
                 }
             }
         } else {
-            debug!("circuit breaker open prior to call, returning error");
+            debug!("Circuit breaker open prior to call, returning error.");
             Poll::Ready(Err(Error::Open(
                 this.req.take().expect("response future polled after completion"),
             )))
@@ -317,7 +317,7 @@ where
             if let Some(backoff) = state.backoff.as_mut() {
                 match backoff.as_mut().poll(cx) {
                     Poll::Ready(()) => {
-                        debug!("circuit breaker backoff complete");
+                        debug!("Circuit breaker backoff complete.");
 
                         // The backoff future has completed, so we can reset the circuit breaker state.
                         state.backoff = None;

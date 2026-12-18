@@ -26,7 +26,10 @@ pub trait Processor: Send + Sync {
     fn process(&self, input: Self::Input, state: &Self::State);
 }
 
-struct StoreInner<P: Processor> {
+struct StoreInner<P>
+where
+    P: Processor,
+{
     processor: P,
     state: P::State,
     notify_update: Notify,
@@ -37,7 +40,10 @@ struct StoreInner<P: Processor> {
 /// `Store` acts as the glue between a processor and the data that it processes. It acts as the entrypoint for taking in
 /// a group of items from a data source, running them through the configured processor, and then notifying callers
 /// that an update has taken place.
-struct Store<P: Processor> {
+struct Store<P>
+where
+    P: Processor,
+{
     inner: Arc<StoreInner<P>>,
 }
 
@@ -94,7 +100,10 @@ impl<P: Processor> Clone for Store<P> {
 /// `Reflector` utilizes the concept of a _processor_, which dictates both the type of data that can be consumed and
 /// data that gets stored. This means that `Reflector` is more than just a cache of the data source, but also
 /// potentially a mapped version of it, allowing for transforming the data in whatever way is necessary.
-pub struct Reflector<P: Processor> {
+pub struct Reflector<P>
+where
+    P: Processor,
+{
     store: Store<P>,
 }
 
@@ -152,7 +161,10 @@ impl<P: Processor> Clone for Reflector<P> {
 /// it the same dead source, exit immediately again, and burn through the supervisor's restart budget. Transient
 /// leaves it stopped instead, which is the intended outcome. A source that cannot end -- a subscription held open
 /// for the life of the process, say -- never reaches this case, but nothing about the type guarantees that.
-pub struct ReflectorWorker<P: Processor, S> {
+pub struct ReflectorWorker<P, S>
+where
+    P: Processor,
+{
     store: Store<P>,
     source: Arc<Mutex<S>>,
 }

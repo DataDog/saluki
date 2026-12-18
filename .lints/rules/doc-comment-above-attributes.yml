@@ -1,0 +1,14 @@
+id: doc-comment-above-attributes
+language: Rust
+severity: error
+message: "Put the doc comment above the attributes of the item."
+note: |
+  Write the `///` comment first, then the attributes, then the item.
+ignores: ["lib/prost/**", "lib/byteorder/**"]
+rule:
+  kind: line_comment
+  has:
+    field: outer
+    kind: outer_doc_comment_marker
+  follows:
+    kind: attribute_item

@@ -30,7 +30,11 @@ use super::store::{CollapsingLowestDenseStore, Store};
 /// let median = sketch.quantile(0.5).unwrap();
 /// ```
 #[derive(Clone, Debug)]
-pub struct DDSketch<M: IndexMapping = LogarithmicMapping, S: Store = CollapsingLowestDenseStore> {
+pub struct DDSketch<M = LogarithmicMapping, S = CollapsingLowestDenseStore>
+where
+    M: IndexMapping,
+    S: Store,
+{
     /// The index mapping for this sketch.
     mapping: M,
 
@@ -318,7 +322,11 @@ impl<M: IndexMapping + Default, S: Store + Default> Default for DDSketch<M, S> {
 /// let median = sketch.quantile(0.5).unwrap();
 /// ```
 #[derive(Clone, Debug)]
-pub struct PositiveOnlyDDSketch<M: IndexMapping = LogarithmicMapping, S: Store = CollapsingLowestDenseStore> {
+pub struct PositiveOnlyDDSketch<M = LogarithmicMapping, S = CollapsingLowestDenseStore>
+where
+    M: IndexMapping,
+    S: Store,
+{
     /// The index mapping for this sketch.
     mapping: M,
 
@@ -586,7 +594,11 @@ mod tests {
         }};
     }
 
-    struct Dataset<M: IndexMapping, S: Store> {
+    struct Dataset<M, S>
+    where
+        M: IndexMapping,
+        S: Store,
+    {
         raw_data: Vec<N64>,
         sketch: DDSketch<M, S>,
     }

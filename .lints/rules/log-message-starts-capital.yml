@@ -1,0 +1,33 @@
+id: log-message-starts-capital
+language: Rust
+severity: error
+message: "A log message is a full sentence that starts with a capital letter."
+note: |
+  Write `debug!(%endpoint, "Connected to endpoint.")`, not `debug!(%endpoint, "connected to endpoint")`.
+ignores: ["lib/prost/**", "lib/byteorder/**"]
+utils:
+  # A string literal at the start of a macro argument. A field value, such as `kind = "x"`, or a `target: "x"` value,
+  # doesn't match.
+  argument-string:
+    all:
+      - any:
+          - kind: string_literal
+          - kind: raw_string_literal
+      - follows:
+          regex: '^[(,]$'
+rule:
+  # The message is the first argument string. Later argument strings are format arguments.
+  all:
+    - matches: argument-string
+    - regex: '^r?#*"[a-z]'
+    - not:
+        follows:
+          stopBy: end
+          matches: argument-string
+    - inside:
+        kind: token_tree
+        inside:
+          kind: macro_invocation
+          has:
+            field: macro
+            regex: '^(tracing::)?(trace|debug|info|warn|error)$'

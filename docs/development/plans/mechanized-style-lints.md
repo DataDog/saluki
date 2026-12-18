@@ -45,7 +45,7 @@ the counts.
 |---|---|---|
 | 1 | This plan | In review |
 | 2 | Zero-cost guards: Clippy lints, `clippy.toml` bans, architecture tests | In review |
-| 3 | `ast-grep` rules and the repository convention script | Not started |
+| 3 | `ast-grep` rules and the repository convention script | In review |
 | 4 | Builder, setter, and test naming | Not started |
 | 5 | Rustdoc, `unsafe`, and code-shape backfills; move guidance into the guide; delete this plan | Not started |
 
@@ -87,31 +87,35 @@ the counts.
 ## PR 3: `ast-grep` rules and repository checks
 
 Each rule gets a file in `.lints/rules/`, a test file in `.lints/tests/`, and snapshots, as
-[Custom lints](../style-guide.md#custom-lints) describes. Each rule ignores `lib/prost/`, `lib/byteorder/`, and
-generated code. In the tree-sitter grammar, the `line_comment` node also matches `///` and `//!` comments, so a rule
-about plain comments must exclude doc comments.
+[Custom lints](../style-guide.md#custom-lints) describes. Each rule ignores `lib/prost/` and `lib/byteorder/`. In the
+tree-sitter grammar, the `line_comment` node also matches `///` and `//!` comments, so a rule about plain comments must
+exclude doc comments.
 
-- [ ] Add these rules and fix their current hits:
+- [x] Add these rules and fix their current hits:
 
-  | Rule | Current hits |
+  | Rule | Hits fixed |
   |---|---|
-  | `where-clause-on-types-and-traits`: bounds on a struct, enum, or trait type parameter go in a `where` clause | 36 |
+  | `where-clause-on-types-and-traits`: bounds on a struct, enum, union, or trait type parameter go in a `where` clause | 36 |
   | `tracing-error-field-debug`: don't log an error with `?e` | 2 |
   | `doc-comment-above-attributes` | 1 |
-  | `spawning-constructor-named-new`: a `new*` function doesn't spawn a task | 2 |
-  | `expect-message-phrasing`: an `expect` message says what the code expects, not what failed | 11 |
+  | `spawning-constructor-named-new`: a `new*` function doesn't spawn a task | 3, renamed to `spawn` |
+  | `expect-message-phrasing`: an `expect` message says what the code expects, not what failed | 5 |
   | `todo-needs-description` | 0 |
-  | `bool-field-doc-whether`: the doc of a `bool` field starts with "Whether" | 14 |
+  | `bool-field-doc-whether`: the doc of a `bool` field starts with "Whether". Command-line flags are exempt, because their doc is help text | 11 |
   | `log-message-starts-capital` | 40 |
-  | `no-string-error-type`: no `Result<_, String>` outside the test harness and configuration tooling | About 20 |
 
-- [ ] Add `ci/tooling/repo_conventions.py` and its unit tests, and run it from `make check-lints`. It checks that:
-  - no Markdown file is outside `docs/` and the entrypoints, except an allowlist of the files that exist now
-  - each page under `docs/`, except the plans, is in the sidebar in `docs/.vitepress/config.mts`
-  - each `[workspace.dependencies]` entry in the root `Cargo.toml` sets `default-features = false`, except an
-    allowlist. 7 entries don't set it now.
-  - each `uses:` in `.github/workflows` pins a full commit SHA and has a version comment. 1 entry has no comment.
-- [ ] Make sure that the `check-lints` CI image has Python. If it doesn't, run the script in its own job.
+  We dropped `no-string-error-type`. It found 80 hits: 63 in the configuration crates, and most of the rest in test
+  code or in signatures that a trait sets, such as `argh::FromArgValue`. [Out of scope](#out-of-scope) lists it.
+- [x] Add `ci/tooling/repo_conventions.py` and its unit tests. `make check-lints` runs the script, and the `check-lints`
+  CI job runs `make test-repo-conventions` first. The CI build image has Python 3.12. The script checks that:
+  - no Markdown file is outside `docs/`, except entrypoints, vendored files, and an allowlist of the 24 files that exist
+    now
+  - each page under `docs/` is in the VitePress navigation. `dogstatsd-top` and `declarative-routing` weren't, and are
+    now.
+  - each `[workspace.dependencies]` entry in the root `Cargo.toml` sets `default-features = false`. Five entries now do.
+    `criterion` and `lading-payload` are on the allowlist.
+  - each `uses:` in `.github/workflows` pins a full commit SHA and has a version comment. The `slapr` pin now has
+    `# master`.
 
 ## PR 4: builder, setter, and test naming
 
@@ -166,6 +170,7 @@ These rules stay in review. The counts are production hits, unless the row says 
 | Hashing doesn't depend on `HashMap` order | `iter_over_hash_type` | 75 | Useful only in hashing and serialization modules |
 | No banner comments outside tests | `ast-grep` | About 140 | Follow-up |
 | No "i.e." or "e.g." in `//` comments | `ast-grep` | 25 | Follow-up; Vale covers doc comments |
+| No `String` error type | `ast-grep` on `Result<_, String>` | 80 in total | 63 are in the configuration crates; trait signatures and test code make up most of the rest |
 
 We measured these and rejected them, because most hits are correct code: `expect_used` (275), `indexing_slicing`
 (412), `let_underscore_must_use` (105), `map_err_ignore` (56), `arithmetic_side_effects` (896),

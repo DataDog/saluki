@@ -108,7 +108,7 @@ impl EventProcessor {
                 .collect::<HashMap<String, HashMap<String, f64>>>();
             extractors.push(Extractor::FixedRate(rates_by_service));
         } else if !analyzed_rate_by_service.is_empty() {
-            warn!("analyzed_rate_by_service is deprecated, please use analyzed_spans instead");
+            warn!("The `analyzed_rate_by_service` setting is deprecated. Use `analyzed_spans` instead.");
             let rates_by_service = analyzed_rate_by_service
                 .iter()
                 .map(|(service, rate)| (service.to_lowercase(), *rate))

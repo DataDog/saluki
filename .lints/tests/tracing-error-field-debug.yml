@@ -1,0 +1,13 @@
+id: tracing-error-field-debug
+valid:
+  - 'error!(error = %e, "Failed to parse payload.");'
+  - 'warn!(%error, "Failed to connect.");'
+  - 'warn!(error = %e.display_chain(), "Failed to connect.");'
+  - 'debug!(?elapsed, "Finished.");'
+  - 'debug!(source = ?e.source(), "Failed.");'
+  - 'debug!(count = ?x, "Counted.");'
+invalid:
+  - 'error!(error = ?e, "Failed to parse payload.");'
+  - 'warn!(?err, "Failed to connect.");'
+  - 'tracing::warn!(parse_error = ?e, "Failed to parse.");'
+  - 'debug!(?error);'

@@ -1,0 +1,11 @@
+id: todo-needs-description
+language: Rust
+severity: error
+message: "A TODO says what is missing."
+note: |
+  Write `// TODO: Retry when the endpoint returns 429.`, not `// TODO` or `// TODO: Document`. Known gaps in a type go
+  in a `# Missing` section of its rustdoc.
+ignores: ["lib/prost/**", "lib/byteorder/**"]
+rule:
+  kind: line_comment
+  regex: '^//[/!]?\s*(TODO|FIXME|XXX)(\([^)]*\))?:?\s*$|(TODO|FIXME):?\s*[Dd]ocument\.?\s*$'

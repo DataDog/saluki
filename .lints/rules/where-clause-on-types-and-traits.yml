@@ -1,0 +1,21 @@
+id: where-clause-on-types-and-traits
+language: Rust
+severity: error
+message: "Put the bounds of a type parameter of a struct, enum, or trait in a `where` clause."
+note: |
+  Write `struct Foo<T> where T: Bound { .. }`, not `struct Foo<T: Bound> { .. }`. A default stays in the parameter
+  list: `struct Foo<T = Bar> where T: Bound`.
+ignores: ["lib/prost/**", "lib/byteorder/**"]
+rule:
+  kind: type_parameter
+  has:
+    field: bounds
+    kind: trait_bounds
+  inside:
+    kind: type_parameters
+    inside:
+      any:
+        - kind: struct_item
+        - kind: enum_item
+        - kind: union_item
+        - kind: trait_item

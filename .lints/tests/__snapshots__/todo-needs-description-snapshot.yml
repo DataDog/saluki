@@ -1,0 +1,44 @@
+id: todo-needs-description
+snapshots:
+  // FIXME:
+    labels:
+    - source: // FIXME
+      style: primary
+      start: 0
+      end: 8
+  // TODO:
+    labels:
+    - source: // TODO
+      style: primary
+      start: 0
+      end: 7
+  "// TODO(#1234):":
+    labels:
+    - source: "// TODO(#1234):"
+      style: primary
+      start: 0
+      end: 15
+  "// TODO:":
+    labels:
+    - source: "// TODO:"
+      style: primary
+      start: 0
+      end: 8
+  "// TODO: document.":
+    labels:
+    - source: "// TODO: document."
+      style: primary
+      start: 0
+      end: 18
+  "/// TODO: Document":
+    labels:
+    - source: "/// TODO: Document"
+      style: primary
+      start: 0
+      end: 18
+  //TODO:
+    labels:
+    - source: //TODO
+      style: primary
+      start: 0
+      end: 6

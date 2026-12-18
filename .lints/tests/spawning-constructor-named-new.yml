@@ -1,0 +1,10 @@
+id: spawning-constructor-named-new
+valid:
+  - 'fn spawn() -> Self { tokio::spawn(run()); Self }'
+  - 'fn new() -> Self { Self { count: 0 } }'
+  - 'fn spawn_with_limit(limit: usize) -> Self { thread::spawn(move || run(limit)); Self }'
+invalid:
+  - 'fn new() -> Self { tokio::spawn(run()); Self }'
+  - 'fn new_with_limit(limit: usize) -> Self { std::thread::spawn(move || run(limit)); Self }'
+  - 'fn new(scope: &mut Scope) -> Self { scope.spawn(worker()); Self }'
+  - 'fn new() -> Self { let handle = Some(()).map(|_| spawn(run())); Self }'

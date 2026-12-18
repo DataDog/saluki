@@ -165,6 +165,7 @@ check-lints:
   extends: .linux-arm64-test-job
   stage: test
   script:
+    - make test-repo-conventions
     - make check-lints
 
 check-unused-deps:

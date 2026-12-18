@@ -130,7 +130,10 @@ impl<W: AsyncWrite> AsyncWrite for CountingWriter<W> {
 /// Exposes a semi-type-erased compression stream, by allowing the compression to be configured via `CompressionScheme`,
 /// and generically wrapping over a given writer.
 #[pin_project(project = CompressorProjected)]
-pub enum Compressor<W: AsyncWrite> {
+pub enum Compressor<W>
+where
+    W: AsyncWrite,
+{
     /// No-op compressor.
     Noop(#[pin] CountingWriter<W>),
     /// Gzip compressor.

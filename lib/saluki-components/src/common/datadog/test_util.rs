@@ -35,7 +35,7 @@ pub(crate) fn init_tls() {
     static INIT: OnceLock<()> = OnceLock::new();
     INIT.get_or_init(|| {
         init_crypto_provider();
-        saluki_tls::load_platform_root_certificates().expect("failed to load platform root certificates");
+        saluki_tls::load_platform_root_certificates().expect("platform root certificates should load");
     });
 }
 

@@ -27,7 +27,7 @@ pub(crate) async fn handle_events_batch(State(state): State<AppState>, body: Bod
     let _payload = match EventsPayload::parse_from_bytes(&body) {
         Ok(payload) => payload,
         Err(e) => {
-            error!(target = state.target.as_str(), error = %e, "failed to parse events batch payload");
+            error!(target = state.target.as_str(), error = %e, "Failed to parse events batch payload.");
             return StatusCode::BAD_REQUEST;
         }
     };
@@ -62,11 +62,11 @@ fn record_intake_events(state: &AppState, body: &[u8], strict: bool) -> StatusCo
     let payload = match serde_json::from_slice::<IntakePayload>(body) {
         Ok(payload) => payload,
         Err(e) if strict => {
-            error!(target = state.target.as_str(), error = %e, "failed to parse events intake payload");
+            error!(target = state.target.as_str(), error = %e, "Failed to parse events intake payload.");
             return StatusCode::BAD_REQUEST;
         }
         Err(e) => {
-            debug!(target = state.target.as_str(), error = %e, "intake payload did not contain events");
+            debug!(target = state.target.as_str(), error = %e, "Intake payload did not contain events.");
             return StatusCode::OK;
         }
     };

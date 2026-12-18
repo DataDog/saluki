@@ -50,7 +50,10 @@ fn apply_index(value: &Value, index: &IndexExpr) -> Result<Value> {
 ///
 /// The `'eval` lifetime covers the borrow of the arena and arguments.
 /// The `'ctx` lifetime covers the borrow of the context's inner data.
-struct ArenaArgs<'eval, 'ctx, F: EvalContextFamily> {
+struct ArenaArgs<'eval, 'ctx, F>
+where
+    F: EvalContextFamily,
+{
     arena: &'eval AstArena<F>,
     args: &'eval [ArenaArgExpr],
     ctx: &'eval mut F::Context<'ctx>,

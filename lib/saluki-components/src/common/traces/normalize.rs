@@ -85,14 +85,14 @@ static IS_VALID_ASCII_TAG_CHAR_LOOKUP: [bool; 256] = {
 pub fn normalize_name(mut name: MetaString) -> MetaString {
     if name.is_empty() {
         debug!(
-            "normalize_name: name is empty, returning default span name: {}",
+            "Span name is empty, returning default span name: {}.",
             DEFAULT_SPAN_NAME
         );
         return DEFAULT_SPAN_NAME.clone();
     }
     if name.len() > MAX_NAME_LEN {
         name = MetaString::from(truncate_utf8(&name, MAX_NAME_LEN));
-        debug!("normalize_name: name is too long,truncated name: {}", name);
+        debug!("Span name is too long, truncated name: {}.", name);
     }
 
     // Fast path: already normalized, so return the input without allocating.

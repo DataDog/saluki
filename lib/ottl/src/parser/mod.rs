@@ -46,7 +46,10 @@ pub enum ExpressionKind {
 ///
 /// The type parameter `F` is the [`EvalContextFamily`] that determines the concrete
 /// evaluation context type used at execution time.
-pub struct Parser<F: EvalContextFamily> {
+pub struct Parser<F>
+where
+    F: EvalContextFamily,
+{
     /// Arena-based AST for cache-friendly execution
     arena: AstArena<F>,
     /// Arena-based root expression

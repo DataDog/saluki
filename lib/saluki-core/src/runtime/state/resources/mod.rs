@@ -839,7 +839,10 @@ pub struct ResourceStatus {
 /// This is the *head* lease. Dropping it relinquishes the holder's claim, but doesn't end the resource's lease while
 /// [`Sublease`]s issued against it are still outstanding: the registry won't hand the resource to another acquirer
 /// until those come back too.
-pub struct ResourceLease<R: Send + 'static> {
+pub struct ResourceLease<R>
+where
+    R: Send + 'static,
+{
     value: Option<R>,
     registry: ResourceRegistry,
     key: EntryKey,

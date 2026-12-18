@@ -308,7 +308,11 @@ mod tests {
         let read_chunked_buffer = chunked_buffer.freeze();
 
         // We should now be able to collect the chunked buffer as a `Body`, into a single output buffer.
-        let actual_aggregated_body = read_chunked_buffer.collect().await.expect("cannot fail").to_bytes();
+        let actual_aggregated_body = read_chunked_buffer
+            .collect()
+            .await
+            .expect("collecting a chunked buffer should not fail")
+            .to_bytes();
 
         assert_eq!(expected_aggregated_body.freeze(), actual_aggregated_body);
     }

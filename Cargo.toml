@@ -176,7 +176,7 @@ ordered-float = { version = "5", default-features = false }
 pastey = { version = "0.2", default-features = false }
 pin-project = { version = "1.1", default-features = false }
 pin-project-lite = { version = "0.2", default-features = false }
-prettyplease = { version = "0.3", features = ["verbatim"] }
+prettyplease = { version = "0.3", default-features = false, features = ["verbatim"] }
 proc-macro2 = { version = "1", default-features = false, features = ["proc-macro"] }
 quote = { version = "1", default-features = false, features = ["proc-macro"] }
 derive-where = { version = "1.6", default-features = false }
@@ -290,7 +290,7 @@ tempfile = { version = "3", default-features = false }
 tar = { version = "0.4", default-features = false }
 fs4 = { version = "0.13.1", default-features = false }
 fnv = { version = "1", default-features = false }
-twox-hash = { version = "2", features = ["xxhash64"] }
+twox-hash = { version = "2", default-features = false, features = ["xxhash64"] }
 sha2 = { version = "0.11.0", default-features = false }
 shake = { version = "0.1", default-features = false }
 test-strategy = { version = "0.4", default-features = false }
@@ -314,10 +314,10 @@ num-traits = { version = "0.2", default-features = false }
 chumsky = { version = "0.14.2", default-features = false }
 logos = { version = "0.16", default-features = false }
 lru-slab = { version = "0.1.2", default-features = false }
-antithesis-instrumentation = { version = "0.1" }
+antithesis-instrumentation = { version = "0.1", default-features = false }
 antithesis_sdk = { version = "0.4.0", default-features = false }
-mime = "0.3"
-tokio-stream = "0.1"
+mime = { version = "0.3", default-features = false }
+tokio-stream = { version = "0.1", default-features = false }
 
 [profile.devel]
 inherits = "dev"
