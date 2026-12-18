@@ -903,11 +903,16 @@ For logs, set expectations under `logs`:
 
 - `min_count`: the minimum number of records per intake. It is 1 when you leave it out.
 - `records`: a list of records that each intake must hold. One record of each side must meet every field of an
-  entry. An entry needs at least one of `select`, `fields` or `tags`:
+  entry, or one record of the side that the entry's `side` names. An entry needs at least one of `select`, `fields`
+  or `tags`:
   - `select` and `fields` map a field to the value that it must equal. They match the semantic view of the record:
     the envelope fields, the other top-level keys, and the properties of the content. `select` chooses the records
     that the entry checks. Without `select`, the entry checks every record.
   - `tags` lists tags that the `ddtags` of the record must hold. The record can hold more tags.
+  - `side` limits the entry to `baseline` or `comparison`, as for spans (see
+    [When only one side meets an expectation](#when-only-one-side-meets-an-expectation)). Pair it with a known
+    difference, so that the entries pin the value that each side holds instead of any value at all. To pin both
+    values, write one entry for each side. When the other side meets an entry, the step fails.
 
   When no record meets an entry, the failure lists up to three records that `select` chooses, and the fields and tags
   that each one holds wrong. Select a record by the values of its identity fields, such as `fixture_id`. Put what the

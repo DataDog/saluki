@@ -440,6 +440,16 @@ impl Side {
             Self::Comparison => COMPARISON,
         }
     }
+
+    /// Returns the name of the side that an entry with `side` is for, or `both` if it sets none.
+    fn name_of(side: Option<Self>) -> &'static str {
+        side.map_or("both", Self::name)
+    }
+
+    /// Returns whether an entry with `side` applies to the side named `name`.
+    fn includes(side: Option<Self>, name: &str) -> bool {
+        side.is_none_or(|only| only.name() == name)
+    }
 }
 
 /// The fields of [`ExpectedSpan`], as a case writes them.
@@ -514,12 +524,12 @@ impl ExpectedSpan {
 
     /// Returns the name of the side that the entry is for, or `both` if it sets none.
     fn side_name(&self) -> &'static str {
-        self.side.map_or("both", Side::name)
+        Side::name_of(self.side)
     }
 
     /// Returns whether the entry applies to the side named `side`.
     fn applies_to(&self, side: &str) -> bool {
-        self.side.is_none_or(|only| only.name() == side)
+        Side::includes(self.side, side)
     }
 
     /// Returns whether `span` has the service, the name and the resource that the expectation sets.
@@ -894,7 +904,8 @@ impl MetricExpectation {
 /// What each side must hold of logs. The `records` field of the `logs` section of a `compare` step sets it.
 #[derive(Clone, Debug, Default)]
 pub struct LogsExpectations {
-    /// Logs that each side must hold, one entry for each. One log of the side must meet every field of an entry.
+    /// Logs that each side must hold, one entry for each. One log of the side must meet every field of an entry. An
+    /// entry that sets `side` holds only that side, and fails when the other side meets it.
     pub records: Vec<ExpectedLog>,
 }
 
@@ -916,20 +927,33 @@ impl LogsExpectations {
         }
 
         let views = logs.iter().map(|log| log.semantic_view()).collect::<Vec<_>>();
-        self.records
-            .iter()
-            .enumerate()
-            .filter(|(_, expected)| !expected.is_met_by_side(logs, &views))
-            .map(|(idx, expected)| {
-                format!(
-                    "The {} holds no log that meets `records[{}]` ({}): {}.",
+        let mut unmet = Vec::new();
+        for (idx, expected) in self.records.iter().enumerate() {
+            let met = expected.is_met_by_side(logs, &views);
+            if expected.applies_to(side) {
+                if !met {
+                    unmet.push(format!(
+                        "The {} holds no log that meets `records[{}]` ({}): {}.",
+                        side,
+                        idx,
+                        expected.describe(),
+                        expected.describe_held(logs, &views)
+                    ));
+                }
+            } else if met {
+                // As for `spans`: when the other side meets the entry, `side` no longer separates the sides. This
+                // side's check doesn't know whether the named side meets it too, so the advice is conditional.
+                unmet.push(format!(
+                    "The {} meets `records[{}]` ({}), but the entry is `side: {}`. If both sides meet it, drop \
+                     `side`, so that the entry holds both sides.",
                     side,
                     idx,
                     expected.describe(),
-                    expected.describe_held(logs, &views)
-                )
-            })
-            .collect()
+                    expected.side_name()
+                ));
+            }
+        }
+        unmet
     }
 }
 
@@ -942,12 +966,15 @@ impl LogsExpectations {
 ///
 /// `select` and `fields` differ only in the failure message: it lists the selected logs and the fields and tags that
 /// each one holds wrong.
+///
+/// An entry applies to both sides, unless it sets `side`, as an entry of `spans` does (see [`ExpectedSpan`]).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "ExpectedLogFields")]
 pub struct ExpectedLog {
     select: BTreeMap<String, Value>,
     fields: BTreeMap<String, Value>,
     tags: Vec<String>,
+    side: Option<Side>,
 }
 
 /// The fields of [`ExpectedLog`], as a case writes them.
@@ -960,6 +987,8 @@ struct ExpectedLogFields {
     fields: BTreeMap<String, Value>,
     #[serde(default)]
     tags: Vec<String>,
+    #[serde(default)]
+    side: Option<Side>,
 }
 
 impl TryFrom<ExpectedLogFields> for ExpectedLog {
@@ -974,11 +1003,22 @@ impl TryFrom<ExpectedLogFields> for ExpectedLog {
             select: fields.select,
             fields: fields.fields,
             tags: fields.tags,
+            side: fields.side,
         })
     }
 }
 
 impl ExpectedLog {
+    /// Returns the name of the side that the entry is for, or `both` if it sets none.
+    fn side_name(&self) -> &'static str {
+        Side::name_of(self.side)
+    }
+
+    /// Returns whether the entry applies to the side named `side`.
+    fn applies_to(&self, side: &str) -> bool {
+        Side::includes(self.side, side)
+    }
+
     /// Returns whether the semantic view of a log has every field of `select`.
     fn selects(&self, view: &BTreeMap<String, Value>) -> bool {
         self.select.iter().all(|(key, value)| view.get(key) == Some(value))
