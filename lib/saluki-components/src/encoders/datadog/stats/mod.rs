@@ -34,7 +34,7 @@ use tracing::{debug, error};
 
 use crate::common::datadog::{
     io::RB_BUFFER_CHUNK_SIZE,
-    request_builder::{EndpointEncoder, RequestBuilder},
+    request_builder::{EndpointEncoder, FlushedRequest, RequestBuilder},
     telemetry::ComponentTelemetry,
     DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
 };
@@ -297,9 +297,14 @@ async fn run_request_builder(
 
             for maybe_request in stats_request_builder.flush().await {
                 match maybe_request {
-                    Ok((events, _data_points, uncompressed_len, request)) => {
+                    Ok(FlushedRequest {
+                        inputs,
+                        uncompressed_len,
+                        request,
+                        ..
+                    }) => {
                         payload_telemetry.track_payload(uncompressed_len);
-                        let payload_meta = PayloadMetadata::from_event_count(events);
+                        let payload_meta = PayloadMetadata::from_event_count(inputs);
                         let http_payload = HttpPayload::new(payload_meta, request);
                         let payload = Payload::Http(http_payload);
 
