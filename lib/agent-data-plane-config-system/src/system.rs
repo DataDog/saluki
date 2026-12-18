@@ -86,6 +86,8 @@ pub struct ConfigurationSystem {
     // Retained for by-key readers that need source values and provenance. The update task holds the write lock
     // until it has also published the typed configuration. Loading each separately can still return different versions.
     sources: Arc<RwLock<Arc<SourceTree>>>,
+    // `true` when nothing publishes updates, so that every live view is fixed.
+    fixed: bool,
 }
 
 impl ConfigurationSystem {
@@ -139,26 +141,40 @@ impl ConfigurationSystem {
             })),
         };
 
-        Ok((Self { current, sources }, updates))
+        Ok((
+            Self {
+                current,
+                sources,
+                fixed: false,
+            },
+            updates,
+        ))
     }
 
     /// Installs a static configuration without an update task.
     ///
-    /// Live views retain their initial values because nothing publishes an update.
+    /// Live views are fixed because nothing publishes an update.
     pub(crate) fn standalone(config: SalukiConfiguration, sources: SourceTree) -> Self {
         let (_, current) = live::channel(config);
         Self {
             current,
             sources: Arc::new(RwLock::new(Arc::new(sources))),
+            fixed: true,
         }
     }
 
     /// Returns a live view of the given projection of the current configuration. Narrow further with
     /// [`Live::project`].
+    ///
+    /// Without updates from a configuration producer, as in standalone mode, the view is fixed (see
+    /// [`Live::is_fixed`]).
     pub fn live<T>(&self, project: impl for<'a> Fn(&'a SalukiConfiguration) -> &'a T + Send + Sync + 'static) -> Live<T>
     where
         T: Clone + PartialEq + 'static,
     {
+        if self.fixed {
+            return Live::new_fixed(project(&self.config()).clone());
+        }
         self.current.live(project)
     }
 
@@ -2137,6 +2153,9 @@ mod tests {
 
         let multi_region_failover = system.live(|c| &c.domains.multi_region_failover);
         assert_eq!(&*multi_region_failover, &config.domains.multi_region_failover);
+
+        // Nothing publishes an update, so each view is fixed.
+        assert!(debug_log.is_fixed() && prefix_filter.is_fixed() && multi_region_failover.is_fixed());
     }
 
     #[test]
