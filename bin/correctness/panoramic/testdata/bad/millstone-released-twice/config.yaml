@@ -1,0 +1,17 @@
+timeout: 1m
+subject_os: [linux]
+participants:
+  app:
+    subject: true
+    image: alpine:3.20
+    endpoints:
+      api: {protocol: tcp, port: 8080}
+  load:
+    type: millstone
+    with: {start: on_release}
+    files:
+      millstone.yaml: {from: millstone.yaml, template: true}
+    connect: {comparison_target: app.api, baseline_target: app.api}
+procedure:
+  - {step: release, on: load, timeout: 30s}
+  - {step: release, on: [load], timeout: 30s}
