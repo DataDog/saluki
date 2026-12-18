@@ -27,7 +27,8 @@ check-release-agent-version:
     - job: check-release-agent-version
       optional: true
     - build-adp-image
-    - build-adp-image-fips
+    - job: build-adp-image-fips
+      optional: true
     - job: unit-tests-linux-amd64
       optional: true
     - job: unit-tests-miri-linux-amd64
@@ -80,6 +81,7 @@ check-release-agent-version:
 
 .docker_publish_job_definition:
   image: registry.ddbuild.io/agent-delivery/dd-pkg:v159349830-5b76aaad@sha256:8dbe9f8d9f386651bd6d29d0a0c56026ccdefccc42194109e711ae68d3ab00b5
+  interruptible: false
   variables:
     IMG_SIGNING: "false"
     PUBLIC_IMAGES_PUBLISH_TIMEOUT: "1800"
@@ -128,6 +130,7 @@ check-release-agent-version:
 
 .push-release-tarball-linux-definition:
   stage: release
+  interruptible: false
   rules:
     - if: !reference [.on_mq_branch, rules, if]
       when: never
@@ -152,6 +155,23 @@ check-release-agent-version:
     - sha256sum /tmp/${TARBALL_NAME}
     - aws s3 cp /tmp/${TARBALL_NAME} ${TARGET_BUCKET_PATH}
 
+# FIPS image builds skip development pushes, so the FIPS public publish and push jobs do the same.
+.push-release-tarball-linux-fips-definition:
+  extends: .push-release-tarball-linux-definition
+  rules:
+    - if: !reference [.on_mq_branch, rules, if]
+      when: never
+    - if: !reference [.on_development_push, rules, if]
+      when: never
+    - if: !reference [.on_official_release, rules, if]
+      when: manual
+      variables:
+        TARGET_BUCKET_PATH: "s3://binaries-ddbuild-io-prod/saluki/"
+    - when: manual
+      allow_failure: true
+      variables:
+        TARGET_BUCKET_PATH: "s3://binaries-ddbuild-io-prod/saluki/dev/"
+
 # Publish our standalone ADP images and tarballs.
 publish-standalone-adp-image-linux:
   extends: [.publish-image-linux-definition, .release-gating-linux]
@@ -160,6 +180,15 @@ publish-standalone-adp-image-linux:
 
 publish-standalone-adp-image-linux-fips:
   extends: [.publish-image-linux-definition, .release-gating-linux]
+  rules:
+    - if: !reference [.on_mq_branch, rules, if]
+      when: never
+    - if: !reference [.on_development_push, rules, if]
+      when: never
+    - if: !reference [.on_official_release, rules, if]
+      when: manual
+    - when: manual
+      allow_failure: true
   variables:
     IMAGE_TAG: ${ADP_FULL_IMAGE_TAG_FIPS}
 
@@ -172,6 +201,15 @@ push-standalone-adp-image-linux:
 
 push-standalone-adp-image-linux-fips:
   extends: .push-image-linux-definition
+  rules:
+    - if: !reference [.on_mq_branch, rules, if]
+      when: never
+    - if: !reference [.on_development_push, rules, if]
+      when: never
+    - if: !reference [.on_official_release, rules, if]
+      when: on_success
+    - when: on_success
+      allow_failure: true
   needs:
     - publish-standalone-adp-image-linux-fips
   variables:
@@ -194,7 +232,7 @@ push-release-tarball-linux-arm64:
     SOURCE_IMAGE_VERSION: ${ADP_IMAGE_VERSION}
 
 push-release-tarball-linux-amd64-fips:
-  extends: [.push-release-tarball-linux-definition, .release-gating-linux]
+  extends: [.push-release-tarball-linux-fips-definition, .release-gating-linux]
   variables:
     TARGET_OS: "linux"
     TARGET_ARCH: "amd64"
@@ -202,7 +240,7 @@ push-release-tarball-linux-amd64-fips:
     SOURCE_IMAGE_VERSION: ${ADP_IMAGE_VERSION_FIPS}
 
 push-release-tarball-linux-arm64-fips:
-  extends: [.push-release-tarball-linux-definition, .release-gating-linux]
+  extends: [.push-release-tarball-linux-fips-definition, .release-gating-linux]
   variables:
     TARGET_OS: "linux"
     TARGET_ARCH: "arm64"
@@ -211,6 +249,7 @@ push-release-tarball-linux-arm64-fips:
 
 .push-release-tarball-darwin-definition:
   stage: release
+  interruptible: false
   rules:
     - if: !reference [.on_mq_branch, rules, if]
       when: never
@@ -241,6 +280,7 @@ push-release-tarball-darwin-arm64:
 
 .push-release-zip-windows-definition:
   stage: release
+  interruptible: false
   rules:
     - if: !reference [.on_mq_branch, rules, if]
       when: never
