@@ -1,0 +1,14 @@
+---
+enhancements:
+  - |
+    In connected mode, ADP now follows changes to ``multi_region_failover.failover_apm`` while it runs, including
+    Remote Config failover decisions. It starts and stops sending traces and APM stats to the failover region with no
+    restart, and goes back to the configured value when Remote Config withdraws a decision. Delivery to the primary
+    trace intake doesn't change. When the failover region is configured, ADP builds its traces branch at startup even
+    if ``multi_region_failover.failover_apm`` is ``false``.
+issues:
+  - |
+    ADP sees a change to ``multi_region_failover.failover_apm`` only if it changes the core Agent's value. If the ADP
+    configuration sets ``true`` and the core Agent has the default ``false``, a Remote Config ``false`` doesn't stop
+    ADP from sending traces and APM stats to the failover region. Set the key only in the configuration that the core
+    Agent reads.

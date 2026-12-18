@@ -10,7 +10,8 @@ apm_config:
 
 # The failover region. With these settings ADP and the Agent send their metrics, their traces and their APM statistics
 # here, with the key of this section. `failover_metrics` is the setting for the metrics, and `failover_apm` is the
-# setting for the traces and the statistics. ADP reads `failover_apm` only at startup. The key is a synthetic one.
+# setting for the traces and the statistics. Both follow changes while ADP runs, but this case keeps them fixed. The key
+# is a synthetic one.
 multi_region_failover:
   enabled: true
   dd_url: "{{ self.connections.mrf.url }}"
