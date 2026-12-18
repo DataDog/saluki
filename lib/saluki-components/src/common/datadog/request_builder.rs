@@ -11,8 +11,23 @@ use tracing::{debug, error, trace};
 
 const SCRATCH_BUF_CAPACITY: usize = 8192;
 
-/// A flushed request with its input count, data point count, and uncompressed length, or the error in its place.
-pub type FlushResult<E> = Result<(usize, usize, usize, Request<FrozenChunkedBytesBuffer>), RequestBuilderError<E>>;
+/// A request that a flush built, with the counts of what it holds.
+pub struct FlushedRequest {
+    /// The number of inputs in the request.
+    pub inputs: usize,
+
+    /// The number of data points in the request.
+    pub data_points: usize,
+
+    /// The size of the request payload before compression, in bytes.
+    pub uncompressed_len: usize,
+
+    /// The request itself.
+    pub request: Request<FrozenChunkedBytesBuffer>,
+}
+
+/// A flushed request, or the error in its place.
+pub type FlushResult<E> = Result<FlushedRequest, RequestBuilderError<E>>;
 
 /// Encodes input events for a specific intake endpoint.
 pub trait EndpointEncoder: std::fmt::Debug {
@@ -573,9 +588,6 @@ where
     /// itself is dropped, and gets a size error in place of its request: each result that is a recoverable error stands
     /// for exactly one input.
     ///
-    /// Each flushed request comes with the number of inputs it holds, the number of data points it holds, and the size
-    /// of its payload before compression, in that order.
-    ///
     /// # Errors
     ///
     /// If an error occurs while finalizing the compressor or creating the request, an error is returned in place of the
@@ -688,7 +700,12 @@ where
         let request = self.create_request(compressed_buf, inputs)?;
         debug!(encoder = E::encoder_name(), endpoint = ?self.encoder.endpoint_uri(), uncompressed_len, compressed_len, inputs_written, data_points_written, "Flushing request.");
 
-        Ok((inputs_written, data_points_written, uncompressed_len, request))
+        Ok(FlushedRequest {
+            inputs: inputs_written,
+            data_points: data_points_written,
+            uncompressed_len,
+            request,
+        })
     }
 
     /// Logs `result` if it is an unrecoverable error for the request for `inputs`, and returns `result` unchanged.
@@ -771,7 +788,7 @@ mod tests {
     use proptest::{collection::vec_deque as arb_vecdeque, prelude::*, string::string_regex};
     use saluki_io::compression::CompressionScheme;
 
-    use super::{EndpointEncoder, RequestBuilder, RequestBuilderError};
+    use super::{EndpointEncoder, FlushedRequest, RequestBuilder, RequestBuilderError};
     use crate::common::datadog::io::RB_BUFFER_CHUNK_SIZE;
 
     /// An input that `TestEncoder` fails to encode.
@@ -810,7 +827,7 @@ mod tests {
 
         for (request, expected_request_body) in requests.into_iter().zip(expected_request_bodies) {
             let (request, expected_request_body) = match request {
-                Ok((_, _data_points, _uncompressed_len, request)) => (request, expected_request_body),
+                Ok(flushed) => (flushed.request, expected_request_body),
                 Err(e) => panic!("failed to create request: {}", e),
             };
 
@@ -946,7 +963,7 @@ mod tests {
 
     /// The parts of a flushed request that the split tests compare.
     #[derive(Debug, PartialEq)]
-    struct FlushedRequest {
+    struct CollectedRequest {
         inputs: usize,
         data_points: usize,
         uncompressed_len: usize,
@@ -954,7 +971,7 @@ mod tests {
         inputs_header: String,
     }
 
-    impl FlushedRequest {
+    impl CollectedRequest {
         /// Returns the request that `TestEncoder`, with `[`, `]`, and `,` as delimiters and no compression, makes for
         /// `inputs`.
         fn delimited(inputs: &[&str]) -> Self {
@@ -984,14 +1001,19 @@ mod tests {
     /// Flushes the request builder, and returns each request, or the error that took its place, in order.
     async fn flush_requests(
         request_builder: &mut RequestBuilder<TestEncoder>,
-    ) -> Vec<Result<FlushedRequest, RequestBuilderError<TestEncoder>>> {
+    ) -> Vec<Result<CollectedRequest, RequestBuilderError<TestEncoder>>> {
         let mut flushed = Vec::new();
         for result in request_builder.flush().await {
             let flushed_request = match result {
-                Ok((inputs, data_points, uncompressed_len, request)) => {
+                Ok(FlushedRequest {
+                    inputs,
+                    data_points,
+                    uncompressed_len,
+                    request,
+                }) => {
                     let inputs_header = request.headers()[INPUTS_HEADER].to_str().unwrap().to_string();
                     let body = request.into_body().collect().await.unwrap().to_bytes();
-                    Ok(FlushedRequest {
+                    Ok(CollectedRequest {
                         inputs,
                         data_points,
                         uncompressed_len,
@@ -1169,7 +1191,12 @@ mod tests {
 
         let mut actual = Vec::new();
         for request in requests {
-            let (events, data_points, uncompressed_len, request) = request.expect("split request should be created");
+            let FlushedRequest {
+                inputs: events,
+                data_points,
+                uncompressed_len,
+                request,
+            } = request.expect("split request should be created");
             let body = request.into_body().collect().await.unwrap().to_bytes();
             // No compression is configured, so the uncompressed size is the size of the body.
             assert_eq!(uncompressed_len, body.len());
@@ -1426,7 +1453,7 @@ mod tests {
         let mut flushed_inputs_len = 0;
         for request in request_builder.flush().await {
             match request {
-                Ok((events, _data_points, _uncompressed_len, _request)) => flushed_inputs_len += events,
+                Ok(flushed) => flushed_inputs_len += flushed.inputs,
                 Err(e) => prop_assert!(false, "every input should fit in a request: {:?}", e),
             }
         }
@@ -1473,7 +1500,7 @@ mod tests {
         );
 
         let requests = request_builder.flush().await;
-        let (_, _, _, request) = requests.into_iter().next().unwrap().unwrap();
+        let FlushedRequest { request, .. } = requests.into_iter().next().unwrap().unwrap();
         assert_eq!(b"[a,b]", &request.into_body().collect().await.unwrap().to_bytes()[..]);
 
         assert_eq!(None, request_builder.encode("cc".to_string()).await.unwrap());
@@ -1491,9 +1518,9 @@ mod tests {
 
         let mut requests = request_builder.flush().await;
         assert_eq!(requests.len(), 1);
-        let (inputs_written, _, uncompressed_len, _) = requests.remove(0).expect("request should be created");
-        assert_eq!(inputs_written, 2);
-        assert_eq!(uncompressed_len, "[alpha,beta]".len());
+        let flushed = requests.remove(0).expect("request should be created");
+        assert_eq!(flushed.inputs, 2);
+        assert_eq!(flushed.uncompressed_len, "[alpha,beta]".len());
     }
 
     #[tokio::test]
@@ -1567,8 +1594,8 @@ mod tests {
         assert_eq!(
             requests,
             vec![
-                FlushedRequest::delimited(&["a1", "a2"]),
-                FlushedRequest::delimited(&["a3", "a4"]),
+                CollectedRequest::delimited(&["a1", "a2"]),
+                CollectedRequest::delimited(&["a3", "a4"]),
             ]
         );
 
@@ -1598,10 +1625,10 @@ mod tests {
         assert_eq!(
             requests,
             vec![
-                FlushedRequest::not_delimited(&["aaaa"]),
-                FlushedRequest::not_delimited(&["bbbb", "cccc"]),
-                FlushedRequest::not_delimited(&["dddd"]),
-                FlushedRequest::not_delimited(&["eeee", "ffff"]),
+                CollectedRequest::not_delimited(&["aaaa"]),
+                CollectedRequest::not_delimited(&["bbbb", "cccc"]),
+                CollectedRequest::not_delimited(&["dddd"]),
+                CollectedRequest::not_delimited(&["eeee", "ffff"]),
             ]
         );
     }
@@ -1631,7 +1658,7 @@ mod tests {
             let mut flushed = flush_requests(&mut request_builder).await;
             assert_eq!(flushed.len(), 3, "{second_input}: {flushed:?}");
             match (flushed.remove(1), expected_error_len) {
-                (Ok(request), None) => assert_eq!(request, FlushedRequest::delimited(&[second_input])),
+                (Ok(request), None) => assert_eq!(request, CollectedRequest::delimited(&[second_input])),
                 (
                     Err(RequestBuilderError::InputExceedsUncompressedLimit {
                         encoded_len,
@@ -1648,8 +1675,8 @@ mod tests {
             assert_eq!(
                 requests,
                 vec![
-                    FlushedRequest::delimited(&["first"]),
-                    FlushedRequest::delimited(&["third", "fourth"]),
+                    CollectedRequest::delimited(&["first"]),
+                    CollectedRequest::delimited(&["third", "fourth"]),
                 ],
                 "{second_input}"
             );
@@ -1681,7 +1708,7 @@ mod tests {
         ));
         assert_eq!(
             flushed.remove(0).expect("second half should be created"),
-            FlushedRequest::delimited(&["c", "d"])
+            CollectedRequest::delimited(&["c", "d"])
         );
 
         request_builder.set_custom_len_limits(usize::MAX, usize::MAX);

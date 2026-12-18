@@ -42,7 +42,7 @@ use crate::common::datadog::{
     container_tags::{self, ContainerTagsResolver, Released, RETRY_INTERVAL},
     get_tracer_hostname,
     io::RB_BUFFER_CHUNK_SIZE,
-    request_builder::{EndpointEncoder, FlushResult, RequestBuilder},
+    request_builder::{EndpointEncoder, FlushResult, FlushedRequest, RequestBuilder},
     telemetry::ComponentTelemetry,
     version_data::ContainerVersionData,
     DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT, KEY_ANALYZED_SPANS,
@@ -725,9 +725,14 @@ async fn send_requests(
     let mut size_error = None;
     for maybe_request in requests {
         match maybe_request {
-            Ok((events, _data_points, uncompressed_len, request)) => {
+            Ok(FlushedRequest {
+                inputs,
+                uncompressed_len,
+                request,
+                ..
+            }) => {
                 payload_telemetry.track_payload(uncompressed_len, request.body().len());
-                let payload_meta = PayloadMetadata::from_event_count(events);
+                let payload_meta = PayloadMetadata::from_event_count(inputs);
                 let http_payload = HttpPayload::new(payload_meta, request);
                 let payload = Payload::Http(http_payload);
 
@@ -1775,14 +1780,14 @@ mod tests {
             let mut trace = make_trace(TraceIngestInfo::Datadog);
             while let Some(rejected) = request_builder.encode(trace).await.expect("encode should succeed") {
                 for request in request_builder.flush().await {
-                    let (_, _, _, request) = request.expect("flush should succeed");
+                    let FlushedRequest { request, .. } = request.expect("flush should succeed");
                     bodies.push(request.into_body().collect().await.unwrap().to_bytes());
                 }
                 trace = rejected;
             }
         }
         for request in request_builder.flush().await {
-            let (_, _, _, request) = request.expect("flush should succeed");
+            let FlushedRequest { request, .. } = request.expect("flush should succeed");
             bodies.push(request.into_body().collect().await.unwrap().to_bytes());
         }
         bodies

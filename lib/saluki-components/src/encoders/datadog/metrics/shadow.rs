@@ -142,13 +142,22 @@ impl<'a> SketchShadowState<'a> {
             }
         }
         // The baseline is complete only if its requests hold every metric.
-        baseline_failed |= requests.iter().map(|(events, _, _, _)| *events).sum::<usize>() != metrics.len();
+        baseline_failed |= requests.iter().map(|flushed| flushed.inputs).sum::<usize>() != metrics.len();
         let request_count = requests.len();
-        for (request_index, (events, points, _uncompressed_len, request)) in requests.into_iter().enumerate() {
+        for (
+            request_index,
+            FlushedRequest {
+                inputs,
+                data_points,
+                request,
+                ..
+            },
+        ) in requests.into_iter().enumerate()
+        {
             enqueue_sketch_request(
                 request,
-                events,
-                points,
+                inputs,
+                data_points,
                 tx,
                 SketchShadowMetadata {
                     sampled_destinations: Arc::clone(&sampled_destinations),
