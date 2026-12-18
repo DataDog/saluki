@@ -49,8 +49,8 @@ use saluki_components::{
     transforms::{
         aggregate_context_snapshot_channel, AggregateConfiguration, AutoscalingFailoverGatewayConfiguration,
         ChainedConfiguration, DatadogTraceNormalizerConfiguration, DogStatsDMapperConfiguration,
-        HistogramConfiguration, HostEnrichmentConfiguration, LogsProcessingRulesConfiguration, ServiceRates,
-        TraceMetricsTagsConfiguration, TraceObfuscationConfiguration, TraceTruncationConfiguration,
+        HistogramConfiguration, HostEnrichmentConfiguration, LogsProcessingRulesConfiguration,
+        MetricPrefixTagsConfiguration, ServiceRates, TraceObfuscationConfiguration, TraceTruncationConfiguration,
     },
 };
 use saluki_core::{
@@ -75,8 +75,8 @@ use crate::{
         logs_tag_filters, metric_mirroring, metric_name_filter, mrf_configuration, obfuscation_configuration,
         origin_tag_cardinality, otlp_context_settings, otlp_debug_verbosity, otlp_logs_settings, otlp_metrics_settings,
         otlp_receiver, otlp_traces_settings, ottl_error_mode, resolve_static_tags, tag_filter_entries,
-        tag_value_allowlist, trace_configuration, trace_sampler_configuration, trace_tag_replacer_configuration,
-        traces_forwarder_configuration, EcsEnvironment,
+        tag_value_allowlist, trace_configuration, trace_metric_name_prefixes, trace_sampler_configuration,
+        trace_tag_replacer_configuration, traces_forwarder_configuration, EcsEnvironment,
     },
     components::{
         apm_onboarding::ApmOnboardingConfiguration, dogstatsd_no_agg_split::DogStatsDNoAggSplitConfiguration,
@@ -342,8 +342,8 @@ async fn create_topology(
     Ok((blueprint, dogstatsd_api))
 }
 
-/// Tags the trace metrics, and forwards them to the metrics pipeline. The trace pipeline adds it, and the APM source
-/// and the trace normalizer connect their telemetry outputs to it.
+/// Tags the trace metrics, and forwards them to the metrics pipeline. The trace pipeline adds it. The trace sampler,
+/// the APM source, and the trace normalizer connect their telemetry outputs to it.
 const TRACE_METRICS_TAGS: &str = "trace_metrics_tags";
 
 const NATIVE_METRICS_ENTRY: &str = "metrics_enrich";
@@ -859,9 +859,18 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     let apm_onboarding_config =
         ChainedConfiguration::default().with_transform_builder("apm_onboarding", ApmOnboardingConfiguration);
     // The trace components emit metrics under the trace-agent's names. The pipeline tags them with `source:adp` and the
-    // ADP version here, and not in the shared metrics pipeline, so that the DogStatsD metrics skip the check.
-    let trace_metrics_tags_config =
-        ChainedConfiguration::default().with_transform_builder("trace_metrics_tags", TraceMetricsTagsConfiguration);
+    // ADP version here, and not in the shared metrics pipeline, so that the DogStatsD metrics skip the check. The
+    // `version` tag matches the trace-agent's global `version` tag, which every one of its metrics carries.
+    let trace_metrics_tags_config = ChainedConfiguration::default().with_transform_builder(
+        "trace_metrics_tags",
+        MetricPrefixTagsConfiguration::new(
+            trace_metric_name_prefixes(&config.shared.metrics_encoding.histogram),
+            vec![
+                "source:adp".to_string(),
+                format!("version:{}", saluki_metadata::get_app_details().version().raw()),
+            ],
+        ),
+    );
     let mut apm_stats_transform_config = apm_stats_configuration(
         &config.domains.traces,
         agent_env.clone(),
