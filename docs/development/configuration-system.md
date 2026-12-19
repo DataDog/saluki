@@ -182,6 +182,19 @@ A `string` setting whose schema documentation names a closed set of values becom
 with `#[default]` and `FromStr`. Match the Agent's behavior: warn and fall back, or record a `TranslateError`. Serialize
 using the `FromStr` spelling.
 
+## Warnings during translation
+
+ADP reads and translates the local file and environment before it initializes logging. `LoadedConfiguration::load`
+keeps the warnings and errors that these steps emit, and logs them again later with their original target and fields:
+
+- `LoadedConfiguration::standalone` logs the warnings from reading and from translating the local sources.
+- `LoadedConfiguration::run` logs only the warnings from reading the local sources, such as for an environment variable
+  that can't be decoded. The merged sources reuse what was read, so nothing reads it again. Translating the merged
+  sources runs after logging starts and logs its own warnings, so the kept translation warnings are dropped.
+
+Don't warn about a value that an input didn't set explicitly, such as a schema default: in standalone mode, the warning
+appears at every startup.
+
 ## Saluki-only values
 
 Values absent from the Datadog schema reach `SalukiConfiguration` through the `SalukiOnly` source model. Its field
