@@ -858,15 +858,15 @@ async fn add_baseline_traces_pipeline_to_blueprint(
         .with_transform_builder("trace_tag_replacer", trace_tag_replacer_config);
     let apm_onboarding_config =
         ChainedConfiguration::default().with_transform_builder("apm_onboarding", ApmOnboardingConfiguration);
-    // The trace components emit metrics under the trace-agent's names. The pipeline tags them with `source:adp` and the
-    // ADP version here, and not in the shared metrics pipeline, so that the DogStatsD metrics skip the check. The
-    // `version` tag matches the trace-agent's global `version` tag, which every one of its metrics carries.
+    // The trace components emit metrics under the trace-agent's names. The pipeline adds `source:agent_data_plane` and
+    // the ADP version here so that DogStatsD metrics skip the check. The `version` tag matches the trace-agent's global
+    // `version` tag, which every one of its metrics carries.
     let trace_metrics_tags_config = ChainedConfiguration::default().with_transform_builder(
         "trace_metrics_tags",
         MetricPrefixTagsConfiguration::new(
             trace_metric_name_prefixes(&config.shared.metrics_encoding.histogram),
             vec![
-                "source:adp".to_string(),
+                "source:agent_data_plane".to_string(),
                 format!("version:{}", saluki_metadata::get_app_details().version().raw()),
             ],
         ),
