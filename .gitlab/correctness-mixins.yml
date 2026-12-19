@@ -1,15 +1,15 @@
 # Mixins extended by every correctness-test job in the dynamically generated
 # child pipeline (see ci/tooling/generate-correctness-pipeline.sh).
 #
-# Why mixins: the generator emits one stanza per test that is identical except
-# for CORRECTNESS_TEST_CASE.
+# Why mixins: the generator emits one stanza per shard that is identical except
+# for CORRECTNESS_SHARD_NAME and CORRECTNESS_TEST_CASES.
 
 # Common to every correctness-test job.
 .test-correctness-definition:
   stage: test
   tags: ["docker-in-docker:amd64"]
   retry: 2
-  timeout: 15m
+  timeout: 20m
   image: "${SALUKI_BUILD_CI_IMAGE}"
   id_tokens:
     DD_STS_OIDC_TOKEN:
@@ -27,11 +27,12 @@
       job: build-panoramic-binary-amd64
       artifacts: true
   variables:
-    RUNNER_SCRIPT_TIMEOUT: 10m
+    RUNNER_SCRIPT_TIMEOUT: 15m
     RUNNER_AFTER_SCRIPT_TIMEOUT: 2m
-    KUBERNETES_CPU_REQUEST: "24"
-    KUBERNETES_MEMORY_REQUEST: "24Gi"
-    KUBERNETES_MEMORY_LIMIT: "48Gi"
+    KUBERNETES_CPU_REQUEST: "16"
+    KUBERNETES_MEMORY_REQUEST: "16Gi"
+    KUBERNETES_MEMORY_LIMIT: "32Gi"
+    CORRECTNESS_PARALLELISM: "4"
     DD_LOG_LEVEL: "panoramic=debug,info"
     PANORAMIC_LOG_DIR: panoramic-logs/${CI_JOB_ID}
     BUNDLED_IMAGE: ${SALUKI_IMAGE_REPO_BASE}/bundled-agent-adp:${CI_COMMIT_SHA}-${PARENT_PIPELINE_ID}
@@ -45,22 +46,27 @@
     # Log which Agent the bundled image was built on.
     - docker pull --quiet "${BUNDLED_IMAGE}"
     - docker inspect --format 'Bundled Agent image {{ index .Config.Labels "agent.image" }}' "${BUNDLED_IMAGE}"
-    # The kind setup limit is under the kind jobs' RUNNER_SCRIPT_TIMEOUT of 20m, so panoramic reports a stalled setup
+    # The kind setup limit is under the kind jobs' RUNNER_SCRIPT_TIMEOUT of 25m, so panoramic reports a stalled setup
     # before the runner kills the script. Jobs whose cases run no pods skip kind setup.
-    - target/release/panoramic run -d $(pwd)/test/correctness/cases -t ${CORRECTNESS_TEST_CASE}
-      --no-tui --kind-setup-timeout 10m --kind-node-image "${KIND_NODE_IMAGE}"
+    - 'echo "Running correctness shard ${CORRECTNESS_SHARD_NAME} (parallelism=${CORRECTNESS_PARALLELISM}): ${CORRECTNESS_TEST_CASES}"'
+    - target/release/panoramic run -d $(pwd)/test/correctness/cases -t "${CORRECTNESS_TEST_CASES}"
+      -p "${CORRECTNESS_PARALLELISM}" --no-tui --kind-setup-timeout 10m --kind-node-image "${KIND_NODE_IMAGE}"
   after_script:
-    - bash ci/tooling/report-panoramic-results.sh convert correctness "$CORRECTNESS_TEST_CASE"
+    - bash ci/tooling/report-panoramic-results.sh convert correctness "${CORRECTNESS_SHARD_NAME}"
     - AGENT_NIGHTLY="$PARENT_AGENT_NIGHTLY" bash ci/tooling/report-panoramic-results.sh upload
 
 # Common to every kind-based correctness-test job. Extends .test-correctness-definition
-# with a longer timeout. Cluster creation, image loading, and teardown are managed by
-# panoramic itself, driven by the cases' plans (see kind.rs).
+# with a longer timeout and higher pod resources. Cluster creation, image loading, and
+# teardown are managed by panoramic itself, driven by the cases' plans (see kind.rs).
 .test-correctness-kind-definition:
   extends: .test-correctness-definition
-  timeout: 25m
+  timeout: 30m
   variables:
-    RUNNER_SCRIPT_TIMEOUT: 20m
+    RUNNER_SCRIPT_TIMEOUT: 25m
+    KUBERNETES_CPU_REQUEST: "24"
+    KUBERNETES_MEMORY_REQUEST: "24Gi"
+    KUBERNETES_MEMORY_LIMIT: "48Gi"
+    CORRECTNESS_PARALLELISM: "2"
   before_script:
     - !reference [.test-correctness-definition, before_script]
     - bash ci/images/scripts/install-kind.sh
