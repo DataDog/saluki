@@ -305,7 +305,7 @@ mod tests {
         assert!(record.committed && record.failure.is_none());
         assert_eq!(cardinality(&config.expect("translated")), OriginTagCardinality::High);
 
-        let (record, _) = replay.apply(&set("dogstatsd_tag_cardinality", json!("bogus")));
+        let (record, _) = replay.apply(&set("dogstatsd_workers_count", json!(-1)));
         assert!(!record.committed);
         assert_eq!(record.failure.as_ref().map(|f| f.stage), Some(Stage::Translate));
 
@@ -322,10 +322,10 @@ mod tests {
     }
 
     /// The valid-stream-updates case through the same `evaluate` path the process uses: `high` is
-    /// accepted (the Agent streams no event for the unchanged `low`), `bogus` is rejected with the exact translation error and leaves `high`
-    /// in force, and `orchestrator` recovers.
+    /// accepted (the Agent streams no event for the unchanged `low`), `bogus` is accepted and reads
+    /// as `low`, as the Agent's tagger reads it, and `orchestrator` follows.
     #[test]
-    fn valid_stream_updates_case_rejects_bogus_and_recovers() {
+    fn valid_stream_updates_case_reads_bogus_as_low() {
         let corpus = corpus();
         let steps = replay_case(corpus, "valid-stream-updates", Commit::Accepted).expect("the case replays");
         let outcome: Vec<_> = steps
@@ -345,18 +345,10 @@ mod tests {
             vec![
                 (None, 0, true, None),
                 (key, 1, true, None),
-                (key, 2, false, Some(Stage::Translate)),
+                (key, 2, true, None),
                 (key, 3, true, None),
             ]
         );
-        let bogus = steps[2].failure.as_ref().expect("bogus fails");
-        assert_eq!(bogus.translate_errors.len(), 1);
-        assert!(
-            bogus.error.contains("unknown tag cardinality `bogus`"),
-            "{}",
-            bogus.error
-        );
-        assert_eq!(bogus.translate_errors[0].0, "dogstatsd_tag_cardinality");
 
         // Replay the same stream by hand to read the last-good state between the steps.
         let updates = case_updates(corpus, "valid-stream-updates").expect("stream");
@@ -375,7 +367,7 @@ mod tests {
             vec![
                 Some(OriginTagCardinality::Low),
                 Some(OriginTagCardinality::High),
-                Some(OriginTagCardinality::High),
+                Some(OriginTagCardinality::Low),
                 Some(OriginTagCardinality::Orchestrator),
             ]
         );
@@ -384,7 +376,7 @@ mod tests {
     // Exercise the connected startup and update loop, not only the stage evaluator. A logging
     // update after each event provides an acknowledgement even when the event was rejected.
     #[tokio::test]
-    async fn connected_configuration_keeps_the_last_valid_recorded_update() {
+    async fn connected_configuration_follows_the_recorded_updates() {
         use std::time::Duration;
 
         use tokio::sync::mpsc;
@@ -401,7 +393,7 @@ mod tests {
         let worker = tokio::spawn(worker.run());
         let checkpoints = [
             (OriginTagCardinality::High, "warn"),
-            (OriginTagCardinality::High, "error"),
+            (OriginTagCardinality::Low, "error"),
             (OriginTagCardinality::Orchestrator, "info"),
         ];
         assert_eq!(updates.len(), checkpoints.len() + 1);
