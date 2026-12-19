@@ -288,6 +288,8 @@ pub struct DataPlane {
     pub standalone_mode: Option<bool>,
     /// Checks pipeline settings (`data_plane.checks.*`).
     pub checks: DataPlaneChecks,
+    /// Datadog intake forwarder settings (`data_plane.forwarder.*`).
+    pub forwarder: DataPlaneForwarder,
     /// Unstable features (`data_plane.experimental.*`).
     pub experimental: DataPlaneExperimental,
 }
@@ -328,6 +330,17 @@ pub struct DataPlaneExperimentalApm {
     ///
     /// Defaults to 512.
     pub resolved_bytes_per_payload_byte: Option<usize>,
+}
+
+/// `data_plane.forwarder.*`: settings of the Datadog intake forwarders.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct DataPlaneForwarder {
+    /// Maximum number of idle HTTP connections kept open to each intake host
+    /// (`data_plane.forwarder.max_idle_connections_per_host`).
+    ///
+    /// When not set, `forwarder_num_workers` sizes the pool.
+    pub max_idle_connections_per_host: Option<usize>,
 }
 
 /// `data_plane.checks.*`.
@@ -607,6 +620,8 @@ impl SalukiOnly {
         if let Some(v) = self.serializer_max_metrics_per_payload {
             config.shared.metrics_encoding.max_metrics_per_payload = v;
         }
+        config.shared.endpoints.forwarder.max_idle_connections_per_host =
+            self.data_plane.forwarder.max_idle_connections_per_host;
 
         // domains.dogstatsd
         let dsd = &mut config.domains.dogstatsd;
@@ -809,6 +824,7 @@ mod tests {
             "data_plane": {
                 "standalone_mode": true,
                 "checks": { "enabled": true, "max_message_size": 65536 },
+                "forwarder": { "max_idle_connections_per_host": 12 },
                 "experimental": {
                     "apm": {
                         "enabled": true,
@@ -871,6 +887,10 @@ mod tests {
         assert_eq!(config.shared.metrics_level, "debug");
         assert_eq!(config.shared.metrics_encoding.flush_timeout, Duration::from_secs(7));
         assert_eq!(config.shared.metrics_encoding.max_metrics_per_payload, 999);
+        assert_eq!(
+            config.shared.endpoints.forwarder.max_idle_connections_per_host,
+            Some(12)
+        );
 
         // domains.dogstatsd
         let dsd = &config.domains.dogstatsd;

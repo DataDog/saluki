@@ -5,13 +5,6 @@ use crate::classifier::*;
 
 pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
     ClassifierEntry {
-        yaml_path: "forwarder_num_workers",
-        support_level: SupportLevel::Partial,
-        pipeline_affinity: PipelineAffinity::CrossCutting,
-        default: DefaultValue::Json("1"),
-        presence_matters: false,
-    },
-    ClassifierEntry {
         yaml_path: "min_tls_version",
         support_level: SupportLevel::Partial,
         pipeline_affinity: PipelineAffinity::CrossCutting,

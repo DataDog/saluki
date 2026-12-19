@@ -102,6 +102,7 @@ pub(crate) fn forwarder_configuration() -> ForwarderConfiguration {
     ForwarderConfiguration {
         endpoint_concurrency: 10,
         endpoint_concurrency_multiplier: 1,
+        max_idle_connections_per_host: 1,
         request_timeout_secs: 20,
         endpoint_buffer_size: 100,
         endpoint: EndpointConfiguration::new(
