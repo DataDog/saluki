@@ -286,6 +286,20 @@ async fn create_topology(
             service_rates.clone(),
         )
         .await?;
+
+        // A standalone configuration has no updates, so the failover gate keeps its startup value.
+        let apm_failover = if agent.is_standalone() {
+            Live::new_fixed(config.domains.multi_region_failover.apm_failover)
+        } else {
+            config_system.live(|config| &config.domains.multi_region_failover.apm_failover)
+        };
+        add_mrf_traces_pipeline_to_blueprint(
+            &mut blueprint,
+            config_system,
+            &shared,
+            &config.domains.multi_region_failover,
+            &apm_failover,
+        )?;
     }
 
     let metrics_entry = metrics_entry_component(dp);
@@ -889,6 +903,60 @@ async fn add_baseline_traces_pipeline_to_blueprint(
         .connect_components(["dd_traces_encode", "dd_stats_encode"], "dd_traces_out")?;
 
     Ok(())
+}
+
+/// Adds the forwarder that sends traces and APM stats to the Multi-Region Failover region.
+///
+/// The trace and stats encoders send to it only if `apm_failover` is on. Without a failover endpoint and API key at
+/// startup, the forwarder isn't added.
+fn add_mrf_traces_pipeline_to_blueprint(
+    blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem, shared: &SharedConfiguration,
+    mrf: &multi_region_failover::Domain, apm_failover: &Live<bool>,
+) -> Result<(), GenericError> {
+    let mrf_config = mrf_configuration(mrf);
+
+    let Some((mrf_dd_url, mrf_api_key)) = mrf_config.traces_endpoint_override() else {
+        if mrf_config.is_enabled() {
+            warn!(
+                "Multi-Region Failover is enabled, but multi_region_failover.api_key and one of \
+                 multi_region_failover.dd_url or multi_region_failover.site are required for trace and APM stats \
+                 forwarding. The MRF traces branch will not be wired, and primary forwarding will continue. Restart \
+                 ADP after configuring the static MRF endpoint settings."
+            );
+        }
+
+        return Ok(());
+    };
+
+    // The trace-agent sends to the failover URL as provided, with no derived intake host.
+    let mrf_forwarder_config = DatadogForwarderConfiguration::for_exact_endpoint_override(
+        traces_forwarder_configuration(shared),
+        mrf_dd_url,
+        mrf_api_key,
+        config_system.live(|config| &config.domains.multi_region_failover.api_key),
+        config_system.live(|config| &config.shared.secrets).map(Secrets::in_use),
+    );
+
+    blueprint
+        .add_forwarder("mrf_traces_out", mrf_forwarder_config)?
+        .connect_components_when(
+            "dd_traces_encode",
+            "mrf_traces_out",
+            apm_failover_condition(apm_failover),
+        )?
+        .connect_components_when(
+            "dd_stats_encode",
+            "mrf_traces_out",
+            apm_failover_condition(apm_failover),
+        )?;
+
+    Ok(())
+}
+
+/// Builds the condition of a connection that sends traces or APM stats to the failover region.
+// TODO: follow live changes to the gate instead of its startup value (#2430).
+fn apm_failover_condition(apm_failover: &Live<bool>) -> EdgeCondition {
+    EdgeCondition::fixed(**apm_failover)
 }
 
 /// Subdirectory of `run_path` that holds DogStatsD capture files when no capture path is configured.

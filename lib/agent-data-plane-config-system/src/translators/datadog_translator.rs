@@ -1762,6 +1762,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.multi_region_failover.enabled = value;
     }
 
+    fn consume_multi_region_failover_failover_apm(&mut self, value: bool) {
+        self.config.domains.multi_region_failover.apm_failover = value;
+    }
+
     fn consume_multi_region_failover_failover_metrics(&mut self, value: bool) {
         self.config.domains.multi_region_failover.metric_mirroring.enabled = value;
     }
@@ -4626,6 +4630,10 @@ mod tests {
             Some("https://app.mrf.datadoghq.eu".to_string()),
             mrf.metrics_endpoint_url()
         );
+        assert_eq!(
+            Some("https://trace.agent.mrf.datadoghq.eu".to_string()),
+            mrf.traces_endpoint_url()
+        );
 
         let (config, errors) = translate_explicit(json!({
             "multi_region_failover": { "dd_url": "  https://custom-mrf.example.com  " }
@@ -4652,6 +4660,21 @@ mod tests {
         assert_eq!(None, mrf.site);
         assert_eq!(None, mrf.dd_url);
         assert_eq!(None, mrf.metrics_endpoint_url());
+        assert_eq!(None, mrf.traces_endpoint_url());
+    }
+
+    #[test]
+    fn failover_apm_translates_to_apm_failover() {
+        for (sources, expected) in [
+            (json!({}), false),
+            (json!({ "multi_region_failover": { "failover_apm": true } }), true),
+            (json!({ "multi_region_failover": { "failover_apm": false } }), false),
+        ] {
+            let (config, errors) = translate_explicit(sources.clone());
+
+            assert!(errors.is_none());
+            assert_eq!(expected, config.domains.multi_region_failover.apm_failover, "{sources}");
+        }
     }
 
     #[test]
