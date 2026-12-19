@@ -804,7 +804,7 @@ const UNIX_STREAM_LISTEN_BACKLOG: i32 = -1;
 /// arrives before the option is set doesn't get it, and its first data can arrive without credentials.
 #[cfg(unix)]
 fn bind_unix_stream_listener(path: &Path, listen_address: &ListenAddress) -> Result<UnixListener, ListenerError> {
-    use socket2::{Domain, Socket, Type};
+    use socket2::{Domain, SockAddr, Socket, Type};
 
     let socket = Socket::new(Domain::UNIX, Type::STREAM, None).context(FailedToBind {
         address: listen_address.clone(),
@@ -814,18 +814,17 @@ fn bind_unix_stream_listener(path: &Path, listen_address: &ListenAddress) -> Res
         setting: "SO_PASSCRED",
     })?;
 
+    /// Binds `socket` to `path`, listens on it, and converts it into a non-blocking Tokio listener.
+    fn bind_and_listen(socket: Socket, path: &Path) -> io::Result<UnixListener> {
+        socket.bind(&SockAddr::unix(path)?)?;
+        socket.listen(UNIX_STREAM_LISTEN_BACKLOG)?;
+        socket.set_nonblocking(true)?;
+        UnixListener::from_std(std::os::unix::net::UnixListener::from(socket))
+    }
+
     bind_and_listen(socket, path).context(FailedToBind {
         address: listen_address.clone(),
     })
-}
-
-/// Binds `socket` to `path`, listens on it, and converts it into a non-blocking Tokio listener.
-#[cfg(unix)]
-fn bind_and_listen(socket: socket2::Socket, path: &Path) -> io::Result<UnixListener> {
-    socket.bind(&socket2::SockAddr::unix(path)?)?;
-    socket.listen(UNIX_STREAM_LISTEN_BACKLOG)?;
-    socket.set_nonblocking(true)?;
-    UnixListener::from_std(std::os::unix::net::UnixListener::from(socket))
 }
 
 #[cfg(test)]
