@@ -80,8 +80,8 @@ CI keeps its own copy of each nightly in `registry.ddbuild.io/ci/datadog-agent/a
 that copy, by the platform digests of the file. `ci/tooling/ci-agent-image.sh` prints the reference:
 
 - The SMP builds use the `amd64` image.
-- `build-bundled-agent-adp-image` passes the image of each architecture as `DD_AGENT_IMAGE_AMD64` and
-  `DD_AGENT_IMAGE_ARM64`. `docker/Dockerfile.datadog-agent` builds on the image of the target architecture.
+- `build-bundled-agent-adp-image-amd64` and `build-bundled-agent-adp-image-arm64` each pass the image of their
+  architecture as `DD_AGENT_IMAGE`. `docker/Dockerfile.datadog-agent` builds on the image of the target architecture.
 
 The Agent CI doesn't keep every nightly forever. If it removes the copy of a pin, these builds fail with an unknown
 manifest. Update the pin to a newer nightly to fix it.

@@ -39,18 +39,19 @@ build-correctness-tools-image-arm64:
   variables:
     TEST_ARCH: arm64
 
-# Builds the bundled Agent and ADP image for both architectures. The Dockerfile only copies files and removes some, so
+# Builds the bundled Agent and ADP image for one architecture. The Dockerfile only copies files and removes some, so
 # the build compiles nothing.
-build-bundled-agent-adp-image:
+.build-bundled-agent-adp-image-base:
   stage: e2e
   image: ${DOCKER_BUILD_IMAGE}
-  needs:
-    - build-adp-image
   retry: 2
   timeout: 10m
   script:
     - |
-      if [ "${AGENT_NIGHTLY}" = "true" ]; then # for nightly run, use latest Agent
+      set -euo pipefail
+      ADP_DIGEST=$(jq -er '."containerimage.digest"' "build-metadata.${TEST_ARCH}")
+      [[ "${ADP_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "invalid ADP digest: ${ADP_DIGEST}" >&2; exit 1; }
+      if [ "${AGENT_NIGHTLY:-}" = "true" ]; then # for nightly run, use latest Agent
         DD_AGENT_IMAGE="${NIGHTLY_AGENT_IMAGE:-datadog/agent-dev:master-py3-full}"
         AGENT_IMAGE_REPO="${DD_AGENT_IMAGE%:*}"
         echo "Nightly Agent image config/labels (for debugging):"
@@ -58,26 +59,22 @@ build-bundled-agent-adp-image:
         AGENT_IMAGE_DIGEST=$(docker buildx imagetools inspect "$DD_AGENT_IMAGE" --format '{{json .Manifest}}' | jq -r '.digest')
         DD_AGENT_IMAGE="${AGENT_IMAGE_REPO}@${AGENT_IMAGE_DIGEST}"
         echo "Pinned nightly Agent image to digest: $DD_AGENT_IMAGE"
-        DD_AGENT_IMAGE_AMD64="${DD_AGENT_IMAGE}"
-        DD_AGENT_IMAGE_ARM64="${DD_AGENT_IMAGE}"
+        DD_AGENT_IMAGE_ARCH="${DD_AGENT_IMAGE}"
       else
-        DD_AGENT_IMAGE=$(jq -er '.integration.linux.image' .datadog-agent-version.json) || exit 1
+        DD_AGENT_IMAGE=$(jq -er '.integration.linux.image' .datadog-agent-version.json)
         echo "Agent $(jq -er '.integration.version' .datadog-agent-version.json): ${DD_AGENT_IMAGE}"
         # A nightly comes from the copy that the Agent CI keeps in registry.ddbuild.io. See ci-agent-image.sh.
-        DD_AGENT_IMAGE_AMD64=$(ci/tooling/ci-agent-image.sh amd64) || exit 1
-        DD_AGENT_IMAGE_ARM64=$(ci/tooling/ci-agent-image.sh arm64) || exit 1
+        DD_AGENT_IMAGE_ARCH=$(ci/tooling/ci-agent-image.sh "${TEST_ARCH}")
       fi
-      echo "Building converged image on ${DD_AGENT_IMAGE_AMD64} (amd64) and ${DD_AGENT_IMAGE_ARM64} (arm64)"
+      echo "Building converged image for ${TEST_ARCH} on ${DD_AGENT_IMAGE_ARCH} with ADP ${ADP_IMAGE_REPO_BASE}@${ADP_DIGEST}"
     # AGENT_NIGHTLY changes the image contents; schedules sharing a commit need separate tags.
     - docker buildx build
-      --platform linux/amd64,linux/arm64
+      --platform linux/${TEST_ARCH}
       --file ./docker/Dockerfile.datadog-agent
       --build-arg BUILDKIT_SYNTAX=${DOCKERFILE_FRONTEND_IMAGE}
-      --tag ${SALUKI_IMAGE_REPO_BASE}/bundled-agent-adp:${CI_COMMIT_SHA}-${CI_PIPELINE_ID}
-      --build-arg DD_AGENT_IMAGE_AMD64="${DD_AGENT_IMAGE_AMD64}"
-      --build-arg DD_AGENT_IMAGE_ARM64="${DD_AGENT_IMAGE_ARM64}"
-      --build-arg ADP_IMAGE=${ADP_FULL_IMAGE_TAG}
-      --build-arg BUILD_PROFILE=release
+      --tag ${SALUKI_IMAGE_REPO_BASE}/bundled-agent-adp:${CI_COMMIT_SHA}-${CI_PIPELINE_ID}-${TEST_ARCH}
+      --build-arg DD_AGENT_IMAGE="${DD_AGENT_IMAGE_ARCH}"
+      --build-arg ADP_IMAGE="${ADP_IMAGE_REPO_BASE}@${ADP_DIGEST}"
       --label agent.image="${DD_AGENT_IMAGE}"
       --label git.repository=${CI_PROJECT_NAME}
       --label git.branch=${CI_COMMIT_REF_NAME}
@@ -86,6 +83,20 @@ build-bundled-agent-adp-image:
       --label ci.job_id=${CI_JOB_ID}
       --push
       .
+
+build-bundled-agent-adp-image-amd64:
+  extends: .build-bundled-agent-adp-image-base
+  needs:
+    - build-adp-image-amd64
+  variables:
+    TEST_ARCH: amd64
+
+build-bundled-agent-adp-image-arm64:
+  extends: .build-bundled-agent-adp-image-base
+  needs:
+    - build-adp-image-arm64
+  variables:
+    TEST_ARCH: arm64
 
 # Compiles panoramic and the static courier once for each architecture. The Linux integration jobs and the
 # dynamically generated child pipeline below pull this artifact instead of rebuilding per test. The child pipeline uses
@@ -124,8 +135,6 @@ generate-correctness-pipeline:
   stage: e2e
   image: "${SALUKI_BUILD_CI_IMAGE}"
   needs:
-    - build-bundled-agent-adp-image
-    - build-correctness-tools-image-amd64
     - build-panoramic-binary-amd64
   script:
     - bash ci/tooling/generate-correctness-pipeline.sh > generated-correctness.yml
@@ -137,6 +146,8 @@ run-correctness-tests:
   stage: e2e
   needs:
     - generate-correctness-pipeline
+    - build-bundled-agent-adp-image-amd64
+    - build-correctness-tools-image-amd64
   variables:
     # Child pipelines inherit the parent's global YAML variables by default,
     # so SALUKI_* are already available. PARENT_PIPELINE_ID is renamed from
@@ -174,8 +185,11 @@ run-correctness-tests:
     # Bound reporting separately so GitLab still has time to collect the XML and raw logs.
     RUNNER_SCRIPT_TIMEOUT: 15m
     RUNNER_AFTER_SCRIPT_TIMEOUT: 2m
+    KUBERNETES_CPU_REQUEST: "16"
+    KUBERNETES_MEMORY_REQUEST: "16Gi"
+    KUBERNETES_MEMORY_LIMIT: "32Gi"
     PANORAMIC_LOG_DIR: integration-logs/${CI_JOB_ID}
-    BUNDLED_IMAGE: ${SALUKI_IMAGE_REPO_BASE}/bundled-agent-adp:${CI_COMMIT_SHA}-${CI_PIPELINE_ID}
+    BUNDLED_IMAGE: ${SALUKI_IMAGE_REPO_BASE}/bundled-agent-adp:${CI_COMMIT_SHA}-${CI_PIPELINE_ID}-${TEST_ARCH}
     CORRECTNESS_TOOLS_IMAGE: ${SALUKI_IMAGE_REPO_BASE}/correctness-tools:${CI_COMMIT_SHA}-${TEST_ARCH}
   before_script:
     # The upload runs in a separate shell. Keep its credentials out of the test processes.
@@ -190,7 +204,7 @@ run-correctness-tests:
     - docker pull "$CORRECTNESS_TOOLS_IMAGE"
     - docker tag "$CORRECTNESS_TOOLS_IMAGE" saluki-images/correctness-tools:latest
     # Run the panoramic binary and the courier that build-panoramic-binary-<arch> published, from the repository root.
-    - target/release/panoramic run -d $(pwd)/test/integration/cases
+    - target/release/panoramic run -d $(pwd)/test/integration/cases -p 10 --no-tui
   after_script:
     - bash ci/tooling/report-panoramic-results.sh convert integration
     - bash ci/tooling/report-panoramic-results.sh upload
@@ -199,7 +213,7 @@ test-integration-linux-arm64:
   extends: .test-integration-linux-base
   tags: ["docker-in-docker:arm64"]
   needs:
-    - build-bundled-agent-adp-image
+    - build-bundled-agent-adp-image-arm64
     - build-correctness-tools-image-arm64
     - build-panoramic-binary-arm64
   variables:
@@ -209,7 +223,7 @@ test-integration-linux-amd64:
   extends: [.test-integration-linux-base, .skip-on-development-push]
   tags: ["docker-in-docker:amd64"]
   needs:
-    - build-bundled-agent-adp-image
+    - build-bundled-agent-adp-image-amd64
     - build-correctness-tools-image-amd64
     - build-panoramic-binary-amd64
   variables:
