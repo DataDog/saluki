@@ -5,12 +5,13 @@ use std::{
     io::Write as _,
     net::{Ipv4Addr, TcpStream, UdpSocket},
     num::NonZeroUsize,
-    path::{Path, PathBuf},
+    path::Path,
     time::Duration,
 };
 #[cfg(unix)]
 use std::{
     future::Future,
+    path::PathBuf,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -678,13 +679,15 @@ impl tonic::codec::Decoder for NoopDecoder {
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
+    use std::num::NonZeroUsize;
+    #[cfg(unix)]
     use std::os::unix::net::UnixListener;
+    use std::time::Duration;
     use std::{
         io::{BufRead as _, BufReader, Read, Write},
         net::TcpListener,
         thread,
     };
-    use std::{num::NonZeroUsize, time::Duration};
 
     use super::{create_grpc_client_with_backoff, create_http_client, retry_backoff, TargetSender};
     #[cfg(unix)]
