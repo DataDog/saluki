@@ -287,18 +287,11 @@ async fn create_topology(
         )
         .await?;
 
-        // A standalone configuration has no updates, so the failover gate keeps its startup value.
-        let apm_failover = if agent.is_standalone() {
-            Live::new_fixed(config.domains.multi_region_failover.apm_failover)
-        } else {
-            config_system.live(|config| &config.domains.multi_region_failover.apm_failover)
-        };
         add_mrf_traces_pipeline_to_blueprint(
             &mut blueprint,
             config_system,
             &shared,
             &config.domains.multi_region_failover,
-            &apm_failover,
         )?;
     }
 
@@ -907,11 +900,10 @@ async fn add_baseline_traces_pipeline_to_blueprint(
 
 /// Adds the forwarder that sends traces and APM stats to the Multi-Region Failover region.
 ///
-/// The trace and stats encoders send to it only if `apm_failover` is on. Without a failover endpoint and API key at
-/// startup, the forwarder isn't added.
+/// Without a failover endpoint and API key at startup, the forwarder isn't added.
 fn add_mrf_traces_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem, shared: &SharedConfiguration,
-    mrf: &multi_region_failover::Domain, apm_failover: &Live<bool>,
+    mrf: &multi_region_failover::Domain,
 ) -> Result<(), GenericError> {
     let mrf_config = mrf_configuration(mrf);
 
@@ -937,26 +929,23 @@ fn add_mrf_traces_pipeline_to_blueprint(
         config_system.live(|config| &config.shared.secrets).map(Secrets::in_use),
     );
 
-    blueprint
-        .add_forwarder("mrf_traces_out", mrf_forwarder_config)?
-        .connect_components_when(
-            "dd_traces_encode",
-            "mrf_traces_out",
-            apm_failover_condition(apm_failover),
-        )?
-        .connect_components_when(
-            "dd_stats_encode",
-            "mrf_traces_out",
-            apm_failover_condition(apm_failover),
-        )?;
-
-    Ok(())
+    blueprint.add_forwarder("mrf_traces_out", mrf_forwarder_config)?;
+    connect_apm_encoders_to_mrf(blueprint, config_system)
 }
 
-/// Builds the condition of a connection that sends traces or APM stats to the failover region.
-// TODO: follow live changes to the gate instead of its startup value (#2430).
-fn apm_failover_condition(apm_failover: &Live<bool>) -> EdgeCondition {
-    EdgeCondition::fixed(**apm_failover)
+/// Connects the trace and APM stats encoders to the Multi-Region Failover forwarder.
+///
+/// The encoders send to the failover region only while `multi_region_failover.failover_apm` is on, and follow each
+/// change to it. The connections to the primary forwarder don't depend on it.
+fn connect_apm_encoders_to_mrf(
+    blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
+) -> Result<(), GenericError> {
+    let apm_failover = config_system.live(|config| &config.domains.multi_region_failover.apm_failover);
+    for encoder in ["dd_traces_encode", "dd_stats_encode"] {
+        blueprint.connect_components_when(encoder, "mrf_traces_out", live_condition(&apm_failover, |on| *on))?;
+    }
+
+    Ok(())
 }
 
 /// Subdirectory of `run_path` that holds DogStatsD capture files when no capture path is configured.
@@ -1767,6 +1756,376 @@ mod tests {
                     assert!(built, "{row}: `{component}` isn't built");
                 }
             }
+        }
+    }
+
+    /// Tests that the trace and APM stats connections to the failover region follow the `failover_apm` values that
+    /// the core Agent streams.
+    ///
+    /// The tests run the production connections in a topology of stand-in components, because no integration case
+    /// can change `failover_apm` on a running core Agent. The harness has no Remote Config backend, and
+    /// `agent config set` rejects the value of a Multi-Region Failover key, because the value reaches the setting as a
+    /// string.
+    // TODO: move these tests to an integration case when `agent config set` accepts a Multi-Region Failover boolean.
+    mod apm_failover {
+        use std::sync::Mutex;
+
+        use agent_data_plane_config_system::EnvPrecedence;
+        use async_trait::async_trait;
+        use datadog_agent_runtime::agent_stream::config_event_to_update;
+        use datadog_protos::agent::{
+            config_event, ConfigEvent, ConfigSetting, ConfigSnapshot, ConfigUpdate as AgentConfigUpdate,
+        };
+        use prost_types::value::Kind;
+        use saluki_common::buf::FrozenChunkedBytesBuffer;
+        use saluki_config::dynamic::ConfigUpdate;
+        use saluki_core::{
+            accounting::{ComponentRegistry, MemoryBounds, MemoryBoundsBuilder, MemoryLimiter},
+            components::{
+                forwarders::{Forwarder, ForwarderBuilder, ForwarderContext},
+                relays::{Relay, RelayBuilder, RelayContext},
+                BuildContext,
+            },
+            data_model::payload::{HttpPayload, Payload, PayloadMetadata, PayloadType},
+            health::HealthRegistry,
+            runtime::{state::ResourceRegistry, test_util::TestSupervisor},
+            topology::OutputDefinition,
+        };
+        use tokio::{
+            sync::{mpsc, oneshot},
+            time::timeout,
+        };
+
+        use super::*;
+
+        const WAIT: Duration = Duration::from_secs(5);
+
+        #[tokio::test]
+        async fn remote_config_starts_and_stops_mirroring_over_core_defaults() {
+            let mut topology = GatedTopology::start("", setting(false, "default", "")).await;
+            topology.expect_mirroring("start", false).await;
+            topology.publish(true, "remote-config", "").await;
+            topology.expect_mirroring("rc-on", true).await;
+            topology.publish(false, "remote-config", "").await;
+            topology.expect_mirroring("rc-off", false).await;
+            topology.publish(true, "remote-config", "").await;
+            topology.expect_mirroring("rc-on-again", true).await;
+            topology.publish(false, "default", "remote-config").await;
+            topology.expect_mirroring("withdrawn", false).await;
+        }
+
+        #[tokio::test]
+        async fn a_withdrawal_restores_the_core_file_value() {
+            let mut topology = GatedTopology::start("", setting(true, "file", "")).await;
+            topology.expect_mirroring("start", true).await;
+            topology.publish(false, "remote-config", "").await;
+            topology.expect_mirroring("rc-off", false).await;
+            topology.publish(true, "file", "remote-config").await;
+            topology.expect_mirroring("withdrawn", true).await;
+        }
+
+        #[tokio::test]
+        async fn a_withdrawal_to_a_core_default_restores_the_local_value() {
+            let local = "multi_region_failover:\n  failover_apm: true\n";
+            let mut topology = GatedTopology::start(local, setting(false, "default", "")).await;
+            topology.expect_mirroring("start", true).await;
+            // The core Agent changes from `false` to `true` here, so that the next `false` is a change that it streams.
+            topology.publish(true, "remote-config", "").await;
+            topology.expect_mirroring("rc-on", true).await;
+            topology.publish(false, "remote-config", "").await;
+            topology.expect_mirroring("rc-off", false).await;
+            topology.publish(false, "default", "remote-config").await;
+            topology.expect_mirroring("withdrawn", true).await;
+        }
+
+        /// Builds the wire setting of `multi_region_failover.failover_apm` that the core Agent streams.
+        fn setting(value: bool, source: &str, unset_source: &str) -> ConfigSetting {
+            ConfigSetting {
+                source: source.to_string(),
+                key: "multi_region_failover.failover_apm".to_string(),
+                value: Some(prost_types::Value {
+                    kind: Some(Kind::BoolValue(value)),
+                }),
+                unset_source: unset_source.to_string(),
+            }
+        }
+
+        /// A running topology that connects stand-ins for the trace and stats encoders to recording forwarders, with
+        /// the production connections to the failover forwarder.
+        ///
+        /// A fence relay sends to the failover forwarder unconditionally. A payload that the encoders dispatch before
+        /// a fence reaches the failover forwarder before that fence, if it's sent there at all.
+        struct GatedTopology {
+            _config_dir: tempfile::TempDir,
+            agent_tx: mpsc::Sender<ConfigUpdate>,
+            traces: RelayHandle,
+            stats: RelayHandle,
+            fence: RelayHandle,
+            primary: Recorder,
+            mrf: Recorder,
+            _supervisor: TestSupervisor,
+        }
+
+        impl GatedTopology {
+            async fn start(local: &str, initial: ConfigSetting) -> Self {
+                let config_dir = tempfile::tempdir().expect("config directory should be created");
+                let path = config_dir.path().join("datadog.yaml");
+                std::fs::write(&path, format!("api_key: primary-api-key\n{local}")).expect("config should be written");
+
+                let (agent_tx, agent_rx) = mpsc::channel(8);
+                let snapshot = ConfigEvent {
+                    event: Some(config_event::Event::Snapshot(ConfigSnapshot {
+                        settings: vec![initial],
+                        ..Default::default()
+                    })),
+                };
+                agent_tx
+                    .send(config_event_to_update(snapshot).expect("a snapshot carries an update"))
+                    .await
+                    .expect("the configuration stream should be open");
+                let (config_system, updates) = LoadedConfiguration::load(&path, EnvPrecedence::Disabled)
+                    .await
+                    .expect("config should load")
+                    .run(agent_rx)
+                    .await
+                    .expect("connected config system should start");
+                tokio::spawn(updates.run());
+
+                let (traces, traces_relay) = RelayHandle::new();
+                let (stats, stats_relay) = RelayHandle::new();
+                let (fence, fence_relay) = RelayHandle::new();
+                let (primary, primary_forwarder) = Recorder::new();
+                let (mrf, mrf_forwarder) = Recorder::new();
+
+                let registry = ComponentRegistry::default();
+                let mut blueprint = TopologyBlueprint::new("apm_failover", &registry);
+                blueprint
+                    .add_relay("dd_traces_encode", traces_relay)
+                    .unwrap()
+                    .add_relay("dd_stats_encode", stats_relay)
+                    .unwrap()
+                    .add_relay("mrf_fence", fence_relay)
+                    .unwrap()
+                    .add_forwarder("dd_traces_out", primary_forwarder)
+                    .unwrap()
+                    .add_forwarder("mrf_traces_out", mrf_forwarder)
+                    .unwrap()
+                    .connect_components(["dd_traces_encode", "dd_stats_encode"], "dd_traces_out")
+                    .unwrap()
+                    .connect_components("mrf_fence", "mrf_traces_out")
+                    .unwrap();
+                connect_apm_encoders_to_mrf(&mut blueprint, &config_system).unwrap();
+                blueprint
+                    .with_health_registry(HealthRegistry::new())
+                    .with_memory_limiter(MemoryLimiter::noop())
+                    .with_resource_registry(ResourceRegistry::new())
+                    .with_ambient_worker_pool();
+                let supervisor = TestSupervisor::start_with("apm-failover", |supervisor| {
+                    supervisor.add_worker(blueprint);
+                })
+                .await;
+
+                Self {
+                    _config_dir: config_dir,
+                    agent_tx,
+                    traces,
+                    stats,
+                    fence,
+                    primary,
+                    mrf,
+                    _supervisor: supervisor,
+                }
+            }
+
+            /// Streams an update of `multi_region_failover.failover_apm`, as the core Agent sends it.
+            async fn publish(&self, value: bool, source: &str, unset_source: &str) {
+                let event = ConfigEvent {
+                    event: Some(config_event::Event::Update(AgentConfigUpdate {
+                        setting: Some(setting(value, source, unset_source)),
+                        ..Default::default()
+                    })),
+                };
+                self.agent_tx
+                    .send(config_event_to_update(event).expect("an update carries a setting"))
+                    .await
+                    .expect("the configuration stream should be open");
+            }
+
+            /// Waits until a new trace and stats payload reach the failover forwarder only if `mirrored`, and checks
+            /// that each of them reaches the primary forwarder.
+            async fn expect_mirroring(&mut self, phase: &str, mirrored: bool) {
+                // The topology applies each change asynchronously, so probe until it shows.
+                for probe in 0..1000 {
+                    let marker = format!("{phase}/{probe}");
+                    let paths = [format!("/{marker}/traces"), format!("/{marker}/stats")];
+                    self.traces.dispatch(&paths[0]).await;
+                    self.stats.dispatch(&paths[1]).await;
+                    let fence = format!("/{marker}/fence");
+                    self.fence.dispatch(&fence).await;
+                    self.mrf.wait_for(&fence).await;
+                    for path in &paths {
+                        self.primary.wait_for(path).await;
+                    }
+                    if paths.iter().all(|path| self.mrf.has(path) == mirrored) {
+                        return;
+                    }
+                }
+                panic!("{phase}: mirroring never became {mirrored}");
+            }
+        }
+
+        /// A path for a [`ControlledRelay`] to dispatch a payload to, and the sender of its acknowledgement.
+        type Dispatch = (String, oneshot::Sender<()>);
+
+        /// The test side of a [`ControlledRelay`].
+        struct RelayHandle(mpsc::Sender<Dispatch>);
+
+        impl RelayHandle {
+            fn new() -> (Self, ControlledRelayBuilder) {
+                let (tx, rx) = mpsc::channel(1);
+                let builder = ControlledRelayBuilder {
+                    payloads: Mutex::new(Some(rx)),
+                    outputs: vec![OutputDefinition::default_output(PayloadType::Http)],
+                };
+                (Self(tx), builder)
+            }
+
+            /// Dispatches an HTTP payload to `path`, and waits until the relay has sent it to each active connection.
+            async fn dispatch(&self, path: &str) {
+                let (ack_tx, ack_rx) = oneshot::channel();
+                self.0
+                    .send((path.to_string(), ack_tx))
+                    .await
+                    .expect("the relay should run");
+                timeout(WAIT, ack_rx)
+                    .await
+                    .expect("the relay should dispatch in time")
+                    .expect("the relay should dispatch");
+            }
+        }
+
+        /// Dispatches an HTTP payload for each path it gets, and acknowledges each dispatch.
+        struct ControlledRelay {
+            payloads: mpsc::Receiver<Dispatch>,
+        }
+
+        #[async_trait]
+        impl Relay for ControlledRelay {
+            async fn run(mut self: Box<Self>, mut context: RelayContext) -> Result<(), GenericError> {
+                let shutdown = context.take_shutdown_handle();
+                tokio::pin!(shutdown);
+                loop {
+                    tokio::select! {
+                        _ = &mut shutdown => return Ok(()),
+                        Some((path, ack)) = self.payloads.recv() => {
+                            let request = http::Request::post(path)
+                                .body(FrozenChunkedBytesBuffer::from(Bytes::new()))
+                                .expect("the request should build");
+                            let payload = HttpPayload::new(PayloadMetadata::from_event_count(1), request);
+                            context.dispatcher().dispatch(Payload::Http(payload)).await?;
+                            let _ = ack.send(());
+                        }
+                    }
+                }
+            }
+        }
+
+        struct ControlledRelayBuilder {
+            payloads: Mutex<Option<mpsc::Receiver<Dispatch>>>,
+            outputs: Vec<OutputDefinition<PayloadType>>,
+        }
+
+        #[async_trait]
+        impl RelayBuilder for ControlledRelayBuilder {
+            fn outputs(&self) -> &[OutputDefinition<PayloadType>] {
+                &self.outputs
+            }
+
+            async fn build(&self, _context: BuildContext) -> Result<Box<dyn Relay + Send>, GenericError> {
+                let payloads = self
+                    .payloads
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .ok_or_else(|| generic_error!("the relay is already built"))?;
+                Ok(Box::new(ControlledRelay { payloads }))
+            }
+        }
+
+        impl MemoryBounds for ControlledRelayBuilder {
+            fn specify_bounds(&self, _builder: &mut MemoryBoundsBuilder) {}
+        }
+
+        /// The paths of the payloads that a [`RecordingForwarder`] received, in order.
+        struct Recorder {
+            paths: mpsc::UnboundedReceiver<String>,
+            received: Vec<String>,
+        }
+
+        impl Recorder {
+            fn new() -> (Self, RecordingForwarderBuilder) {
+                let (tx, rx) = mpsc::unbounded_channel();
+                let recorder = Self {
+                    paths: rx,
+                    received: Vec::new(),
+                };
+                (recorder, RecordingForwarderBuilder { paths: tx })
+            }
+
+            async fn wait_for(&mut self, path: &str) {
+                timeout(WAIT, async {
+                    while !self.has(path) {
+                        let received = self.paths.recv().await.expect("the forwarder should run");
+                        self.received.push(received);
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("{path} never arrived; received {:?}", self.received));
+            }
+
+            /// Returns `true` if `path` is among the paths that [`wait_for`](Self::wait_for) has read.
+            fn has(&self, path: &str) -> bool {
+                self.received.iter().any(|received| received == path)
+            }
+        }
+
+        /// Records the path of each payload that it receives.
+        struct RecordingForwarder {
+            paths: mpsc::UnboundedSender<String>,
+        }
+
+        #[async_trait]
+        impl Forwarder for RecordingForwarder {
+            async fn run(self: Box<Self>, mut context: ForwarderContext) -> Result<(), GenericError> {
+                while let Some(payload) = context.payloads().next().await {
+                    if let Some(payload) = payload.try_into_http_payload() {
+                        let (_, request) = payload.into_parts();
+                        let _ = self.paths.send(request.uri().path().to_string());
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        struct RecordingForwarderBuilder {
+            paths: mpsc::UnboundedSender<String>,
+        }
+
+        #[async_trait]
+        impl ForwarderBuilder for RecordingForwarderBuilder {
+            fn input_payload_type(&self) -> PayloadType {
+                PayloadType::Http
+            }
+
+            async fn build(&self, _context: BuildContext) -> Result<Box<dyn Forwarder + Send>, GenericError> {
+                Ok(Box::new(RecordingForwarder {
+                    paths: self.paths.clone(),
+                }))
+            }
+        }
+
+        impl MemoryBounds for RecordingForwarderBuilder {
+            fn specify_bounds(&self, _builder: &mut MemoryBoundsBuilder) {}
         }
     }
 }
