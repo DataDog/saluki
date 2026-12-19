@@ -46,6 +46,7 @@ const PAGE_BYTES: usize = 32 * 1024;
 const PAGE_DATA_BYTES: usize = PAGE_BYTES - mem::size_of::<usize>();
 const SPARE_PAGES: usize = 2;
 const FALLBACK: u16 = 1 << 15;
+const COUNTER_FLUSHED: u16 = 1 << 14;
 const WEIGHTS_VARY: u16 = 1 << 8;
 const OWNED_METADATA: u32 = 1 << 31;
 const SLOT_BITS: u32 = 29;
@@ -808,9 +809,11 @@ impl<M> Storage<M> {
                 MetricValues::Counter(points) => {
                     let row = self.rows.count.get_mut(i);
                     row.payload.last_seen = last_seen;
-                    row.payload
-                        .scalar
-                        .merge_single(&mut row.header.flags, points, epoch, true)
+                    let flushed = row.header.flags & COUNTER_FLUSHED;
+                    let mut len = row.header.flags & !COUNTER_FLUSHED;
+                    let merged = row.payload.scalar.merge_single(&mut len, points, epoch, true);
+                    row.header.flags = len | flushed;
+                    merged
                 }
                 MetricValues::Rate(points, interval) => {
                     let row = self.rows.rate.get_mut(i);
@@ -826,10 +829,29 @@ impl<M> Storage<M> {
                 return slot;
             }
         }
+        let flushed = if slot.kind() == Kind::Counter {
+            self.header(slot).flags & COUNTER_FLUSHED
+        } else {
+            0
+        };
         let mut old_values = self.take_values(slot);
         old_values.merge(values);
         self.set_values(slot, old_values, last_seen);
+        if flushed != 0 {
+            self.rows.header_mut(slot).flags |= flushed;
+        }
         slot
+    }
+
+    /// Returns whether a counter row has already emitted at least one flushed bucket.
+    pub(super) fn counter_has_flushed(&self, slot: Slot) -> bool {
+        slot.kind() == Kind::Counter && self.header(slot).flags & COUNTER_FLUSHED != 0
+    }
+
+    /// Marks a counter row as having emitted at least one flushed bucket.
+    pub(super) fn mark_counter_flushed(&mut self, slot: Slot) {
+        debug_assert_eq!(slot.kind(), Kind::Counter);
+        self.rows.header_mut(slot).flags |= COUNTER_FLUSHED;
     }
 
     /// Returns the last real update time for a counter, or zero for other kinds.
@@ -867,7 +889,14 @@ impl<M> Storage<M> {
         let epoch = self.epoch.expect("a live row has an epoch");
         match slot.kind() {
             Kind::Gauge => MetricValues::Gauge(self.rows.gauge.get(i).payload.unpack(flags, epoch)),
-            Kind::Counter => MetricValues::Counter(self.rows.count.get(i).payload.scalar.unpack(flags, epoch)),
+            Kind::Counter => MetricValues::Counter(
+                self.rows
+                    .count
+                    .get(i)
+                    .payload
+                    .scalar
+                    .unpack(flags & !COUNTER_FLUSHED, epoch),
+            ),
             Kind::Rate => {
                 let rate = &self.rows.rate.get(i).payload;
                 MetricValues::Rate(rate.scalar.unpack(flags, epoch), rate.interval)
