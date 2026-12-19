@@ -1,0 +1,17 @@
+# Using a fixed hostname is both required to avoid errors, and also will ensure consistent tags between DSD/ADP.
+hostname: "correctness-testing"
+
+# Dummy API key.
+api_key: dummy-api-key-correctness-testing
+
+# We have to specifically configure the health port to use.
+health_port: 5555
+
+# Turn off UDP and listen on a UDS socket instead. The socket is under the participant's own directory, which the load
+# generator's pod mounts too.
+dogstatsd_port: 0
+dogstatsd_socket: "{{ self.endpoints.dogstatsd_uds.path }}"
+
+# The socket of kind's container runtime. With it, UDS origin detection can resolve a sender's container, so the case
+# can show that it stays off by default. This file sets no origin detection setting.
+cri_socket_path: /var/run/containerd/containerd.sock
