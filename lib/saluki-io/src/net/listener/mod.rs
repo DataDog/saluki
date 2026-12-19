@@ -232,11 +232,11 @@ impl Listener {
                     address: listen_address.clone(),
                 })?;
 
-                let listener = UnixListener::bind(addr)
-                    .map(|listener| ListenerInner::Unix(listener, addr.clone()))
-                    .context(FailedToBind {
-                        address: listen_address.clone(),
-                    })?;
+                let listener = UnixListener::bind(addr).context(FailedToBind {
+                    address: listen_address.clone(),
+                })?;
+                enable_listener_credentials(&listener, &listen_address)?;
+                let listener = ListenerInner::Unix(listener, addr.clone());
                 set_unix_socket_write_only(addr)
                     .await
                     .context(FailedToConfigureListener {
@@ -679,11 +679,11 @@ impl ConnectionOrientedListener {
                     address: listen_address.clone(),
                 })?;
 
-                let listener = UnixListener::bind(addr)
-                    .map(|listener| ConnectionOrientedListenerInner::Unix(listener, addr.clone()))
-                    .context(FailedToBind {
-                        address: listen_address.clone(),
-                    })?;
+                let listener = UnixListener::bind(addr).context(FailedToBind {
+                    address: listen_address.clone(),
+                })?;
+                enable_listener_credentials(&listener, &listen_address)?;
+                let listener = ConnectionOrientedListenerInner::Unix(listener, addr.clone());
                 set_unix_socket_write_only(addr)
                     .await
                     .context(FailedToConfigureListener {
@@ -793,6 +793,19 @@ impl ConnectionOrientedListener {
                 }),
         }
     }
+}
+
+/// Enables `SO_PASSCRED` on a listening Unix stream socket.
+///
+/// A connection accepted from the listener gets the option from the listener as part of the accept, so data that the
+/// peer sends just after the accept carries the peer's credentials. To set the option only on the accepted socket
+/// leaves a short time after the accept in which the peer's data arrives without credentials.
+#[cfg(unix)]
+fn enable_listener_credentials(listener: &UnixListener, listen_address: &ListenAddress) -> Result<(), ListenerError> {
+    enable_uds_socket_credentials(listener).context(FailedToConfigureListener {
+        address: listen_address.clone(),
+        setting: "SO_PASSCRED",
+    })
 }
 
 #[cfg(test)]
@@ -983,6 +996,63 @@ mod tests {
             "expected receive buffer size >= {REQUESTED_RECV_BUFFER_SIZE}, got {actual_recv_buffer_size}"
         );
         assert!(!stream.is_connectionless());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn unix_stream_listener_passes_credentials_for_data_sent_just_after_accept() {
+        let temp_dir = tempfile::tempdir().expect("temp dir should be created");
+        let socket_path = temp_dir.path().join("dogstatsd-stream.sock");
+        let address = ListenAddress::Unix(socket_path.clone());
+        let listener = Listener::from_listen_address(address, None)
+            .await
+            .expect("listener should bind");
+        let ListenerInner::Unix(unix, _) = &listener.inner else {
+            panic!("listener should be a Unix stream listener");
+        };
+
+        // Accept from the listening socket itself, which doesn't configure the accepted socket. The client then sends
+        // its data after the accept, but before the accepted socket gets any configuration of its own. Only the
+        // configuration of the listening socket applies to this data.
+        let mut client = tokio::net::UnixStream::connect(&socket_path)
+            .await
+            .expect("client should connect");
+        let (socket, _) = timeout(Duration::from_secs(1), unix.accept())
+            .await
+            .expect("accept should not time out")
+            .expect("listener should accept UDS stream");
+        tokio::io::AsyncWriteExt::write_all(&mut client, TEST_PACKET)
+            .await
+            .expect("client should send");
+
+        let mut stream = Stream::from(socket);
+        let mut buffer = BytesMut::with_capacity(TEST_PACKET.len());
+        let (bytes_read, peer_addr) = timeout(Duration::from_secs(1), stream.receive(&mut buffer))
+            .await
+            .expect("receive should not time out")
+            .expect("stream should receive");
+
+        assert_eq!(&buffer[..bytes_read], TEST_PACKET);
+        let credentials = peer_addr
+            .process_credentials()
+            .unwrap_or_else(|| panic!("data should carry the client's credentials, got {peer_addr}"));
+        assert_eq!(credentials.pid, std::process::id() as i32);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn connection_oriented_unix_listener_enables_credentials_on_the_listening_socket() {
+        let temp_dir = tempfile::tempdir().expect("temp dir should be created");
+        let socket_path = temp_dir.path().join("stream.sock");
+        let listener = ConnectionOrientedListener::from_listen_address(ListenAddress::Unix(socket_path))
+            .await
+            .expect("listener should bind");
+        let ConnectionOrientedListenerInner::Unix(unix, _) = &listener.inner else {
+            panic!("listener should be a Unix stream listener");
+        };
+
+        // An accepted socket gets `SO_PASSCRED` from the listening socket as part of the accept.
+        assert!(SockRef::from(unix).passcred().expect("SO_PASSCRED should be readable"));
     }
 
     #[tokio::test]
