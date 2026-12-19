@@ -2104,6 +2104,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::{DatadogTranslator, DEFAULT_SKETCH_SHADOW_SAMPLE_RATE};
+    use crate::compatibility::log_capture;
     use crate::saluki_only::SalukiOnly;
     use crate::source::SourceTree;
 
@@ -3329,6 +3330,29 @@ mod tests {
         assert!(errors.is_none());
         assert_defaulted(&config.shared.endpoints.site, "");
         assert_defaulted(&config.shared.endpoints.dd_url, "");
+    }
+
+    #[test]
+    fn an_explicit_empty_dd_url_sends_to_the_site() {
+        // Configuration management tools write `dd_url: ""`. The Agent then sends to `site`, and so
+        // must the primary endpoint, whether the value comes from the file or the Agent's stream.
+        let (config, errors) = translate_explicit(json!({ "site": "datadoghq.eu", "dd_url": "" }));
+        assert!(errors.is_none());
+        assert_eq!(config.shared.endpoints.primary_endpoint(), "https://app.datadoghq.eu");
+
+        let (config, errors) = translate_explicit(json!({ "dd_url": "" }));
+        assert!(errors.is_none());
+        assert_eq!(config.shared.endpoints.primary_endpoint(), "https://app.datadoghq.com");
+
+        let (config, errors) = translate_stream(&[
+            ("site", json!("us5.datadoghq.com"), StreamProvenance::Explicit),
+            ("dd_url", json!(""), StreamProvenance::Explicit),
+        ]);
+        assert!(errors.is_none());
+        assert_eq!(
+            config.shared.endpoints.primary_endpoint(),
+            "https://app.us5.datadoghq.com"
+        );
     }
 
     #[test]

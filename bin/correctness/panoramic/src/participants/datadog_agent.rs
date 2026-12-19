@@ -39,6 +39,12 @@ pub(super) const IMAGE: &str = "saluki-images/datadog-agent:testing-devel";
 pub(super) const DATADOG_YAML: &str = "datadog.yaml";
 pub(super) const DATADOG_YAML_PATH: &str = "/etc/datadog-agent/datadog.yaml";
 
+/// The destination of [`DATADOG_YAML`] for host processes on macOS, in the participant's directory.
+pub(super) const DATADOG_YAML_HOST_PATH: &str = "./datadog.yaml";
+
+/// The destination of [`DATADOG_YAML`] in a Windows container.
+pub(super) const DATADOG_YAML_WINDOWS_PATH: &str = "C:/ProgramData/Datadog/datadog.yaml";
+
 /// The prefix of the default environment entries that only ADP reads.
 pub(super) const DATA_PLANE_PREFIX: &str = "DD_DATA_PLANE_";
 

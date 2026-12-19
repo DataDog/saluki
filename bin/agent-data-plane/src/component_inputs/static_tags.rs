@@ -1,6 +1,6 @@
 use agent_data_plane_config::shared::{self, EcsDeploymentMode};
 use saluki_env::features;
-use tracing::warn;
+use tracing::{info, warn};
 
 /// The Amazon ECS environment that the process runs in.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -62,7 +62,7 @@ pub(crate) fn resolve_static_tags(
     if !static_tags.kubernetes_kubelet_nodename.is_empty() {
         tags.push(format!("eks_fargate_node:{}", static_tags.kubernetes_kubelet_nodename));
     } else {
-        warn!(
+        info!(
             "Tag 'eks_fargate_node' will be missing from Fargate telemetry due to missing configuration data. Set \
              'kubernetes_kubelet_nodename' in the Agent configuration."
         );
@@ -70,7 +70,7 @@ pub(crate) fn resolve_static_tags(
 
     if !tags.iter().any(|tag| tag.starts_with("kube_cluster_name:")) {
         if static_tags.cluster_name.is_empty() {
-            warn!("Couldn't build the 'kube_cluster_name' tag: cluster_name is not configured.");
+            info!("Couldn't build the 'kube_cluster_name' tag: cluster_name is not configured.");
         } else if let Some(cluster_name) = static_tags.kube_cluster_name() {
             tags.push(format!("kube_cluster_name:{cluster_name}"));
         } else {
