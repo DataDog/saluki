@@ -54,31 +54,26 @@ enum TargetBackend {
 #[cfg(unix)]
 struct UnixStreamBackend {
     path: PathBuf,
-    /// Open connection, if any. The next payload opens a new connection when there is none.
-    stream: Option<UnixStream>,
+    /// Open connection and the number of payloads sent over it, if any. The next payload opens a new connection when
+    /// there is none.
+    connection: Option<(UnixStream, usize)>,
     /// Number of payloads to send over a connection before closing it, or `None` to keep one connection.
     reconnect_after: Option<NonZeroUsize>,
-    /// Number of payloads sent over the open connection.
-    sent_on_stream: usize,
 }
 
 #[cfg(unix)]
 impl UnixStreamBackend {
     fn send(&mut self, payload: &[u8]) -> std::io::Result<usize> {
-        let stream = match &mut self.stream {
-            Some(stream) => stream,
-            None => self.stream.insert(UnixStream::connect(&self.path)?),
+        let (stream, sent) = match &mut self.connection {
+            Some(connection) => connection,
+            None => self.connection.insert((UnixStream::connect(&self.path)?, 0)),
         };
         stream.write_all(payload)?;
-        self.sent_on_stream += 1;
+        *sent += 1;
 
-        if self
-            .reconnect_after
-            .is_some_and(|reconnect_after| self.sent_on_stream >= reconnect_after.get())
-        {
+        if self.reconnect_after.is_some_and(|limit| *sent >= limit.get()) {
             // Dropping the stream closes the connection.
-            self.stream = None;
-            self.sent_on_stream = 0;
+            self.connection = None;
         }
 
         Ok(payload.len())
@@ -315,9 +310,8 @@ fn create_unix_stream_backend(
         .with_error_context(|| format!("Failed to connect to Unix stream target '{}'.", path.display()))?;
     let backend = UnixStreamBackend {
         path: path.to_path_buf(),
-        stream: Some(stream),
+        connection: Some((stream, 0)),
         reconnect_after,
-        sent_on_stream: 0,
     };
     Ok((TargetBackend::Unix(backend), None))
 }
