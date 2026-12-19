@@ -530,7 +530,8 @@ mod tests {
     /// the translation warnings.
     #[test]
     fn environment_decoding_warnings_are_kept() {
-        let vars = [("DD_LOGS_CONFIG_TAG_FILTERS".to_owned(), "not json".to_owned())];
+        // A leading 0 makes the value octal, but it holds a 9: the decoder warns and reads it as 0.
+        let vars = [("DD_DOGSTATSD_PORT".to_owned(), "089".to_owned())];
 
         let reading = read_local(
             "",
@@ -545,7 +546,7 @@ mod tests {
         assert!(reading.warnings.translation.is_empty());
         let kept: Vec<_> = reading.warnings.sources.iter().map(DeferredWarning::message).collect();
         assert_eq!(kept.len(), 1, "{kept:?}");
-        assert!(kept[0].contains("DD_LOGS_CONFIG_TAG_FILTERS"), "{kept:?}");
+        assert!(kept[0].contains("`089`") && kept[0].contains("octal"), "{kept:?}");
     }
 
     /// Under the Datadog Agent, the merged sources reuse the decoded environment, so `run` logs the
