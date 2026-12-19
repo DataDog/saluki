@@ -1,6 +1,6 @@
 //! Network listeners.
 #[cfg(unix)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{collections::VecDeque, future::pending, io, net::SocketAddr, num::NonZeroUsize, sync::Arc};
 #[cfg(windows)]
 use std::{ffi::c_void, mem, ptr};
@@ -232,11 +232,7 @@ impl Listener {
                     address: listen_address.clone(),
                 })?;
 
-                let listener = UnixListener::bind(addr).context(FailedToBind {
-                    address: listen_address.clone(),
-                })?;
-                enable_listener_credentials(&listener, &listen_address)?;
-                let listener = ListenerInner::Unix(listener, addr.clone());
+                let listener = ListenerInner::Unix(bind_unix_stream_listener(addr, &listen_address)?, addr.clone());
                 set_unix_socket_write_only(addr)
                     .await
                     .context(FailedToConfigureListener {
@@ -679,11 +675,10 @@ impl ConnectionOrientedListener {
                     address: listen_address.clone(),
                 })?;
 
-                let listener = UnixListener::bind(addr).context(FailedToBind {
-                    address: listen_address.clone(),
-                })?;
-                enable_listener_credentials(&listener, &listen_address)?;
-                let listener = ConnectionOrientedListenerInner::Unix(listener, addr.clone());
+                let listener = ConnectionOrientedListenerInner::Unix(
+                    bind_unix_stream_listener(addr, &listen_address)?,
+                    addr.clone(),
+                );
                 set_unix_socket_write_only(addr)
                     .await
                     .context(FailedToConfigureListener {
@@ -795,17 +790,38 @@ impl ConnectionOrientedListener {
     }
 }
 
-/// Enables `SO_PASSCRED` on a listening Unix stream socket.
+/// Backlog of the listening Unix stream socket: the number of connections that can wait to be accepted.
 ///
-/// A connection accepted from the listener gets the option from the listener as part of the accept, so data that the
-/// peer sends just after the accept carries the peer's credentials. To set the option only on the accepted socket
-/// leaves a short time after the accept in which the peer's data arrives without credentials.
+/// A value of `-1` gives the maximum that the system permits, such as `net.core.somaxconn` on Linux. This is the same
+/// backlog that `tokio::net::UnixListener::bind` uses on Linux and macOS.
 #[cfg(unix)]
-fn enable_listener_credentials(listener: &UnixListener, listen_address: &ListenAddress) -> Result<(), ListenerError> {
-    enable_uds_socket_credentials(listener).context(FailedToConfigureListener {
+const UNIX_STREAM_LISTEN_BACKLOG: i32 = -1;
+
+/// Creates a Unix stream socket, enables `SO_PASSCRED` on it, and then binds it to `path` and listens on it.
+///
+/// A connection gets `SO_PASSCRED` from the listening socket, so data that the peer sends just after it connects
+/// carries the peer's credentials. The option must be set before the socket listens: otherwise, a connection that
+/// arrives before the option is set doesn't get it, and its first data can arrive without credentials.
+#[cfg(unix)]
+fn bind_unix_stream_listener(path: &Path, listen_address: &ListenAddress) -> Result<UnixListener, ListenerError> {
+    use socket2::{Domain, SockAddr, Socket, Type};
+
+    let socket = Socket::new(Domain::UNIX, Type::STREAM, None).context(FailedToBind {
+        address: listen_address.clone(),
+    })?;
+    enable_uds_socket_credentials(&socket).context(FailedToConfigureListener {
         address: listen_address.clone(),
         setting: "SO_PASSCRED",
-    })
+    })?;
+
+    SockAddr::unix(path)
+        .and_then(|addr| socket.bind(&addr))
+        .and_then(|()| socket.listen(UNIX_STREAM_LISTEN_BACKLOG))
+        .and_then(|()| socket.set_nonblocking(true))
+        .and_then(|()| UnixListener::from_std(std::os::unix::net::UnixListener::from(socket)))
+        .context(FailedToBind {
+            address: listen_address.clone(),
+        })
 }
 
 #[cfg(test)]

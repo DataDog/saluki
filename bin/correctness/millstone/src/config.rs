@@ -300,11 +300,11 @@ pub struct Config {
 
     /// Number of payloads to send over a connection before closing it.
     ///
-    /// After the connection sends this many payloads, it closes, and the next payload opens a new connection. The
-    /// payload is written as soon as the new connection opens. A value of `1` gives each payload its own connection,
-    /// which exercises how the target handles data that arrives at the same time as it accepts a connection: for
-    /// example, whether it attaches the sender's credentials to the first bytes of a Unix stream connection. Only valid
-    /// with a raw `unix://` target, without `http_path`.
+    /// After the connection sends this many payloads, it closes, and the next payload opens a new connection. Millstone
+    /// writes that payload as soon as the new connection opens. Thus, the target gets data at about the time that it
+    /// accepts each connection. Use this to test how the target handles that data: for example, whether it gets the
+    /// sender's credentials with the first bytes of a Unix stream connection. This option is valid only with a raw
+    /// `unix://` target, without `http_path`.
     ///
     /// Defaults to unset, which sends every payload over one connection.
     #[serde(default)]

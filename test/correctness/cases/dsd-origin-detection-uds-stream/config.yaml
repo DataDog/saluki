@@ -52,9 +52,10 @@ procedure:
   # now. An exit at any time since the load started fails this.
   - {step: process_stable_for, on: load, duration: 1s}
   # Two sides that both fail to resolve the load's container send the same metrics without its tags, and agree. So a
-  # series of any name on each side must hold a tag of the load's container. A side that reads a payload without the
-  # sender's credentials can't resolve its container, and sends a series without the tag. The Agent gets the container
-  # from the Docker socket, and adds the short name of its image at low cardinality.
+  # series of any name on each side must hold a tag of the load's container. The Agent gets the container from the
+  # Docker socket, and adds the short name of its image at low cardinality. This criterion only shows that origin
+  # detection works for some payloads on each side. A side that reads some payloads without the sender's credentials
+  # sends extra series without the tag, and the comparison with the other side finds them.
   - step: compare
     telemetry: metrics
     comparison: intake-adp
