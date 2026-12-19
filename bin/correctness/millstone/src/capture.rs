@@ -98,6 +98,9 @@ struct InputManifest {
     target_kind: &'static str,
     send_delay_us: u64,
 
+    /// Number of payloads sent over each connection before millstone opened a new one, or `None` for one connection.
+    reconnect_after_payloads: Option<usize>,
+
     /// Number of distinct payloads the corpus generated. Fewer than `records` means the corpus was cycled; more
     /// means its tail was never sent.
     corpus_payloads: usize,
@@ -140,6 +143,7 @@ pub(crate) struct RunFacts {
     pub payload_kind: &'static str,
     pub target_kind: &'static str,
     pub send_delay_us: u64,
+    pub reconnect_after_payloads: Option<usize>,
 
     /// How many payloads the run was configured to send.
     pub volume: usize,
@@ -186,6 +190,7 @@ pub(crate) fn write_input_capture(dir: &Path, payloads: &[Bytes], facts: RunFact
         payload_kind: facts.payload_kind,
         target_kind: facts.target_kind,
         send_delay_us: facts.send_delay_us,
+        reconnect_after_payloads: facts.reconnect_after_payloads,
         corpus_payloads: payloads.len(),
         volume: facts.volume,
         records: summary.records,
@@ -401,6 +406,7 @@ mod tests {
                 payload_kind: "DogStatsD",
                 target_kind: "unixgram",
                 send_delay_us: 500,
+                reconnect_after_payloads: Some(16),
                 volume: 5,
                 payloads_sent: 5,
                 wire_bytes: 14,
@@ -430,6 +436,7 @@ mod tests {
         assert_eq!(manifest["digest"]["algorithm"], "fnv1a64");
         assert_eq!(manifest["target_kind"], "unixgram");
         assert_eq!(manifest["send_delay_us"], 500);
+        assert_eq!(manifest["reconnect_after_payloads"], 16);
 
         // The record file is a real zstd stream holding one line per payload.
         let compressed = std::fs::read(dir.path().join(INPUT_RECORDS_FILE_NAME)).expect("records should be readable");
@@ -452,6 +459,7 @@ mod tests {
                 payload_kind: "DogStatsD",
                 target_kind: "unixgram",
                 send_delay_us: 0,
+                reconnect_after_payloads: None,
                 volume: 5,
                 payloads_sent: 2,
                 wire_bytes: 6,
@@ -486,6 +494,7 @@ mod tests {
                 payload_kind: "DogStatsD",
                 target_kind: "unixgram",
                 send_delay_us: 0,
+                reconnect_after_payloads: None,
                 volume: 1,
                 payloads_sent: 1,
                 wire_bytes: 3,
