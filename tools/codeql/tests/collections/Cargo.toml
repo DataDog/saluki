@@ -1,0 +1,10 @@
+[package]
+name = "saluki-codeql-collections-tests"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[workspace]

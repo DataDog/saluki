@@ -1,0 +1,5 @@
+name: saluki/perf-probes
+version: 0.0.1
+dependencies:
+  codeql/rust-all: "0.2.25"
+extractor: rust
