@@ -457,8 +457,9 @@ impl ConnectionAddress {
 ///
 /// A dual-stack socket reports each IPv4 peer as an IPv4-mapped IPv6 address. Converting it back lets callers see the
 /// address that the peer connected from, as the Go `net` package does.
-pub(super) fn canonical_peer_addr(addr: SocketAddr) -> SocketAddr {
-    SocketAddr::new(addr.ip().to_canonical(), addr.port())
+pub(super) fn canonical_peer_addr(mut addr: SocketAddr) -> SocketAddr {
+    addr.set_ip(addr.ip().to_canonical());
+    addr
 }
 
 impl From<SocketAddr> for ConnectionAddress {
