@@ -28,6 +28,9 @@
 //! A request opts in to 429 with the `429` APM feature or the `Datadog-Send-Real-Http-Status` header. Either way, the
 //! body is drained first.
 //!
+//! Before a 413, the intake reads and discards the rest of the body, up to [`DRAIN_BUDGET`] bytes, as the
+//! trace-agent's HTTP server does. A client that sends its whole body before it reads the answer then gets the 413.
+//!
 //! Accepted payloads, and those refused for want of a decoder, are answered as the trace-agent answers them: `OK` on
 //! `/v0.1/spans`, `/spans`, `/v0.2/traces` and `/v0.3/traces`, and the
 //! [sampling rates by service](crate::common::traces::rates) the priority sampler publishes on the other endpoints.
@@ -56,8 +59,9 @@ use axum::body::Body;
 use axum::extract::{ConnectInfo, Request as AxumRequest};
 use axum::response::{IntoResponse, Response};
 use bytes::{Bytes, BytesMut};
-use http::header::{CONTENT_LENGTH, CONTENT_TYPE, X_CONTENT_TYPE_OPTIONS};
+use http::header::{CONTENT_LENGTH, CONTENT_TYPE, EXPECT, X_CONTENT_TYPE_OPTIONS};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use http_body::Body as _;
 use http_body_util::BodyExt as _;
 use saluki_core::data_model::event::trace::{PayloadFields, ReceiverMetadata, Trace};
 use saluki_io::net::ConnectionAddress;
@@ -99,6 +103,12 @@ const RATES_PAYLOAD_VERSION_HEADER: HeaderName = HeaderName::from_static("datado
 
 /// Body sent to a client that already has the current rates.
 const UNCHANGED_RATES_BODY: &[u8] = b"{}";
+
+/// Bytes of an unread body that are read and discarded before a 413, as the trace-agent's HTTP server does
+/// (`maxPostHandlerReadBytes` in Go's `net/http`).
+///
+/// A client that sends its whole request before it reads the answer then gets the answer, not a reset connection.
+const DRAIN_BUDGET: u64 = 256 * 1024;
 
 /// Settings of the native trace intake.
 #[derive(Clone, Debug)]
@@ -221,7 +231,7 @@ impl TraceIntake {
     ) -> Response {
         // As in the trace-agent, the read timeout runs from the arrival of the request.
         let deadline = Instant::now() + self.config.receiver_timeout;
-        let (parts, body) = request.into_parts();
+        let (parts, mut request_body) = request.into_parts();
         let headers = &parts.headers;
 
         let format = payload_format(headers);
@@ -238,7 +248,7 @@ impl TraceIntake {
         }
         let connection = parts.extensions.get::<ConnectInfo<ConnectionAddress>>();
 
-        let _permit = select! {
+        let permit = select! {
             biased;
             permit = self.decoders.clone().acquire_owned() => permit.expect("the decoder semaphore is never closed"),
             _ = sleep_until(deadline) => {
@@ -248,7 +258,7 @@ impl TraceIntake {
             },
             _ = sleep(self.config.decoder_timeout) => {
                 debug!("No decoder became free in time. Payload rejected.");
-                let _ = read_body(headers, body, self.config.max_request_bytes, deadline, false).await;
+                let _ = read_body(headers, &mut request_body, self.config.max_request_bytes, deadline, false).await;
                 let status = if is_header_true(header_str(headers, &SEND_REAL_HTTP_STATUS_HEADER))
                     || self.config.reject_with_too_many_requests
                 {
@@ -264,10 +274,23 @@ impl TraceIntake {
 
         // As `serve_traces_ms` in the trace-agent, the serve time runs from when a decoder is free.
         let start = Instant::now();
-        let body = match read_body(headers, body, self.config.max_request_bytes, deadline, true).await {
+        let limit = self.config.max_request_bytes;
+        let body = match read_body(headers, &mut request_body, limit, deadline, true).await {
             Ok(body) => body,
             Err(error) => {
                 self.record_rejection(version, headers, connection, start, error.drop_reason());
+                if error == BodyError::TooLarge {
+                    // As in the trace-agent, the decoder is released before the body is drained.
+                    drop(permit);
+                    // A client that waits for `100 Continue` hasn't sent its body. Reading it would make hyper send
+                    // `100 Continue`, and invite the upload of a body already rejected. Go doesn't drain it either.
+                    let awaits_continue = headers
+                        .get(EXPECT)
+                        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"100-continue"));
+                    if !(awaits_continue && content_length(headers).is_some_and(|length| length > limit)) {
+                        drain_body(&mut request_body, deadline).await;
+                    }
+                }
                 return error.into_response();
             }
         };
@@ -642,15 +665,22 @@ impl IntoResponse for BodyError {
     }
 }
 
+/// Returns the `Content-Length` of a request.
+///
+/// As in the trace-agent, a `Content-Length` that doesn't parse is ignored, and the result is `None`.
+fn content_length(headers: &HeaderMap) -> Option<u64> {
+    header_str(headers, &CONTENT_LENGTH).and_then(|value| value.parse::<u64>().ok())
+}
+
 /// Reads a request body of fewer than `limit` bytes before `deadline`, keeping it only if `keep` is set.
 ///
 /// As in the trace-agent, a body is too large once it reaches the limit, so a body of exactly `limit`
-/// bytes is rejected too; a `Content-Length` over the limit is rejected before reading.
+/// bytes is rejected too; a `Content-Length` over the limit is rejected before reading. A body that is too large is
+/// left partly read.
 async fn read_body(
-    headers: &HeaderMap, body: Body, limit: u64, deadline: Instant, keep: bool,
+    headers: &HeaderMap, body: &mut Body, limit: u64, deadline: Instant, keep: bool,
 ) -> Result<Bytes, BodyError> {
-    // As in the trace-agent, an unparseable `Content-Length` is ignored.
-    let content_length = header_str(headers, &CONTENT_LENGTH).and_then(|value| value.parse::<u64>().ok());
+    let content_length = content_length(headers);
     if content_length.is_some_and(|length| length > limit) {
         return Err(BodyError::TooLarge);
     }
@@ -662,7 +692,6 @@ async fn read_body(
             0
         });
         let mut read = 0u64;
-        let mut body = body;
         loop {
             if read >= limit {
                 return Err(BodyError::TooLarge);
@@ -686,6 +715,29 @@ async fn read_body(
         .unwrap_or(Err(BodyError::Timeout))
 }
 
+/// Reads and discards the rest of `body`, unless it is known to have more than [`DRAIN_BUDGET`] bytes left.
+///
+/// Stops at the budget, at the end of the body, at a read error, or at `deadline`. A body left unread makes the server
+/// close the connection after the answer.
+async fn drain_body(body: &mut Body, deadline: Instant) {
+    // Hyper reports the exact bytes left of a body with a `Content-Length`, and no upper bound for a chunked body.
+    if body.size_hint().upper().is_some_and(|left| left > DRAIN_BUDGET) {
+        return;
+    }
+    let drain = async {
+        let mut drained = 0u64;
+        while let Some(Ok(frame)) = body.frame().await {
+            if let Ok(data) = frame.into_data() {
+                drained += data.len() as u64;
+                if drained > DRAIN_BUDGET {
+                    return;
+                }
+            }
+        }
+    };
+    let _ = tokio::time::timeout_at(deadline, drain).await;
+}
+
 /// Answers with an error, as the trace-agent does.
 fn http_error(status: StatusCode, message: &str) -> Response {
     (
@@ -701,10 +753,15 @@ fn http_error(status: StatusCode, message: &str) -> Response {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
     use std::convert::Infallible;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll};
 
     use futures::stream;
     use http::Request;
+    use http_body::{Frame, SizeHint};
     use rmp::encode;
     use saluki_core::data_model::event::metric::MetricValues;
     use saluki_core::data_model::event::trace::{AttributeValue, AttributeValueExt as _};
@@ -714,6 +771,7 @@ mod tests {
     use saluki_env::workload::origin::ResolvedOrigin;
     use saluki_env::workload::{EntityId, WorkloadProvider};
     use saluki_io::net::ProcessCredentials;
+    use tokio::sync::Notify;
 
     use super::*;
     use crate::common::traces::rates::RateByService;
@@ -800,6 +858,73 @@ mod tests {
     /// A body sent in chunks, with no `Content-Length`, as a chunked transfer encoding does.
     fn streamed(chunks: Vec<Result<Bytes, std::io::Error>>) -> Body {
         Body::from_stream(stream::iter(chunks))
+    }
+
+    /// A request body that counts the chunks read from it.
+    ///
+    /// A sized body reports the bytes it has left as hyper does for a body with a `Content-Length`. A body that
+    /// stalls never ends: once its chunks are read, it signals `stalled` and waits for more.
+    struct CountedBody {
+        chunks: VecDeque<Bytes>,
+        sized: bool,
+        stalled: Option<Arc<Notify>>,
+        read: Arc<AtomicUsize>,
+    }
+
+    impl CountedBody {
+        /// Returns a body of `count` chunks of `len` bytes, and the count of chunks read from it.
+        fn finite(count: usize, len: usize, sized: bool) -> (Body, Arc<AtomicUsize>) {
+            let (body, read) = Self::build(count, len, sized, None);
+            (Body::new(body), read)
+        }
+
+        /// Returns a chunked body of `count` chunks of `len` bytes that never ends, the count of chunks read from it,
+        /// and the signal it sends once a read finds no chunk left.
+        fn stalling(count: usize, len: usize) -> (Body, Arc<AtomicUsize>, Arc<Notify>) {
+            let stalled = Arc::new(Notify::new());
+            let (body, read) = Self::build(count, len, false, Some(Arc::clone(&stalled)));
+            (Body::new(body), read, stalled)
+        }
+
+        fn build(count: usize, len: usize, sized: bool, stalled: Option<Arc<Notify>>) -> (Self, Arc<AtomicUsize>) {
+            let read = Arc::new(AtomicUsize::new(0));
+            let body = Self {
+                chunks: (0..count).map(|_| Bytes::from(vec![0u8; len])).collect(),
+                sized,
+                stalled,
+                read: Arc::clone(&read),
+            };
+            (body, read)
+        }
+    }
+
+    impl http_body::Body for CountedBody {
+        type Data = Bytes;
+        type Error = Infallible;
+
+        fn poll_frame(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+            match self.chunks.pop_front() {
+                Some(chunk) => {
+                    self.read.fetch_add(1, Ordering::SeqCst);
+                    Poll::Ready(Some(Ok(Frame::data(chunk))))
+                }
+                None => match &self.stalled {
+                    Some(stalled) => {
+                        stalled.notify_one();
+                        Poll::Pending
+                    }
+                    None => Poll::Ready(None),
+                },
+            }
+        }
+
+        fn size_hint(&self) -> SizeHint {
+            if self.sized {
+                SizeHint::with_exact(self.chunks.iter().map(|chunk| chunk.len() as u64).sum())
+            } else {
+                SizeHint::default()
+            }
+        }
     }
 
     async fn send(intake: &TraceIntake, request: AxumRequest) -> (StatusCode, HeaderMap, String) {
@@ -1765,29 +1890,89 @@ mod tests {
     #[tokio::test]
     async fn rejects_a_declared_length_over_the_limit_before_reading() {
         let (intake, _traces) = intake(config());
-        let too_long = (LIMIT + 1).to_string();
-        // The body is never read: a stream that would fail is never polled.
-        let body = streamed(vec![Err(std::io::Error::other("never read"))]);
+        // The body has more than the drain budget left, so it is never read.
+        let (body, read) = CountedBody::finite(1, DRAIN_BUDGET as usize + 1, true);
+        let too_long = (DRAIN_BUDGET + 1).to_string();
         let (status, _, body) = send(&intake, request(&[("Content-Length", &too_long)], body)).await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(body, "payload-too-large\n");
+        assert_eq!(read.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_declared_length_over_the_limit_is_not_drained_for_a_client_that_waits_for_continue() {
+        let (intake, _traces) = intake(config());
+        let (body, read) = CountedBody::finite(2, LIMIT as usize, true);
+        let too_long = (2 * LIMIT).to_string();
+        let headers = [("Content-Length", too_long.as_str()), ("Expect", "100-Continue")];
+        let (status, _, _) = send(&intake, request(&headers, body)).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(read.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
     async fn rejects_a_body_that_reaches_the_limit_while_read() {
         let (intake, _traces) = intake(config());
-        let half = Bytes::from(vec![0u8; LIMIT as usize / 2 + 1]);
-        let body = streamed(vec![
-            Ok(half.clone()),
-            Ok(half),
-            Err(std::io::Error::other("never read")),
-        ]);
+        // The first two chunks reach the limit, and the third is drained.
+        let (body, read) = CountedBody::finite(3, LIMIT as usize / 2 + 1, false);
         let (status, _, _) = send(&intake, request(&[], body)).await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(read.load(Ordering::SeqCst), 3);
 
         // As in the trace-agent, a body of exactly the limit is too large.
         let (status, _, _) = send(&intake, request(&[], Body::from(vec![0u8; LIMIT as usize]))).await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
+    async fn a_body_over_the_limit_and_within_the_drain_budget_is_read_to_the_end() {
+        // A body of 9 KiB in 1 KiB chunks, as `apm-trace-intake-responses` sends it: chunked, and with a
+        // `Content-Length` that is rejected before the body is read.
+        let total = (9 * 1024).to_string();
+        let cases = [(false, vec![]), (true, vec![("Content-Length", total.as_str())])];
+        for (sized, headers) in cases {
+            let (intake, _traces) = intake(config());
+            let (body, read) = CountedBody::finite(9, 1024, sized);
+            let (status, _, body) = send(&intake, request(&headers, body)).await;
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "sized: {sized}");
+            assert_eq!(body, "payload-too-large\n", "sized: {sized}");
+            assert_eq!(read.load(Ordering::SeqCst), 9, "sized: {sized}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_chunked_body_with_more_than_the_drain_budget_left_is_read_up_to_the_budget() {
+        const CHUNK: usize = 64 * 1024;
+        let (intake, _traces) = intake(config());
+        let (body, read) = CountedBody::finite(10, CHUNK, false);
+        let (status, _, _) = send(&intake, request(&[], body)).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        // One chunk reaches the limit. The drain stops at the first chunk that takes it past the budget.
+        assert_eq!(read.load(Ordering::SeqCst), 1 + DRAIN_BUDGET as usize / CHUNK + 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_drain_frees_its_decoder_and_stops_at_the_receiver_deadline() {
+        let receiver_timeout = Duration::from_millis(50);
+        let (intake, _traces) = intake(TraceIntakeConfiguration {
+            receiver_timeout,
+            ..config()
+        });
+        // Four chunks reach the limit. The drain reads the fifth, then waits for a chunk that never comes.
+        let (body, read, stalled) = CountedBody::stalling(5, 1024);
+        let start = Instant::now();
+        let draining = async {
+            stalled.notified().await;
+            assert_eq!(read.load(Ordering::SeqCst), 5);
+            assert_eq!(intake.decoders.available_permits(), 1, "a drain holds no decoder");
+        };
+        let ((status, _, _), ()) = tokio::time::timeout(2 * receiver_timeout, async {
+            tokio::join!(send(&intake, request(&[], body)), draining)
+        })
+        .await
+        .expect("the drain should stop at the receiver deadline");
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(start.elapsed(), receiver_timeout);
     }
 
     #[tokio::test]
