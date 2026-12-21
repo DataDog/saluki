@@ -20,12 +20,6 @@ fn default_should_retry<B>(response: &Response<B>) -> bool {
         | http::StatusCode::FORBIDDEN
         | http::StatusCode::PAYLOAD_TOO_LARGE => {
             // These statuses are permanent failures — the transaction is dropped, not retried (a data-loss path).
-            // Anchor that the run reaches it.
-            saluki_antithesis::sometimes!(
-                true,
-                "transaction permanently dropped — non-retryable status",
-                { "status": status.as_u16() }
-            );
             false
         }
 

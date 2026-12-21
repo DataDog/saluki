@@ -554,18 +554,10 @@ impl DogStatsDConfiguration {
     fn effective_context_string_interner_bytes(&self) -> ByteSize {
         match self.context_string_interner_size_bytes {
             Some(explicit_bytes) => explicit_bytes,
-            None => {
-                saluki_antithesis::always_le!(
-                    self.context_string_interner_entry_count,
-                    u64::MAX / INTERNER_BASELINE_BYTES_PER_ENTRY,
-                    "dogstatsd interner byte-size multiply does not overflow",
-                    { "entry_count": self.context_string_interner_entry_count }
-                );
-                ByteSize::b(
-                    self.context_string_interner_entry_count
-                        .saturating_mul(INTERNER_BASELINE_BYTES_PER_ENTRY),
-                )
-            }
+            None => ByteSize::b(
+                self.context_string_interner_entry_count
+                    .saturating_mul(INTERNER_BASELINE_BYTES_PER_ENTRY),
+            ),
         }
     }
 
@@ -1322,12 +1314,6 @@ impl Source for DogStatsD {
 fn build_io_buffer_pool(
     min_buffers: usize, max_buffers: usize, buffer_size: usize,
 ) -> (ElasticObjectPool<BytesBuffer>, impl Future<Output = ()> + Send) {
-    saluki_antithesis::always_le!(
-        buffer_size,
-        usize::MAX - 4,
-        "dogstatsd buffer size add does not overflow",
-        { "buffer_size": buffer_size }
-    );
     let adjusted_buffer_size = get_adjusted_buffer_size(buffer_size);
     ElasticObjectPool::with_builder("dsd_packet_bufs", min_buffers, max_buffers, move || {
         FixedSizeVec::with_capacity(adjusted_buffer_size)
@@ -2002,20 +1988,12 @@ async fn dispatch_events(mut event_buffer: EventsBuffer, source_context: &Source
         let eventd_events = event_buffer.take_events::<EventD>().map(Event::EventD);
         let events_output = source_context.dispatcher().buffered_named("events");
 
-        // The `events` output is always wired in the DSD topology, so a missing output is an invariant violation that
-        // crashes this component.
-        if events_output.is_err() {
-            saluki_antithesis::unreachable!("dsd 'events' output missing at dispatch");
-        }
-
         if let Err(e) = events_output
             .expect("events output should always exist")
             .send_all(eventd_events)
             .await
         {
             error!(error = %e, "Failed to dispatch eventd events.");
-
-            saluki_antithesis::unreachable!("dsd dispatch failed mid-buffer", { "stream": "events" });
         }
     }
 
@@ -2024,18 +2002,12 @@ async fn dispatch_events(mut event_buffer: EventsBuffer, source_context: &Source
         let service_check_events = event_buffer.take_events::<ServiceCheck>().map(Event::ServiceCheck);
         let service_checks_output = source_context.dispatcher().buffered_named("service_checks");
 
-        if service_checks_output.is_err() {
-            saluki_antithesis::unreachable!("dsd 'service_checks' output missing at dispatch");
-        }
-
         if let Err(e) = service_checks_output
             .expect("service checks output should always exist")
             .send_all(service_check_events)
             .await
         {
             error!(error = %e, "Failed to dispatch service check events.");
-
-            saluki_antithesis::unreachable!("dsd dispatch failed mid-buffer", { "stream": "service_checks" });
         }
     }
 
@@ -2047,8 +2019,6 @@ async fn dispatch_events(mut event_buffer: EventsBuffer, source_context: &Source
             .await
         {
             error!(error = %e, "Failed to dispatch metric events.");
-
-            saluki_antithesis::unreachable!("dsd dispatch failed mid-buffer", { "stream": "metrics" });
         }
     }
 }

@@ -54,9 +54,7 @@ impl<'a> From<NomParserError<'a>> for ParseError {
                 data: String::from_utf8_lossy(e.input).to_string(),
             },
             nom::Err::Incomplete(_) => {
-                // The DSD codec uses complete parsers, so `Incomplete` is structurally impossible. Surface it to
-                // Antithesis before the panic guards the invariant.
-                saluki_antithesis::unreachable!("DogStatsD codec received Incomplete from a complete parser");
+                // The DSD codec uses complete parsers, so `Incomplete` is structurally impossible.
                 unreachable!("DogStatsD codec only supports complete payloads")
             }
         }

@@ -27,16 +27,6 @@
         "url": "https://s3.amazonaws.com/dd-agent-macostesting/nightly/datadog-agent-7.88.0-devel.git.182.34beb40.pipeline.157281651-1.x86_64.dmg",
         "sha256": "b8b10a7c6c8c7e2773217b835e9a69e2a527b91a078eb9c7d233ea6d290f123b"
       }
-    },
-    "antithesis_debug_debs": {
-      "amd64": {
-        "url": "https://apt.datad0g.com/pool/d/da/datadog-agent-dbg_7.88.0~devel.git.182.34beb40.pipeline.157281651-1_amd64.deb",
-        "sha256": "13d2305ecbbacdb33868ff0005bcdef5ea47c9b28690b6a8ebe19a0b5cf6f2f7"
-      },
-      "arm64": {
-        "url": "https://apt.datad0g.com/pool/d/da/datadog-agent-dbg_7.88.0~devel.git.182.34beb40.pipeline.157281651-1_arm64.deb",
-        "sha256": "d032b27c539f632c553a35fa61eb1fea4fb6c7f719c8a7ca9f80caa695c6a2be"
-      }
     }
   }
 }

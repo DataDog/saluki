@@ -836,52 +836,6 @@ ensure-rust-miri: ensure-rust-miri-toolchain
 	@echo "[*] Ensuring Miri is set up..."
 	@cargo +$(RUST_NIGHTLY_VERSION) miri setup
 
-##@ Antithesis
-
-ANTITHESIS_CONFIG_DIR := test/antithesis/scenarios/general
-ANTITHESIS_COMPOSE_FILE := $(ANTITHESIS_CONFIG_DIR)/docker-compose.yaml
-ANTITHESIS_DIFFERENTIAL_CONFIG_DIR := test/antithesis/scenarios/differential
-ANTITHESIS_DIFFERENTIAL_COMPOSE_FILE := $(ANTITHESIS_DIFFERENTIAL_CONFIG_DIR)/docker-compose.yaml
-
-.PHONY: check-antithesis-tools
-check-antithesis-tools:
-ifeq ($(shell command -v snouty >/dev/null || echo not-found), not-found)
-	$(error "snouty must be present to validate the Antithesis harness, see https://github.com/antithesishq/snouty")
-endif
-
-# Compose builds the scenarios for linux/amd64, so they take the amd64 debug package from .datadog-agent-version.json. Every recipe
-# that interpolates the Compose files needs these.
-ANTITHESIS_AGENT_DEBUG_DEB_ENV = \
-	AGENT_DEBUG_DEB_URL=$$($(PYTHON) ci/tooling/agent_version.py get integration.antithesis_debug_debs.amd64.url) && \
-	AGENT_DEBUG_DEB_SHA256=$$($(PYTHON) ci/tooling/agent_version.py get integration.antithesis_debug_debs.amd64.sha256) && \
-	export AGENT_DEBUG_DEB_URL AGENT_DEBUG_DEB_SHA256 && \
-	echo "[*] Using the Agent debug package $$AGENT_DEBUG_DEB_URL"
-
-.PHONY: antithesis-build
-antithesis-build: build-datadog-agent-image-release ## Builds the Antithesis harness container images
-	@echo "[*] Building Antithesis harness images..."
-	@$(ANTITHESIS_AGENT_DEBUG_DEB_ENV) && docker compose -f $(ANTITHESIS_COMPOSE_FILE) build
-
-.PHONY: antithesis-build-differential
-antithesis-build-differential: build-datadog-agent-image-release ## Builds the differential Antithesis harness images
-	@echo "[*] Building differential Antithesis harness images..."
-	@$(ANTITHESIS_AGENT_DEBUG_DEB_ENV) && docker compose -f $(ANTITHESIS_DIFFERENTIAL_COMPOSE_FILE) build
-
-.PHONY: antithesis-validate-general
-antithesis-validate-general: check-antithesis-tools antithesis-build
-antithesis-validate-general: ## Validates the general Antithesis harness: builds images, runs 'snouty validate'
-	@echo "[*] Validating general Antithesis harness with snouty..."
-	@$(ANTITHESIS_AGENT_DEBUG_DEB_ENV) && snouty validate $(ANTITHESIS_CONFIG_DIR)
-
-.PHONY: antithesis-validate-differential
-antithesis-validate-differential: check-antithesis-tools antithesis-build-differential
-antithesis-validate-differential: ## Validates the differential Antithesis harness
-	@echo "[*] Validating differential Antithesis harness with snouty..."
-	@$(ANTITHESIS_AGENT_DEBUG_DEB_ENV) && snouty validate $(ANTITHESIS_DIFFERENTIAL_CONFIG_DIR)
-
-.PHONY: antithesis-validate
-antithesis-validate: antithesis-validate-general antithesis-validate-differential ## Validates both Antithesis harnesses (general + differential)
-
 ##@ Profiling
 
 .PHONY: profile-run-blackhole

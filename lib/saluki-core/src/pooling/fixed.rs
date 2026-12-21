@@ -186,7 +186,6 @@ where
                 Poll::Ready(T::from_data(strategy, data))
             }
             None => {
-                saluki_antithesis::unreachable!("fixed object pool semaphore closed");
                 unreachable!("semaphore should never be closed")
             }
         }

@@ -23,7 +23,6 @@ version = "1.10.0"
 dependencies = [
  "agent-data-plane-config",
  "agent-data-plane-config-system",
- "antithesis-instrumentation",
  "argh",
  "async-trait",
  "bytesize",
@@ -47,7 +46,6 @@ dependencies = [
  "prost",
  "prost-types",
  "rcgen",
- "saluki-antithesis",
  "saluki-api",
  "saluki-app",
  "saluki-common",
@@ -98,7 +96,6 @@ dependencies = [
  "datadog-protos",
  "futures",
  "prost-types",
- "saluki-antithesis",
  "saluki-common",
  "saluki-config",
  "saluki-error",
@@ -185,88 +182,6 @@ name = "anstyle"
 version = "1.0.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
-
-[[package]]
-name = "antithesis-instrumentation"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "009bd9354d773dea6b85c08fa0d929ff6c52003cbe3cf496614eff79d2895eb5"
-dependencies = [
- "cc",
-]
-
-[[package]]
-name = "antithesis-intake"
-version = "0.1.0"
-dependencies = [
- "antithesis_sdk",
- "anyhow",
- "async-compression",
- "axum",
- "clap",
- "datadog-protos",
- "harness",
- "headers",
- "http-body-util",
- "mime",
- "proptest",
- "protobuf",
- "rand 0.10.4",
- "saluki-common",
- "serde",
- "serde-saphyr",
- "serde_json",
- "tokio",
- "tower",
- "tower-http 0.7.1",
- "tracing",
- "tracing-subscriber",
- "zstd",
-]
-
-[[package]]
-name = "antithesis-scenario-differential"
-version = "0.1.0"
-dependencies = [
- "antithesis_sdk",
- "anyhow",
- "clap",
- "harness",
- "reqwest",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "antithesis-scenario-general"
-version = "0.1.0"
-dependencies = [
- "antithesis_sdk",
- "anyhow",
- "clap",
- "harness",
- "reqwest",
- "rustls",
- "ryu",
- "serde_json",
-]
-
-[[package]]
-name = "antithesis_sdk"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "767249b21dcb1930549bab6dc7551881730c1ad813fa7cdd2933ffd50762490b"
-dependencies = [
- "libc",
- "libloading",
- "linkme",
- "once_cell",
- "rand 0.8.6",
- "rand_core 0.10.1",
- "rustc_version_runtime",
- "serde",
- "serde_json",
-]
 
 [[package]]
 name = "anyhow"
@@ -1607,7 +1522,6 @@ dependencies = [
  "protobuf",
  "rand 0.10.4",
  "rand_distr",
- "saluki-antithesis",
  "serde",
  "serde_json",
  "smallvec",
@@ -3172,26 +3086,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness"
-version = "0.1.0"
-dependencies = [
- "antithesis_sdk",
- "anyhow",
- "clap",
- "itoa",
- "libc",
- "num-traits",
- "proptest",
- "rand 0.10.4",
- "reqwest",
- "ryu",
- "serde",
- "serde-saphyr",
- "serde_json",
- "simdutf8",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.14.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4092,26 +3986,6 @@ name = "libm"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
-
-[[package]]
-name = "linkme"
-version = "0.3.36"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e83272d46373fb8decca684579ac3e7c8f3d71d4cc3aa693df8759e260ae41cf"
-dependencies = [
- "linkme-impl",
-]
-
-[[package]]
-name = "linkme-impl"
-version = "0.3.36"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32d59e20403c7d08fe62b4376edfe5c7fb2ef1e6b1465379686d0f21c8df444b"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.117",
-]
 
 [[package]]
 name = "linux-raw-sys"
@@ -5495,9 +5369,7 @@ checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
  "base64 0.23.1",
  "bytes",
- "futures-channel",
  "futures-core",
- "futures-util",
  "http",
  "http-body",
  "http-body-util",
@@ -5602,16 +5474,6 @@ version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
- "semver",
-]
-
-[[package]]
-name = "rustc_version_runtime"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2dd18cd2bae1820af0b6ad5e54f4a51d0f3fcc53b05f845675074efcc7af071d"
-dependencies = [
- "rustc_version",
  "semver",
 ]
 
@@ -5758,14 +5620,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9"
 
 [[package]]
-name = "saluki-antithesis"
-version = "0.1.0"
-dependencies = [
- "antithesis_sdk",
- "serde_json",
-]
-
-[[package]]
 name = "saluki-api"
 version = "0.1.0"
 dependencies = [
@@ -5834,7 +5688,6 @@ dependencies = [
  "pin-project",
  "proptest",
  "regex",
- "saluki-antithesis",
  "saluki-error",
  "saluki-metrics",
  "serde",
@@ -5904,7 +5757,6 @@ dependencies = [
  "rmp-serde",
  "rustls",
  "ryu-js",
- "saluki-antithesis",
  "saluki-api",
  "saluki-common",
  "saluki-config",
@@ -5948,7 +5800,6 @@ dependencies = [
  "anyhow",
  "figment",
  "go-duration",
- "saluki-antithesis",
  "saluki-error",
  "serde",
  "serde-saphyr",
@@ -5990,7 +5841,6 @@ dependencies = [
  "prometheus-exposition",
  "proptest",
  "quick_cache",
- "saluki-antithesis",
  "saluki-api",
  "saluki-common",
  "saluki-error",
@@ -6082,7 +5932,6 @@ dependencies = [
  "rand_distr",
  "rustls",
  "rustls-cng-crypto",
- "saluki-antithesis",
  "saluki-common",
  "saluki-core",
  "saluki-error",
@@ -6174,7 +6023,6 @@ dependencies = [
  "foldhash 0.2.0",
  "hashbrown 0.17.2",
  "regex",
- "saluki-antithesis",
  "saluki-common",
  "saluki-core",
  "saluki-error",
@@ -6764,7 +6612,6 @@ dependencies = [
  "loom",
  "proptest",
  "protobuf",
- "saluki-antithesis",
  "serde",
  "serde_json",
 ]

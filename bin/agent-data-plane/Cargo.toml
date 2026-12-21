@@ -11,12 +11,10 @@ workspace = true
 [features]
 default = []
 fips = ["saluki-app/tls-fips", "saluki-components/fips"]
-antithesis = ["saluki-antithesis/antithesis", "dep:antithesis-instrumentation"]
 
 [dependencies]
 agent-data-plane-config = { workspace = true }
 agent-data-plane-config-system = { workspace = true }
-antithesis-instrumentation = { workspace = true, optional = true }
 argh = { workspace = true, features = ["help"] }
 async-trait = { workspace = true }
 bytesize = { workspace = true }
@@ -36,7 +34,6 @@ metrics = { workspace = true }
 ottl = { workspace = true }
 prost = { workspace = true }
 prost-types = { workspace = true }
-saluki-antithesis = { workspace = true }
 saluki-api = { workspace = true }
 saluki-app = { workspace = true }
 saluki-common = { workspace = true }

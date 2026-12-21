@@ -229,7 +229,6 @@ mod tests {
     #[test]
     fn saluki_common_depends_only_on_foundational_workspace_crates() {
         let allowed = [
-            "saluki-antithesis",
             "saluki-error",
             "saluki-metrics",
             "saluki-metrics-macros",

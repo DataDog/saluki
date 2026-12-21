@@ -20,7 +20,6 @@ macro_rules! unsafe_ascii_while1 {
     ($input:expr, $pred:expr, $message:literal) => {
         ::nom::Parser::parse(
             &mut ::nom::combinator::map(::nom::bytes::complete::take_while1($pred), |b: &[u8]| {
-                saluki_antithesis::always!(b.is_ascii(), $message);
                 // SAFETY: `pred` only accepts ASCII bytes, which are valid UTF-8.
                 unsafe { std::str::from_utf8_unchecked(b) }
             }),

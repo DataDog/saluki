@@ -12,7 +12,7 @@ also covers `tests/` integration-test files within a crate (for example, `saluki
 
 It does **not** cover:
 
-- Loom tests, Miri tests, Antithesis tests, correctness tests (panoramic), integration tests (panoramic), or SMP
+- Loom tests, Miri tests, correctness tests (panoramic), integration tests (panoramic), or SMP
   benchmark experiments: see [Testing](./testing.md) for the strategy and tooling behind each of those.
 - Rustdoc conventions, Markdown formatting, or the `make fmt`/`make check-clippy` mechanical rules: those still apply in
   full to test code, and live in the [Style guide](./style-guide.md).

@@ -107,16 +107,13 @@ impl ConfigurationSystem {
     ) -> Result<(Self, ConfigurationUpdates)> {
         // The first stream message is the authoritative initial snapshot. There is no timeout on this
         // wait by design: if the Datadog Agent never sends the snapshot, startup blocks here forever.
-        saluki_antithesis::reachable!("config readiness wait entered");
         let first = match timeout(INITIAL_CONFIG_SNAPSHOT_TIMEOUT, agent_rx.recv()).await {
             Ok(None) => {
-                saluki_antithesis::unreachable!("config stream closed before the initial snapshot");
                 return Err(Error::StreamClosed);
             }
             Ok(Some(first)) => first,
             Err(_) => return Err(Error::SnapshotTimeOut),
         };
-        saluki_antithesis::sometimes!(true, "config readiness signal received");
 
         // Startup rejects any failure; later updates retain the last accepted configuration.
         let Evaluation {

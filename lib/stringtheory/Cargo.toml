@@ -20,7 +20,6 @@ hashbrown = { workspace = true }
 libdd-trace-model = { workspace = true, optional = true }
 loom = { workspace = true, optional = true }
 protobuf = { workspace = true }
-saluki-antithesis = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]

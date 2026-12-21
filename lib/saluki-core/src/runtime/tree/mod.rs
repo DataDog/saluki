@@ -614,11 +614,6 @@ impl<E> Roster<E> {
             "supervisor '{}' roster and supervision-tree bookkeeping diverged",
             self.node.id
         );
-
-        saluki_antithesis::always_or_unreachable!(
-            self.live.len() == self.node.state().running_children(),
-            "supervision-tree bookkeeping tracks the supervisor's live roster"
-        );
     }
 }
 

@@ -231,10 +231,6 @@ impl DDSketch {
     }
 
     fn adjust_basic_stats(&mut self, v: f64, n: u64) {
-        // Every insert path funnels through here, so this is where we guard that the incoming sample is finite. If
-        // this is not true something has gone wrong with the DogStatsD codec.
-        saluki_antithesis::always!(v.is_finite(), "DDSketch sample is finite at insert");
-
         if v < self.min {
             self.min = v;
         }
@@ -242,8 +238,6 @@ impl DDSketch {
         if v > self.max {
             self.max = v;
         }
-
-        saluki_antithesis::always_le!(self.min, self.max, "DDSketch min does not exceed max after insert");
 
         self.count += n;
         // It's possible that self.sum will be INF after this multiplication, even though we've demonstrated that `v`
@@ -783,11 +777,6 @@ fn trim_left(bins: &mut SmallVec<[Bin; 4]>, bin_limit: u16) {
 
     // Drop the removed prefix, leaving exactly bin_limit bins.
     bins.drain(0..num_to_remove);
-
-    // This is the one place every mutating method routes through, so asserting here guards the bin-count bound for
-    // all of them.
-    saluki_antithesis::reachable!("DDSketch bin collapse reached");
-    saluki_antithesis::always_le!(bins.len(), bin_limit, "DDSketch bin count within bin_limit");
 }
 
 #[allow(clippy::cast_possible_truncation)]

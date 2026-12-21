@@ -5,11 +5,6 @@
 use std::{path::Path, time::Instant};
 
 use agent_data_plane_config_system::{EnvPrecedence, LoadedConfiguration};
-// Pull in the Antithesis coverage-instrumentation runtime shim only when
-// building for antithesis. Load-baring: equired to avoid the shim being dropped
-// as unused.
-#[cfg(feature = "antithesis")]
-use antithesis_instrumentation as _;
 use datadog_agent_commons::platform::PlatformSettings;
 use metrics::Level;
 use saluki_app::{
@@ -61,9 +56,6 @@ fn main() -> Result<(), GenericError> {
     // Register who we are before anything else, so that everything from here on -- including code that runs before
     // bootstrap -- reports this application rather than an unknown one.
     saluki_metadata::set_app_details(APP_DETAILS);
-
-    #[cfg(feature = "antithesis")]
-    initialize_antithesis();
 
     // We build the primary runtime by hand, rather than with `#[tokio::main]`, so that we can enforce a minimum number
     // of worker threads.
@@ -130,10 +122,6 @@ async fn async_main(started: Instant) -> Result<(), GenericError> {
     }
     local_config.warn_deprecated_names();
 
-    // Bootstrap-integration probe: proves the Antithesis SDK is linked, cataloging works, and the
-    // instrumentation path is wired.
-    saluki_antithesis::reachable!("agent-data-plane completed bootstrap");
-
     // Run the given subcommand. The bootstrap supervisor is forwarded by value; only the long-lived `run`
     // subcommand actually drives it (it is added as a child of the internal supervisor inside
     // `handle_run_command`). All other subcommands drop it on entry.
@@ -157,47 +145,17 @@ async fn async_main(started: Instant) -> Result<(), GenericError> {
     Ok(())
 }
 
-/// Initializes the Antithesis SDK and installs a panic-reporting hook. Set
-/// ideally before any panics are possible.
-#[cfg(feature = "antithesis")]
-fn initialize_antithesis() {
-    saluki_antithesis::init();
-
-    let default_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let location = info.location().map_or_else(String::new, |l| l.to_string());
-        let payload = info.payload();
-        let message = payload
-            .downcast_ref::<&str>()
-            .map(|s| (*s).to_string())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "<non-string panic payload>".to_string());
-        saluki_antithesis::unreachable!(
-            "agent-data-plane panicked",
-            { "message": message, "location": location }
-        );
-        default_hook(info);
-    }));
-}
-
 /// Loads bootstrap configuration from the on-disk file and environment
 /// variables.
 async fn load_bootstrap_config(bootstrap_config_path: &Path) -> Result<LoadedConfiguration, GenericError> {
-    let loaded = LoadedConfiguration::load(bootstrap_config_path, EnvPrecedence::AfterFile)
+    LoadedConfiguration::load(bootstrap_config_path, EnvPrecedence::AfterFile)
         .await
         .with_error_context(|| {
             format!(
                 "Failed to load local configuration from {} and the environment",
                 bootstrap_config_path.display()
             )
-        });
-    // A graceful config rejection exits 1 rather than crashing; classify that against a clean boot.
-    saluki_antithesis::always_or_unreachable!(
-        loaded.is_ok(),
-        "agent-data-plane boots under sampled config",
-        { "phase": "config_load", "error": loaded.as_ref().err().map(|e| format!("{e:?}")) }
-    );
-    loaded
+        })
 }
 
 fn parse_metrics_level(level: &str) -> Result<Level, GenericError> {
@@ -236,12 +194,6 @@ async fn run_inner(
                 }
                 Err(e) => {
                     error!("{:?}", e);
-                    // Same boot property as the config-load gate, distinguished by `phase` in the details.
-                    saluki_antithesis::always_or_unreachable!(
-                        false,
-                        "agent-data-plane boots under sampled config",
-                        { "phase": "run_setup", "error": format!("{e:?}") }
-                    );
                     Some(1)
                 }
             };
