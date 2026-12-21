@@ -52,6 +52,9 @@ build-correctness-tools-image-arm64:
       ADP_DIGEST=$(jq -er '."containerimage.digest"' "build-metadata.${TEST_ARCH}")
       [[ "${ADP_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "invalid ADP digest: ${ADP_DIGEST}" >&2; exit 1; }
       if [ "${AGENT_NIGHTLY:-}" = "true" ]; then # for nightly run, use latest Agent
+        # TODO: Each arch job resolves the nightly tag on its own (matching Windows/macOS), so amd64
+        # and arm64 can test different nightly builds if the tag moves between jobs. If cross-arch
+        # digest parity becomes important, resolve the digest once in an AGENT_NIGHTLY-only job.
         DD_AGENT_IMAGE="${NIGHTLY_AGENT_IMAGE:-datadog/agent-dev:master-py3-full}"
         AGENT_IMAGE_REPO="${DD_AGENT_IMAGE%:*}"
         echo "Nightly Agent image config/labels (for debugging):"
