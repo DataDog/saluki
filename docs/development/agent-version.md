@@ -48,9 +48,10 @@ Every version file is complete. It has:
 - the Agent debug packages for `amd64` and `arm64`, with SHA-256 checksums
 
 All artifacts come from one Agent commit, `git_revision`. A nightly also records the upstream pipeline ID, which
-appears in the nightly version string. Package URLs must be the long-lived locations derived from the version; the
-expiring macOS `ci/` packages are rejected. `built_at` is the creation time of the Linux `amd64` image, and the
-Integration version's age is measured from it.
+appears in the nightly version string. A nightly package URL can name the promoted copy or the exact pre-gate
+location for that pipeline. Pre-gate packages are available before the Agent's tests finish. RC and stable packages
+still use their release locations. `built_at` is the creation time of the Linux `amd64` image. The Integration version's
+age is measured from it.
 
 `ci/tooling/agent_version.py` holds the exact schema and rules. To validate the file, run:
 
@@ -73,22 +74,27 @@ python3 ci/tooling/agent_version.py declared-version              # the Declared
 python3 ci/tooling/agent_version.py age                           # age, measured from built_at
 ```
 
-## The Linux image in CI
+## The Agent archive
 
-The file names a nightly by its Docker Hub copy, `datadog/agent-dev`, and Docker Hub often refuses CI pulls. The Agent
-CI keeps its own copy of each nightly in `registry.ddbuild.io/ci/datadog-agent/agent-nightly`. The CI image builds use
-that copy, by the platform digests of the file. `ci/tooling/ci-agent-image.sh` prints the reference:
+GitLab CI keeps its own copy of each pinned nightly in `registry.ddbuild.io/saluki/agent-archive`. The required
+`agent-archive` job creates or verifies an OCI bundle for the pin:
 
-- The SMP builds use the `amd64` image.
-- `build-bundled-agent-adp-image` passes the image of each architecture as `DD_AGENT_IMAGE_AMD64` and
-  `DD_AGENT_IMAGE_ARM64`. `docker/Dockerfile.datadog-agent` builds on the image of the target architecture.
+- It copies the Linux and Windows platform manifests without changing their digests. It takes them from
+  `registry.ddbuild.io/ci/datadog-agent/agent-nightly`, not Docker Hub.
+- It copies the two DMGs and two debug packages as raw layers of a separate OCI manifest. Each layer digest is the
+  SHA-256 in the pin.
+- It pushes a tagged OCI index after it stores all the objects. The index links the platform and package manifests.
+  The job verifies the index and checks that its manifests and blobs are present before it succeeds.
 
-The Agent CI doesn't keep every nightly forever. If it removes the copy of a pin, these builds fail with an unknown
-manifest. Update the pin to a newer nightly to fix it.
+The bundled and SMP builds and Windows tests use the archive image references by digest. The Linux
+`agent-macos-packages` job passes checksum-verified DMGs to the macOS tests as GitLab artifacts. The macOS runners
+need no registry credentials. RC and stable pins are not archived. CI still uses their release images and packages.
+[The `AGENT_NIGHTLY` pipeline](#the-agent_nightly-pipeline) still uses floating images.
 
-Release candidates and stable releases come from `registry.datadoghq.com`, so CI uses their image unchanged. Local
-builds use the image of the file unchanged, so they pull a nightly from Docker Hub. [The `AGENT_NIGHTLY`
-pipeline](#the-agent_nightly-pipeline) uses its own floating image, which is on Docker Hub by default.
+The archive uses the registry's default policy. It can delete a bundle once both its creation time and last access
+are more than 91 days old. If the archive and upstream can no longer supply the same bytes, the job fails. To check
+an archived pin without writing to the registry, run `python3 ci/tooling/agent_archive.py verify` with a configured
+Docker credential helper for `registry.ddbuild.io`.
 
 ## Using the Agent locally
 
@@ -101,17 +107,15 @@ is missing. Use these Make targets, which pass the values for you:
 | `make provision-macos-test-env` | The macOS DMG for the host architecture, installed into a sandbox under `/tmp` |
 | `make antithesis-build`, `make antithesis-build-differential` | The bundled image, and the `amd64` debug package for the Antithesis scenarios |
 
-The macOS install, `ci/tooling/install_macos_agent.py`, writes a marker with the version, URL, and checksum after a
-successful install. Later runs reuse the installation only when the marker matches the file and the Agent executable
-exists. The macOS integration test jobs in CI use the same Make target.
+Local builds still use public sources by default, including Docker Hub for nightly images. The Agent's bucket expires
+pre-gate DMGs after 30 days. Once they expire, a new macOS install for that pin needs archive access. To read nightly
+packages from the archive, set `AGENT_ARTIFACT_SOURCE=archive` and configure Docker credentials for
+`registry.ddbuild.io`. This option applies to `make provision-macos-test-env`, `make antithesis-build`, and
+`make antithesis-build-differential`.
 
-To build an Antithesis scenario with Compose directly, export the debug package first:
-
-```shell
-export AGENT_DEBUG_DEB_URL=$(python3 ci/tooling/agent_version.py get integration.antithesis_debug_debs.amd64.url)
-export AGENT_DEBUG_DEB_SHA256=$(python3 ci/tooling/agent_version.py get integration.antithesis_debug_debs.amd64.sha256)
-docker compose -f test/antithesis/scenarios/general/docker-compose.yaml build
-```
+The macOS installer records the version, URL, and checksum after a successful install. It reuses the installation
+only when its marker matches the file and the Agent executable exists. The Antithesis Make targets fetch the debug
+package on the host. Compose passes it to the build, which verifies the checksum again before extraction.
 
 ## Updating the file
 
@@ -121,41 +125,34 @@ a failed or partial discovery never writes a file.
 
 ### Where discovery finds the artifacts
 
-Discovery starts from an Agent version and derives every other location from it:
+Discovery finds a candidate version and derives its artifact locations from the version and pipeline:
 
 | Artifact | Nightly | RC | Stable release |
 |---|---|---|---|
 | Linux image | `datadog/agent-dev:nightly-full-main-<sha8>-jmx` | `registry.datadoghq.com/agent:<version>-full` | Same as RC |
 | Windows image | The `ltsc2022` child of `datadog/agent-dev:nightly-main-<sha8>-<pipeline>-py3-jmx-win-servercore` | The `ltsc2022` child of `registry.datadoghq.com/agent:<version>-servercore-ltsc2022-jmx` | Same as RC |
-| macOS DMGs | `s3.amazonaws.com/dd-agent-macostesting/nightly/` | `s3.amazonaws.com/dd-agent-macostesting/beta/` | `s3.amazonaws.com/dd-agent/` |
-| Debug packages | `apt.datad0g.com` | `apt.datad0g.com` | `apt.datadoghq.com` |
+| macOS DMGs | `dd-agent-macostesting` on S3: `nightly/` or `ci/datadog-agent/pipeline-<ID>-<arch>/` | `s3.amazonaws.com/dd-agent-macostesting/beta/` | `s3.amazonaws.com/dd-agent/` |
+| Debug packages | `apt.datad0g.com` or `apttesting.datad0g.com/datadog-agent/pipeline-<ID>-a7/` | `apt.datad0g.com` | `apt.datadoghq.com` |
 
-For a nightly, the version comes from the name of a published macOS DMG. For an RC or stable release, it comes from the
-Agent's Git tags. Discovery resolves each image tag to a digest and requires the image's version and revision labels to
-match. It then downloads each package and records its SHA-256. If an artifact isn't published yet, it skips that
-version, and a later run tries again.
+For a nightly, the version comes from the labels of the per-pipeline Windows image. For an RC or stable release, the
+version comes from the Agent's Git tags. Discovery resolves each image tag to a digest and checks its labels. It then
+downloads each package and records its SHA-256. If an artifact isn't published yet, discovery skips that candidate.
 
 ### On `main`
 
 The **Update Agent Nightly** workflow (`.github/workflows/update-agent-nightly.yml`) looks for the newest complete
-Agent `main` nightly. It runs daily at 12:30 UTC and on manual dispatch. It keeps no state between runs:
+Agent `main` nightly. It runs daily at 05:00 UTC and on manual dispatch. It doesn't wait for the Agent's test suite or
+package promotion and keeps no state between runs:
 
-1. It finds the Agent minors to scan: the current nightly's minor, then each later one that has a
-   `<major>.<minor>.0-devel` tag in the Agent repository, which starts that minor on `main`. It follows the next
-   minor's tag, or the next major's `<major>.0.0-devel` tag, so the scan doesn't depend on how version strings sort.
-2. It lists the published nightly DMGs of each of those minors in `s3://dd-agent-macostesting/nightly/`, one prefix per
-   minor, such as `nightly/datadog-agent-7.88.`. The Agent publishes these DMGs only after the whole pipeline passes, so
-   every complete nightly has one. A listed DMG is only a candidate: discovery still checks every artifact.
-3. It keeps the candidates with a higher pipeline ID than the current nightly, and checks at most the newest 10, newest
-   pipeline first.
-4. For each candidate, it resolves the full Agent commit and the Windows image published for that pipeline. It
-   requires an Agent commit on `main`, equal to or ahead of the current one, the Linux nightly from the same commit and
-   pipeline, and all four packages. It proposes the first candidate that passes.
+1. It lists per-pipeline Windows tags on Docker Hub. It scans up to five pages and checks at most 10 candidates with
+   a higher pipeline ID than the current nightly, newest pipeline first.
+2. It checks that the Windows image labels match the tag. It requires an Agent commit on `main` at or ahead of the
+   current one, and both Linux platform images from the same commit and pipeline.
+3. It requires both DMGs and both debug packages. For each package, it uses the promoted copy if available and the
+   pre-gate copy otherwise. It downloads and hashes the packages of the first complete set and proposes that set.
 
-A nightly whose packages are late is skipped, and a later run finds it once they're published, even if a newer nightly
-has run since. A scan usually makes two tag lookups and one listing request per minor, plus a few small requests per
-candidate; it downloads only the packages of the nightly it proposes. It covers at most six minors, and at most two
-listing pages per minor. It fails, rather than scans less, when Agent `main` is further ahead or a minor has more DMGs.
+The pull request identifies any pre-gate packages. If packages arrive late, a later scan can find the build even if a
+newer nightly has started.
 
 The per-pipeline Windows tags start at upstream pipeline 160605523. Discovery can't find the Windows image of an older
 nightly, so it skips those.
@@ -203,8 +200,8 @@ Discovery separates two outcomes:
   the top of the run names the artifact, what it found, and what it expected.
 
 Errors usually mean the Agent changed how it names or labels its artifacts. Fix the matching constant or pattern:
-`NIGHTLY_VERSION_RE` and the URL helpers in `ci/tooling/agent_version.py`, or the tag names and the DMG name parsing
-in `discover_agent_version.py`. The tests next to each file cover the formats they expect. A registry error is often
+`NIGHTLY_VERSION_RE` and the URL helpers in `ci/tooling/agent_version.py`, or the tag names in
+`discover_agent_version.py`. The tests next to each file cover the formats they expect. A registry error is often
 transient: rerun the workflow before changing code.
 
 The workflows can't post to Slack themselves. To get a message for each scheduled run, subscribe a channel through

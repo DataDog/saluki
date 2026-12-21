@@ -96,6 +96,36 @@ class PackageUrlTest(unittest.TestCase):
             "https://apt.datadoghq.com/pool/d/da/datadog-agent-dbg_7.87.1-1_amd64.deb",
         )
 
+    def test_nightly_pregate_urls_use_the_pipeline_locations(self):
+        self.assertEqual(
+            subject.pregate_macos_package_url(NIGHTLY_VERSION, "arm64"),
+            "https://s3.amazonaws.com/dd-agent-macostesting/ci/datadog-agent/pipeline-98765-arm64/"
+            "datadog-agent-7-latest.dmg",
+        )
+        self.assertEqual(
+            subject.pregate_macos_package_url(NIGHTLY_VERSION, "x86_64"),
+            "https://s3.amazonaws.com/dd-agent-macostesting/ci/datadog-agent/pipeline-98765-x64/"
+            "datadog-agent-7-latest.dmg",
+        )
+        self.assertEqual(
+            subject.pregate_debug_deb_url(NIGHTLY_VERSION, "arm64"),
+            "https://apttesting.datad0g.com/datadog-agent/pipeline-98765-a7/pool/d/da/"
+            "datadog-agent-dbg_7.87.0~devel.git.42.0123456.pipeline.98765-1_arm64.deb",
+        )
+
+    def test_only_nightlies_have_pregate_urls(self):
+        self.assertEqual(
+            subject.package_urls("nightly", NIGHTLY_VERSION, "macos", "arm64"),
+            (
+                subject.macos_package_url("nightly", NIGHTLY_VERSION, "arm64"),
+                subject.pregate_macos_package_url(NIGHTLY_VERSION, "arm64"),
+            ),
+        )
+        self.assertEqual(
+            subject.package_urls("rc", "7.87.0-rc.2", "antithesis_debug_debs", "amd64"),
+            (subject.debug_deb_url("rc", "7.87.0-rc.2", "amd64"),),
+        )
+
 
 
 class ReleaseLinesTest(unittest.TestCase):
@@ -227,12 +257,43 @@ class ValidateVersionFileTest(unittest.TestCase):
                 mutate(version_file)
                 self.assert_rejected(version_file, message)
 
-    def test_rejects_expiring_macos_ci_packages(self):
+    def test_accepts_pregate_nightly_packages_next_to_gated_ones(self):
         version_file = make_version_file()
-        version_file["integration"]["macos"]["arm64"]["url"] = (
-            "https://s3.amazonaws.com/dd-agent-macostesting/ci/datadog-agent-7.87.0-devel.git.42-1.arm64.dmg"
+        integration = version_file["integration"]
+        integration["macos"]["x86_64"]["url"] = subject.pregate_macos_package_url(NIGHTLY_VERSION, "x86_64")
+        integration["antithesis_debug_debs"]["arm64"]["url"] = subject.pregate_debug_deb_url(NIGHTLY_VERSION, "arm64")
+        self.assertEqual(subject.validate_version_file(version_file), [])
+
+    def test_rejects_pregate_packages_that_are_not_the_derived_ones(self):
+        ci = "https://s3.amazonaws.com/dd-agent-macostesting/ci/datadog-agent"
+        apttesting = "https://apttesting.datad0g.com/datadog-agent"
+        insecure = "http://apttesting.datad0g.com/datadog-agent"
+        deb = "datadog-agent-dbg_7.87.0~devel.git.42.0123456.pipeline.98765-1_amd64.deb"
+        cases = (
+            ("macos", "arm64", f"{ci}/pipeline-98764-arm64/datadog-agent-7-latest.dmg"),
+            ("macos", "arm64", f"{ci}/pipeline-98765-x64/datadog-agent-7-latest.dmg"),
+            ("macos", "x86_64", f"{ci}/pipeline-98765-x86_64/datadog-agent-7-latest.dmg"),
+            ("macos", "arm64", f"{ci}/pipeline-98765-arm64/datadog-agent-6-latest.dmg"),
+            ("macos", "arm64", "https://s3.amazonaws.com/dd-agent-macostesting/ci/datadog-agent-7.87.0-1.arm64.dmg"),
+            ("antithesis_debug_debs", "amd64", f"{apttesting}/pipeline-98765-a6/pool/d/da/{deb}"),
+            ("antithesis_debug_debs", "amd64", f"{apttesting}/pipeline-98764-a7/pool/d/da/{deb}"),
+            ("antithesis_debug_debs", "amd64", f"{insecure}/pipeline-98765-a7/pool/d/da/{deb}"),
+            ("antithesis_debug_debs", "arm64", f"{apttesting}/pipeline-98765-a7/pool/d/da/{deb}"),
         )
-        self.assert_rejected(version_file, "expiring macOS ci/ prefix")
+        for section, arch, url in cases:
+            with self.subTest(url=url):
+                version_file = make_version_file()
+                version_file["integration"][section][arch]["url"] = url
+                self.assert_rejected(version_file, f"integration.{section}.{arch}.url must be")
+
+    def test_release_candidates_have_no_pregate_packages(self):
+        version_file = make_version_file("rc", "7.87.0-rc.1", target="7.87")
+        version_file["integration"]["macos"]["arm64"]["url"] = (
+            "https://s3.amazonaws.com/dd-agent-macostesting/ci/datadog-agent/pipeline-98765-arm64/"
+            "datadog-agent-7-latest.dmg"
+        )
+        expected = "integration.macos.arm64.url must be https://s3.amazonaws.com/dd-agent-macostesting/beta/"
+        self.assert_rejected(version_file, expected)
 
     def test_rejects_packages_from_another_build(self):
         version_file = make_version_file()

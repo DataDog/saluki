@@ -66,12 +66,16 @@ fi
 export ANTITHESIS_IMAGE_TAG="$GIT_SHA"
 
 # The scenarios build for linux/amd64 with the Agent debug package in
-# `.datadog-agent-version.json`. Exported so the Make build and the rendered compose agree.
+# `.datadog-agent-version.json`, which the Make build fetches into AGENT_DEBUG_DEB_DIR from
+# AGENT_ARTIFACT_SOURCE: `pin` (the default) or `archive`. Exported so the Make build and the
+# rendered compose agree.
 VERSION_READER=(python3 "$REPO_ROOT/ci/tooling/agent_version.py")
 VERSION_FILE="$REPO_ROOT/.datadog-agent-version.json"
 AGENT_DEBUG_DEB_URL="$("${VERSION_READER[@]}" get integration.antithesis_debug_debs.amd64.url --file "$VERSION_FILE")"
 AGENT_DEBUG_DEB_SHA256="$("${VERSION_READER[@]}" get integration.antithesis_debug_debs.amd64.sha256 --file "$VERSION_FILE")"
-export AGENT_DEBUG_DEB_URL AGENT_DEBUG_DEB_SHA256
+AGENT_DEBUG_DEB_DIR="${AGENT_DEBUG_DEB_DIR:-$REPO_ROOT/target/antithesis-agent-debug-deb}"
+AGENT_ARTIFACT_SOURCE="${AGENT_ARTIFACT_SOURCE:-pin}"
+export AGENT_DEBUG_DEB_SHA256 AGENT_DEBUG_DEB_DIR AGENT_ARTIFACT_SOURCE
 
 WEBHOOK="${WEBHOOK:-${SCENARIO_WEBHOOK:-run_test}}"
 DURATION="${DURATION:-30}"
@@ -154,7 +158,7 @@ cmd=(snouty launch
   "${FAULTS[@]}"
   "$@")
 
-printf 'agent debug package: %s (sha256 %s)\n' "$AGENT_DEBUG_DEB_URL" "$AGENT_DEBUG_DEB_SHA256"
+printf 'agent debug package: %s (sha256 %s, from %s)\n' "$AGENT_DEBUG_DEB_URL" "$AGENT_DEBUG_DEB_SHA256" "$AGENT_ARTIFACT_SOURCE"
 printf 'build:'; printf ' %q' "${build[@]}"; printf '\n'
 printf 'render:'; printf ' %q' "${render[@]}"; printf ' > %q\n' "$LAUNCH_DIR/docker-compose.yaml"
 printf 'launch:'; printf ' %q' "${cmd[@]}"; printf '\n'

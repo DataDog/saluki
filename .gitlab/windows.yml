@@ -116,7 +116,7 @@ test-integration-windows-amd64:
   id_tokens:
     DD_STS_OIDC_TOKEN:
       aud: dd-sts
-  needs: []
+  needs: [agent-archive]
   # Matches the retry policy on the linux/darwin integration jobs (see `.test-integration-linux-base` and
   # `.test-integration-macos-base` in .gitlab/e2e.yml). This is a last-resort net stacked under
   # the in-harness mitigations, not the primary fix: a retry re-runs the whole job, including the
@@ -147,10 +147,15 @@ test-integration-windows-amd64:
     - *windows-build-image-pull-script
     - |
       $AgentVersion = Get-Content -Raw .datadog-agent-version.json | ConvertFrom-Json
-      $WindowsAdpBaseImage = $AgentVersion.integration.windows.image
-      if (-not $WindowsAdpBaseImage) { throw ".datadog-agent-version.json has no integration.windows.image" }
-      Write-Host "Agent $($AgentVersion.integration.version): $WindowsAdpBaseImage"
-      if ($env:AGENT_NIGHTLY -eq "true") { # for nightly run, use latest Agent
+      if ($env:AGENT_NIGHTLY -ne "true") {
+        # agent-archive passes the pinned image: for a nightly, its copy in the Agent archive. Pull it first, so that a
+        # missing image fails here.
+        $WindowsAdpBaseImage = $env:AGENT_IMAGE_WINDOWS
+        if (-not $WindowsAdpBaseImage) { throw "agent-archive passed no AGENT_IMAGE_WINDOWS" }
+        Write-Host "Agent $($AgentVersion.integration.version): $WindowsAdpBaseImage"
+        docker pull $WindowsAdpBaseImage
+        if ($LASTEXITCODE -ne 0) { throw "could not pull $WindowsAdpBaseImage" }
+      } else { # for nightly run, use latest Agent
         if ($env:NIGHTLY_WINDOWS_AGENT_IMAGE) {
           $WindowsAdpBaseImage = $env:NIGHTLY_WINDOWS_AGENT_IMAGE
         } else {

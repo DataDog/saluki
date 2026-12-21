@@ -38,9 +38,15 @@ export ADP_STANDALONE_IPC_CERT_FILE := /tmp/adp-ipc-cert.pem
 DD_AGENT_IMAGE = $(or $(shell $(PYTHON) ci/tooling/agent_version.py get integration.linux.image), \
 	$(error could not read integration.linux.image from .datadog-agent-version.json))
 
-# macOS integration-test settings. The Agent package comes from `.datadog-agent-version.json`.
+# Where the macOS and Antithesis targets get the Agent packages of `.datadog-agent-version.json`: `pin`, their public
+# URLs in the file, or `archive`, Saluki's Agent archive, which needs registry credentials.
+AGENT_ARTIFACT_SOURCE ?= pin
+
+# macOS integration-test settings. The Agent package comes from `.datadog-agent-version.json`, or from the DMG in
+# MACOS_TEST_AGENT_DMG when it's set.
 MACOS_TEST_AGENT_DMG_DIR ?= /tmp/saluki-dda-dmg-cache
 MACOS_TEST_AGENT_INSTALL_DIR ?= /tmp/saluki-dda/datadog-agent
+MACOS_TEST_AGENT_DMG ?=
 
 # General build settings used for tooling, etc.
 export GO_BUILD_IMAGE ?= golang:1.23-bullseye
@@ -765,7 +771,8 @@ provision-macos-test-env: ## Installs the macOS Datadog Agent named in .datadog-
 		echo "provision-macos-test-env only runs on macOS hosts" >&2; exit 1; \
 	fi
 	@$(PYTHON) ci/tooling/install_macos_agent.py \
-		--install-dir "$(MACOS_TEST_AGENT_INSTALL_DIR)" --cache-dir "$(MACOS_TEST_AGENT_DMG_DIR)"
+		--install-dir "$(MACOS_TEST_AGENT_INSTALL_DIR)" --cache-dir "$(MACOS_TEST_AGENT_DMG_DIR)" \
+		--source "$(AGENT_ARTIFACT_SOURCE)" $(if $(MACOS_TEST_AGENT_DMG),--dmg "$(MACOS_TEST_AGENT_DMG)")
 	@if [ ! -f $(MACOS_TEST_AGENT_INSTALL_DIR)/etc/ipc_cert.pem ] || [ ! -f $(MACOS_TEST_AGENT_INSTALL_DIR)/etc/auth_token ]; then \
 		echo "[*] Bootstrapping IPC cert + auth_token by running the Agent briefly..."; \
 		mkdir -p $(MACOS_TEST_AGENT_INSTALL_DIR)/etc $(MACOS_TEST_AGENT_INSTALL_DIR)/run; \
@@ -851,21 +858,27 @@ ifeq ($(shell command -v snouty >/dev/null || echo not-found), not-found)
 	$(error "snouty must be present to validate the Antithesis harness, see https://github.com/antithesishq/snouty")
 endif
 
-# Compose builds the scenarios for linux/amd64, so they take the amd64 debug package from .datadog-agent-version.json. Every recipe
-# that interpolates the Compose files needs these.
+# Compose builds the scenarios for linux/amd64, so they take the amd64 debug package of .datadog-agent-version.json. Make
+# fetches it into AGENT_DEBUG_DEB_DIR, which the builds read as the `agent-debug-deb` build context. Every recipe that
+# interpolates the Compose files needs these.
+AGENT_DEBUG_DEB_DIR ?= $(CURDIR)/target/antithesis-agent-debug-deb
 ANTITHESIS_AGENT_DEBUG_DEB_ENV = \
-	AGENT_DEBUG_DEB_URL=$$($(PYTHON) ci/tooling/agent_version.py get integration.antithesis_debug_debs.amd64.url) && \
+	AGENT_DEBUG_DEB_DIR="$(AGENT_DEBUG_DEB_DIR)" && \
 	AGENT_DEBUG_DEB_SHA256=$$($(PYTHON) ci/tooling/agent_version.py get integration.antithesis_debug_debs.amd64.sha256) && \
-	export AGENT_DEBUG_DEB_URL AGENT_DEBUG_DEB_SHA256 && \
-	echo "[*] Using the Agent debug package $$AGENT_DEBUG_DEB_URL"
+	export AGENT_DEBUG_DEB_DIR AGENT_DEBUG_DEB_SHA256
+
+.PHONY: antithesis-agent-debug-deb
+antithesis-agent-debug-deb: ## Fetches the amd64 Agent debug package of the Antithesis scenarios (AGENT_ARTIFACT_SOURCE=pin|archive)
+	@$(PYTHON) ci/tooling/agent_archive.py fetch deb/amd64 "$(AGENT_DEBUG_DEB_DIR)/datadog-agent-dbg_amd64.deb" \
+		--source "$(AGENT_ARTIFACT_SOURCE)"
 
 .PHONY: antithesis-build
-antithesis-build: build-datadog-agent-image-release ## Builds the Antithesis harness container images
+antithesis-build: build-datadog-agent-image-release antithesis-agent-debug-deb ## Builds the Antithesis harness container images
 	@echo "[*] Building Antithesis harness images..."
 	@$(ANTITHESIS_AGENT_DEBUG_DEB_ENV) && docker compose -f $(ANTITHESIS_COMPOSE_FILE) build
 
 .PHONY: antithesis-build-differential
-antithesis-build-differential: build-datadog-agent-image-release ## Builds the differential Antithesis harness images
+antithesis-build-differential: build-datadog-agent-image-release antithesis-agent-debug-deb ## Builds the differential Antithesis harness images
 	@echo "[*] Building differential Antithesis harness images..."
 	@$(ANTITHESIS_AGENT_DEBUG_DEB_ENV) && docker compose -f $(ANTITHESIS_DIFFERENTIAL_COMPOSE_FILE) build
 
@@ -1053,7 +1066,8 @@ render-release-notes: ## Renders VERSION=X.Y.Z Reno notes as GitHub-flavored Mar
 .PHONY: test-agent-version
 test-agent-version: ## Runs unit tests for the Agent version tooling
 	@$(PYTHON) -m unittest ci/tooling/test_agent_version.py ci/tooling/update-agent-version/test_discover_agent_version.py \
-		ci/tooling/update-agent-version/test_propose_agent_version.py ci/tooling/test_install_macos_agent.py
+		ci/tooling/update-agent-version/test_propose_agent_version.py ci/tooling/test_install_macos_agent.py \
+		ci/tooling/test_agent_archive.py
 
 .PHONY: test-devcontainer-updates
 test-devcontainer-updates: ## Runs unit tests for the devcontainer update pull request tooling

@@ -79,12 +79,12 @@ class ProvisionTest(unittest.TestCase):
 
         return fetch
 
-    def provision(self, version_file=None, fetch=None, installer=None):
+    def provision(self, version_file=None, fetch=None, installer=None, dmg=None):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
                 unittest.mock.patch.object(subject.time, "sleep"):
             return subject.provision(
                 version_file or version_file_for(), "arm64", self.install_dir, self.cache_dir, fetch or self.fetch(),
-                installer or FakeInstaller(), self.root,
+                installer or FakeInstaller(), self.root, dmg,
             )
 
     def marker(self):
@@ -122,8 +122,8 @@ class ProvisionTest(unittest.TestCase):
 
     def test_rejects_and_removes_a_cached_package_with_the_wrong_checksum(self):
         self.cache_dir.mkdir()
-        url = version_file_for()["integration"]["macos"]["arm64"]["url"]
-        cached = self.cache_dir / url.rsplit("/", 1)[1]
+        package = version_file_for()["integration"]["macos"]["arm64"]
+        cached = self.cache_dir / f"{package['sha256']}-{package['url'].rsplit('/', 1)[1]}"
         cached.write_bytes(b"corrupted")
         with self.assertRaisesRegex(subject.InstallError, "cached .* removed it"):
             self.provision()
@@ -135,6 +135,52 @@ class ProvisionTest(unittest.TestCase):
         (self.install_dir / subject.MARKER_NAME).unlink()
         self.assertTrue(self.provision())
         self.assertEqual(len(self.downloads), 1)
+
+    def test_caches_pregate_packages_of_each_pipeline_apart(self):
+        # Every pipeline names its pre-gate DMG datadog-agent-7-latest.dmg.
+        first, second = b"test-only first DMG", b"test-only second DMG"
+        for contents, pipeline in ((first, "98765"), (second, "98766")):
+            version_file = newer_package_version_file(contents) if pipeline == "98766" else version_file_for(first)
+            integration = version_file["integration"]
+            integration["macos"]["arm64"]["url"] = subject.agent_version.pregate_macos_package_url(
+                integration["version"], "arm64"
+            )
+            self.assertTrue(self.provision(version_file, fetch=self.fetch(contents)))
+        self.assertEqual(len(list(self.cache_dir.iterdir())), 2)
+
+    def test_installs_a_handed_over_package_without_downloading(self):
+        dmg = self.root / "handed-over.dmg"
+        dmg.write_bytes(DMG_BYTES)
+        self.assertTrue(self.provision(dmg=dmg))
+        self.assertEqual(self.downloads, [])
+        self.assertEqual(self.marker(), subject.expected_marker(version_file_for(), "arm64"))
+
+    def test_rejects_a_handed_over_package_with_the_wrong_checksum(self):
+        dmg = self.root / "handed-over.dmg"
+        dmg.write_bytes(b"tampered")
+        with self.assertRaisesRegex(subject.InstallError, "handed-over.dmg has SHA-256"):
+            self.provision(dmg=dmg)
+        self.assertEqual(self.downloads, [])
+        self.assertFalse(self.install_dir.exists())
+
+    def test_reads_the_archive_when_asked(self):
+        def write_dmg(url, destination):
+            Path(destination).write_bytes(DMG_BYTES)
+
+        archive_fetch = unittest.mock.Mock(side_effect=write_dmg)
+        with tempfile.TemporaryDirectory() as directory, \
+                unittest.mock.patch.object(subject, "archive_fetch", return_value=archive_fetch) as factory, \
+                unittest.mock.patch.object(subject, "install") as install, \
+                unittest.mock.patch.object(subject.platform, "machine", return_value="arm64"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            path = Path(directory) / "version.json"
+            path.write_text(json.dumps(version_file_for()), encoding="utf-8")
+            code = subject.main(["--file", str(path), "--install-dir", str(self.install_dir),
+                                 "--cache-dir", str(self.cache_dir), "--source", "archive"])
+        self.assertEqual(code, 0)
+        self.assertEqual(factory.call_args.args[1], "arm64")
+        archive_fetch.assert_called_once()
+        install.assert_called_once()
 
     def test_a_failed_install_leaves_no_marker(self):
         self.provision()

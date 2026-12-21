@@ -1,0 +1,38 @@
+# Copies every artifact of the nightly in `.datadog-agent-version.json` into Saluki's Agent archive, or verifies the
+# copy that's there, and passes the image references that the Agent consumers use on as a dotenv report. Every job that
+# uses the Agent needs this job, and `required-checks` does too, so a pin whose archive failed can't merge. A rerun
+# completes a partial bundle. For an RC or a stable release, the job only writes the pin's own references. See
+# docs/development/agent-version.md#the-agent-archive.
+#
+# `smp-ci` is the CI image that has both Python and the registry credential helper.
+agent-archive:
+  stage: test
+  image: ${SALUKI_SMP_CI_IMAGE}
+  tags: ["arch:amd64"]
+  needs: []
+  retry: 2
+  timeout: 45m
+  script:
+    - python3 ci/tooling/agent_archive.py ensure --dotenv agent-archive.env
+  artifacts:
+    reports:
+      dotenv: agent-archive.env
+
+# The macOS runners have no registry credentials, so this job fetches both DMGs from the archive and hands them to the
+# macOS jobs as artifacts. Each DMG is checked against its SHA-256 here and again before the install.
+agent-macos-packages:
+  stage: test
+  image: ${SALUKI_SMP_CI_IMAGE}
+  tags: ["arch:amd64"]
+  needs:
+    - job: agent-archive
+      artifacts: false
+  retry: 2
+  timeout: 20m
+  script:
+    - python3 ci/tooling/agent_archive.py fetch macos/arm64 agent-packages/datadog-agent-arm64.dmg
+    - python3 ci/tooling/agent_archive.py fetch macos/x86_64 agent-packages/datadog-agent-x86_64.dmg
+  artifacts:
+    expire_in: 1 day
+    paths:
+      - agent-packages/

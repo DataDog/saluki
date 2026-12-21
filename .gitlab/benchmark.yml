@@ -53,7 +53,7 @@ build-adp-baseline-image:
     - if: !reference [.on_smp_nightly, rules, if]
     - if: !reference [.on_development_branch, rules, if]
   image: "${SALUKI_SMP_CI_IMAGE}"
-  needs: []
+  needs: [agent-archive]
   retry: 2
   # Fat LTO with a single codegen unit (`optimized-release`) takes roughly 15 minutes to build, when
   # the job doesn't reuse an ADP image.
@@ -85,7 +85,7 @@ build-adp-comparison-image:
     - if: !reference [.on_smp_nightly, rules, if]
     - if: !reference [.on_development_branch, rules, if]
   image: "${SALUKI_SMP_CI_IMAGE}"
-  needs: []
+  needs: [agent-archive]
   retry: 2
   # Fat LTO with a single codegen unit (`optimized-release`) takes roughly 15 minutes to build, when
   # the job doesn't reuse an ADP image.

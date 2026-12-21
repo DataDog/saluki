@@ -12,6 +12,8 @@ required-checks:
   variables:
     GIT_STRATEGY: none
   needs:
+    - job: agent-archive
+      artifacts: false
     - job: check-aix-cross
       artifacts: false
     - job: check-clippy
