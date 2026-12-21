@@ -42,9 +42,18 @@ issues and sends back the numbers. Replace the overlay markers and each marked `
 real issue number, removing the replay comments. Check that no placeholders remain and rerun
 validation before handing back the final commit for publication.
 
-Use any recorder image overrides the caller supplies. Keep the corpus at or below its starting
-size and record count. Replace or consolidate less useful cases if needed while keeping required
-coverage. A successful recording and passing tests are required for the handoff.
+Use any recorder image overrides the caller supplies. Keep the existing recorder coverage. Add no
+hand-written cases, generated groups, or variants. Change recorder cases only when the schema
+requires it, such as when a depth representative no longer matches its class. Leave `SIZE_CAP`
+and the depth budget unchanged.
+
+In the PR summary, give the before and after corpus bytes and line counts alongside the upstream
+keys added and removed. Explain how the schema changes account for any growth. If you can't
+account for it, report the update as blocked. If the corpus exceeds 90% of `SIZE_CAP`, plan one
+`Config:` issue to shrink it, or link an open issue that already tracks the work. This maintenance
+issue doesn't need a marker in the code.
+
+A successful recording and passing tests are required for the handoff.
 
 ## Prepare the update
 
