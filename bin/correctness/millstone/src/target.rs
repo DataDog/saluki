@@ -4,12 +4,14 @@ use std::{
     fs::File,
     io::Write as _,
     net::{Ipv4Addr, TcpStream, UdpSocket},
+    num::NonZeroUsize,
     path::Path,
     time::Duration,
 };
 #[cfg(unix)]
 use std::{
     future::Future,
+    path::PathBuf,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -42,10 +44,40 @@ enum TargetBackend {
     #[cfg(unix)]
     UnixDatagram(UnixDatagram),
     #[cfg(unix)]
-    Unix(UnixStream),
+    Unix(UnixStreamBackend),
     Grpc(GrpcBackend),
     Http(Box<HttpBackend>),
     File(File),
+}
+
+/// Unix stream target, which can close its connection and open a new one after a number of payloads.
+#[cfg(unix)]
+struct UnixStreamBackend {
+    path: PathBuf,
+    /// Open connection and the number of payloads sent over it, if any. The next payload opens a new connection when
+    /// there is none.
+    connection: Option<(UnixStream, usize)>,
+    /// Number of payloads to send over a connection before closing it, or `None` to keep one connection.
+    reconnect_after: Option<NonZeroUsize>,
+}
+
+#[cfg(unix)]
+impl UnixStreamBackend {
+    fn send(&mut self, payload: &[u8]) -> std::io::Result<usize> {
+        let (stream, sent) = match &mut self.connection {
+            Some(connection) => connection,
+            None => self.connection.insert((UnixStream::connect(&self.path)?, 0)),
+        };
+        stream.write_all(payload)?;
+        *sent += 1;
+
+        if self.reconnect_after.is_some_and(|limit| *sent >= limit.get()) {
+            // Dropping the stream closes the connection.
+            self.connection = None;
+        }
+
+        Ok(payload.len())
+    }
 }
 
 struct GrpcBackend {
@@ -152,7 +184,7 @@ impl TargetSender {
             TargetAddress::UnixDatagram(path) => create_unix_datagram_backend(path)?,
             TargetAddress::Unix(path) => match &config.http_path {
                 Some(http_path) => create_unix_http_client(path, http_path, config.corpus.payload.http_headers())?,
-                None => create_unix_stream_backend(path)?,
+                None => create_unix_stream_backend(path, config.reconnect_after_payloads)?,
             },
             TargetAddress::Grpc(url) => create_grpc_client(url)?,
             TargetAddress::Http(url) => create_http_client(url, config.corpus.payload.http_headers())?,
@@ -220,7 +252,7 @@ impl TargetSender {
             #[cfg(unix)]
             TargetBackend::UnixDatagram(datagram) => datagram.send(payload)?,
             #[cfg(unix)]
-            TargetBackend::Unix(stream) => stream.write_all(payload).map(|_| payload.len())?,
+            TargetBackend::Unix(backend) => backend.send(payload)?,
             TargetBackend::Grpc(backend) => {
                 let channel = backend.channel.clone();
                 let service_method_path = backend.service_method_path.clone();
@@ -266,15 +298,28 @@ fn create_unix_datagram_backend(path: &Path) -> Result<(TargetBackend, Option<to
     ))
 }
 
+/// Creates a backend that sends payloads to the Unix stream socket at `path`.
+///
+/// When `reconnect_after` is set, the backend closes its connection after that many payloads, and opens a new one for
+/// the next payload.
 #[cfg(unix)]
-fn create_unix_stream_backend(path: &Path) -> Result<(TargetBackend, Option<tokio::runtime::Runtime>), GenericError> {
+fn create_unix_stream_backend(
+    path: &Path, reconnect_after: Option<NonZeroUsize>,
+) -> Result<(TargetBackend, Option<tokio::runtime::Runtime>), GenericError> {
     let stream = UnixStream::connect(path)
         .with_error_context(|| format!("Failed to connect to Unix stream target '{}'.", path.display()))?;
-    Ok((TargetBackend::Unix(stream), None))
+    let backend = UnixStreamBackend {
+        path: path.to_path_buf(),
+        connection: Some((stream, 0)),
+        reconnect_after,
+    };
+    Ok((TargetBackend::Unix(backend), None))
 }
 
 #[cfg(not(unix))]
-fn create_unix_stream_backend(path: &Path) -> Result<(TargetBackend, Option<tokio::runtime::Runtime>), GenericError> {
+fn create_unix_stream_backend(
+    path: &Path, _reconnect_after: Option<NonZeroUsize>,
+) -> Result<(TargetBackend, Option<tokio::runtime::Runtime>), GenericError> {
     Err(saluki_error::generic_error!(
         "Unix stream targets are not supported on this platform: '{}'.",
         path.display()
@@ -628,6 +673,8 @@ impl tonic::codec::Decoder for NoopDecoder {
 #[cfg(test)]
 mod tests {
     #[cfg(unix)]
+    use std::num::NonZeroUsize;
+    #[cfg(unix)]
     use std::os::unix::net::UnixListener;
     use std::time::Duration;
     use std::{
@@ -636,9 +683,9 @@ mod tests {
         thread,
     };
 
-    #[cfg(unix)]
-    use super::create_unix_http_client;
     use super::{create_grpc_client_with_backoff, create_http_client, retry_backoff, TargetSender};
+    #[cfg(unix)]
+    use super::{create_unix_http_client, create_unix_stream_backend};
 
     /// Accepts a single HTTP/1.1 request, answers it with `response`, and returns the request head and body.
     fn serve_one_request(listener: TcpListener, response: &'static str) -> thread::JoinHandle<(String, Vec<u8>)> {
@@ -733,6 +780,32 @@ mod tests {
             "unexpected request head: {head}"
         );
         assert_eq!(body, b"payload");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_stream_target_reconnects_after_the_configured_number_of_payloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket_path = dir.path().join("dsd.socket");
+        let listener = UnixListener::bind(&socket_path).unwrap();
+        let (backend, runtime) = create_unix_stream_backend(&socket_path, NonZeroUsize::new(2)).unwrap();
+        let mut sender = TargetSender { backend, runtime };
+
+        for payload in [&b"one"[..], b"two", b"three", b"four", b"five"] {
+            assert_eq!(sender.send(payload).unwrap(), payload.len());
+        }
+        // Dropping the sender closes the last connection, which holds fewer payloads than the limit.
+        drop(sender);
+
+        // Each connection carries at most two payloads, and closes after them.
+        let mut connections = Vec::new();
+        for _ in 0..3 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut received = Vec::new();
+            stream.read_to_end(&mut received).unwrap();
+            connections.push(received);
+        }
+        assert_eq!(connections, [&b"onetwo"[..], b"threefour", b"five"]);
     }
 
     #[cfg(unix)]
