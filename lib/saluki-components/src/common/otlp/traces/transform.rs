@@ -318,7 +318,8 @@ fn grpc_status_code_tag(
 /// Converts an OTLP span to a DD span.
 ///
 /// The name, resource, service, type, and tags of the DD span are derived from the span's attributes, the attributes of
-/// its resource, and its instrumentation scope. The span is then normalized.
+/// its resource, and its instrumentation scope. The parent ID is copied as sent; the caller applies the `normalize`
+/// parent rule (`pkg/trace/agent/normalizer.go`).
 ///
 /// The returned span is not final: its resource may be empty or longer than `max_resource_len`, and its name does not
 /// yet reflect `component2name`. The caller must pass it through [`SpanConversion::finish_name_and_resource`], after
@@ -500,8 +501,8 @@ pub fn otel_span_to_dd_span(
 ///   fields fall back to V1 defaults. V2 naming still overrides the operation name.
 /// - Only the deprecated `otel.library.*` scope tags are emitted, and instrumentation scope attributes are dropped.
 ///
-/// The span is normalized as on the V2 path. Like the span from [`otel_span_to_dd_span`], it is not final: the caller
-/// must pass it through [`SpanConversion::finish_name_and_resource`].
+/// As on the V2 path, the parent ID is copied as sent and the caller applies the `normalize` parent rule. Like the span
+/// from [`otel_span_to_dd_span`], it is not final: the caller must pass it through [`SpanConversion::finish_name_and_resource`].
 pub fn otel_span_to_dd_span_v1(
     otel_span: &OtlpSpan, otel_resource: &Resource, instrumentation_scope: Option<&OtlpInstrumentationScope>,
     conversion: &SpanConversion, interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
@@ -983,8 +984,8 @@ pub fn otel_to_dd_span_minimal(
     let span_id = convert_span_id(&otel_span.span_id);
     let parent_id = convert_span_id(&otel_span.parent_span_id);
 
-    // Mirrors `validateAndFixDurationV1` and `validateAndFixStartTimeV1`, in that order: the duration
-    // is fixed first using the original start, then the start is fixed using the corrected duration.
+    // Mirrors `validateAndFixDuration` and `validateAndFixStartTime` (`pkg/trace/agent/normalizer.go`), in
+    // that order: the duration is fixed first using the original start, then the start is fixed using the corrected duration.
     // Without the duration fix, a tracer reporting an end time before its start time wraps the `u64`
     // subtraction and the span carries a duration near `u64::MAX`.
     let start = otel_span.start_time_unix_nano;
