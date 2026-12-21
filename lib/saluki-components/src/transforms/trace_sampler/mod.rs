@@ -40,9 +40,10 @@ mod score_sampler;
 mod signature;
 mod telemetry;
 
-use self::event_processor::EventProcessor;
+use self::event_processor::{set_client_rate, EventProcessor};
 use self::priority_telemetry::PriorityWindow;
 use self::probabilistic::PROB_RATE_KEY;
+use self::score_sampler::get_global_rate;
 use self::telemetry::{DecisionWindow, WINDOW};
 use crate::common::datadog::{
     compute_top_level, get_root_span_index, get_trace_env, sample_by_rate, update_tracer_top_level,
@@ -915,6 +916,14 @@ impl TraceSampler {
         // spans, so every forwarded trace carries it. The spans are the ones that reach the sampler, after any span
         // filters.
         if let Some(root_idx) = root_span_idx {
+            // The Agent sets the client rate of the root span from its `_sample_rate` before it samples the trace.
+            // TODO: set the client rate of Datadog traces too, as the Agent does.
+            if matches!(trace.ingest_info(), TraceIngestInfo::Otlp { .. }) {
+                if let Some(root) = trace.spans_mut().get_mut(root_idx) {
+                    let rate = get_global_rate(root);
+                    set_client_rate(root, rate);
+                }
+            }
             self.backfill_trace_metadata(trace, root_idx);
             if let Some(decision_maker) = decision_maker {
                 self.apply_decision_maker(trace, decision_maker, root_idx);
@@ -3111,15 +3120,23 @@ mod tests {
     }
 
     // ── OTLP receiver sampling tags ─────────────────────────────────────────────
-    // The OTLP receiver of the Agent writes its decision maker to the first span of a trace that it keeps, before the
-    // samplers run:
+    // The OTLP receiver of the Agent writes its decision maker to the first span of a trace that it keeps, and the
+    // Agent sets the client rate of the root span from its `_sample_rate`. Both happen before the samplers run:
     // https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/api/otlp.go#L593-L641
+    // https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/agent/agent.go#L444-L448
+
+    const KEY_CLIENT_RATE: &str = "_dd1.sr.rcusr";
 
     fn decision_maker_of(span: &DdSpan) -> Option<&str> {
         span.attributes
             .get(TAG_DECISION_MAKER)
             .and_then(AttributeValue::as_string)
             .map(|decision_maker| decision_maker.as_ref())
+    }
+
+    fn with_attribute(mut span: DdSpan, key: &str, value: AttributeValue) -> DdSpan {
+        span.attributes.insert(MetaString::from(key), value);
+        span
     }
 
     fn string_value(value: &str) -> AttributeValue {
@@ -3242,6 +3259,150 @@ mod tests {
             assert_eq!(decision_maker_of(&trace.spans()[1]), None, "priority {priority}");
             assert_eq!(trace.decision_maker.as_deref(), expected, "priority {priority}");
         }
+    }
+
+    #[test]
+    fn otlp_root_gets_the_client_rate_of_its_sample_rate() {
+        let cases = [
+            (
+                "a rate below 1",
+                Some(AttributeValue::Float(0.25)),
+                None,
+                Some(AttributeValue::Float(0.25)),
+            ),
+            (
+                "an integer rate of 0",
+                Some(AttributeValue::Int(0)),
+                None,
+                Some(AttributeValue::Float(0.0)),
+            ),
+            (
+                "a negative rate",
+                Some(AttributeValue::Float(-0.5)),
+                None,
+                Some(AttributeValue::Float(-0.5)),
+            ),
+            ("no rate", None, Some(AttributeValue::Float(0.3)), None),
+            (
+                "a rate of 1",
+                Some(AttributeValue::Float(1.0)),
+                Some(AttributeValue::Float(0.3)),
+                None,
+            ),
+            (
+                "a rate above 1",
+                Some(AttributeValue::Float(1.5)),
+                Some(AttributeValue::Float(0.3)),
+                None,
+            ),
+            (
+                "a NaN rate",
+                Some(AttributeValue::Float(f64::NAN)),
+                Some(AttributeValue::Float(0.3)),
+                None,
+            ),
+            (
+                "a string rate",
+                Some(string_value("0.5")),
+                Some(AttributeValue::Float(0.3)),
+                None,
+            ),
+            (
+                "a string client rate",
+                None,
+                Some(string_value("0.3")),
+                Some(string_value("0.3")),
+            ),
+            (
+                "a rate below 1 and a string client rate",
+                Some(AttributeValue::Float(0.25)),
+                Some(string_value("0.3")),
+                Some(AttributeValue::Float(0.25)),
+            ),
+        ];
+        for (name, sample_rate, client_rate, expected) in cases {
+            let mut root = create_test_span(1, 0);
+            if let Some(sample_rate) = sample_rate {
+                root = with_attribute(root, "_sample_rate", sample_rate);
+            }
+            if let Some(client_rate) = client_rate {
+                root = with_attribute(root, KEY_CLIENT_RATE, client_rate);
+            }
+            let mut trace = child_first_otlp_trace(OTLP_RECEIVER_KEPT_TRACE_ID, create_test_span(2, 0), root);
+
+            let mut sampler = receiver_sampler();
+            assert!(sampler.process_trace(&mut trace), "{name}");
+            assert_eq!(
+                trace.spans()[1].attributes.get(KEY_CLIENT_RATE),
+                expected.as_ref(),
+                "{name}"
+            );
+            assert_eq!(trace.spans()[0].attributes.get(KEY_CLIENT_RATE), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn otlp_root_gets_the_client_rate_in_every_sampling_mode() {
+        let modes = [
+            ("receiver", receiver_sampler()),
+            ("error tracking standalone", create_sampler_with_ets_legacy()),
+            ("APM probabilistic sampler", create_test_sampler()),
+        ];
+        for (name, mut sampler) in modes {
+            // The receiver and the APM probabilistic sampler keep the trace, and error tracking standalone mode
+            // forwards it as dropped.
+            let root = with_attribute(create_test_span(1, 0), "_sample_rate", AttributeValue::Float(0.25));
+            let mut trace = child_first_otlp_trace(OTLP_RECEIVER_KEPT_TRACE_ID, create_test_span(2, 0), root);
+
+            assert!(sampler.process_trace(&mut trace), "{name}");
+            assert_eq!(
+                trace.spans()[1].attributes.get(KEY_CLIENT_RATE),
+                Some(&AttributeValue::Float(0.25)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn datadog_root_keeps_its_client_rate() {
+        let root = with_attribute(create_top_level_span(1), "_sample_rate", AttributeValue::Float(0.25));
+        let mut trace = create_test_trace(vec![root]);
+        let mut sampler = create_test_sampler();
+
+        assert!(sampler.process_trace(&mut trace));
+        assert_eq!(trace.spans()[0].attributes.get(KEY_CLIENT_RATE), None);
+
+        let root = with_attribute(create_top_level_span(1), KEY_CLIENT_RATE, AttributeValue::Float(0.3));
+        let mut trace = create_test_trace(vec![root]);
+        assert!(sampler.process_trace(&mut trace));
+        assert_eq!(
+            trace.spans()[0].attributes.get(KEY_CLIENT_RATE),
+            Some(&AttributeValue::Float(0.3))
+        );
+    }
+
+    #[test]
+    fn events_of_a_dropped_otlp_trace_copy_the_client_rate_of_the_root() {
+        let mut sampler = TraceSampler {
+            error_sampling_enabled: false,
+            ..receiver_sampler()
+        };
+        let child = with_attribute(create_test_span(2, 0), "_dd1.sr.eausr", AttributeValue::Float(1.0));
+        let root = with_attribute(create_test_span(1, 0), "_sample_rate", AttributeValue::Float(0.25));
+        let mut trace = child_first_otlp_trace(OTLP_RECEIVER_DROPPED_TRACE_ID, child, root);
+
+        assert!(sampler.process_trace(&mut trace));
+        assert!(trace.dropped_trace);
+        assert_eq!(trace.spans().len(), 1);
+        assert_eq!(trace.spans()[0].span_id(), 2);
+        assert_eq!(
+            trace.spans()[0].attributes.get(KEY_CLIENT_RATE),
+            Some(&AttributeValue::Float(0.25))
+        );
+        assert_eq!(
+            trace.decision_maker, None,
+            "the receiver writes no decision maker for a drop"
+        );
     }
 
     // ── Ingest information tests ────────────────────────────────────────────────
