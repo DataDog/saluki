@@ -916,7 +916,8 @@ impl TraceSampler {
         // spans, so every forwarded trace carries it. The spans are the ones that reach the sampler, after any span
         // filters.
         if let Some(root_idx) = root_span_idx {
-            // The Agent sets the client rate of the root span from its `_sample_rate` before it samples the trace.
+            // The Agent sets the client rate of the root span from its `_sample_rate` before it samples the trace. No
+            // sampler reads the client rate or writes `_sample_rate`, so setting it after them gives the same result.
             // TODO: set the client rate of Datadog traces too, as the Agent does.
             let ingest_info = trace.ingest_info();
             if matches!(ingest_info, TraceIngestInfo::Otlp { .. }) {
