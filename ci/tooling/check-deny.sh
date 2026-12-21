@@ -26,9 +26,22 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly RETRY_MAX_ATTEMPTS=3
 readonly RETRY_BACKOFF_SECONDS=(2 5)
 
+# Logs a transient failure and sleeps for the configured backoff interval before the next attempt.
+retry_wait() {
+    local attempt="$1"
+    local message="$2"
+    local output="${3:-}"
+    local sleep_seconds="${RETRY_BACKOFF_SECONDS[$((attempt - 1))]}"
+    echo "${message} (attempt ${attempt}/${RETRY_MAX_ATTEMPTS}); retrying in ${sleep_seconds}s..." >&2
+    if [[ -n "${output}" ]]; then
+        printf '%s\n' "${output}" >&2
+    fi
+    sleep "${sleep_seconds}"
+}
+
 # Runs a command and retries non-zero exits up to RETRY_MAX_ATTEMPTS times.
 retry_command() {
-    local attempt=1 status sleep_seconds
+    local attempt=1 status
     while true; do
         status=0
         "$@" || status=$?
@@ -38,9 +51,7 @@ retry_command() {
         if [[ "${attempt}" -ge "${RETRY_MAX_ATTEMPTS}" ]]; then
             return "${status}"
         fi
-        sleep_seconds="${RETRY_BACKOFF_SECONDS[$((attempt - 1))]}"
-        echo "Command failed (attempt ${attempt}/${RETRY_MAX_ATTEMPTS}, exit ${status}); retrying in ${sleep_seconds}s: $*" >&2
-        sleep "${sleep_seconds}"
+        retry_wait "${attempt}" "Command failed (exit ${status}): $*"
         attempt=$((attempt + 1))
     done
 }
@@ -64,39 +75,55 @@ is_transient_cargo_deny_error() {
     fi
 
     # Retry exit status 1 only when output confirms a transient HTTP or transport fetch error.
+    # Include HTTP 401 because GitHub git-dependency and crates-index fetches intermittently return
+    # transient 401 responses in CI before succeeding on retry.
     grep -Eiq \
         '(HTTP[^0-9]*(401|408|429|50[0234])|status( code)?[^0-9]*(401|408|429|50[0234])|failed to fetch|unable to fetch|failed to download|error sending request|transport error|connection reset|connection refused|timed out|unexpected eof|early eof|temporary failure in name resolution|could not resolve host|failed to lookup address information|tls handshake|ssl connect error|remote end hung up unexpectedly|broken pipe)' \
         <<< "${output}"
 }
 
-# Runs cargo-deny and retries transient operational or fetch failures. Never retries real policy
-# or advisory findings.
-run_cargo_deny() {
-    local attempt=1 output status sleep_seconds
+# Runs cargo-deny and retries transient operational or fetch failures. Sets CARGO_DENY_OUTPUT and
+# CARGO_DENY_STATUS for the caller. The first argument selects which stream to capture:
+#   - `combined`: stdout and stderr together (for human-readable runs)
+#   - `stderr`: stderr only, discarding stdout (for `--format json` diagnostics)
+exec_cargo_deny_with_retry() {
+    local capture_mode="$1"
+    shift
+
+    local attempt=1
     while true; do
-        status=0
-        output="$(cargo deny "$@" 2>&1)" || status=$?
-        if [[ "${status}" -eq 0 ]]; then
-            if [[ -n "${output}" ]]; then
-                printf '%s\n' "${output}"
-            fi
+        CARGO_DENY_STATUS=0
+        if [[ "${capture_mode}" == "stderr" ]]; then
+            CARGO_DENY_OUTPUT="$(cargo deny "$@" 2>&1 1>/dev/null)" || CARGO_DENY_STATUS=$?
+        else
+            CARGO_DENY_OUTPUT="$(cargo deny "$@" 2>&1)" || CARGO_DENY_STATUS=$?
+        fi
+        if [[ "${CARGO_DENY_STATUS}" -eq 0 ]]; then
             return 0
         fi
-        if [[ "${attempt}" -lt "${RETRY_MAX_ATTEMPTS}" ]] && is_transient_cargo_deny_error "${status}" "${output}"; then
-            sleep_seconds="${RETRY_BACKOFF_SECONDS[$((attempt - 1))]}"
-            echo "cargo-deny hit a transient error (attempt ${attempt}/${RETRY_MAX_ATTEMPTS}, exit ${status}); retrying in ${sleep_seconds}s..." >&2
-            if [[ -n "${output}" ]]; then
-                printf '%s\n' "${output}" >&2
-            fi
-            sleep "${sleep_seconds}"
+        if [[ "${attempt}" -lt "${RETRY_MAX_ATTEMPTS}" ]] && is_transient_cargo_deny_error "${CARGO_DENY_STATUS}" "${CARGO_DENY_OUTPUT}"; then
+            retry_wait "${attempt}" "cargo-deny hit a transient error (exit ${CARGO_DENY_STATUS})" "${CARGO_DENY_OUTPUT}"
             attempt=$((attempt + 1))
             continue
         fi
-        if [[ -n "${output}" ]]; then
-            printf '%s\n' "${output}" >&2
-        fi
-        return "${status}"
+        return 0
     done
+}
+
+# Runs cargo-deny and retries transient operational or fetch failures. Never retries real policy
+# or advisory findings.
+run_cargo_deny() {
+    exec_cargo_deny_with_retry combined "$@"
+    if [[ "${CARGO_DENY_STATUS}" -eq 0 ]]; then
+        if [[ -n "${CARGO_DENY_OUTPUT}" ]]; then
+            printf '%s\n' "${CARGO_DENY_OUTPUT}"
+        fi
+        return 0
+    fi
+    if [[ -n "${CARGO_DENY_OUTPUT}" ]]; then
+        printf '%s\n' "${CARGO_DENY_OUTPUT}" >&2
+    fi
+    return "${CARGO_DENY_STATUS}"
 }
 
 # Prints one fingerprint per unique error-level diagnostic found by the advisories check in the
@@ -106,35 +133,17 @@ run_cargo_deny() {
 # package/version (from the diagnostic's primary label span). Arguments go to cargo-deny before
 # `check`, such as `--manifest-path`.
 advisory_fingerprints() {
-    local attempt=1 output status sleep_seconds
-    # cargo-deny writes its JSON diagnostics to stderr (even with --format json), so swap stdout
-    # and stderr to capture them and discard the real stdout. Exit status 0 means no issues, and
-    # exit status 1 with diagnostics means it found advisories to report below. Any other exit
-    # status or a confirmed fetch error without diagnostics is an operational failure, which we
-    # retry before failing so it is never treated as "no advisories found".
-    while true; do
-        status=0
-        output="$(cargo deny "$@" --format json check advisories 2>&1 1>/dev/null)" || status=$?
-        if [[ "${status}" -eq 0 ]]; then
-            break
-        fi
-        if [[ "${attempt}" -lt "${RETRY_MAX_ATTEMPTS}" ]] && is_transient_cargo_deny_error "${status}" "${output}"; then
-            sleep_seconds="${RETRY_BACKOFF_SECONDS[$((attempt - 1))]}"
-            echo "cargo-deny advisories check hit a transient error (attempt ${attempt}/${RETRY_MAX_ATTEMPTS}, exit ${status}); retrying in ${sleep_seconds}s..." >&2
-            if [[ -n "${output}" ]]; then
-                printf '%s\n' "${output}" >&2
-            fi
-            sleep "${sleep_seconds}"
-            attempt=$((attempt + 1))
-            continue
-        fi
-        if [[ "${status}" -gt 1 ]] || is_transient_cargo_deny_error "${status}" "${output}"; then
-            echo "cargo-deny failed to run (exit ${status}):" >&2
-            printf '%s\n' "${output}" >&2
-            return "${status}"
-        fi
-        break
-    done
+    # cargo-deny writes its JSON diagnostics to stderr (even with --format json), so discard stdout
+    # and capture stderr. Exit status 0 means no issues, and exit status 1 with diagnostics means it
+    # found advisories to report below. Any other exit status or a confirmed fetch error without
+    # diagnostics is an operational failure, which we retry before failing so it is never treated as
+    # "no advisories found".
+    exec_cargo_deny_with_retry stderr "$@" --format json check advisories
+    if [[ "${CARGO_DENY_STATUS}" -gt 1 ]] || is_transient_cargo_deny_error "${CARGO_DENY_STATUS}" "${CARGO_DENY_OUTPUT}"; then
+        echo "cargo-deny failed to run (exit ${CARGO_DENY_STATUS}):" >&2
+        printf '%s\n' "${CARGO_DENY_OUTPUT}" >&2
+        return "${CARGO_DENY_STATUS}"
+    fi
     # Cargo-deny normally writes one JSON object per stderr line, but Cargo can add non-JSON
     # warnings to the same stream in CI. Preserve those warnings in job output while only sending
     # JSON diagnostics to the fingerprint parser.
@@ -144,7 +153,7 @@ advisory_fingerprints() {
         elif [[ -n "${line}" ]]; then
             printf '%s\n' "${line}" >&2
         fi
-    done <<< "${output}" | jq -r '
+    done <<< "${CARGO_DENY_OUTPUT}" | jq -r '
         select(.type == "diagnostic")
         | select(.fields.severity == "error")
         | "\(.fields.code)|\(.fields.advisory.id // "")|\(.fields.labels[0].span // "")"
