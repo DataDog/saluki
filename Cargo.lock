@@ -4040,7 +4040,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 [[package]]
 name = "libdd-common"
 version = "10.0.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=24494fdd17ee65c754bbe386e165a4e8d3ea9bd6#24494fdd17ee65c754bbe386e165a4e8d3ea9bd6"
 dependencies = [
  "anyhow",
  "arc-swap",
@@ -4054,12 +4054,12 @@ dependencies = [
 [[package]]
 name = "libdd-env"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=24494fdd17ee65c754bbe386e165a4e8d3ea9bd6#24494fdd17ee65c754bbe386e165a4e8d3ea9bd6"
 
 [[package]]
 name = "libdd-host-identity"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=24494fdd17ee65c754bbe386e165a4e8d3ea9bd6#24494fdd17ee65c754bbe386e165a4e8d3ea9bd6"
 dependencies = [
  "http",
  "libc",
@@ -4071,7 +4071,7 @@ dependencies = [
 [[package]]
 name = "libdd-regex"
 version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=24494fdd17ee65c754bbe386e165a4e8d3ea9bd6#24494fdd17ee65c754bbe386e165a4e8d3ea9bd6"
 dependencies = [
  "regex",
 ]
@@ -4079,7 +4079,7 @@ dependencies = [
 [[package]]
 name = "libdd-tinybytes"
 version = "1.2.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=24494fdd17ee65c754bbe386e165a4e8d3ea9bd6#24494fdd17ee65c754bbe386e165a4e8d3ea9bd6"
 dependencies = [
  "libdd-trace-model",
  "serde",
@@ -4088,12 +4088,12 @@ dependencies = [
 [[package]]
 name = "libdd-trace-model"
 version = "1.0.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=24494fdd17ee65c754bbe386e165a4e8d3ea9bd6#24494fdd17ee65c754bbe386e165a4e8d3ea9bd6"
 
 [[package]]
 name = "libdd-trace-normalization"
 version = "4.3.1"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=24494fdd17ee65c754bbe386e165a4e8d3ea9bd6#24494fdd17ee65c754bbe386e165a4e8d3ea9bd6"
 dependencies = [
  "anyhow",
  "libdd-trace-model",
@@ -4103,7 +4103,7 @@ dependencies = [
 [[package]]
 name = "libdd-trace-obfuscation"
 version = "12.0.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=24494fdd17ee65c754bbe386e165a4e8d3ea9bd6#24494fdd17ee65c754bbe386e165a4e8d3ea9bd6"
 dependencies = [
  "anyhow",
  "fluent-uri",
@@ -4122,7 +4122,7 @@ dependencies = [
 [[package]]
 name = "libdd-trace-protobuf"
 version = "5.1.1"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=24494fdd17ee65c754bbe386e165a4e8d3ea9bd6#24494fdd17ee65c754bbe386e165a4e8d3ea9bd6"
 dependencies = [
  "libdd-trace-model",
  "prost",
@@ -4133,7 +4133,7 @@ dependencies = [
 [[package]]
 name = "libdd-trace-utils"
 version = "16.0.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=24494fdd17ee65c754bbe386e165a4e8d3ea9bd6#24494fdd17ee65c754bbe386e165a4e8d3ea9bd6"
 dependencies = [
  "allocator-api2",
  "anyhow",
