@@ -298,8 +298,8 @@ struct SamplerOutcome {
     /// The decision maker that the trace gets, if any.
     ///
     /// For an OTLP trace with the APM probabilistic sampler off, it is the decision maker of the OTLP receiver. The
-    /// receiver of the Agent writes it before the samplers run, so the trace keeps it whichever sampler keeps the
-    /// trace. Otherwise, it is the decision maker of the sampler that kept the trace.
+    /// receiver of the Agent writes it before the samplers run, so the trace keeps it whichever sampler decides the
+    /// trace. Otherwise, it is the decision maker of the APM probabilistic sampler when that sampler keeps the trace.
     decision_maker: Option<MetaString>,
     /// The index of the root span the samplers evaluated against, when one was found.
     root_span_idx: Option<usize>,
@@ -310,17 +310,35 @@ struct SamplerOutcome {
 }
 
 impl SamplerOutcome {
-    fn new(
-        keep: bool, priority: i32, decision_maker: Option<MetaString>, root_span_idx: Option<usize>,
-        sampler: telemetry::SamplerName, extract_events: bool,
+    /// Creates an outcome without a decision maker.
+    const fn new(
+        keep: bool, priority: i32, root_span_idx: Option<usize>, sampler: telemetry::SamplerName, extract_events: bool,
     ) -> Self {
         Self {
             keep,
             priority,
-            decision_maker,
+            decision_maker: None,
             root_span_idx,
             sampler,
             extract_events,
+        }
+    }
+}
+
+/// The priority and the decision maker that the OTLP receiver of the Agent gives a trace before its samplers run.
+struct ReceiverDecision {
+    priority: i32,
+    /// The decision maker that the receiver writes, only for the priorities 1 and 2.
+    decision_maker: Option<MetaString>,
+}
+
+impl ReceiverDecision {
+    /// Creates a decision with the given priority, and with a decision maker if the priority keeps the trace.
+    fn new(priority: i32, decision_maker: impl FnOnce() -> MetaString) -> Self {
+        let keep = priority == PRIORITY_AUTO_KEEP || priority == PRIORITY_USER_KEEP;
+        Self {
+            priority,
+            decision_maker: keep.then(decision_maker),
         }
     }
 }
@@ -443,7 +461,7 @@ impl TraceSampler {
     ///
     /// See `OTLPReceiver.createChunks`:
     /// <https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/api/otlp.go#L593-L641>
-    fn otlp_pre_sample(&self, trace: &Trace, user_priority: Option<i32>) -> Option<(i32, Option<MetaString>)> {
+    fn otlp_pre_sample(&self, trace: &Trace, user_priority: Option<i32>) -> Option<ReceiverDecision> {
         let TraceIngestInfo::Otlp { receiver_sampling_rate } = trace.ingest_info() else {
             return None;
         };
@@ -451,19 +469,18 @@ impl TraceSampler {
             return None;
         }
         let decision = match user_priority {
-            Some(priority) => {
-                let keep = priority == PRIORITY_AUTO_KEEP || priority == PRIORITY_USER_KEEP;
-                let decision_maker = keep.then(|| {
-                    decision_maker::from_upstream(trace.spans())
-                        .unwrap_or_else(|| MetaString::from_static(DECISION_MAKER_MANUAL))
-                });
-                (priority, decision_maker)
+            Some(priority) => ReceiverDecision::new(priority, || {
+                decision_maker::from_upstream(trace.spans())
+                    .unwrap_or_else(|| MetaString::from_static(DECISION_MAKER_MANUAL))
+            }),
+            None => {
+                let priority = if sample_by_rate(trace.trace_id_low, receiver_sampling_rate) {
+                    PRIORITY_AUTO_KEEP
+                } else {
+                    PRIORITY_AUTO_DROP
+                };
+                ReceiverDecision::new(priority, || MetaString::from_static(DECISION_MAKER_PROBABILISTIC))
             }
-            None if sample_by_rate(trace.trace_id_low, receiver_sampling_rate) => (
-                PRIORITY_AUTO_KEEP,
-                Some(MetaString::from_static(DECISION_MAKER_PROBABILISTIC)),
-            ),
-            None => (PRIORITY_AUTO_DROP, None),
         };
         Some(decision)
     }
@@ -567,11 +584,11 @@ impl TraceSampler {
         // logic taken from: https://github.com/DataDog/datadog-agent/blob/main/pkg/trace/agent/agent.go#L1066
         // Empty trace check
         if trace.spans().is_empty() {
-            return SamplerOutcome::new(false, PRIORITY_AUTO_DROP, None, None, sampler_name, false);
+            return SamplerOutcome::new(false, PRIORITY_AUTO_DROP, None, sampler_name, false);
         }
 
         let Some(root_span_idx) = get_root_span_index(trace.spans()) else {
-            return SamplerOutcome::new(false, PRIORITY_AUTO_DROP, None, None, sampler_name, false);
+            return SamplerOutcome::new(false, PRIORITY_AUTO_DROP, None, sampler_name, false);
         };
 
         // The two modes below decide without counting the priority. The trace-agent still reports a zero
@@ -586,22 +603,19 @@ impl TraceSampler {
             sampler_name = telemetry::SamplerName::Error;
             // The Agent does not change the priority of a chunk in this mode, whether it keeps the trace or not.
             let user_priority = self.get_user_priority(trace, root_span_idx);
-            let (priority, decision_maker) = self
-                .otlp_pre_sample(trace, user_priority)
-                .unwrap_or_else(|| (self.incoming_priority(trace, root_span_idx), None));
-            if self.trace_contains_error(trace, true) {
-                let now = std::time::SystemTime::now();
-                let keep = self.error_sampler.sample_error(now, trace, root_span_idx);
-                return SamplerOutcome::new(keep, priority, decision_maker, Some(root_span_idx), sampler_name, false);
-            }
-            return SamplerOutcome::new(
-                false,
-                priority,
-                decision_maker,
-                Some(root_span_idx),
-                sampler_name,
-                false,
-            );
+            let receiver = self.otlp_pre_sample(trace, user_priority);
+            let priority = match &receiver {
+                Some(receiver) => receiver.priority,
+                None => self.incoming_priority(trace, root_span_idx),
+            };
+            let keep = self.trace_contains_error(trace, true)
+                && self
+                    .error_sampler
+                    .sample_error(std::time::SystemTime::now(), trace, root_span_idx);
+            return SamplerOutcome {
+                decision_maker: receiver.and_then(|receiver| receiver.decision_maker),
+                ..SamplerOutcome::new(keep, priority, Some(root_span_idx), sampler_name, false)
+            };
         }
 
         // Run the rare sampler early, before all other samplers. This mirrors the Go agent behavior
@@ -643,19 +657,12 @@ impl TraceSampler {
                 PRIORITY_AUTO_DROP
             };
 
-            return SamplerOutcome::new(
-                prob_keep,
-                priority,
+            return SamplerOutcome {
                 decision_maker,
-                Some(root_span_idx),
-                sampler_name,
-                true,
-            );
+                ..SamplerOutcome::new(prob_keep, priority, Some(root_span_idx), sampler_name, true)
+            };
         }
 
-        // Read once here, where the samplers below consume it; every path above returns without
-        // needing it.
-        let now = std::time::SystemTime::now();
         let user_priority = self.get_user_priority(trace, root_span_idx);
         // The trace-agent counts the priority of each trace that reaches this point, -128 as no priority.
         self.priority_telemetry.record(
@@ -664,9 +671,26 @@ impl TraceSampler {
         );
         // The OTLP receiver of the Agent decides before any sampler runs. It keeps the priority of the client, and
         // gives a trace without one the priority of its rate. Its decision maker stays on the trace, whichever
-        // sampler keeps it.
-        let (receiver_priority, decision_maker) = self.otlp_pre_sample(trace, user_priority).unzip();
-        let decision_maker = decision_maker.flatten();
+        // sampler decides it.
+        let receiver = self.otlp_pre_sample(trace, user_priority);
+        let receiver_priority = receiver.as_ref().map(|receiver| receiver.priority);
+        SamplerOutcome {
+            decision_maker: receiver.and_then(|receiver| receiver.decision_maker),
+            ..self.run_priority_samplers(trace, root_span_idx, rare, user_priority, receiver_priority)
+        }
+    }
+
+    /// Runs the samplers that decide a trace by its sampling priority, which apply when error tracking standalone mode
+    /// and the APM probabilistic sampler are off.
+    ///
+    /// `rare` is the verdict of the rare sampler, and `receiver_priority` is the priority that the OTLP receiver gave
+    /// the trace, if any.
+    fn run_priority_samplers(
+        &mut self, trace: &mut Trace, root_span_idx: usize, rare: bool, user_priority: Option<i32>,
+        receiver_priority: Option<i32>,
+    ) -> SamplerOutcome {
+        let now = std::time::SystemTime::now();
+        let mut sampler_name;
         // The Agent does not change the priority of a chunk in this mode. Whichever sampler keeps or drops the trace,
         // it leaves the priority that the trace arrived with. A trace without a priority holds -128.
         let mut chunk_priority = user_priority.unwrap_or(PRIORITY_NONE);
@@ -681,19 +705,12 @@ impl TraceSampler {
             }
             if priority < PRIORITY_AUTO_DROP {
                 // Manual drop: short-circuit and skip other samplers.
-                return SamplerOutcome::new(
-                    false,
-                    priority,
-                    decision_maker,
-                    Some(root_span_idx),
-                    sampler_name,
-                    false,
-                );
+                return SamplerOutcome::new(false, priority, Some(root_span_idx), sampler_name, false);
             }
 
             if rare {
                 sampler_name = telemetry::SamplerName::Rare;
-                return SamplerOutcome::new(true, priority, decision_maker, Some(root_span_idx), sampler_name, true);
+                return SamplerOutcome::new(true, priority, Some(root_span_idx), sampler_name, true);
             }
 
             let client_dropped_p0s_weight = trace.payload.receiver().client_dropped_p0s_weight;
@@ -701,7 +718,7 @@ impl TraceSampler {
                 .priority_sampler
                 .sample(now, trace, root_span_idx, priority, client_dropped_p0s_weight)
             {
-                return SamplerOutcome::new(true, priority, decision_maker, Some(root_span_idx), sampler_name, true);
+                return SamplerOutcome::new(true, priority, Some(root_span_idx), sampler_name, true);
             }
         } else if let Some(receiver_priority) = receiver_priority.filter(|_| user_priority.is_none()) {
             // Only an OTLP trace without any priority gets the receiver rate. The Agent does not apply that rate to a
@@ -713,14 +730,7 @@ impl TraceSampler {
             // Rare check mirrors agent behavior: https://github.com/DataDog/datadog-agent/blob/main/pkg/trace/agent/agent.go#L1129-L1140
             if rare {
                 sampler_name = telemetry::SamplerName::Rare;
-                return SamplerOutcome::new(
-                    true,
-                    chunk_priority,
-                    decision_maker,
-                    Some(root_span_idx),
-                    sampler_name,
-                    true,
-                );
+                return SamplerOutcome::new(true, chunk_priority, Some(root_span_idx), sampler_name, true);
             }
 
             // The receiver's decision is the chunk's priority, so the priority sampler counts the trace, and publishes
@@ -737,37 +747,16 @@ impl TraceSampler {
                 .priority_sampler
                 .sample(now, trace, root_span_idx, chunk_priority, client_dropped_p0s_weight)
             {
-                return SamplerOutcome::new(
-                    true,
-                    chunk_priority,
-                    decision_maker,
-                    Some(root_span_idx),
-                    sampler_name,
-                    true,
-                );
+                return SamplerOutcome::new(true, chunk_priority, Some(root_span_idx), sampler_name, true);
             }
         } else {
             sampler_name = telemetry::SamplerName::NoPriority;
             if rare {
                 sampler_name = telemetry::SamplerName::Rare;
-                return SamplerOutcome::new(
-                    true,
-                    chunk_priority,
-                    decision_maker,
-                    Some(root_span_idx),
-                    sampler_name,
-                    true,
-                );
+                return SamplerOutcome::new(true, chunk_priority, Some(root_span_idx), sampler_name, true);
             }
             if self.no_priority_sampler.sample(now, trace, root_span_idx) {
-                return SamplerOutcome::new(
-                    true,
-                    chunk_priority,
-                    decision_maker,
-                    Some(root_span_idx),
-                    sampler_name,
-                    true,
-                );
+                return SamplerOutcome::new(true, chunk_priority, Some(root_span_idx), sampler_name, true);
             }
         }
 
@@ -775,26 +764,12 @@ impl TraceSampler {
             sampler_name = telemetry::SamplerName::Error;
             let keep = self.error_sampler.sample_error(now, trace, root_span_idx);
             if keep {
-                return SamplerOutcome::new(
-                    true,
-                    chunk_priority,
-                    decision_maker,
-                    Some(root_span_idx),
-                    sampler_name,
-                    true,
-                );
+                return SamplerOutcome::new(true, chunk_priority, Some(root_span_idx), sampler_name, true);
             }
         }
 
         // Default: drop the trace
-        SamplerOutcome::new(
-            false,
-            chunk_priority,
-            decision_maker,
-            Some(root_span_idx),
-            sampler_name,
-            true,
-        )
+        SamplerOutcome::new(false, chunk_priority, Some(root_span_idx), sampler_name, true)
     }
 
     /// Returns whether the trace was already sampled probabilistically upstream.
