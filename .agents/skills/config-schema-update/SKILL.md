@@ -9,7 +9,39 @@ Read `docs/development/configuration-system.md` in the Saluki checkout if you ha
 # /config-schema-update
 
 Update the Datadog Agent schema in `lib/datadog-agent/config/schema/core/`, the overlay, and
-downstream code. Adapt to the user's environment and preferences.
+downstream code. Adapt to the user's environment and preferences. Use the interactive review steps
+unless the caller explicitly requests an unattended run. In that case, follow the unattended policy
+below instead of asking for approval or leaving provisional decisions.
+
+## Unattended policy
+
+Resolve datadog-agent `main` to a full commit SHA and use that commit throughout. Account for every
+changed setting, including how attribute changes affect existing support. Decide each group from the
+upstream code, ADP consumers, and replay evidence:
+
+- `ADDED_UNSUPPORTED`: Classify new forwarder, metrics, DogStatsD, OTLP, and traces keys as
+  `support: none`. Track gaps in an issue. Avoid `severity: severe`, which can block startup.
+- `ADDED_IGNORED`: Exclude unrelated new keys that ADP can safely ignore. Write an exclusion note.
+- `DELETED`: Remove a setting that upstream removed. Check for renames and deliberate Saluki-only
+  behavior before removing consumers.
+- `PROMOTED`: Move a Saluki-only key that upstream adopted to the Datadog path. Keep one consumer
+  and check its default, input handling, and compatibility.
+
+Group related keys that share follow-up work. Read open Saluki issue bodies before proposing new
+issues. Reuse an issue when it covers the group, and cite related issues in the body of a new one.
+Use `Signal(source): description` for new-key issues and `Config: description` for other config
+bugs. Select `area/config`, `Bits AI automated`, one type (`type/enhancement`,
+`type/investigation`, or `type/bug`), and the applicable signal labels. Leave issues unassigned.
+
+Use `issue: "#tbd-<group-slug>"` on overlay entries that need a new issue number. Use one stable,
+lower-kebab-case slug per issue group. When an open issue already covers the group, link it by
+number. Return the issue plan to the caller; do not file issues or publish the branch yourself.
+
+Run the recorder with the caller's image overrides, if supplied. Keep the corpus within its existing
+size and replay workload. Replace or consolidate less useful cases when new coverage is necessary.
+Do not drop required coverage, bypass validation, or report success if recording or tests failed.
+Report the upstream compare, counts, final dispositions by group, exact test commands and results,
+and follow-up issues. Do not leave `TODO: review` markers or put an uncertainty list in the summary.
 
 ## Prepare the update
 
@@ -17,11 +49,13 @@ The schema comes from https://github.com/DataDog/datadog-agent, under `pkg/confi
 Prefer an existing checkout.
 
 Before replacing the vendored copy, record keys changed by hand since the last update.
-Ask the user how to handle local changes that upstream has not adopted.
+In interactive mode, ask the user how to handle local changes that upstream has not adopted. In
+unattended mode, reconcile their intent outside the vendored snapshot and account for each change.
 
 ## Compare the schemas
 
-Default to the latest schema from datadog-agent `main`. If unsure, check with the user.
+Default to the latest schema from datadog-agent `main`. In interactive mode, check with the user if
+unsure.
 
 Compare the old upstream schema, the previous Saluki copy, and the new upstream schema. Review
 setting leaves and their attributes, not only file diffs or key counts.
@@ -44,10 +78,10 @@ Resolve the upstream revision to a commit SHA. Replace the snapshot with files f
 not an edited working directory. Record the SHA in the vendored `_version.txt`.
 
 Use your judgement to get the build and relevant tests passing. Use valid overlay entries, not a
-placeholder classification. Mark provisional choices with `TODO: review` comments in hand-edited
-sources and record them for user review. Do not weaken validation or tests.
+placeholder classification. In interactive mode, mark provisional choices with `TODO: review`
+comments in hand-edited sources and record them for user review. Do not weaken validation or tests.
 
-## Review support with the user
+## Review support
 
 Group related settings; split them when support differs by pipeline or signal. Compare pinned
 upstream code with ADP consumers and tests. Check existing issues and pull requests.
@@ -61,19 +95,19 @@ trigger it. Splitting a batch checks sources, not values: a generated batch that
 write's trigger and its target from the same source can record the derived value as the target's
 own, so give that target its own case.
 
-Present the keys, changes, effect on users, evidence, and proposal. Ask one question per group.
-Wait for approval before finalizing the classification.
-
 Use the overlay's existing meanings and exclusion-note format, described under "Support
 classifications" in `docs/development/configuration-system.md`.
 
-Get approval before filing an issue, then verify it and link it from the overlay.
+In interactive mode, present the keys, changes, effect on users, evidence, and proposal. Ask one
+question per group and wait for approval before finalizing the classification or filing an issue.
+Verify the issue and link it from the overlay. In unattended mode, apply the policy above.
 
 ## Apply the decisions
 
-Apply one approved decision at a time. Replace its provisional choices and remove its review
-markers. Run `make build-schema-overlay` and check the build and relevant tests before reviewing
-the next group. An optional diagnostic corpus recording can investigate a suspected behavior
+In interactive mode, apply one approved decision at a time. Replace its provisional choices and
+remove its review markers. Run `make build-schema-overlay` and check the build and relevant tests
+before reviewing the next group. In unattended mode, apply all groups and verify the result before
+recording. An optional diagnostic corpus recording can investigate a suspected behavior
 change mid-review; the recorded corpus is refreshed once, below, after the groups are applied.
 
 - Update `schema_overlay.yaml`.
@@ -122,15 +156,17 @@ are the steps and what to look for.
      Agent result), and the reason. A fix changes the current result, so the expectation is
      edited in the same change that fixes the production code.
 
-   Classifying a difference does not need a second approval round; open support questions still go
-   through the review above. Never regenerate the corpus to make an ADP-only fix pass.
+   Classifying a difference does not need a second approval round. Use the support review or the
+   unattended policy for open support questions. Never regenerate the corpus to make an ADP-only
+   fix pass.
 
 ## Verify the update
 
 - Check that the generated model, classifier, and documentation agree.
 - Account for every changed setting and local edit. Confirm removals were deliberate and no review
-  markers or unapproved decisions remain.
+  markers remain. In interactive mode, confirm all decisions have approval.
 - Confirm the corpus pin matches `_version.txt`, the corpus checks and replay tests pass, and
   every expectation edit and behavior difference is in the summary for the user.
-- Summarize the revision, approved changes, issues, and validation for human review before
-  committing.
+- Summarize the revision, decisions, issues, and validation. In interactive mode, present this to
+  the user before committing. In unattended mode, leave the tested commit unpublished for the
+  caller.
