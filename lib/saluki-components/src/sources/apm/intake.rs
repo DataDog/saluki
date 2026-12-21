@@ -282,14 +282,7 @@ impl TraceIntake {
                 if error == BodyError::TooLarge {
                     // As in the trace-agent, the decoder is released before the body is drained.
                     drop(permit);
-                    // A client that waits for `100 Continue` hasn't sent its body. Reading it would make hyper send
-                    // `100 Continue`, and invite the upload of a body already rejected. Go doesn't drain it either.
-                    let awaits_continue = headers
-                        .get(EXPECT)
-                        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"100-continue"));
-                    if !(awaits_continue && content_length(headers).is_some_and(|length| length > limit)) {
-                        drain_body(&mut request_body, deadline).await;
-                    }
+                    drain_body(headers, &mut request_body, limit, deadline).await;
                 }
                 return error.into_response();
             }
@@ -713,11 +706,24 @@ async fn read_body(
     timeout_at(deadline, read).await.unwrap_or(Err(BodyError::Timeout))
 }
 
-/// Reads and discards the rest of `body`, unless it is known to have more than [`DRAIN_BUDGET`] bytes left.
+/// Reads and discards the rest of a body that is over `limit`, so that the client can finish its upload and read the
+/// 413.
+///
+/// The body isn't read at all in these cases:
+///
+/// - It is known to have more than [`DRAIN_BUDGET`] bytes left.
+/// - The client waits for `100 Continue`, and the `Content-Length` is over `limit`. The client hasn't sent the body, and
+///   reading it would make hyper send `100 Continue` for a body that is already rejected. Go doesn't read it either.
 ///
 /// Stops at the budget, at the end of the body, at a read error, or at `deadline`. A body left unread makes the server
 /// close the connection after the answer.
-async fn drain_body(body: &mut Body, deadline: Instant) {
+async fn drain_body(headers: &HeaderMap, body: &mut Body, limit: u64, deadline: Instant) {
+    let awaits_continue = headers
+        .get(EXPECT)
+        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"100-continue"));
+    if awaits_continue && content_length(headers).is_some_and(|length| length > limit) {
+        return;
+    }
     // Hyper reports the exact bytes left of a body with a `Content-Length`, and no upper bound for a chunked body.
     if body.size_hint().upper().is_some_and(|left| left > DRAIN_BUDGET) {
         return;
