@@ -1,0 +1,10 @@
+---
+features:
+  - |
+    Multi-region failover now covers traces and APM stats. When ``multi_region_failover.enabled`` and
+    ``multi_region_failover.failover_apm`` are both ``true`` at startup, ADP sends traces and APM stats to the primary
+    trace intake and to the failover region, with ``multi_region_failover.api_key``. The failover region needs the API
+    key and one of ``multi_region_failover.dd_url`` or ``multi_region_failover.site``. With only the site, ADP sends to
+    ``https://trace.agent.mrf.<site>``. ADP reads ``multi_region_failover.failover_apm`` only at startup, so a change
+    to it takes a restart. In connected mode, if ADP starts during a Remote Config failover, it keeps sending traces
+    and APM stats to the failover region until the next restart, even after Remote Config withdraws the failover.
