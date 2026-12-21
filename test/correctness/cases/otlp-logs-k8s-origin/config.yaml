@@ -1,0 +1,155 @@
+description: >-
+  ADP's OTLP receiver and the Agent's each receive the same OTLP logs. Their resources name the container or the pod
+  of a participant, or give the pod and the container name as External Data. Both enrich the logs with the tags that the
+  kubelet gives that container or pod, including the unified service tags from the container's environment. Each
+  side's logs must hold those tags, and the intakes must hold the same logs.
+timeout: 10m
+subject_os: [linux]
+participants:
+  adp:
+    type: agent-adp
+    subject: true
+    # The tags of the `load` container and pod come from the kubelet.
+    realization: {enclosure: kubernetes-pod}
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_REMOTE_AGENT_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      # With every proxy signal off, the Agent in this pod builds no OTLP pipeline, so only ADP listens on `otlp_http`.
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_LOGS: "false"
+      DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_METRICS: "false"
+      DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_TRACES: "false"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-adp.api}
+  agent:
+    type: agent
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-agent.api}
+  intake-adp: {type: datadog-intake}
+  intake-agent: {type: datadog-intake}
+  # The pod that the logs name. It sends nothing, and gives both sides a real container and pod to resolve. Its
+  # container's environment gives the container the unified service tags.
+  load:
+    image: saluki-images/correctness-tools:latest
+    command: [sleep, infinity]
+    env:
+      DD_SERVICE: k8s-origin-service
+      DD_ENV: k8s-origin-env
+      DD_VERSION: 1.0.0
+procedure:
+  # Each side enriches a log with what it knows of the workload when the log arrives. So both sides must know the
+  # container and the pod of `load` first, with the tags that the fixtures expect. ADP gets External Data from another
+  # stream than the tags, so its gate also waits for the External Data entry of `load`. The Agent resolves External
+  # Data from the same pod data that gives `kube_container_name`.
+  - parallel:
+      - {step: port_listening, on: adp, endpoint: otlp_http, timeout: 2m}
+      - {step: port_listening, on: agent, endpoint: agent_otlp_http, timeout: 2m}
+      - step: workload_has
+        on: adp
+        entities:
+          - id: "container_id://{{ load.container_id }}"
+            tags: [service:k8s-origin-service, env:k8s-origin-env, version:1.0.0, kube_container_name:load]
+          - id: "kubernetes_pod_uid://{{ load.pod_uid }}"
+            tags: [pod_phase:running, kube_qos:BestEffort]
+        external_data:
+          - {pod_uid: "{{ load.pod_uid }}", container_name: load, container_id: "{{ load.container_id }}"}
+        timeout: 3m
+      - step: workload_has
+        on: agent
+        entities:
+          - id: "container_id://{{ load.container_id }}"
+            tags: [service:k8s-origin-service, env:k8s-origin-env, version:1.0.0, kube_container_name:load]
+          - id: "kubernetes_pod_uid://{{ load.pod_uid }}"
+            tags: [pod_phase:running, kube_qos:BestEffort]
+        timeout: 3m
+  - step: send_otlp_logs
+    to: [adp.otlp_http, agent.agent_otlp_http]
+    resources:
+      # gap/infra-attributes: the container's tags, including `service`, `env` and `version` from its environment,
+      # fill the resource.
+      - attributes: {container.id: "{{ load.container_id }}", host.name: k8s-origin-host}
+        records: [{body: container, attributes: {fixture_id: k8s-container-id}}]
+      # gap/infra-attributes: the pod's tags fill the resource. The container's tags don't.
+      - attributes: {k8s.pod.uid: "{{ load.pod_uid }}", host.name: k8s-origin-host}
+        records: [{body: pod, attributes: {fixture_id: k8s-pod-uid}}]
+      # gap/infra-attributes: a resource that has `service.name` keeps it, and `env` and `version` still fill.
+      - attributes:
+          container.id: "{{ load.container_id }}"
+          service.name: resource-service
+          host.name: k8s-origin-host
+        records: [{body: service kept, attributes: {fixture_id: k8s-container-id-service-kept}}]
+      # gap/infra-attributes: `deployment.environment.name` stops `env` from filling.
+      - attributes:
+          container.id: "{{ load.container_id }}"
+          deployment.environment.name: resource-env
+          host.name: k8s-origin-host
+        records: [{body: environment name, attributes: {fixture_id: k8s-container-id-env-name}}]
+      # gap/origin-detection: External Data, the pod UID with the container name, gives the container's ID, and so
+      # the container's tags. The resource has no `container.id`.
+      - attributes: {k8s.pod.uid: "{{ load.pod_uid }}", k8s.container.name: load, host.name: k8s-origin-host}
+        records: [{body: external data, attributes: {fixture_id: k8s-external-data}}]
+    timeout: 30s
+  # Each intake holds everything once its side has sent no logs for a few seconds.
+  - parallel:
+      - {step: intake_settled, on: intake-adp, telemetry: logs, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: logs, sender: agent, timeout: 2m}
+  - step: compare
+    telemetry: logs
+    comparison: intake-adp
+    baseline: intake-agent
+    logs:
+      # Each fixture has its own `fixture_id`, so records pair even when a gap changes their message or timestamp.
+      identity_fields: ["fixture_id"]
+      min_count: 5
+      # Two logs without the tags are equal, so each side must also hold the tags of the container or the pod.
+      records:
+        # The translator turns the known keys of the filled resource into tags.
+        - select: {fixture_id: k8s-container-id}
+          fields:
+            container.id: "{{ load.container_id }}"
+            service.name: k8s-origin-service
+            deployment.environment: k8s-origin-env
+            service.version: 1.0.0
+            kube_container_name: load
+          tags:
+            - "container_id:{{ load.container_id }}"
+            - service:k8s-origin-service
+            - env:k8s-origin-env
+            - version:1.0.0
+            - kube_container_name:load
+            - short_image:correctness-tools
+        # The pod's tags hold none of the container's.
+        - select: {fixture_id: k8s-pod-uid}
+          fields: {k8s.pod.uid: "{{ load.pod_uid }}", pod_phase: running}
+          tags: [pod_phase:running, kube_qos:BestEffort]
+          absent_fields: [container.id, kube_container_name]
+          absent_tag_keys: [container_id, container_name, kube_container_name]
+        - select: {fixture_id: k8s-container-id-service-kept}
+          fields: {service.name: resource-service, deployment.environment: k8s-origin-env, service.version: 1.0.0}
+          tags: [service:resource-service, env:k8s-origin-env, kube_container_name:load]
+        # `env` comes from `deployment.environment.name`. The container's `env` doesn't fill
+        # `deployment.environment`.
+        - select: {fixture_id: k8s-container-id-env-name}
+          fields: {deployment.environment.name: resource-env, service.name: k8s-origin-service}
+          tags: [env:resource-env, service:k8s-origin-service, kube_container_name:load]
+          absent_fields: [deployment.environment]
+        - select: {fixture_id: k8s-external-data}
+          fields:
+            container.id: "{{ load.container_id }}"
+            k8s.container.name: load
+            service.name: k8s-origin-service
+            kube_container_name: load
+          tags:
+            - "container_id:{{ load.container_id }}"
+            - service:k8s-origin-service
+            - kube_container_name:load
