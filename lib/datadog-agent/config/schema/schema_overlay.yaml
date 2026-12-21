@@ -1587,70 +1587,84 @@ inventory:
 
   dogstatsd_stats_buffer:
     support: none
-    severity: medium
+    severity: low
     planned: false
     pipelines: [dogstatsd]
-    description: "Internal stats buffer size"
-    documentation: "ADP does not expose the core agent's packet-per-second expvar endpoint, so there is no persistent stats endpoint buffer to configure."
+    description: "Packets-per-second counter buffer size"
+    documentation: "In the core Agent, `dogstatsd_stats_buffer` sets the buffer size of the packets-per-second counter that `dogstatsd_stats_enable` turns on. ADP does not provide this counter, so the key has no effect. See `dogstatsd_stats_enable`."
     issue: "#1352"
 
   dogstatsd_stats_enable:
     support: none
-    severity: medium
+    severity: low
     planned: false
     pipelines: [dogstatsd]
-    description: "Enable internal stats endpoint"
+    description: "Enable packets-per-second counter"
     documentation: |
       ### DogStatsD statistics (`dogstatsd_stats_enable` / `dogstatsd_metrics_stats_enable`)
 
-      The core agent has two DogStatsD statistics mechanisms with different scopes.
-      `dogstatsd_stats_enable` enables packet-level throughput statistics from a ring buffer, exposed as
-      Go expvar data on `dogstatsd_stats_port` (default `5000`). Operators must configure an OpenMetrics
-      check to scrape that endpoint before the data is submitted. `dogstatsd_metrics_stats_enable`
-      enables runtime-toggleable metric-level debug statistics that track count and last-seen time per
-      unique metric and tag combination. That data powers the core agent's `dogstatsd-stats` CLI command
-      and HTTP endpoint.
+      The core Agent has two DogStatsD statistics keys with different scopes.
 
-      ADP does not mirror the packet-level statistics config path. Instead, ADP provides an on-demand
-      metric-level view through a DogStatsD statistics destination that is always wired into the
-      topology, but only receives metrics during a time-bounded request. To collect statistics, run
-      `agent-data-plane dogstatsd stats --duration-secs N` or call the privileged
-      `/dogstatsd/stats?collection_duration_secs=N` API. The handler waits for the requested collection
-      window, then returns count and last-seen time per metric context inline as JSON. The CLI uses the
-      same API and renders the result as either summary or cardinality analysis.
+      `dogstatsd_stats_enable` turns on only a packets-per-second counter. The counter counts the
+      DogStatsD messages that the core Agent receives each second. The core Agent publishes the
+      counter as two Go expvar values, `pktsec` and `dogstatsd.PacketsLastSecond`. Its expvar server listens
+      on `expvar_port`. `dogstatsd_stats_buffer` sets the buffer size of the counter.
+      `dogstatsd_stats_port` sets the expvar port of the standalone DogStatsD binary. The core Agent
+      does not read `dogstatsd_stats_port`.
 
-      ADP's per-metric statistics differ from the core agent's in these ways:
+      `dogstatsd_metrics_stats_enable` turns on per-metric statistics. These statistics track the
+      count and last-seen time of each unique metric and tag combination. They power the core Agent's
+      `agent dogstatsd-stats` command and HTTP endpoint, and its warning about a burst of metrics.
+      `dogstatsd_stats_enable` does not turn on any of these.
 
-      - ADP collects statistics on demand, for a fixed window. The core agent keeps a cumulative map
+      ADP does not provide the packets-per-second counter. The keys `dogstatsd_stats_enable`,
+      `dogstatsd_stats_buffer`, and `dogstatsd_stats_port` have no effect in ADP. See [#1352].
+
+      ADP has the same information in the `dogstatsd.processed` counter, which ADP always updates.
+      When ADP registers with the core Agent, the core Agent's `/telemetry` endpoint shows this
+      counter as `dogstatsd__processed`, with the `message_type` and `state` labels. The core Agent
+      counts its own DogStatsD traffic in the same counter. The `emitter` label tells the two apart.
+      To get messages per second, use `rate(dogstatsd__processed)` summed over all `state` values.
+      ADP's own `/metrics` endpoint has the source series:
+      `data_plane__component_events_received_total{component_id="dsd_in"}` for `state="ok"`, and
+      `data_plane__component_errors_total{component_id="dsd_in",error_type="decode"}` for
+      `state="error"`. See [Scraping internal telemetry](../telemetry.md).
+
+      Some documentation tells you to set `dogstatsd_stats_enable` to get per-metric statistics. This
+      is not correct: the core Agent key for per-metric statistics is `dogstatsd_metrics_stats_enable`.
+      In ADP, you do not need either key. ADP's per-metric statistics are always available. To collect
+      them, run `agent-data-plane dogstatsd stats --duration-secs N` or call the privileged
+      `/dogstatsd/stats?collection_duration_secs=N` API. ADP collects the statistics for the requested
+      window, then returns the count and last-seen time of each metric context as JSON. The CLI uses
+      the same API and shows the result as a summary or as a cardinality analysis.
+
+      ADP's per-metric statistics differ from the core Agent's in these ways:
+
+      - ADP collects statistics on demand, for a fixed window. The core Agent keeps a cumulative map
         for as long as `dogstatsd_metrics_stats_enable` is `true`. ADP counts only the samples that
         arrive during the requested window, and keeps nothing between requests.
       - `dogstatsd_metrics_stats_enable` does not control the ADP statistics API. The API is always
         available. In ADP, the key only controls the DogStatsD metric debug log.
-      - Use `agent-data-plane dogstatsd stats` to read ADP's statistics. The core agent's
-        `agent dogstatsd-stats` command reads the core agent's own statistics, not ADP's.
-      - ADP does not log the core agent's warning about a burst of metrics.
+      - Use `agent-data-plane dogstatsd stats` to read ADP's statistics. The core Agent's
+        `agent dogstatsd-stats` command reads the core Agent's own statistics, not ADP's.
+      - ADP does not log the core Agent's warning about a burst of metrics.
       - ADP records each metric before metric mapping (`dogstatsd_mapper_profiles`) and enrichment.
-        The core agent records each metric after them, so metric names and tags can differ between
+        The core Agent records each metric after them, so metric names and tags can differ between
         the two outputs.
 
       ADP also exposes aggregate DogStatsD counters through its internal telemetry scrape endpoint. This
       endpoint is separate from `/dogstatsd/stats`: it does not return the per-metric count and last-seen
-      map, and it is not controlled by the core agent's `dogstatsd_stats_*` keys. See
+      map, and the `dogstatsd_stats_*` keys do not control it. See
       [Scraping internal telemetry](../telemetry.md) for endpoint details and scrape examples.
-
-      ADP does not expose the core agent's packet-per-second expvar endpoint or a persistent per-metric
-      DogStatsD statistics endpoint to scrape. You do not need to set up scraper configuration for this
-      per-metric data. The config keys `dogstatsd_stats_enable`, `dogstatsd_stats_buffer`, and
-      `dogstatsd_stats_port` have no effect in ADP. See [#1352].
     issue: "#1352"
 
   dogstatsd_stats_port:
     support: none
-    severity: medium
+    severity: low
     planned: false
     pipelines: [dogstatsd]
-    description: "Internal stats endpoint port"
-    documentation: "ADP does not expose the core agent's packet-per-second expvar endpoint, so `dogstatsd_stats_port` has no effect."
+    description: "Standalone DogStatsD expvar port"
+    documentation: "Only the standalone DogStatsD binary reads `dogstatsd_stats_port`, to set the port of its expvar server. The core Agent serves its expvar data on `expvar_port`. ADP does not provide the packets-per-second counter, so the key has no effect. See `dogstatsd_stats_enable`."
     issue: "#1352"
 
   dogstatsd_stream_log_too_big:
