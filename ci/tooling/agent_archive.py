@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Keep Saluki's own copy of the Agent nightly that `.datadog-agent-version.json` pins.
 
-A nightly pin can name pre-gate packages, which the Agent's buckets delete 30 days after the build, and images that the
-Agent CI's registry deletes once they're old and unused. So CI copies every artifact of a nightly pin into one bundle in
-the archive, and the CI jobs that use the Agent read the copy. Local builds use the pin's public sources, and can read
-the archive on request.
+The Agent's macOS bucket expires pre-gate DMGs after 30 days. The Agent CI's registry can delete old, unused images.
+Pinned CI pipelines copy every artifact of a nightly pin into one bundle in the archive and use those copies.
+Local builds use the pin's public sources, and can read the archive on request.
 
 A bundle is one OCI image index, under the tag `nightly-<pipeline>-<key>`, with four entries:
 

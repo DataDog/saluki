@@ -14,6 +14,7 @@ required-checks:
   needs:
     - job: agent-archive
       artifacts: false
+      optional: true # The floating Agent nightly does not run this job.
     - job: check-aix-cross
       artifacts: false
     - job: check-clippy

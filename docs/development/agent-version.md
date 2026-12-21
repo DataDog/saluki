@@ -5,9 +5,9 @@ repository root. This page covers that file, the CI jobs and local commands that
 version gates that switch ADP behavior by Agent version.
 
 The file is the only committed Agent version for builds, tests and benchmarks. CI jobs, Make targets, and Dockerfile
-build arguments all derive their Agent inputs from it. Only the scheduled `AGENT_NIGHTLY` pipeline stays outside it,
-and keeps testing against floating Agent images. The SMP benchmark (`.gitlab/benchmark.yml`) runs its baseline and
-comparison with the Agent in the file at the pipeline's commit, so the comparison measures only the ADP change.
+build arguments derive their Agent inputs from it. The scheduled `AGENT_NIGHTLY` pipeline uses floating Agent images
+for Linux and Windows. The SMP benchmark (`.gitlab/benchmark.yml`) uses the Agent in the file for both the baseline
+and the comparison, so it measures only the ADP change.
 
 ## Versions
 
@@ -107,10 +107,11 @@ is missing. Use these Make targets, which pass the values for you:
 | `make provision-macos-test-env` | The macOS DMG for the host architecture, installed into a sandbox under `/tmp` |
 | `make antithesis-build`, `make antithesis-build-differential` | The bundled image, and the `amd64` debug package for the Antithesis scenarios |
 
-Local builds still use public sources by default, including Docker Hub for nightly images. The Agent's bucket expires
-pre-gate DMGs after 30 days. Once they expire, a new macOS install for that pin needs archive access. To read nightly
-packages from the archive, set `AGENT_ARTIFACT_SOURCE=archive` and configure Docker credentials for
-`registry.ddbuild.io`. This option applies to `make provision-macos-test-env`, `make antithesis-build`, and
+Local builds use public sources by default, including Docker Hub for nightly images. The Agent's bucket expires
+pre-gate DMGs after 30 days. No `apttesting.datad0g.com` lifecycle rule matches the pre-gate debug packages under
+`datadog-agent/pipeline-`, but this does not guarantee retention. If a pinned package is no longer available upstream,
+use the archive for macOS installs and Antithesis builds. Set `AGENT_ARTIFACT_SOURCE=archive` and configure Docker
+credentials for `registry.ddbuild.io`. This option applies to `make provision-macos-test-env`, `make antithesis-build`, and
 `make antithesis-build-differential`.
 
 The macOS installer records the version, URL, and checksum after a successful install. It reuses the installation
@@ -250,6 +251,8 @@ The scheduled pipeline with `AGENT_NIGHTLY` set keeps its floating images as an 
 - Linux uses `${NIGHTLY_AGENT_IMAGE:-datadog/agent-dev:master-py3-full}`.
 - Windows uses `${NIGHTLY_WINDOWS_AGENT_IMAGE:-datadog/agent-dev:main-py3-jmx-win-servercore-ltsc2022}`.
 - The Linux ADP build compiles with `DD_AGENT_VERSION=nightly`.
-- macOS uses `.datadog-agent-version.json`.
+- macOS uses the pinned DMGs. It reads each DMG from the archive if available, or from the URL in the pin.
+- The pipeline skips full bundle validation and SMP benchmarks. SMP benchmarks use the pinned Agent in a separate
+  pipeline.
 
 It posts its result to Slack, so don't set `AGENT_NIGHTLY` on a test branch.

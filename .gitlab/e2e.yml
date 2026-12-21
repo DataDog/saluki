@@ -46,11 +46,8 @@ build-bundled-agent-adp-image:
   image: ${DOCKER_BUILD_IMAGE}
   needs:
     - build-adp-image
-    - agent-archive
-  rules:
-    - if: $AGENT_NIGHTLY == "true"
-      needs: [build-adp-image]
-    - if: $CI_PIPELINE_SOURCE != "merge_request_event"
+    - job: agent-archive
+      optional: true
   retry: 2
   timeout: 10m
   script:
@@ -226,7 +223,7 @@ test-integration-linux-amd64:
 # installed into a sandbox under /tmp/saluki-dda by the Makefile target (idempotent: re-uses
 # the install across runs if the pinned version is already present). The sandbox install never
 # touches /opt/datadog-agent, so any system install on the runner is left alone. The DMG comes from
-# agent-macos-packages, which fetched it from the Agent archive; each job sets MACOS_TEST_AGENT_DMG to its own.
+# `agent-macos-packages`. Each job sets `MACOS_TEST_AGENT_DMG` to its own DMG.
 .test-integration-macos-base:
   stage: e2e
   needs: [agent-macos-packages]

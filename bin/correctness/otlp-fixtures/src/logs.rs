@@ -1296,7 +1296,6 @@ fn invalid_utf8_resources(bad: &dyn Fn(InvalidUtf8) -> String) -> Vec<ResourceLo
             "divergent-attribute-truncated",
             vec![kv("attr", string(&bad(TruncatedThree)))],
         ),
-        // The JSON message for a map body holds the replacement character inside the value.
         LogRecord {
             body: Some(map(vec![kv("k", string(&format!("v{}", bad(Ff))))])),
             ..record(17, "map-body", vec![])

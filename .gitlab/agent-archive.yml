@@ -1,8 +1,7 @@
 # Copies every artifact of the nightly in `.datadog-agent-version.json` into Saluki's Agent archive, or verifies the
-# copy that's there, and passes the image references that the Agent consumers use on as a dotenv report. Every job that
-# uses the Agent needs this job, and `required-checks` does too, so a pin whose archive failed can't merge. A rerun
-# completes a partial bundle. For an RC or a stable release, the job only writes the pin's own references. See
-# docs/development/agent-version.md#the-agent-archive.
+# copy that's there. The dotenv report passes image references to the pinned CI jobs. `required-checks` gates on this
+# job in pinned pipelines, so a pin whose archive fails can't merge. For an RC or a stable release, the job only
+# writes the pin's own references. See docs/development/agent-version.md#the-agent-archive.
 #
 # `smp-ci` is the CI image that has both Python and the registry credential helper.
 agent-archive:
@@ -10,6 +9,10 @@ agent-archive:
   image: ${SALUKI_SMP_CI_IMAGE}
   tags: ["arch:amd64"]
   needs: []
+  rules:
+    - if: $AGENT_NIGHTLY == "true"
+      when: never
+    - if: $CI_PIPELINE_SOURCE != "merge_request_event"
   retry: 2
   timeout: 45m
   script:
@@ -18,8 +21,8 @@ agent-archive:
     reports:
       dotenv: agent-archive.env
 
-# The macOS runners have no registry credentials, so this job fetches both DMGs from the archive and hands them to the
-# macOS jobs as artifacts. Each DMG is checked against its SHA-256 here and again before the install.
+# This job passes checksum-verified DMGs to the macOS runners, which have no registry credentials. The floating
+# schedule only needs the DMGs, so it can use the pin's URLs when the DMGs aren't in the archive.
 agent-macos-packages:
   stage: test
   image: ${SALUKI_SMP_CI_IMAGE}
@@ -27,11 +30,18 @@ agent-macos-packages:
   needs:
     - job: agent-archive
       artifacts: false
+      optional: true
   retry: 2
   timeout: 20m
   script:
-    - python3 ci/tooling/agent_archive.py fetch macos/arm64 agent-packages/datadog-agent-arm64.dmg
-    - python3 ci/tooling/agent_archive.py fetch macos/x86_64 agent-packages/datadog-agent-x86_64.dmg
+    - |
+      for arch in arm64 x86_64; do
+        dest="agent-packages/datadog-agent-${arch}.dmg"
+        if ! python3 ci/tooling/agent_archive.py fetch "macos/${arch}" "$dest"; then
+          [ "${AGENT_NIGHTLY:-}" = "true" ] || exit 1
+          python3 ci/tooling/agent_archive.py fetch "macos/${arch}" "$dest" --source pin || exit 1
+        fi
+      done
   artifacts:
     expire_in: 1 day
     paths:
