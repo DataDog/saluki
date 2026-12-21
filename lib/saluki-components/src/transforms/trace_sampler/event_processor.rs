@@ -206,8 +206,26 @@ fn mark_event_span(span: &mut Span, extraction_rate: f64, eps_rate: f64, client_
         .insert(MetaString::from_static(KEY_ANALYZED_SPANS), AttributeValue::Float(1.0));
     set_rate_below_one(&mut span.attributes, KEY_EVENT_EXTRACTION_RATE, extraction_rate);
     set_rate_below_one(&mut span.attributes, KEY_MAX_EPS_RATE, eps_rate);
-    set_rate_below_one(&mut span.attributes, KEY_CLIENT_RATE, client_rate);
+    set_client_rate(span, client_rate);
     set_rate_below_one(&mut span.attributes, KEY_PRE_SAMPLE_RATE, pre_sample_rate);
+}
+
+/// Sets the client sample rate of a span, as the Agent does.
+///
+/// A rate below 1 replaces any value of the key. Otherwise, the span loses a numeric rate, because an absent rate reads
+/// as 1. The Agent reads only a numeric rate, so a string value of the key stays as a tag.
+pub(super) fn set_client_rate(span: &mut Span, rate: f64) {
+    if rate < 1.0 {
+        span.attributes
+            .insert(MetaString::from_static(KEY_CLIENT_RATE), AttributeValue::Float(rate));
+    } else if span
+        .attributes
+        .get(KEY_CLIENT_RATE)
+        .and_then(AttributeValue::as_f64)
+        .is_some()
+    {
+        span.attributes.remove(KEY_CLIENT_RATE);
+    }
 }
 
 /// Writes a rate below 1 and removes a rate of 1 or above, so absent keys read as 1.0.
@@ -549,6 +567,51 @@ mod tests {
         );
         assert!(!root.attributes.contains_key(KEY_EVENT_EXTRACTION_RATE));
         assert!(!root.attributes.contains_key(KEY_MAX_EPS_RATE));
+    }
+
+    #[test]
+    fn events_copy_the_client_rate_of_the_root() {
+        let rates = map_of(&[("checkout", 1.0)]);
+        let processor = EventProcessor::for_tests(&HashMap::new(), &rates, 1_000_000_000.0);
+        let string_rate = AttributeValue::String(MetaString::from_static("0.3"));
+        // The client rate of the root, the client rate of the event before, and the client rate of the event after.
+        let cases = [
+            (
+                Some(AttributeValue::Float(0.25)),
+                None,
+                Some(AttributeValue::Float(0.25)),
+            ),
+            (None, Some(AttributeValue::Float(0.3)), None),
+            (Some(AttributeValue::Float(1.0)), Some(AttributeValue::Float(0.3)), None),
+            (None, Some(string_rate.clone()), Some(string_rate.clone())),
+            (
+                Some(AttributeValue::Float(0.25)),
+                Some(string_rate),
+                Some(AttributeValue::Float(0.25)),
+            ),
+        ];
+        for (root_rate, event_rate, expected) in cases {
+            let mut root = top_level_span(1);
+            if let Some(rate) = &root_rate {
+                root.attributes
+                    .insert(MetaString::from_static(KEY_CLIENT_RATE), rate.clone());
+            }
+            let mut event = top_level_span(2).with_parent_id(1);
+            if let Some(rate) = &event_rate {
+                event
+                    .attributes
+                    .insert(MetaString::from_static(KEY_CLIENT_RATE), rate.clone());
+            }
+            let mut trace = Trace::new(vec![root, event], TraceIngestInfo::Datadog);
+
+            let counts = processor.process(&mut trace, Some(0), 0);
+            assert_eq!(counts.sampled_span_indices, [0, 1]);
+            assert_eq!(
+                trace.spans()[1].attributes.get(KEY_CLIENT_RATE),
+                expected.as_ref(),
+                "root {root_rate:?}, event {event_rate:?}"
+            );
+        }
     }
 
     #[test]

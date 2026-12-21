@@ -1,0 +1,12 @@
+---
+fixes:
+  - |
+    For OTLP traces, the sampling decision maker ``_dd.p.dm`` of the OTLP receiver is now on the first span of the
+    trace, as in the Datadog Agent. Previously Agent Data Plane wrote it to the root span.
+  - |
+    An OTLP trace that a user sampling priority keeps now has the sampling decision maker ``_dd.p.dm`` on its first
+    span and on its trace chunk, as in the Datadog Agent. It is the decision maker that a tracer set upstream, in a
+    span tag or in the W3C tracestate, or ``-4`` if there is none. Previously the trace had no decision maker.
+  - |
+    The root span of an OTLP trace now has the client sample rate ``_dd1.sr.rcusr`` when its ``_sample_rate`` is below
+    1, as in the Datadog Agent. The ``_sample_rate`` comes from the span attributes or from the W3C tracestate.
