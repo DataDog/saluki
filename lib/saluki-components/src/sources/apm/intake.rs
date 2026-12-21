@@ -711,7 +711,8 @@ async fn read_body(
 ///
 /// The body isn't read at all in these cases:
 ///
-/// - It is known to have more than [`DRAIN_BUDGET`] bytes left.
+/// - It is known to have at least [`DRAIN_BUDGET`] bytes left. As in Go, a chunked body is drained up to the budget,
+///   but a body with a `Content-Length` only when it has fewer bytes left than the budget.
 /// - The client waits for `100 Continue`, and the `Content-Length` is over `limit`. The client hasn't sent the body, and
 ///   reading it would make hyper send `100 Continue` for a body that is already rejected. Go doesn't read it either.
 ///
@@ -725,7 +726,7 @@ async fn drain_body(headers: &HeaderMap, body: &mut Body, limit: u64, deadline: 
         return;
     }
     // Hyper reports the exact bytes left of a body with a `Content-Length`, and no upper bound for a chunked body.
-    if body.size_hint().upper().is_some_and(|left| left > DRAIN_BUDGET) {
+    if body.size_hint().upper().is_some_and(|left| left >= DRAIN_BUDGET) {
         return;
     }
     let drain = async {
@@ -1894,9 +1895,9 @@ mod tests {
     #[tokio::test]
     async fn rejects_a_declared_length_over_the_limit_before_reading() {
         let (intake, _traces) = intake(config());
-        // The body has more than the drain budget left, so it is never read.
-        let (body, read) = CountedBody::finite(1, DRAIN_BUDGET as usize + 1, true);
-        let too_long = (DRAIN_BUDGET + 1).to_string();
+        // As in Go, a body with exactly the drain budget left is too large to drain, so it is never read.
+        let (body, read) = CountedBody::finite(1, DRAIN_BUDGET as usize, true);
+        let too_long = DRAIN_BUDGET.to_string();
         let (status, _, body) = send(&intake, request(&[("Content-Length", &too_long)], body)).await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(body, "payload-too-large\n");
