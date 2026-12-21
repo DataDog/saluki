@@ -225,13 +225,6 @@ procedure:
               - probe-obf-opensearch-body
               - probe-obf-card-sixteen
           reason: The Agent adds the tags of Azure App Service to each span when `WEBSITE_STACK` is set. ADP does not read the variables.
-        # The `*` rule on the attributes of a span event.
-        - gap: gap/otlp-replace-tags-span-events
-          issue: 3571
-          paths: ["span.span_events[0].attributes.**"]
-          kinds: [value]
-          when: {name: [rpl.star]}
-          reason: The Agent applies a replacement rule to the attributes of a span event too. ADP applies it to the attributes of the span only.
         # The SQL query attributes. ADP adds `sql.query`, and leaves `db.statement` as the tracer sent it.
         - gap: gap/otlp-sql-query-tag
           issue: 3388

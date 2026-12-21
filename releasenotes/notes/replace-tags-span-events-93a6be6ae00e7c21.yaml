@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    The ``apm_config.replace_tags`` rules now also rewrite the attributes of span events, as the Datadog Agent does.
+    Previously, Agent Data Plane applied the rules to span attributes only. A ``*`` rule rewrites every span event
+    attribute except keys that start with ``_``. A rule for a named key rewrites that key on the span and on each
+    span event. A ``resource.name`` rule still leaves span events alone.

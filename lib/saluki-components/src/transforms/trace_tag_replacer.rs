@@ -616,11 +616,9 @@ mod tests {
         );
     }
 
-    // Rules apply to span event attributes as well as span attributes. The replacer doesn't do that yet, so these tests
-    // assert the expected behavior and are ignored until it does.
+    // Rules apply to span event attributes as well as span attributes.
 
     #[test]
-    #[ignore = "not implemented yet: replace rules skip span event attributes (DataDog/libdatadog#2924)"]
     fn wildcard_rule_rewrites_span_event_attributes_but_not_hidden_ones() {
         let mut span = span_with(
             "res",
@@ -648,7 +646,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "not implemented yet: replace rules skip span event attributes (DataDog/libdatadog#2924)"]
     fn named_rule_rewrites_the_same_key_on_span_events_only() {
         let mut span = span_with(
             "res",
@@ -667,7 +664,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "not implemented yet: replace rules skip span event attributes (DataDog/libdatadog#2924)"]
     fn rules_rewrite_arrays_on_span_events() {
         let event = event_with(vec![(
             "tokens",
@@ -684,7 +680,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "not implemented yet: replace rules skip span event attributes (DataDog/libdatadog#2924)"]
     fn stack_trace_removal_replaces_the_stack_trace_on_span_events() {
         let mut span = span_with_stack_traces();
 
