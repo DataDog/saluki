@@ -318,8 +318,8 @@ fn grpc_status_code_tag(
 /// Converts an OTLP span to a DD span.
 ///
 /// The name, resource, service, type, and tags of the DD span are derived from the span's attributes, the attributes of
-/// its resource, and its instrumentation scope. The parent ID is copied as sent; the caller applies the `normalize`
-/// parent rule (`pkg/trace/agent/normalizer.go`).
+/// its resource, and its instrumentation scope. The duration and the start time are then normalized. The parent ID is
+/// copied as sent, and the caller applies the `normalize` parent rule (`pkg/trace/agent/normalizer.go`).
 ///
 /// The returned span is not final: its resource may be empty or longer than `max_resource_len`, and its name does not
 /// yet reflect `component2name`. The caller must pass it through [`SpanConversion::finish_name_and_resource`], after
@@ -501,8 +501,9 @@ pub fn otel_span_to_dd_span(
 ///   fields fall back to V1 defaults. V2 naming still overrides the operation name.
 /// - Only the deprecated `otel.library.*` scope tags are emitted, and instrumentation scope attributes are dropped.
 ///
-/// As on the V2 path, the parent ID is copied as sent and the caller applies the `normalize` parent rule. Like the span
-/// from [`otel_span_to_dd_span`], it is not final: the caller must pass it through [`SpanConversion::finish_name_and_resource`].
+/// As on the V2 path, the duration and the start time are normalized, the parent ID is copied as sent, and the caller
+/// applies the `normalize` parent rule. Like the span from [`otel_span_to_dd_span`], it is not final: the caller must
+/// pass it through [`SpanConversion::finish_name_and_resource`].
 pub fn otel_span_to_dd_span_v1(
     otel_span: &OtlpSpan, otel_resource: &Resource, instrumentation_scope: Option<&OtlpInstrumentationScope>,
     conversion: &SpanConversion, interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
