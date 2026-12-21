@@ -9,6 +9,7 @@ set -euo pipefail
 # Multi-arch index of golang:1.26.11, the Go version the Agent pin's go.work requires.
 GO_IMAGE="golang@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62"
 # Multi-arch index of uv 0.9.7-python3.12-bookworm-slim (Python 3.12.12).
+# Use an index that both GHCR and the Datadog mirror serve. The mirror lacks the 0.9.30 index.
 PYTHON_IMAGE="ghcr.io/astral-sh/uv@sha256:4f52717de41541452f5318571b05da783d2ddf346a94b4d5c6512a4b51e986bd"
 # Keep the canonical image in the corpus header even when Docker pulls it from a mirror.
 GO_PULL_IMAGE="${CONFIG_RECORDER_GO_REPOSITORY:-${GO_IMAGE%@*}}@${GO_IMAGE#*@}"
