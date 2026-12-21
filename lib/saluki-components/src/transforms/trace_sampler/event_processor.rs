@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use saluki_common::collections::FastHashMap;
 use saluki_core::data_model::event::metric::context::Context;
-use saluki_core::data_model::event::trace::{AttributeValue, Span, Trace};
+use saluki_core::data_model::event::trace::{AttributeValue, Span, Trace, TraceIngestInfo};
 use saluki_core::data_model::event::{metric::Metric, Event};
 use saluki_core::data_model::tags::TagSet;
 use stringtheory::MetaString;
@@ -26,7 +26,7 @@ use super::{sample_by_rate, KEY_ANALYZED_SPANS, PRIORITY_USER_KEEP};
 /// or above are omitted because the backend assumes 1.0 for absent keys.
 const KEY_EVENT_EXTRACTION_RATE: &str = "_dd1.sr.eausr";
 const KEY_MAX_EPS_RATE: &str = "_dd1.sr.eamax";
-const KEY_CLIENT_RATE: &str = "_dd1.sr.rcusr";
+pub(super) const KEY_CLIENT_RATE: &str = "_dd1.sr.rcusr";
 const KEY_PRE_SAMPLE_RATE: &str = "_dd1.sr.rapre";
 
 const METRIC_EVENTS_EXTRACTED: &str = "datadog.trace_agent.receiver.events_extracted";
@@ -145,6 +145,7 @@ impl EventProcessor {
     /// returned counts report how many events survived each flip.
     pub(super) fn process(&self, trace: &mut Trace, root_span_idx: Option<usize>, priority: i32) -> EventCounts {
         let trace_id = trace.trace_id_low;
+        let ingest_info = trace.ingest_info();
 
         // Rate metadata is copied from the root span; an absent rate reads as 1.0 and is not
         // written back.
@@ -178,7 +179,14 @@ impl EventProcessor {
             }
             counts.sampled += 1;
             counts.sampled_span_indices.push(index);
-            mark_event_span(span, extraction_rate, eps_rate, client_rate, pre_sample_rate);
+            mark_event_span(
+                span,
+                ingest_info,
+                extraction_rate,
+                eps_rate,
+                client_rate,
+                pre_sample_rate,
+            );
         }
 
         self.inner.telemetry.record_extracted(counts.extracted);
@@ -201,29 +209,39 @@ fn rate_attribute(span: &Span, key: &'static str) -> f64 {
 }
 
 /// Marks a span as a sampled event and stamps its sampling-rate metadata.
-fn mark_event_span(span: &mut Span, extraction_rate: f64, eps_rate: f64, client_rate: f64, pre_sample_rate: f64) {
+fn mark_event_span(
+    span: &mut Span, ingest_info: TraceIngestInfo, extraction_rate: f64, eps_rate: f64, client_rate: f64,
+    pre_sample_rate: f64,
+) {
     span.attributes
         .insert(MetaString::from_static(KEY_ANALYZED_SPANS), AttributeValue::Float(1.0));
     set_rate_below_one(&mut span.attributes, KEY_EVENT_EXTRACTION_RATE, extraction_rate);
     set_rate_below_one(&mut span.attributes, KEY_MAX_EPS_RATE, eps_rate);
-    set_client_rate(span, client_rate);
+    set_client_rate(span, client_rate, ingest_info);
     set_rate_below_one(&mut span.attributes, KEY_PRE_SAMPLE_RATE, pre_sample_rate);
 }
 
-/// Sets the client sample rate of a span, as the Agent does.
+/// Sets the client sample rate of a span of a trace, as the Agent does.
 ///
-/// A rate below 1 replaces any value of the key. Otherwise, the span loses a numeric rate, because an absent rate reads
-/// as 1. The Agent reads only a numeric rate, so a string value of the key stays as a tag.
-pub(super) fn set_client_rate(span: &mut Span, rate: f64) {
+/// A rate below 1 replaces any value of the key. Otherwise, the span loses its rate, because an absent rate reads as 1.
+/// The Agent converts a Datadog trace to the v1 format, where it removes the key whatever its type. It keeps the spans
+/// of an OTLP trace in the older format, where it removes only a numeric rate, so a string value of the key stays as a
+/// tag.
+pub(super) fn set_client_rate(span: &mut Span, rate: f64, ingest_info: TraceIngestInfo) {
     if rate < 1.0 {
         span.attributes
             .insert(MetaString::from_static(KEY_CLIENT_RATE), AttributeValue::Float(rate));
-    } else if span
-        .attributes
-        .get(KEY_CLIENT_RATE)
-        .and_then(AttributeValue::as_f64)
-        .is_some()
-    {
+        return;
+    }
+    let remove = match ingest_info {
+        TraceIngestInfo::Datadog => true,
+        TraceIngestInfo::Otlp { .. } => span
+            .attributes
+            .get(KEY_CLIENT_RATE)
+            .and_then(AttributeValue::as_f64)
+            .is_some(),
+    };
+    if remove {
         span.attributes.remove(KEY_CLIENT_RATE);
     }
 }
@@ -441,8 +459,6 @@ fn gauge_event(name: &str, value: f64) -> Event {
 
 #[cfg(test)]
 mod tests {
-    use saluki_core::data_model::event::trace::TraceIngestInfo;
-
     use super::*;
 
     fn top_level_span(id: u64) -> Span {
@@ -573,24 +589,44 @@ mod tests {
     fn events_copy_the_client_rate_of_the_root() {
         let rates = map_of(&[("checkout", 1.0)]);
         let processor = EventProcessor::for_tests(&HashMap::new(), &rates, 1_000_000_000.0);
+        let datadog = TraceIngestInfo::Datadog;
+        let otlp = TraceIngestInfo::Otlp {
+            receiver_sampling_rate: 1.0,
+        };
         let string_rate = AttributeValue::String(MetaString::from_static("0.3"));
-        // The client rate of the root, the client rate of the event before, and the client rate of the event after.
+        // The ingest information, the client rate of the root, the client rate of the event before, and the client
+        // rate of the event after.
         let cases = [
             (
+                datadog,
                 Some(AttributeValue::Float(0.25)),
                 None,
                 Some(AttributeValue::Float(0.25)),
             ),
-            (None, Some(AttributeValue::Float(0.3)), None),
-            (Some(AttributeValue::Float(1.0)), Some(AttributeValue::Float(0.3)), None),
-            (None, Some(string_rate.clone()), Some(string_rate.clone())),
+            (datadog, None, Some(AttributeValue::Float(0.3)), None),
             (
+                datadog,
+                Some(AttributeValue::Float(1.0)),
+                Some(AttributeValue::Float(0.3)),
+                None,
+            ),
+            (datadog, None, Some(string_rate.clone()), None),
+            (
+                datadog,
+                Some(AttributeValue::Float(0.25)),
+                Some(string_rate.clone()),
+                Some(AttributeValue::Float(0.25)),
+            ),
+            (otlp, None, Some(AttributeValue::Float(0.3)), None),
+            (otlp, None, Some(string_rate.clone()), Some(string_rate.clone())),
+            (
+                otlp,
                 Some(AttributeValue::Float(0.25)),
                 Some(string_rate),
                 Some(AttributeValue::Float(0.25)),
             ),
         ];
-        for (root_rate, event_rate, expected) in cases {
+        for (ingest_info, root_rate, event_rate, expected) in cases {
             let mut root = top_level_span(1);
             if let Some(rate) = &root_rate {
                 root.attributes
@@ -602,14 +638,14 @@ mod tests {
                     .attributes
                     .insert(MetaString::from_static(KEY_CLIENT_RATE), rate.clone());
             }
-            let mut trace = Trace::new(vec![root, event], TraceIngestInfo::Datadog);
+            let mut trace = Trace::new(vec![root, event], ingest_info);
 
             let counts = processor.process(&mut trace, Some(0), 0);
             assert_eq!(counts.sampled_span_indices, [0, 1]);
             assert_eq!(
                 trace.spans()[1].attributes.get(KEY_CLIENT_RATE),
                 expected.as_ref(),
-                "root {root_rate:?}, event {event_rate:?}"
+                "{ingest_info:?}, root {root_rate:?}, event {event_rate:?}"
             );
         }
     }
