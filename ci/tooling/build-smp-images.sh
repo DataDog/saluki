@@ -241,15 +241,23 @@ export_src_stage() {
 }
 
 # Hash the exported `src` stage and `<dockerfile>` itself so both source and recipe changes bust the
-# image key.
+# image key. Callers invoke this inside command substitution (where Bash disables `set -e` by
+# default), so each step propagates failures explicitly and cleans up `export_dir`.
 dockerfile_inputs_hash() {
     local dockerfile="$1" export_dir src_tree_hash dockerfile_hash
     shift
-    export_dir="$(mktemp -d "${work_root}/src-export.XXXXXX")"
-    export_src_stage "${dockerfile}" "${export_dir}" "$@"
-    src_tree_hash="$(hash_directory "${export_dir}")"
+    export_dir="$(mktemp -d "${work_root}/src-export.XXXXXX")" || return 1
+    if ! export_src_stage "${dockerfile}" "${export_dir}" "$@"; then
+        rm -rf "${export_dir}"
+        return 1
+    fi
+    if ! src_tree_hash="$(hash_directory "${export_dir}")"; then
+        rm -rf "${export_dir}"
+        return 1
+    fi
     rm -rf "${export_dir}"
-    dockerfile_hash="$(sha256 < "${src_dir}/docker/${dockerfile}")"
+    dockerfile_hash="$(sha256 < "${src_dir}/docker/${dockerfile}")" || return 1
+    [[ "${src_tree_hash}" =~ ^[0-9a-f]{64}$ && "${dockerfile_hash}" =~ ^[0-9a-f]{64}$ ]] || return 1
     printf '%s\n' "${src_tree_hash}" "${dockerfile_hash}" | sha256
 }
 

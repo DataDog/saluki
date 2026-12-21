@@ -375,6 +375,49 @@ class TestSmpImageKeys(unittest.TestCase):
                 run_tree_hash(tool_sha, self.binary_size_tool),
             )
 
+    def test_dockerfile_inputs_hash_propagates_failures_in_command_substitution(self) -> None:
+        """dockerfile_inputs_hash must fail loudly inside `$(...)` when export or hashing fails."""
+        with tempfile.TemporaryDirectory() as tmp:
+            work_root = Path(tmp) / "work"
+            src_dir = work_root / "adp-src"
+            (src_dir / "docker").mkdir(parents=True)
+            (src_dir / "docker/Dockerfile.test").write_text("FROM scratch AS src\n", encoding="utf-8")
+
+            def invoke_in_cmdsub(override_fn: str) -> subprocess.CompletedProcess[str]:
+                script = (
+                    'set -euo pipefail\n'
+                    'source "$1"\n'
+                    'work_root="$2"\n'
+                    'src_dir="$3"\n'
+                    f'{override_fn}\n'
+                    'out="$(dockerfile_inputs_hash Dockerfile.test)"\n'
+                    'printf "%s" "${out}"\n'
+                )
+                return subprocess.run(
+                    ["bash", "-c", script, "--", str(BUILD_SMP_SCRIPT), str(work_root), str(src_dir)],
+                    cwd=REPO_ROOT,
+                    text=True,
+                    capture_output=True,
+                )
+
+            # 1) Failing export_src_stage must abort command substitution and clean up export_dir.
+            export_fail = invoke_in_cmdsub("export_src_stage() { return 1; }")
+            self.assertNotEqual(export_fail.returncode, 0)
+            self.assertEqual(export_fail.stdout, "")
+            self.assertEqual(list(work_root.glob("src-export.*")), [])
+
+            # 2) Empty export (causing hash_directory to fail) must also fail and clean up export_dir.
+            hash_fail = invoke_in_cmdsub("export_src_stage() { return 0; }")
+            self.assertNotEqual(hash_fail.returncode, 0)
+            self.assertEqual(hash_fail.stdout, "")
+            self.assertEqual(list(work_root.glob("src-export.*")), [])
+
+            # 3) Successful export returns a 64-hex digest and cleans up export_dir.
+            ok = invoke_in_cmdsub('export_src_stage() { printf "hello\\n" > "$2/file.txt"; }')
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertRegex(ok.stdout.strip(), r"^[0-9a-f]{64}$")
+            self.assertEqual(list(work_root.glob("src-export.*")), [])
+
 
 if __name__ == "__main__":
     unittest.main()
