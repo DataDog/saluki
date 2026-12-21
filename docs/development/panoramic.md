@@ -848,6 +848,40 @@ a part with the same value, or to check a part that `expect` does not check.
 A request that gets no reply in time fails, and a known entry does not cover it. Each message shows the method, the
 path, the status, the value of each header that `expect` names, and the first 200 bytes of the body.
 
+### Sending OTLP logs written in the case
+
+`send_otlp_logs` builds one OTLP logs request from the resources and records that the step lists. It sends the request
+as protobuf in a `POST` to `/v1/logs` of each endpoint in `to`, once, so every destination gets the same logs:
+
+::: v-pre
+
+```yaml
+- step: send_otlp_logs
+  to: [adp.otlp_http, agent.agent_otlp_http]
+  resources:
+    - attributes: {container.id: "{{ load.container_id }}", host.name: my-host}
+      records:
+        - {body: hello, attributes: {fixture_id: container-id}}
+        - {body: warned, severity_text: WARN, severity_number: 13, attributes: {fixture_id: warn}}
+  timeout: 30s
+```
+
+:::
+
+- `to`: a list of `<participant>.<endpoint>` destinations. Each must be an HTTP endpoint that the runner can reach,
+  and the plan checks it. The step cannot reach a Windows container.
+- `resources`: each resource has `attributes` and `records`. A record has a `body`, `attributes`, and an optional
+  `severity_text` and `severity_number`. Every attribute value is a string. The body, the attribute values, and
+  `severity_text` can hold [references](#references); `severity_number` is an integer. The step sets the timestamps of
+  each record to the time of the send. The records of a resource share one scope with no name.
+
+The step fails if a destination answers with a status other than 2xx, and shows the start of the body of the reply. It
+also fails if a 2xx reply is not a 200 protobuf export response, as OTLP/HTTP requires, or rejects some records in its
+partial success.
+It does not retry, so wait for each endpoint with an earlier step, such as `port_listening`. Use it for logs that must
+hold values that exist only when the case runs. Write other OTLP fixtures in `otlp-fixtures`, as
+[Static fixtures](./testing.md#static-fixtures) describes.
+
 ### Waiting for a workload
 
 Each side tags telemetry with what it knows of the sender's workload when the telemetry arrives. A case that checks
