@@ -858,18 +858,18 @@ ifeq ($(shell command -v snouty >/dev/null || echo not-found), not-found)
 	$(error "snouty must be present to validate the Antithesis harness, see https://github.com/antithesishq/snouty")
 endif
 
-# Compose builds the scenarios for linux/amd64, so they take the amd64 debug package of .datadog-agent-version.json. Make
-# fetches it into AGENT_DEBUG_DEB_DIR, which the builds read as the `agent-debug-deb` build context. Every recipe that
-# interpolates the Compose files needs these.
-AGENT_DEBUG_DEB_DIR ?= $(CURDIR)/target/antithesis-agent-debug-deb
+# Make resolves a relative debug package directory from the repository root. Compose needs the absolute path because
+# it resolves build contexts from the scenario directory.
+AGENT_DEBUG_DEB_DIR ?= target/antithesis-agent-debug-deb
+AGENT_DEBUG_DEB_CONTEXT = $(if $(filter /%,$(firstword $(AGENT_DEBUG_DEB_DIR))),$(AGENT_DEBUG_DEB_DIR),$(CURDIR)/$(AGENT_DEBUG_DEB_DIR))
 ANTITHESIS_AGENT_DEBUG_DEB_ENV = \
-	AGENT_DEBUG_DEB_DIR="$(AGENT_DEBUG_DEB_DIR)" && \
+	AGENT_DEBUG_DEB_DIR="$(AGENT_DEBUG_DEB_CONTEXT)" && \
 	AGENT_DEBUG_DEB_SHA256=$$($(PYTHON) ci/tooling/agent_version.py get integration.antithesis_debug_debs.amd64.sha256) && \
 	export AGENT_DEBUG_DEB_DIR AGENT_DEBUG_DEB_SHA256
 
 .PHONY: antithesis-agent-debug-deb
 antithesis-agent-debug-deb: ## Fetches the amd64 Agent debug package of the Antithesis scenarios (AGENT_ARTIFACT_SOURCE=pin|archive)
-	@$(PYTHON) ci/tooling/agent_archive.py fetch deb/amd64 "$(AGENT_DEBUG_DEB_DIR)/datadog-agent-dbg_amd64.deb" \
+	@$(PYTHON) ci/tooling/agent_archive.py fetch deb/amd64 "$(AGENT_DEBUG_DEB_CONTEXT)/datadog-agent-dbg_amd64.deb" \
 		--source "$(AGENT_ARTIFACT_SOURCE)"
 
 .PHONY: antithesis-build

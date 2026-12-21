@@ -73,7 +73,10 @@ VERSION_READER=(python3 "$REPO_ROOT/ci/tooling/agent_version.py")
 VERSION_FILE="$REPO_ROOT/.datadog-agent-version.json"
 AGENT_DEBUG_DEB_URL="$("${VERSION_READER[@]}" get integration.antithesis_debug_debs.amd64.url --file "$VERSION_FILE")"
 AGENT_DEBUG_DEB_SHA256="$("${VERSION_READER[@]}" get integration.antithesis_debug_debs.amd64.sha256 --file "$VERSION_FILE")"
-AGENT_DEBUG_DEB_DIR="${AGENT_DEBUG_DEB_DIR:-$REPO_ROOT/target/antithesis-agent-debug-deb}"
+AGENT_DEBUG_DEB_DIR="${AGENT_DEBUG_DEB_DIR:-target/antithesis-agent-debug-deb}"
+if [[ "$AGENT_DEBUG_DEB_DIR" != /* ]]; then
+  AGENT_DEBUG_DEB_DIR="$REPO_ROOT/$AGENT_DEBUG_DEB_DIR"
+fi
 AGENT_ARTIFACT_SOURCE="${AGENT_ARTIFACT_SOURCE:-pin}"
 export AGENT_DEBUG_DEB_SHA256 AGENT_DEBUG_DEB_DIR AGENT_ARTIFACT_SOURCE
 
