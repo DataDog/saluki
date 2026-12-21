@@ -102,7 +102,7 @@ check-release-agent-version:
 .publish-image-linux-definition:
   extends: .sign-adp-image-definition
   stage: release
-  rules:
+  rules: &publish-image-linux-rules
     - if: !reference [.on_mq_branch, rules, if]
       when: never
     - if: !reference [.on_official_release, rules, if]
@@ -113,7 +113,7 @@ check-release-agent-version:
 .push-image-linux-definition:
   extends: .docker_publish_job_definition
   stage: release
-  rules:
+  rules: &push-image-linux-rules
     - if: !reference [.on_mq_branch, rules, if]
       when: never
     - if: !reference [.on_official_release, rules, if]
@@ -129,7 +129,7 @@ check-release-agent-version:
 
 .push-release-tarball-linux-definition:
   stage: release
-  rules:
+  rules: &push-release-tarball-linux-rules
     - if: !reference [.on_mq_branch, rules, if]
       when: never
     - if: !reference [.on_official_release, rules, if]
@@ -154,21 +154,14 @@ check-release-agent-version:
     - aws s3 cp /tmp/${TARBALL_NAME} ${TARGET_BUCKET_PATH}
 
 # FIPS image builds skip development pushes, so the FIPS public publish and push jobs do the same.
+# Reuse the parent rules via same-file YAML anchors (GitLab flattens nested `rules` lists, whereas
+# nested `!reference` inside `rules` is unsupported when the target rules also use `!reference`).
 .push-release-tarball-linux-fips-definition:
   extends: .push-release-tarball-linux-definition
   rules:
-    - if: !reference [.on_mq_branch, rules, if]
-      when: never
     - if: !reference [.on_development_push, rules, if]
       when: never
-    - if: !reference [.on_official_release, rules, if]
-      when: manual
-      variables:
-        TARGET_BUCKET_PATH: "s3://binaries-ddbuild-io-prod/saluki/"
-    - when: manual
-      allow_failure: true
-      variables:
-        TARGET_BUCKET_PATH: "s3://binaries-ddbuild-io-prod/saluki/dev/"
+    - *push-release-tarball-linux-rules
 
 # Publish our standalone ADP images and tarballs.
 publish-standalone-adp-image-linux:
@@ -179,14 +172,9 @@ publish-standalone-adp-image-linux:
 publish-standalone-adp-image-linux-fips:
   extends: [.publish-image-linux-definition, .release-gating-linux]
   rules:
-    - if: !reference [.on_mq_branch, rules, if]
-      when: never
     - if: !reference [.on_development_push, rules, if]
       when: never
-    - if: !reference [.on_official_release, rules, if]
-      when: manual
-    - when: manual
-      allow_failure: true
+    - *publish-image-linux-rules
   variables:
     IMAGE_TAG: ${ADP_FULL_IMAGE_TAG_FIPS}
 
@@ -200,14 +188,9 @@ push-standalone-adp-image-linux:
 push-standalone-adp-image-linux-fips:
   extends: .push-image-linux-definition
   rules:
-    - if: !reference [.on_mq_branch, rules, if]
-      when: never
     - if: !reference [.on_development_push, rules, if]
       when: never
-    - if: !reference [.on_official_release, rules, if]
-      when: on_success
-    - when: on_success
-      allow_failure: true
+    - *push-image-linux-rules
   needs:
     - publish-standalone-adp-image-linux-fips
   variables:
