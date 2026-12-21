@@ -68,7 +68,7 @@ use saluki_io::net::ConnectionAddress;
 use stringtheory::MetaString;
 use tokio::select;
 use tokio::sync::{mpsc, Semaphore};
-use tokio::time::{sleep, sleep_until, Instant};
+use tokio::time::{sleep, sleep_until, timeout_at, Instant};
 use tracing::debug;
 
 use super::container_tags::ContainerTagsHasher;
@@ -710,9 +710,7 @@ async fn read_body(
             }
         }
     };
-    tokio::time::timeout_at(deadline, read)
-        .await
-        .unwrap_or(Err(BodyError::Timeout))
+    timeout_at(deadline, read).await.unwrap_or(Err(BodyError::Timeout))
 }
 
 /// Reads and discards the rest of `body`, unless it is known to have more than [`DRAIN_BUDGET`] bytes left.
@@ -735,7 +733,7 @@ async fn drain_body(body: &mut Body, deadline: Instant) {
             }
         }
     };
-    let _ = tokio::time::timeout_at(deadline, drain).await;
+    let _ = timeout_at(deadline, drain).await;
 }
 
 /// Answers with an error, as the trace-agent does.
