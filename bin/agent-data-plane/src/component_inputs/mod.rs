@@ -27,8 +27,8 @@ pub(crate) use self::dogstatsd::{
 };
 pub(crate) use self::logs::{logs_processing_rules, logs_tag_filters};
 pub(crate) use self::otlp::{
-    otlp_context_settings, otlp_debug_verbosity, otlp_logs_settings, otlp_metrics_settings, otlp_proxy_destinations,
-    otlp_receiver, otlp_traces_settings,
+    otlp_context_settings, otlp_debug_verbosity, otlp_logs_batch_settings, otlp_logs_settings, otlp_metrics_settings,
+    otlp_proxy_destinations, otlp_receiver, otlp_traces_settings,
 };
 pub(crate) use self::static_tags::{resolve_static_tags, EcsEnvironment};
 pub(crate) use self::traces::{

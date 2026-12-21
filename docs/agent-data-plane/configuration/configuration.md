@@ -98,9 +98,6 @@ tracking.
 | `observability_pipelines_worker.logs.dual_ship_reliable`        | Make the OPW dual-ship endpoint reliable          | [#2973] |
 | `observability_pipelines_worker.logs.enabled`                   | Route logs to Observability Pipelines Worker      | [#2973] |
 | `observability_pipelines_worker.logs.url`                       | Observability Pipelines Worker URL                | [#2973] |
-| `otlp_config.logs.batch.flush_timeout`                          | OTLP logs exporter batch flush timeout            | [#2973] |
-| `otlp_config.logs.batch.max_size`                               | OTLP logs exporter batch max size                 | [#2973] |
-| `otlp_config.logs.batch.min_size`                               | OTLP logs exporter batch min size                 | [#2973] |
 | `use_v3_api.distributions.enabled`                              | Send sketches using the V3 API                    | [#3091] |
 | `use_v3_api.distributions.endpoints`                            | Per-endpoint V3 sketches mode                     | [#3091] |
 | `vector.logs.dual_ship`                                         | Also send logs to OPW, keep Datadog primary       | [#2973] |
@@ -668,6 +665,7 @@ default values.
 | `multi_region_failover.enabled`                                 | Enable multi-region failover mode                |
 | `multi_region_failover.failover_apm`                            | Enable APM forwarding to failover region         |
 | `otlp_config.debug.verbosity`                                   | Verbosity of OTLP debug logging                  |
+| `otlp_config.logs.batch.flush_timeout`                          | OTLP logs exporter batch flush timeout           |
 | `otlp_config.receiver.protocols.grpc.tls.ca_file`               | gRPC TLS CA file path                            |
 | `otlp_config.receiver.protocols.http.tls.ca_file`               | HTTP TLS CA file path                            |
 | `secret_backend_command`                                        | Path to the Agent secret-fetch executable        |
@@ -1298,6 +1296,21 @@ doesn't read the section's other settings, such as log sampling.
 ADP doesn't honor this key for an OTLP signal that it proxies to the core Agent, because it doesn't decode that
 signal. Issue #3281 tracks this.
 
+### `otlp_config.logs.batch.flush_timeout`
+
+In the core Agent's OTLP logs path: passed as `sending_queue.batch.flush_timeout` of the logsagent
+exporter: time after which a partial batch is flushed. The timer of a batch starts when the batch
+starts.
+
+ADP batches OTLP logs before translation the same way. Like the Agent, ADP starts no OTLP receiver
+while `otlp_config.logs.enabled` is `true` and this key isn't a duration greater than zero, so OTLP
+metrics and traces stop too.
+
+Support is partial because of a bare integer, such as `5`. ADP reads it as nanoseconds wherever it's
+set. The Agent reads it as nanoseconds in `datadog.yaml`, but rejects it in an environment variable.
+
+In proxy mode, the core Agent batches the logs, and ADP only checks the value.
+
 ### `otlp_config.receiver.protocols.grpc.tls.ca_file`
 
 ADP doesn't start OTLP ingest when this key is set, matching the Agent.
@@ -1763,6 +1776,8 @@ The following settings work in ADP with the same behavior as the core agent.
 | `observability_pipelines_worker.traces.url`                                                | OPW traces intake URL                              |
 | `origin_detection_unified`                                                                 | Unified origin detection mode                      |
 | `otelcollector.gateway.mode`                                                               | Tag trace payloads as sent by an OTel gateway      |
+| `otlp_config.logs.batch.max_size`                                                          | OTLP logs exporter batch max size                  |
+| `otlp_config.logs.batch.min_size`                                                          | OTLP logs exporter batch min size                  |
 | `otlp_config.logs.enabled`                                                                 | Enable OTLP logs ingestion                         |
 | `otlp_config.logs.infra_attributes.tags_as_ddtags`                                         | Write infra tags as `ddtags` on OTLP logs          |
 | `otlp_config.metrics.delta_ttl`                                                            | TTL (seconds) for cached delta-conversion points   |
@@ -2213,6 +2228,29 @@ Whitespace in a tag key is normalized like any other character, so `"env "` beco
 and no longer matches `env`. Tags that are kept are sent unchanged. See
 `SPEC.md` in the `datadog-agent-tag-normalization` crate (`lib/datadog-agent/tag-normalization/`)
 for the rules.
+
+### `otlp_config.logs.batch.max_size`
+
+In the core Agent's OTLP logs path: passed as `sending_queue.batch.max_size` of the logsagent
+exporter (0 means unlimited). A request with more log records than fit in a batch is split across
+batches.
+
+ADP batches OTLP logs before translation the same way. Like the Agent, ADP starts no OTLP receiver
+while `otlp_config.logs.enabled` is `true` and this key is negative, or is greater than zero but less
+than `otlp_config.logs.batch.min_size`, so OTLP metrics and traces stop too.
+
+In proxy mode, the core Agent batches the logs, and ADP only checks the value.
+
+### `otlp_config.logs.batch.min_size`
+
+In the core Agent's OTLP logs path: passed as `sending_queue.batch.min_size` of the logsagent
+exporter: minimum number of log records that triggers a flush.
+
+ADP batches OTLP logs before translation the same way. Like the Agent, ADP starts no OTLP receiver
+while `otlp_config.logs.enabled` is `true` and this key is negative, so OTLP metrics and traces stop
+too.
+
+In proxy mode, the core Agent batches the logs, and ADP only checks the value.
 
 ### `otlp_config.logs.enabled`
 

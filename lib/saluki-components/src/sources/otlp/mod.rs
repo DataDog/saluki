@@ -7,7 +7,6 @@ use axum::body::Bytes;
 use otlp_protos::opentelemetry::proto::collector::logs::v1::ExportLogsServiceRequest;
 use otlp_protos::opentelemetry::proto::collector::metrics::v1::ExportMetricsServiceRequest;
 use otlp_protos::opentelemetry::proto::collector::trace::v1::ExportTraceServiceRequest;
-use otlp_protos::opentelemetry::proto::logs::v1::ResourceLogs as OtlpResourceLogs;
 use otlp_protos::opentelemetry::proto::trace::v1::ResourceSpans as OtlpResourceSpans;
 use prost::{DecodeError, Message};
 use saluki_common::collections::FastHashSet;
@@ -34,7 +33,7 @@ use stringtheory::MetaString;
 use tokio::pin;
 use tokio::select;
 use tokio::sync::mpsc;
-use tokio::time::{interval, MissedTickBehavior};
+use tokio::time::{interval, sleep_until, Instant, MissedTickBehavior};
 use tracing::{debug, error};
 
 use crate::common::otlp::{
@@ -56,7 +55,10 @@ use datadog_agent_apm::semantics::SemanticRegistryProvider;
 
 use self::debug_output::OtlpDebugOutput;
 pub use self::debug_output::OtlpDebugVerbosity;
+pub use self::logs::batcher::OtlpLogsBatchSettings;
+use self::logs::batcher::{LogsBatch, LogsBatcher};
 use self::logs::render::{CONTENT_BUFFER_RETENTION_LIMIT_BYTES, CONTENT_FIELDS_RETENTION_LIMIT_BYTES};
+use self::logs::sending_queue::{LogsSendingQueue, QueuedLogs, LOGS_SENDING_QUEUE_MAX_REQUESTS};
 pub use self::logs::translator::OtlpLogsSettings;
 use self::logs::translator::OtlpLogsTranslator;
 pub use self::metrics::config::{
@@ -115,6 +117,11 @@ pub struct OtlpConfiguration {
 
     /// Logs translation settings.
     pub logs: OtlpLogsSettings,
+
+    /// Settings of the batcher that groups OTLP logs before translation.
+    ///
+    /// Required when logs are internal.
+    pub logs_batch: Option<OtlpLogsBatchSettings>,
 
     /// Trace translation settings.
     pub traces: OtlpTracesSettings,
@@ -232,8 +239,17 @@ impl SourceBuilder for OtlpConfiguration {
         } else {
             None
         };
-        let logs_translator =
-            (self.routes.logs == OtlpRoute::Internal).then(|| self.logs_translator(origin_tag_resolver.clone()));
+        let logs_converter = if self.routes.logs == OtlpRoute::Internal {
+            let logs_batch = self.logs_batch.clone().ok_or_else(|| {
+                generic_error!("OTLP logs are internal, but the OTLP source has no logs batch settings.")
+            })?;
+            Some((
+                self.logs_translator(origin_tag_resolver.clone()),
+                LogsBatcher::new(logs_batch),
+            ))
+        } else {
+            None
+        };
         let traces_translator =
             (self.routes.traces == OtlpRoute::Internal).then(|| self.traces_translator(origin_tag_resolver.clone()));
 
@@ -254,7 +270,7 @@ impl SourceBuilder for OtlpConfiguration {
             grpc_http2_config,
             http_max_request_body_size,
             metrics_translator,
-            logs_translator,
+            logs_converter,
             traces_translator,
             cors,
             http_tls_config,
@@ -273,6 +289,15 @@ impl MemoryBounds for OtlpConfiguration {
             .with_single_value::<SourceHandler>("source handler")
             .with_fixed_amount("logs render buffer", CONTENT_BUFFER_RETENTION_LIMIT_BYTES)
             .with_fixed_amount("logs render field list", CONTENT_FIELDS_RETENTION_LIMIT_BYTES);
+
+        // The logs sending queue holds the decoded requests until the logs converter dispatches their logs. Only an
+        // internal logs route fills it. As in the Core Agent, the queue counts requests and not bytes, so the bounds
+        // hold its slots but not the contents of the requests. Issue #4071 tracks a byte limit.
+        if self.routes.logs == OtlpRoute::Internal {
+            builder
+                .firm()
+                .with_array::<QueuedLogs>("logs sending queue slots", LOGS_SENDING_QUEUE_MAX_REQUESTS);
+        }
     }
 }
 
@@ -286,7 +311,7 @@ pub struct Otlp {
     http_max_request_body_size: u64,
     // A translator exists only while its signal's route is internal.
     metrics_translator: Option<OtlpMetricsTranslator>,
-    logs_translator: Option<OtlpLogsTranslator>,
+    logs_converter: Option<(OtlpLogsTranslator, LogsBatcher)>,
     traces_translator: Option<OtlpTracesTranslator>,
     cors: CorsConfiguration,
     http_tls_config: Option<OtlpTlsConfiguration>,
@@ -307,7 +332,7 @@ impl Source for Otlp {
             grpc_http2_config,
             http_max_request_body_size,
             metrics_translator,
-            logs_translator,
+            logs_converter,
             traces_translator,
             cors,
             http_tls_config,
@@ -325,11 +350,12 @@ impl Source for Otlp {
         // Create the internal channel for decoupling the servers from the converter.
         let (tx, rx) = mpsc::channel::<OtlpSignal>(SIGNAL_CHANNEL_CAPACITY);
 
-        // Logs get a channel and a converter of their own. See `run_logs_converter`.
-        let (logs_tx, logs_rx) = mpsc::channel::<OtlpResourceLogs>(SIGNAL_CHANNEL_CAPACITY);
+        // Logs get a sending queue and a converter of their own. See `run_logs_converter`. A full logs sending queue
+        // rejects new logs requests for a retry.
+        let (logs_queue, logs_rx) = LogsSendingQueue::new(LOGS_SENDING_QUEUE_MAX_REQUESTS);
 
         // Build our gRPC and HTTP servers and spawn them.
-        let handler = SourceHandler::new(tx, logs_tx, metrics.clone(), debug_output);
+        let handler = SourceHandler::new(tx, logs_queue, metrics.clone(), debug_output);
         let mut server_config =
             OtlpServerConfiguration::new(http_endpoint, grpc_endpoint, grpc_max_recv_msg_size_bytes)
                 .with_routes(routes)
@@ -382,11 +408,11 @@ impl Source for Otlp {
             .spawn();
 
             // Only an internal logs route has a logs translator.
-            if let Some(logs_translator) = logs_translator {
+            if let Some((logs_translator, logs_batcher)) = logs_converter {
                 let converter_context = context.clone();
                 runtime::worker(
                     "logs_converter",
-                    run_logs_converter(logs_rx, converter_context, logs_translator, metrics),
+                    run_logs_converter(logs_rx, converter_context, logs_translator, logs_batcher, metrics),
                 )
                 .on_runtime(context.topology_context().global_thread_pool().clone())
                 .with_shutdown_timeout(Duration::MAX)
@@ -415,7 +441,7 @@ impl Source for Otlp {
     }
 }
 
-/// The number of signals that the servers hand over to a converter, for one signal group.
+/// The number of metrics and traces signals that the servers hand over to the converter.
 const SIGNAL_CHANNEL_CAPACITY: usize = 1024;
 
 enum OtlpSignal {
@@ -430,19 +456,18 @@ enum OtlpSignal {
 /// Handler that decodes OTLP bytes and sends resources to the converter.
 struct SourceHandler {
     tx: mpsc::Sender<OtlpSignal>,
-    logs_tx: mpsc::Sender<OtlpResourceLogs>,
+    logs_queue: LogsSendingQueue,
     metrics: Metrics,
     debug_output: OtlpDebugOutput,
 }
 
 impl SourceHandler {
     fn new(
-        tx: mpsc::Sender<OtlpSignal>, logs_tx: mpsc::Sender<OtlpResourceLogs>, metrics: Metrics,
-        debug_output: OtlpDebugOutput,
+        tx: mpsc::Sender<OtlpSignal>, logs_queue: LogsSendingQueue, metrics: Metrics, debug_output: OtlpDebugOutput,
     ) -> Self {
         Self {
             tx,
-            logs_tx,
+            logs_queue,
             metrics,
             debug_output,
         }
@@ -512,12 +537,9 @@ impl OtlpHandler for SourceHandler {
         let request = self.decode_logs(body, encoding)?;
         self.debug_output.log_logs(&request);
 
-        for resource_logs in request.resource_logs {
-            self.logs_tx
-                .send(resource_logs)
-                .await
-                .map_err(|_| UnavailableError::ConverterClosed)?;
-        }
+        // The sending queue takes the whole request or none of it, so a client that retries a rejected request repeats
+        // no log.
+        self.logs_queue.try_send(request.resource_logs)?;
         Ok(())
     }
 
@@ -657,60 +679,75 @@ async fn run_converter(
     debug!("OTLP resource converter task stopped.");
 }
 
-/// Translates the logs resources that the servers accepted into log events.
+/// Translates the logs requests that the sending queue took into log events.
 ///
 /// Logs have a converter of their own, so that a logs output that stopped accepting events holds up only the logs
 /// converter, and the metrics and traces converter keeps translating what the servers hand over.
+///
+/// The converter groups the requests into batches, and translates and dispatches one batch at a time. A request keeps
+/// its place in the sending queue until the converter has dispatched its logs.
 async fn run_logs_converter(
-    mut receiver: mpsc::Receiver<OtlpResourceLogs>, source_context: SourceContext,
-    mut logs_translator: OtlpLogsTranslator, metrics: Metrics,
+    mut receiver: mpsc::Receiver<QueuedLogs>, source_context: SourceContext, mut logs_translator: OtlpLogsTranslator,
+    mut batcher: LogsBatcher, metrics: Metrics,
 ) {
     debug!("OTLP logs converter task started.");
 
-    // Set a buffer flush interval of 100ms, which will ensure we always flush buffered events at least every 100ms if
-    // we're otherwise idle and not receiving packets from the client.
-    let mut buffer_flush = interval(Duration::from_millis(100));
-    buffer_flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
-
-    let mut logs_dispatcher: Option<BufferedDispatcher<'_, EventsBuffer>> = None;
-
     loop {
+        let deadline = batcher.deadline();
         select! {
             maybe_logs = receiver.recv() => {
-                let Some(resource_logs) = maybe_logs else {
+                let Some(logs) = maybe_logs else {
                     debug!("Logs converter task's input closed.");
                     break;
                 };
 
-                for log in logs_translator.translate_logs(resource_logs, &metrics) {
-                    let dispatcher = logs_dispatcher.get_or_insert_with(|| {
-                        source_context
-                            .dispatcher()
-                            .buffered_named("logs")
-                            .expect("logs output should exist")
-                    });
-                    if let Err(e) = dispatcher.push(Event::Log(log)).await {
-                        error!(error = %e, "Failed to dispatch log event.");
-                    }
+                for batch in batcher.push(logs, Instant::now()) {
+                    dispatch_logs(batch, &source_context, &mut logs_translator, &metrics).await;
                 }
             },
-            _ = buffer_flush.tick() => {
-                if let Some(dispatcher) = logs_dispatcher.take() {
-                    if let Err(e) = dispatcher.flush().await {
-                        error!(error = %e, "Failed to flush log events.");
-                    }
+            _ = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
+                if let Some(batch) = batcher.flush_expired(Instant::now()) {
+                    dispatch_logs(batch, &source_context, &mut logs_translator, &metrics).await;
                 }
             },
         }
     }
 
-    if let Some(dispatcher) = logs_dispatcher.take() {
-        if let Err(e) = dispatcher.flush().await {
-            error!(error = %e, "Failed to flush log events.");
-        }
+    if let Some(batch) = batcher.flush() {
+        dispatch_logs(batch, &source_context, &mut logs_translator, &metrics).await;
     }
 
     debug!("OTLP logs converter task stopped.");
+}
+
+/// Translates a batch of logs, and dispatches the log events to the logs output.
+///
+/// Dropping the batch afterwards gives the places of its requests back to the sending queue.
+async fn dispatch_logs(
+    batch: LogsBatch, source_context: &SourceContext, logs_translator: &mut OtlpLogsTranslator, metrics: &Metrics,
+) {
+    let LogsBatch {
+        resource_logs,
+        admissions,
+        ..
+    } = batch;
+
+    let mut dispatcher = source_context
+        .dispatcher()
+        .buffered_named("logs")
+        .expect("logs output should exist");
+    for resource_logs in resource_logs {
+        for log in logs_translator.translate_logs(resource_logs, metrics) {
+            if let Err(e) = dispatcher.push(Event::Log(log)).await {
+                error!(error = %e, "Failed to dispatch log event.");
+            }
+        }
+    }
+    if let Err(e) = dispatcher.flush().await {
+        error!(error = %e, "Failed to flush log events.");
+    }
+
+    drop(admissions);
 }
 
 #[cfg(test)]
@@ -729,6 +766,7 @@ mod tests {
         span::Link, ResourceSpans, ScopeSpans as TraceScopeSpans, Span,
     };
     use prost::Message;
+    use saluki_core::accounting::{ComponentRegistry, MemoryBounds as _};
     use saluki_core::components::{
         sources::SourceBuilder as _, test_util::TestComponentDriver, BuildContext, ComponentContext,
     };
@@ -736,6 +774,7 @@ mod tests {
     use saluki_core::data_model::origin::OriginTagCardinality;
     use saluki_core::runtime::state::{DataspaceUpdate, IdentifierFilter};
     use saluki_core::runtime::NodeSnapshot;
+    use saluki_core::support::SubsystemIdentifier;
     use saluki_core::topology::DEFAULT_EVENTS_BUFFER_CAPACITY;
     use saluki_io::net::client::http::HttpProtocol;
     use saluki_io::net::BoundListenAddress;
@@ -744,8 +783,9 @@ mod tests {
 
     use super::{
         apply_static_metric_tags, parse_configured_metric_tags, CumulativeMonotonicMode, ExportLogsServiceRequest,
-        HistogramMode, InitialCumulativeMonotonicValue, OtlpConfiguration, OtlpContextSettings, OtlpDebugVerbosity,
-        OtlpMetricsSettings, SummaryMode,
+        HistogramMode, InitialCumulativeMonotonicValue, LogsSendingQueue, OtlpConfiguration, OtlpContextSettings,
+        OtlpDebugVerbosity, OtlpLogsBatchSettings, OtlpMetricsSettings, QueuedLogs, SummaryMode,
+        LOGS_SENDING_QUEUE_MAX_REQUESTS,
     };
     use crate::common::datadog::test_util::init_crypto_provider;
     use crate::common::otlp::bad_request::BadRequestError;
@@ -754,7 +794,7 @@ mod tests {
     use crate::common::otlp::origin::OtlpOriginTagResolver;
     use crate::common::otlp::proxy::OtlpProxyDestinations;
     use crate::common::otlp::receiver::receiver;
-    use crate::common::otlp::test_util::TestClient;
+    use crate::common::otlp::test_util::{TestClient, TestServers};
     use crate::common::otlp::traces::translator::{
         custom_status_code_registry, traces_settings, translate_custom_status_code,
     };
@@ -762,19 +802,29 @@ mod tests {
     use crate::common::otlp::{build_metrics, Metrics, OtlpHandler, OtlpRoute, OtlpRoutes};
     use crate::common::proxy::Destination;
 
-    /// Builds a source handler with its own signal channels, and returns the receivers of those channels.
+    /// Builds a source handler with its own signal channel and logs sending queue, each holding `capacity` requests,
+    /// and returns the receivers of both.
     #[allow(clippy::type_complexity)]
     fn handler(
         capacity: usize, metrics: Metrics,
     ) -> (
         super::SourceHandler,
         tokio::sync::mpsc::Receiver<super::OtlpSignal>,
-        tokio::sync::mpsc::Receiver<super::OtlpResourceLogs>,
+        tokio::sync::mpsc::Receiver<QueuedLogs>,
     ) {
         let (tx, rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(capacity);
-        let (logs_tx, logs_rx) = tokio::sync::mpsc::channel::<super::OtlpResourceLogs>(capacity);
-        let handler = super::SourceHandler::new(tx, logs_tx, metrics, super::OtlpDebugOutput::default());
+        let (logs_queue, logs_rx) = LogsSendingQueue::new(capacity);
+        let handler = super::SourceHandler::new(tx, logs_queue, metrics, super::OtlpDebugOutput::default());
         (handler, rx, logs_rx)
+    }
+
+    /// Returns logs batch settings carrying the configuration defaults.
+    fn logs_batch_settings() -> OtlpLogsBatchSettings {
+        OtlpLogsBatchSettings {
+            min_size: 8192,
+            max_size: None,
+            flush_timeout: Duration::from_millis(200),
+        }
     }
 
     /// Returns metrics settings carrying the configuration defaults.
@@ -803,6 +853,7 @@ mod tests {
             proxy_destinations: None,
             metrics: metrics_settings(),
             logs: super::OtlpLogsSettings::default(),
+            logs_batch: Some(logs_batch_settings()),
             traces: traces_settings(),
             contexts: OtlpContextSettings {
                 allow_context_heap_allocs: true,
@@ -1419,8 +1470,11 @@ mod tests {
             .await
             .expect("the body should be accepted");
 
-        let Ok(resource_logs) = logs_rx.try_recv() else {
+        let Ok(queued) = logs_rx.try_recv() else {
             panic!("the resource logs should reach the logs converter");
+        };
+        let [resource_logs] = &queued.resource_logs[..] else {
+            panic!("expected one resource logs, got {queued:?}");
         };
         assert!(
             rx.try_recv().is_err(),
@@ -1480,8 +1534,11 @@ mod tests {
             .handle_logs(bytes::Bytes::from_static(logs_body.as_bytes()), Encoding::Json)
             .await
             .expect("the logs request should be accepted");
-        let Ok(resource_logs) = logs_rx.try_recv() else {
+        let Ok(queued) = logs_rx.try_recv() else {
             panic!("the logs request should reach the logs converter");
+        };
+        let [resource_logs] = &queued.resource_logs[..] else {
+            panic!("expected one resource logs, got {queued:?}");
         };
         assert_eq!(resource_logs.scope_logs[0].log_records.len(), 1);
 
@@ -1753,6 +1810,215 @@ mod tests {
         drop(logs);
         control.signal_shutdown();
         control.wait().await.expect("source should stop cleanly");
+    }
+
+    /// Returns a logs export request with one resource logs per entry of `records`, each with that many records.
+    fn logs_request(records: &[usize]) -> ExportLogsServiceRequest {
+        ExportLogsServiceRequest {
+            resource_logs: records
+                .iter()
+                .map(|&records| ResourceLogs {
+                    scope_logs: vec![ScopeLogs {
+                        log_records: vec![LogRecord::default(); records],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+                .collect(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_full_logs_sending_queue_answers_http_503_and_grpc_unavailable() {
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+        // A queue of one request, which stays full until the test reads the receiver and drops the request.
+        let (handler, _rx, mut logs_rx) = handler(1, metrics);
+        let servers = TestServers::start("logs-sending-queue-full", TestServers::configuration(), handler).await;
+
+        let mut http = TestClient::new(HttpProtocol::Http1);
+        let http_url = format!("http://127.0.0.1:{}/v1/logs", servers.http_port);
+        let body = logs_request(&[1]).encode_to_vec();
+        let mut post = async || {
+            http.send(
+                "POST",
+                &http_url,
+                &[("content-type", "application/x-protobuf")],
+                body.clone(),
+            )
+            .await
+            .expect("HTTP server should answer")
+            .status
+        };
+        let channel = tonic::transport::Endpoint::from_shared(format!("http://127.0.0.1:{}", servers.grpc_port))
+            .expect("endpoint should parse")
+            .connect()
+            .await
+            .expect("should connect to the gRPC server");
+        let mut grpc = LogsServiceClient::new(channel);
+
+        assert_eq!(post().await, http::StatusCode::OK, "the first request fills the queue");
+        assert_eq!(post().await, http::StatusCode::SERVICE_UNAVAILABLE);
+        let status = grpc.export(logs_request(&[1])).await.expect_err("the queue is full");
+        assert_eq!(status.code(), tonic::Code::Unavailable);
+        assert_eq!(status.message(), UnavailableError::LogsSendingQueueFull.to_string());
+
+        // Once the converter is done with the queued request, the queue takes the next one.
+        drop(logs_rx.try_recv().expect("the first request should be queued"));
+        assert!(
+            logs_rx.try_recv().is_err(),
+            "the rejected requests should not be queued"
+        );
+        grpc.export(logs_request(&[1])).await.expect("the queue has room again");
+        assert_eq!(post().await, http::StatusCode::SERVICE_UNAVAILABLE);
+
+        servers.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_logs_request_with_many_resources_is_queued_whole_or_not_at_all() {
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+        let (tx, _rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(1);
+        // A queue of one request.
+        let (logs_queue, mut logs_rx) = LogsSendingQueue::new(1);
+        let handler = super::SourceHandler::new(tx, logs_queue, metrics, super::OtlpDebugOutput::default());
+        let send = |request: ExportLogsServiceRequest| {
+            handler.handle_logs(bytes::Bytes::from(request.encode_to_vec()), Encoding::Protobuf)
+        };
+
+        send(logs_request(&[1])).await.expect("an empty queue takes a request");
+
+        // The full queue takes no resource of the request.
+        let error = send(logs_request(&[2, 1, 3])).await.expect_err("the queue is full");
+        assert!(
+            matches!(
+                error.downcast_ref::<UnavailableError>(),
+                Some(UnavailableError::LogsSendingQueueFull)
+            ),
+            "{error:#}"
+        );
+        let first = logs_rx.try_recv().expect("the first request should be queued");
+        assert!(
+            logs_rx.try_recv().is_err(),
+            "no part of the rejected request should be queued"
+        );
+
+        // A retry, once the queue is empty, queues every resource of the request in one place.
+        drop(first);
+        send(logs_request(&[2, 1, 3]))
+            .await
+            .expect("the empty queue takes the retry");
+        let retry = logs_rx.try_recv().expect("the retry should be queued");
+        assert_eq!(retry.resource_logs.len(), 3);
+        assert_eq!(retry.records, 6);
+        assert!(logs_rx.try_recv().is_err(), "the retry should take one place");
+    }
+
+    /// Runs the source with `logs_batch`, sends one HTTP logs request per entry of `requests`, each with that many
+    /// records, and returns the number of logs in each of the first `buffers` event buffers of the logs output.
+    async fn logs_buffers_with_batch(
+        logs_batch: OtlpLogsBatchSettings, requests: &[usize], buffers: usize,
+    ) -> Vec<usize> {
+        let mut config = source_configuration();
+        config.receiver.http.endpoint = "127.0.0.1:0".to_string();
+        config.logs_batch = Some(logs_batch);
+
+        let (mut control, mut outputs) = TestComponentDriver::options()
+            .source(config)
+            .await
+            .expect("source should build");
+        let mut logs = outputs.take_named_output("logs");
+        let mut bound = control
+            .supervisor()
+            .dataspace()
+            .subscribe::<BoundListenAddress>(IdentifierFilter::exact("http-server-otlp-http"));
+        let address = match bound.recv().await {
+            Some(DataspaceUpdate::Asserted(_, BoundListenAddress::Tcp(address))) => address,
+            update => panic!("expected the HTTP server to bind, got {update:?}"),
+        };
+
+        let mut client = TestClient::new(HttpProtocol::Http1);
+        for &records in requests {
+            let response = client
+                .send(
+                    "POST",
+                    &format!("http://{address}/v1/logs"),
+                    &[("content-type", "application/x-protobuf")],
+                    logs_request(&[records]).encode_to_vec(),
+                )
+                .await
+                .expect("HTTP server should answer the logs request");
+            assert_eq!(response.status, http::StatusCode::OK);
+        }
+
+        let mut sizes = Vec::new();
+        for _ in 0..buffers {
+            let events = logs.next().await.expect("the logs output should stay open");
+            sizes.push(events.into_iter().count());
+        }
+
+        control.signal_shutdown();
+        let (result, _) = tokio::join!(control.wait(), logs.collect_events());
+        result.expect("source should stop cleanly");
+        sizes
+    }
+
+    #[tokio::test]
+    async fn logs_are_dispatched_once_a_batch_holds_min_size_records() {
+        // A flush timeout that doesn't pass during the test, so only `min_size` can make a batch ready. The first
+        // request is too small for a batch, and the second one completes it.
+        let logs_batch = OtlpLogsBatchSettings {
+            min_size: 3,
+            max_size: None,
+            flush_timeout: Duration::from_secs(3600),
+        };
+        assert_eq!(logs_buffers_with_batch(logs_batch, &[2, 2], 1).await, [4]);
+    }
+
+    #[tokio::test]
+    async fn max_size_splits_logs_across_batches() {
+        let logs_batch = OtlpLogsBatchSettings {
+            min_size: 1,
+            max_size: NonZeroUsize::new(2),
+            flush_timeout: Duration::from_secs(3600),
+        };
+        assert_eq!(logs_buffers_with_batch(logs_batch, &[5], 3).await, [2, 2, 1]);
+    }
+
+    #[tokio::test]
+    async fn logs_smaller_than_min_size_are_dispatched_after_the_flush_timeout() {
+        let logs_batch = OtlpLogsBatchSettings {
+            min_size: 1000,
+            max_size: None,
+            flush_timeout: Duration::from_millis(50),
+        };
+        assert_eq!(logs_buffers_with_batch(logs_batch, &[1], 1).await, [1]);
+    }
+
+    fn memory_bounds(routes: OtlpRoutes) -> (usize, usize) {
+        let mut config = source_configuration();
+        config.routes = routes;
+        let registry = ComponentRegistry::default();
+        config.specify_bounds(&mut registry.bounds_builder(&SubsystemIdentifier::from_dotted("test")));
+        let bounds = registry.as_bounds();
+        (bounds.total_minimum_required_bytes(), bounds.total_firm_limit_bytes())
+    }
+
+    #[test]
+    fn the_firm_memory_bound_holds_a_full_logs_sending_queue() {
+        let queue_bytes = LOGS_SENDING_QUEUE_MAX_REQUESTS * std::mem::size_of::<QueuedLogs>();
+
+        let (minimum, firm) = memory_bounds(OtlpRoutes::ALL_INTERNAL);
+        assert_eq!(firm - minimum, queue_bytes);
+
+        // Only internal logs fill the queue.
+        for logs in [OtlpRoute::Proxied, OtlpRoute::Disabled] {
+            let (minimum_without_logs, firm_without_logs) = memory_bounds(OtlpRoutes {
+                logs,
+                ..OtlpRoutes::ALL_INTERNAL
+            });
+            assert_eq!(minimum_without_logs, minimum, "{logs:?}");
+            assert_eq!(firm_without_logs, minimum, "{logs:?}");
+        }
     }
 
     #[tokio::test]
@@ -2097,6 +2363,27 @@ mod tests {
             format!("{error:#}").contains("Failed to validate OTLP metrics translator configuration"),
             "unexpected error: {error:#}"
         );
+    }
+
+    #[tokio::test]
+    async fn internal_logs_need_logs_batch_settings() {
+        let mut config = source_configuration();
+        config.receiver.http.endpoint = "127.0.0.1:0".to_string();
+        config.logs_batch = None;
+
+        match config.build(BuildContext::test_source("otlp_logs_batch")).await {
+            Ok(_) => panic!("build should fail without logs batch settings"),
+            Err(e) => assert_eq!(
+                e.to_string(),
+                "OTLP logs are internal, but the OTLP source has no logs batch settings."
+            ),
+        }
+
+        // Logs that aren't internal aren't batched.
+        config.routes.logs = OtlpRoute::Disabled;
+        if let Err(e) = config.build(BuildContext::test_source("otlp_logs_batch")).await {
+            panic!("build should succeed without internal logs: {e}");
+        }
     }
 
     #[tokio::test]
