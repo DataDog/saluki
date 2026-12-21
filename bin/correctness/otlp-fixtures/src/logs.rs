@@ -1224,8 +1224,7 @@ fn encode_with_invalid_utf8(build: impl Fn(&dyn Fn(InvalidUtf8) -> String) -> Ex
 /// Outside the `invalid-utf8-divergent-*` records, every sequence is a single byte. The Agent and ADP each replace it
 /// with one U+FFFD, so the intakes hold the same logs. The divergent records differ on purpose (`gap/invalid-utf8`).
 /// ADP replaces a truncated multi-byte character with one U+FFFD, as `String::from_utf8_lossy` does, and the Agent
-/// with one for each byte. The Agent also writes a map body into the message with `\ufffd` escapes, where ADP writes
-/// U+FFFD.
+/// with one for each byte. The map body checks that its JSON message holds U+FFFD in the value.
 fn invalid_utf8_resources(bad: &dyn Fn(InvalidUtf8) -> String) -> Vec<ResourceLogs> {
     use InvalidUtf8::*;
 
@@ -1297,9 +1296,10 @@ fn invalid_utf8_resources(bad: &dyn Fn(InvalidUtf8) -> String) -> Vec<ResourceLo
             "divergent-attribute-truncated",
             vec![kv("attr", string(&bad(TruncatedThree)))],
         ),
+        // The JSON message for a map body holds the replacement character inside the value.
         LogRecord {
             body: Some(map(vec![kv("k", string(&format!("v{}", bad(Ff))))])),
-            ..record(17, "divergent-map-body", vec![])
+            ..record(17, "map-body", vec![])
         },
     ];
 
