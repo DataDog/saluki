@@ -717,8 +717,9 @@ impl OtlpTracesTranslator {
                     v1_payload.observe(&dd_span);
                 }
 
-                // Malformed self-parented spans (parent == span == trace ID) get their parent
-                // cleared so root selection treats them as roots.
+                // Mirrors `normalize` (`pkg/trace/agent/normalizer.go`), which the Agent applies to OTLP spans. A span
+                // becomes a root when its parent ID equals its span ID and the low 64 bits of its trace ID. A span
+                // that is only its own parent stays a child.
                 let mut dd_span =
                     if dd_span.parent_id() == entry.trace_id_low && dd_span.parent_id() == dd_span.span_id() {
                         dd_span.with_parent_id(0)
@@ -3401,27 +3402,63 @@ mod tests {
         traces.iter().map(|t| t.spans().len()).sum()
     }
 
+    /// Translates `spans` once on each receive path and returns the parent ID of each span by span ID.
+    fn parent_ids_on_both_receive_paths(spans: Vec<OtlpSpan>) -> Vec<(bool, Vec<(u64, u64)>)> {
+        [false, true]
+            .into_iter()
+            .map(|disable_receive_resource_spans_v2| {
+                let settings = OtlpTracesSettings {
+                    disable_receive_resource_spans_v2,
+                    ..translator_config()
+                };
+                let traces = translate_with_settings(settings, build_resource_spans(vec![], spans.clone()));
+                let parent_ids = traces
+                    .iter()
+                    .flat_map(Trace::spans)
+                    .map(|span| (span.span_id(), span.parent_id()))
+                    .collect();
+                (disable_receive_resource_spans_v2, parent_ids)
+            })
+            .collect()
+    }
+
+    /// A span whose parent, span, and trace IDs are all equal becomes a root. The Agent applies `normalize`
+    /// (`pkg/trace/agent/normalizer.go`) to OTLP spans, and it compares only the low 64 bits of the trace ID.
     #[test]
     fn translate_spans_repairs_self_parented_spans() {
-        // parent == span == trace ID gets the parent cleared so the malformed span becomes a
-        // root; other spans keep their parents.
-        let trace = trace_id16(0, 1);
-        let self_parented = span_with_parent(trace, [0, 0, 0, 0, 0, 0, 0, 1], [0, 0, 0, 0, 0, 0, 0, 1], vec![]);
-        let child = span_with_parent(trace, [0, 0, 0, 0, 0, 0, 0, 2], [0, 0, 0, 0, 0, 0, 0, 1], vec![]);
+        let spans = vec![
+            span_with_parent(trace_id16(0, 1), 1u64.to_be_bytes(), 1u64.to_be_bytes(), vec![]),
+            span_with_parent(trace_id16(0, 1), 2u64.to_be_bytes(), 1u64.to_be_bytes(), vec![]),
+            span_with_parent(trace_id16(9, 3), 3u64.to_be_bytes(), 3u64.to_be_bytes(), vec![]),
+        ];
+        for (disable_receive_resource_spans_v2, mut parent_ids) in parent_ids_on_both_receive_paths(spans) {
+            parent_ids.sort_unstable();
+            assert_eq!(
+                parent_ids,
+                [(1, 0), (2, 1), (3, 0)],
+                "receive v2 disabled: {disable_receive_resource_spans_v2}"
+            );
+        }
+    }
 
-        let rs = build_resource_spans(vec![], vec![self_parented, child]);
-        let traces = translate(rs);
-        assert_eq!(traces.len(), 1);
-
-        let spans = traces[0].spans();
-        let repaired = spans
-            .iter()
-            .find(|s| s.span_id() == 1)
-            .expect("self-parented span is present");
-        assert_eq!(repaired.parent_id(), 0, "the self-parented span's parent is cleared");
-
-        let child = spans.iter().find(|s| s.span_id() == 2).expect("child is present");
-        assert_eq!(child.parent_id(), 1, "the child's parent is untouched");
+    /// A span whose parent ID equals its span ID, but not the low 64 bits of its trace ID, keeps its parent ID. The
+    /// Agent applies `normalize` (`pkg/trace/agent/normalizer.go`) to OTLP spans, not `normalizeV1`, so the span stays
+    /// a child. Regression test for https://github.com/DataDog/saluki/issues/3414.
+    #[test]
+    fn translate_spans_keeps_a_span_that_is_only_its_own_parent() {
+        let spans = vec![span_with_parent(
+            trace_id16(0, 7),
+            1u64.to_be_bytes(),
+            1u64.to_be_bytes(),
+            vec![],
+        )];
+        for (disable_receive_resource_spans_v2, parent_ids) in parent_ids_on_both_receive_paths(spans) {
+            assert_eq!(
+                parent_ids,
+                [(1, 1)],
+                "receive v2 disabled: {disable_receive_resource_spans_v2}"
+            );
+        }
     }
 
     /// Translates the spans of one resource into its single trace. Each entry of `span_attributes` is one span.
