@@ -7,6 +7,15 @@ ARG DD_AGENT_IMAGE_AMD64=${DD_AGENT_IMAGE}
 ARG DD_AGENT_IMAGE_ARM64=${DD_AGENT_IMAGE}
 ARG ADP_IMAGE=saluki-images/agent-data-plane:testing-devel
 
+# Source stage: the complete set of repository inputs that this build can read.
+#
+# Every later stage reads only from `src` (never from the raw build context), so adding an input
+# without listing it here fails the build instead of silently missing the SMP content hash.
+FROM scratch AS src
+COPY docker/cont-init.d /docker/cont-init.d
+COPY docker/s6-services /docker/s6-services
+COPY docker/entrypoint.sh /docker/entrypoint.sh
+
 # Reference the ADP image so we can copy the relevant bits out of it.
 FROM ${ADP_IMAGE} AS adp
 
@@ -27,10 +36,10 @@ COPY --from=adp /opt/datadog/agent-data-plane /opt/datadog/agent-data-plane
 # s6-service overrides that source /run/{agent,adp}/env/ via s6-envdir so that
 # env vars written by cont-init.d scripts (e.g. resolved PANORAMIC_DYNAMIC_*
 # values) are visible to both the Core Agent and ADP processes.
-COPY docker/cont-init.d /etc/cont-init.d/
-COPY docker/s6-services /etc/services.d/
+COPY --from=src /docker/cont-init.d /etc/cont-init.d/
+COPY --from=src /docker/s6-services /etc/services.d/
 
-COPY --chmod=755 docker/entrypoint.sh /entrypoint.sh
+COPY --from=src --chmod=755 /docker/entrypoint.sh /entrypoint.sh
 
 # Remove default check configuration to ensure no checks end up running by default.
 RUN rm -rf /etc/datadog-agent/conf.d/*
