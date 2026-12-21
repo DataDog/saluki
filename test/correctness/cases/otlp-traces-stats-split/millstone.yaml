@@ -1,0 +1,30 @@
+seed: [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131]
+target: "{{ self.connections.comparison_target.url }}/opentelemetry.proto.collector.trace.v1.TraceService/Export"
+aggregation_bucket_width_secs: 10
+# Each payload is one trace of one span with a resource of its own, so each span makes a stats group of its own. A group
+# holds its resource, and these resources are long and random, so the stats of the corpus are well over the compressed
+# size limit of a request once they are encoded.
+volume: 3000
+corpus:
+  size: 3000
+  payload:
+    opentelemetry_traces:
+      error_rate: 0.0
+      services:
+        - name: probe-stats-split
+          operations:
+            - id: split
+              span_name: otlpprobe.tstat.split
+              attributes:
+                # Both sides take the operation name from this attribute. Without it, they name the span from its kind,
+                # `server.request`.
+                - key: operation.name
+                  value: otlpprobe.tstat.split
+                # Below the resource length that both sides truncate at, 5,000 bytes.
+                - key: resource.name
+                  value: {random_string: {length: 4000}}
+              # The generator needs a call graph. The call never happens, so each trace is the one span.
+              suboperations:
+                - {to: probe-stats-split/never, rate: 0.0}
+            - id: never
+              span_name: otlpprobe.tstat.split_never
