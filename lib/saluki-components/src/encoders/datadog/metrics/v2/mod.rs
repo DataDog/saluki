@@ -484,7 +484,7 @@ mod tests {
 
         let mut requests = request_builder.flush().await;
         assert_eq!(1, requests.len(), "every metric should be in one request");
-        let (_, _, _, request) = requests.remove(0).expect("request should be built");
+        let request = requests.remove(0).expect("request should be built").request;
         request.into_body().into_bytes().to_vec()
     }
 
