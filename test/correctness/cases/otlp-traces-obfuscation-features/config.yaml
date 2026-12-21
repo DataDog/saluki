@@ -141,9 +141,8 @@ procedure:
         # A stack trace, with `remove_stack_traces`.
         - {service: probe-feat-stack, name: feat.stack.trace, meta: {error.stack: "?"}}
 
-        # With `component2name`, the Agent names the span after its component, with the `-` of the name replaced.
-        - {side: baseline, service: probe-feat-component, name: probe_http_lib}
-        - {side: comparison, service: probe-feat-component, name: feat.component}
+        # With `component2name`, both sides name the span after its component, with the `-` of the name replaced.
+        - {service: probe-feat-component, name: probe_http_lib}
 
         # The Agent cuts the resource of the probe at the 5000 bytes of the default: its OTLP path does not read
         # the `big_resource` feature, which raises the cap only on its classic path. ADP cuts at 5000 too, so the two
@@ -190,13 +189,6 @@ procedure:
           kinds: [value]
           when: {service: [probe-feat-json]}
           reason: With `obfuscate_sql_values`, the Agent obfuscates the value of each listed key of a JSON query as SQL. ADP's JSON obfuscation runs no SQL transform, and writes `?`.
-        # The features of `apm_config.features` that ADP does not read.
-        - gap: gap/otlp-component-to-name
-          issue: 2427
-          paths: [span.name]
-          kinds: [value]
-          when: {service: [probe-feat-component]}
-          reason: With the `component2name` feature, the Agent names a span after its `component`. ADP does not read the feature, and keeps the operation name.
         # The percent-escape of a letter in a URL path.
         - gap: gap/otlp-http-url-percent-escape
           issue: 3580
