@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Validate and read `.datadog-agent-version.json`, the Datadog Agent that Saluki builds with and tests against.
 
-The file holds the Integration version: one Agent build's Linux, Windows, macOS and debug-package artifacts. On a
+The file holds the Integration version: one Agent build's Linux, Windows and macOS artifacts. On a
 release branch it also holds `target`, the Agent minor the ADP line supports, which must match the line's entry in
 `.datadog-agent-release-lines.jsonl`. This module only reads local files and Git objects. Discovery, which reads
 registries and hashes packages, is `update-agent-version/discover_agent_version.py`.
@@ -139,20 +139,6 @@ def macos_package_url(kind, version, arch):
     return f"https://s3.amazonaws.com/dd-agent/datadog-agent-{version}-1.{arch}.dmg"
 
 
-def debug_deb_url(kind, version, arch):
-    """Return the Agent debug-symbol package URL for an Agent version."""
-    if kind == "nightly":
-        deb_version = version.replace("+", ".").replace("-devel", "~devel")
-        host = "apt.datad0g.com"
-    elif kind == "rc":
-        deb_version = version.replace("-rc.", "~rc.")
-        host = "apt.datad0g.com"
-    else:
-        deb_version = version
-        host = "apt.datadoghq.com"
-    return f"https://{host}/pool/d/da/datadog-agent-dbg_{deb_version}-1_{arch}.deb"
-
-
 def image_repository(kind):
     """Return the image repository that publishes Agent builds of a kind."""
     return NIGHTLY_REPOSITORY if kind == "nightly" else RELEASE_REPOSITORY
@@ -199,7 +185,7 @@ def validate_integration(integration):
     """Return errors for the `integration` section."""
     keys = (
         "kind", "version", "git_revision", "pipeline_id", "built_at",
-        "linux", "windows", "macos", "antithesis_debug_debs",
+        "linux", "windows", "macos",
     )
     errors = check_keys(integration, "integration", keys)
     if errors:
@@ -265,18 +251,14 @@ def validate_integration(integration):
             windows_errors.append("integration.windows.os_version must be an ltsc2022 version, 10.0.20348.<build>")
     errors.extend(windows_errors)
 
-    for section, architectures, url_for in (
-        ("macos", MACOS_ARCHITECTURES, macos_package_url),
-        ("antithesis_debug_debs", LINUX_ARCHITECTURES, debug_deb_url),
-    ):
-        packages = integration[section]
-        section_errors = check_keys(packages, f"integration.{section}", architectures)
-        if not section_errors:
-            for arch in architectures:
-                section_errors.extend(
-                    check_package(packages[arch], f"integration.{section}.{arch}", url_for(kind, version, arch))
-                )
-        errors.extend(section_errors)
+    macos = integration["macos"]
+    macos_errors = check_keys(macos, "integration.macos", MACOS_ARCHITECTURES)
+    if not macos_errors:
+        for arch in MACOS_ARCHITECTURES:
+            macos_errors.extend(
+                check_package(macos[arch], f"integration.macos.{arch}", macos_package_url(kind, version, arch))
+            )
+    errors.extend(macos_errors)
 
     return errors
 

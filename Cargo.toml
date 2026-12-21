@@ -43,10 +43,6 @@ members = [
   "lib/saluki-metrics-macros",
   "lib/saluki-tls",
   "lib/stringtheory",
-  "test/antithesis/harness",
-  "test/antithesis/intake",
-  "test/antithesis/scenarios/differential",
-  "test/antithesis/scenarios/general",
   "test/architecture",
 ]
 resolver = "2"

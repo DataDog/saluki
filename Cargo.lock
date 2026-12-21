@@ -194,62 +194,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "antithesis-intake"
-version = "0.1.0"
-dependencies = [
- "antithesis_sdk",
- "anyhow",
- "async-compression",
- "axum",
- "clap",
- "datadog-protos",
- "harness",
- "headers",
- "http-body-util",
- "mime",
- "proptest",
- "protobuf",
- "rand 0.10.4",
- "saluki-common",
- "serde",
- "serde-saphyr",
- "serde_json",
- "tokio",
- "tower",
- "tower-http 0.7.1",
- "tracing",
- "tracing-subscriber",
- "zstd",
-]
-
-[[package]]
-name = "antithesis-scenario-differential"
-version = "0.1.0"
-dependencies = [
- "antithesis_sdk",
- "anyhow",
- "clap",
- "harness",
- "reqwest",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "antithesis-scenario-general"
-version = "0.1.0"
-dependencies = [
- "antithesis_sdk",
- "anyhow",
- "clap",
- "harness",
- "reqwest",
- "rustls",
- "ryu",
- "serde_json",
-]
-
-[[package]]
 name = "antithesis_sdk"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -260,7 +204,6 @@ dependencies = [
  "linkme",
  "once_cell",
  "rand 0.8.6",
- "rand_core 0.10.1",
  "rustc_version_runtime",
  "serde",
  "serde_json",
@@ -491,7 +434,6 @@ checksum = "31b698c5f9a010f6573133b09e0de5408834d0c82f8d7475a89fc1867a71cd90"
 dependencies = [
  "axum-core",
  "bytes",
- "form_urlencoded",
  "futures-util",
  "http",
  "http-body",
@@ -507,7 +449,6 @@ dependencies = [
  "serde_core",
  "serde_json",
  "serde_path_to_error",
- "serde_urlencoded",
  "sync_wrapper",
  "tokio",
  "tower",
@@ -3092,26 +3033,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness"
-version = "0.1.0"
-dependencies = [
- "antithesis_sdk",
- "anyhow",
- "clap",
- "itoa",
- "libc",
- "num-traits",
- "proptest",
- "rand 0.10.4",
- "reqwest",
- "ryu",
- "serde",
- "serde-saphyr",
- "serde_json",
- "simdutf8",
-]
-
-[[package]]
 name = "hash32"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5398,9 +5319,7 @@ checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
  "base64 0.23.1",
  "bytes",
- "futures-channel",
  "futures-core",
- "futures-util",
  "http",
  "http-body",
  "http-body-util",

@@ -28,16 +28,6 @@
         "url": "https://s3.amazonaws.com/dd-agent-macostesting/beta/datadog-agent-7.87.0-rc.5-1.x86_64.dmg",
         "sha256": "a9a666c536723bc5dcb0ccc54b8c9eefefb4faed13ff44606eb15d193c9e4dd5"
       }
-    },
-    "antithesis_debug_debs": {
-      "amd64": {
-        "url": "https://apt.datad0g.com/pool/d/da/datadog-agent-dbg_7.87.0~rc.5-1_amd64.deb",
-        "sha256": "491b68d8405e75e30ff592f1905e8d1dea19f19a9e599fd54d5de65860fc2661"
-      },
-      "arm64": {
-        "url": "https://apt.datad0g.com/pool/d/da/datadog-agent-dbg_7.87.0~rc.5-1_arm64.deb",
-        "sha256": "cda93bd092c25d929f1f823e91398bec2b226f6a2c096083c9b23c5bfed9d657"
-      }
     }
   }
 }

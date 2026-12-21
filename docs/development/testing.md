@@ -11,8 +11,7 @@ The Saluki testing strategy consists of four main pillars:
 3. Integration Tests (panoramic)
 4. Performance Tests (SMP)
 
-Alongside these, we use fuzzing, Loom and Miri for concurrency and memory-model correctness, and Antithesis for
-fault-injected equivalence testing.
+Alongside these, we use fuzzing, and Loom and Miri for concurrency and memory-model correctness.
 
 ## Unit tests
 
@@ -328,16 +327,6 @@ normal test runs. Run it with `make test-loom`. **Miri** runs tests under an int
 behavior—data races, use-after-free, invalid memory access—that a normal test run wouldn't detect. Run it with `make
 test-miri`.
 
-## Antithesis
-
-[Antithesis](https://antithesis.com/) runs ADP under deterministic simulation with injected faults. Our focus is on
-establishing that ADP and the Datadog Agent's DogStatsD behave equivalently: if ADP replaces the Agent's DogStatsD
-server, users shouldn't notice shifts in their telemetry. Better operational behavior is an acceptable deviation.
-
-This is separate from the panoramic correctness tests, which compare outputs for fixed workloads without fault
-injection. The harness and scenarios live under `test/antithesis/`, and `test/antithesis/AGENTS.md` describes how
-agents drive runs there.
-
 ## Directory index
 
 ```
@@ -360,7 +349,6 @@ bin/correctness/
 # actual test cases
 test/
 ├── correctness/           : correctness test configs
-├── antithesis/            : antithesis harness and scenarios
 ├── integration/           : integration test configs
 └── smp/                   : smp experiments
 ```

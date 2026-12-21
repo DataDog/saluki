@@ -123,10 +123,8 @@ def publish_linux(web, base, tag, version, revision, windows_child=None):
 
 def publish_packages(web, kind, version, skip=()):
     for arch in agent_version.MACOS_ARCHITECTURES:
-        web.package(agent_version.macos_package_url(kind, version, arch), f"dmg {arch} {version}".encode())
-    for arch in agent_version.LINUX_ARCHITECTURES:
-        if f"deb-{arch}" not in skip:
-            web.package(agent_version.debug_deb_url(kind, version, arch), f"deb {arch} {version}".encode())
+        if f"dmg-{arch}" not in skip:
+            web.package(agent_version.macos_package_url(kind, version, arch), f"dmg {arch} {version}".encode())
 
 
 class FakeClock:
@@ -183,8 +181,8 @@ class NightlyDiscoveryTest(DiscoveryTest):
         self.assertNotIn("target", version_file)
 
     def test_skips_a_nightly_whose_packages_are_not_published(self):
-        publish_nightly(self.web, skip=("linux", "deb-amd64"))
-        with self.assertRaisesRegex(subject.Skip, "_amd64.deb is not published"):
+        publish_nightly(self.web, skip=("linux", "dmg-arm64"))
+        with self.assertRaisesRegex(subject.Skip, r"\.arm64\.dmg is not published"):
             self.nightly()
 
     def test_fails_when_the_packages_exist_but_the_linux_image_does_not(self):
@@ -250,8 +248,8 @@ class NightlyDiscoveryTest(DiscoveryTest):
         self.assertEqual(version_file["integration"]["version"], VERSION)
 
     def test_skips_missing_packages(self):
-        publish_nightly(self.web, skip=("deb-arm64",))
-        with self.assertRaisesRegex(subject.Skip, "datadog-agent-dbg_.*_arm64.deb is not published"):
+        publish_nightly(self.web, skip=("dmg-x86_64",))
+        with self.assertRaisesRegex(subject.Skip, r"datadog-agent-.*\.x86_64\.dmg is not published"):
             self.nightly()
         self.assertFalse(any(method == "GET" and url.endswith(".dmg") for method, url in self.web.requests))
 
@@ -282,7 +280,7 @@ class NightlyDiscoveryTest(DiscoveryTest):
 
     def test_fails_when_downloads_keep_failing(self):
         publish_nightly(self.web)
-        url = agent_version.debug_deb_url("nightly", VERSION, "amd64")
+        url = agent_version.macos_package_url("nightly", VERSION, "x86_64")
         self.web.routes[("GET", url)] = [ConnectionResetError("reset")]
         with self.assertRaisesRegex(subject.DiscoveryError, "ConnectionResetError"):
             self.nightly()
@@ -435,7 +433,7 @@ class CommandTest(unittest.TestCase):
                 mode="nightly", merged_file=str(Path(directory) / "missing.json"), base_branch="main",
                 windows_digest=None, target=None, output_dir=output, budget_seconds=1,
             )
-            publish_nightly(web, skip=("linux", "deb-arm64"))
+            publish_nightly(web, skip=("linux", "dmg-arm64"))
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(subject.run(arguments, subject.Http(web.transport)), 0)
             self.assertEqual(sorted(path.name for path in output.iterdir()), ["summary.json"])
