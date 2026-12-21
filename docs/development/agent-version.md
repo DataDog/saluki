@@ -251,7 +251,8 @@ The scheduled pipeline with `AGENT_NIGHTLY` set keeps its floating images as an 
 - Linux uses `${NIGHTLY_AGENT_IMAGE:-datadog/agent-dev:master-py3-full}`.
 - Windows uses `${NIGHTLY_WINDOWS_AGENT_IMAGE:-datadog/agent-dev:main-py3-jmx-win-servercore-ltsc2022}`.
 - The Linux ADP build compiles with `DD_AGENT_VERSION=nightly`.
-- macOS uses the pinned DMGs. It reads each DMG from the archive if available, or from the URL in the pin.
+- macOS uses the pinned DMGs. If an archive fetch fails or takes more than four minutes, the job tries the URL in
+  the pin.
 - The pipeline skips full bundle validation and SMP benchmarks. SMP benchmarks use the pinned Agent in a separate
   pipeline.
 

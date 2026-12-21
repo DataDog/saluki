@@ -35,9 +35,15 @@ agent-macos-packages:
   timeout: 20m
   script:
     - |
+      # Leave time for both upstream downloads when the registry stalls. Zero disables the per-fetch timeout.
+      archive_timeout=0
+      if [ "${AGENT_NIGHTLY:-}" = "true" ]; then
+        archive_timeout=4m
+      fi
       for arch in arm64 x86_64; do
         dest="agent-packages/datadog-agent-${arch}.dmg"
-        if ! python3 ci/tooling/agent_archive.py fetch "macos/${arch}" "$dest"; then
+        if ! timeout --verbose --signal=INT --kill-after=10s "$archive_timeout" \
+            python3 ci/tooling/agent_archive.py fetch "macos/${arch}" "$dest"; then
           [ "${AGENT_NIGHTLY:-}" = "true" ] || exit 1
           python3 ci/tooling/agent_archive.py fetch "macos/${arch}" "$dest" --source pin || exit 1
         fi
@@ -45,4 +51,4 @@ agent-macos-packages:
   artifacts:
     expire_in: 1 day
     paths:
-      - agent-packages/
+      - agent-packages/*.dmg
