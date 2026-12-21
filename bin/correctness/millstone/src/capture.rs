@@ -98,7 +98,7 @@ struct InputManifest {
     target_kind: &'static str,
     send_delay_us: u64,
 
-    /// Number of payloads sent over each connection before millstone opened a new one, or `None` for one connection.
+    /// Number of payloads sent over each connection before millstone opens a new one, or `None` for one connection.
     reconnect_after_payloads: Option<usize>,
 
     /// Number of distinct payloads the corpus generated. Fewer than `records` means the corpus was cycled; more
