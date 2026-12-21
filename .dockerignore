@@ -8,7 +8,6 @@ node_modules/
 target/
 **/fuzz/target
 test/
-!test/antithesis/
 !test/architecture/
 .gitignore
 .gitlab-ci.yml

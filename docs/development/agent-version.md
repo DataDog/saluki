@@ -82,19 +82,10 @@ is missing. Use these Make targets, which pass the values for you:
 |---|---|
 | `make build-datadog-agent-image`, `make build-datadog-agent-image-release` | The Linux image, as the base of the bundled Agent and ADP image |
 | `make provision-macos-test-env` | The macOS DMG for the host architecture, installed into a sandbox under `/tmp` |
-| `make antithesis-build`, `make antithesis-build-differential` | The bundled image, and the `amd64` debug package for the Antithesis scenarios |
 
 The macOS install, `ci/tooling/install_macos_agent.py`, writes a marker with the version, URL, and checksum after a
 successful install. Later runs reuse the installation only when the marker matches the file and the Agent executable
 exists. The macOS integration test jobs in CI use the same Make target.
-
-To build an Antithesis scenario with Compose directly, export the debug package first:
-
-```shell
-export AGENT_DEBUG_DEB_URL=$(python3 ci/tooling/agent_version.py get integration.antithesis_debug_debs.amd64.url)
-export AGENT_DEBUG_DEB_SHA256=$(python3 ci/tooling/agent_version.py get integration.antithesis_debug_debs.amd64.sha256)
-docker compose -f test/antithesis/scenarios/general/docker-compose.yaml build
-```
 
 ## Updating the file
 

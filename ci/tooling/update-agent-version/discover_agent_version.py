@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Discover a complete Datadog Agent artifact set for `.datadog-agent-version.json`.
 
-`nightly` looks for an Agent `main` nightly whose Windows, Linux, macOS and debug-package artifacts all come from one
+`nightly` looks for an Agent `main` nightly whose Windows, Linux and macOS artifacts all come from one
 commit and one upstream pipeline. `release` looks for the newest complete RC or stable release within a release
 line's target minor. Both read public registries and package buckets, hash every package, and compare the result with
 the version file on the branch being updated.
@@ -355,9 +355,6 @@ def planned_packages(kind, version):
     return [
         ("macos", arch, agent_version.macos_package_url(kind, version, arch))
         for arch in agent_version.MACOS_ARCHITECTURES
-    ] + [
-        ("antithesis_debug_debs", arch, agent_version.debug_deb_url(kind, version, arch))
-        for arch in agent_version.LINUX_ARCHITECTURES
     ]
 
 
@@ -372,9 +369,9 @@ def check_packages_published(http, kind, version):
 
 
 def hash_packages(http, kind, version):
-    """Return the macOS and debug-package sections, after a HEAD check and a full download of each file."""
+    """Return the macOS section, after a HEAD check and a full download of each file."""
     check_packages_published(http, kind, version)
-    sections = {"macos": {}, "antithesis_debug_debs": {}}
+    sections = {"macos": {}}
     for section, arch, url in planned_packages(kind, version):
         print(f"[*] Downloading and hashing {url}...")
 
@@ -638,10 +635,6 @@ def describe(version_file, merged, base_branch):
         f"- Windows ltsc2022 {new['windows']['os_version']}: `{new['windows']['image']}`",
     ]
     lines += [f"- macOS {arch}: {new['macos'][arch]['url']}" for arch in agent_version.MACOS_ARCHITECTURES]
-    lines += [
-        f"- Debug package {arch}: {new['antithesis_debug_debs'][arch]['url']}"
-        for arch in agent_version.LINUX_ARCHITECTURES
-    ]
     lines += [
         "",
         f"The SHA-256 checksums are in `{agent_version.VERSION_FILE}`. CI on this pull request tests ADP against these "
