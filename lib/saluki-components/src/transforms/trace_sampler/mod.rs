@@ -918,10 +918,11 @@ impl TraceSampler {
         if let Some(root_idx) = root_span_idx {
             // The Agent sets the client rate of the root span from its `_sample_rate` before it samples the trace.
             // TODO: set the client rate of Datadog traces too, as the Agent does.
-            if matches!(trace.ingest_info(), TraceIngestInfo::Otlp { .. }) {
+            let ingest_info = trace.ingest_info();
+            if matches!(ingest_info, TraceIngestInfo::Otlp { .. }) {
                 if let Some(root) = trace.spans_mut().get_mut(root_idx) {
                     let rate = get_global_rate(root);
-                    set_client_rate(root, rate);
+                    set_client_rate(root, rate, ingest_info);
                 }
             }
             self.backfill_trace_metadata(trace, root_idx);
