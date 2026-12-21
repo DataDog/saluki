@@ -179,14 +179,13 @@ impl EventProcessor {
             }
             counts.sampled += 1;
             counts.sampled_span_indices.push(index);
-            mark_event_span(
-                span,
-                ingest_info,
-                extraction_rate,
-                eps_rate,
-                client_rate,
-                pre_sample_rate,
-            );
+            let rates = EventRates {
+                extraction: extraction_rate,
+                max_eps: eps_rate,
+                client: client_rate,
+                pre_sample: pre_sample_rate,
+            };
+            mark_event_span(span, ingest_info, rates);
         }
 
         self.inner.telemetry.record_extracted(counts.extracted);
@@ -208,17 +207,27 @@ fn rate_attribute(span: &Span, key: &'static str) -> f64 {
     span.attributes.get(key).and_then(AttributeValue::as_f64).unwrap_or(1.0)
 }
 
+/// The sampling rates stamped on a sampled event.
+#[derive(Clone, Copy)]
+struct EventRates {
+    /// The rate of the extraction flip.
+    extraction: f64,
+    /// The rate of the max-events-per-second budget flip.
+    max_eps: f64,
+    /// The client sample rate.
+    client: f64,
+    /// The pre-sample rate.
+    pre_sample: f64,
+}
+
 /// Marks a span as a sampled event and stamps its sampling-rate metadata.
-fn mark_event_span(
-    span: &mut Span, ingest_info: TraceIngestInfo, extraction_rate: f64, eps_rate: f64, client_rate: f64,
-    pre_sample_rate: f64,
-) {
+fn mark_event_span(span: &mut Span, ingest_info: TraceIngestInfo, rates: EventRates) {
     span.attributes
         .insert(MetaString::from_static(KEY_ANALYZED_SPANS), AttributeValue::Float(1.0));
-    set_rate_below_one(&mut span.attributes, KEY_EVENT_EXTRACTION_RATE, extraction_rate);
-    set_rate_below_one(&mut span.attributes, KEY_MAX_EPS_RATE, eps_rate);
-    set_client_rate(span, client_rate, ingest_info);
-    set_rate_below_one(&mut span.attributes, KEY_PRE_SAMPLE_RATE, pre_sample_rate);
+    set_rate_below_one(&mut span.attributes, KEY_EVENT_EXTRACTION_RATE, rates.extraction);
+    set_rate_below_one(&mut span.attributes, KEY_MAX_EPS_RATE, rates.max_eps);
+    set_client_rate(span, rates.client, ingest_info);
+    set_rate_below_one(&mut span.attributes, KEY_PRE_SAMPLE_RATE, rates.pre_sample);
 }
 
 /// Sets the client sample rate of a span of a trace, as the Agent does.
