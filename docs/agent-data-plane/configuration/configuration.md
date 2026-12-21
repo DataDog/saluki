@@ -361,17 +361,10 @@ See [#1755].
 
 ### `heroku_dyno`
 
-The `heroku_dyno` setting affects the core Agent's self-telemetry heartbeat. It changes the Agent
-flavor used by the core Agent aggregator so the running heartbeat is emitted as
-`datadog.heroku_agent.running`.
-
-ADP does not run in the supported Heroku Agent package path: the Heroku Agent package excludes the
-`agent-data-plane` dependency, and the Heroku Datadog launch script starts the core Agent, trace Agent, and
-optionally process Agent without launching an `agent-data-plane` process. ADP also does not emit the
-core Agent's `datadog.<agentName>.running` series.
-
-Because the affected heartbeat is core-Agent-owned and ADP is not part of the supported Heroku
-deployment path, ADP does not implement `heroku_dyno`. See [#1753].
+In the core Agent, this setting changes only the names of the Agent's own heartbeat and
+service check to `datadog.heroku_agent.running` and `datadog.heroku_agent.up`. It has no
+effect on ADP. ADP's own heartbeat and service check keep their fixed names,
+`datadog.agent_data_plane.running` and `datadog.agent_data_plane.up`.
 
 ### `logs_config.delegated_auth.org_uuid`
 
@@ -771,9 +764,8 @@ ADP recognizes these values:
   `apm_config.decoder_timeout` for a free decoder is answered with `429 Too Many Requests`
   instead of `200 OK`. A tracer can ask for the same on a single request with the
   `Datadog-Send-Real-Http-Status` header.
-- `component2name`: with the experimental native trace intake, trace normalization replaces
-  the operation name of a span that has a `component` tag with that tag. Unlike the
-  trace-agent, ADP doesn't apply it to OTLP traces.
+- `component2name` replaces the operation name of a span that has a `component` tag with
+  that tag. ADP applies it to traces.
 - `disable-convert-traces` makes the trace-agent decode trace payloads into its legacy span
   model. The native trace intake has no such model, so ADP ignores the feature for the traces
   it serves, with a warning at startup, and processes them as the trace-agent does by default.
@@ -2419,7 +2411,6 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#1682]: https://github.com/DataDog/saluki/issues/1682
 [#1687]: https://github.com/DataDog/saluki/issues/1687
 [#1749]: https://github.com/DataDog/saluki/issues/1749
-[#1753]: https://github.com/DataDog/saluki/issues/1753
 [#1754]: https://github.com/DataDog/saluki/issues/1754
 [#1755]: https://github.com/DataDog/saluki/issues/1755
 [#2079]: https://github.com/DataDog/saluki/issues/2079

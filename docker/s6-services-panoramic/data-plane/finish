@@ -9,6 +9,12 @@ signal=0
 if [ "$code" -eq 256 ]; then
     signal=$2
 fi
+
+# The harness can collect files as soon as it sees the first exit. Record the sockets before reporting that exit, when
+# ADP exited with an error. A signal, as at teardown, isn't one.
+if [ "$code" -ne 0 ] && [ "$code" -ne 256 ] && [ ! -s "$PANORAMIC_EXIT_DIR/data-plane" ]; then
+    timeout 2 /etc/services.d/data-plane/sockets exit "$code" "$signal"
+fi
 printf '{"code":%s,"signal":%s,"time":"%s"}\n' "$code" "$signal" "$(date +%s.%N)" >> "$PANORAMIC_EXIT_DIR/data-plane"
 
 if [ "$code" -eq 0 ]; then

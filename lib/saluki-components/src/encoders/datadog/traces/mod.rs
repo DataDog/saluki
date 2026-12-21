@@ -2397,6 +2397,7 @@ mod tests {
             naming: SpanNaming::V2,
             emit_otel_scope: true,
             keep_custom_container_tags: false,
+            component2name: false,
         };
         let interner = GenericMapInterner::new(NonZeroUsize::new(65536).unwrap());
         let mut strings = StringBuilder::new().with_interner(interner.clone());

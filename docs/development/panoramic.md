@@ -198,10 +198,11 @@ sets the option itself wins.
 ### Files
 
 A key that looks like a path is a destination. Any other key must be a name that the participant type declares, such
-as `datadog.yaml`. A name belongs to some realizations only. `agent-adp` and `agent` declare `datadog.yaml`, and `agent`
-declares `otel-config.yaml`, in a Linux container or pod. On macOS and Windows, write a destination: `./datadog.yaml`
-for macOS host processes, and `C:/ProgramData/Datadog/datadog.yaml` for a Windows container. Planning checks every OS
-in `subject_os`, so a name that one of them does not declare is an error even when the case runs on another.
+as `datadog.yaml`. A name belongs to some realizations only. `agent-adp` declares `datadog.yaml` in every realization:
+`./datadog.yaml` for macOS host processes, and `C:/ProgramData/Datadog/datadog.yaml` for a Windows container. `agent`
+declares `datadog.yaml` and `otel-config.yaml` in a Linux container or pod only. In other realizations, write a
+destination. Planning checks every OS in `subject_os`, so a name that one of them does not declare is an error even when
+the case runs on another.
 
 | Realization | A destination is |
 | --- | --- |
@@ -290,6 +291,8 @@ another image with `image:`. Both take the default environment from `DEFAULT_ENV
 `bin/correctness/panoramic/src/participants/datadog_agent.rs`. That environment moves every listener off its default
 port. A port that a case binds must be below 49152, because
 macOS hands out the ports above it to outbound connections.
+Linux containers and pods give outbound connections ports 60000–65535 (`LINUX_SYSCTLS` in
+`bin/correctness/panoramic/src/core/backends/mod.rs`).
 
 A case that sets a key of `datadog.yaml` hides the default environment entry of the same setting. The default entry
 is withdrawn, and the case must wire the endpoint itself. Panoramic says so when it does not. The same holds when the
@@ -316,12 +319,19 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
   types also set `DD_KUBERNETES_AD_TAGS_DISABLED` to `kube_service`. The Agent maps pods to their services only every
   minute, so the tag of a participant's Service could appear while a case runs, and split its series at a different
   moment on each side.
-- *Files.* In a Linux container or pod, `datadog.yaml` is a name that stands for the file the software reads. `agent`
-  also has `otel-config.yaml`. Other realizations take a destination. See [Files](#files).
+- *Files.* `datadog.yaml` is a name that stands for the file the software reads: in every realization of `agent-adp`,
+  and in a Linux container or pod of `agent`. `agent` also has `otel-config.yaml`. Other realizations take a
+  destination. See [Files](#files).
 - *Processes.* `agent-adp` has `adp` and `agent`. `agent` has `agent`.
-- *Commands.* `agent-adp` names `adp` and `agent`.
-- *Operations.* `agent-adp` offers `config_dump`, `config_set`, `dogstatsd_capture`, `dogstatsd_replay` and
-  `dogstatsd_stats`.
+- *Socket record.* For an `agent-adp` Linux container or pod, the harness keeps `adp-sockets.txt` when the case does
+  not pass. ADP listens on fixed ports, and when another socket holds one, ADP fails to start with "Address already in
+  use". The record shows what held the port: the network namespace's TCP sockets, the processes that own them, and
+  the port range for outbound connections. It is written before ADP first starts and after its first exit, if that
+  exit is an error. A case that sets `collect` replaces this entry.
+- *Commands.* `agent-adp` names `adp` and `agent`. `agent` names `agent`.
+- *Operations.* `agent-adp` offers `config_dump`, `config_set`, `dogstatsd_capture`, `dogstatsd_replay`,
+  `dogstatsd_stats`, `workload_tags` and `workload_external_data`. `agent` offers `workload_tags`. See
+  [Waiting for a workload](#waiting-for-a-workload).
 - *macOS.* ADP and the Agent are two programs. The paths are `target/release/agent-data-plane` and
   `/tmp/saluki-dda/datadog-agent/bin/agent/agent`. `--set` replaces each. `host_view` and `ADP_DD_` keys are errors.
 - *Windows.* The image is `saluki-images/agent-data-plane:testing-windows`. It adds no entrypoint of its own.
@@ -594,8 +604,8 @@ case from `test/integration/cases` that uses the same steps.
   the procedure has a step that expects the same items from a sender, at any intake. Both steps need the same
   `telemetry` and `select`, so an absence cannot pass because the payload went nowhere, or because of a typo in
   `select`. A step in the same `parallel` entry does not count.
-- List only the OSes in `subject_os` where the case passes. On macOS and Windows, write a destination for each file.
-  See [Files](#files).
+- List only the OSes in `subject_os` where the case passes. On macOS and Windows, write a destination for each file
+  that the participant type doesn't name. See [Files](#files).
 
 ### Checking a metric at the intake
 
@@ -844,6 +854,76 @@ a part with the same value, or to check a part that `expect` does not check.
 
 A request that gets no reply in time fails, and a known entry does not cover it. Each message shows the method, the
 path, the status, the value of each header that `expect` names, and the first 200 bytes of the body.
+
+### Sending OTLP logs written in the case
+
+`send_otlp_logs` builds one OTLP logs request from the resources and records that the step lists. It sends the request
+as protobuf in a `POST` to `/v1/logs` of each endpoint in `to`, once, so every destination gets the same logs:
+
+::: v-pre
+
+```yaml
+- step: send_otlp_logs
+  to: [adp.otlp_http, agent.agent_otlp_http]
+  resources:
+    - attributes: {container.id: "{{ load.container_id }}", host.name: my-host}
+      records:
+        - {body: hello, attributes: {fixture_id: container-id}}
+        - {body: warned, severity_text: WARN, severity_number: 13, attributes: {fixture_id: warn}}
+  timeout: 30s
+```
+
+:::
+
+- `to`: a list of `<participant>.<endpoint>` destinations. Each must be an HTTP endpoint that the runner can reach,
+  and the plan checks it. The step cannot reach a Windows container.
+- `resources`: each resource has `attributes` and `records`. A record has a `body`, `attributes`, and an optional
+  `severity_text` and `severity_number`. Every attribute value is a string. The body, the attribute values, and
+  `severity_text` can hold [references](#references); `severity_number` is an integer. The step sets the timestamps of
+  each record to the time of the send. The records of a resource share one scope with no name.
+
+The step fails if a destination answers with a status other than 2xx, and shows the start of the body of the reply. It
+also fails if a 2xx reply is not a 200 protobuf export response, as OTLP/HTTP requires, or rejects some records in its
+partial success.
+It does not retry, so wait for each endpoint with an earlier step, such as `port_listening`. Use it for logs that must
+hold values that exist only when the case runs. Write other OTLP fixtures in `otlp-fixtures`, as
+[Static fixtures](./testing.md#static-fixtures) describes.
+
+### Waiting for a workload
+
+Each side tags telemetry with what it knows of the sender's workload when the telemetry arrives. A case that checks
+those tags must wait until each side knows the workload. `workload_has` reads the workload state of a participant
+until it holds the entities and External Data entries that the step lists:
+
+::: v-pre
+
+```yaml
+- step: workload_has
+  on: adp
+  entities:
+    - id: "container_id://{{ load.container_id }}"
+      tags: [service:my-service, kube_container_name:load]
+    - id: "kubernetes_pod_uid://{{ load.pod_uid }}"
+      tags: [pod_phase:running]
+  external_data:
+    - {pod_uid: "{{ load.pod_uid }}", container_name: load, container_id: "{{ load.container_id }}"}
+  timeout: 3m
+```
+
+:::
+
+- `entities`: each entity must exist and hold every tag of `tags`. It can hold more tags. On `agent-adp`, the step
+  matches the low-cardinality tags. On `agent`, the tagger list has no cardinality, so the step matches every tag of
+  the entity.
+- `external_data`: each entry must exist with all three fields. Write `container_id` without its `container_id://`
+  prefix. Only `agent-adp` lists External Data, so the plan rejects `external_data` on `agent`.
+- The strings of both fields take [references](#references).
+
+The step reads the operations `workload_tags` and `workload_external_data` once a second. They run the debug commands
+`agent-data-plane debug workload` and `agent tagger-list` with JSON output. An attempt that fails, such as a command
+that errors while the participant starts, counts as unmet. On a timeout, the step lists each unmet entity with the tags
+it holds, and each unmet entry with the entries of the same pod UID. If the last attempt failed, it quotes the error.
+The step is an assertion, so it can run in a `parallel` block with the same step on another participant.
 
 ## Writing a comparison case
 

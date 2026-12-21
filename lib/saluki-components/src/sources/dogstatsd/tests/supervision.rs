@@ -143,7 +143,7 @@ async fn build_source() -> (Box<DogStatsD>, SocketAddr) {
         },
         eol_required: EolRequired::default(),
         workload_provider: None,
-        packet_forwarder_target: None,
+        packet_forwarder: None,
         replay_control: DogStatsDReplayControl::default(),
         listening: DogStatsDListening::new(),
     });
@@ -400,8 +400,8 @@ impl ListenerPaths {
     }
 
     /// Configures a source to listen on both socket paths.
-    fn configure(&self, requirement: ListenerRequirement) -> DogStatsDConfiguration {
-        let mut config = listenerless_config(requirement);
+    fn configure(&self, require_listener: bool) -> DogStatsDConfiguration {
+        let mut config = listenerless_config(require_listener);
         config.socket_path = Some(self.datagram.to_string_lossy().into_owned());
         config.socket_stream_path = Some(self.stream.to_string_lossy().into_owned());
         config
@@ -409,18 +409,14 @@ impl ListenerPaths {
 }
 
 #[cfg(unix)]
-const LISTENER_REQUIREMENTS: [ListenerRequirement; 3] = [
-    ListenerRequirement::All,
-    ListenerRequirement::AtLeastOne,
-    ListenerRequirement::Optional,
-];
+const REQUIRE_LISTENER: [bool; 2] = [true, false];
 
 #[cfg(unix)]
-fn listenerless_config(requirement: ListenerRequirement) -> DogStatsDConfiguration {
+fn listenerless_config(require_listener: bool) -> DogStatsDConfiguration {
     let mut config = DogStatsDConfiguration::for_test();
     // The fixture defaults to the real DogStatsD port, which these tests have no business binding.
     config.port = 0;
-    config.listener_requirement = requirement;
+    config.require_listener = require_listener;
     config
 }
 
@@ -439,7 +435,7 @@ async fn drive_source(registry: ResourceRegistry, config: DogStatsDConfiguration
 #[cfg(unix)]
 #[tokio::test]
 async fn listening_is_never_raised_without_listeners() {
-    let config = listenerless_config(ListenerRequirement::Optional);
+    let config = listenerless_config(false);
     let listening = config.listening.clone();
 
     let (control, _outputs) = drive_source(ResourceRegistry::new(), config)
@@ -454,94 +450,86 @@ async fn listening_is_never_raised_without_listeners() {
 }
 
 #[cfg(unix)]
-async fn assert_runs_idle(result: DriveResult, requirement: ListenerRequirement) {
+async fn assert_runs_idle(result: DriveResult) {
     let (control, _outputs) =
-        result.unwrap_or_else(|error| panic!("the source should build without listeners ({requirement:?}): {error:#}"));
+        result.unwrap_or_else(|error| panic!("the source should build without listeners: {error:#}"));
     control.wait_until_ready().await;
     assert!(
         !control.is_finished(),
-        "the source should keep running without listeners ({requirement:?})"
+        "the source should keep running without listeners"
     );
     control.shutdown().await.expect("the source should stop cleanly");
 }
 
 #[cfg(unix)]
-fn assert_fails_to_start(result: DriveResult, requirement: ListenerRequirement, expected: &str) {
+fn assert_fails_to_start(result: DriveResult) {
     let Err(error) = result else {
-        panic!("the component build should fail ({requirement:?})");
+        panic!("the component build should fail");
     };
     let error = format!("{error:#}");
-    assert!(error.contains(expected), "unexpected error ({requirement:?}): {error}");
+    assert!(error.contains(NO_LISTENERS), "unexpected error: {error}");
 }
 
 #[cfg(unix)]
 const NO_LISTENERS: &str = "No listeners could be created";
-#[cfg(unix)]
-const ALREADY_LEASED: &str = "already leased";
 
 #[cfg(unix)]
 #[tokio::test]
 async fn zero_io_buffer_capacity_without_listeners_always_starts() {
     // Without listeners, no listener implicitly reserves a buffer, so make sure we always configure ourselves
     // to allow for at least one buffer as part of resolving the effective maximum I/O buffer count.
-    let mut config = listenerless_config(ListenerRequirement::Optional);
+    let mut config = listenerless_config(false);
     config.buffer_count = 0;
     config.buffer_count_max = 0;
 
     let result = drive_source(ResourceRegistry::new(), config).await;
-    assert_runs_idle(result, ListenerRequirement::Optional).await;
+    assert_runs_idle(result).await;
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn no_configured_listener_runs_idle_only_when_listeners_are_optional() {
-    for requirement in LISTENER_REQUIREMENTS {
-        let result = drive_source(ResourceRegistry::new(), listenerless_config(requirement)).await;
-        match requirement {
-            ListenerRequirement::All | ListenerRequirement::AtLeastOne => {
-                assert_fails_to_start(result, requirement, NO_LISTENERS)
-            }
-            ListenerRequirement::Optional => assert_runs_idle(result, requirement).await,
+async fn no_configured_listener_runs_idle_only_when_no_listener_is_required() {
+    for require_listener in REQUIRE_LISTENER {
+        let result = drive_source(ResourceRegistry::new(), listenerless_config(require_listener)).await;
+        if require_listener {
+            assert_fails_to_start(result);
+        } else {
+            assert_runs_idle(result).await;
         }
     }
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn no_created_listener_runs_idle_only_when_listeners_are_optional() {
+async fn no_created_listener_runs_idle_only_when_no_listener_is_required() {
     // Every configured address is already leased, so the build can create none of them.
-    for requirement in LISTENER_REQUIREMENTS {
+    for require_listener in REQUIRE_LISTENER {
         let paths = ListenerPaths::new();
         let registry = ResourceRegistry::new();
         let _held_datagram = leased_listener_from(&registry, ListenAddress::Unixgram(paths.datagram.clone())).await;
         let _held_stream = leased_listener_from(&registry, ListenAddress::Unix(paths.stream.clone())).await;
 
-        let result = drive_source(registry, paths.configure(requirement)).await;
-        match requirement {
-            ListenerRequirement::All => assert_fails_to_start(result, requirement, ALREADY_LEASED),
-            ListenerRequirement::AtLeastOne => assert_fails_to_start(result, requirement, NO_LISTENERS),
-            ListenerRequirement::Optional => assert_runs_idle(result, requirement).await,
+        let result = drive_source(registry, paths.configure(require_listener)).await;
+        if require_listener {
+            assert_fails_to_start(result);
+        } else {
+            assert_runs_idle(result).await;
         }
     }
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn listener_that_cannot_be_created_is_skipped_unless_all_are_required() {
+async fn listener_that_cannot_be_created_is_skipped() {
     // The stream address is already leased, but the datagram listener can still be created.
-    for requirement in LISTENER_REQUIREMENTS {
+    for require_listener in REQUIRE_LISTENER {
         let paths = ListenerPaths::new();
         let registry = ResourceRegistry::new();
         let _held_stream = leased_listener_from(&registry, ListenAddress::Unix(paths.stream.clone())).await;
 
-        let result = drive_source(registry, paths.configure(requirement)).await;
-        if requirement == ListenerRequirement::All {
-            assert_fails_to_start(result, requirement, ALREADY_LEASED);
-            continue;
-        }
-
+        let result = drive_source(registry, paths.configure(require_listener)).await;
         let (control, mut outputs) = result.unwrap_or_else(|error| {
-            panic!("the source should build with the listener it could create ({requirement:?}): {error:#}")
+            panic!("the source should build with the listener it could create ({require_listener}): {error:#}")
         });
         control.wait_until_ready().await;
         assert_datagram_listener_receives(&mut outputs, &paths.datagram).await;
@@ -551,23 +539,18 @@ async fn listener_that_cannot_be_created_is_skipped_unless_all_are_required() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn unresolvable_bind_host_skips_only_udp_and_tcp_unless_all_are_required() {
+async fn unresolvable_bind_host_skips_only_udp_and_tcp() {
     // An unresolvable `bind_host` prevents the UDP listener, but the datagram socket listener can still be created.
-    for requirement in LISTENER_REQUIREMENTS {
+    for require_listener in REQUIRE_LISTENER {
         let paths = ListenerPaths::new();
-        let mut config = listenerless_config(requirement);
+        let mut config = listenerless_config(require_listener);
         config.port = 8125;
         config.bind_host = Some("unresolvable.invalid".to_string());
         config.socket_path = Some(paths.datagram.to_string_lossy().into_owned());
 
         let result = drive_source(ResourceRegistry::new(), config).await;
-        if requirement == ListenerRequirement::All {
-            assert_fails_to_start(result, requirement, "Could not resolve bind_host");
-            continue;
-        }
-
         let (control, mut outputs) = result.unwrap_or_else(|error| {
-            panic!("the source should build with the socket listener ({requirement:?}): {error:#}")
+            panic!("the source should build with the socket listener ({require_listener}): {error:#}")
         });
         control.wait_until_ready().await;
         assert_datagram_listener_receives(&mut outputs, &paths.datagram).await;

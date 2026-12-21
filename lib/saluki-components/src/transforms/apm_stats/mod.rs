@@ -242,6 +242,10 @@ struct ApmStats {
 
 impl ApmStats {
     /// Splits flushed stats into events, counting a split whenever a flush needs more than one event.
+    ///
+    /// The payloads must already have their container tags resolved, as those returned by [`Self::flush_stats`] and
+    /// [`Self::retry_held_stats`] do. Each piece of a divided payload then carries the tags that the payload has after
+    /// that resolution, which can differ from the tags it had when the concentrator flushed it.
     fn split_flushed_stats(&self, client_payloads: Vec<ClientStatsPayload>) -> Vec<TraceStats> {
         let events = split_into_trace_stats(client_payloads, MAX_STATS_GROUPS_PER_EVENT);
         if events.len() > 1 {
@@ -567,6 +571,10 @@ impl ApmStats {
 /// 2. The client payloads are then packed into events in order, without being divided again. A new event is started
 ///    whenever the next client payload would push the current one past the limit.
 ///
+/// A client payload with exactly `max_entries_per_event` entries is not divided. The Datadog Agent's writer rebuilds
+/// it into one piece, whether or not other client payloads are in the flush. The piece has the same entries, but it
+/// loses the metadata listed on [`split_client_payload`].
+///
 /// If the stats need more than one event, every event is marked as part of a split flush.
 fn split_into_trace_stats(client_payloads: Vec<ClientStatsPayload>, max_entries_per_event: usize) -> Vec<TraceStats> {
     if client_payloads.is_empty() {
@@ -628,6 +636,18 @@ fn count_grouped_entries(client_payload: &ClientStatsPayload) -> usize {
 ///
 /// Entries are dealt out round-robin, so the resulting payloads differ in size by at most one entry, and each one has
 /// a single bucket per time window.
+///
+/// Each resulting payload keeps the metadata of the client payload, and each bucket keeps the metadata of its source
+/// bucket. Only the entries change. The group limit must not change which client or time window the stats belong to.
+///
+/// The Agent's
+/// [`splitPayload`](https://github.com/DataDog/datadog-agent/blob/34beb40867e11e77cb77f7b9c5bcb5c3f51a2386/pkg/trace/writer/stats.go#L377-L435)
+/// rebuilds the client payload from a fixed list of fields. That list leaves out the git commit SHA, the image tag, the
+/// process tags, the process tags hash, and the bucket time shift. This function keeps them.
+///
+/// Each piece also keeps the tags that the client payload has when it is divided, and does not resolve them again. The
+/// Agent resolves container tags again for a piece that has a container ID but no tags, so it can attach different
+/// tags, or drop the container ID if the lookup fails. Both differences are intentional.
 fn split_client_payload(mut client_payload: ClientStatsPayload, max_entries: usize) -> Vec<ClientStatsPayload> {
     let total_entries = count_grouped_entries(&client_payload);
     if total_entries <= max_entries {
@@ -2164,34 +2184,71 @@ mod tests {
         assert_eq!(total, 150);
     }
 
+    /// Returns a client payload that sets every client field to a non-default value, with one bucket that has
+    /// non-default metadata. The client's string fields depend on `name`, so two clients
+    /// never share one. The sequence, the process tags hash, and the bucket's start, duration, and time shift are the
+    /// same for every client.
+    fn make_client_with_metadata(name: &str, groups: usize) -> ClientStatsPayload {
+        let stats = (0..groups)
+            .map(|i| make_grouped_stats(name, &format!("resource-{}", i)))
+            .collect();
+        let bucket = ClientStatsBucket::new(7_000_000_000, 10_000_000_000, stats).with_agent_time_shift(-42);
+        ClientStatsPayload::new(format!("{name}-host"), format!("{name}-env"), format!("{name}-version"))
+            .with_stats(vec![bucket])
+            .with_lang(format!("{name}-lang"))
+            .with_tracer_version(format!("{name}-tracer"))
+            .with_runtime_id(format!("{name}-runtime"))
+            .with_sequence(17)
+            .with_agent_aggregation(format!("{name}-aggregation"))
+            .with_service(format!("{name}-service"))
+            .with_container_id(format!("{name}-container"))
+            .with_tags(TagSet::from_iter([format!("{name}:tag").as_str().into()]))
+            .with_git_commit_sha(format!("{name}-sha"))
+            .with_image_tag(format!("{name}-image"))
+            .with_process_tags_hash(12345)
+            .with_process_tags(format!("{name}:process"))
+    }
+
+    /// Returns the payload with the entries of all its buckets removed, which leaves its metadata and that of its
+    /// buckets.
+    fn without_entries(mut payload: ClientStatsPayload) -> ClientStatsPayload {
+        let buckets = payload
+            .take_stats()
+            .into_iter()
+            .map(|bucket| bucket.with_stats(Vec::new()))
+            .collect();
+        payload.with_stats(buckets)
+    }
+
     #[test]
     fn test_split_into_trace_stats_preserves_metadata() {
-        let bucket = make_bucket_with_stats(250);
-        let payload = ClientStatsPayload::new("test-host", "prod", "2.0.0")
-            .with_stats(vec![bucket])
-            .with_container_id("container-abc")
-            .with_lang("go")
-            .with_git_commit_sha("abc123")
-            .with_image_tag("v1.2.3")
-            .with_process_tags_hash(12345)
-            .with_process_tags("tag1,tag2");
+        let max = MAX_STATS_GROUPS_PER_EVENT;
 
-        let result = split_into_trace_stats(vec![payload], 100);
+        // A client payload over the limit is divided, and every piece keeps the client and bucket metadata.
+        let divided = make_client_with_metadata("divided", max + 1);
+        let result = split_into_trace_stats(vec![divided.clone()], max);
 
-        // All split payloads should have the same metadata
-        for trace_stats in &result {
-            for p in trace_stats.stats() {
-                assert_eq!(p.hostname(), "test-host");
-                assert_eq!(p.env(), "prod");
-                assert_eq!(p.version(), "2.0.0");
-                assert_eq!(p.container_id(), "container-abc");
-                assert_eq!(p.lang(), "go");
-                assert_eq!(p.git_commit_sha(), "abc123");
-                assert_eq!(p.image_tag(), "v1.2.3");
-                assert_eq!(p.process_tags_hash(), 12345);
-                assert_eq!(p.process_tags(), "tag1,tag2");
-            }
+        assert_eq!(result.len(), 2);
+        assert!(result.iter().all(|event| event.is_split_payload()));
+        let pieces: Vec<_> = result.iter().flat_map(|event| event.stats()).collect();
+        assert_eq!(pieces.len(), 2);
+        for piece in &pieces {
+            assert_eq!(without_entries((*piece).clone()), without_entries(divided.clone()));
         }
+        assert_eq!(
+            pieces.iter().map(|piece| count_grouped_entries(piece)).sum::<usize>(),
+            max + 1
+        );
+
+        // A client payload at the limit stays whole. Another client payload still needs a second event.
+        let whole = make_client_with_metadata("whole", max);
+        let other = make_client_with_metadata("other", 1);
+        let result = split_into_trace_stats(vec![whole.clone(), other.clone()], max);
+
+        assert_eq!(result.len(), 2);
+        assert!(result.iter().all(|event| event.is_split_payload()));
+        assert_eq!(result[0].stats(), [whole]);
+        assert_eq!(result[1].stats(), [other]);
     }
 
     #[test]

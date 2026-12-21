@@ -1,8 +1,9 @@
 description: >-
   ADP's OTLP receiver and the Agent's each receive the same OTLP metrics with tags configured on both sides over gRPC.
-  The configured tags hold a space after a comma and an empty token. Both sides send no tag for the empty token, and the
-  Agent keeps the space in the tag after the comma, which ADP trims. The case pins this difference on a series and on a
-  sketch.
+  The configured tags hold a space after a comma and an empty token. Both sides send no tag for the empty token. The
+  Agent keeps the space and sends ` spaced:after-comma`. A Datadog tag must start with a letter, so the leading space is
+  an Agent bug. DataDog/datadog-agent#63030 fixes it and ADP already trims. This gap remains until the Agent image
+  includes the fix. The case pins the difference on a series and on a sketch.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -72,6 +73,9 @@ procedure:
     metrics:
       min_series: 2
       # The gauge value is 1. The sketch value is its observation count: 6 across buckets of 1, 2, and 3.
+      # These entries must change together with the `intake_has_metric` steps on `intake-agent` below that expect
+      # ` spaced:after-comma`. Both change when the Agent pin in `.datadog-agent-version.json` moves to a build that
+      # includes DataDog/datadog-agent#63030.
       known_differences:
         - gap: gap/otlp-configured-tags-spacing
           issue: 3689
@@ -102,7 +106,7 @@ procedure:
             The Agent keeps the space after a comma in `otlp_config.metrics.tags` and sends the tag
             ` spaced:after-comma`. ADP trims it.
   # Both sides send the tag after the empty token, and neither sends a tag for the empty token. Only the tag after the
-  # comma and the space differs. The Agent sends ` spaced:after-comma`, with a leading space.
+  # comma and the space differs.
   - parallel:
       - step: intake_has_metric
         on: intake-adp
