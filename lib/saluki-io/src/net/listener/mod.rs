@@ -35,7 +35,7 @@ use super::unix::socket_reuseport_supported;
 #[cfg(unix)]
 use super::unix::{enable_uds_socket_credentials, ensure_unix_socket_free, set_unix_socket_write_only};
 use super::{
-    addr::ListenAddress,
+    addr::{canonical_peer_addr, ListenAddress},
     stream::{Connection, Stream},
 };
 use crate::net::util::retry::ExponentialBackoff;
@@ -428,7 +428,7 @@ impl Listener {
                     address: self.listen_address.clone(),
                 })?;
                 configure_stream_socket_receive_buffer_size(&socket, self.socket_receive_buffer_size, stream_type)?;
-                Ok((socket, addr).into())
+                Ok((socket, canonical_peer_addr(addr)).into())
             }
             ListenerInner::Udp {
                 sockets, handed_out, ..
@@ -591,9 +591,13 @@ where
 ///
 /// An unspecified IPv4 address, such as `0.0.0.0`, means every interface. For this address, the function first binds a
 /// dual-stack socket: the unspecified IPv6 address with `IPV6_V6ONLY` disabled, which accepts both IPv4 and IPv6
-/// traffic. When the host can't bind that socket, for example because IPv6 is disabled, the function binds `addr`, which
-/// accepts IPv4 traffic only. An unspecified IPv6 address also gets `IPV6_V6ONLY` disabled. Other addresses bind as
-/// given, so a specific IPv4 address such as `127.0.0.1` accepts IPv4 traffic only.
+/// traffic. An unspecified IPv6 address also gets `IPV6_V6ONLY` disabled. Other addresses bind as given, so a specific
+/// IPv4 address such as `127.0.0.1` accepts IPv4 traffic only.
+///
+/// The function binds `addr` instead, which accepts IPv4 traffic only, when the host doesn't support dual-stack sockets:
+/// it can't create an IPv6 socket, can't disable `IPV6_V6ONLY`, or has no unspecified IPv6 address to bind. Other bind
+/// errors, such as an address that is already in use, are returned. Thus, the function doesn't quietly drop IPv6 traffic
+/// when another socket holds the IPv6 port.
 ///
 /// `configure` sets socket options before the bind.
 fn bind_socket<F>(addr: SocketAddr, ty: Type, protocol: Protocol, configure: F) -> io::Result<Socket>
@@ -603,34 +607,43 @@ where
     if let SocketAddr::V4(v4_addr) = addr {
         if v4_addr.ip().is_unspecified() {
             let dual_stack_addr = SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), addr.port());
-            match bind_socket_exact(dual_stack_addr, ty, protocol, &configure) {
-                Ok(socket) => return Ok(socket),
-                Err(e) => debug!(
-                    %addr,
-                    error = %e,
-                    "Failed to bind dual-stack socket. Binding IPv4 socket instead."
-                ),
-            }
+            let unsupported = match new_socket(dual_stack_addr, ty, protocol) {
+                Ok(socket) => match configure_and_bind(&socket, dual_stack_addr, &configure) {
+                    Ok(()) => return Ok(socket),
+                    Err(e) if e.kind() == io::ErrorKind::AddrNotAvailable => e,
+                    Err(e) => return Err(e),
+                },
+                Err(e) => e,
+            };
+            debug!(
+                %addr,
+                error = %unsupported,
+                "Host doesn't support dual-stack sockets. Binding IPv4 socket instead."
+            );
         }
     }
 
-    bind_socket_exact(addr, ty, protocol, &configure)
+    let socket = new_socket(addr, ty, protocol)?;
+    configure_and_bind(&socket, addr, &configure)?;
+    Ok(socket)
 }
 
-fn bind_socket_exact<F>(addr: SocketAddr, ty: Type, protocol: Protocol, configure: &F) -> io::Result<Socket>
-where
-    F: Fn(&Socket) -> io::Result<()>,
-{
+/// Creates a socket for the address family of `addr`. For an unspecified IPv6 address, disables `IPV6_V6ONLY`.
+fn new_socket(addr: SocketAddr, ty: Type, protocol: Protocol) -> io::Result<Socket> {
     let socket = Socket::new(Domain::for_address(addr), ty, Some(protocol))?;
     if addr.is_ipv6() && addr.ip().is_unspecified() {
         socket.set_only_v6(false)?;
     }
-
-    configure(&socket)?;
-
-    socket.set_nonblocking(true)?;
-    socket.bind(&SockAddr::from(addr))?;
     Ok(socket)
+}
+
+fn configure_and_bind<F>(socket: &Socket, addr: SocketAddr, configure: &F) -> io::Result<()>
+where
+    F: Fn(&Socket) -> io::Result<()>,
+{
+    configure(socket)?;
+    socket.set_nonblocking(true)?;
+    socket.bind(&SockAddr::from(addr))
 }
 
 /// Binds a TCP listener to `addr`. See [`bind_socket`] for how an unspecified address binds.
@@ -834,7 +847,7 @@ impl ConnectionOrientedListener {
             ConnectionOrientedListenerInner::Tcp(tcp, _) => tcp
                 .accept()
                 .await
-                .map(|(stream, addr)| Connection::Tcp(stream, addr))
+                .map(|(stream, addr)| Connection::Tcp(stream, canonical_peer_addr(addr)))
                 .context(FailedToAccept {
                     address: self.listen_address.clone(),
                 }),
@@ -859,12 +872,13 @@ impl ConnectionOrientedListener {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{future::Future, time::Duration};
 
     use bytes::BytesMut;
-    use tokio::{net::TcpStream, time::timeout};
+    use tokio::{io::AsyncWriteExt as _, net::TcpStream, time::timeout};
 
     use super::*;
+    use crate::net::ConnectionAddress;
 
     const REQUESTED_RECV_BUFFER_SIZE: usize = 131_072;
     const TEST_PACKET: &[u8] = b"hello";
@@ -1176,16 +1190,28 @@ mod tests {
         std::net::TcpListener::bind("[::1]:0").is_ok()
     }
 
-    async fn assert_tcp_connects(listener: &mut Listener, target: SocketAddr) {
+    /// Connects a client to `target` while `accept` runs, and returns the accepted value and the client stream.
+    async fn connect_and_accept<T, E: std::fmt::Debug>(
+        accept: impl Future<Output = Result<T, E>>, target: SocketAddr,
+    ) -> (T, TcpStream) {
         let client = tokio::spawn(async move { TcpStream::connect(target).await });
-        timeout(Duration::from_secs(1), listener.accept())
+        let accepted = timeout(Duration::from_secs(1), accept)
             .await
             .expect("accept should not time out")
             .expect("listener should accept TCP stream");
-        client
+        let client = client
             .await
             .expect("client task should complete")
             .expect("client should connect");
+        (accepted, client)
+    }
+
+    /// Asserts that `peer_addr` is a socket address with the IP address of `expected`.
+    fn assert_peer_ip(peer_addr: &ConnectionAddress, expected: SocketAddr) {
+        match peer_addr {
+            ConnectionAddress::SocketLike(addr) => assert_eq!(addr.ip(), expected.ip()),
+            ConnectionAddress::ProcessLike(_) => panic!("expected a socket address"),
+        }
     }
 
     #[tokio::test]
@@ -1201,12 +1227,26 @@ mod tests {
             .expect("listener should bind");
         let port = tcp_local_addr(&listener).port();
 
-        assert_tcp_connects(&mut listener, ([127, 0, 0, 1], port).into()).await;
-        assert_tcp_connects(&mut listener, (Ipv6Addr::LOCALHOST, port).into()).await;
+        // A dual-stack socket reports an IPv4 peer as an IPv4-mapped IPv6 address. The listener converts it back.
+        let targets = [
+            SocketAddr::from(([127, 0, 0, 1], port)),
+            SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+        ];
+        for target in targets {
+            let (mut stream, mut client) = connect_and_accept(listener.accept(), target).await;
+            client.write_all(TEST_PACKET).await.expect("client should write");
+
+            let mut buffer = BytesMut::with_capacity(TEST_PACKET.len());
+            let (_, peer_addr) = timeout(Duration::from_secs(1), stream.receive(&mut buffer))
+                .await
+                .expect("receive should not time out")
+                .expect("stream should receive");
+            assert_peer_ip(&peer_addr, target);
+        }
     }
 
     #[tokio::test]
-    async fn connection_oriented_listener_on_unspecified_ipv4_accepts_ipv6() {
+    async fn connection_oriented_listener_on_unspecified_ipv4_accepts_ipv4_and_ipv6() {
         if !ipv6_loopback_available() {
             eprintln!("Skipping test: IPv6 loopback is not available.");
             return;
@@ -1222,15 +1262,41 @@ mod tests {
             _ => panic!("expected TCP listener"),
         };
 
-        let client = tokio::spawn(async move { TcpStream::connect((Ipv6Addr::LOCALHOST, port)).await });
-        timeout(Duration::from_secs(1), listener.accept())
-            .await
-            .expect("accept should not time out")
-            .expect("listener should accept TCP stream");
-        client
-            .await
-            .expect("client task should complete")
-            .expect("client should connect");
+        let targets = [
+            SocketAddr::from(([127, 0, 0, 1], port)),
+            SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+        ];
+        for target in targets {
+            let (connection, _client) = connect_and_accept(listener.accept(), target).await;
+            assert_peer_ip(&connection.remote_addr(), target);
+        }
+    }
+
+    #[tokio::test]
+    async fn tcp_listener_on_unspecified_ipv4_fails_when_ipv6_port_is_in_use() {
+        if !ipv6_loopback_available() {
+            eprintln!("Skipping test: IPv6 loopback is not available.");
+            return;
+        }
+
+        // Another socket holds the IPv6 port, but not the IPv4 port. Binding `0.0.0.0` alone would succeed, but the
+        // listener would then quietly send IPv6 clients to the other socket.
+        let holder = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP)).expect("socket should open");
+        holder.set_only_v6(true).expect("IPV6_V6ONLY should set");
+        holder
+            .bind(&SockAddr::from(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))))
+            .expect("holder should bind");
+        holder.listen(1).expect("holder should listen");
+        let port = holder
+            .local_addr()
+            .expect("holder should have a local address")
+            .as_socket()
+            .expect("holder address should be a socket address")
+            .port();
+
+        let address = ListenAddress::Tcp(([0, 0, 0, 0], port).into());
+        let result = Listener::from_listen_address(address, None).await;
+        assert!(result.is_err(), "the listener should not fall back to IPv4 only");
     }
 
     #[tokio::test]
@@ -1277,11 +1343,12 @@ mod tests {
             sender.send_to(TEST_PACKET, target).await.expect("packet should send");
 
             let mut buffer = BytesMut::with_capacity(TEST_PACKET.len());
-            let (bytes_read, _) = timeout(Duration::from_secs(1), stream.receive(&mut buffer))
+            let (bytes_read, peer_addr) = timeout(Duration::from_secs(1), stream.receive(&mut buffer))
                 .await
                 .expect("receive should not time out")
                 .expect("packet should receive");
             assert_eq!(&buffer[..bytes_read], TEST_PACKET);
+            assert_peer_ip(&peer_addr, target);
         }
     }
 

@@ -4,4 +4,5 @@ fixes:
     Datadog Agent does. This applies when ``apm_config.apm_non_local_traffic`` or
     ``dogstatsd_non_local_traffic`` is set, and to any listen address with the ``0.0.0.0`` host. Before, these
     listeners accepted IPv4 traffic only, so tracers and DogStatsD clients that connected over IPv6 got no answer.
-    On hosts without IPv6 support, the listeners accept IPv4 traffic only.
+    On hosts without IPv6 support, the listeners accept IPv4 traffic only. When another process holds the IPv6
+    port, the listener fails to start, as the Datadog Agent does.
