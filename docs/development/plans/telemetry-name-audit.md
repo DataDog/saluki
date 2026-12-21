@@ -203,7 +203,7 @@ ADP send.
 
 | # | Pull request | Status |
 |---|---|---|
-| 1 | Add the metric selector to `intake_from`: `name` and `name_prefix` with lists, `name_regex`, `tags`, `sender`, and `not` with a list. Add the sender-scoped absence, its absence rule, and the list of names in its failure message. Add the module of approved prefixes, unit tests, and the selector's section in `panoramic.md`. | To do |
+| 1 | Add the metric selector to `intake_from`: `name` and `name_prefix` with lists, `name_regex`, `tags`, `sender`, and `not` with a list. Add the sender-scoped absence, its absence rule, and the list of names in its failure message. Add the module of approved prefixes, unit tests, and the selector's section in `panoramic.md`. | Done |
 | 2 | Add the idle case. Run it against a build from before [#3725](https://github.com/DataDog/saluki/pull/3725) (`41fdf5524e8^`) to show that it fails on `datadog.agent_data_plane.running`, and against `main` to show that it passes. Record the names that ADP sends when it is idle in this file. | To do |
 | 3 | Add the automatic audit to planning, with `telemetry_name_audit`. Run every case. Add `allow` entries, or fix ADP, for each case that fails. | To do |
 | 4 | Optional: let `intake_has_metric` take the selector in place of `name`. | To do |
