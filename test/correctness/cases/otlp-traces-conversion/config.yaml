@@ -188,13 +188,6 @@ procedure:
           kinds: [missing]
           when: {service: [probe-conv], resource: [otlpprobe.conv.attribute.tracestate, otlpprobe.conv.attribute.sample_rate, otlpprobe.conv.attribute.sample_rate_and_tracestate]}
           reason: The Agent writes the client sample rate of the root span. ADP does not.
-        # The SQL query tag.
-        - gap: gap/otlp-sql-query-tag
-          issue: 3388
-          paths: [span.meta.sql.query]
-          kinds: [extra]
-          when: {service: [probe-conv], resource: [SELECT id FROM conv_legacy, SELECT id FROM conv_modern, SELECT id FROM conv_statement, SELECT id FROM conv_namespace]}
-          reason: ADP adds `sql.query` to a span that the tracer sent no `sql.query` for. The Agent does not.
         # Spans that ADP splits into traces of their own.
         - gap: gap/otlp-split-high-trace-ids
           issue: 3445
