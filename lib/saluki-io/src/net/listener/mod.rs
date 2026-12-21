@@ -792,10 +792,31 @@ impl ConnectionOrientedListener {
 
 /// Backlog of the listening Unix stream socket: the number of connections that can wait to be accepted.
 ///
-/// A value of `-1` gives the maximum that the system permits, such as `net.core.somaxconn` on Linux. This is the same
-/// backlog that `tokio::net::UnixListener::bind` uses on Linux and macOS.
-#[cfg(unix)]
+/// The value is the same backlog that `tokio::net::UnixListener::bind` uses, through `mio`, on each platform. On Linux,
+/// FreeBSD, OpenBSD, and Apple platforms, a value of `-1` gives the maximum that the system permits, such as
+/// `net.core.somaxconn` on Linux. Other platforms do not document this behavior for negative values, so they use
+/// `SOMAXCONN`.
+///
+/// `mio` does not export these values, so this constant copies them. See
+/// <https://github.com/tokio-rs/mio/blob/v1.2.4/src/sys/unix/uds/listener.rs#L22-L48>.
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_vendor = "apple"
+))]
 const UNIX_STREAM_LISTEN_BACKLOG: i32 = -1;
+
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_vendor = "apple"
+    ))
+))]
+const UNIX_STREAM_LISTEN_BACKLOG: i32 = libc::SOMAXCONN;
 
 /// Creates a Unix stream socket, enables `SO_PASSCRED` on it, and then binds it to `path` and listens on it.
 ///
