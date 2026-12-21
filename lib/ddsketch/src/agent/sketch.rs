@@ -240,9 +240,8 @@ impl DDSketch {
         }
 
         self.count += n;
-        // It's possible that self.sum will be INF after this multiplication, even though we've demonstrated that `v`
-        // is finite. The Datadog Agent sketch sum behaves the same way, so we do not assert that self.sum is itself
-        // finite.
+        // `self.sum` can become infinite after this multiplication, even when `v` is finite. The Datadog Agent sketch
+        // sum behaves the same way, so we don't require `self.sum` to be finite.
         self.sum += v * n as f64;
 
         if n == 1 {
