@@ -1,0 +1,18 @@
+# Records the raw values for the trace metadata settings that ADP decodes at translation.
+name: trace-metadata-raw
+group: behavior
+why: [trace-metadata-raw-values]
+yaml: |
+  apm_config:
+    mode: edge
+    span_derived_primary_tags: [aas.site.name]
+  otelcollector:
+    gateway:
+      mode: true
+keys:
+  - key: apm_config.mode
+    getters: [Get]
+  - key: apm_config.span_derived_primary_tags
+    getters: [Get]
+  - key: otelcollector.gateway.mode
+    getters: [Get]
