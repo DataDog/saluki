@@ -27,6 +27,8 @@
       job: build-panoramic-binary-amd64
       artifacts: true
   variables:
+    # A Linux shard runs 8-9 cases at parallelism 4 (~3-5m measured on 16 CPU / 16Gi-32Gi), leaving ~3x
+    # headroom under the 15m script timeout while keeping each concurrent case at 4 CPUs / 4Gi-8Gi.
     RUNNER_SCRIPT_TIMEOUT: 15m
     RUNNER_AFTER_SCRIPT_TIMEOUT: 2m
     KUBERNETES_CPU_REQUEST: "16"
@@ -62,6 +64,8 @@
   extends: .test-correctness-definition
   timeout: 30m
   variables:
+    # A kind shard boots one shared kind cluster and runs 4-5 cases at parallelism 2 (~6.5-7m measured
+    # on 24 CPU / 24Gi-48Gi), leaving >3x headroom under the 25m script timeout (including slow kind setup).
     RUNNER_SCRIPT_TIMEOUT: 25m
     KUBERNETES_CPU_REQUEST: "24"
     KUBERNETES_MEMORY_REQUEST: "24Gi"
