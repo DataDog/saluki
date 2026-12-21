@@ -484,7 +484,7 @@
 <a href=#484 id=484 data-nosnippet>484</a>
 <a href=#485 id=485 data-nosnippet>485</a>        <span class="kw">let </span><span class="kw-2">mut </span>requests = request_builder.flush().<span class="kw">await</span>;
 <a href=#486 id=486 data-nosnippet>486</a>        <span class="macro">assert_eq!</span>(<span class="number">1</span>, requests.len(), <span class="string">"every metric should be in one request"</span>);
-<a href=#487 id=487 data-nosnippet>487</a>        <span class="kw">let </span>(<span class="kw">_</span>, <span class="kw">_</span>, <span class="kw">_</span>, request) = requests.remove(<span class="number">0</span>).expect(<span class="string">"request should be built"</span>);
+<a href=#487 id=487 data-nosnippet>487</a>        <span class="kw">let </span>request = requests.remove(<span class="number">0</span>).expect(<span class="string">"request should be built"</span>).request;
 <a href=#488 id=488 data-nosnippet>488</a>        request.into_body().into_bytes().to_vec()
 <a href=#489 id=489 data-nosnippet>489</a>    }
 <a href=#490 id=490 data-nosnippet>490</a>

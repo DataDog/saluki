@@ -24,7 +24,7 @@
 <a href=#24 id=24 data-nosnippet>24</a><span class="kw">use </span><span class="kw">crate</span>::common::datadog::{
 <a href=#25 id=25 data-nosnippet>25</a>    clamp_payload_limits,
 <a href=#26 id=26 data-nosnippet>26</a>    io::RB_BUFFER_CHUNK_SIZE,
-<a href=#27 id=27 data-nosnippet>27</a>    request_builder::{EndpointEncoder, RequestBuilder},
+<a href=#27 id=27 data-nosnippet>27</a>    request_builder::{EndpointEncoder, FlushedRequest, RequestBuilder},
 <a href=#28 id=28 data-nosnippet>28</a>    telemetry::ComponentTelemetry,
 <a href=#29 id=29 data-nosnippet>29</a>    DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
 <a href=#30 id=30 data-nosnippet>30</a>};
@@ -173,8 +173,8 @@
 <a href=#173 id=173 data-nosnippet>173</a>        <span class="kw">let </span>maybe_requests = <span class="self">self</span>.request_builder.flush().<span class="kw">await</span>;
 <a href=#174 id=174 data-nosnippet>174</a>        <span class="kw">for </span>maybe_request <span class="kw">in </span>maybe_requests {
 <a href=#175 id=175 data-nosnippet>175</a>            <span class="kw">match </span>maybe_request {
-<a href=#176 id=176 data-nosnippet>176</a>                <span class="prelude-val">Ok</span>((events, _data_points, _uncompressed_len, request)) =&gt; {
-<a href=#177 id=177 data-nosnippet>177</a>                    <span class="kw">let </span>payload_meta = PayloadMetadata::from_event_count(events);
+<a href=#176 id=176 data-nosnippet>176</a>                <span class="prelude-val">Ok</span>(FlushedRequest { inputs, request, .. }) =&gt; {
+<a href=#177 id=177 data-nosnippet>177</a>                    <span class="kw">let </span>payload_meta = PayloadMetadata::from_event_count(inputs);
 <a href=#178 id=178 data-nosnippet>178</a>                    <span class="kw">let </span>http_payload = HttpPayload::new(payload_meta, request);
 <a href=#179 id=179 data-nosnippet>179</a>                    <span class="kw">let </span>payload = Payload::Http(http_payload);
 <a href=#180 id=180 data-nosnippet>180</a>
@@ -182,7 +182,7 @@
 <a href=#182 id=182 data-nosnippet>182</a>                        .dispatch(payload)
 <a href=#183 id=183 data-nosnippet>183</a>                        .<span class="kw">await
 <a href=#184 id=184 data-nosnippet>184</a>                        </span>.map_err(|source| FlushError::new(dispatched_events, source))<span class="question-mark">?</span>;
-<a href=#185 id=185 data-nosnippet>185</a>                    dispatched_events += events;
+<a href=#185 id=185 data-nosnippet>185</a>                    dispatched_events += inputs;
 <a href=#186 id=186 data-nosnippet>186</a>                }
 <a href=#187 id=187 data-nosnippet>187</a>                <span class="prelude-val">Err</span>(e) =&gt; <span class="macro">error!</span>(error = %e, <span class="string">"Failed to build Datadog events payload. Continuing..."</span>),
 <a href=#188 id=188 data-nosnippet>188</a>            }
@@ -313,7 +313,7 @@
 <a href=#313 id=313 data-nosnippet>313</a>    <span class="kw">use </span><span class="kw">super</span>::EventsEndpointEncoder;
 <a href=#314 id=314 data-nosnippet>314</a>    <span class="kw">use </span><span class="kw">crate</span>::common::datadog::{
 <a href=#315 id=315 data-nosnippet>315</a>        io::RB_BUFFER_CHUNK_SIZE,
-<a href=#316 id=316 data-nosnippet>316</a>        request_builder::{EndpointEncoder <span class="kw">as _</span>, RequestBuilder},
+<a href=#316 id=316 data-nosnippet>316</a>        request_builder::{EndpointEncoder <span class="kw">as _</span>, FlushedRequest, RequestBuilder},
 <a href=#317 id=317 data-nosnippet>317</a>        DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
 <a href=#318 id=318 data-nosnippet>318</a>    };
 <a href=#319 id=319 data-nosnippet>319</a>
@@ -523,29 +523,33 @@
 <a href=#523 id=523 data-nosnippet>523</a>        <span class="kw">let </span>requests = request_builder.flush().<span class="kw">await</span>;
 <a href=#524 id=524 data-nosnippet>524</a>        <span class="macro">assert_eq!</span>(<span class="number">2</span>, requests.len(), <span class="string">"the payload should be split in two"</span>);
 <a href=#525 id=525 data-nosnippet>525</a>        <span class="kw">for </span>request <span class="kw">in </span>requests {
-<a href=#526 id=526 data-nosnippet>526</a>            <span class="kw">let </span>(event_count, <span class="kw">_</span>, <span class="kw">_</span>, request) = request.expect(<span class="string">"request should be built"</span>);
-<a href=#527 id=527 data-nosnippet>527</a>            <span class="kw">let </span>body = request.into_body().into_bytes();
-<a href=#528 id=528 data-nosnippet>528</a>            <span class="kw">let </span>payload = proto::EventsPayload::parse_from_bytes(<span class="kw-2">&amp;</span>body).expect(<span class="string">"payload should decode"</span>);
-<a href=#529 id=529 data-nosnippet>529</a>            <span class="macro">assert_eq!</span>(event_count, payload.events.len());
-<a href=#530 id=530 data-nosnippet>530</a>            decoded_titles.extend(payload.events.iter().map(|event| event.title().to_string()));
-<a href=#531 id=531 data-nosnippet>531</a>        }
-<a href=#532 id=532 data-nosnippet>532</a>
-<a href=#533 id=533 data-nosnippet>533</a>        <span class="macro">assert_eq!</span>(titles.as_slice(), decoded_titles.as_slice());
-<a href=#534 id=534 data-nosnippet>534</a>    }
-<a href=#535 id=535 data-nosnippet>535</a>
-<a href=#536 id=536 data-nosnippet>536</a>    <span class="macro">proptest!</span> {
-<a href=#537 id=537 data-nosnippet>537</a>        <span class="attr">#[test]
-<a href=#538 id=538 data-nosnippet>538</a>        </span><span class="kw">fn </span>property_test_encoded_events_match_reference_encoding(events <span class="kw">in </span>prop::collection::vec(arb_eventd(), <span class="number">1</span>..<span class="number">4</span>)) {
-<a href=#539 id=539 data-nosnippet>539</a>            <span class="comment">// One encoder for every event, so that state left over from a previous event would show up.
-<a href=#540 id=540 data-nosnippet>540</a>            </span><span class="kw">let </span><span class="kw-2">mut </span>encoder = EventsEndpointEncoder::new();
-<a href=#541 id=541 data-nosnippet>541</a>            <span class="kw">for </span>eventd <span class="kw">in </span><span class="kw-2">&amp;</span>events {
-<a href=#542 id=542 data-nosnippet>542</a>                <span class="kw">let </span><span class="kw-2">mut </span>expected = proto::EventsPayload::new();
-<a href=#543 id=543 data-nosnippet>543</a>                expected.events.push(reference_event(eventd));
-<a href=#544 id=544 data-nosnippet>544</a>                <span class="kw">let </span>expected = expected.write_to_bytes().expect(<span class="string">"reference payload should encode"</span>);
-<a href=#545 id=545 data-nosnippet>545</a>
-<a href=#546 id=546 data-nosnippet>546</a>                <span class="macro">prop_assert_eq!</span>(encode(<span class="kw-2">&amp;mut </span>encoder, eventd), expected);
-<a href=#547 id=547 data-nosnippet>547</a>            }
-<a href=#548 id=548 data-nosnippet>548</a>        }
-<a href=#549 id=549 data-nosnippet>549</a>    }
-<a href=#550 id=550 data-nosnippet>550</a>}
+<a href=#526 id=526 data-nosnippet>526</a>            <span class="kw">let </span>FlushedRequest {
+<a href=#527 id=527 data-nosnippet>527</a>                inputs: event_count,
+<a href=#528 id=528 data-nosnippet>528</a>                request,
+<a href=#529 id=529 data-nosnippet>529</a>                ..
+<a href=#530 id=530 data-nosnippet>530</a>            } = request.expect(<span class="string">"request should be built"</span>);
+<a href=#531 id=531 data-nosnippet>531</a>            <span class="kw">let </span>body = request.into_body().into_bytes();
+<a href=#532 id=532 data-nosnippet>532</a>            <span class="kw">let </span>payload = proto::EventsPayload::parse_from_bytes(<span class="kw-2">&amp;</span>body).expect(<span class="string">"payload should decode"</span>);
+<a href=#533 id=533 data-nosnippet>533</a>            <span class="macro">assert_eq!</span>(event_count, payload.events.len());
+<a href=#534 id=534 data-nosnippet>534</a>            decoded_titles.extend(payload.events.iter().map(|event| event.title().to_string()));
+<a href=#535 id=535 data-nosnippet>535</a>        }
+<a href=#536 id=536 data-nosnippet>536</a>
+<a href=#537 id=537 data-nosnippet>537</a>        <span class="macro">assert_eq!</span>(titles.as_slice(), decoded_titles.as_slice());
+<a href=#538 id=538 data-nosnippet>538</a>    }
+<a href=#539 id=539 data-nosnippet>539</a>
+<a href=#540 id=540 data-nosnippet>540</a>    <span class="macro">proptest!</span> {
+<a href=#541 id=541 data-nosnippet>541</a>        <span class="attr">#[test]
+<a href=#542 id=542 data-nosnippet>542</a>        </span><span class="kw">fn </span>property_test_encoded_events_match_reference_encoding(events <span class="kw">in </span>prop::collection::vec(arb_eventd(), <span class="number">1</span>..<span class="number">4</span>)) {
+<a href=#543 id=543 data-nosnippet>543</a>            <span class="comment">// One encoder for every event, so that state left over from a previous event would show up.
+<a href=#544 id=544 data-nosnippet>544</a>            </span><span class="kw">let </span><span class="kw-2">mut </span>encoder = EventsEndpointEncoder::new();
+<a href=#545 id=545 data-nosnippet>545</a>            <span class="kw">for </span>eventd <span class="kw">in </span><span class="kw-2">&amp;</span>events {
+<a href=#546 id=546 data-nosnippet>546</a>                <span class="kw">let </span><span class="kw-2">mut </span>expected = proto::EventsPayload::new();
+<a href=#547 id=547 data-nosnippet>547</a>                expected.events.push(reference_event(eventd));
+<a href=#548 id=548 data-nosnippet>548</a>                <span class="kw">let </span>expected = expected.write_to_bytes().expect(<span class="string">"reference payload should encode"</span>);
+<a href=#549 id=549 data-nosnippet>549</a>
+<a href=#550 id=550 data-nosnippet>550</a>                <span class="macro">prop_assert_eq!</span>(encode(<span class="kw-2">&amp;mut </span>encoder, eventd), expected);
+<a href=#551 id=551 data-nosnippet>551</a>            }
+<a href=#552 id=552 data-nosnippet>552</a>        }
+<a href=#553 id=553 data-nosnippet>553</a>    }
+<a href=#554 id=554 data-nosnippet>554</a>}
 </code></pre></div></section></main></body></html>

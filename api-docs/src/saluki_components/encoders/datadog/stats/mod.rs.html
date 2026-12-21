@@ -38,7 +38,7 @@
 <a href=#38 id=38 data-nosnippet>38</a>
 <a href=#39 id=39 data-nosnippet>39</a><span class="kw">use </span><span class="kw">crate</span>::common::datadog::{
 <a href=#40 id=40 data-nosnippet>40</a>    io::RB_BUFFER_CHUNK_SIZE,
-<a href=#41 id=41 data-nosnippet>41</a>    request_builder::{EndpointEncoder, RequestBuilder, RequestBuilderError},
+<a href=#41 id=41 data-nosnippet>41</a>    request_builder::{EndpointEncoder, FlushedRequest, RequestBuilder, RequestBuilderError},
 <a href=#42 id=42 data-nosnippet>42</a>    telemetry::ComponentTelemetry,
 <a href=#43 id=43 data-nosnippet>43</a>    DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
 <a href=#44 id=44 data-nosnippet>44</a>};
@@ -377,840 +377,845 @@
 <a href=#377 id=377 data-nosnippet>377</a>        <span class="kw">let </span><span class="kw-2">mut </span>size_error = <span class="prelude-val">None</span>;
 <a href=#378 id=378 data-nosnippet>378</a>        <span class="kw">for </span>maybe_request <span class="kw">in </span><span class="self">self</span>.request_builder.flush().<span class="kw">await </span>{
 <a href=#379 id=379 data-nosnippet>379</a>            <span class="kw">match </span>maybe_request {
-<a href=#380 id=380 data-nosnippet>380</a>                <span class="prelude-val">Ok</span>((events, _data_points, uncompressed_len, request)) =&gt; {
-<a href=#381 id=381 data-nosnippet>381</a>                    <span class="self">self</span>.send_request(stats_counts, events, uncompressed_len, request)
-<a href=#382 id=382 data-nosnippet>382</a>                        .<span class="kw">await</span><span class="question-mark">?</span>;
-<a href=#383 id=383 data-nosnippet>383</a>                }
-<a href=#384 id=384 data-nosnippet>384</a>                <span class="prelude-val">Err</span>(e @ RequestBuilderError::PayloadTooLarge { .. }) =&gt; size_error = <span class="prelude-val">Some</span>(e),
-<a href=#385 id=385 data-nosnippet>385</a>                <span class="prelude-val">Err</span>(e) =&gt; <span class="kw">return </span><span class="prelude-val">Err</span>(GenericError::from(e).context(<span class="string">"Failed to flush request."</span>)),
-<a href=#386 id=386 data-nosnippet>386</a>            }
-<a href=#387 id=387 data-nosnippet>387</a>        }
-<a href=#388 id=388 data-nosnippet>388</a>
-<a href=#389 id=389 data-nosnippet>389</a>        <span class="prelude-val">Ok</span>(size_error)
-<a href=#390 id=390 data-nosnippet>390</a>    }
-<a href=#391 id=391 data-nosnippet>391</a>
-<a href=#392 id=392 data-nosnippet>392</a>    <span class="doccomment">/// Tracks a request that carries stats, and sends it to the encoder task.
-<a href=#393 id=393 data-nosnippet>393</a>    </span><span class="kw">async fn </span>send_request(
-<a href=#394 id=394 data-nosnippet>394</a>        <span class="kw-2">&amp;</span><span class="self">self</span>, stats_counts: StatsCounts, events: usize, uncompressed_len: usize,
-<a href=#395 id=395 data-nosnippet>395</a>        request: Request&lt;FrozenChunkedBytesBuffer&gt;,
-<a href=#396 id=396 data-nosnippet>396</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), GenericError&gt; {
-<a href=#397 id=397 data-nosnippet>397</a>        <span class="self">self</span>.payload_telemetry.track_stats(stats_counts);
-<a href=#398 id=398 data-nosnippet>398</a>        <span class="self">self</span>.payload_telemetry.track_payload(uncompressed_len);
-<a href=#399 id=399 data-nosnippet>399</a>        <span class="kw">let </span>payload_meta = PayloadMetadata::from_event_count(events);
-<a href=#400 id=400 data-nosnippet>400</a>        <span class="kw">let </span>http_payload = HttpPayload::new(payload_meta, request);
-<a href=#401 id=401 data-nosnippet>401</a>        <span class="kw">let </span>payload = Payload::Http(http_payload);
-<a href=#402 id=402 data-nosnippet>402</a>
-<a href=#403 id=403 data-nosnippet>403</a>        <span class="self">self</span>.payloads_tx
-<a href=#404 id=404 data-nosnippet>404</a>            .send(payload)
-<a href=#405 id=405 data-nosnippet>405</a>            .<span class="kw">await
-<a href=#406 id=406 data-nosnippet>406</a>            </span>.map_err(|<span class="kw">_</span>| <span class="macro">generic_error!</span>(<span class="string">"Failed to send payload to encoder."</span>))
-<a href=#407 id=407 data-nosnippet>407</a>    }
-<a href=#408 id=408 data-nosnippet>408</a>}
-<a href=#409 id=409 data-nosnippet>409</a>
-<a href=#410 id=410 data-nosnippet>410</a><span class="doccomment">/// The pieces of one `TraceStats` that are left to send, and a record of the pieces that are dropped.
-<a href=#411 id=411 data-nosnippet>411</a></span><span class="kw">struct </span>TraceStatsPieces {
-<a href=#412 id=412 data-nosnippet>412</a>    <span class="doccomment">/// The last piece is the next to send, so the pieces go out in the order of their groups.
-<a href=#413 id=413 data-nosnippet>413</a>    </span>remaining: Vec&lt;TraceStats&gt;,
-<a href=#414 id=414 data-nosnippet>414</a>    groups_dropped: u64,
-<a href=#415 id=415 data-nosnippet>415</a>    first_size_error: <span class="prelude-ty">Option</span>&lt;RequestBuilderError&lt;StatsEndpointEncoder&gt;&gt;,
-<a href=#416 id=416 data-nosnippet>416</a>    dropped: bool,
-<a href=#417 id=417 data-nosnippet>417</a>}
-<a href=#418 id=418 data-nosnippet>418</a>
-<a href=#419 id=419 data-nosnippet>419</a><span class="kw">impl </span>TraceStatsPieces {
-<a href=#420 id=420 data-nosnippet>420</a>    <span class="kw">fn </span>new(trace_stats: TraceStats) -&gt; <span class="self">Self </span>{
-<a href=#421 id=421 data-nosnippet>421</a>        <span class="self">Self </span>{
-<a href=#422 id=422 data-nosnippet>422</a>            remaining: <span class="macro">vec!</span>[trace_stats],
-<a href=#423 id=423 data-nosnippet>423</a>            groups_dropped: <span class="number">0</span>,
-<a href=#424 id=424 data-nosnippet>424</a>            first_size_error: <span class="prelude-val">None</span>,
-<a href=#425 id=425 data-nosnippet>425</a>            dropped: <span class="bool-val">false</span>,
-<a href=#426 id=426 data-nosnippet>426</a>        }
-<a href=#427 id=427 data-nosnippet>427</a>    }
-<a href=#428 id=428 data-nosnippet>428</a>
-<a href=#429 id=429 data-nosnippet>429</a>    <span class="doccomment">/// Splits a piece that exceeds a size limit into two pieces to send, or drops it if it has one group.
-<a href=#430 id=430 data-nosnippet>430</a>    </span><span class="kw">fn </span>split_or_drop(
-<a href=#431 id=431 data-nosnippet>431</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>, piece: Arc&lt;TraceStats&gt;, stats_counts: StatsCounts,
-<a href=#432 id=432 data-nosnippet>432</a>        size_error: RequestBuilderError&lt;StatsEndpointEncoder&gt;,
-<a href=#433 id=433 data-nosnippet>433</a>    ) {
-<a href=#434 id=434 data-nosnippet>434</a>        <span class="kw">let </span>piece = Arc::unwrap_or_clone(piece);
-<a href=#435 id=435 data-nosnippet>435</a>        <span class="kw">if </span>stats_counts.entries &gt; <span class="number">1 </span>{
-<a href=#436 id=436 data-nosnippet>436</a>            <span class="kw">let </span>(first, second) = split_trace_stats(piece, (stats_counts.entries / <span class="number">2</span>) <span class="kw">as </span>usize);
-<a href=#437 id=437 data-nosnippet>437</a>            <span class="self">self</span>.remaining.push(second);
-<a href=#438 id=438 data-nosnippet>438</a>            <span class="self">self</span>.remaining.push(first);
-<a href=#439 id=439 data-nosnippet>439</a>        } <span class="kw">else </span>{
-<a href=#440 id=440 data-nosnippet>440</a>            <span class="self">self</span>.dropped = <span class="bool-val">true</span>;
-<a href=#441 id=441 data-nosnippet>441</a>            <span class="self">self</span>.groups_dropped += stats_counts.entries;
-<a href=#442 id=442 data-nosnippet>442</a>            <span class="self">self</span>.first_size_error.get_or_insert(size_error);
-<a href=#443 id=443 data-nosnippet>443</a>        }
-<a href=#444 id=444 data-nosnippet>444</a>    }
-<a href=#445 id=445 data-nosnippet>445</a>}
-<a href=#446 id=446 data-nosnippet>446</a>
-<a href=#447 id=447 data-nosnippet>447</a><span class="doccomment">/// Splits stats into two pieces: the first `first_groups` groups, and the rest.
-<a href=#448 id=448 data-nosnippet>448</a>///
-<a href=#449 id=449 data-nosnippet>449</a>/// Both pieces keep the groups in their original order, and both are marked as split. A client payload or bucket that
-<a href=#450 id=450 data-nosnippet>450</a>/// has groups in both pieces appears in both pieces, with the same metadata.
-<a href=#451 id=451 data-nosnippet>451</a></span><span class="kw">fn </span>split_trace_stats(<span class="kw-2">mut </span>stats: TraceStats, first_groups: usize) -&gt; (TraceStats, TraceStats) {
-<a href=#452 id=452 data-nosnippet>452</a>    <span class="kw">let </span><span class="kw-2">mut </span>remaining = first_groups;
-<a href=#453 id=453 data-nosnippet>453</a>    <span class="kw">let </span><span class="kw-2">mut </span>first = Vec::new();
-<a href=#454 id=454 data-nosnippet>454</a>    <span class="kw">let </span><span class="kw-2">mut </span>second = Vec::new();
-<a href=#455 id=455 data-nosnippet>455</a>
-<a href=#456 id=456 data-nosnippet>456</a>    <span class="kw">for </span><span class="kw-2">mut </span>client <span class="kw">in </span>mem::take(stats.stats_mut()) {
-<a href=#457 id=457 data-nosnippet>457</a>        <span class="kw">let </span>client_groups = client.stats().iter().map(|bucket| bucket.stats().len()).sum::&lt;usize&gt;();
-<a href=#458 id=458 data-nosnippet>458</a>        <span class="kw">if </span>remaining == <span class="number">0 </span>{
-<a href=#459 id=459 data-nosnippet>459</a>            second.push(client);
-<a href=#460 id=460 data-nosnippet>460</a>        } <span class="kw">else if </span>client_groups &lt;= remaining {
-<a href=#461 id=461 data-nosnippet>461</a>            remaining -= client_groups;
-<a href=#462 id=462 data-nosnippet>462</a>            first.push(client);
-<a href=#463 id=463 data-nosnippet>463</a>        } <span class="kw">else </span>{
-<a href=#464 id=464 data-nosnippet>464</a>            <span class="kw">let </span><span class="kw-2">mut </span>first_buckets = Vec::new();
-<a href=#465 id=465 data-nosnippet>465</a>            <span class="kw">let </span><span class="kw-2">mut </span>second_buckets = Vec::new();
-<a href=#466 id=466 data-nosnippet>466</a>            <span class="kw">for </span><span class="kw-2">mut </span>bucket <span class="kw">in </span>client.take_stats() {
-<a href=#467 id=467 data-nosnippet>467</a>                <span class="kw">let </span>bucket_groups = bucket.stats().len();
-<a href=#468 id=468 data-nosnippet>468</a>                <span class="kw">if </span>remaining == <span class="number">0 </span>{
-<a href=#469 id=469 data-nosnippet>469</a>                    second_buckets.push(bucket);
-<a href=#470 id=470 data-nosnippet>470</a>                } <span class="kw">else if </span>bucket_groups &lt;= remaining {
-<a href=#471 id=471 data-nosnippet>471</a>                    remaining -= bucket_groups;
-<a href=#472 id=472 data-nosnippet>472</a>                    first_buckets.push(bucket);
-<a href=#473 id=473 data-nosnippet>473</a>                } <span class="kw">else </span>{
-<a href=#474 id=474 data-nosnippet>474</a>                    <span class="kw">let </span><span class="kw-2">mut </span>groups = bucket.take_stats();
-<a href=#475 id=475 data-nosnippet>475</a>                    <span class="kw">let </span>second_groups = groups.split_off(remaining);
-<a href=#476 id=476 data-nosnippet>476</a>                    remaining = <span class="number">0</span>;
-<a href=#477 id=477 data-nosnippet>477</a>                    first_buckets.push(bucket.clone().with_stats(groups));
-<a href=#478 id=478 data-nosnippet>478</a>                    second_buckets.push(bucket.with_stats(second_groups));
-<a href=#479 id=479 data-nosnippet>479</a>                }
-<a href=#480 id=480 data-nosnippet>480</a>            }
-<a href=#481 id=481 data-nosnippet>481</a>            first.push(client.clone().with_stats(first_buckets));
-<a href=#482 id=482 data-nosnippet>482</a>            second.push(client.with_stats(second_buckets));
-<a href=#483 id=483 data-nosnippet>483</a>        }
-<a href=#484 id=484 data-nosnippet>484</a>    }
-<a href=#485 id=485 data-nosnippet>485</a>
-<a href=#486 id=486 data-nosnippet>486</a>    (
-<a href=#487 id=487 data-nosnippet>487</a>        TraceStats::new(first).with_split_payload(<span class="bool-val">true</span>),
-<a href=#488 id=488 data-nosnippet>488</a>        TraceStats::new(second).with_split_payload(<span class="bool-val">true</span>),
-<a href=#489 id=489 data-nosnippet>489</a>    )
-<a href=#490 id=490 data-nosnippet>490</a>}
-<a href=#491 id=491 data-nosnippet>491</a>
-<a href=#492 id=492 data-nosnippet>492</a><span class="attr">#[derive(Debug)]
-<a href=#493 id=493 data-nosnippet>493</a></span><span class="kw">struct </span>StatsEndpointEncoder {
-<a href=#494 id=494 data-nosnippet>494</a>    agent_hostname: MetaString,
-<a href=#495 id=495 data-nosnippet>495</a>    agent_version: MetaString,
-<a href=#496 id=496 data-nosnippet>496</a>    agent_env: MetaString,
-<a href=#497 id=497 data-nosnippet>497</a>}
-<a href=#498 id=498 data-nosnippet>498</a>
-<a href=#499 id=499 data-nosnippet>499</a><span class="kw">impl </span>StatsEndpointEncoder {
-<a href=#500 id=500 data-nosnippet>500</a>    <span class="kw">fn </span>new(agent_hostname: MetaString, agent_version: MetaString, agent_env: MetaString) -&gt; <span class="self">Self </span>{
-<a href=#501 id=501 data-nosnippet>501</a>        <span class="self">Self </span>{
-<a href=#502 id=502 data-nosnippet>502</a>            agent_hostname,
-<a href=#503 id=503 data-nosnippet>503</a>            agent_version,
-<a href=#504 id=504 data-nosnippet>504</a>            agent_env,
-<a href=#505 id=505 data-nosnippet>505</a>        }
-<a href=#506 id=506 data-nosnippet>506</a>    }
-<a href=#507 id=507 data-nosnippet>507</a>
-<a href=#508 id=508 data-nosnippet>508</a>    <span class="kw">fn </span>to_proto_stats_payload(<span class="kw-2">&amp;</span><span class="self">self</span>, stats: <span class="kw-2">&amp;</span>TraceStats) -&gt; ProtoStatsPayload {
-<a href=#509 id=509 data-nosnippet>509</a>        <span class="kw">let </span><span class="kw-2">mut </span>payload = ProtoStatsPayload::new();
-<a href=#510 id=510 data-nosnippet>510</a>        payload.set_agentHostname(<span class="self">self</span>.agent_hostname.to_string());
-<a href=#511 id=511 data-nosnippet>511</a>        payload.set_agentEnv(<span class="self">self</span>.agent_env.to_string());
-<a href=#512 id=512 data-nosnippet>512</a>        payload.set_agentVersion(<span class="self">self</span>.agent_version.to_string());
-<a href=#513 id=513 data-nosnippet>513</a>        payload.set_clientComputed(<span class="bool-val">false</span>);
-<a href=#514 id=514 data-nosnippet>514</a>        payload.set_splitPayload(stats.is_split_payload());
-<a href=#515 id=515 data-nosnippet>515</a>        payload.set_stats(stats.stats().iter().map(convert_client_stats_payload).collect());
-<a href=#516 id=516 data-nosnippet>516</a>
-<a href=#517 id=517 data-nosnippet>517</a>        payload
-<a href=#518 id=518 data-nosnippet>518</a>    }
-<a href=#519 id=519 data-nosnippet>519</a>}
-<a href=#520 id=520 data-nosnippet>520</a>
-<a href=#521 id=521 data-nosnippet>521</a><span class="kw">fn </span>convert_client_stats_payload(client_payload: <span class="kw-2">&amp;</span>ClientStatsPayload) -&gt; ProtoClientStatsPayload {
-<a href=#522 id=522 data-nosnippet>522</a>    <span class="kw">let </span><span class="kw-2">mut </span>proto_client = ProtoClientStatsPayload::new();
-<a href=#523 id=523 data-nosnippet>523</a>    proto_client.set_hostname(client_payload.hostname().to_string());
-<a href=#524 id=524 data-nosnippet>524</a>    proto_client.set_env(client_payload.env().to_string());
-<a href=#525 id=525 data-nosnippet>525</a>    proto_client.set_version(client_payload.version().to_string());
-<a href=#526 id=526 data-nosnippet>526</a>    proto_client.set_lang(client_payload.lang().to_string());
-<a href=#527 id=527 data-nosnippet>527</a>    proto_client.set_tracerVersion(client_payload.tracer_version().to_string());
-<a href=#528 id=528 data-nosnippet>528</a>    proto_client.set_runtimeID(client_payload.runtime_id().to_string());
-<a href=#529 id=529 data-nosnippet>529</a>    proto_client.set_sequence(client_payload.sequence());
-<a href=#530 id=530 data-nosnippet>530</a>    proto_client.set_agentAggregation(client_payload.agent_aggregation().to_string());
-<a href=#531 id=531 data-nosnippet>531</a>    proto_client.set_service(client_payload.service().to_string());
-<a href=#532 id=532 data-nosnippet>532</a>    proto_client.set_containerID(client_payload.container_id().to_string());
-<a href=#533 id=533 data-nosnippet>533</a>    proto_client.set_tags(client_payload.tags().into_iter().map(|s| s.to_string()).collect());
-<a href=#534 id=534 data-nosnippet>534</a>    proto_client.set_git_commit_sha(client_payload.git_commit_sha().to_string());
-<a href=#535 id=535 data-nosnippet>535</a>    proto_client.set_image_tag(client_payload.image_tag().to_string());
-<a href=#536 id=536 data-nosnippet>536</a>    proto_client.set_process_tags_hash(client_payload.process_tags_hash());
-<a href=#537 id=537 data-nosnippet>537</a>    proto_client.set_process_tags(client_payload.process_tags().to_string());
-<a href=#538 id=538 data-nosnippet>538</a>    proto_client.set_stats(client_payload.stats().iter().map(convert_client_stats_bucket).collect());
-<a href=#539 id=539 data-nosnippet>539</a>    proto_client
-<a href=#540 id=540 data-nosnippet>540</a>}
-<a href=#541 id=541 data-nosnippet>541</a>
-<a href=#542 id=542 data-nosnippet>542</a><span class="kw">fn </span>convert_client_stats_bucket(bucket: <span class="kw-2">&amp;</span>ClientStatsBucket) -&gt; ProtoClientStatsBucket {
-<a href=#543 id=543 data-nosnippet>543</a>    <span class="kw">let </span><span class="kw-2">mut </span>proto_bucket = ProtoClientStatsBucket::new();
-<a href=#544 id=544 data-nosnippet>544</a>    proto_bucket.set_start(bucket.start());
-<a href=#545 id=545 data-nosnippet>545</a>    proto_bucket.set_duration(bucket.duration());
-<a href=#546 id=546 data-nosnippet>546</a>    proto_bucket.set_agentTimeShift(bucket.agent_time_shift());
-<a href=#547 id=547 data-nosnippet>547</a>    proto_bucket.set_stats(bucket.stats().iter().map(convert_client_grouped_stats).collect());
-<a href=#548 id=548 data-nosnippet>548</a>    proto_bucket
-<a href=#549 id=549 data-nosnippet>549</a>}
-<a href=#550 id=550 data-nosnippet>550</a>
-<a href=#551 id=551 data-nosnippet>551</a><span class="kw">fn </span>convert_client_grouped_stats(grouped: <span class="kw-2">&amp;</span>ClientGroupedStats) -&gt; ProtoClientGroupedStats {
-<a href=#552 id=552 data-nosnippet>552</a>    <span class="kw">let </span><span class="kw-2">mut </span>proto_grouped = ProtoClientGroupedStats::new();
-<a href=#553 id=553 data-nosnippet>553</a>    proto_grouped.set_service(grouped.service().to_string());
-<a href=#554 id=554 data-nosnippet>554</a>    proto_grouped.set_name(grouped.name().to_string());
-<a href=#555 id=555 data-nosnippet>555</a>    proto_grouped.set_resource(grouped.resource().to_string());
-<a href=#556 id=556 data-nosnippet>556</a>    proto_grouped.set_HTTP_status_code(grouped.http_status_code());
-<a href=#557 id=557 data-nosnippet>557</a>    proto_grouped.set_type(grouped.span_type().to_string());
-<a href=#558 id=558 data-nosnippet>558</a>    proto_grouped.set_DB_type(grouped.db_type().to_string());
-<a href=#559 id=559 data-nosnippet>559</a>    proto_grouped.set_hits(grouped.hits());
-<a href=#560 id=560 data-nosnippet>560</a>    proto_grouped.set_errors(grouped.errors());
-<a href=#561 id=561 data-nosnippet>561</a>    proto_grouped.set_duration(grouped.duration());
-<a href=#562 id=562 data-nosnippet>562</a>    proto_grouped.set_okSummary(grouped.ok_summary().to_vec());
-<a href=#563 id=563 data-nosnippet>563</a>    proto_grouped.set_errorSummary(grouped.error_summary().to_vec());
-<a href=#564 id=564 data-nosnippet>564</a>    proto_grouped.set_synthetics(grouped.synthetics());
-<a href=#565 id=565 data-nosnippet>565</a>    proto_grouped.set_topLevelHits(grouped.top_level_hits());
-<a href=#566 id=566 data-nosnippet>566</a>    proto_grouped.set_span_kind(grouped.span_kind().to_string());
-<a href=#567 id=567 data-nosnippet>567</a>    proto_grouped.set_peer_tags(grouped.peer_tags().iter().map(|s| s.to_string()).collect());
-<a href=#568 id=568 data-nosnippet>568</a>    proto_grouped.set_is_trace_root(<span class="kw">match </span>grouped.is_trace_root() {
-<a href=#569 id=569 data-nosnippet>569</a>        <span class="prelude-val">None </span>=&gt; Trilean::NOT_SET,
-<a href=#570 id=570 data-nosnippet>570</a>        <span class="prelude-val">Some</span>(<span class="bool-val">true</span>) =&gt; Trilean::TRUE,
-<a href=#571 id=571 data-nosnippet>571</a>        <span class="prelude-val">Some</span>(<span class="bool-val">false</span>) =&gt; Trilean::FALSE,
-<a href=#572 id=572 data-nosnippet>572</a>    });
-<a href=#573 id=573 data-nosnippet>573</a>    proto_grouped.set_GRPC_status_code(grouped.grpc_status_code().to_string());
-<a href=#574 id=574 data-nosnippet>574</a>    proto_grouped.set_HTTP_method(grouped.http_method().to_string());
-<a href=#575 id=575 data-nosnippet>575</a>    proto_grouped.set_HTTP_endpoint(grouped.http_endpoint().to_string());
-<a href=#576 id=576 data-nosnippet>576</a>    proto_grouped.set_service_source(grouped.service_source().to_string());
-<a href=#577 id=577 data-nosnippet>577</a>    proto_grouped.set_additional_metric_tags(grouped.additional_metric_tags().iter().map(|s| s.to_string()).collect());
-<a href=#578 id=578 data-nosnippet>578</a>    proto_grouped
-<a href=#579 id=579 data-nosnippet>579</a>}
-<a href=#580 id=580 data-nosnippet>580</a>
-<a href=#581 id=581 data-nosnippet>581</a><span class="doccomment">/// Error type for stats encoding.
-<a href=#582 id=582 data-nosnippet>582</a></span><span class="attr">#[derive(Debug)]
-<a href=#583 id=583 data-nosnippet>583</a></span><span class="kw">pub struct </span>StatsEncodeError(rmp_serde::encode::Error);
-<a href=#584 id=584 data-nosnippet>584</a>
-<a href=#585 id=585 data-nosnippet>585</a><span class="kw">impl </span>std::fmt::Display <span class="kw">for </span>StatsEncodeError {
-<a href=#586 id=586 data-nosnippet>586</a>    <span class="kw">fn </span>fmt(<span class="kw-2">&amp;</span><span class="self">self</span>, f: <span class="kw-2">&amp;mut </span>std::fmt::Formatter&lt;<span class="lifetime">'_</span>&gt;) -&gt; std::fmt::Result {
-<a href=#587 id=587 data-nosnippet>587</a>        <span class="macro">write!</span>(f, <span class="string">"failed to encode stats as MessagePack: {}"</span>, <span class="self">self</span>.<span class="number">0</span>)
-<a href=#588 id=588 data-nosnippet>588</a>    }
-<a href=#589 id=589 data-nosnippet>589</a>}
-<a href=#590 id=590 data-nosnippet>590</a>
-<a href=#591 id=591 data-nosnippet>591</a><span class="kw">impl </span>std::error::Error <span class="kw">for </span>StatsEncodeError {
-<a href=#592 id=592 data-nosnippet>592</a>    <span class="kw">fn </span>source(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>(<span class="kw">dyn </span>std::error::Error + <span class="lifetime">'static</span>)&gt; {
-<a href=#593 id=593 data-nosnippet>593</a>        <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span><span class="self">self</span>.<span class="number">0</span>)
-<a href=#594 id=594 data-nosnippet>594</a>    }
-<a href=#595 id=595 data-nosnippet>595</a>}
-<a href=#596 id=596 data-nosnippet>596</a>
-<a href=#597 id=597 data-nosnippet>597</a><span class="kw">impl </span>EndpointEncoder <span class="kw">for </span>StatsEndpointEncoder {
-<a href=#598 id=598 data-nosnippet>598</a>    <span class="kw">type </span>Input = Arc&lt;TraceStats&gt;;
-<a href=#599 id=599 data-nosnippet>599</a>    <span class="kw">type </span>EncodeError = StatsEncodeError;
-<a href=#600 id=600 data-nosnippet>600</a>
-<a href=#601 id=601 data-nosnippet>601</a>    <span class="kw">fn </span>encoder_name() -&gt; <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str {
-<a href=#602 id=602 data-nosnippet>602</a>        <span class="string">"stats"
-<a href=#603 id=603 data-nosnippet>603</a>    </span>}
-<a href=#604 id=604 data-nosnippet>604</a>
-<a href=#605 id=605 data-nosnippet>605</a>    <span class="kw">fn </span>compressed_size_limit(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
-<a href=#606 id=606 data-nosnippet>606</a>        DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT
-<a href=#607 id=607 data-nosnippet>607</a>    }
-<a href=#608 id=608 data-nosnippet>608</a>
-<a href=#609 id=609 data-nosnippet>609</a>    <span class="kw">fn </span>uncompressed_size_limit(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
-<a href=#610 id=610 data-nosnippet>610</a>        DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT
-<a href=#611 id=611 data-nosnippet>611</a>    }
-<a href=#612 id=612 data-nosnippet>612</a>
-<a href=#613 id=613 data-nosnippet>613</a>    <span class="kw">fn </span>encode(<span class="kw-2">&amp;mut </span><span class="self">self</span>, stats: <span class="kw-2">&amp;</span><span class="self">Self</span>::Input, buffer: <span class="kw-2">&amp;mut </span>Vec&lt;u8&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;(), <span class="self">Self</span>::EncodeError&gt; {
-<a href=#614 id=614 data-nosnippet>614</a>        <span class="kw">let </span>payload = <span class="self">self</span>.to_proto_stats_payload(stats);
-<a href=#615 id=615 data-nosnippet>615</a>        rmp_serde::encode::write_named(buffer, <span class="kw-2">&amp;</span>payload).map_err(StatsEncodeError)<span class="question-mark">?</span>;
-<a href=#616 id=616 data-nosnippet>616</a>        <span class="prelude-val">Ok</span>(())
-<a href=#617 id=617 data-nosnippet>617</a>    }
-<a href=#618 id=618 data-nosnippet>618</a>
-<a href=#619 id=619 data-nosnippet>619</a>    <span class="kw">fn </span>endpoint_uri(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; Uri {
-<a href=#620 id=620 data-nosnippet>620</a>        PathAndQuery::from_static(<span class="string">"/api/v0.2/stats"</span>).into()
-<a href=#621 id=621 data-nosnippet>621</a>    }
-<a href=#622 id=622 data-nosnippet>622</a>
-<a href=#623 id=623 data-nosnippet>623</a>    <span class="kw">fn </span>endpoint_method(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; Method {
-<a href=#624 id=624 data-nosnippet>624</a>        Method::POST
-<a href=#625 id=625 data-nosnippet>625</a>    }
-<a href=#626 id=626 data-nosnippet>626</a>
-<a href=#627 id=627 data-nosnippet>627</a>    <span class="kw">fn </span>content_type(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; HeaderValue {
-<a href=#628 id=628 data-nosnippet>628</a>        CONTENT_TYPE_MSGPACK.clone()
-<a href=#629 id=629 data-nosnippet>629</a>    }
-<a href=#630 id=630 data-nosnippet>630</a>}
+<a href=#380 id=380 data-nosnippet>380</a>                <span class="prelude-val">Ok</span>(FlushedRequest {
+<a href=#381 id=381 data-nosnippet>381</a>                    inputs,
+<a href=#382 id=382 data-nosnippet>382</a>                    uncompressed_len,
+<a href=#383 id=383 data-nosnippet>383</a>                    request,
+<a href=#384 id=384 data-nosnippet>384</a>                    ..
+<a href=#385 id=385 data-nosnippet>385</a>                }) =&gt; {
+<a href=#386 id=386 data-nosnippet>386</a>                    <span class="self">self</span>.send_request(stats_counts, inputs, uncompressed_len, request)
+<a href=#387 id=387 data-nosnippet>387</a>                        .<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#388 id=388 data-nosnippet>388</a>                }
+<a href=#389 id=389 data-nosnippet>389</a>                <span class="prelude-val">Err</span>(e @ RequestBuilderError::PayloadTooLarge { .. }) =&gt; size_error = <span class="prelude-val">Some</span>(e),
+<a href=#390 id=390 data-nosnippet>390</a>                <span class="prelude-val">Err</span>(e) =&gt; <span class="kw">return </span><span class="prelude-val">Err</span>(GenericError::from(e).context(<span class="string">"Failed to flush request."</span>)),
+<a href=#391 id=391 data-nosnippet>391</a>            }
+<a href=#392 id=392 data-nosnippet>392</a>        }
+<a href=#393 id=393 data-nosnippet>393</a>
+<a href=#394 id=394 data-nosnippet>394</a>        <span class="prelude-val">Ok</span>(size_error)
+<a href=#395 id=395 data-nosnippet>395</a>    }
+<a href=#396 id=396 data-nosnippet>396</a>
+<a href=#397 id=397 data-nosnippet>397</a>    <span class="doccomment">/// Tracks a request that carries stats, and sends it to the encoder task.
+<a href=#398 id=398 data-nosnippet>398</a>    </span><span class="kw">async fn </span>send_request(
+<a href=#399 id=399 data-nosnippet>399</a>        <span class="kw-2">&amp;</span><span class="self">self</span>, stats_counts: StatsCounts, events: usize, uncompressed_len: usize,
+<a href=#400 id=400 data-nosnippet>400</a>        request: Request&lt;FrozenChunkedBytesBuffer&gt;,
+<a href=#401 id=401 data-nosnippet>401</a>    ) -&gt; <span class="prelude-ty">Result</span>&lt;(), GenericError&gt; {
+<a href=#402 id=402 data-nosnippet>402</a>        <span class="self">self</span>.payload_telemetry.track_stats(stats_counts);
+<a href=#403 id=403 data-nosnippet>403</a>        <span class="self">self</span>.payload_telemetry.track_payload(uncompressed_len);
+<a href=#404 id=404 data-nosnippet>404</a>        <span class="kw">let </span>payload_meta = PayloadMetadata::from_event_count(events);
+<a href=#405 id=405 data-nosnippet>405</a>        <span class="kw">let </span>http_payload = HttpPayload::new(payload_meta, request);
+<a href=#406 id=406 data-nosnippet>406</a>        <span class="kw">let </span>payload = Payload::Http(http_payload);
+<a href=#407 id=407 data-nosnippet>407</a>
+<a href=#408 id=408 data-nosnippet>408</a>        <span class="self">self</span>.payloads_tx
+<a href=#409 id=409 data-nosnippet>409</a>            .send(payload)
+<a href=#410 id=410 data-nosnippet>410</a>            .<span class="kw">await
+<a href=#411 id=411 data-nosnippet>411</a>            </span>.map_err(|<span class="kw">_</span>| <span class="macro">generic_error!</span>(<span class="string">"Failed to send payload to encoder."</span>))
+<a href=#412 id=412 data-nosnippet>412</a>    }
+<a href=#413 id=413 data-nosnippet>413</a>}
+<a href=#414 id=414 data-nosnippet>414</a>
+<a href=#415 id=415 data-nosnippet>415</a><span class="doccomment">/// The pieces of one `TraceStats` that are left to send, and a record of the pieces that are dropped.
+<a href=#416 id=416 data-nosnippet>416</a></span><span class="kw">struct </span>TraceStatsPieces {
+<a href=#417 id=417 data-nosnippet>417</a>    <span class="doccomment">/// The last piece is the next to send, so the pieces go out in the order of their groups.
+<a href=#418 id=418 data-nosnippet>418</a>    </span>remaining: Vec&lt;TraceStats&gt;,
+<a href=#419 id=419 data-nosnippet>419</a>    groups_dropped: u64,
+<a href=#420 id=420 data-nosnippet>420</a>    first_size_error: <span class="prelude-ty">Option</span>&lt;RequestBuilderError&lt;StatsEndpointEncoder&gt;&gt;,
+<a href=#421 id=421 data-nosnippet>421</a>    dropped: bool,
+<a href=#422 id=422 data-nosnippet>422</a>}
+<a href=#423 id=423 data-nosnippet>423</a>
+<a href=#424 id=424 data-nosnippet>424</a><span class="kw">impl </span>TraceStatsPieces {
+<a href=#425 id=425 data-nosnippet>425</a>    <span class="kw">fn </span>new(trace_stats: TraceStats) -&gt; <span class="self">Self </span>{
+<a href=#426 id=426 data-nosnippet>426</a>        <span class="self">Self </span>{
+<a href=#427 id=427 data-nosnippet>427</a>            remaining: <span class="macro">vec!</span>[trace_stats],
+<a href=#428 id=428 data-nosnippet>428</a>            groups_dropped: <span class="number">0</span>,
+<a href=#429 id=429 data-nosnippet>429</a>            first_size_error: <span class="prelude-val">None</span>,
+<a href=#430 id=430 data-nosnippet>430</a>            dropped: <span class="bool-val">false</span>,
+<a href=#431 id=431 data-nosnippet>431</a>        }
+<a href=#432 id=432 data-nosnippet>432</a>    }
+<a href=#433 id=433 data-nosnippet>433</a>
+<a href=#434 id=434 data-nosnippet>434</a>    <span class="doccomment">/// Splits a piece that exceeds a size limit into two pieces to send, or drops it if it has one group.
+<a href=#435 id=435 data-nosnippet>435</a>    </span><span class="kw">fn </span>split_or_drop(
+<a href=#436 id=436 data-nosnippet>436</a>        <span class="kw-2">&amp;mut </span><span class="self">self</span>, piece: Arc&lt;TraceStats&gt;, stats_counts: StatsCounts,
+<a href=#437 id=437 data-nosnippet>437</a>        size_error: RequestBuilderError&lt;StatsEndpointEncoder&gt;,
+<a href=#438 id=438 data-nosnippet>438</a>    ) {
+<a href=#439 id=439 data-nosnippet>439</a>        <span class="kw">let </span>piece = Arc::unwrap_or_clone(piece);
+<a href=#440 id=440 data-nosnippet>440</a>        <span class="kw">if </span>stats_counts.entries &gt; <span class="number">1 </span>{
+<a href=#441 id=441 data-nosnippet>441</a>            <span class="kw">let </span>(first, second) = split_trace_stats(piece, (stats_counts.entries / <span class="number">2</span>) <span class="kw">as </span>usize);
+<a href=#442 id=442 data-nosnippet>442</a>            <span class="self">self</span>.remaining.push(second);
+<a href=#443 id=443 data-nosnippet>443</a>            <span class="self">self</span>.remaining.push(first);
+<a href=#444 id=444 data-nosnippet>444</a>        } <span class="kw">else </span>{
+<a href=#445 id=445 data-nosnippet>445</a>            <span class="self">self</span>.dropped = <span class="bool-val">true</span>;
+<a href=#446 id=446 data-nosnippet>446</a>            <span class="self">self</span>.groups_dropped += stats_counts.entries;
+<a href=#447 id=447 data-nosnippet>447</a>            <span class="self">self</span>.first_size_error.get_or_insert(size_error);
+<a href=#448 id=448 data-nosnippet>448</a>        }
+<a href=#449 id=449 data-nosnippet>449</a>    }
+<a href=#450 id=450 data-nosnippet>450</a>}
+<a href=#451 id=451 data-nosnippet>451</a>
+<a href=#452 id=452 data-nosnippet>452</a><span class="doccomment">/// Splits stats into two pieces: the first `first_groups` groups, and the rest.
+<a href=#453 id=453 data-nosnippet>453</a>///
+<a href=#454 id=454 data-nosnippet>454</a>/// Both pieces keep the groups in their original order, and both are marked as split. A client payload or bucket that
+<a href=#455 id=455 data-nosnippet>455</a>/// has groups in both pieces appears in both pieces, with the same metadata.
+<a href=#456 id=456 data-nosnippet>456</a></span><span class="kw">fn </span>split_trace_stats(<span class="kw-2">mut </span>stats: TraceStats, first_groups: usize) -&gt; (TraceStats, TraceStats) {
+<a href=#457 id=457 data-nosnippet>457</a>    <span class="kw">let </span><span class="kw-2">mut </span>remaining = first_groups;
+<a href=#458 id=458 data-nosnippet>458</a>    <span class="kw">let </span><span class="kw-2">mut </span>first = Vec::new();
+<a href=#459 id=459 data-nosnippet>459</a>    <span class="kw">let </span><span class="kw-2">mut </span>second = Vec::new();
+<a href=#460 id=460 data-nosnippet>460</a>
+<a href=#461 id=461 data-nosnippet>461</a>    <span class="kw">for </span><span class="kw-2">mut </span>client <span class="kw">in </span>mem::take(stats.stats_mut()) {
+<a href=#462 id=462 data-nosnippet>462</a>        <span class="kw">let </span>client_groups = client.stats().iter().map(|bucket| bucket.stats().len()).sum::&lt;usize&gt;();
+<a href=#463 id=463 data-nosnippet>463</a>        <span class="kw">if </span>remaining == <span class="number">0 </span>{
+<a href=#464 id=464 data-nosnippet>464</a>            second.push(client);
+<a href=#465 id=465 data-nosnippet>465</a>        } <span class="kw">else if </span>client_groups &lt;= remaining {
+<a href=#466 id=466 data-nosnippet>466</a>            remaining -= client_groups;
+<a href=#467 id=467 data-nosnippet>467</a>            first.push(client);
+<a href=#468 id=468 data-nosnippet>468</a>        } <span class="kw">else </span>{
+<a href=#469 id=469 data-nosnippet>469</a>            <span class="kw">let </span><span class="kw-2">mut </span>first_buckets = Vec::new();
+<a href=#470 id=470 data-nosnippet>470</a>            <span class="kw">let </span><span class="kw-2">mut </span>second_buckets = Vec::new();
+<a href=#471 id=471 data-nosnippet>471</a>            <span class="kw">for </span><span class="kw-2">mut </span>bucket <span class="kw">in </span>client.take_stats() {
+<a href=#472 id=472 data-nosnippet>472</a>                <span class="kw">let </span>bucket_groups = bucket.stats().len();
+<a href=#473 id=473 data-nosnippet>473</a>                <span class="kw">if </span>remaining == <span class="number">0 </span>{
+<a href=#474 id=474 data-nosnippet>474</a>                    second_buckets.push(bucket);
+<a href=#475 id=475 data-nosnippet>475</a>                } <span class="kw">else if </span>bucket_groups &lt;= remaining {
+<a href=#476 id=476 data-nosnippet>476</a>                    remaining -= bucket_groups;
+<a href=#477 id=477 data-nosnippet>477</a>                    first_buckets.push(bucket);
+<a href=#478 id=478 data-nosnippet>478</a>                } <span class="kw">else </span>{
+<a href=#479 id=479 data-nosnippet>479</a>                    <span class="kw">let </span><span class="kw-2">mut </span>groups = bucket.take_stats();
+<a href=#480 id=480 data-nosnippet>480</a>                    <span class="kw">let </span>second_groups = groups.split_off(remaining);
+<a href=#481 id=481 data-nosnippet>481</a>                    remaining = <span class="number">0</span>;
+<a href=#482 id=482 data-nosnippet>482</a>                    first_buckets.push(bucket.clone().with_stats(groups));
+<a href=#483 id=483 data-nosnippet>483</a>                    second_buckets.push(bucket.with_stats(second_groups));
+<a href=#484 id=484 data-nosnippet>484</a>                }
+<a href=#485 id=485 data-nosnippet>485</a>            }
+<a href=#486 id=486 data-nosnippet>486</a>            first.push(client.clone().with_stats(first_buckets));
+<a href=#487 id=487 data-nosnippet>487</a>            second.push(client.with_stats(second_buckets));
+<a href=#488 id=488 data-nosnippet>488</a>        }
+<a href=#489 id=489 data-nosnippet>489</a>    }
+<a href=#490 id=490 data-nosnippet>490</a>
+<a href=#491 id=491 data-nosnippet>491</a>    (
+<a href=#492 id=492 data-nosnippet>492</a>        TraceStats::new(first).with_split_payload(<span class="bool-val">true</span>),
+<a href=#493 id=493 data-nosnippet>493</a>        TraceStats::new(second).with_split_payload(<span class="bool-val">true</span>),
+<a href=#494 id=494 data-nosnippet>494</a>    )
+<a href=#495 id=495 data-nosnippet>495</a>}
+<a href=#496 id=496 data-nosnippet>496</a>
+<a href=#497 id=497 data-nosnippet>497</a><span class="attr">#[derive(Debug)]
+<a href=#498 id=498 data-nosnippet>498</a></span><span class="kw">struct </span>StatsEndpointEncoder {
+<a href=#499 id=499 data-nosnippet>499</a>    agent_hostname: MetaString,
+<a href=#500 id=500 data-nosnippet>500</a>    agent_version: MetaString,
+<a href=#501 id=501 data-nosnippet>501</a>    agent_env: MetaString,
+<a href=#502 id=502 data-nosnippet>502</a>}
+<a href=#503 id=503 data-nosnippet>503</a>
+<a href=#504 id=504 data-nosnippet>504</a><span class="kw">impl </span>StatsEndpointEncoder {
+<a href=#505 id=505 data-nosnippet>505</a>    <span class="kw">fn </span>new(agent_hostname: MetaString, agent_version: MetaString, agent_env: MetaString) -&gt; <span class="self">Self </span>{
+<a href=#506 id=506 data-nosnippet>506</a>        <span class="self">Self </span>{
+<a href=#507 id=507 data-nosnippet>507</a>            agent_hostname,
+<a href=#508 id=508 data-nosnippet>508</a>            agent_version,
+<a href=#509 id=509 data-nosnippet>509</a>            agent_env,
+<a href=#510 id=510 data-nosnippet>510</a>        }
+<a href=#511 id=511 data-nosnippet>511</a>    }
+<a href=#512 id=512 data-nosnippet>512</a>
+<a href=#513 id=513 data-nosnippet>513</a>    <span class="kw">fn </span>to_proto_stats_payload(<span class="kw-2">&amp;</span><span class="self">self</span>, stats: <span class="kw-2">&amp;</span>TraceStats) -&gt; ProtoStatsPayload {
+<a href=#514 id=514 data-nosnippet>514</a>        <span class="kw">let </span><span class="kw-2">mut </span>payload = ProtoStatsPayload::new();
+<a href=#515 id=515 data-nosnippet>515</a>        payload.set_agentHostname(<span class="self">self</span>.agent_hostname.to_string());
+<a href=#516 id=516 data-nosnippet>516</a>        payload.set_agentEnv(<span class="self">self</span>.agent_env.to_string());
+<a href=#517 id=517 data-nosnippet>517</a>        payload.set_agentVersion(<span class="self">self</span>.agent_version.to_string());
+<a href=#518 id=518 data-nosnippet>518</a>        payload.set_clientComputed(<span class="bool-val">false</span>);
+<a href=#519 id=519 data-nosnippet>519</a>        payload.set_splitPayload(stats.is_split_payload());
+<a href=#520 id=520 data-nosnippet>520</a>        payload.set_stats(stats.stats().iter().map(convert_client_stats_payload).collect());
+<a href=#521 id=521 data-nosnippet>521</a>
+<a href=#522 id=522 data-nosnippet>522</a>        payload
+<a href=#523 id=523 data-nosnippet>523</a>    }
+<a href=#524 id=524 data-nosnippet>524</a>}
+<a href=#525 id=525 data-nosnippet>525</a>
+<a href=#526 id=526 data-nosnippet>526</a><span class="kw">fn </span>convert_client_stats_payload(client_payload: <span class="kw-2">&amp;</span>ClientStatsPayload) -&gt; ProtoClientStatsPayload {
+<a href=#527 id=527 data-nosnippet>527</a>    <span class="kw">let </span><span class="kw-2">mut </span>proto_client = ProtoClientStatsPayload::new();
+<a href=#528 id=528 data-nosnippet>528</a>    proto_client.set_hostname(client_payload.hostname().to_string());
+<a href=#529 id=529 data-nosnippet>529</a>    proto_client.set_env(client_payload.env().to_string());
+<a href=#530 id=530 data-nosnippet>530</a>    proto_client.set_version(client_payload.version().to_string());
+<a href=#531 id=531 data-nosnippet>531</a>    proto_client.set_lang(client_payload.lang().to_string());
+<a href=#532 id=532 data-nosnippet>532</a>    proto_client.set_tracerVersion(client_payload.tracer_version().to_string());
+<a href=#533 id=533 data-nosnippet>533</a>    proto_client.set_runtimeID(client_payload.runtime_id().to_string());
+<a href=#534 id=534 data-nosnippet>534</a>    proto_client.set_sequence(client_payload.sequence());
+<a href=#535 id=535 data-nosnippet>535</a>    proto_client.set_agentAggregation(client_payload.agent_aggregation().to_string());
+<a href=#536 id=536 data-nosnippet>536</a>    proto_client.set_service(client_payload.service().to_string());
+<a href=#537 id=537 data-nosnippet>537</a>    proto_client.set_containerID(client_payload.container_id().to_string());
+<a href=#538 id=538 data-nosnippet>538</a>    proto_client.set_tags(client_payload.tags().into_iter().map(|s| s.to_string()).collect());
+<a href=#539 id=539 data-nosnippet>539</a>    proto_client.set_git_commit_sha(client_payload.git_commit_sha().to_string());
+<a href=#540 id=540 data-nosnippet>540</a>    proto_client.set_image_tag(client_payload.image_tag().to_string());
+<a href=#541 id=541 data-nosnippet>541</a>    proto_client.set_process_tags_hash(client_payload.process_tags_hash());
+<a href=#542 id=542 data-nosnippet>542</a>    proto_client.set_process_tags(client_payload.process_tags().to_string());
+<a href=#543 id=543 data-nosnippet>543</a>    proto_client.set_stats(client_payload.stats().iter().map(convert_client_stats_bucket).collect());
+<a href=#544 id=544 data-nosnippet>544</a>    proto_client
+<a href=#545 id=545 data-nosnippet>545</a>}
+<a href=#546 id=546 data-nosnippet>546</a>
+<a href=#547 id=547 data-nosnippet>547</a><span class="kw">fn </span>convert_client_stats_bucket(bucket: <span class="kw-2">&amp;</span>ClientStatsBucket) -&gt; ProtoClientStatsBucket {
+<a href=#548 id=548 data-nosnippet>548</a>    <span class="kw">let </span><span class="kw-2">mut </span>proto_bucket = ProtoClientStatsBucket::new();
+<a href=#549 id=549 data-nosnippet>549</a>    proto_bucket.set_start(bucket.start());
+<a href=#550 id=550 data-nosnippet>550</a>    proto_bucket.set_duration(bucket.duration());
+<a href=#551 id=551 data-nosnippet>551</a>    proto_bucket.set_agentTimeShift(bucket.agent_time_shift());
+<a href=#552 id=552 data-nosnippet>552</a>    proto_bucket.set_stats(bucket.stats().iter().map(convert_client_grouped_stats).collect());
+<a href=#553 id=553 data-nosnippet>553</a>    proto_bucket
+<a href=#554 id=554 data-nosnippet>554</a>}
+<a href=#555 id=555 data-nosnippet>555</a>
+<a href=#556 id=556 data-nosnippet>556</a><span class="kw">fn </span>convert_client_grouped_stats(grouped: <span class="kw-2">&amp;</span>ClientGroupedStats) -&gt; ProtoClientGroupedStats {
+<a href=#557 id=557 data-nosnippet>557</a>    <span class="kw">let </span><span class="kw-2">mut </span>proto_grouped = ProtoClientGroupedStats::new();
+<a href=#558 id=558 data-nosnippet>558</a>    proto_grouped.set_service(grouped.service().to_string());
+<a href=#559 id=559 data-nosnippet>559</a>    proto_grouped.set_name(grouped.name().to_string());
+<a href=#560 id=560 data-nosnippet>560</a>    proto_grouped.set_resource(grouped.resource().to_string());
+<a href=#561 id=561 data-nosnippet>561</a>    proto_grouped.set_HTTP_status_code(grouped.http_status_code());
+<a href=#562 id=562 data-nosnippet>562</a>    proto_grouped.set_type(grouped.span_type().to_string());
+<a href=#563 id=563 data-nosnippet>563</a>    proto_grouped.set_DB_type(grouped.db_type().to_string());
+<a href=#564 id=564 data-nosnippet>564</a>    proto_grouped.set_hits(grouped.hits());
+<a href=#565 id=565 data-nosnippet>565</a>    proto_grouped.set_errors(grouped.errors());
+<a href=#566 id=566 data-nosnippet>566</a>    proto_grouped.set_duration(grouped.duration());
+<a href=#567 id=567 data-nosnippet>567</a>    proto_grouped.set_okSummary(grouped.ok_summary().to_vec());
+<a href=#568 id=568 data-nosnippet>568</a>    proto_grouped.set_errorSummary(grouped.error_summary().to_vec());
+<a href=#569 id=569 data-nosnippet>569</a>    proto_grouped.set_synthetics(grouped.synthetics());
+<a href=#570 id=570 data-nosnippet>570</a>    proto_grouped.set_topLevelHits(grouped.top_level_hits());
+<a href=#571 id=571 data-nosnippet>571</a>    proto_grouped.set_span_kind(grouped.span_kind().to_string());
+<a href=#572 id=572 data-nosnippet>572</a>    proto_grouped.set_peer_tags(grouped.peer_tags().iter().map(|s| s.to_string()).collect());
+<a href=#573 id=573 data-nosnippet>573</a>    proto_grouped.set_is_trace_root(<span class="kw">match </span>grouped.is_trace_root() {
+<a href=#574 id=574 data-nosnippet>574</a>        <span class="prelude-val">None </span>=&gt; Trilean::NOT_SET,
+<a href=#575 id=575 data-nosnippet>575</a>        <span class="prelude-val">Some</span>(<span class="bool-val">true</span>) =&gt; Trilean::TRUE,
+<a href=#576 id=576 data-nosnippet>576</a>        <span class="prelude-val">Some</span>(<span class="bool-val">false</span>) =&gt; Trilean::FALSE,
+<a href=#577 id=577 data-nosnippet>577</a>    });
+<a href=#578 id=578 data-nosnippet>578</a>    proto_grouped.set_GRPC_status_code(grouped.grpc_status_code().to_string());
+<a href=#579 id=579 data-nosnippet>579</a>    proto_grouped.set_HTTP_method(grouped.http_method().to_string());
+<a href=#580 id=580 data-nosnippet>580</a>    proto_grouped.set_HTTP_endpoint(grouped.http_endpoint().to_string());
+<a href=#581 id=581 data-nosnippet>581</a>    proto_grouped.set_service_source(grouped.service_source().to_string());
+<a href=#582 id=582 data-nosnippet>582</a>    proto_grouped.set_additional_metric_tags(grouped.additional_metric_tags().iter().map(|s| s.to_string()).collect());
+<a href=#583 id=583 data-nosnippet>583</a>    proto_grouped
+<a href=#584 id=584 data-nosnippet>584</a>}
+<a href=#585 id=585 data-nosnippet>585</a>
+<a href=#586 id=586 data-nosnippet>586</a><span class="doccomment">/// Error type for stats encoding.
+<a href=#587 id=587 data-nosnippet>587</a></span><span class="attr">#[derive(Debug)]
+<a href=#588 id=588 data-nosnippet>588</a></span><span class="kw">pub struct </span>StatsEncodeError(rmp_serde::encode::Error);
+<a href=#589 id=589 data-nosnippet>589</a>
+<a href=#590 id=590 data-nosnippet>590</a><span class="kw">impl </span>std::fmt::Display <span class="kw">for </span>StatsEncodeError {
+<a href=#591 id=591 data-nosnippet>591</a>    <span class="kw">fn </span>fmt(<span class="kw-2">&amp;</span><span class="self">self</span>, f: <span class="kw-2">&amp;mut </span>std::fmt::Formatter&lt;<span class="lifetime">'_</span>&gt;) -&gt; std::fmt::Result {
+<a href=#592 id=592 data-nosnippet>592</a>        <span class="macro">write!</span>(f, <span class="string">"failed to encode stats as MessagePack: {}"</span>, <span class="self">self</span>.<span class="number">0</span>)
+<a href=#593 id=593 data-nosnippet>593</a>    }
+<a href=#594 id=594 data-nosnippet>594</a>}
+<a href=#595 id=595 data-nosnippet>595</a>
+<a href=#596 id=596 data-nosnippet>596</a><span class="kw">impl </span>std::error::Error <span class="kw">for </span>StatsEncodeError {
+<a href=#597 id=597 data-nosnippet>597</a>    <span class="kw">fn </span>source(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>(<span class="kw">dyn </span>std::error::Error + <span class="lifetime">'static</span>)&gt; {
+<a href=#598 id=598 data-nosnippet>598</a>        <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span><span class="self">self</span>.<span class="number">0</span>)
+<a href=#599 id=599 data-nosnippet>599</a>    }
+<a href=#600 id=600 data-nosnippet>600</a>}
+<a href=#601 id=601 data-nosnippet>601</a>
+<a href=#602 id=602 data-nosnippet>602</a><span class="kw">impl </span>EndpointEncoder <span class="kw">for </span>StatsEndpointEncoder {
+<a href=#603 id=603 data-nosnippet>603</a>    <span class="kw">type </span>Input = Arc&lt;TraceStats&gt;;
+<a href=#604 id=604 data-nosnippet>604</a>    <span class="kw">type </span>EncodeError = StatsEncodeError;
+<a href=#605 id=605 data-nosnippet>605</a>
+<a href=#606 id=606 data-nosnippet>606</a>    <span class="kw">fn </span>encoder_name() -&gt; <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str {
+<a href=#607 id=607 data-nosnippet>607</a>        <span class="string">"stats"
+<a href=#608 id=608 data-nosnippet>608</a>    </span>}
+<a href=#609 id=609 data-nosnippet>609</a>
+<a href=#610 id=610 data-nosnippet>610</a>    <span class="kw">fn </span>compressed_size_limit(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
+<a href=#611 id=611 data-nosnippet>611</a>        DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT
+<a href=#612 id=612 data-nosnippet>612</a>    }
+<a href=#613 id=613 data-nosnippet>613</a>
+<a href=#614 id=614 data-nosnippet>614</a>    <span class="kw">fn </span>uncompressed_size_limit(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; usize {
+<a href=#615 id=615 data-nosnippet>615</a>        DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT
+<a href=#616 id=616 data-nosnippet>616</a>    }
+<a href=#617 id=617 data-nosnippet>617</a>
+<a href=#618 id=618 data-nosnippet>618</a>    <span class="kw">fn </span>encode(<span class="kw-2">&amp;mut </span><span class="self">self</span>, stats: <span class="kw-2">&amp;</span><span class="self">Self</span>::Input, buffer: <span class="kw-2">&amp;mut </span>Vec&lt;u8&gt;) -&gt; <span class="prelude-ty">Result</span>&lt;(), <span class="self">Self</span>::EncodeError&gt; {
+<a href=#619 id=619 data-nosnippet>619</a>        <span class="kw">let </span>payload = <span class="self">self</span>.to_proto_stats_payload(stats);
+<a href=#620 id=620 data-nosnippet>620</a>        rmp_serde::encode::write_named(buffer, <span class="kw-2">&amp;</span>payload).map_err(StatsEncodeError)<span class="question-mark">?</span>;
+<a href=#621 id=621 data-nosnippet>621</a>        <span class="prelude-val">Ok</span>(())
+<a href=#622 id=622 data-nosnippet>622</a>    }
+<a href=#623 id=623 data-nosnippet>623</a>
+<a href=#624 id=624 data-nosnippet>624</a>    <span class="kw">fn </span>endpoint_uri(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; Uri {
+<a href=#625 id=625 data-nosnippet>625</a>        PathAndQuery::from_static(<span class="string">"/api/v0.2/stats"</span>).into()
+<a href=#626 id=626 data-nosnippet>626</a>    }
+<a href=#627 id=627 data-nosnippet>627</a>
+<a href=#628 id=628 data-nosnippet>628</a>    <span class="kw">fn </span>endpoint_method(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; Method {
+<a href=#629 id=629 data-nosnippet>629</a>        Method::POST
+<a href=#630 id=630 data-nosnippet>630</a>    }
 <a href=#631 id=631 data-nosnippet>631</a>
-<a href=#632 id=632 data-nosnippet>632</a><span class="attr">#[cfg(test)]
-<a href=#633 id=633 data-nosnippet>633</a></span><span class="kw">mod </span>tests {
-<a href=#634 id=634 data-nosnippet>634</a>    <span class="kw">use </span>std::time::Duration;
-<a href=#635 id=635 data-nosnippet>635</a>
-<a href=#636 id=636 data-nosnippet>636</a>    <span class="kw">use </span>async_compression::tokio::bufread::GzipDecoder;
-<a href=#637 id=637 data-nosnippet>637</a>    <span class="kw">use </span>http_body_util::BodyExt <span class="kw">as _</span>;
-<a href=#638 id=638 data-nosnippet>638</a>    <span class="kw">use </span>saluki_core::components::test_util::TestComponentDriver;
-<a href=#639 id=639 data-nosnippet>639</a>    <span class="kw">use </span>saluki_core::data_model::{event::Event, tags::TagSet};
-<a href=#640 id=640 data-nosnippet>640</a>    <span class="kw">use </span>saluki_metrics::test::TestRecorder;
-<a href=#641 id=641 data-nosnippet>641</a>    <span class="kw">use </span>serde::Deserialize <span class="kw">as _</span>;
-<a href=#642 id=642 data-nosnippet>642</a>    <span class="kw">use </span>tokio::io::AsyncReadExt <span class="kw">as _</span>;
-<a href=#643 id=643 data-nosnippet>643</a>
-<a href=#644 id=644 data-nosnippet>644</a>    <span class="kw">use </span>super::<span class="kw-2">*</span>;
-<a href=#645 id=645 data-nosnippet>645</a>
-<a href=#646 id=646 data-nosnippet>646</a>    <span class="doccomment">/// A request body that the stats encoder sends.
-<a href=#647 id=647 data-nosnippet>647</a>    </span><span class="kw">struct </span>SentBody {
-<a href=#648 id=648 data-nosnippet>648</a>        compressed_len: usize,
-<a href=#649 id=649 data-nosnippet>649</a>        body: Vec&lt;u8&gt;,
-<a href=#650 id=650 data-nosnippet>650</a>    }
-<a href=#651 id=651 data-nosnippet>651</a>
-<a href=#652 id=652 data-nosnippet>652</a>    <span class="doccomment">/// Encodes stats as one MessagePack value, without compression.
-<a href=#653 id=653 data-nosnippet>653</a>    </span><span class="kw">fn </span>encode_uncompressed(stats: <span class="kw-2">&amp;</span>TraceStats) -&gt; Vec&lt;u8&gt; {
-<a href=#654 id=654 data-nosnippet>654</a>        <span class="kw">let </span><span class="kw-2">mut </span>buf = Vec::new();
-<a href=#655 id=655 data-nosnippet>655</a>        DatadogApmStatsEncoderConfiguration::new(AgentEnv::resolve(<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(<span class="string">"prod"</span>), <span class="kw-2">&amp;</span>[], <span class="kw-2">&amp;</span>[]))
-<a href=#656 id=656 data-nosnippet>656</a>            .endpoint_encoder()
-<a href=#657 id=657 data-nosnippet>657</a>            .encode(<span class="kw-2">&amp;</span>Arc::new(stats.clone()), <span class="kw-2">&amp;mut </span>buf)
-<a href=#658 id=658 data-nosnippet>658</a>            .expect(<span class="string">"encode should succeed"</span>);
-<a href=#659 id=659 data-nosnippet>659</a>        buf
-<a href=#660 id=660 data-nosnippet>660</a>    }
-<a href=#661 id=661 data-nosnippet>661</a>
-<a href=#662 id=662 data-nosnippet>662</a>    <span class="doccomment">/// Collects and decompresses the body of a stats payload.
-<a href=#663 id=663 data-nosnippet>663</a>    </span><span class="kw">async fn </span>decompress_body(payload: Payload) -&gt; SentBody {
-<a href=#664 id=664 data-nosnippet>664</a>        <span class="kw">let </span>(<span class="kw">_</span>, request) = payload
-<a href=#665 id=665 data-nosnippet>665</a>            .try_into_http_payload()
-<a href=#666 id=666 data-nosnippet>666</a>            .expect(<span class="string">"stats are sent over HTTP"</span>)
-<a href=#667 id=667 data-nosnippet>667</a>            .into_parts();
-<a href=#668 id=668 data-nosnippet>668</a>        <span class="kw">let </span>compressed = request
-<a href=#669 id=669 data-nosnippet>669</a>            .into_body()
-<a href=#670 id=670 data-nosnippet>670</a>            .collect()
-<a href=#671 id=671 data-nosnippet>671</a>            .<span class="kw">await
-<a href=#672 id=672 data-nosnippet>672</a>            </span>.expect(<span class="string">"body should collect"</span>)
-<a href=#673 id=673 data-nosnippet>673</a>            .to_bytes();
-<a href=#674 id=674 data-nosnippet>674</a>        <span class="kw">let </span><span class="kw-2">mut </span>body = Vec::new();
-<a href=#675 id=675 data-nosnippet>675</a>        GzipDecoder::new(compressed.as_ref())
-<a href=#676 id=676 data-nosnippet>676</a>            .read_to_end(<span class="kw-2">&amp;mut </span>body)
-<a href=#677 id=677 data-nosnippet>677</a>            .<span class="kw">await
-<a href=#678 id=678 data-nosnippet>678</a>            </span>.expect(<span class="string">"body should decompress"</span>);
-<a href=#679 id=679 data-nosnippet>679</a>        SentBody {
-<a href=#680 id=680 data-nosnippet>680</a>            compressed_len: compressed.len(),
-<a href=#681 id=681 data-nosnippet>681</a>            body,
-<a href=#682 id=682 data-nosnippet>682</a>        }
-<a href=#683 id=683 data-nosnippet>683</a>    }
-<a href=#684 id=684 data-nosnippet>684</a>
-<a href=#685 id=685 data-nosnippet>685</a>    <span class="doccomment">/// Decodes a request body, and checks that it holds one `StatsPayload` and nothing after it.
-<a href=#686 id=686 data-nosnippet>686</a>    </span><span class="attr">#[track_caller]
-<a href=#687 id=687 data-nosnippet>687</a>    </span><span class="kw">fn </span>decode_only_stats_payload(body: <span class="kw-2">&amp;</span>[u8]) -&gt; ProtoStatsPayload {
-<a href=#688 id=688 data-nosnippet>688</a>        <span class="kw">let </span><span class="kw-2">mut </span>remaining = body;
-<a href=#689 id=689 data-nosnippet>689</a>        <span class="kw">let </span>decoded = ProtoStatsPayload::deserialize(<span class="kw-2">&amp;mut </span>rmp_serde::Deserializer::new(<span class="kw-2">&amp;mut </span>remaining))
-<a href=#690 id=690 data-nosnippet>690</a>            .expect(<span class="string">"body should hold a StatsPayload"</span>);
-<a href=#691 id=691 data-nosnippet>691</a>        <span class="macro">assert!</span>(
-<a href=#692 id=692 data-nosnippet>692</a>            remaining.is_empty(),
-<a href=#693 id=693 data-nosnippet>693</a>            <span class="string">"the request holds {} bytes after its first StatsPayload"</span>,
-<a href=#694 id=694 data-nosnippet>694</a>            remaining.len()
-<a href=#695 id=695 data-nosnippet>695</a>        );
-<a href=#696 id=696 data-nosnippet>696</a>        decoded
-<a href=#697 id=697 data-nosnippet>697</a>    }
-<a href=#698 id=698 data-nosnippet>698</a>
-<a href=#699 id=699 data-nosnippet>699</a>    <span class="doccomment">/// Lists each group of a payload with the metadata of its client payload and bucket, in order.
-<a href=#700 id=700 data-nosnippet>700</a>    </span><span class="kw">fn </span>group_rows(
-<a href=#701 id=701 data-nosnippet>701</a>        <span class="kw-2">mut </span>payload: ProtoStatsPayload,
-<a href=#702 id=702 data-nosnippet>702</a>    ) -&gt; Vec&lt;(ProtoClientStatsPayload, ProtoClientStatsBucket, ProtoClientGroupedStats)&gt; {
-<a href=#703 id=703 data-nosnippet>703</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows = Vec::new();
-<a href=#704 id=704 data-nosnippet>704</a>        <span class="kw">for </span><span class="kw-2">mut </span>client <span class="kw">in </span>payload.take_stats() {
-<a href=#705 id=705 data-nosnippet>705</a>            <span class="kw">for </span><span class="kw-2">mut </span>bucket <span class="kw">in </span>client.take_stats() {
-<a href=#706 id=706 data-nosnippet>706</a>                <span class="kw">for </span>group <span class="kw">in </span>bucket.take_stats() {
-<a href=#707 id=707 data-nosnippet>707</a>                    rows.push((client.clone(), bucket.clone(), group));
-<a href=#708 id=708 data-nosnippet>708</a>                }
-<a href=#709 id=709 data-nosnippet>709</a>            }
-<a href=#710 id=710 data-nosnippet>710</a>        }
-<a href=#711 id=711 data-nosnippet>711</a>        rows
-<a href=#712 id=712 data-nosnippet>712</a>    }
-<a href=#713 id=713 data-nosnippet>713</a>
-<a href=#714 id=714 data-nosnippet>714</a>    <span class="doccomment">/// Sends one event buffer of stats through the request builder with the given size limits, and returns the bodies
-<a href=#715 id=715 data-nosnippet>715</a>    /// of its requests in order.
-<a href=#716 id=716 data-nosnippet>716</a>    </span><span class="kw">async fn </span>send_with_len_limits(
-<a href=#717 id=717 data-nosnippet>717</a>        all_stats: Vec&lt;TraceStats&gt;, uncompressed_len_limit: usize, compressed_len_limit: usize,
-<a href=#718 id=718 data-nosnippet>718</a>    ) -&gt; Vec&lt;SentBody&gt; {
-<a href=#719 id=719 data-nosnippet>719</a>        <span class="kw">let </span>metrics_builder = MetricsBuilder::default();
-<a href=#720 id=720 data-nosnippet>720</a>        <span class="kw">let </span>config = DatadogApmStatsEncoderConfiguration::new(AgentEnv::resolve(<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(<span class="string">"prod"</span>), <span class="kw-2">&amp;</span>[], <span class="kw-2">&amp;</span>[]));
-<a href=#721 id=721 data-nosnippet>721</a>        <span class="kw">let </span><span class="kw-2">mut </span>request_builder = RequestBuilder::new(
-<a href=#722 id=722 data-nosnippet>722</a>            config.endpoint_encoder(),
-<a href=#723 id=723 data-nosnippet>723</a>            CompressionScheme::gzip_default(),
-<a href=#724 id=724 data-nosnippet>724</a>            RB_BUFFER_CHUNK_SIZE,
-<a href=#725 id=725 data-nosnippet>725</a>        )
-<a href=#726 id=726 data-nosnippet>726</a>        .<span class="kw">await
-<a href=#727 id=727 data-nosnippet>727</a>        </span>.expect(<span class="string">"request builder should be created"</span>);
-<a href=#728 id=728 data-nosnippet>728</a>        request_builder
-<a href=#729 id=729 data-nosnippet>729</a>            .with_len_limits(uncompressed_len_limit, compressed_len_limit)
-<a href=#730 id=730 data-nosnippet>730</a>            .expect(<span class="string">"limits should be valid"</span>);
-<a href=#731 id=731 data-nosnippet>731</a>        <span class="kw">let </span>(events_tx, events_rx) = mpsc::channel(<span class="number">1</span>);
-<a href=#732 id=732 data-nosnippet>732</a>        <span class="kw">let </span>(payloads_tx, <span class="kw-2">mut </span>payloads_rx) = mpsc::channel(<span class="number">8</span>);
-<a href=#733 id=733 data-nosnippet>733</a>
-<a href=#734 id=734 data-nosnippet>734</a>        <span class="kw">let </span><span class="kw-2">mut </span>events = EventsBuffer::default();
-<a href=#735 id=735 data-nosnippet>735</a>        <span class="kw">for </span>stats <span class="kw">in </span>all_stats {
-<a href=#736 id=736 data-nosnippet>736</a>            <span class="macro">assert!</span>(events.try_push(Event::TraceStats(stats)).is_none());
-<a href=#737 id=737 data-nosnippet>737</a>        }
-<a href=#738 id=738 data-nosnippet>738</a>        events_tx.send(events).<span class="kw">await</span>.expect(<span class="string">"events should be sent"</span>);
-<a href=#739 id=739 data-nosnippet>739</a>        drop(events_tx);
-<a href=#740 id=740 data-nosnippet>740</a>
-<a href=#741 id=741 data-nosnippet>741</a>        <span class="comment">// The request builder can send more payloads than the channel holds, so drain it while the builder runs.
-<a href=#742 id=742 data-nosnippet>742</a>        </span><span class="kw">let </span>drain_payloads = <span class="kw">async </span>{
-<a href=#743 id=743 data-nosnippet>743</a>            <span class="kw">let </span><span class="kw-2">mut </span>payloads = Vec::new();
-<a href=#744 id=744 data-nosnippet>744</a>            <span class="kw">while let </span><span class="prelude-val">Some</span>(payload) = payloads_rx.recv().<span class="kw">await </span>{
-<a href=#745 id=745 data-nosnippet>745</a>                payloads.push(payload);
-<a href=#746 id=746 data-nosnippet>746</a>            }
-<a href=#747 id=747 data-nosnippet>747</a>            payloads
-<a href=#748 id=748 data-nosnippet>748</a>        };
-<a href=#749 id=749 data-nosnippet>749</a>        <span class="kw">let </span>(result, payloads) = <span class="macro">tokio::join!</span>(
-<a href=#750 id=750 data-nosnippet>750</a>            run_request_builder(
-<a href=#751 id=751 data-nosnippet>751</a>                request_builder,
-<a href=#752 id=752 data-nosnippet>752</a>                ComponentTelemetry::from_builder(<span class="kw-2">&amp;</span>metrics_builder),
-<a href=#753 id=753 data-nosnippet>753</a>                StatsPayloadTelemetry::from_builder(<span class="kw-2">&amp;</span>metrics_builder),
-<a href=#754 id=754 data-nosnippet>754</a>                events_rx,
-<a href=#755 id=755 data-nosnippet>755</a>                payloads_tx,
-<a href=#756 id=756 data-nosnippet>756</a>            ),
-<a href=#757 id=757 data-nosnippet>757</a>            drain_payloads
-<a href=#758 id=758 data-nosnippet>758</a>        );
-<a href=#759 id=759 data-nosnippet>759</a>        result.expect(<span class="string">"request builder should run to completion"</span>);
-<a href=#760 id=760 data-nosnippet>760</a>
-<a href=#761 id=761 data-nosnippet>761</a>        <span class="kw">let </span><span class="kw-2">mut </span>bodies = Vec::new();
-<a href=#762 id=762 data-nosnippet>762</a>        <span class="kw">for </span>payload <span class="kw">in </span>payloads {
-<a href=#763 id=763 data-nosnippet>763</a>            bodies.push(decompress_body(payload).<span class="kw">await</span>);
-<a href=#764 id=764 data-nosnippet>764</a>        }
-<a href=#765 id=765 data-nosnippet>765</a>        bodies
-<a href=#766 id=766 data-nosnippet>766</a>    }
-<a href=#767 id=767 data-nosnippet>767</a>
-<a href=#768 id=768 data-nosnippet>768</a>    <span class="doccomment">/// Returns `len` hexadecimal digits from a fixed seed. Gzip compresses them to about half of their size.
-<a href=#769 id=769 data-nosnippet>769</a>    </span><span class="kw">fn </span>noise(seed: u64, len: usize) -&gt; String {
-<a href=#770 id=770 data-nosnippet>770</a>        <span class="kw">let </span><span class="kw-2">mut </span>state = seed.wrapping_mul(<span class="number">0x9E37_79B9_7F4A_7C15</span>) | <span class="number">1</span>;
-<a href=#771 id=771 data-nosnippet>771</a>        (<span class="number">0</span>..len)
-<a href=#772 id=772 data-nosnippet>772</a>            .map(|<span class="kw">_</span>| {
-<a href=#773 id=773 data-nosnippet>773</a>                state ^= state &lt;&lt; <span class="number">13</span>;
-<a href=#774 id=774 data-nosnippet>774</a>                state ^= state &gt;&gt; <span class="number">7</span>;
-<a href=#775 id=775 data-nosnippet>775</a>                state ^= state &lt;&lt; <span class="number">17</span>;
-<a href=#776 id=776 data-nosnippet>776</a>                char::from_digit((state % <span class="number">16</span>) <span class="kw">as </span>u32, <span class="number">16</span>).expect(<span class="string">"digit should be below 16"</span>)
-<a href=#777 id=777 data-nosnippet>777</a>            })
-<a href=#778 id=778 data-nosnippet>778</a>            .collect()
-<a href=#779 id=779 data-nosnippet>779</a>    }
-<a href=#780 id=780 data-nosnippet>780</a>
-<a href=#781 id=781 data-nosnippet>781</a>    <span class="doccomment">/// Builds stats with 12 groups in three buckets of two client payloads. Each group holds about 1,700 bytes of
-<a href=#782 id=782 data-nosnippet>782</a>    /// peer tags, and gzip compresses them to about half of their size.
-<a href=#783 id=783 data-nosnippet>783</a>    ///
-<a href=#784 id=784 data-nosnippet>784</a>    /// The midpoint of the groups is inside the second bucket of the first client payload.
-<a href=#785 id=785 data-nosnippet>785</a>    </span><span class="kw">fn </span>large_stats() -&gt; TraceStats {
-<a href=#786 id=786 data-nosnippet>786</a>        <span class="kw">let </span><span class="kw-2">mut </span>next_group = <span class="number">0</span>;
-<a href=#787 id=787 data-nosnippet>787</a>        <span class="kw">let </span><span class="kw-2">mut </span>bucket = |start: u64, groups: usize| {
-<a href=#788 id=788 data-nosnippet>788</a>            <span class="kw">let </span>stats = (<span class="number">0</span>..groups)
-<a href=#789 id=789 data-nosnippet>789</a>                .map(|<span class="kw">_</span>| {
-<a href=#790 id=790 data-nosnippet>790</a>                    next_group += <span class="number">1</span>;
-<a href=#791 id=791 data-nosnippet>791</a>                    <span class="kw">let </span>peer_tags = (<span class="number">0</span>..<span class="number">8</span>)
-<a href=#792 id=792 data-nosnippet>792</a>                        .map(|tag| MetaString::from(<span class="macro">format!</span>(<span class="string">"peer.service:{}"</span>, noise(next_group * <span class="number">8 </span>+ tag, <span class="number">200</span>))))
-<a href=#793 id=793 data-nosnippet>793</a>                        .collect();
-<a href=#794 id=794 data-nosnippet>794</a>                    ClientGroupedStats::new(<span class="string">"svc"</span>, <span class="string">"op"</span>, <span class="macro">format!</span>(<span class="string">"res-{next_group}"</span>)).with_peer_tags(peer_tags)
-<a href=#795 id=795 data-nosnippet>795</a>                })
-<a href=#796 id=796 data-nosnippet>796</a>                .collect();
-<a href=#797 id=797 data-nosnippet>797</a>            ClientStatsBucket::new(start, <span class="number">10_000_000_000</span>, stats).with_agent_time_shift(-(start <span class="kw">as </span>i64))
-<a href=#798 id=798 data-nosnippet>798</a>        };
-<a href=#799 id=799 data-nosnippet>799</a>        <span class="kw">let </span>first_buckets = <span class="macro">vec!</span>[bucket(<span class="number">1000</span>, <span class="number">3</span>), bucket(<span class="number">2000</span>, <span class="number">5</span>)];
-<a href=#800 id=800 data-nosnippet>800</a>        <span class="kw">let </span>second_buckets = <span class="macro">vec!</span>[bucket(<span class="number">3000</span>, <span class="number">4</span>)];
-<a href=#801 id=801 data-nosnippet>801</a>
-<a href=#802 id=802 data-nosnippet>802</a>        <span class="kw">let </span>client = |hostname: <span class="kw-2">&amp;</span>str, sequence: u64| {
-<a href=#803 id=803 data-nosnippet>803</a>            ClientStatsPayload::new(hostname, <span class="string">"env"</span>, <span class="string">"1.0.0"</span>)
-<a href=#804 id=804 data-nosnippet>804</a>                .with_lang(<span class="string">"go"</span>)
-<a href=#805 id=805 data-nosnippet>805</a>                .with_tracer_version(<span class="string">"v2.0.0"</span>)
-<a href=#806 id=806 data-nosnippet>806</a>                .with_runtime_id(<span class="macro">format!</span>(<span class="string">"runtime-{sequence}"</span>))
-<a href=#807 id=807 data-nosnippet>807</a>                .with_sequence(sequence)
-<a href=#808 id=808 data-nosnippet>808</a>                .with_container_id(<span class="string">"container"</span>)
-<a href=#809 id=809 data-nosnippet>809</a>                .with_tags(TagSet::from_iter([<span class="string">"team:core"</span>.into()]))
-<a href=#810 id=810 data-nosnippet>810</a>                .with_git_commit_sha(<span class="string">"abc123"</span>)
-<a href=#811 id=811 data-nosnippet>811</a>                .with_image_tag(<span class="string">"v1"</span>)
-<a href=#812 id=812 data-nosnippet>812</a>                .with_process_tags_hash(<span class="number">42</span>)
-<a href=#813 id=813 data-nosnippet>813</a>                .with_process_tags(<span class="string">"entrypoint.name:app"</span>)
-<a href=#814 id=814 data-nosnippet>814</a>        };
-<a href=#815 id=815 data-nosnippet>815</a>        TraceStats::new(<span class="macro">vec!</span>[
-<a href=#816 id=816 data-nosnippet>816</a>            client(<span class="string">"host-a"</span>, <span class="number">7</span>).with_stats(first_buckets),
-<a href=#817 id=817 data-nosnippet>817</a>            client(<span class="string">"host-b"</span>, <span class="number">8</span>).with_stats(second_buckets),
-<a href=#818 id=818 data-nosnippet>818</a>        ])
-<a href=#819 id=819 data-nosnippet>819</a>    }
-<a href=#820 id=820 data-nosnippet>820</a>
-<a href=#821 id=821 data-nosnippet>821</a>    <span class="doccomment">/// Lists the groups of the bodies in order, and checks that each body is marked as split.
-<a href=#822 id=822 data-nosnippet>822</a>    </span><span class="attr">#[track_caller]
-<a href=#823 id=823 data-nosnippet>823</a>    </span><span class="kw">fn </span>split_group_rows(
-<a href=#824 id=824 data-nosnippet>824</a>        bodies: <span class="kw-2">&amp;</span>[SentBody],
-<a href=#825 id=825 data-nosnippet>825</a>    ) -&gt; Vec&lt;(ProtoClientStatsPayload, ProtoClientStatsBucket, ProtoClientGroupedStats)&gt; {
-<a href=#826 id=826 data-nosnippet>826</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows = Vec::new();
-<a href=#827 id=827 data-nosnippet>827</a>        <span class="kw">for </span>sent <span class="kw">in </span>bodies {
-<a href=#828 id=828 data-nosnippet>828</a>            <span class="kw">let </span>payload = decode_only_stats_payload(<span class="kw-2">&amp;</span>sent.body);
-<a href=#829 id=829 data-nosnippet>829</a>            <span class="macro">assert!</span>(payload.splitPayload(), <span class="string">"every piece is marked as split"</span>);
-<a href=#830 id=830 data-nosnippet>830</a>            rows.extend(group_rows(payload));
-<a href=#831 id=831 data-nosnippet>831</a>        }
-<a href=#832 id=832 data-nosnippet>832</a>        rows
-<a href=#833 id=833 data-nosnippet>833</a>    }
-<a href=#834 id=834 data-nosnippet>834</a>
-<a href=#835 id=835 data-nosnippet>835</a>    <span class="attr">#[tokio::test]
-<a href=#836 id=836 data-nosnippet>836</a>    </span><span class="kw">async fn </span>stats_too_large_once_compressed_go_in_several_requests() {
-<a href=#837 id=837 data-nosnippet>837</a>        <span class="kw">const </span>COMPRESSED_LIMIT: usize = <span class="number">4096</span>;
-<a href=#838 id=838 data-nosnippet>838</a>
-<a href=#839 id=839 data-nosnippet>839</a>        <span class="kw">let </span>stats = large_stats();
-<a href=#840 id=840 data-nosnippet>840</a>        <span class="kw">let </span>whole = send_with_len_limits(
-<a href=#841 id=841 data-nosnippet>841</a>            <span class="macro">vec!</span>[stats.clone()],
-<a href=#842 id=842 data-nosnippet>842</a>            DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
-<a href=#843 id=843 data-nosnippet>843</a>            DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
-<a href=#844 id=844 data-nosnippet>844</a>        )
-<a href=#845 id=845 data-nosnippet>845</a>        .<span class="kw">await</span>;
-<a href=#846 id=846 data-nosnippet>846</a>        <span class="macro">assert_eq!</span>(whole.len(), <span class="number">1</span>);
-<a href=#847 id=847 data-nosnippet>847</a>        <span class="macro">assert!</span>(
-<a href=#848 id=848 data-nosnippet>848</a>            whole[<span class="number">0</span>].compressed_len &gt; COMPRESSED_LIMIT,
-<a href=#849 id=849 data-nosnippet>849</a>            <span class="string">"the stats fit in one request"
-<a href=#850 id=850 data-nosnippet>850</a>        </span>);
-<a href=#851 id=851 data-nosnippet>851</a>
-<a href=#852 id=852 data-nosnippet>852</a>        <span class="kw">let </span>bodies = send_with_len_limits(
-<a href=#853 id=853 data-nosnippet>853</a>            <span class="macro">vec!</span>[stats.clone()],
-<a href=#854 id=854 data-nosnippet>854</a>            DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
-<a href=#855 id=855 data-nosnippet>855</a>            COMPRESSED_LIMIT,
-<a href=#856 id=856 data-nosnippet>856</a>        )
-<a href=#857 id=857 data-nosnippet>857</a>        .<span class="kw">await</span>;
-<a href=#858 id=858 data-nosnippet>858</a>        <span class="macro">assert!</span>(bodies.len() &gt; <span class="number">1</span>, <span class="string">"the stats go in {} request(s)"</span>, bodies.len());
-<a href=#859 id=859 data-nosnippet>859</a>        <span class="kw">for </span>sent <span class="kw">in </span><span class="kw-2">&amp;</span>bodies {
-<a href=#860 id=860 data-nosnippet>860</a>            <span class="macro">assert!</span>(sent.compressed_len &lt;= COMPRESSED_LIMIT);
-<a href=#861 id=861 data-nosnippet>861</a>        }
-<a href=#862 id=862 data-nosnippet>862</a>        <span class="macro">assert_eq!</span>(
-<a href=#863 id=863 data-nosnippet>863</a>            split_group_rows(<span class="kw-2">&amp;</span>bodies),
-<a href=#864 id=864 data-nosnippet>864</a>            group_rows(decode_only_stats_payload(<span class="kw-2">&amp;</span>encode_uncompressed(<span class="kw-2">&amp;</span>stats)))
-<a href=#865 id=865 data-nosnippet>865</a>        );
-<a href=#866 id=866 data-nosnippet>866</a>    }
-<a href=#867 id=867 data-nosnippet>867</a>
-<a href=#868 id=868 data-nosnippet>868</a>    <span class="attr">#[tokio::test]
-<a href=#869 id=869 data-nosnippet>869</a>    </span><span class="kw">async fn </span>stats_too_large_before_compression_go_in_several_requests() {
-<a href=#870 id=870 data-nosnippet>870</a>        <span class="kw">const </span>UNCOMPRESSED_LIMIT: usize = <span class="number">5000</span>;
-<a href=#871 id=871 data-nosnippet>871</a>
-<a href=#872 id=872 data-nosnippet>872</a>        <span class="comment">// The compressed limit is far above the size of all the stats, so only the uncompressed limit can split them.
-<a href=#873 id=873 data-nosnippet>873</a>        </span><span class="kw">let </span>stats = large_stats();
-<a href=#874 id=874 data-nosnippet>874</a>        <span class="macro">assert!</span>(encode_uncompressed(<span class="kw-2">&amp;</span>stats).len() &gt; UNCOMPRESSED_LIMIT);
-<a href=#875 id=875 data-nosnippet>875</a>        <span class="kw">let </span>bodies = send_with_len_limits(
-<a href=#876 id=876 data-nosnippet>876</a>            <span class="macro">vec!</span>[stats.clone()],
-<a href=#877 id=877 data-nosnippet>877</a>            UNCOMPRESSED_LIMIT,
-<a href=#878 id=878 data-nosnippet>878</a>            DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
-<a href=#879 id=879 data-nosnippet>879</a>        )
-<a href=#880 id=880 data-nosnippet>880</a>        .<span class="kw">await</span>;
-<a href=#881 id=881 data-nosnippet>881</a>        <span class="macro">assert!</span>(bodies.len() &gt; <span class="number">1</span>, <span class="string">"the stats go in {} request(s)"</span>, bodies.len());
-<a href=#882 id=882 data-nosnippet>882</a>        <span class="kw">for </span>sent <span class="kw">in </span><span class="kw-2">&amp;</span>bodies {
-<a href=#883 id=883 data-nosnippet>883</a>            <span class="macro">assert!</span>(sent.body.len() &lt;= UNCOMPRESSED_LIMIT);
-<a href=#884 id=884 data-nosnippet>884</a>        }
-<a href=#885 id=885 data-nosnippet>885</a>        <span class="macro">assert_eq!</span>(
-<a href=#886 id=886 data-nosnippet>886</a>            split_group_rows(<span class="kw-2">&amp;</span>bodies),
-<a href=#887 id=887 data-nosnippet>887</a>            group_rows(decode_only_stats_payload(<span class="kw-2">&amp;</span>encode_uncompressed(<span class="kw-2">&amp;</span>stats)))
-<a href=#888 id=888 data-nosnippet>888</a>        );
-<a href=#889 id=889 data-nosnippet>889</a>    }
-<a href=#890 id=890 data-nosnippet>890</a>
-<a href=#891 id=891 data-nosnippet>891</a>    <span class="attr">#[tokio::test]
-<a href=#892 id=892 data-nosnippet>892</a>    </span><span class="kw">async fn </span>only_the_groups_too_large_on_their_own_are_dropped() {
-<a href=#893 id=893 data-nosnippet>893</a>        <span class="kw">const </span>UNCOMPRESSED_LIMIT: usize = <span class="number">1024</span>;
-<a href=#894 id=894 data-nosnippet>894</a>
-<a href=#895 id=895 data-nosnippet>895</a>        <span class="kw">let </span>recorder = TestRecorder::default();
-<a href=#896 id=896 data-nosnippet>896</a>        <span class="kw">let </span>_recorder_guard = metrics::set_default_local_recorder(<span class="kw-2">&amp;</span>recorder);
-<a href=#897 id=897 data-nosnippet>897</a>
-<a href=#898 id=898 data-nosnippet>898</a>        <span class="kw">let </span>groups = (<span class="number">0</span>..<span class="number">5</span>)
-<a href=#899 id=899 data-nosnippet>899</a>            .map(|i| <span class="kw">match </span>i {
-<a href=#900 id=900 data-nosnippet>900</a>                <span class="number">1 </span>| <span class="number">3 </span>=&gt; ClientGroupedStats::new(<span class="string">"svc"</span>, <span class="string">"op"</span>, <span class="string">"x"</span>.repeat(<span class="number">2 </span>* UNCOMPRESSED_LIMIT)),
-<a href=#901 id=901 data-nosnippet>901</a>                <span class="kw">_ </span>=&gt; ClientGroupedStats::new(<span class="string">"svc"</span>, <span class="string">"op"</span>, <span class="macro">format!</span>(<span class="string">"res-{i}"</span>)),
-<a href=#902 id=902 data-nosnippet>902</a>            })
-<a href=#903 id=903 data-nosnippet>903</a>            .collect();
-<a href=#904 id=904 data-nosnippet>904</a>        <span class="kw">let </span>oversized = TraceStats::new(<span class="macro">vec!</span>[ClientStatsPayload::new(<span class="string">"host"</span>, <span class="string">"env"</span>, <span class="string">"1.0.0"</span>)
-<a href=#905 id=905 data-nosnippet>905</a>            .with_stats(<span class="macro">vec!</span>[ClientStatsBucket::new(<span class="number">1000</span>, <span class="number">10_000_000_000</span>, groups)])]);
-<a href=#906 id=906 data-nosnippet>906</a>        <span class="kw">let </span>next = TraceStats::new(<span class="macro">vec!</span>[make_client_payload(<span class="kw-2">&amp;</span>[<span class="number">2</span>])]);
-<a href=#907 id=907 data-nosnippet>907</a>
-<a href=#908 id=908 data-nosnippet>908</a>        <span class="kw">let </span>bodies = send_with_len_limits(
-<a href=#909 id=909 data-nosnippet>909</a>            <span class="macro">vec!</span>[oversized.clone(), next.clone()],
-<a href=#910 id=910 data-nosnippet>910</a>            UNCOMPRESSED_LIMIT,
-<a href=#911 id=911 data-nosnippet>911</a>            DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
-<a href=#912 id=912 data-nosnippet>912</a>        )
-<a href=#913 id=913 data-nosnippet>913</a>        .<span class="kw">await</span>;
-<a href=#914 id=914 data-nosnippet>914</a>
-<a href=#915 id=915 data-nosnippet>915</a>        <span class="kw">let </span>(next_body, oversized_bodies) = bodies.split_last().expect(<span class="string">"the encoder sends requests"</span>);
-<a href=#916 id=916 data-nosnippet>916</a>        <span class="macro">assert_eq!</span>(next_body.body, encode_uncompressed(<span class="kw-2">&amp;</span>next));
-<a href=#917 id=917 data-nosnippet>917</a>
-<a href=#918 id=918 data-nosnippet>918</a>        <span class="kw">let </span><span class="kw-2">mut </span>expected = group_rows(decode_only_stats_payload(<span class="kw-2">&amp;</span>encode_uncompressed(<span class="kw-2">&amp;</span>oversized)));
-<a href=#919 id=919 data-nosnippet>919</a>        expected.remove(<span class="number">3</span>);
-<a href=#920 id=920 data-nosnippet>920</a>        expected.remove(<span class="number">1</span>);
-<a href=#921 id=921 data-nosnippet>921</a>        <span class="macro">assert_eq!</span>(split_group_rows(oversized_bodies), expected);
+<a href=#632 id=632 data-nosnippet>632</a>    <span class="kw">fn </span>content_type(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; HeaderValue {
+<a href=#633 id=633 data-nosnippet>633</a>        CONTENT_TYPE_MSGPACK.clone()
+<a href=#634 id=634 data-nosnippet>634</a>    }
+<a href=#635 id=635 data-nosnippet>635</a>}
+<a href=#636 id=636 data-nosnippet>636</a>
+<a href=#637 id=637 data-nosnippet>637</a><span class="attr">#[cfg(test)]
+<a href=#638 id=638 data-nosnippet>638</a></span><span class="kw">mod </span>tests {
+<a href=#639 id=639 data-nosnippet>639</a>    <span class="kw">use </span>std::time::Duration;
+<a href=#640 id=640 data-nosnippet>640</a>
+<a href=#641 id=641 data-nosnippet>641</a>    <span class="kw">use </span>async_compression::tokio::bufread::GzipDecoder;
+<a href=#642 id=642 data-nosnippet>642</a>    <span class="kw">use </span>http_body_util::BodyExt <span class="kw">as _</span>;
+<a href=#643 id=643 data-nosnippet>643</a>    <span class="kw">use </span>saluki_core::components::test_util::TestComponentDriver;
+<a href=#644 id=644 data-nosnippet>644</a>    <span class="kw">use </span>saluki_core::data_model::{event::Event, tags::TagSet};
+<a href=#645 id=645 data-nosnippet>645</a>    <span class="kw">use </span>saluki_metrics::test::TestRecorder;
+<a href=#646 id=646 data-nosnippet>646</a>    <span class="kw">use </span>serde::Deserialize <span class="kw">as _</span>;
+<a href=#647 id=647 data-nosnippet>647</a>    <span class="kw">use </span>tokio::io::AsyncReadExt <span class="kw">as _</span>;
+<a href=#648 id=648 data-nosnippet>648</a>
+<a href=#649 id=649 data-nosnippet>649</a>    <span class="kw">use </span>super::<span class="kw-2">*</span>;
+<a href=#650 id=650 data-nosnippet>650</a>
+<a href=#651 id=651 data-nosnippet>651</a>    <span class="doccomment">/// A request body that the stats encoder sends.
+<a href=#652 id=652 data-nosnippet>652</a>    </span><span class="kw">struct </span>SentBody {
+<a href=#653 id=653 data-nosnippet>653</a>        compressed_len: usize,
+<a href=#654 id=654 data-nosnippet>654</a>        body: Vec&lt;u8&gt;,
+<a href=#655 id=655 data-nosnippet>655</a>    }
+<a href=#656 id=656 data-nosnippet>656</a>
+<a href=#657 id=657 data-nosnippet>657</a>    <span class="doccomment">/// Encodes stats as one MessagePack value, without compression.
+<a href=#658 id=658 data-nosnippet>658</a>    </span><span class="kw">fn </span>encode_uncompressed(stats: <span class="kw-2">&amp;</span>TraceStats) -&gt; Vec&lt;u8&gt; {
+<a href=#659 id=659 data-nosnippet>659</a>        <span class="kw">let </span><span class="kw-2">mut </span>buf = Vec::new();
+<a href=#660 id=660 data-nosnippet>660</a>        DatadogApmStatsEncoderConfiguration::new(AgentEnv::resolve(<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(<span class="string">"prod"</span>), <span class="kw-2">&amp;</span>[], <span class="kw-2">&amp;</span>[]))
+<a href=#661 id=661 data-nosnippet>661</a>            .endpoint_encoder()
+<a href=#662 id=662 data-nosnippet>662</a>            .encode(<span class="kw-2">&amp;</span>Arc::new(stats.clone()), <span class="kw-2">&amp;mut </span>buf)
+<a href=#663 id=663 data-nosnippet>663</a>            .expect(<span class="string">"encode should succeed"</span>);
+<a href=#664 id=664 data-nosnippet>664</a>        buf
+<a href=#665 id=665 data-nosnippet>665</a>    }
+<a href=#666 id=666 data-nosnippet>666</a>
+<a href=#667 id=667 data-nosnippet>667</a>    <span class="doccomment">/// Collects and decompresses the body of a stats payload.
+<a href=#668 id=668 data-nosnippet>668</a>    </span><span class="kw">async fn </span>decompress_body(payload: Payload) -&gt; SentBody {
+<a href=#669 id=669 data-nosnippet>669</a>        <span class="kw">let </span>(<span class="kw">_</span>, request) = payload
+<a href=#670 id=670 data-nosnippet>670</a>            .try_into_http_payload()
+<a href=#671 id=671 data-nosnippet>671</a>            .expect(<span class="string">"stats are sent over HTTP"</span>)
+<a href=#672 id=672 data-nosnippet>672</a>            .into_parts();
+<a href=#673 id=673 data-nosnippet>673</a>        <span class="kw">let </span>compressed = request
+<a href=#674 id=674 data-nosnippet>674</a>            .into_body()
+<a href=#675 id=675 data-nosnippet>675</a>            .collect()
+<a href=#676 id=676 data-nosnippet>676</a>            .<span class="kw">await
+<a href=#677 id=677 data-nosnippet>677</a>            </span>.expect(<span class="string">"body should collect"</span>)
+<a href=#678 id=678 data-nosnippet>678</a>            .to_bytes();
+<a href=#679 id=679 data-nosnippet>679</a>        <span class="kw">let </span><span class="kw-2">mut </span>body = Vec::new();
+<a href=#680 id=680 data-nosnippet>680</a>        GzipDecoder::new(compressed.as_ref())
+<a href=#681 id=681 data-nosnippet>681</a>            .read_to_end(<span class="kw-2">&amp;mut </span>body)
+<a href=#682 id=682 data-nosnippet>682</a>            .<span class="kw">await
+<a href=#683 id=683 data-nosnippet>683</a>            </span>.expect(<span class="string">"body should decompress"</span>);
+<a href=#684 id=684 data-nosnippet>684</a>        SentBody {
+<a href=#685 id=685 data-nosnippet>685</a>            compressed_len: compressed.len(),
+<a href=#686 id=686 data-nosnippet>686</a>            body,
+<a href=#687 id=687 data-nosnippet>687</a>        }
+<a href=#688 id=688 data-nosnippet>688</a>    }
+<a href=#689 id=689 data-nosnippet>689</a>
+<a href=#690 id=690 data-nosnippet>690</a>    <span class="doccomment">/// Decodes a request body, and checks that it holds one `StatsPayload` and nothing after it.
+<a href=#691 id=691 data-nosnippet>691</a>    </span><span class="attr">#[track_caller]
+<a href=#692 id=692 data-nosnippet>692</a>    </span><span class="kw">fn </span>decode_only_stats_payload(body: <span class="kw-2">&amp;</span>[u8]) -&gt; ProtoStatsPayload {
+<a href=#693 id=693 data-nosnippet>693</a>        <span class="kw">let </span><span class="kw-2">mut </span>remaining = body;
+<a href=#694 id=694 data-nosnippet>694</a>        <span class="kw">let </span>decoded = ProtoStatsPayload::deserialize(<span class="kw-2">&amp;mut </span>rmp_serde::Deserializer::new(<span class="kw-2">&amp;mut </span>remaining))
+<a href=#695 id=695 data-nosnippet>695</a>            .expect(<span class="string">"body should hold a StatsPayload"</span>);
+<a href=#696 id=696 data-nosnippet>696</a>        <span class="macro">assert!</span>(
+<a href=#697 id=697 data-nosnippet>697</a>            remaining.is_empty(),
+<a href=#698 id=698 data-nosnippet>698</a>            <span class="string">"the request holds {} bytes after its first StatsPayload"</span>,
+<a href=#699 id=699 data-nosnippet>699</a>            remaining.len()
+<a href=#700 id=700 data-nosnippet>700</a>        );
+<a href=#701 id=701 data-nosnippet>701</a>        decoded
+<a href=#702 id=702 data-nosnippet>702</a>    }
+<a href=#703 id=703 data-nosnippet>703</a>
+<a href=#704 id=704 data-nosnippet>704</a>    <span class="doccomment">/// Lists each group of a payload with the metadata of its client payload and bucket, in order.
+<a href=#705 id=705 data-nosnippet>705</a>    </span><span class="kw">fn </span>group_rows(
+<a href=#706 id=706 data-nosnippet>706</a>        <span class="kw-2">mut </span>payload: ProtoStatsPayload,
+<a href=#707 id=707 data-nosnippet>707</a>    ) -&gt; Vec&lt;(ProtoClientStatsPayload, ProtoClientStatsBucket, ProtoClientGroupedStats)&gt; {
+<a href=#708 id=708 data-nosnippet>708</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows = Vec::new();
+<a href=#709 id=709 data-nosnippet>709</a>        <span class="kw">for </span><span class="kw-2">mut </span>client <span class="kw">in </span>payload.take_stats() {
+<a href=#710 id=710 data-nosnippet>710</a>            <span class="kw">for </span><span class="kw-2">mut </span>bucket <span class="kw">in </span>client.take_stats() {
+<a href=#711 id=711 data-nosnippet>711</a>                <span class="kw">for </span>group <span class="kw">in </span>bucket.take_stats() {
+<a href=#712 id=712 data-nosnippet>712</a>                    rows.push((client.clone(), bucket.clone(), group));
+<a href=#713 id=713 data-nosnippet>713</a>                }
+<a href=#714 id=714 data-nosnippet>714</a>            }
+<a href=#715 id=715 data-nosnippet>715</a>        }
+<a href=#716 id=716 data-nosnippet>716</a>        rows
+<a href=#717 id=717 data-nosnippet>717</a>    }
+<a href=#718 id=718 data-nosnippet>718</a>
+<a href=#719 id=719 data-nosnippet>719</a>    <span class="doccomment">/// Sends one event buffer of stats through the request builder with the given size limits, and returns the bodies
+<a href=#720 id=720 data-nosnippet>720</a>    /// of its requests in order.
+<a href=#721 id=721 data-nosnippet>721</a>    </span><span class="kw">async fn </span>send_with_len_limits(
+<a href=#722 id=722 data-nosnippet>722</a>        all_stats: Vec&lt;TraceStats&gt;, uncompressed_len_limit: usize, compressed_len_limit: usize,
+<a href=#723 id=723 data-nosnippet>723</a>    ) -&gt; Vec&lt;SentBody&gt; {
+<a href=#724 id=724 data-nosnippet>724</a>        <span class="kw">let </span>metrics_builder = MetricsBuilder::default();
+<a href=#725 id=725 data-nosnippet>725</a>        <span class="kw">let </span>config = DatadogApmStatsEncoderConfiguration::new(AgentEnv::resolve(<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(<span class="string">"prod"</span>), <span class="kw-2">&amp;</span>[], <span class="kw-2">&amp;</span>[]));
+<a href=#726 id=726 data-nosnippet>726</a>        <span class="kw">let </span><span class="kw-2">mut </span>request_builder = RequestBuilder::new(
+<a href=#727 id=727 data-nosnippet>727</a>            config.endpoint_encoder(),
+<a href=#728 id=728 data-nosnippet>728</a>            CompressionScheme::gzip_default(),
+<a href=#729 id=729 data-nosnippet>729</a>            RB_BUFFER_CHUNK_SIZE,
+<a href=#730 id=730 data-nosnippet>730</a>        )
+<a href=#731 id=731 data-nosnippet>731</a>        .<span class="kw">await
+<a href=#732 id=732 data-nosnippet>732</a>        </span>.expect(<span class="string">"request builder should be created"</span>);
+<a href=#733 id=733 data-nosnippet>733</a>        request_builder
+<a href=#734 id=734 data-nosnippet>734</a>            .with_len_limits(uncompressed_len_limit, compressed_len_limit)
+<a href=#735 id=735 data-nosnippet>735</a>            .expect(<span class="string">"limits should be valid"</span>);
+<a href=#736 id=736 data-nosnippet>736</a>        <span class="kw">let </span>(events_tx, events_rx) = mpsc::channel(<span class="number">1</span>);
+<a href=#737 id=737 data-nosnippet>737</a>        <span class="kw">let </span>(payloads_tx, <span class="kw-2">mut </span>payloads_rx) = mpsc::channel(<span class="number">8</span>);
+<a href=#738 id=738 data-nosnippet>738</a>
+<a href=#739 id=739 data-nosnippet>739</a>        <span class="kw">let </span><span class="kw-2">mut </span>events = EventsBuffer::default();
+<a href=#740 id=740 data-nosnippet>740</a>        <span class="kw">for </span>stats <span class="kw">in </span>all_stats {
+<a href=#741 id=741 data-nosnippet>741</a>            <span class="macro">assert!</span>(events.try_push(Event::TraceStats(stats)).is_none());
+<a href=#742 id=742 data-nosnippet>742</a>        }
+<a href=#743 id=743 data-nosnippet>743</a>        events_tx.send(events).<span class="kw">await</span>.expect(<span class="string">"events should be sent"</span>);
+<a href=#744 id=744 data-nosnippet>744</a>        drop(events_tx);
+<a href=#745 id=745 data-nosnippet>745</a>
+<a href=#746 id=746 data-nosnippet>746</a>        <span class="comment">// The request builder can send more payloads than the channel holds, so drain it while the builder runs.
+<a href=#747 id=747 data-nosnippet>747</a>        </span><span class="kw">let </span>drain_payloads = <span class="kw">async </span>{
+<a href=#748 id=748 data-nosnippet>748</a>            <span class="kw">let </span><span class="kw-2">mut </span>payloads = Vec::new();
+<a href=#749 id=749 data-nosnippet>749</a>            <span class="kw">while let </span><span class="prelude-val">Some</span>(payload) = payloads_rx.recv().<span class="kw">await </span>{
+<a href=#750 id=750 data-nosnippet>750</a>                payloads.push(payload);
+<a href=#751 id=751 data-nosnippet>751</a>            }
+<a href=#752 id=752 data-nosnippet>752</a>            payloads
+<a href=#753 id=753 data-nosnippet>753</a>        };
+<a href=#754 id=754 data-nosnippet>754</a>        <span class="kw">let </span>(result, payloads) = <span class="macro">tokio::join!</span>(
+<a href=#755 id=755 data-nosnippet>755</a>            run_request_builder(
+<a href=#756 id=756 data-nosnippet>756</a>                request_builder,
+<a href=#757 id=757 data-nosnippet>757</a>                ComponentTelemetry::from_builder(<span class="kw-2">&amp;</span>metrics_builder),
+<a href=#758 id=758 data-nosnippet>758</a>                StatsPayloadTelemetry::from_builder(<span class="kw-2">&amp;</span>metrics_builder),
+<a href=#759 id=759 data-nosnippet>759</a>                events_rx,
+<a href=#760 id=760 data-nosnippet>760</a>                payloads_tx,
+<a href=#761 id=761 data-nosnippet>761</a>            ),
+<a href=#762 id=762 data-nosnippet>762</a>            drain_payloads
+<a href=#763 id=763 data-nosnippet>763</a>        );
+<a href=#764 id=764 data-nosnippet>764</a>        result.expect(<span class="string">"request builder should run to completion"</span>);
+<a href=#765 id=765 data-nosnippet>765</a>
+<a href=#766 id=766 data-nosnippet>766</a>        <span class="kw">let </span><span class="kw-2">mut </span>bodies = Vec::new();
+<a href=#767 id=767 data-nosnippet>767</a>        <span class="kw">for </span>payload <span class="kw">in </span>payloads {
+<a href=#768 id=768 data-nosnippet>768</a>            bodies.push(decompress_body(payload).<span class="kw">await</span>);
+<a href=#769 id=769 data-nosnippet>769</a>        }
+<a href=#770 id=770 data-nosnippet>770</a>        bodies
+<a href=#771 id=771 data-nosnippet>771</a>    }
+<a href=#772 id=772 data-nosnippet>772</a>
+<a href=#773 id=773 data-nosnippet>773</a>    <span class="doccomment">/// Returns `len` hexadecimal digits from a fixed seed. Gzip compresses them to about half of their size.
+<a href=#774 id=774 data-nosnippet>774</a>    </span><span class="kw">fn </span>noise(seed: u64, len: usize) -&gt; String {
+<a href=#775 id=775 data-nosnippet>775</a>        <span class="kw">let </span><span class="kw-2">mut </span>state = seed.wrapping_mul(<span class="number">0x9E37_79B9_7F4A_7C15</span>) | <span class="number">1</span>;
+<a href=#776 id=776 data-nosnippet>776</a>        (<span class="number">0</span>..len)
+<a href=#777 id=777 data-nosnippet>777</a>            .map(|<span class="kw">_</span>| {
+<a href=#778 id=778 data-nosnippet>778</a>                state ^= state &lt;&lt; <span class="number">13</span>;
+<a href=#779 id=779 data-nosnippet>779</a>                state ^= state &gt;&gt; <span class="number">7</span>;
+<a href=#780 id=780 data-nosnippet>780</a>                state ^= state &lt;&lt; <span class="number">17</span>;
+<a href=#781 id=781 data-nosnippet>781</a>                char::from_digit((state % <span class="number">16</span>) <span class="kw">as </span>u32, <span class="number">16</span>).expect(<span class="string">"digit should be below 16"</span>)
+<a href=#782 id=782 data-nosnippet>782</a>            })
+<a href=#783 id=783 data-nosnippet>783</a>            .collect()
+<a href=#784 id=784 data-nosnippet>784</a>    }
+<a href=#785 id=785 data-nosnippet>785</a>
+<a href=#786 id=786 data-nosnippet>786</a>    <span class="doccomment">/// Builds stats with 12 groups in three buckets of two client payloads. Each group holds about 1,700 bytes of
+<a href=#787 id=787 data-nosnippet>787</a>    /// peer tags, and gzip compresses them to about half of their size.
+<a href=#788 id=788 data-nosnippet>788</a>    ///
+<a href=#789 id=789 data-nosnippet>789</a>    /// The midpoint of the groups is inside the second bucket of the first client payload.
+<a href=#790 id=790 data-nosnippet>790</a>    </span><span class="kw">fn </span>large_stats() -&gt; TraceStats {
+<a href=#791 id=791 data-nosnippet>791</a>        <span class="kw">let </span><span class="kw-2">mut </span>next_group = <span class="number">0</span>;
+<a href=#792 id=792 data-nosnippet>792</a>        <span class="kw">let </span><span class="kw-2">mut </span>bucket = |start: u64, groups: usize| {
+<a href=#793 id=793 data-nosnippet>793</a>            <span class="kw">let </span>stats = (<span class="number">0</span>..groups)
+<a href=#794 id=794 data-nosnippet>794</a>                .map(|<span class="kw">_</span>| {
+<a href=#795 id=795 data-nosnippet>795</a>                    next_group += <span class="number">1</span>;
+<a href=#796 id=796 data-nosnippet>796</a>                    <span class="kw">let </span>peer_tags = (<span class="number">0</span>..<span class="number">8</span>)
+<a href=#797 id=797 data-nosnippet>797</a>                        .map(|tag| MetaString::from(<span class="macro">format!</span>(<span class="string">"peer.service:{}"</span>, noise(next_group * <span class="number">8 </span>+ tag, <span class="number">200</span>))))
+<a href=#798 id=798 data-nosnippet>798</a>                        .collect();
+<a href=#799 id=799 data-nosnippet>799</a>                    ClientGroupedStats::new(<span class="string">"svc"</span>, <span class="string">"op"</span>, <span class="macro">format!</span>(<span class="string">"res-{next_group}"</span>)).with_peer_tags(peer_tags)
+<a href=#800 id=800 data-nosnippet>800</a>                })
+<a href=#801 id=801 data-nosnippet>801</a>                .collect();
+<a href=#802 id=802 data-nosnippet>802</a>            ClientStatsBucket::new(start, <span class="number">10_000_000_000</span>, stats).with_agent_time_shift(-(start <span class="kw">as </span>i64))
+<a href=#803 id=803 data-nosnippet>803</a>        };
+<a href=#804 id=804 data-nosnippet>804</a>        <span class="kw">let </span>first_buckets = <span class="macro">vec!</span>[bucket(<span class="number">1000</span>, <span class="number">3</span>), bucket(<span class="number">2000</span>, <span class="number">5</span>)];
+<a href=#805 id=805 data-nosnippet>805</a>        <span class="kw">let </span>second_buckets = <span class="macro">vec!</span>[bucket(<span class="number">3000</span>, <span class="number">4</span>)];
+<a href=#806 id=806 data-nosnippet>806</a>
+<a href=#807 id=807 data-nosnippet>807</a>        <span class="kw">let </span>client = |hostname: <span class="kw-2">&amp;</span>str, sequence: u64| {
+<a href=#808 id=808 data-nosnippet>808</a>            ClientStatsPayload::new(hostname, <span class="string">"env"</span>, <span class="string">"1.0.0"</span>)
+<a href=#809 id=809 data-nosnippet>809</a>                .with_lang(<span class="string">"go"</span>)
+<a href=#810 id=810 data-nosnippet>810</a>                .with_tracer_version(<span class="string">"v2.0.0"</span>)
+<a href=#811 id=811 data-nosnippet>811</a>                .with_runtime_id(<span class="macro">format!</span>(<span class="string">"runtime-{sequence}"</span>))
+<a href=#812 id=812 data-nosnippet>812</a>                .with_sequence(sequence)
+<a href=#813 id=813 data-nosnippet>813</a>                .with_container_id(<span class="string">"container"</span>)
+<a href=#814 id=814 data-nosnippet>814</a>                .with_tags(TagSet::from_iter([<span class="string">"team:core"</span>.into()]))
+<a href=#815 id=815 data-nosnippet>815</a>                .with_git_commit_sha(<span class="string">"abc123"</span>)
+<a href=#816 id=816 data-nosnippet>816</a>                .with_image_tag(<span class="string">"v1"</span>)
+<a href=#817 id=817 data-nosnippet>817</a>                .with_process_tags_hash(<span class="number">42</span>)
+<a href=#818 id=818 data-nosnippet>818</a>                .with_process_tags(<span class="string">"entrypoint.name:app"</span>)
+<a href=#819 id=819 data-nosnippet>819</a>        };
+<a href=#820 id=820 data-nosnippet>820</a>        TraceStats::new(<span class="macro">vec!</span>[
+<a href=#821 id=821 data-nosnippet>821</a>            client(<span class="string">"host-a"</span>, <span class="number">7</span>).with_stats(first_buckets),
+<a href=#822 id=822 data-nosnippet>822</a>            client(<span class="string">"host-b"</span>, <span class="number">8</span>).with_stats(second_buckets),
+<a href=#823 id=823 data-nosnippet>823</a>        ])
+<a href=#824 id=824 data-nosnippet>824</a>    }
+<a href=#825 id=825 data-nosnippet>825</a>
+<a href=#826 id=826 data-nosnippet>826</a>    <span class="doccomment">/// Lists the groups of the bodies in order, and checks that each body is marked as split.
+<a href=#827 id=827 data-nosnippet>827</a>    </span><span class="attr">#[track_caller]
+<a href=#828 id=828 data-nosnippet>828</a>    </span><span class="kw">fn </span>split_group_rows(
+<a href=#829 id=829 data-nosnippet>829</a>        bodies: <span class="kw-2">&amp;</span>[SentBody],
+<a href=#830 id=830 data-nosnippet>830</a>    ) -&gt; Vec&lt;(ProtoClientStatsPayload, ProtoClientStatsBucket, ProtoClientGroupedStats)&gt; {
+<a href=#831 id=831 data-nosnippet>831</a>        <span class="kw">let </span><span class="kw-2">mut </span>rows = Vec::new();
+<a href=#832 id=832 data-nosnippet>832</a>        <span class="kw">for </span>sent <span class="kw">in </span>bodies {
+<a href=#833 id=833 data-nosnippet>833</a>            <span class="kw">let </span>payload = decode_only_stats_payload(<span class="kw-2">&amp;</span>sent.body);
+<a href=#834 id=834 data-nosnippet>834</a>            <span class="macro">assert!</span>(payload.splitPayload(), <span class="string">"every piece is marked as split"</span>);
+<a href=#835 id=835 data-nosnippet>835</a>            rows.extend(group_rows(payload));
+<a href=#836 id=836 data-nosnippet>836</a>        }
+<a href=#837 id=837 data-nosnippet>837</a>        rows
+<a href=#838 id=838 data-nosnippet>838</a>    }
+<a href=#839 id=839 data-nosnippet>839</a>
+<a href=#840 id=840 data-nosnippet>840</a>    <span class="attr">#[tokio::test]
+<a href=#841 id=841 data-nosnippet>841</a>    </span><span class="kw">async fn </span>stats_too_large_once_compressed_go_in_several_requests() {
+<a href=#842 id=842 data-nosnippet>842</a>        <span class="kw">const </span>COMPRESSED_LIMIT: usize = <span class="number">4096</span>;
+<a href=#843 id=843 data-nosnippet>843</a>
+<a href=#844 id=844 data-nosnippet>844</a>        <span class="kw">let </span>stats = large_stats();
+<a href=#845 id=845 data-nosnippet>845</a>        <span class="kw">let </span>whole = send_with_len_limits(
+<a href=#846 id=846 data-nosnippet>846</a>            <span class="macro">vec!</span>[stats.clone()],
+<a href=#847 id=847 data-nosnippet>847</a>            DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
+<a href=#848 id=848 data-nosnippet>848</a>            DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
+<a href=#849 id=849 data-nosnippet>849</a>        )
+<a href=#850 id=850 data-nosnippet>850</a>        .<span class="kw">await</span>;
+<a href=#851 id=851 data-nosnippet>851</a>        <span class="macro">assert_eq!</span>(whole.len(), <span class="number">1</span>);
+<a href=#852 id=852 data-nosnippet>852</a>        <span class="macro">assert!</span>(
+<a href=#853 id=853 data-nosnippet>853</a>            whole[<span class="number">0</span>].compressed_len &gt; COMPRESSED_LIMIT,
+<a href=#854 id=854 data-nosnippet>854</a>            <span class="string">"the stats fit in one request"
+<a href=#855 id=855 data-nosnippet>855</a>        </span>);
+<a href=#856 id=856 data-nosnippet>856</a>
+<a href=#857 id=857 data-nosnippet>857</a>        <span class="kw">let </span>bodies = send_with_len_limits(
+<a href=#858 id=858 data-nosnippet>858</a>            <span class="macro">vec!</span>[stats.clone()],
+<a href=#859 id=859 data-nosnippet>859</a>            DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
+<a href=#860 id=860 data-nosnippet>860</a>            COMPRESSED_LIMIT,
+<a href=#861 id=861 data-nosnippet>861</a>        )
+<a href=#862 id=862 data-nosnippet>862</a>        .<span class="kw">await</span>;
+<a href=#863 id=863 data-nosnippet>863</a>        <span class="macro">assert!</span>(bodies.len() &gt; <span class="number">1</span>, <span class="string">"the stats go in {} request(s)"</span>, bodies.len());
+<a href=#864 id=864 data-nosnippet>864</a>        <span class="kw">for </span>sent <span class="kw">in </span><span class="kw-2">&amp;</span>bodies {
+<a href=#865 id=865 data-nosnippet>865</a>            <span class="macro">assert!</span>(sent.compressed_len &lt;= COMPRESSED_LIMIT);
+<a href=#866 id=866 data-nosnippet>866</a>        }
+<a href=#867 id=867 data-nosnippet>867</a>        <span class="macro">assert_eq!</span>(
+<a href=#868 id=868 data-nosnippet>868</a>            split_group_rows(<span class="kw-2">&amp;</span>bodies),
+<a href=#869 id=869 data-nosnippet>869</a>            group_rows(decode_only_stats_payload(<span class="kw-2">&amp;</span>encode_uncompressed(<span class="kw-2">&amp;</span>stats)))
+<a href=#870 id=870 data-nosnippet>870</a>        );
+<a href=#871 id=871 data-nosnippet>871</a>    }
+<a href=#872 id=872 data-nosnippet>872</a>
+<a href=#873 id=873 data-nosnippet>873</a>    <span class="attr">#[tokio::test]
+<a href=#874 id=874 data-nosnippet>874</a>    </span><span class="kw">async fn </span>stats_too_large_before_compression_go_in_several_requests() {
+<a href=#875 id=875 data-nosnippet>875</a>        <span class="kw">const </span>UNCOMPRESSED_LIMIT: usize = <span class="number">5000</span>;
+<a href=#876 id=876 data-nosnippet>876</a>
+<a href=#877 id=877 data-nosnippet>877</a>        <span class="comment">// The compressed limit is far above the size of all the stats, so only the uncompressed limit can split them.
+<a href=#878 id=878 data-nosnippet>878</a>        </span><span class="kw">let </span>stats = large_stats();
+<a href=#879 id=879 data-nosnippet>879</a>        <span class="macro">assert!</span>(encode_uncompressed(<span class="kw-2">&amp;</span>stats).len() &gt; UNCOMPRESSED_LIMIT);
+<a href=#880 id=880 data-nosnippet>880</a>        <span class="kw">let </span>bodies = send_with_len_limits(
+<a href=#881 id=881 data-nosnippet>881</a>            <span class="macro">vec!</span>[stats.clone()],
+<a href=#882 id=882 data-nosnippet>882</a>            UNCOMPRESSED_LIMIT,
+<a href=#883 id=883 data-nosnippet>883</a>            DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
+<a href=#884 id=884 data-nosnippet>884</a>        )
+<a href=#885 id=885 data-nosnippet>885</a>        .<span class="kw">await</span>;
+<a href=#886 id=886 data-nosnippet>886</a>        <span class="macro">assert!</span>(bodies.len() &gt; <span class="number">1</span>, <span class="string">"the stats go in {} request(s)"</span>, bodies.len());
+<a href=#887 id=887 data-nosnippet>887</a>        <span class="kw">for </span>sent <span class="kw">in </span><span class="kw-2">&amp;</span>bodies {
+<a href=#888 id=888 data-nosnippet>888</a>            <span class="macro">assert!</span>(sent.body.len() &lt;= UNCOMPRESSED_LIMIT);
+<a href=#889 id=889 data-nosnippet>889</a>        }
+<a href=#890 id=890 data-nosnippet>890</a>        <span class="macro">assert_eq!</span>(
+<a href=#891 id=891 data-nosnippet>891</a>            split_group_rows(<span class="kw-2">&amp;</span>bodies),
+<a href=#892 id=892 data-nosnippet>892</a>            group_rows(decode_only_stats_payload(<span class="kw-2">&amp;</span>encode_uncompressed(<span class="kw-2">&amp;</span>stats)))
+<a href=#893 id=893 data-nosnippet>893</a>        );
+<a href=#894 id=894 data-nosnippet>894</a>    }
+<a href=#895 id=895 data-nosnippet>895</a>
+<a href=#896 id=896 data-nosnippet>896</a>    <span class="attr">#[tokio::test]
+<a href=#897 id=897 data-nosnippet>897</a>    </span><span class="kw">async fn </span>only_the_groups_too_large_on_their_own_are_dropped() {
+<a href=#898 id=898 data-nosnippet>898</a>        <span class="kw">const </span>UNCOMPRESSED_LIMIT: usize = <span class="number">1024</span>;
+<a href=#899 id=899 data-nosnippet>899</a>
+<a href=#900 id=900 data-nosnippet>900</a>        <span class="kw">let </span>recorder = TestRecorder::default();
+<a href=#901 id=901 data-nosnippet>901</a>        <span class="kw">let </span>_recorder_guard = metrics::set_default_local_recorder(<span class="kw-2">&amp;</span>recorder);
+<a href=#902 id=902 data-nosnippet>902</a>
+<a href=#903 id=903 data-nosnippet>903</a>        <span class="kw">let </span>groups = (<span class="number">0</span>..<span class="number">5</span>)
+<a href=#904 id=904 data-nosnippet>904</a>            .map(|i| <span class="kw">match </span>i {
+<a href=#905 id=905 data-nosnippet>905</a>                <span class="number">1 </span>| <span class="number">3 </span>=&gt; ClientGroupedStats::new(<span class="string">"svc"</span>, <span class="string">"op"</span>, <span class="string">"x"</span>.repeat(<span class="number">2 </span>* UNCOMPRESSED_LIMIT)),
+<a href=#906 id=906 data-nosnippet>906</a>                <span class="kw">_ </span>=&gt; ClientGroupedStats::new(<span class="string">"svc"</span>, <span class="string">"op"</span>, <span class="macro">format!</span>(<span class="string">"res-{i}"</span>)),
+<a href=#907 id=907 data-nosnippet>907</a>            })
+<a href=#908 id=908 data-nosnippet>908</a>            .collect();
+<a href=#909 id=909 data-nosnippet>909</a>        <span class="kw">let </span>oversized = TraceStats::new(<span class="macro">vec!</span>[ClientStatsPayload::new(<span class="string">"host"</span>, <span class="string">"env"</span>, <span class="string">"1.0.0"</span>)
+<a href=#910 id=910 data-nosnippet>910</a>            .with_stats(<span class="macro">vec!</span>[ClientStatsBucket::new(<span class="number">1000</span>, <span class="number">10_000_000_000</span>, groups)])]);
+<a href=#911 id=911 data-nosnippet>911</a>        <span class="kw">let </span>next = TraceStats::new(<span class="macro">vec!</span>[make_client_payload(<span class="kw-2">&amp;</span>[<span class="number">2</span>])]);
+<a href=#912 id=912 data-nosnippet>912</a>
+<a href=#913 id=913 data-nosnippet>913</a>        <span class="kw">let </span>bodies = send_with_len_limits(
+<a href=#914 id=914 data-nosnippet>914</a>            <span class="macro">vec!</span>[oversized.clone(), next.clone()],
+<a href=#915 id=915 data-nosnippet>915</a>            UNCOMPRESSED_LIMIT,
+<a href=#916 id=916 data-nosnippet>916</a>            DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
+<a href=#917 id=917 data-nosnippet>917</a>        )
+<a href=#918 id=918 data-nosnippet>918</a>        .<span class="kw">await</span>;
+<a href=#919 id=919 data-nosnippet>919</a>
+<a href=#920 id=920 data-nosnippet>920</a>        <span class="kw">let </span>(next_body, oversized_bodies) = bodies.split_last().expect(<span class="string">"the encoder sends requests"</span>);
+<a href=#921 id=921 data-nosnippet>921</a>        <span class="macro">assert_eq!</span>(next_body.body, encode_uncompressed(<span class="kw-2">&amp;</span>next));
 <a href=#922 id=922 data-nosnippet>922</a>
-<a href=#923 id=923 data-nosnippet>923</a>        <span class="comment">// The encoder drops two groups of one event, so it counts one dropped event.
-<a href=#924 id=924 data-nosnippet>924</a>
-<a href=#925 id=925 data-nosnippet>925</a>        </span><span class="macro">assert_eq!</span>(
-<a href=#926 id=926 data-nosnippet>926</a>            recorder.counter((
-<a href=#927 id=927 data-nosnippet>927</a>                <span class="string">"component_events_dropped_total"</span>,
-<a href=#928 id=928 data-nosnippet>928</a>                <span class="kw-2">&amp;</span>[(<span class="string">"intentional"</span>, <span class="string">"false"</span>), (<span class="string">"drop_reason"</span>, <span class="string">"encoder_failure"</span>)][..],
-<a href=#929 id=929 data-nosnippet>929</a>            )),
-<a href=#930 id=930 data-nosnippet>930</a>            <span class="prelude-val">Some</span>(<span class="number">1</span>)
-<a href=#931 id=931 data-nosnippet>931</a>        );
-<a href=#932 id=932 data-nosnippet>932</a>        <span class="macro">assert_eq!</span>(recorder.counter(<span class="string">"component_stats_entries_encoded_total"</span>), <span class="prelude-val">Some</span>(<span class="number">5</span>));
-<a href=#933 id=933 data-nosnippet>933</a>    }
-<a href=#934 id=934 data-nosnippet>934</a>
-<a href=#935 id=935 data-nosnippet>935</a>    <span class="attr">#[tokio::test]
-<a href=#936 id=936 data-nosnippet>936</a>    </span><span class="kw">async fn </span>stats_that_fit_go_in_one_request_unchanged() {
-<a href=#937 id=937 data-nosnippet>937</a>        <span class="kw">let </span>all_stats = [<span class="bool-val">false</span>, <span class="bool-val">true</span>]
-<a href=#938 id=938 data-nosnippet>938</a>            .map(|is_split| TraceStats::new(<span class="macro">vec!</span>[make_client_payload(<span class="kw-2">&amp;</span>[<span class="number">2</span>, <span class="number">3</span>])]).with_split_payload(is_split));
-<a href=#939 id=939 data-nosnippet>939</a>        <span class="kw">let </span>bodies = send_with_len_limits(
-<a href=#940 id=940 data-nosnippet>940</a>            all_stats.to_vec(),
-<a href=#941 id=941 data-nosnippet>941</a>            DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
-<a href=#942 id=942 data-nosnippet>942</a>            DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
-<a href=#943 id=943 data-nosnippet>943</a>        )
-<a href=#944 id=944 data-nosnippet>944</a>        .<span class="kw">await</span>;
-<a href=#945 id=945 data-nosnippet>945</a>
-<a href=#946 id=946 data-nosnippet>946</a>        <span class="kw">let </span>bodies = bodies.into_iter().map(|sent| sent.body).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#947 id=947 data-nosnippet>947</a>        <span class="macro">assert_eq!</span>(bodies, all_stats.iter().map(encode_uncompressed).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;());
-<a href=#948 id=948 data-nosnippet>948</a>    }
-<a href=#949 id=949 data-nosnippet>949</a>
-<a href=#950 id=950 data-nosnippet>950</a>    <span class="attr">#[test]
-<a href=#951 id=951 data-nosnippet>951</a>    </span><span class="kw">fn </span>stats_payload_agent_env_is_the_agent_env() {
-<a href=#952 id=952 data-nosnippet>952</a>        <span class="comment">// The encoder sends the resolved agent environment unchanged: one that normalizes to empty does not become
-<a href=#953 id=953 data-nosnippet>953</a>        // `none`.
-<a href=#954 id=954 data-nosnippet>954</a>        </span><span class="kw">let </span>cases = [
-<a href=#955 id=955 data-nosnippet>955</a>            (AgentEnv::resolve(<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(<span class="string">"Prod"</span>), <span class="kw-2">&amp;</span>[], <span class="kw-2">&amp;</span>[]), <span class="string">"prod"</span>),
-<a href=#956 id=956 data-nosnippet>956</a>            (AgentEnv::resolve(<span class="prelude-val">Some</span>(<span class="string">"!!!"</span>), <span class="prelude-val">None</span>, <span class="kw-2">&amp;</span>[], <span class="kw-2">&amp;</span>[]), <span class="string">""</span>),
-<a href=#957 id=957 data-nosnippet>957</a>        ];
-<a href=#958 id=958 data-nosnippet>958</a>        <span class="kw">for </span>(agent_env, expected) <span class="kw">in </span>cases {
-<a href=#959 id=959 data-nosnippet>959</a>            <span class="kw">let </span>config = DatadogApmStatsEncoderConfiguration::new(agent_env);
-<a href=#960 id=960 data-nosnippet>960</a>            <span class="kw">let </span><span class="kw-2">mut </span>buf = Vec::new();
-<a href=#961 id=961 data-nosnippet>961</a>            config
-<a href=#962 id=962 data-nosnippet>962</a>                .endpoint_encoder()
-<a href=#963 id=963 data-nosnippet>963</a>                .encode(<span class="kw-2">&amp;</span>Arc::new(TraceStats::new(Vec::new())), <span class="kw-2">&amp;mut </span>buf)
-<a href=#964 id=964 data-nosnippet>964</a>                .expect(<span class="string">"encode should succeed"</span>);
-<a href=#965 id=965 data-nosnippet>965</a>
-<a href=#966 id=966 data-nosnippet>966</a>            <span class="kw">let </span>payload: ProtoStatsPayload = rmp_serde::from_slice(<span class="kw-2">&amp;</span>buf).expect(<span class="string">"StatsPayload should decode"</span>);
-<a href=#967 id=967 data-nosnippet>967</a>            <span class="macro">assert_eq!</span>(payload.agentEnv(), expected);
-<a href=#968 id=968 data-nosnippet>968</a>        }
-<a href=#969 id=969 data-nosnippet>969</a>    }
+<a href=#923 id=923 data-nosnippet>923</a>        <span class="kw">let </span><span class="kw-2">mut </span>expected = group_rows(decode_only_stats_payload(<span class="kw-2">&amp;</span>encode_uncompressed(<span class="kw-2">&amp;</span>oversized)));
+<a href=#924 id=924 data-nosnippet>924</a>        expected.remove(<span class="number">3</span>);
+<a href=#925 id=925 data-nosnippet>925</a>        expected.remove(<span class="number">1</span>);
+<a href=#926 id=926 data-nosnippet>926</a>        <span class="macro">assert_eq!</span>(split_group_rows(oversized_bodies), expected);
+<a href=#927 id=927 data-nosnippet>927</a>
+<a href=#928 id=928 data-nosnippet>928</a>        <span class="comment">// The encoder drops two groups of one event, so it counts one dropped event.
+<a href=#929 id=929 data-nosnippet>929</a>
+<a href=#930 id=930 data-nosnippet>930</a>        </span><span class="macro">assert_eq!</span>(
+<a href=#931 id=931 data-nosnippet>931</a>            recorder.counter((
+<a href=#932 id=932 data-nosnippet>932</a>                <span class="string">"component_events_dropped_total"</span>,
+<a href=#933 id=933 data-nosnippet>933</a>                <span class="kw-2">&amp;</span>[(<span class="string">"intentional"</span>, <span class="string">"false"</span>), (<span class="string">"drop_reason"</span>, <span class="string">"encoder_failure"</span>)][..],
+<a href=#934 id=934 data-nosnippet>934</a>            )),
+<a href=#935 id=935 data-nosnippet>935</a>            <span class="prelude-val">Some</span>(<span class="number">1</span>)
+<a href=#936 id=936 data-nosnippet>936</a>        );
+<a href=#937 id=937 data-nosnippet>937</a>        <span class="macro">assert_eq!</span>(recorder.counter(<span class="string">"component_stats_entries_encoded_total"</span>), <span class="prelude-val">Some</span>(<span class="number">5</span>));
+<a href=#938 id=938 data-nosnippet>938</a>    }
+<a href=#939 id=939 data-nosnippet>939</a>
+<a href=#940 id=940 data-nosnippet>940</a>    <span class="attr">#[tokio::test]
+<a href=#941 id=941 data-nosnippet>941</a>    </span><span class="kw">async fn </span>stats_that_fit_go_in_one_request_unchanged() {
+<a href=#942 id=942 data-nosnippet>942</a>        <span class="kw">let </span>all_stats = [<span class="bool-val">false</span>, <span class="bool-val">true</span>]
+<a href=#943 id=943 data-nosnippet>943</a>            .map(|is_split| TraceStats::new(<span class="macro">vec!</span>[make_client_payload(<span class="kw-2">&amp;</span>[<span class="number">2</span>, <span class="number">3</span>])]).with_split_payload(is_split));
+<a href=#944 id=944 data-nosnippet>944</a>        <span class="kw">let </span>bodies = send_with_len_limits(
+<a href=#945 id=945 data-nosnippet>945</a>            all_stats.to_vec(),
+<a href=#946 id=946 data-nosnippet>946</a>            DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
+<a href=#947 id=947 data-nosnippet>947</a>            DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
+<a href=#948 id=948 data-nosnippet>948</a>        )
+<a href=#949 id=949 data-nosnippet>949</a>        .<span class="kw">await</span>;
+<a href=#950 id=950 data-nosnippet>950</a>
+<a href=#951 id=951 data-nosnippet>951</a>        <span class="kw">let </span>bodies = bodies.into_iter().map(|sent| sent.body).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#952 id=952 data-nosnippet>952</a>        <span class="macro">assert_eq!</span>(bodies, all_stats.iter().map(encode_uncompressed).collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;());
+<a href=#953 id=953 data-nosnippet>953</a>    }
+<a href=#954 id=954 data-nosnippet>954</a>
+<a href=#955 id=955 data-nosnippet>955</a>    <span class="attr">#[test]
+<a href=#956 id=956 data-nosnippet>956</a>    </span><span class="kw">fn </span>stats_payload_agent_env_is_the_agent_env() {
+<a href=#957 id=957 data-nosnippet>957</a>        <span class="comment">// The encoder sends the resolved agent environment unchanged: one that normalizes to empty does not become
+<a href=#958 id=958 data-nosnippet>958</a>        // `none`.
+<a href=#959 id=959 data-nosnippet>959</a>        </span><span class="kw">let </span>cases = [
+<a href=#960 id=960 data-nosnippet>960</a>            (AgentEnv::resolve(<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(<span class="string">"Prod"</span>), <span class="kw-2">&amp;</span>[], <span class="kw-2">&amp;</span>[]), <span class="string">"prod"</span>),
+<a href=#961 id=961 data-nosnippet>961</a>            (AgentEnv::resolve(<span class="prelude-val">Some</span>(<span class="string">"!!!"</span>), <span class="prelude-val">None</span>, <span class="kw-2">&amp;</span>[], <span class="kw-2">&amp;</span>[]), <span class="string">""</span>),
+<a href=#962 id=962 data-nosnippet>962</a>        ];
+<a href=#963 id=963 data-nosnippet>963</a>        <span class="kw">for </span>(agent_env, expected) <span class="kw">in </span>cases {
+<a href=#964 id=964 data-nosnippet>964</a>            <span class="kw">let </span>config = DatadogApmStatsEncoderConfiguration::new(agent_env);
+<a href=#965 id=965 data-nosnippet>965</a>            <span class="kw">let </span><span class="kw-2">mut </span>buf = Vec::new();
+<a href=#966 id=966 data-nosnippet>966</a>            config
+<a href=#967 id=967 data-nosnippet>967</a>                .endpoint_encoder()
+<a href=#968 id=968 data-nosnippet>968</a>                .encode(<span class="kw-2">&amp;</span>Arc::new(TraceStats::new(Vec::new())), <span class="kw-2">&amp;mut </span>buf)
+<a href=#969 id=969 data-nosnippet>969</a>                .expect(<span class="string">"encode should succeed"</span>);
 <a href=#970 id=970 data-nosnippet>970</a>
-<a href=#971 id=971 data-nosnippet>971</a>    <span class="attr">#[test]
-<a href=#972 id=972 data-nosnippet>972</a>    </span><span class="kw">fn </span>stats_payload_split_flag_follows_trace_stats() {
-<a href=#973 id=973 data-nosnippet>973</a>        <span class="kw">for </span>is_split <span class="kw">in </span>[<span class="bool-val">false</span>, <span class="bool-val">true</span>] {
-<a href=#974 id=974 data-nosnippet>974</a>            <span class="kw">let </span>config = DatadogApmStatsEncoderConfiguration::new(AgentEnv::resolve(<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(<span class="string">"prod"</span>), <span class="kw-2">&amp;</span>[], <span class="kw-2">&amp;</span>[]));
-<a href=#975 id=975 data-nosnippet>975</a>            <span class="kw">let </span><span class="kw-2">mut </span>buf = Vec::new();
-<a href=#976 id=976 data-nosnippet>976</a>            config
-<a href=#977 id=977 data-nosnippet>977</a>                .endpoint_encoder()
-<a href=#978 id=978 data-nosnippet>978</a>                .encode(
-<a href=#979 id=979 data-nosnippet>979</a>                    <span class="kw-2">&amp;</span>Arc::new(TraceStats::new(Vec::new()).with_split_payload(is_split)),
-<a href=#980 id=980 data-nosnippet>980</a>                    <span class="kw-2">&amp;mut </span>buf,
-<a href=#981 id=981 data-nosnippet>981</a>                )
-<a href=#982 id=982 data-nosnippet>982</a>                .expect(<span class="string">"encode should succeed"</span>);
-<a href=#983 id=983 data-nosnippet>983</a>
-<a href=#984 id=984 data-nosnippet>984</a>            <span class="kw">let </span>payload: ProtoStatsPayload = rmp_serde::from_slice(<span class="kw-2">&amp;</span>buf).expect(<span class="string">"StatsPayload should decode"</span>);
-<a href=#985 id=985 data-nosnippet>985</a>            <span class="macro">assert_eq!</span>(payload.splitPayload(), is_split);
-<a href=#986 id=986 data-nosnippet>986</a>        }
-<a href=#987 id=987 data-nosnippet>987</a>    }
+<a href=#971 id=971 data-nosnippet>971</a>            <span class="kw">let </span>payload: ProtoStatsPayload = rmp_serde::from_slice(<span class="kw-2">&amp;</span>buf).expect(<span class="string">"StatsPayload should decode"</span>);
+<a href=#972 id=972 data-nosnippet>972</a>            <span class="macro">assert_eq!</span>(payload.agentEnv(), expected);
+<a href=#973 id=973 data-nosnippet>973</a>        }
+<a href=#974 id=974 data-nosnippet>974</a>    }
+<a href=#975 id=975 data-nosnippet>975</a>
+<a href=#976 id=976 data-nosnippet>976</a>    <span class="attr">#[test]
+<a href=#977 id=977 data-nosnippet>977</a>    </span><span class="kw">fn </span>stats_payload_split_flag_follows_trace_stats() {
+<a href=#978 id=978 data-nosnippet>978</a>        <span class="kw">for </span>is_split <span class="kw">in </span>[<span class="bool-val">false</span>, <span class="bool-val">true</span>] {
+<a href=#979 id=979 data-nosnippet>979</a>            <span class="kw">let </span>config = DatadogApmStatsEncoderConfiguration::new(AgentEnv::resolve(<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(<span class="string">"prod"</span>), <span class="kw-2">&amp;</span>[], <span class="kw-2">&amp;</span>[]));
+<a href=#980 id=980 data-nosnippet>980</a>            <span class="kw">let </span><span class="kw-2">mut </span>buf = Vec::new();
+<a href=#981 id=981 data-nosnippet>981</a>            config
+<a href=#982 id=982 data-nosnippet>982</a>                .endpoint_encoder()
+<a href=#983 id=983 data-nosnippet>983</a>                .encode(
+<a href=#984 id=984 data-nosnippet>984</a>                    <span class="kw-2">&amp;</span>Arc::new(TraceStats::new(Vec::new()).with_split_payload(is_split)),
+<a href=#985 id=985 data-nosnippet>985</a>                    <span class="kw-2">&amp;mut </span>buf,
+<a href=#986 id=986 data-nosnippet>986</a>                )
+<a href=#987 id=987 data-nosnippet>987</a>                .expect(<span class="string">"encode should succeed"</span>);
 <a href=#988 id=988 data-nosnippet>988</a>
-<a href=#989 id=989 data-nosnippet>989</a>    <span class="attr">#[test]
-<a href=#990 id=990 data-nosnippet>990</a>    </span><span class="kw">fn </span>grouped_stats_carry_the_service_source_and_additional_metric_tags_under_the_stats_wire_keys() {
-<a href=#991 id=991 data-nosnippet>991</a>        <span class="comment">// The stats protocol names the service source key `srv_src`, not `ServiceSource`.
-<a href=#992 id=992 data-nosnippet>992</a>        </span><span class="kw">let </span>grouped = ClientGroupedStats::new(<span class="string">"svc"</span>, <span class="string">"op"</span>, <span class="string">"res"</span>)
-<a href=#993 id=993 data-nosnippet>993</a>            .with_service_source(<span class="string">"m"</span>)
-<a href=#994 id=994 data-nosnippet>994</a>            .with_additional_metric_tags(<span class="macro">vec!</span>[MetaString::from(<span class="string">"aas.site.name:a"</span>), MetaString::from(<span class="string">"k:v"</span>)]);
-<a href=#995 id=995 data-nosnippet>995</a>        <span class="kw">let </span>bucket = ClientStatsBucket::new(<span class="number">1000</span>, <span class="number">10_000_000_000</span>, <span class="macro">vec!</span>[grouped]);
-<a href=#996 id=996 data-nosnippet>996</a>        <span class="kw">let </span>stats = Arc::new(TraceStats::new(<span class="macro">vec!</span>[
-<a href=#997 id=997 data-nosnippet>997</a>            ClientStatsPayload::new(<span class="string">"host"</span>, <span class="string">"env"</span>, <span class="string">"1.0.0"</span>).with_stats(<span class="macro">vec!</span>[bucket])
-<a href=#998 id=998 data-nosnippet>998</a>        ]));
-<a href=#999 id=999 data-nosnippet>999</a>        <span class="kw">let </span>config = DatadogApmStatsEncoderConfiguration::new(AgentEnv::resolve(<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(<span class="string">"prod"</span>), <span class="kw-2">&amp;</span>[], <span class="kw-2">&amp;</span>[]));
-<a href=#1000 id=1000 data-nosnippet>1000</a>        <span class="kw">let </span><span class="kw-2">mut </span>buf = Vec::new();
-<a href=#1001 id=1001 data-nosnippet>1001</a>        config
-<a href=#1002 id=1002 data-nosnippet>1002</a>            .endpoint_encoder()
-<a href=#1003 id=1003 data-nosnippet>1003</a>            .encode(<span class="kw-2">&amp;</span>stats, <span class="kw-2">&amp;mut </span>buf)
-<a href=#1004 id=1004 data-nosnippet>1004</a>            .expect(<span class="string">"encode should succeed"</span>);
-<a href=#1005 id=1005 data-nosnippet>1005</a>
-<a href=#1006 id=1006 data-nosnippet>1006</a>        <span class="kw">let </span>contains = |needle: <span class="kw-2">&amp;</span>[u8]| buf.windows(needle.len()).any(|window| window == needle);
-<a href=#1007 id=1007 data-nosnippet>1007</a>        <span class="macro">assert!</span>(contains(<span class="string">b"srv_src"</span>), <span class="string">"the payload names the key `srv_src`"</span>);
-<a href=#1008 id=1008 data-nosnippet>1008</a>        <span class="macro">assert!</span>(
-<a href=#1009 id=1009 data-nosnippet>1009</a>            !contains(<span class="string">b"ServiceSource"</span>),
-<a href=#1010 id=1010 data-nosnippet>1010</a>            <span class="string">"the payload does not name the key `ServiceSource`"
-<a href=#1011 id=1011 data-nosnippet>1011</a>        </span>);
-<a href=#1012 id=1012 data-nosnippet>1012</a>        <span class="macro">assert!</span>(contains(<span class="string">b"AdditionalMetricTags"</span>), <span class="string">"the payload names the Agent's key"</span>);
-<a href=#1013 id=1013 data-nosnippet>1013</a>
-<a href=#1014 id=1014 data-nosnippet>1014</a>        <span class="kw">let </span>payload: ProtoStatsPayload = rmp_serde::from_slice(<span class="kw-2">&amp;</span>buf).expect(<span class="string">"StatsPayload should decode"</span>);
-<a href=#1015 id=1015 data-nosnippet>1015</a>        <span class="kw">let </span>decoded = <span class="kw-2">&amp;</span>payload.stats()[<span class="number">0</span>].stats()[<span class="number">0</span>].stats()[<span class="number">0</span>];
-<a href=#1016 id=1016 data-nosnippet>1016</a>        <span class="macro">assert_eq!</span>(decoded.service_source(), <span class="string">"m"</span>);
-<a href=#1017 id=1017 data-nosnippet>1017</a>        <span class="macro">assert_eq!</span>(decoded.additional_metric_tags(), [<span class="string">"aas.site.name:a"</span>, <span class="string">"k:v"</span>]);
-<a href=#1018 id=1018 data-nosnippet>1018</a>    }
-<a href=#1019 id=1019 data-nosnippet>1019</a>
-<a href=#1020 id=1020 data-nosnippet>1020</a>    <span class="kw">fn </span>make_client_payload(entries_per_bucket: <span class="kw-2">&amp;</span>[usize]) -&gt; ClientStatsPayload {
-<a href=#1021 id=1021 data-nosnippet>1021</a>        <span class="kw">let </span>buckets = entries_per_bucket
-<a href=#1022 id=1022 data-nosnippet>1022</a>            .iter()
-<a href=#1023 id=1023 data-nosnippet>1023</a>            .map(|<span class="kw-2">&amp;</span>entries| {
-<a href=#1024 id=1024 data-nosnippet>1024</a>                <span class="kw">let </span>stats = (<span class="number">0</span>..entries)
-<a href=#1025 id=1025 data-nosnippet>1025</a>                    .map(|i| ClientGroupedStats::new(<span class="string">"svc"</span>, <span class="string">"op"</span>, <span class="macro">format!</span>(<span class="string">"res-{i}"</span>)))
-<a href=#1026 id=1026 data-nosnippet>1026</a>                    .collect();
-<a href=#1027 id=1027 data-nosnippet>1027</a>                ClientStatsBucket::new(<span class="number">1000</span>, <span class="number">10_000_000_000</span>, stats)
-<a href=#1028 id=1028 data-nosnippet>1028</a>            })
-<a href=#1029 id=1029 data-nosnippet>1029</a>            .collect();
-<a href=#1030 id=1030 data-nosnippet>1030</a>        ClientStatsPayload::new(<span class="string">"host"</span>, <span class="string">"env"</span>, <span class="string">"1.0.0"</span>).with_stats(buckets)
-<a href=#1031 id=1031 data-nosnippet>1031</a>    }
-<a href=#1032 id=1032 data-nosnippet>1032</a>
-<a href=#1033 id=1033 data-nosnippet>1033</a>    <span class="attr">#[test]
-<a href=#1034 id=1034 data-nosnippet>1034</a>    </span><span class="kw">fn </span>stats_counts_count_client_payloads_buckets_and_entries() {
-<a href=#1035 id=1035 data-nosnippet>1035</a>        <span class="kw">let </span>stats = TraceStats::new(<span class="macro">vec!</span>[make_client_payload(<span class="kw-2">&amp;</span>[<span class="number">2</span>, <span class="number">3</span>]), make_client_payload(<span class="kw-2">&amp;</span>[<span class="number">1</span>])]);
-<a href=#1036 id=1036 data-nosnippet>1036</a>        <span class="macro">assert_eq!</span>(
-<a href=#1037 id=1037 data-nosnippet>1037</a>            StatsCounts::from_trace_stats(<span class="kw-2">&amp;</span>stats),
-<a href=#1038 id=1038 data-nosnippet>1038</a>            StatsCounts {
-<a href=#1039 id=1039 data-nosnippet>1039</a>                client_payloads: <span class="number">2</span>,
-<a href=#1040 id=1040 data-nosnippet>1040</a>                buckets: <span class="number">3</span>,
-<a href=#1041 id=1041 data-nosnippet>1041</a>                entries: <span class="number">6</span>,
-<a href=#1042 id=1042 data-nosnippet>1042</a>            }
-<a href=#1043 id=1043 data-nosnippet>1043</a>        );
-<a href=#1044 id=1044 data-nosnippet>1044</a>        <span class="macro">assert_eq!</span>(
-<a href=#1045 id=1045 data-nosnippet>1045</a>            StatsCounts::from_trace_stats(<span class="kw-2">&amp;</span>TraceStats::new(Vec::new())),
-<a href=#1046 id=1046 data-nosnippet>1046</a>            StatsCounts::default()
-<a href=#1047 id=1047 data-nosnippet>1047</a>        );
-<a href=#1048 id=1048 data-nosnippet>1048</a>    }
-<a href=#1049 id=1049 data-nosnippet>1049</a>
-<a href=#1050 id=1050 data-nosnippet>1050</a>    <span class="doccomment">/// Builds one `TraceStats` with `groups` groups, named by the piece and their number.
-<a href=#1051 id=1051 data-nosnippet>1051</a>    </span><span class="kw">fn </span>split_piece(piece: usize, groups: usize) -&gt; TraceStats {
-<a href=#1052 id=1052 data-nosnippet>1052</a>        <span class="kw">let </span>stats = (<span class="number">0</span>..groups)
-<a href=#1053 id=1053 data-nosnippet>1053</a>            .map(|group| ClientGroupedStats::new(<span class="string">"svc"</span>, <span class="string">"op"</span>, <span class="macro">format!</span>(<span class="string">"piece-{piece}-group-{group}"</span>)))
-<a href=#1054 id=1054 data-nosnippet>1054</a>            .collect();
-<a href=#1055 id=1055 data-nosnippet>1055</a>        <span class="kw">let </span>payload = ClientStatsPayload::new(<span class="string">"host"</span>, <span class="string">"env"</span>, <span class="string">"1.0.0"</span>).with_stats(<span class="macro">vec!</span>[ClientStatsBucket::new(
-<a href=#1056 id=1056 data-nosnippet>1056</a>            <span class="number">1000</span>,
-<a href=#1057 id=1057 data-nosnippet>1057</a>            <span class="number">10_000_000_000</span>,
-<a href=#1058 id=1058 data-nosnippet>1058</a>            stats,
-<a href=#1059 id=1059 data-nosnippet>1059</a>        )]);
-<a href=#1060 id=1060 data-nosnippet>1060</a>        TraceStats::new(<span class="macro">vec!</span>[payload]).with_split_payload(<span class="bool-val">true</span>)
-<a href=#1061 id=1061 data-nosnippet>1061</a>    }
-<a href=#1062 id=1062 data-nosnippet>1062</a>
-<a href=#1063 id=1063 data-nosnippet>1063</a>    <span class="comment">// The Agent sends each `StatsPayload` of a split flush in its own request:
-<a href=#1064 id=1064 data-nosnippet>1064</a>    // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/trace/writer/stats.go#L245-L265
-<a href=#1065 id=1065 data-nosnippet>1065</a>    </span><span class="attr">#[tokio::test]
-<a href=#1066 id=1066 data-nosnippet>1066</a>    </span><span class="kw">async fn </span>every_group_decodes_from_the_request_that_carries_it() {
-<a href=#1067 id=1067 data-nosnippet>1067</a>        <span class="kw">const </span>PIECES: usize = <span class="number">3</span>;
-<a href=#1068 id=1068 data-nosnippet>1068</a>        <span class="kw">const </span>GROUPS_PER_PIECE: usize = <span class="number">2</span>;
-<a href=#1069 id=1069 data-nosnippet>1069</a>
-<a href=#1070 id=1070 data-nosnippet>1070</a>        <span class="kw">let </span>config = DatadogApmStatsEncoderConfiguration::new(AgentEnv::resolve(<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(<span class="string">"prod"</span>), <span class="kw-2">&amp;</span>[], <span class="kw-2">&amp;</span>[]));
-<a href=#1071 id=1071 data-nosnippet>1071</a>        <span class="kw">let </span>(encoder, <span class="kw-2">mut </span>payloads) = TestComponentDriver::encoder(config)
-<a href=#1072 id=1072 data-nosnippet>1072</a>            .<span class="kw">await
-<a href=#1073 id=1073 data-nosnippet>1073</a>            </span>.expect(<span class="string">"stats encoder should build"</span>);
-<a href=#1074 id=1074 data-nosnippet>1074</a>        <span class="comment">// The pieces of one split flush reach the encoder together.
-<a href=#1075 id=1075 data-nosnippet>1075</a>        </span>encoder
-<a href=#1076 id=1076 data-nosnippet>1076</a>            .send_events((<span class="number">0</span>..PIECES).map(|piece| Event::TraceStats(split_piece(piece, GROUPS_PER_PIECE))))
-<a href=#1077 id=1077 data-nosnippet>1077</a>            .<span class="kw">await</span>;
-<a href=#1078 id=1078 data-nosnippet>1078</a>        encoder.shutdown().<span class="kw">await</span>.expect(<span class="string">"stats encoder should stop cleanly"</span>);
-<a href=#1079 id=1079 data-nosnippet>1079</a>
-<a href=#1080 id=1080 data-nosnippet>1080</a>        <span class="kw">let </span><span class="kw-2">mut </span>resources = Vec::new();
-<a href=#1081 id=1081 data-nosnippet>1081</a>        <span class="kw">for </span>payload <span class="kw">in </span>payloads.collect().<span class="kw">await </span>{
-<a href=#1082 id=1082 data-nosnippet>1082</a>            <span class="kw">let </span>decoded = decode_only_stats_payload(<span class="kw-2">&amp;</span>decompress_body(payload).<span class="kw">await</span>.body);
-<a href=#1083 id=1083 data-nosnippet>1083</a>            <span class="macro">assert!</span>(
-<a href=#1084 id=1084 data-nosnippet>1084</a>                decoded.splitPayload(),
-<a href=#1085 id=1085 data-nosnippet>1085</a>                <span class="string">"every payload of a split flush is marked as split"
-<a href=#1086 id=1086 data-nosnippet>1086</a>            </span>);
-<a href=#1087 id=1087 data-nosnippet>1087</a>            <span class="kw">for </span>client <span class="kw">in </span>decoded.stats() {
-<a href=#1088 id=1088 data-nosnippet>1088</a>                <span class="kw">for </span>bucket <span class="kw">in </span>client.stats() {
-<a href=#1089 id=1089 data-nosnippet>1089</a>                    resources.extend(bucket.stats().iter().map(|group| group.resource().to_string()));
-<a href=#1090 id=1090 data-nosnippet>1090</a>                }
-<a href=#1091 id=1091 data-nosnippet>1091</a>            }
-<a href=#1092 id=1092 data-nosnippet>1092</a>        }
-<a href=#1093 id=1093 data-nosnippet>1093</a>
-<a href=#1094 id=1094 data-nosnippet>1094</a>        resources.sort();
-<a href=#1095 id=1095 data-nosnippet>1095</a>        <span class="kw">let </span>expected = (<span class="number">0</span>..PIECES)
-<a href=#1096 id=1096 data-nosnippet>1096</a>            .flat_map(|piece| (<span class="number">0</span>..GROUPS_PER_PIECE).map(<span class="kw">move </span>|group| <span class="macro">format!</span>(<span class="string">"piece-{piece}-group-{group}"</span>)))
-<a href=#1097 id=1097 data-nosnippet>1097</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
-<a href=#1098 id=1098 data-nosnippet>1098</a>        <span class="macro">assert_eq!</span>(resources, expected);
-<a href=#1099 id=1099 data-nosnippet>1099</a>    }
-<a href=#1100 id=1100 data-nosnippet>1100</a>
-<a href=#1101 id=1101 data-nosnippet>1101</a>    <span class="comment">// Each event buffer below goes on the encoder's input before the encoder runs. On this single-threaded runtime, the
-<a href=#1102 id=1102 data-nosnippet>1102</a>    // encoder hands event buffers to the request builder task until that channel is full. At the same time, the request
-<a href=#1103 id=1103 data-nosnippet>1103</a>    // builder task fills the payloads channel from the first event buffer. That buffer holds more stats than both
-<a href=#1104 id=1104 data-nosnippet>1104</a>    // channels together.
-<a href=#1105 id=1105 data-nosnippet>1105</a>    </span><span class="attr">#[tokio::test]
-<a href=#1106 id=1106 data-nosnippet>1106</a>    </span><span class="kw">async fn </span>encoder_does_not_deadlock_when_one_event_buffer_fills_the_payloads_channel() {
-<a href=#1107 id=1107 data-nosnippet>1107</a>        <span class="kw">const </span>FIRST_BUFFER_STATS: usize = <span class="number">64</span>;
-<a href=#1108 id=1108 data-nosnippet>1108</a>        <span class="kw">const </span>LATER_BUFFERS: usize = <span class="number">16</span>;
-<a href=#1109 id=1109 data-nosnippet>1109</a>
-<a href=#1110 id=1110 data-nosnippet>1110</a>        <span class="kw">let </span>config = DatadogApmStatsEncoderConfiguration::new(AgentEnv::resolve(<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(<span class="string">"prod"</span>), <span class="kw-2">&amp;</span>[], <span class="kw-2">&amp;</span>[]));
-<a href=#1111 id=1111 data-nosnippet>1111</a>        <span class="kw">let </span>(encoder, <span class="kw-2">mut </span>payloads) = TestComponentDriver::options()
-<a href=#1112 id=1112 data-nosnippet>1112</a>            .with_wait_timeout(Duration::from_secs(<span class="number">2</span>))
-<a href=#1113 id=1113 data-nosnippet>1113</a>            .encoder(config)
-<a href=#1114 id=1114 data-nosnippet>1114</a>            .<span class="kw">await
-<a href=#1115 id=1115 data-nosnippet>1115</a>            </span>.expect(<span class="string">"stats encoder should build"</span>);
-<a href=#1116 id=1116 data-nosnippet>1116</a>
-<a href=#1117 id=1117 data-nosnippet>1117</a>        <span class="kw">let </span><span class="kw-2">mut </span>first_buffer = EventsBuffer::default();
-<a href=#1118 id=1118 data-nosnippet>1118</a>        <span class="kw">for </span>piece <span class="kw">in </span><span class="number">0</span>..FIRST_BUFFER_STATS {
-<a href=#1119 id=1119 data-nosnippet>1119</a>            <span class="macro">assert!</span>(first_buffer
-<a href=#1120 id=1120 data-nosnippet>1120</a>                .try_push(Event::TraceStats(split_piece(piece, <span class="number">1</span>)))
-<a href=#1121 id=1121 data-nosnippet>1121</a>                .is_none());
-<a href=#1122 id=1122 data-nosnippet>1122</a>        }
-<a href=#1123 id=1123 data-nosnippet>1123</a>        encoder.send(first_buffer).<span class="kw">await</span>;
-<a href=#1124 id=1124 data-nosnippet>1124</a>        <span class="kw">for </span>piece <span class="kw">in </span><span class="number">0</span>..LATER_BUFFERS {
-<a href=#1125 id=1125 data-nosnippet>1125</a>            encoder.send_event(Event::TraceStats(split_piece(piece, <span class="number">1</span>))).<span class="kw">await</span>;
-<a href=#1126 id=1126 data-nosnippet>1126</a>        }
-<a href=#1127 id=1127 data-nosnippet>1127</a>
-<a href=#1128 id=1128 data-nosnippet>1128</a>        <span class="comment">// Each stats goes in its own request.
-<a href=#1129 id=1129 data-nosnippet>1129</a>        </span><span class="kw">for _ in </span><span class="number">0</span>..FIRST_BUFFER_STATS + LATER_BUFFERS {
-<a href=#1130 id=1130 data-nosnippet>1130</a>            <span class="macro">assert!</span>(payloads.next().<span class="kw">await</span>.is_some(), <span class="string">"the encoder stopped early"</span>);
+<a href=#989 id=989 data-nosnippet>989</a>            <span class="kw">let </span>payload: ProtoStatsPayload = rmp_serde::from_slice(<span class="kw-2">&amp;</span>buf).expect(<span class="string">"StatsPayload should decode"</span>);
+<a href=#990 id=990 data-nosnippet>990</a>            <span class="macro">assert_eq!</span>(payload.splitPayload(), is_split);
+<a href=#991 id=991 data-nosnippet>991</a>        }
+<a href=#992 id=992 data-nosnippet>992</a>    }
+<a href=#993 id=993 data-nosnippet>993</a>
+<a href=#994 id=994 data-nosnippet>994</a>    <span class="attr">#[test]
+<a href=#995 id=995 data-nosnippet>995</a>    </span><span class="kw">fn </span>grouped_stats_carry_the_service_source_and_additional_metric_tags_under_the_stats_wire_keys() {
+<a href=#996 id=996 data-nosnippet>996</a>        <span class="comment">// The stats protocol names the service source key `srv_src`, not `ServiceSource`.
+<a href=#997 id=997 data-nosnippet>997</a>        </span><span class="kw">let </span>grouped = ClientGroupedStats::new(<span class="string">"svc"</span>, <span class="string">"op"</span>, <span class="string">"res"</span>)
+<a href=#998 id=998 data-nosnippet>998</a>            .with_service_source(<span class="string">"m"</span>)
+<a href=#999 id=999 data-nosnippet>999</a>            .with_additional_metric_tags(<span class="macro">vec!</span>[MetaString::from(<span class="string">"aas.site.name:a"</span>), MetaString::from(<span class="string">"k:v"</span>)]);
+<a href=#1000 id=1000 data-nosnippet>1000</a>        <span class="kw">let </span>bucket = ClientStatsBucket::new(<span class="number">1000</span>, <span class="number">10_000_000_000</span>, <span class="macro">vec!</span>[grouped]);
+<a href=#1001 id=1001 data-nosnippet>1001</a>        <span class="kw">let </span>stats = Arc::new(TraceStats::new(<span class="macro">vec!</span>[
+<a href=#1002 id=1002 data-nosnippet>1002</a>            ClientStatsPayload::new(<span class="string">"host"</span>, <span class="string">"env"</span>, <span class="string">"1.0.0"</span>).with_stats(<span class="macro">vec!</span>[bucket])
+<a href=#1003 id=1003 data-nosnippet>1003</a>        ]));
+<a href=#1004 id=1004 data-nosnippet>1004</a>        <span class="kw">let </span>config = DatadogApmStatsEncoderConfiguration::new(AgentEnv::resolve(<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(<span class="string">"prod"</span>), <span class="kw-2">&amp;</span>[], <span class="kw-2">&amp;</span>[]));
+<a href=#1005 id=1005 data-nosnippet>1005</a>        <span class="kw">let </span><span class="kw-2">mut </span>buf = Vec::new();
+<a href=#1006 id=1006 data-nosnippet>1006</a>        config
+<a href=#1007 id=1007 data-nosnippet>1007</a>            .endpoint_encoder()
+<a href=#1008 id=1008 data-nosnippet>1008</a>            .encode(<span class="kw-2">&amp;</span>stats, <span class="kw-2">&amp;mut </span>buf)
+<a href=#1009 id=1009 data-nosnippet>1009</a>            .expect(<span class="string">"encode should succeed"</span>);
+<a href=#1010 id=1010 data-nosnippet>1010</a>
+<a href=#1011 id=1011 data-nosnippet>1011</a>        <span class="kw">let </span>contains = |needle: <span class="kw-2">&amp;</span>[u8]| buf.windows(needle.len()).any(|window| window == needle);
+<a href=#1012 id=1012 data-nosnippet>1012</a>        <span class="macro">assert!</span>(contains(<span class="string">b"srv_src"</span>), <span class="string">"the payload names the key `srv_src`"</span>);
+<a href=#1013 id=1013 data-nosnippet>1013</a>        <span class="macro">assert!</span>(
+<a href=#1014 id=1014 data-nosnippet>1014</a>            !contains(<span class="string">b"ServiceSource"</span>),
+<a href=#1015 id=1015 data-nosnippet>1015</a>            <span class="string">"the payload does not name the key `ServiceSource`"
+<a href=#1016 id=1016 data-nosnippet>1016</a>        </span>);
+<a href=#1017 id=1017 data-nosnippet>1017</a>        <span class="macro">assert!</span>(contains(<span class="string">b"AdditionalMetricTags"</span>), <span class="string">"the payload names the Agent's key"</span>);
+<a href=#1018 id=1018 data-nosnippet>1018</a>
+<a href=#1019 id=1019 data-nosnippet>1019</a>        <span class="kw">let </span>payload: ProtoStatsPayload = rmp_serde::from_slice(<span class="kw-2">&amp;</span>buf).expect(<span class="string">"StatsPayload should decode"</span>);
+<a href=#1020 id=1020 data-nosnippet>1020</a>        <span class="kw">let </span>decoded = <span class="kw-2">&amp;</span>payload.stats()[<span class="number">0</span>].stats()[<span class="number">0</span>].stats()[<span class="number">0</span>];
+<a href=#1021 id=1021 data-nosnippet>1021</a>        <span class="macro">assert_eq!</span>(decoded.service_source(), <span class="string">"m"</span>);
+<a href=#1022 id=1022 data-nosnippet>1022</a>        <span class="macro">assert_eq!</span>(decoded.additional_metric_tags(), [<span class="string">"aas.site.name:a"</span>, <span class="string">"k:v"</span>]);
+<a href=#1023 id=1023 data-nosnippet>1023</a>    }
+<a href=#1024 id=1024 data-nosnippet>1024</a>
+<a href=#1025 id=1025 data-nosnippet>1025</a>    <span class="kw">fn </span>make_client_payload(entries_per_bucket: <span class="kw-2">&amp;</span>[usize]) -&gt; ClientStatsPayload {
+<a href=#1026 id=1026 data-nosnippet>1026</a>        <span class="kw">let </span>buckets = entries_per_bucket
+<a href=#1027 id=1027 data-nosnippet>1027</a>            .iter()
+<a href=#1028 id=1028 data-nosnippet>1028</a>            .map(|<span class="kw-2">&amp;</span>entries| {
+<a href=#1029 id=1029 data-nosnippet>1029</a>                <span class="kw">let </span>stats = (<span class="number">0</span>..entries)
+<a href=#1030 id=1030 data-nosnippet>1030</a>                    .map(|i| ClientGroupedStats::new(<span class="string">"svc"</span>, <span class="string">"op"</span>, <span class="macro">format!</span>(<span class="string">"res-{i}"</span>)))
+<a href=#1031 id=1031 data-nosnippet>1031</a>                    .collect();
+<a href=#1032 id=1032 data-nosnippet>1032</a>                ClientStatsBucket::new(<span class="number">1000</span>, <span class="number">10_000_000_000</span>, stats)
+<a href=#1033 id=1033 data-nosnippet>1033</a>            })
+<a href=#1034 id=1034 data-nosnippet>1034</a>            .collect();
+<a href=#1035 id=1035 data-nosnippet>1035</a>        ClientStatsPayload::new(<span class="string">"host"</span>, <span class="string">"env"</span>, <span class="string">"1.0.0"</span>).with_stats(buckets)
+<a href=#1036 id=1036 data-nosnippet>1036</a>    }
+<a href=#1037 id=1037 data-nosnippet>1037</a>
+<a href=#1038 id=1038 data-nosnippet>1038</a>    <span class="attr">#[test]
+<a href=#1039 id=1039 data-nosnippet>1039</a>    </span><span class="kw">fn </span>stats_counts_count_client_payloads_buckets_and_entries() {
+<a href=#1040 id=1040 data-nosnippet>1040</a>        <span class="kw">let </span>stats = TraceStats::new(<span class="macro">vec!</span>[make_client_payload(<span class="kw-2">&amp;</span>[<span class="number">2</span>, <span class="number">3</span>]), make_client_payload(<span class="kw-2">&amp;</span>[<span class="number">1</span>])]);
+<a href=#1041 id=1041 data-nosnippet>1041</a>        <span class="macro">assert_eq!</span>(
+<a href=#1042 id=1042 data-nosnippet>1042</a>            StatsCounts::from_trace_stats(<span class="kw-2">&amp;</span>stats),
+<a href=#1043 id=1043 data-nosnippet>1043</a>            StatsCounts {
+<a href=#1044 id=1044 data-nosnippet>1044</a>                client_payloads: <span class="number">2</span>,
+<a href=#1045 id=1045 data-nosnippet>1045</a>                buckets: <span class="number">3</span>,
+<a href=#1046 id=1046 data-nosnippet>1046</a>                entries: <span class="number">6</span>,
+<a href=#1047 id=1047 data-nosnippet>1047</a>            }
+<a href=#1048 id=1048 data-nosnippet>1048</a>        );
+<a href=#1049 id=1049 data-nosnippet>1049</a>        <span class="macro">assert_eq!</span>(
+<a href=#1050 id=1050 data-nosnippet>1050</a>            StatsCounts::from_trace_stats(<span class="kw-2">&amp;</span>TraceStats::new(Vec::new())),
+<a href=#1051 id=1051 data-nosnippet>1051</a>            StatsCounts::default()
+<a href=#1052 id=1052 data-nosnippet>1052</a>        );
+<a href=#1053 id=1053 data-nosnippet>1053</a>    }
+<a href=#1054 id=1054 data-nosnippet>1054</a>
+<a href=#1055 id=1055 data-nosnippet>1055</a>    <span class="doccomment">/// Builds one `TraceStats` with `groups` groups, named by the piece and their number.
+<a href=#1056 id=1056 data-nosnippet>1056</a>    </span><span class="kw">fn </span>split_piece(piece: usize, groups: usize) -&gt; TraceStats {
+<a href=#1057 id=1057 data-nosnippet>1057</a>        <span class="kw">let </span>stats = (<span class="number">0</span>..groups)
+<a href=#1058 id=1058 data-nosnippet>1058</a>            .map(|group| ClientGroupedStats::new(<span class="string">"svc"</span>, <span class="string">"op"</span>, <span class="macro">format!</span>(<span class="string">"piece-{piece}-group-{group}"</span>)))
+<a href=#1059 id=1059 data-nosnippet>1059</a>            .collect();
+<a href=#1060 id=1060 data-nosnippet>1060</a>        <span class="kw">let </span>payload = ClientStatsPayload::new(<span class="string">"host"</span>, <span class="string">"env"</span>, <span class="string">"1.0.0"</span>).with_stats(<span class="macro">vec!</span>[ClientStatsBucket::new(
+<a href=#1061 id=1061 data-nosnippet>1061</a>            <span class="number">1000</span>,
+<a href=#1062 id=1062 data-nosnippet>1062</a>            <span class="number">10_000_000_000</span>,
+<a href=#1063 id=1063 data-nosnippet>1063</a>            stats,
+<a href=#1064 id=1064 data-nosnippet>1064</a>        )]);
+<a href=#1065 id=1065 data-nosnippet>1065</a>        TraceStats::new(<span class="macro">vec!</span>[payload]).with_split_payload(<span class="bool-val">true</span>)
+<a href=#1066 id=1066 data-nosnippet>1066</a>    }
+<a href=#1067 id=1067 data-nosnippet>1067</a>
+<a href=#1068 id=1068 data-nosnippet>1068</a>    <span class="comment">// The Agent sends each `StatsPayload` of a split flush in its own request:
+<a href=#1069 id=1069 data-nosnippet>1069</a>    // https://github.com/DataDog/datadog-agent/blob/92824ec3d3f4a4c5b0926452999a39df5b4eb850/pkg/trace/writer/stats.go#L245-L265
+<a href=#1070 id=1070 data-nosnippet>1070</a>    </span><span class="attr">#[tokio::test]
+<a href=#1071 id=1071 data-nosnippet>1071</a>    </span><span class="kw">async fn </span>every_group_decodes_from_the_request_that_carries_it() {
+<a href=#1072 id=1072 data-nosnippet>1072</a>        <span class="kw">const </span>PIECES: usize = <span class="number">3</span>;
+<a href=#1073 id=1073 data-nosnippet>1073</a>        <span class="kw">const </span>GROUPS_PER_PIECE: usize = <span class="number">2</span>;
+<a href=#1074 id=1074 data-nosnippet>1074</a>
+<a href=#1075 id=1075 data-nosnippet>1075</a>        <span class="kw">let </span>config = DatadogApmStatsEncoderConfiguration::new(AgentEnv::resolve(<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(<span class="string">"prod"</span>), <span class="kw-2">&amp;</span>[], <span class="kw-2">&amp;</span>[]));
+<a href=#1076 id=1076 data-nosnippet>1076</a>        <span class="kw">let </span>(encoder, <span class="kw-2">mut </span>payloads) = TestComponentDriver::encoder(config)
+<a href=#1077 id=1077 data-nosnippet>1077</a>            .<span class="kw">await
+<a href=#1078 id=1078 data-nosnippet>1078</a>            </span>.expect(<span class="string">"stats encoder should build"</span>);
+<a href=#1079 id=1079 data-nosnippet>1079</a>        <span class="comment">// The pieces of one split flush reach the encoder together.
+<a href=#1080 id=1080 data-nosnippet>1080</a>        </span>encoder
+<a href=#1081 id=1081 data-nosnippet>1081</a>            .send_events((<span class="number">0</span>..PIECES).map(|piece| Event::TraceStats(split_piece(piece, GROUPS_PER_PIECE))))
+<a href=#1082 id=1082 data-nosnippet>1082</a>            .<span class="kw">await</span>;
+<a href=#1083 id=1083 data-nosnippet>1083</a>        encoder.shutdown().<span class="kw">await</span>.expect(<span class="string">"stats encoder should stop cleanly"</span>);
+<a href=#1084 id=1084 data-nosnippet>1084</a>
+<a href=#1085 id=1085 data-nosnippet>1085</a>        <span class="kw">let </span><span class="kw-2">mut </span>resources = Vec::new();
+<a href=#1086 id=1086 data-nosnippet>1086</a>        <span class="kw">for </span>payload <span class="kw">in </span>payloads.collect().<span class="kw">await </span>{
+<a href=#1087 id=1087 data-nosnippet>1087</a>            <span class="kw">let </span>decoded = decode_only_stats_payload(<span class="kw-2">&amp;</span>decompress_body(payload).<span class="kw">await</span>.body);
+<a href=#1088 id=1088 data-nosnippet>1088</a>            <span class="macro">assert!</span>(
+<a href=#1089 id=1089 data-nosnippet>1089</a>                decoded.splitPayload(),
+<a href=#1090 id=1090 data-nosnippet>1090</a>                <span class="string">"every payload of a split flush is marked as split"
+<a href=#1091 id=1091 data-nosnippet>1091</a>            </span>);
+<a href=#1092 id=1092 data-nosnippet>1092</a>            <span class="kw">for </span>client <span class="kw">in </span>decoded.stats() {
+<a href=#1093 id=1093 data-nosnippet>1093</a>                <span class="kw">for </span>bucket <span class="kw">in </span>client.stats() {
+<a href=#1094 id=1094 data-nosnippet>1094</a>                    resources.extend(bucket.stats().iter().map(|group| group.resource().to_string()));
+<a href=#1095 id=1095 data-nosnippet>1095</a>                }
+<a href=#1096 id=1096 data-nosnippet>1096</a>            }
+<a href=#1097 id=1097 data-nosnippet>1097</a>        }
+<a href=#1098 id=1098 data-nosnippet>1098</a>
+<a href=#1099 id=1099 data-nosnippet>1099</a>        resources.sort();
+<a href=#1100 id=1100 data-nosnippet>1100</a>        <span class="kw">let </span>expected = (<span class="number">0</span>..PIECES)
+<a href=#1101 id=1101 data-nosnippet>1101</a>            .flat_map(|piece| (<span class="number">0</span>..GROUPS_PER_PIECE).map(<span class="kw">move </span>|group| <span class="macro">format!</span>(<span class="string">"piece-{piece}-group-{group}"</span>)))
+<a href=#1102 id=1102 data-nosnippet>1102</a>            .collect::&lt;Vec&lt;<span class="kw">_</span>&gt;&gt;();
+<a href=#1103 id=1103 data-nosnippet>1103</a>        <span class="macro">assert_eq!</span>(resources, expected);
+<a href=#1104 id=1104 data-nosnippet>1104</a>    }
+<a href=#1105 id=1105 data-nosnippet>1105</a>
+<a href=#1106 id=1106 data-nosnippet>1106</a>    <span class="comment">// Each event buffer below goes on the encoder's input before the encoder runs. On this single-threaded runtime, the
+<a href=#1107 id=1107 data-nosnippet>1107</a>    // encoder hands event buffers to the request builder task until that channel is full. At the same time, the request
+<a href=#1108 id=1108 data-nosnippet>1108</a>    // builder task fills the payloads channel from the first event buffer. That buffer holds more stats than both
+<a href=#1109 id=1109 data-nosnippet>1109</a>    // channels together.
+<a href=#1110 id=1110 data-nosnippet>1110</a>    </span><span class="attr">#[tokio::test]
+<a href=#1111 id=1111 data-nosnippet>1111</a>    </span><span class="kw">async fn </span>encoder_does_not_deadlock_when_one_event_buffer_fills_the_payloads_channel() {
+<a href=#1112 id=1112 data-nosnippet>1112</a>        <span class="kw">const </span>FIRST_BUFFER_STATS: usize = <span class="number">64</span>;
+<a href=#1113 id=1113 data-nosnippet>1113</a>        <span class="kw">const </span>LATER_BUFFERS: usize = <span class="number">16</span>;
+<a href=#1114 id=1114 data-nosnippet>1114</a>
+<a href=#1115 id=1115 data-nosnippet>1115</a>        <span class="kw">let </span>config = DatadogApmStatsEncoderConfiguration::new(AgentEnv::resolve(<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(<span class="string">"prod"</span>), <span class="kw-2">&amp;</span>[], <span class="kw-2">&amp;</span>[]));
+<a href=#1116 id=1116 data-nosnippet>1116</a>        <span class="kw">let </span>(encoder, <span class="kw-2">mut </span>payloads) = TestComponentDriver::options()
+<a href=#1117 id=1117 data-nosnippet>1117</a>            .with_wait_timeout(Duration::from_secs(<span class="number">2</span>))
+<a href=#1118 id=1118 data-nosnippet>1118</a>            .encoder(config)
+<a href=#1119 id=1119 data-nosnippet>1119</a>            .<span class="kw">await
+<a href=#1120 id=1120 data-nosnippet>1120</a>            </span>.expect(<span class="string">"stats encoder should build"</span>);
+<a href=#1121 id=1121 data-nosnippet>1121</a>
+<a href=#1122 id=1122 data-nosnippet>1122</a>        <span class="kw">let </span><span class="kw-2">mut </span>first_buffer = EventsBuffer::default();
+<a href=#1123 id=1123 data-nosnippet>1123</a>        <span class="kw">for </span>piece <span class="kw">in </span><span class="number">0</span>..FIRST_BUFFER_STATS {
+<a href=#1124 id=1124 data-nosnippet>1124</a>            <span class="macro">assert!</span>(first_buffer
+<a href=#1125 id=1125 data-nosnippet>1125</a>                .try_push(Event::TraceStats(split_piece(piece, <span class="number">1</span>)))
+<a href=#1126 id=1126 data-nosnippet>1126</a>                .is_none());
+<a href=#1127 id=1127 data-nosnippet>1127</a>        }
+<a href=#1128 id=1128 data-nosnippet>1128</a>        encoder.send(first_buffer).<span class="kw">await</span>;
+<a href=#1129 id=1129 data-nosnippet>1129</a>        <span class="kw">for </span>piece <span class="kw">in </span><span class="number">0</span>..LATER_BUFFERS {
+<a href=#1130 id=1130 data-nosnippet>1130</a>            encoder.send_event(Event::TraceStats(split_piece(piece, <span class="number">1</span>))).<span class="kw">await</span>;
 <a href=#1131 id=1131 data-nosnippet>1131</a>        }
-<a href=#1132 id=1132 data-nosnippet>1132</a>        encoder.shutdown().<span class="kw">await</span>.expect(<span class="string">"stats encoder should stop cleanly"</span>);
-<a href=#1133 id=1133 data-nosnippet>1133</a>    }
-<a href=#1134 id=1134 data-nosnippet>1134</a>
-<a href=#1135 id=1135 data-nosnippet>1135</a>    <span class="attr">#[tokio::test]
-<a href=#1136 id=1136 data-nosnippet>1136</a>    </span><span class="kw">async fn </span>request_builder_counts_stats_too_large_once_compressed_as_dropped() {
-<a href=#1137 id=1137 data-nosnippet>1137</a>        <span class="kw">let </span>recorder = TestRecorder::default();
-<a href=#1138 id=1138 data-nosnippet>1138</a>        <span class="kw">let </span>_recorder_guard = metrics::set_default_local_recorder(<span class="kw-2">&amp;</span>recorder);
+<a href=#1132 id=1132 data-nosnippet>1132</a>
+<a href=#1133 id=1133 data-nosnippet>1133</a>        <span class="comment">// Each stats goes in its own request.
+<a href=#1134 id=1134 data-nosnippet>1134</a>        </span><span class="kw">for _ in </span><span class="number">0</span>..FIRST_BUFFER_STATS + LATER_BUFFERS {
+<a href=#1135 id=1135 data-nosnippet>1135</a>            <span class="macro">assert!</span>(payloads.next().<span class="kw">await</span>.is_some(), <span class="string">"the encoder stopped early"</span>);
+<a href=#1136 id=1136 data-nosnippet>1136</a>        }
+<a href=#1137 id=1137 data-nosnippet>1137</a>        encoder.shutdown().<span class="kw">await</span>.expect(<span class="string">"stats encoder should stop cleanly"</span>);
+<a href=#1138 id=1138 data-nosnippet>1138</a>    }
 <a href=#1139 id=1139 data-nosnippet>1139</a>
-<a href=#1140 id=1140 data-nosnippet>1140</a>        <span class="comment">// No gzip output fits in one byte.
-<a href=#1141 id=1141 data-nosnippet>1141</a>        </span><span class="kw">let </span>bodies = send_with_len_limits(<span class="macro">vec!</span>[split_piece(<span class="number">0</span>, <span class="number">1</span>)], DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT, <span class="number">1</span>).<span class="kw">await</span>;
-<a href=#1142 id=1142 data-nosnippet>1142</a>
-<a href=#1143 id=1143 data-nosnippet>1143</a>        <span class="macro">assert!</span>(bodies.is_empty());
-<a href=#1144 id=1144 data-nosnippet>1144</a>        <span class="macro">assert_eq!</span>(
-<a href=#1145 id=1145 data-nosnippet>1145</a>            recorder.counter((
-<a href=#1146 id=1146 data-nosnippet>1146</a>                <span class="string">"component_events_dropped_total"</span>,
-<a href=#1147 id=1147 data-nosnippet>1147</a>                <span class="kw-2">&amp;</span>[(<span class="string">"intentional"</span>, <span class="string">"false"</span>), (<span class="string">"drop_reason"</span>, <span class="string">"encoder_failure"</span>)][..],
-<a href=#1148 id=1148 data-nosnippet>1148</a>            )),
-<a href=#1149 id=1149 data-nosnippet>1149</a>            <span class="prelude-val">Some</span>(<span class="number">1</span>)
-<a href=#1150 id=1150 data-nosnippet>1150</a>        );
-<a href=#1151 id=1151 data-nosnippet>1151</a>    }
-<a href=#1152 id=1152 data-nosnippet>1152</a>
-<a href=#1153 id=1153 data-nosnippet>1153</a>    <span class="attr">#[tokio::test]
-<a href=#1154 id=1154 data-nosnippet>1154</a>    </span><span class="kw">async fn </span>request_builder_tracks_written_stats_and_uncompressed_bytes() {
-<a href=#1155 id=1155 data-nosnippet>1155</a>        <span class="kw">let </span>recorder = TestRecorder::default();
-<a href=#1156 id=1156 data-nosnippet>1156</a>        <span class="kw">let </span>_recorder_guard = metrics::set_default_local_recorder(<span class="kw-2">&amp;</span>recorder);
-<a href=#1157 id=1157 data-nosnippet>1157</a>        <span class="kw">let </span>metrics_builder = MetricsBuilder::default();
-<a href=#1158 id=1158 data-nosnippet>1158</a>        <span class="kw">let </span>config = DatadogApmStatsEncoderConfiguration::new(AgentEnv::resolve(<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(<span class="string">"prod"</span>), <span class="kw-2">&amp;</span>[], <span class="kw-2">&amp;</span>[]));
-<a href=#1159 id=1159 data-nosnippet>1159</a>
-<a href=#1160 id=1160 data-nosnippet>1160</a>        <span class="kw">let </span>all_stats = <span class="macro">vec!</span>[
-<a href=#1161 id=1161 data-nosnippet>1161</a>            TraceStats::new(<span class="macro">vec!</span>[make_client_payload(<span class="kw-2">&amp;</span>[<span class="number">2</span>, <span class="number">3</span>]), make_client_payload(<span class="kw-2">&amp;</span>[<span class="number">1</span>])]),
-<a href=#1162 id=1162 data-nosnippet>1162</a>            TraceStats::new(<span class="macro">vec!</span>[make_client_payload(<span class="kw-2">&amp;</span>[<span class="number">4</span>])]),
-<a href=#1163 id=1163 data-nosnippet>1163</a>        ];
+<a href=#1140 id=1140 data-nosnippet>1140</a>    <span class="attr">#[tokio::test]
+<a href=#1141 id=1141 data-nosnippet>1141</a>    </span><span class="kw">async fn </span>request_builder_counts_stats_too_large_once_compressed_as_dropped() {
+<a href=#1142 id=1142 data-nosnippet>1142</a>        <span class="kw">let </span>recorder = TestRecorder::default();
+<a href=#1143 id=1143 data-nosnippet>1143</a>        <span class="kw">let </span>_recorder_guard = metrics::set_default_local_recorder(<span class="kw-2">&amp;</span>recorder);
+<a href=#1144 id=1144 data-nosnippet>1144</a>
+<a href=#1145 id=1145 data-nosnippet>1145</a>        <span class="comment">// No gzip output fits in one byte.
+<a href=#1146 id=1146 data-nosnippet>1146</a>        </span><span class="kw">let </span>bodies = send_with_len_limits(<span class="macro">vec!</span>[split_piece(<span class="number">0</span>, <span class="number">1</span>)], DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT, <span class="number">1</span>).<span class="kw">await</span>;
+<a href=#1147 id=1147 data-nosnippet>1147</a>
+<a href=#1148 id=1148 data-nosnippet>1148</a>        <span class="macro">assert!</span>(bodies.is_empty());
+<a href=#1149 id=1149 data-nosnippet>1149</a>        <span class="macro">assert_eq!</span>(
+<a href=#1150 id=1150 data-nosnippet>1150</a>            recorder.counter((
+<a href=#1151 id=1151 data-nosnippet>1151</a>                <span class="string">"component_events_dropped_total"</span>,
+<a href=#1152 id=1152 data-nosnippet>1152</a>                <span class="kw-2">&amp;</span>[(<span class="string">"intentional"</span>, <span class="string">"false"</span>), (<span class="string">"drop_reason"</span>, <span class="string">"encoder_failure"</span>)][..],
+<a href=#1153 id=1153 data-nosnippet>1153</a>            )),
+<a href=#1154 id=1154 data-nosnippet>1154</a>            <span class="prelude-val">Some</span>(<span class="number">1</span>)
+<a href=#1155 id=1155 data-nosnippet>1155</a>        );
+<a href=#1156 id=1156 data-nosnippet>1156</a>    }
+<a href=#1157 id=1157 data-nosnippet>1157</a>
+<a href=#1158 id=1158 data-nosnippet>1158</a>    <span class="attr">#[tokio::test]
+<a href=#1159 id=1159 data-nosnippet>1159</a>    </span><span class="kw">async fn </span>request_builder_tracks_written_stats_and_uncompressed_bytes() {
+<a href=#1160 id=1160 data-nosnippet>1160</a>        <span class="kw">let </span>recorder = TestRecorder::default();
+<a href=#1161 id=1161 data-nosnippet>1161</a>        <span class="kw">let </span>_recorder_guard = metrics::set_default_local_recorder(<span class="kw-2">&amp;</span>recorder);
+<a href=#1162 id=1162 data-nosnippet>1162</a>        <span class="kw">let </span>metrics_builder = MetricsBuilder::default();
+<a href=#1163 id=1163 data-nosnippet>1163</a>        <span class="kw">let </span>config = DatadogApmStatsEncoderConfiguration::new(AgentEnv::resolve(<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(<span class="string">"prod"</span>), <span class="kw-2">&amp;</span>[], <span class="kw-2">&amp;</span>[]));
 <a href=#1164 id=1164 data-nosnippet>1164</a>
-<a href=#1165 id=1165 data-nosnippet>1165</a>        <span class="comment">// Without compression or framing, the payloads before compression add up to all stats encoded.
-<a href=#1166 id=1166 data-nosnippet>1166</a>        </span><span class="kw">let </span>expected_uncompressed_len = all_stats
-<a href=#1167 id=1167 data-nosnippet>1167</a>            .iter()
-<a href=#1168 id=1168 data-nosnippet>1168</a>            .map(|stats| encode_uncompressed(stats).len() <span class="kw">as </span>u64)
-<a href=#1169 id=1169 data-nosnippet>1169</a>            .sum::&lt;u64&gt;();
-<a href=#1170 id=1170 data-nosnippet>1170</a>
-<a href=#1171 id=1171 data-nosnippet>1171</a>        <span class="kw">let </span>request_builder = RequestBuilder::new(
-<a href=#1172 id=1172 data-nosnippet>1172</a>            config.endpoint_encoder(),
-<a href=#1173 id=1173 data-nosnippet>1173</a>            CompressionScheme::noop(),
-<a href=#1174 id=1174 data-nosnippet>1174</a>            RB_BUFFER_CHUNK_SIZE,
-<a href=#1175 id=1175 data-nosnippet>1175</a>        )
-<a href=#1176 id=1176 data-nosnippet>1176</a>        .<span class="kw">await
-<a href=#1177 id=1177 data-nosnippet>1177</a>        </span>.expect(<span class="string">"request builder should be created"</span>);
-<a href=#1178 id=1178 data-nosnippet>1178</a>        <span class="kw">let </span>(events_tx, events_rx) = mpsc::channel(<span class="number">1</span>);
-<a href=#1179 id=1179 data-nosnippet>1179</a>        <span class="kw">let </span>(payloads_tx, <span class="kw-2">mut </span>payloads_rx) = mpsc::channel(<span class="number">8</span>);
-<a href=#1180 id=1180 data-nosnippet>1180</a>
-<a href=#1181 id=1181 data-nosnippet>1181</a>        <span class="kw">let </span><span class="kw-2">mut </span>events = EventsBuffer::default();
-<a href=#1182 id=1182 data-nosnippet>1182</a>        <span class="kw">for </span>stats <span class="kw">in </span>all_stats {
-<a href=#1183 id=1183 data-nosnippet>1183</a>            <span class="macro">assert!</span>(events.try_push(Event::TraceStats(stats)).is_none());
-<a href=#1184 id=1184 data-nosnippet>1184</a>        }
-<a href=#1185 id=1185 data-nosnippet>1185</a>        events_tx.send(events).<span class="kw">await</span>.expect(<span class="string">"events should be sent"</span>);
-<a href=#1186 id=1186 data-nosnippet>1186</a>        drop(events_tx);
-<a href=#1187 id=1187 data-nosnippet>1187</a>
-<a href=#1188 id=1188 data-nosnippet>1188</a>        run_request_builder(
-<a href=#1189 id=1189 data-nosnippet>1189</a>            request_builder,
-<a href=#1190 id=1190 data-nosnippet>1190</a>            ComponentTelemetry::from_builder(<span class="kw-2">&amp;</span>metrics_builder),
-<a href=#1191 id=1191 data-nosnippet>1191</a>            StatsPayloadTelemetry::from_builder(<span class="kw-2">&amp;</span>metrics_builder),
-<a href=#1192 id=1192 data-nosnippet>1192</a>            events_rx,
-<a href=#1193 id=1193 data-nosnippet>1193</a>            payloads_tx,
-<a href=#1194 id=1194 data-nosnippet>1194</a>        )
-<a href=#1195 id=1195 data-nosnippet>1195</a>        .<span class="kw">await
-<a href=#1196 id=1196 data-nosnippet>1196</a>        </span>.expect(<span class="string">"request builder should run to completion"</span>);
-<a href=#1197 id=1197 data-nosnippet>1197</a>
-<a href=#1198 id=1198 data-nosnippet>1198</a>        <span class="kw">let </span><span class="kw-2">mut </span>payloads = <span class="number">0</span>;
-<a href=#1199 id=1199 data-nosnippet>1199</a>        <span class="kw">while </span>payloads_rx.recv().<span class="kw">await</span>.is_some() {
-<a href=#1200 id=1200 data-nosnippet>1200</a>            payloads += <span class="number">1</span>;
-<a href=#1201 id=1201 data-nosnippet>1201</a>        }
-<a href=#1202 id=1202 data-nosnippet>1202</a>        <span class="macro">assert_eq!</span>(payloads, <span class="number">2</span>);
-<a href=#1203 id=1203 data-nosnippet>1203</a>
-<a href=#1204 id=1204 data-nosnippet>1204</a>        <span class="macro">assert_eq!</span>(
-<a href=#1205 id=1205 data-nosnippet>1205</a>            recorder.counter(<span class="string">"component_stats_client_payloads_encoded_total"</span>),
-<a href=#1206 id=1206 data-nosnippet>1206</a>            <span class="prelude-val">Some</span>(<span class="number">3</span>)
-<a href=#1207 id=1207 data-nosnippet>1207</a>        );
-<a href=#1208 id=1208 data-nosnippet>1208</a>        <span class="macro">assert_eq!</span>(recorder.counter(<span class="string">"component_stats_buckets_encoded_total"</span>), <span class="prelude-val">Some</span>(<span class="number">4</span>));
-<a href=#1209 id=1209 data-nosnippet>1209</a>        <span class="macro">assert_eq!</span>(recorder.counter(<span class="string">"component_stats_entries_encoded_total"</span>), <span class="prelude-val">Some</span>(<span class="number">10</span>));
-<a href=#1210 id=1210 data-nosnippet>1210</a>        <span class="macro">assert_eq!</span>(
-<a href=#1211 id=1211 data-nosnippet>1211</a>            recorder.counter(<span class="string">"component_bytes_uncompressed_total"</span>),
-<a href=#1212 id=1212 data-nosnippet>1212</a>            <span class="prelude-val">Some</span>(expected_uncompressed_len)
-<a href=#1213 id=1213 data-nosnippet>1213</a>        );
-<a href=#1214 id=1214 data-nosnippet>1214</a>    }
-<a href=#1215 id=1215 data-nosnippet>1215</a>}
+<a href=#1165 id=1165 data-nosnippet>1165</a>        <span class="kw">let </span>all_stats = <span class="macro">vec!</span>[
+<a href=#1166 id=1166 data-nosnippet>1166</a>            TraceStats::new(<span class="macro">vec!</span>[make_client_payload(<span class="kw-2">&amp;</span>[<span class="number">2</span>, <span class="number">3</span>]), make_client_payload(<span class="kw-2">&amp;</span>[<span class="number">1</span>])]),
+<a href=#1167 id=1167 data-nosnippet>1167</a>            TraceStats::new(<span class="macro">vec!</span>[make_client_payload(<span class="kw-2">&amp;</span>[<span class="number">4</span>])]),
+<a href=#1168 id=1168 data-nosnippet>1168</a>        ];
+<a href=#1169 id=1169 data-nosnippet>1169</a>
+<a href=#1170 id=1170 data-nosnippet>1170</a>        <span class="comment">// Without compression or framing, the payloads before compression add up to all stats encoded.
+<a href=#1171 id=1171 data-nosnippet>1171</a>        </span><span class="kw">let </span>expected_uncompressed_len = all_stats
+<a href=#1172 id=1172 data-nosnippet>1172</a>            .iter()
+<a href=#1173 id=1173 data-nosnippet>1173</a>            .map(|stats| encode_uncompressed(stats).len() <span class="kw">as </span>u64)
+<a href=#1174 id=1174 data-nosnippet>1174</a>            .sum::&lt;u64&gt;();
+<a href=#1175 id=1175 data-nosnippet>1175</a>
+<a href=#1176 id=1176 data-nosnippet>1176</a>        <span class="kw">let </span>request_builder = RequestBuilder::new(
+<a href=#1177 id=1177 data-nosnippet>1177</a>            config.endpoint_encoder(),
+<a href=#1178 id=1178 data-nosnippet>1178</a>            CompressionScheme::noop(),
+<a href=#1179 id=1179 data-nosnippet>1179</a>            RB_BUFFER_CHUNK_SIZE,
+<a href=#1180 id=1180 data-nosnippet>1180</a>        )
+<a href=#1181 id=1181 data-nosnippet>1181</a>        .<span class="kw">await
+<a href=#1182 id=1182 data-nosnippet>1182</a>        </span>.expect(<span class="string">"request builder should be created"</span>);
+<a href=#1183 id=1183 data-nosnippet>1183</a>        <span class="kw">let </span>(events_tx, events_rx) = mpsc::channel(<span class="number">1</span>);
+<a href=#1184 id=1184 data-nosnippet>1184</a>        <span class="kw">let </span>(payloads_tx, <span class="kw-2">mut </span>payloads_rx) = mpsc::channel(<span class="number">8</span>);
+<a href=#1185 id=1185 data-nosnippet>1185</a>
+<a href=#1186 id=1186 data-nosnippet>1186</a>        <span class="kw">let </span><span class="kw-2">mut </span>events = EventsBuffer::default();
+<a href=#1187 id=1187 data-nosnippet>1187</a>        <span class="kw">for </span>stats <span class="kw">in </span>all_stats {
+<a href=#1188 id=1188 data-nosnippet>1188</a>            <span class="macro">assert!</span>(events.try_push(Event::TraceStats(stats)).is_none());
+<a href=#1189 id=1189 data-nosnippet>1189</a>        }
+<a href=#1190 id=1190 data-nosnippet>1190</a>        events_tx.send(events).<span class="kw">await</span>.expect(<span class="string">"events should be sent"</span>);
+<a href=#1191 id=1191 data-nosnippet>1191</a>        drop(events_tx);
+<a href=#1192 id=1192 data-nosnippet>1192</a>
+<a href=#1193 id=1193 data-nosnippet>1193</a>        run_request_builder(
+<a href=#1194 id=1194 data-nosnippet>1194</a>            request_builder,
+<a href=#1195 id=1195 data-nosnippet>1195</a>            ComponentTelemetry::from_builder(<span class="kw-2">&amp;</span>metrics_builder),
+<a href=#1196 id=1196 data-nosnippet>1196</a>            StatsPayloadTelemetry::from_builder(<span class="kw-2">&amp;</span>metrics_builder),
+<a href=#1197 id=1197 data-nosnippet>1197</a>            events_rx,
+<a href=#1198 id=1198 data-nosnippet>1198</a>            payloads_tx,
+<a href=#1199 id=1199 data-nosnippet>1199</a>        )
+<a href=#1200 id=1200 data-nosnippet>1200</a>        .<span class="kw">await
+<a href=#1201 id=1201 data-nosnippet>1201</a>        </span>.expect(<span class="string">"request builder should run to completion"</span>);
+<a href=#1202 id=1202 data-nosnippet>1202</a>
+<a href=#1203 id=1203 data-nosnippet>1203</a>        <span class="kw">let </span><span class="kw-2">mut </span>payloads = <span class="number">0</span>;
+<a href=#1204 id=1204 data-nosnippet>1204</a>        <span class="kw">while </span>payloads_rx.recv().<span class="kw">await</span>.is_some() {
+<a href=#1205 id=1205 data-nosnippet>1205</a>            payloads += <span class="number">1</span>;
+<a href=#1206 id=1206 data-nosnippet>1206</a>        }
+<a href=#1207 id=1207 data-nosnippet>1207</a>        <span class="macro">assert_eq!</span>(payloads, <span class="number">2</span>);
+<a href=#1208 id=1208 data-nosnippet>1208</a>
+<a href=#1209 id=1209 data-nosnippet>1209</a>        <span class="macro">assert_eq!</span>(
+<a href=#1210 id=1210 data-nosnippet>1210</a>            recorder.counter(<span class="string">"component_stats_client_payloads_encoded_total"</span>),
+<a href=#1211 id=1211 data-nosnippet>1211</a>            <span class="prelude-val">Some</span>(<span class="number">3</span>)
+<a href=#1212 id=1212 data-nosnippet>1212</a>        );
+<a href=#1213 id=1213 data-nosnippet>1213</a>        <span class="macro">assert_eq!</span>(recorder.counter(<span class="string">"component_stats_buckets_encoded_total"</span>), <span class="prelude-val">Some</span>(<span class="number">4</span>));
+<a href=#1214 id=1214 data-nosnippet>1214</a>        <span class="macro">assert_eq!</span>(recorder.counter(<span class="string">"component_stats_entries_encoded_total"</span>), <span class="prelude-val">Some</span>(<span class="number">10</span>));
+<a href=#1215 id=1215 data-nosnippet>1215</a>        <span class="macro">assert_eq!</span>(
+<a href=#1216 id=1216 data-nosnippet>1216</a>            recorder.counter(<span class="string">"component_bytes_uncompressed_total"</span>),
+<a href=#1217 id=1217 data-nosnippet>1217</a>            <span class="prelude-val">Some</span>(expected_uncompressed_len)
+<a href=#1218 id=1218 data-nosnippet>1218</a>        );
+<a href=#1219 id=1219 data-nosnippet>1219</a>    }
+<a href=#1220 id=1220 data-nosnippet>1220</a>}
 </code></pre></div></section></main></body></html>

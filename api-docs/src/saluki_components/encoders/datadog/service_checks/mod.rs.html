@@ -18,7 +18,7 @@
 <a href=#18 id=18 data-nosnippet>18</a><span class="kw">use </span><span class="kw">crate</span>::common::datadog::{
 <a href=#19 id=19 data-nosnippet>19</a>    clamp_payload_limits,
 <a href=#20 id=20 data-nosnippet>20</a>    io::RB_BUFFER_CHUNK_SIZE,
-<a href=#21 id=21 data-nosnippet>21</a>    request_builder::{EndpointEncoder, RequestBuilder},
+<a href=#21 id=21 data-nosnippet>21</a>    request_builder::{EndpointEncoder, FlushedRequest, RequestBuilder},
 <a href=#22 id=22 data-nosnippet>22</a>    telemetry::ComponentTelemetry,
 <a href=#23 id=23 data-nosnippet>23</a>    DEFAULT_SERIALIZER_COMPRESSED_SIZE_LIMIT, DEFAULT_SERIALIZER_UNCOMPRESSED_SIZE_LIMIT,
 <a href=#24 id=24 data-nosnippet>24</a>};
@@ -171,8 +171,8 @@
 <a href=#171 id=171 data-nosnippet>171</a>        <span class="kw">let </span>maybe_requests = <span class="self">self</span>.request_builder.flush().<span class="kw">await</span>;
 <a href=#172 id=172 data-nosnippet>172</a>        <span class="kw">for </span>maybe_request <span class="kw">in </span>maybe_requests {
 <a href=#173 id=173 data-nosnippet>173</a>            <span class="kw">match </span>maybe_request {
-<a href=#174 id=174 data-nosnippet>174</a>                <span class="prelude-val">Ok</span>((events, _data_points, _uncompressed_len, request)) =&gt; {
-<a href=#175 id=175 data-nosnippet>175</a>                    <span class="kw">let </span>payload_meta = PayloadMetadata::from_event_count(events);
+<a href=#174 id=174 data-nosnippet>174</a>                <span class="prelude-val">Ok</span>(FlushedRequest { inputs, request, .. }) =&gt; {
+<a href=#175 id=175 data-nosnippet>175</a>                    <span class="kw">let </span>payload_meta = PayloadMetadata::from_event_count(inputs);
 <a href=#176 id=176 data-nosnippet>176</a>                    <span class="kw">let </span>http_payload = HttpPayload::new(payload_meta, request);
 <a href=#177 id=177 data-nosnippet>177</a>                    <span class="kw">let </span>payload = Payload::Http(http_payload);
 <a href=#178 id=178 data-nosnippet>178</a>
@@ -180,7 +180,7 @@
 <a href=#180 id=180 data-nosnippet>180</a>                        .dispatch(payload)
 <a href=#181 id=181 data-nosnippet>181</a>                        .<span class="kw">await
 <a href=#182 id=182 data-nosnippet>182</a>                        </span>.map_err(|source| FlushError::new(dispatched_events, source))<span class="question-mark">?</span>;
-<a href=#183 id=183 data-nosnippet>183</a>                    dispatched_events += events;
+<a href=#183 id=183 data-nosnippet>183</a>                    dispatched_events += inputs;
 <a href=#184 id=184 data-nosnippet>184</a>                }
 <a href=#185 id=185 data-nosnippet>185</a>                <span class="prelude-val">Err</span>(e) =&gt; <span class="macro">error!</span>(error = %e, <span class="string">"Failed to build Datadog service checks payload. Continuing..."</span>),
 <a href=#186 id=186 data-nosnippet>186</a>            }
