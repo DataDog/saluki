@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use self::release::{Release, SENDER_PROCESSES, START_FILE};
+use self::release::{Release, START_FILE};
 use super::tools;
 use crate::core::participant::{Enclosure, Os, ParticipantType, SpecContext, LINUX_CONTAINER_OR_POD};
 use crate::core::spec::{
@@ -61,10 +61,7 @@ const BASELINE_TARGET: &str = "self.connections.baseline_target.";
 const START_FILE_ENV: &str = "MILLSTONE_START_FILE";
 
 /// The operations of a participant that starts on release.
-const ON_RELEASE: &[&dyn Operation] = &[&Release {
-    senders: SENDER_PROCESSES,
-    start_file: START_FILE,
-}];
+const ON_RELEASE: &[&dyn Operation] = &[&Release { start_file: START_FILE }];
 
 /// The `with` parameters of `millstone`.
 #[derive(Default, Deserialize)]

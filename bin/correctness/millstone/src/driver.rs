@@ -97,7 +97,6 @@ impl Driver {
         let max_payloads = self.config.volume.get();
 
         if let Some(start_file) = &self.start_file {
-            // panoramic's `release` operation reads this line, with the quoted path, to know that the sender waits.
             info!("Waiting for start file '{}' to exist.", start_file.display());
             wait_for_file(start_file, START_FILE_TIMEOUT)?;
             info!("Start file exists.");

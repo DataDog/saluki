@@ -967,14 +967,9 @@ procedure:
 The pod and the container of the participant exist from the start, so the targets can learn of them. Only the
 sending waits.
 
-`release` takes one participant or a list of them, and releases each in order. For each, it waits until both senders
-say that they wait for their start file. Then it checks that both still run, and creates the file. These fail the
-step, because the senders may have sent already:
-
-- a sender that does not say that it waits within the step's `timeout`, such as one that has exited or a `millstone`
-  that does not know the start file;
-- a sender that exited after it said that it waits;
-- a start file that is there already.
+`release` takes one participant or a list of them, and releases each in order. For each, it creates the start file
+that both senders wait for. A start file that is there already fails the step, because the senders may have sent
+already.
 
 If a release fails, the step says which participants it released before it. A sender waits for its start file for at
 most 10 minutes.
