@@ -1155,53 +1155,64 @@ mod tests {
     }
 
     #[test]
-    fn apply_sampling_metadata_preserves_backfilled_decision_maker() {
-        let sampler = create_test_sampler();
-        let root = create_test_span(1, 0);
-        let mut trace = create_test_trace(vec![root]);
-        trace.decision_maker = Some(MetaString::from("-8"));
+    fn priority_keep_backfills_the_chunk_decision_maker_and_keeps_the_span_tags() {
+        let mut sampler = TraceSampler {
+            probabilistic_sampler_enabled: false,
+            ..create_test_sampler()
+        };
+        let child = create_span_with_parent_and_service(2, 1, "svc", &[(TAG_DECISION_MAKER, "-8")]);
+        let root = create_span_with_parent_and_service(1, 0, "svc", &[(TAG_DECISION_MAKER, "-3")]);
+        let mut trace = create_test_trace(vec![child, root]);
+        trace.priority = Some(PRIORITY_USER_KEEP);
 
-        sampler.apply_sampling_metadata(&mut trace, true, PRIORITY_AUTO_KEEP);
-
+        assert!(sampler.process_trace(&mut trace));
         assert_eq!(
             trace.decision_maker.as_deref(),
             Some("-8"),
-            "the chunk-level decision maker keeps the promoted value"
+            "the chunk gets the decision maker of the first span that carries one"
         );
-        assert!(
-            !trace.spans()[0].attributes.contains_key(TAG_DECISION_MAKER),
-            "a promoted decision maker is never stamped onto the root span; span-level _dd.p.dm is written only when a sampler decides"
+        let span_decision_makers: Vec<_> = trace
+            .spans()
+            .iter()
+            .map(|span| {
+                span.attributes
+                    .get(TAG_DECISION_MAKER)
+                    .and_then(AttributeValue::as_string)
+            })
+            .collect();
+        assert_eq!(
+            span_decision_makers,
+            [Some(&MetaString::from("-8")), Some(&MetaString::from("-3"))],
+            "the spans keep their own decision makers"
         );
     }
 
     #[test]
-    fn apply_sampling_metadata_keeps_root_decision_maker_without_sampler_decision() {
-        let sampler = create_test_sampler();
-        let mut attrs = saluki_common::collections::FastHashMap::default();
-        attrs.insert(
+    fn keep_with_priority_zero_clears_the_chunk_decision_maker() {
+        let mut sampler = TraceSampler {
+            probabilistic_sampler_enabled: false,
+            ..create_test_sampler()
+        };
+        // The error sampler keeps the error trace, and leaves the priority 0 on it.
+        let mut root = create_test_span(1, 1);
+        root.attributes.insert(
             MetaString::from(TAG_DECISION_MAKER),
-            AttributeValue::String(MetaString::from("-9")),
+            AttributeValue::String(MetaString::from("-8")),
         );
-        let root = create_test_span(1, 0).with_attributes(attrs);
         let mut trace = create_test_trace(vec![root]);
-        // Promoted from an earlier child span during backfill.
-        trace.decision_maker = Some(MetaString::from("-8"));
+        trace.priority = Some(PRIORITY_AUTO_DROP);
 
-        sampler.apply_sampling_metadata(&mut trace, true, PRIORITY_AUTO_KEEP);
-
-        assert_eq!(
-            trace.decision_maker.as_deref(),
-            Some("-8"),
-            "the chunk-level decision maker keeps the promoted value"
-        );
+        assert!(sampler.process_trace(&mut trace));
+        assert_eq!(trace.priority, Some(PRIORITY_AUTO_DROP));
+        assert_eq!(trace.decision_maker, None);
         assert_eq!(
             trace.spans()[0]
                 .attributes
                 .get(TAG_DECISION_MAKER)
                 .and_then(AttributeValue::as_string)
                 .map(|s| s.as_ref()),
-            Some("-9"),
-            "the root span's own decision maker is never overwritten by a promoted value"
+            Some("-8"),
+            "the span keeps its own decision maker"
         );
     }
 
