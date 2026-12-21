@@ -1,6 +1,6 @@
 //! Network listeners.
 #[cfg(unix)]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{collections::VecDeque, future::pending, io, net::SocketAddr, num::NonZeroUsize, sync::Arc};
 #[cfg(windows)]
 use std::{ffi::c_void, mem, ptr};
@@ -232,11 +232,7 @@ impl Listener {
                     address: listen_address.clone(),
                 })?;
 
-                let listener = UnixListener::bind(addr)
-                    .map(|listener| ListenerInner::Unix(listener, addr.clone()))
-                    .context(FailedToBind {
-                        address: listen_address.clone(),
-                    })?;
+                let listener = ListenerInner::Unix(bind_unix_stream_listener(addr, &listen_address)?, addr.clone());
                 set_unix_socket_write_only(addr)
                     .await
                     .context(FailedToConfigureListener {
@@ -679,11 +675,10 @@ impl ConnectionOrientedListener {
                     address: listen_address.clone(),
                 })?;
 
-                let listener = UnixListener::bind(addr)
-                    .map(|listener| ConnectionOrientedListenerInner::Unix(listener, addr.clone()))
-                    .context(FailedToBind {
-                        address: listen_address.clone(),
-                    })?;
+                let listener = ConnectionOrientedListenerInner::Unix(
+                    bind_unix_stream_listener(addr, &listen_address)?,
+                    addr.clone(),
+                );
                 set_unix_socket_write_only(addr)
                     .await
                     .context(FailedToConfigureListener {
@@ -793,6 +788,43 @@ impl ConnectionOrientedListener {
                 }),
         }
     }
+}
+
+/// Backlog of the listening Unix stream socket: the number of connections that can wait to be accepted.
+///
+/// A value of `-1` gives the maximum that the system permits, such as `net.core.somaxconn` on Linux. This is the same
+/// backlog that `tokio::net::UnixListener::bind` uses on Linux and macOS.
+#[cfg(unix)]
+const UNIX_STREAM_LISTEN_BACKLOG: i32 = -1;
+
+/// Creates a Unix stream socket, enables `SO_PASSCRED` on it, and then binds it to `path` and listens on it.
+///
+/// A connection gets `SO_PASSCRED` from the listening socket, so data that the peer sends just after it connects
+/// carries the peer's credentials. The option must be set before the socket listens: otherwise, a connection that
+/// arrives before the option is set doesn't get it, and its first data can arrive without credentials.
+#[cfg(unix)]
+fn bind_unix_stream_listener(path: &Path, listen_address: &ListenAddress) -> Result<UnixListener, ListenerError> {
+    use socket2::{Domain, SockAddr, Socket, Type};
+
+    let socket = Socket::new(Domain::UNIX, Type::STREAM, None).context(FailedToBind {
+        address: listen_address.clone(),
+    })?;
+    enable_uds_socket_credentials(&socket).context(FailedToConfigureListener {
+        address: listen_address.clone(),
+        setting: "SO_PASSCRED",
+    })?;
+
+    /// Binds `socket` to `path`, listens on it, and converts it into a non-blocking Tokio listener.
+    fn bind_and_listen(socket: Socket, path: &Path) -> io::Result<UnixListener> {
+        socket.bind(&SockAddr::unix(path)?)?;
+        socket.listen(UNIX_STREAM_LISTEN_BACKLOG)?;
+        socket.set_nonblocking(true)?;
+        UnixListener::from_std(std::os::unix::net::UnixListener::from(socket))
+    }
+
+    bind_and_listen(socket, path).context(FailedToBind {
+        address: listen_address.clone(),
+    })
 }
 
 #[cfg(test)]
@@ -983,6 +1015,63 @@ mod tests {
             "expected receive buffer size >= {REQUESTED_RECV_BUFFER_SIZE}, got {actual_recv_buffer_size}"
         );
         assert!(!stream.is_connectionless());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn unix_stream_listener_passes_credentials_for_data_sent_just_after_accept() {
+        let temp_dir = tempfile::tempdir().expect("temp dir should be created");
+        let socket_path = temp_dir.path().join("dogstatsd-stream.sock");
+        let address = ListenAddress::Unix(socket_path.clone());
+        let listener = Listener::from_listen_address(address, None)
+            .await
+            .expect("listener should bind");
+        let ListenerInner::Unix(unix, _) = &listener.inner else {
+            panic!("listener should be a Unix stream listener");
+        };
+
+        // Accept from the listening socket itself, which doesn't configure the accepted socket. The client then sends
+        // its data after the accept, but before the accepted socket gets any configuration of its own. Only the
+        // configuration of the listening socket applies to this data.
+        let mut client = tokio::net::UnixStream::connect(&socket_path)
+            .await
+            .expect("client should connect");
+        let (socket, _) = timeout(Duration::from_secs(1), unix.accept())
+            .await
+            .expect("accept should not time out")
+            .expect("listener should accept UDS stream");
+        tokio::io::AsyncWriteExt::write_all(&mut client, TEST_PACKET)
+            .await
+            .expect("client should send");
+
+        let mut stream = Stream::from(socket);
+        let mut buffer = BytesMut::with_capacity(TEST_PACKET.len());
+        let (bytes_read, peer_addr) = timeout(Duration::from_secs(1), stream.receive(&mut buffer))
+            .await
+            .expect("receive should not time out")
+            .expect("stream should receive");
+
+        assert_eq!(&buffer[..bytes_read], TEST_PACKET);
+        let credentials = peer_addr
+            .process_credentials()
+            .unwrap_or_else(|| panic!("data should carry the client's credentials, got {peer_addr}"));
+        assert_eq!(credentials.pid, std::process::id() as i32);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn connection_oriented_unix_listener_enables_credentials_on_the_listening_socket() {
+        let temp_dir = tempfile::tempdir().expect("temp dir should be created");
+        let socket_path = temp_dir.path().join("stream.sock");
+        let listener = ConnectionOrientedListener::from_listen_address(ListenAddress::Unix(socket_path))
+            .await
+            .expect("listener should bind");
+        let ConnectionOrientedListenerInner::Unix(unix, _) = &listener.inner else {
+            panic!("listener should be a Unix stream listener");
+        };
+
+        // An accepted socket gets `SO_PASSCRED` from the listening socket as part of the accept.
+        assert!(SockRef::from(unix).passcred().expect("SO_PASSCRED should be readable"));
     }
 
     #[tokio::test]
