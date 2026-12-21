@@ -8,8 +8,11 @@ set -euo pipefail
 
 # Multi-arch index of golang:1.26.11, the Go version the Agent pin's go.work requires.
 GO_IMAGE="golang@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62"
-# Multi-arch index of uv 0.9-python3.12-bookworm-slim (uv 0.9.30, Python 3.12.12).
-PYTHON_IMAGE="ghcr.io/astral-sh/uv@sha256:e5b65587bce7de595f299855d7385fe7fca39b8a74baa261ba1b7147afa78e58"
+# Multi-arch index of uv 0.9.7-python3.12-bookworm-slim (Python 3.12.12).
+PYTHON_IMAGE="ghcr.io/astral-sh/uv@sha256:4f52717de41541452f5318571b05da783d2ddf346a94b4d5c6512a4b51e986bd"
+# Keep the canonical image in the corpus header even when Docker pulls it from a mirror.
+GO_PULL_IMAGE="${CONFIG_RECORDER_GO_REPOSITORY:-${GO_IMAGE%@*}}@${GO_IMAGE#*@}"
+PYTHON_PULL_IMAGE="${CONFIG_RECORDER_PYTHON_REPOSITORY:-${PYTHON_IMAGE%@*}}@${PYTHON_IMAGE#*@}"
 GOMOD_VOLUME="saluki-config-recorder-gomod"
 GOBUILD_VOLUME="saluki-config-recorder-gobuild"
 UV_VOLUME="saluki-config-recorder-uv"
@@ -133,7 +136,7 @@ docker run --rm ${PLATFORM_ARGS[@]+"${PLATFORM_ARGS[@]}"} \
     -v "$GOMOD_VOLUME":/vol/gomod \
     -v "$GOBUILD_VOLUME":/vol/gobuild \
     -v "$UV_VOLUME":/vol/uv \
-    "$GO_IMAGE" \
+    -- "$GO_PULL_IMAGE" \
     bash -euo pipefail -c '
         for d in /vol/gomod /vol/gobuild /vol/uv; do
             owner="$(stat -c "%u:%g" "$d")"
@@ -152,7 +155,7 @@ INPUTS_DIGEST_HEX="$(docker run --rm ${PLATFORM_ARGS[@]+"${PLATFORM_ARGS[@]}"} \
     --user "$HOST_UID:$HOST_GID" \
     -v "$RECORDER_DIR":/recorder:ro \
     -w /recorder \
-    "$GO_IMAGE" \
+    -- "$GO_PULL_IMAGE" \
     bash -euo pipefail -c '
         find go cases agent_codegen.py regenerate.sh -type f ! -path "*/.*" \
             | LC_ALL=C sort \
@@ -180,7 +183,7 @@ docker run --rm ${PLATFORM_ARGS[@]+"${PLATFORM_ARGS[@]}"} \
     -e REQUESTS_PIN="$REQUESTS_PIN" \
     -e ZSTANDARD_PIN="$ZSTANDARD_PIN" \
     -w "$C_AGENT" \
-    "$PYTHON_IMAGE" \
+    -- "$PYTHON_PULL_IMAGE" \
     bash -euo pipefail -c '
         mkdir -p "$HOME"
         uv_run() {
@@ -228,7 +231,7 @@ run_go_step() {
         -e GOTOOLCHAIN=local \
         ${GOPROXY_ARGS[@]+"${GOPROXY_ARGS[@]}"} \
         -w "$C_AGENT" \
-        "$GO_IMAGE" \
+        -- "$GO_PULL_IMAGE" \
         bash -euo pipefail -c '
             mkdir -p "$HOME"
             echo "[*] checking workspace mode"
