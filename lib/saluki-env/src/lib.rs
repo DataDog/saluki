@@ -16,6 +16,7 @@ pub mod workload;
 use std::sync::Arc;
 
 pub use self::autodiscovery::AutodiscoveryProvider;
+use self::features::FeatureDetector;
 pub use self::host::HostProvider;
 pub use self::workload::WorkloadProvider;
 
@@ -38,6 +39,11 @@ pub trait EnvironmentProvider {
 
     /// Gets a reference to autodiscovery provider for this environment.
     fn autodiscovery(&self) -> &Self::AutodiscoveryProvider;
+
+    /// Gets the features detected in this environment.
+    ///
+    /// The environment detects its features once, and chooses which features to detect.
+    fn features(&self) -> &FeatureDetector;
 }
 
 impl<E> EnvironmentProvider for Arc<E>
@@ -58,5 +64,9 @@ where
 
     fn autodiscovery(&self) -> &Self::AutodiscoveryProvider {
         (**self).autodiscovery()
+    }
+
+    fn features(&self) -> &FeatureDetector {
+        (**self).features()
     }
 }

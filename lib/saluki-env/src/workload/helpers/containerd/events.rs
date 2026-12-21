@@ -99,9 +99,9 @@ where
 impl From<containerd_events::TaskStart> for ContainerdEvent {
     fn from(event: containerd_events::TaskStart) -> Self {
         ContainerdEvent::TaskStarted {
-            // TODO: Thread the tag interner used by `ContainerdCollector` through to this point, so in the future when
-            // we can take advantage of a zero-copy protobuf definition, we can actually intern in the most efficient
-            // way.
+            // TODO: Thread the tag interner used by `ContainerdMetadataCollector` through to this point, so in the
+            // future when we can take advantage of a zero-copy protobuf definition, we can actually intern in the most
+            // efficient way.
             id: event.container_id.into(),
             pid: event.pid,
         }

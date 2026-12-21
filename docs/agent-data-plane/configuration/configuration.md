@@ -114,102 +114,103 @@ tracking.
 The following settings exist in the core agent but are not planned for ADP, typically because ADP's
 architecture is fundamentally different or the feature is platform-specific.
 
-| Config Key                                                                               | Description                                        | Reason                                                                                                                                                                                                                                                                    |
-| ---------------------------------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `aggregator_buffer_size`                                                                 | Channel buffer depth for aggregator queues         | See below                                                                                                                                                                                                                                                                 |
-| `aggregator_flush_metrics_and_serialize_in_parallel_buffer_size`                         | Parallel flush: series/sketch buffer size          | See below                                                                                                                                                                                                                                                                 |
-| `aggregator_flush_metrics_and_serialize_in_parallel_chan_size`                           | Parallel flush: channel size                       | See below                                                                                                                                                                                                                                                                 |
-| `apm_config.disable_rare_sampler`                                                        | Disable the APM rare-span sampler                  | See below                                                                                                                                                                                                                                                                 |
-| `apm_config.max_sender_retries`                                                          | Failed sends before a payload is dropped           | See below                                                                                                                                                                                                                                                                 |
-| `apm_config.stats_writer.connection_limit`                                               | Concurrent stats requests                          | ADP sends traces and APM stats from one forwarder, so a writer can't have its own connection limit. Nothing uses this key in practice, so ADP doesn't implement it.                                                                                                       |
-| `apm_config.stats_writer.queue_size`                                                     | Pending stats payloads                             | ADP sends traces and APM stats from one forwarder with a byte-bounded retry queue, so a writer can't have its own queue size. Nothing uses this key in practice, so ADP doesn't implement it.                                                                             |
-| `apm_config.sync_flushing`                                                               | Flush payloads on request, not on a timer          | See below                                                                                                                                                                                                                                                                 |
-| `apm_config.trace_writer.connection_limit`                                               | Concurrent trace requests                          | ADP sends traces and APM stats from one forwarder, so a writer can't have its own connection limit. Nothing uses this key in practice, so ADP doesn't implement it.                                                                                                       |
-| `apm_config.trace_writer.queue_size`                                                     | Pending trace payloads                             | See below                                                                                                                                                                                                                                                                 |
-| `config_id`                                                                              | Fleet Automation config ID tag                     | Core Agent uses this only on Agent HA telemetry metrics.                                                                                                                                                                                                                  |
-| `data_plane.telemetry_enabled`                                                           | ADP telemetry toggle                               | See below                                                                                                                                                                                                                                                                 |
-| `data_plane.telemetry_listen_addr`                                                       | ADP telemetry listen address                       | See below                                                                                                                                                                                                                                                                 |
-| `dogstatsd_host_socket_path`                                                             | Host UDS socket dir for DSD                        | Not read by DSD server; admission controller only.                                                                                                                                                                                                                        |
-| `dogstatsd_mem_based_rate_limiter.enabled`                                               | Memory-based rate limiter toggle                   | See below                                                                                                                                                                                                                                                                 |
-| `dogstatsd_mem_based_rate_limiter.go_gc`                                                 | Memory rate limiter GC percent                     | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                          |
-| `dogstatsd_mem_based_rate_limiter.high_soft_limit`                                       | Memory rate limiter high soft limit                | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                          |
-| `dogstatsd_mem_based_rate_limiter.low_soft_limit`                                        | Memory rate limiter low soft limit                 | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                          |
-| `dogstatsd_mem_based_rate_limiter.memory_ballast`                                        | Memory rate limiter heap ballast size              | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                          |
-| `dogstatsd_mem_based_rate_limiter.rate_check.factor`                                     | Memory rate limiter check factor                   | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                          |
-| `dogstatsd_mem_based_rate_limiter.rate_check.max`                                        | Memory rate limiter check max interval             | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                          |
-| `dogstatsd_mem_based_rate_limiter.rate_check.min`                                        | Memory rate limiter check min interval             | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                          |
-| `dogstatsd_mem_based_rate_limiter.soft_limit_freeos_check.factor`                        | Memory rate limiter FreeOS check factor            | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                          |
-| `dogstatsd_mem_based_rate_limiter.soft_limit_freeos_check.max`                           | Memory rate limiter FreeOS check max               | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                          |
-| `dogstatsd_mem_based_rate_limiter.soft_limit_freeos_check.min`                           | Memory rate limiter FreeOS check min               | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                          |
-| `dogstatsd_no_aggregation_pipeline_batch_size`                                           | No-aggregation pipeline batch size                 | Fixed in ADP topology.                                                                                                                                                                                                                                                    |
-| `dogstatsd_no_aggregation_pipeline_workers_count`                                        | No-aggregation pipeline worker count               | See below                                                                                                                                                                                                                                                                 |
-| `dogstatsd_packet_buffer_flush_timeout`                                                  | Packet buffer flush timeout                        | ADP queues individual datagrams without packet batching.                                                                                                                                                                                                                  |
-| `dogstatsd_packet_buffer_size`                                                           | Datagrams per packet buffer                        | ADP queues individual datagrams in its bounded I/O buffer pool.                                                                                                                                                                                                           |
-| `dogstatsd_pipeline_autoadjust`                                                          | Auto-adjust pipeline workers                       | ADP uses async tasks.                                                                                                                                                                                                                                                     |
-| `dogstatsd_pipeline_count`                                                               | Parallel processing pipelines                      | ADP uses async tasks.                                                                                                                                                                                                                                                     |
-| `dogstatsd_stats_buffer`                                                                 | Internal stats buffer size                         | ADP does not expose the core agent's packet-per-second expvar endpoint, so there is no persistent stats endpoint buffer to configure.                                                                                                                                     |
-| `dogstatsd_stats_enable`                                                                 | Enable internal stats endpoint                     | See below                                                                                                                                                                                                                                                                 |
-| `dogstatsd_stats_port`                                                                   | Internal stats endpoint port                       | ADP does not expose the core agent's packet-per-second expvar endpoint, so `dogstatsd_stats_port` has no effect.                                                                                                                                                          |
-| `dogstatsd_telemetry_enabled_listener_id`                                                | Per-listener telemetry tagging                     | Not feasible to thread listener identity through ADP's async decode pipeline.                                                                                                                                                                                             |
-| `enable_json_stream_shared_compressor_buffers`                                           | Pre-allocate shared compressor buffers             | ADP does not use a shared compressor buffer pool; Rust request builders own fixed-capacity scratch and compression buffers.                                                                                                                                               |
-| `entity_id`                                                                              | Agent pod entity ID                                | ADP internal DogStatsD telemetry uses OpenMetrics.                                                                                                                                                                                                                        |
-| `forwarder_requeue_buffer_size`                                                          | In-memory re-queue buffer size                     | See below                                                                                                                                                                                                                                                                 |
-| `heroku_dyno`                                                                            | Heroku dyno telemetry mode                         | See below                                                                                                                                                                                                                                                                 |
-| `logging_frequency`                                                                      | Transaction success log interval                   | The core agent uses `logging_frequency` to throttle repetitive successful transaction logs. ADP logs successful forwarder operations below the default `info` level, so there is no matching info-level success-log stream to throttle. This key is intentionally unused. |
-| `logs_config.delegated_auth.org_uuid`                                                    | Org UUID enabling delegated auth for logs key      | See below                                                                                                                                                                                                                                                                 |
-| `logs_config.delegated_auth.refresh_interval_mins`                                       | Delegated auth key refresh interval (minutes)      | See below                                                                                                                                                                                                                                                                 |
-| `logs_config.disable_distributed_senders`                                                | Use legacy per-pipeline senders                    | See below                                                                                                                                                                                                                                                                 |
-| `logs_config.message_channel_size`                                                       | Pipeline message channel size                      | See below                                                                                                                                                                                                                                                                 |
-| `logs_config.payload_channel_size`                                                       | Sender payload channel size                        | See below                                                                                                                                                                                                                                                                 |
-| `logs_config.pipeline_failover.enabled`                                                  | Fail over between pipelines when blocked           | See below                                                                                                                                                                                                                                                                 |
-| `logs_config.pipeline_failover.router_channel_size`                                      | Router channel size when failover is on            | See below                                                                                                                                                                                                                                                                 |
-| `logs_config.pipelines`                                                                  | Number of parallel logs pipelines                  | See below                                                                                                                                                                                                                                                                 |
-| `logs_config.stop_grace_period`                                                          | Seconds to wait for pipeline flush on stop         | See below                                                                                                                                                                                                                                                                 |
-| `otlp_config.metrics.batch.flush_timeout`                                                | OTLP metrics batch flush timeout                   | See below                                                                                                                                                                                                                                                                 |
-| `otlp_config.metrics.batch.max_size`                                                     | Maximum OTLP metrics batch size                    | See below                                                                                                                                                                                                                                                                 |
-| `otlp_config.metrics.batch.min_size`                                                     | Minimum OTLP metrics batch size                    | See below                                                                                                                                                                                                                                                                 |
-| `otlp_config.receiver.protocols.grpc.include_metadata`                                   | gRPC metadata propagation (not supported)          | See below                                                                                                                                                                                                                                                                 |
-| `otlp_config.receiver.protocols.grpc.keepalive.enforcement_policy.min_time`              | gRPC keepalive: min time between pings             | See below                                                                                                                                                                                                                                                                 |
-| `otlp_config.receiver.protocols.grpc.keepalive.enforcement_policy.permit_without_stream` | gRPC keepalive: allow no-stream pings              | See below                                                                                                                                                                                                                                                                 |
-| `otlp_config.receiver.protocols.grpc.keepalive.server_parameters.max_connection_idle`    | gRPC keepalive: max connection idle                | See below                                                                                                                                                                                                                                                                 |
-| `otlp_config.receiver.protocols.grpc.read_buffer_size`                                   | gRPC read buffer size (not supported)              | See below                                                                                                                                                                                                                                                                 |
-| `otlp_config.receiver.protocols.grpc.tls.ca_pem`                                         | gRPC TLS CA PEM                                    | Not supported. Use `ca_file` to provide CA certificates for client verification on the OTLP gRPC receiver.                                                                                                                                                                |
-| `otlp_config.receiver.protocols.grpc.tls.cert_pem`                                       | gRPC TLS cert PEM                                  | Not supported. Use `cert_file` to provide the certificate chain for the OTLP gRPC receiver.                                                                                                                                                                               |
-| `otlp_config.receiver.protocols.grpc.tls.cipher_suites`                                  | gRPC TLS cipher suites                             |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.grpc.tls.client_ca_file`                                 | gRPC TLS client CA file                            |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.grpc.tls.client_ca_file_reload`                          | gRPC TLS client CA reload                          |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.grpc.tls.curve_preferences`                              | gRPC TLS curve preferences                         |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.grpc.tls.include_system_ca_certs_pool`                   | gRPC TLS include system CA pool                    |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.grpc.tls.key_pem`                                        | gRPC TLS key PEM                                   | Not supported. Use `key_file` to provide the private key for the OTLP gRPC receiver.                                                                                                                                                                                      |
-| `otlp_config.receiver.protocols.grpc.tls.max_version`                                    | gRPC TLS max version                               |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.grpc.tls.min_version`                                    | gRPC TLS min version                               |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.grpc.tls.reload_interval`                                | gRPC TLS reload interval                           |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.grpc.tls.tpm.auth`                                       | gRPC TLS TPM auth                                  |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.grpc.tls.tpm.enabled`                                    | gRPC TLS TPM enabled                               |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.grpc.tls.tpm.owner_auth`                                 | gRPC TLS TPM owner auth                            |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.grpc.tls.tpm.path`                                       | gRPC TLS TPM path                                  |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.grpc.write_buffer_size`                                  | gRPC write buffer size (not supported)             | See below                                                                                                                                                                                                                                                                 |
-| `otlp_config.receiver.protocols.http.include_metadata`                                   | HTTP metadata propagation (not supported)          | See below                                                                                                                                                                                                                                                                 |
-| `otlp_config.receiver.protocols.http.tls.ca_pem`                                         | HTTP TLS CA PEM                                    | Not supported. Use `ca_file` to provide CA certificates for client verification on the OTLP HTTP receiver.                                                                                                                                                                |
-| `otlp_config.receiver.protocols.http.tls.cert_pem`                                       | HTTP TLS cert PEM                                  | Not supported. Use `cert_file` to provide the certificate chain for the OTLP HTTP receiver.                                                                                                                                                                               |
-| `otlp_config.receiver.protocols.http.tls.cipher_suites`                                  | HTTP TLS cipher suites                             |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.http.tls.client_ca_file`                                 | HTTP TLS client CA file                            |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.http.tls.client_ca_file_reload`                          | HTTP TLS client CA reload                          |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.http.tls.curve_preferences`                              | HTTP TLS curve preferences                         |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.http.tls.include_system_ca_certs_pool`                   | HTTP TLS include system CA pool                    |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.http.tls.key_pem`                                        | HTTP TLS key PEM                                   | Not supported. Use `key_file` to provide the private key for the OTLP HTTP receiver.                                                                                                                                                                                      |
-| `otlp_config.receiver.protocols.http.tls.max_version`                                    | HTTP TLS max version                               |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.http.tls.min_version`                                    | HTTP TLS min version                               |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.http.tls.reload_interval`                                | HTTP TLS reload interval                           |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.http.tls.tpm.auth`                                       | HTTP TLS TPM auth                                  |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.http.tls.tpm.enabled`                                    | HTTP TLS TPM enabled                               |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.http.tls.tpm.owner_auth`                                 | HTTP TLS TPM owner auth                            |                                                                                                                                                                                                                                                                           |
-| `otlp_config.receiver.protocols.http.tls.tpm.path`                                       | HTTP TLS TPM path                                  |                                                                                                                                                                                                                                                                           |
-| `schema.enforce`                                                                         | Revert settings that fail schema validation        | See below                                                                                                                                                                                                                                                                 |
-| `telemetry.dogstatsd.aggregator_channel_latency_buckets`                                 | Histogram buckets: DSD-to-aggregator channel lag   | ADP already tracks this latency with histogram buckets determined by logarithmic calculation, so pre-defined bucket configuration is not applicable.                                                                                                                      |
-| `telemetry.dogstatsd.listeners_channel_latency_buckets`                                  | Histogram buckets: listener packet-channel latency | ADP already tracks this latency with histogram buckets determined by logarithmic calculation, so pre-defined bucket configuration is not applicable.                                                                                                                      |
-| `telemetry.dogstatsd.listeners_latency_buckets`                                          | Histogram buckets: listener processing latency     | ADP already tracks this latency with histogram buckets determined by logarithmic calculation, so pre-defined bucket configuration is not applicable.                                                                                                                      |
-| `use_dogstatsd`                                                                          | Master DogStatsD enable toggle                     | Core Agent evaluates and sets `data_plane.dogstatsd.enabled`.                                                                                                                                                                                                             |
+| Config Key                                                                               | Description                                        | Reason                                                                                                                                                                                                                                                                        |
+| ---------------------------------------------------------------------------------------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aggregator_buffer_size`                                                                 | Channel buffer depth for aggregator queues         | See below                                                                                                                                                                                                                                                                     |
+| `aggregator_flush_metrics_and_serialize_in_parallel_buffer_size`                         | Parallel flush: series/sketch buffer size          | See below                                                                                                                                                                                                                                                                     |
+| `aggregator_flush_metrics_and_serialize_in_parallel_chan_size`                           | Parallel flush: channel size                       | See below                                                                                                                                                                                                                                                                     |
+| `apm_config.disable_rare_sampler`                                                        | Disable the APM rare-span sampler                  | See below                                                                                                                                                                                                                                                                     |
+| `apm_config.max_sender_retries`                                                          | Failed sends before a payload is dropped           | See below                                                                                                                                                                                                                                                                     |
+| `apm_config.stats_writer.connection_limit`                                               | Concurrent stats requests                          | ADP sends traces and APM stats from one forwarder, so a writer can't have its own connection limit. Nothing uses this key in practice, so ADP doesn't implement it.                                                                                                           |
+| `apm_config.stats_writer.queue_size`                                                     | Pending stats payloads                             | ADP sends traces and APM stats from one forwarder with a byte-bounded retry queue, so a writer can't have its own queue size. Nothing uses this key in practice, so ADP doesn't implement it.                                                                                 |
+| `apm_config.sync_flushing`                                                               | Flush payloads on request, not on a timer          | See below                                                                                                                                                                                                                                                                     |
+| `apm_config.trace_writer.connection_limit`                                               | Concurrent trace requests                          | ADP sends traces and APM stats from one forwarder, so a writer can't have its own connection limit. Nothing uses this key in practice, so ADP doesn't implement it.                                                                                                           |
+| `apm_config.trace_writer.queue_size`                                                     | Pending trace payloads                             | See below                                                                                                                                                                                                                                                                     |
+| `config_id`                                                                              | Fleet Automation config ID tag                     | Core Agent uses this only on Agent HA telemetry metrics.                                                                                                                                                                                                                      |
+| `data_plane.telemetry_enabled`                                                           | ADP telemetry toggle                               | See below                                                                                                                                                                                                                                                                     |
+| `data_plane.telemetry_listen_addr`                                                       | ADP telemetry listen address                       | See below                                                                                                                                                                                                                                                                     |
+| `dogstatsd_host_socket_path`                                                             | Host UDS socket dir for DSD                        | Not read by DSD server; admission controller only.                                                                                                                                                                                                                            |
+| `dogstatsd_mem_based_rate_limiter.enabled`                                               | Memory-based rate limiter toggle                   | See below                                                                                                                                                                                                                                                                     |
+| `dogstatsd_mem_based_rate_limiter.go_gc`                                                 | Memory rate limiter GC percent                     | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                              |
+| `dogstatsd_mem_based_rate_limiter.high_soft_limit`                                       | Memory rate limiter high soft limit                | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                              |
+| `dogstatsd_mem_based_rate_limiter.low_soft_limit`                                        | Memory rate limiter low soft limit                 | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                              |
+| `dogstatsd_mem_based_rate_limiter.memory_ballast`                                        | Memory rate limiter heap ballast size              | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                              |
+| `dogstatsd_mem_based_rate_limiter.rate_check.factor`                                     | Memory rate limiter check factor                   | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                              |
+| `dogstatsd_mem_based_rate_limiter.rate_check.max`                                        | Memory rate limiter check max interval             | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                              |
+| `dogstatsd_mem_based_rate_limiter.rate_check.min`                                        | Memory rate limiter check min interval             | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                              |
+| `dogstatsd_mem_based_rate_limiter.soft_limit_freeos_check.factor`                        | Memory rate limiter FreeOS check factor            | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                              |
+| `dogstatsd_mem_based_rate_limiter.soft_limit_freeos_check.max`                           | Memory rate limiter FreeOS check max               | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                              |
+| `dogstatsd_mem_based_rate_limiter.soft_limit_freeos_check.min`                           | Memory rate limiter FreeOS check min               | Go GC-specific; ADP uses `memory_limit` instead.                                                                                                                                                                                                                              |
+| `dogstatsd_no_aggregation_pipeline_batch_size`                                           | No-aggregation pipeline batch size                 | Fixed in ADP topology.                                                                                                                                                                                                                                                        |
+| `dogstatsd_no_aggregation_pipeline_workers_count`                                        | No-aggregation pipeline worker count               | See below                                                                                                                                                                                                                                                                     |
+| `dogstatsd_packet_buffer_flush_timeout`                                                  | Packet buffer flush timeout                        | ADP queues individual datagrams without packet batching.                                                                                                                                                                                                                      |
+| `dogstatsd_packet_buffer_size`                                                           | Datagrams per packet buffer                        | ADP queues individual datagrams in its bounded I/O buffer pool.                                                                                                                                                                                                               |
+| `dogstatsd_pipeline_autoadjust`                                                          | Auto-adjust pipeline workers                       | ADP uses async tasks.                                                                                                                                                                                                                                                         |
+| `dogstatsd_pipeline_count`                                                               | Parallel processing pipelines                      | ADP uses async tasks.                                                                                                                                                                                                                                                         |
+| `dogstatsd_stats_buffer`                                                                 | Packets-per-second counter buffer size             | In the core Agent, `dogstatsd_stats_buffer` sets the buffer size of the packets-per-second counter that `dogstatsd_stats_enable` turns on. ADP does not provide this counter, so the key has no effect. See `dogstatsd_stats_enable`.                                         |
+| `dogstatsd_stats_enable`                                                                 | Enable packets-per-second counter                  | See below                                                                                                                                                                                                                                                                     |
+| `dogstatsd_stats_port`                                                                   | Standalone DogStatsD expvar port                   | Only the standalone DogStatsD binary reads `dogstatsd_stats_port`, to set the port of its expvar server. The core Agent serves its expvar data on `expvar_port`. ADP does not provide the packets-per-second counter, so the key has no effect. See `dogstatsd_stats_enable`. |
+| `dogstatsd_telemetry_enabled_listener_id`                                                | Per-listener telemetry tagging                     | Not feasible to thread listener identity through ADP's async decode pipeline.                                                                                                                                                                                                 |
+| `enable_json_stream_shared_compressor_buffers`                                           | Pre-allocate shared compressor buffers             | ADP does not use a shared compressor buffer pool; Rust request builders own fixed-capacity scratch and compression buffers.                                                                                                                                                   |
+| `entity_id`                                                                              | Agent pod entity ID                                | ADP internal DogStatsD telemetry uses OpenMetrics.                                                                                                                                                                                                                            |
+| `forwarder_requeue_buffer_size`                                                          | In-memory re-queue buffer size                     | See below                                                                                                                                                                                                                                                                     |
+| `heroku_dyno`                                                                            | Heroku dyno telemetry mode                         | See below                                                                                                                                                                                                                                                                     |
+| `logging_frequency`                                                                      | Transaction success log interval                   | The core agent uses `logging_frequency` to throttle repetitive successful transaction logs. ADP logs successful forwarder operations below the default `info` level, so there is no matching info-level success-log stream to throttle. This key is intentionally unused.     |
+| `logs_config.delegated_auth.org_uuid`                                                    | Org UUID enabling delegated auth for logs key      | See below                                                                                                                                                                                                                                                                     |
+| `logs_config.delegated_auth.refresh_interval_mins`                                       | Delegated auth key refresh interval (minutes)      | See below                                                                                                                                                                                                                                                                     |
+| `logs_config.disable_distributed_senders`                                                | Use legacy per-pipeline senders                    | See below                                                                                                                                                                                                                                                                     |
+| `logs_config.message_channel_size`                                                       | Pipeline message channel size                      | See below                                                                                                                                                                                                                                                                     |
+| `logs_config.payload_channel_size`                                                       | Sender payload channel size                        | See below                                                                                                                                                                                                                                                                     |
+| `logs_config.pipeline_failover.enabled`                                                  | Fail over between pipelines when blocked           | See below                                                                                                                                                                                                                                                                     |
+| `logs_config.pipeline_failover.router_channel_size`                                      | Router channel size when failover is on            | See below                                                                                                                                                                                                                                                                     |
+| `logs_config.pipelines`                                                                  | Number of parallel logs pipelines                  | See below                                                                                                                                                                                                                                                                     |
+| `logs_config.stop_grace_period`                                                          | Seconds to wait for pipeline flush on stop         | See below                                                                                                                                                                                                                                                                     |
+| `otlp_config.metrics.batch.flush_timeout`                                                | OTLP metrics batch flush timeout                   | See below                                                                                                                                                                                                                                                                     |
+| `otlp_config.metrics.batch.max_size`                                                     | Maximum OTLP metrics batch size                    | See below                                                                                                                                                                                                                                                                     |
+| `otlp_config.metrics.batch.min_size`                                                     | Minimum OTLP metrics batch size                    | See below                                                                                                                                                                                                                                                                     |
+| `otlp_config.receiver.protocols.grpc.include_metadata`                                   | gRPC metadata propagation (not supported)          | See below                                                                                                                                                                                                                                                                     |
+| `otlp_config.receiver.protocols.grpc.keepalive.enforcement_policy.min_time`              | gRPC keepalive: min time between pings             | See below                                                                                                                                                                                                                                                                     |
+| `otlp_config.receiver.protocols.grpc.keepalive.enforcement_policy.permit_without_stream` | gRPC keepalive: allow no-stream pings              | See below                                                                                                                                                                                                                                                                     |
+| `otlp_config.receiver.protocols.grpc.keepalive.server_parameters.max_connection_idle`    | gRPC keepalive: max connection idle                | See below                                                                                                                                                                                                                                                                     |
+| `otlp_config.receiver.protocols.grpc.read_buffer_size`                                   | gRPC read buffer size (not supported)              | See below                                                                                                                                                                                                                                                                     |
+| `otlp_config.receiver.protocols.grpc.tls.ca_pem`                                         | gRPC TLS CA PEM                                    | Not supported. Use `ca_file` to provide CA certificates for client verification on the OTLP gRPC receiver.                                                                                                                                                                    |
+| `otlp_config.receiver.protocols.grpc.tls.cert_pem`                                       | gRPC TLS cert PEM                                  | Not supported. Use `cert_file` to provide the certificate chain for the OTLP gRPC receiver.                                                                                                                                                                                   |
+| `otlp_config.receiver.protocols.grpc.tls.cipher_suites`                                  | gRPC TLS cipher suites                             |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.grpc.tls.client_ca_file`                                 | gRPC TLS client CA file                            |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.grpc.tls.client_ca_file_reload`                          | gRPC TLS client CA reload                          |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.grpc.tls.curve_preferences`                              | gRPC TLS curve preferences                         |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.grpc.tls.include_system_ca_certs_pool`                   | gRPC TLS include system CA pool                    |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.grpc.tls.key_pem`                                        | gRPC TLS key PEM                                   | Not supported. Use `key_file` to provide the private key for the OTLP gRPC receiver.                                                                                                                                                                                          |
+| `otlp_config.receiver.protocols.grpc.tls.max_version`                                    | gRPC TLS max version                               |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.grpc.tls.min_version`                                    | gRPC TLS min version                               |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.grpc.tls.reload_interval`                                | gRPC TLS reload interval                           |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.grpc.tls.tpm.auth`                                       | gRPC TLS TPM auth                                  |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.grpc.tls.tpm.enabled`                                    | gRPC TLS TPM enabled                               |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.grpc.tls.tpm.owner_auth`                                 | gRPC TLS TPM owner auth                            |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.grpc.tls.tpm.path`                                       | gRPC TLS TPM path                                  |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.grpc.write_buffer_size`                                  | gRPC write buffer size (not supported)             | See below                                                                                                                                                                                                                                                                     |
+| `otlp_config.receiver.protocols.http.compression_algorithms`                             | HTTP compression algorithms                        | See below                                                                                                                                                                                                                                                                     |
+| `otlp_config.receiver.protocols.http.include_metadata`                                   | HTTP metadata propagation (not supported)          | See below                                                                                                                                                                                                                                                                     |
+| `otlp_config.receiver.protocols.http.tls.ca_pem`                                         | HTTP TLS CA PEM                                    | Not supported. Use `ca_file` to provide CA certificates for client verification on the OTLP HTTP receiver.                                                                                                                                                                    |
+| `otlp_config.receiver.protocols.http.tls.cert_pem`                                       | HTTP TLS cert PEM                                  | Not supported. Use `cert_file` to provide the certificate chain for the OTLP HTTP receiver.                                                                                                                                                                                   |
+| `otlp_config.receiver.protocols.http.tls.cipher_suites`                                  | HTTP TLS cipher suites                             |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.http.tls.client_ca_file`                                 | HTTP TLS client CA file                            |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.http.tls.client_ca_file_reload`                          | HTTP TLS client CA reload                          |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.http.tls.curve_preferences`                              | HTTP TLS curve preferences                         |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.http.tls.include_system_ca_certs_pool`                   | HTTP TLS include system CA pool                    |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.http.tls.key_pem`                                        | HTTP TLS key PEM                                   | Not supported. Use `key_file` to provide the private key for the OTLP HTTP receiver.                                                                                                                                                                                          |
+| `otlp_config.receiver.protocols.http.tls.max_version`                                    | HTTP TLS max version                               |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.http.tls.min_version`                                    | HTTP TLS min version                               |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.http.tls.reload_interval`                                | HTTP TLS reload interval                           |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.http.tls.tpm.auth`                                       | HTTP TLS TPM auth                                  |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.http.tls.tpm.enabled`                                    | HTTP TLS TPM enabled                               |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.http.tls.tpm.owner_auth`                                 | HTTP TLS TPM owner auth                            |                                                                                                                                                                                                                                                                               |
+| `otlp_config.receiver.protocols.http.tls.tpm.path`                                       | HTTP TLS TPM path                                  |                                                                                                                                                                                                                                                                               |
+| `schema.enforce`                                                                         | Revert settings that fail schema validation        | See below                                                                                                                                                                                                                                                                     |
+| `telemetry.dogstatsd.aggregator_channel_latency_buckets`                                 | Histogram buckets: DSD-to-aggregator channel lag   | ADP already tracks this latency with histogram buckets determined by logarithmic calculation, so pre-defined bucket configuration is not applicable.                                                                                                                          |
+| `telemetry.dogstatsd.listeners_channel_latency_buckets`                                  | Histogram buckets: listener packet-channel latency | ADP already tracks this latency with histogram buckets determined by logarithmic calculation, so pre-defined bucket configuration is not applicable.                                                                                                                          |
+| `telemetry.dogstatsd.listeners_latency_buckets`                                          | Histogram buckets: listener processing latency     | ADP already tracks this latency with histogram buckets determined by logarithmic calculation, so pre-defined bucket configuration is not applicable.                                                                                                                          |
+| `use_dogstatsd`                                                                          | Master DogStatsD enable toggle                     | Core Agent evaluates and sets `data_plane.dogstatsd.enabled`.                                                                                                                                                                                                                 |
 
 ### `aggregator_buffer_size`
 
@@ -309,45 +310,59 @@ separate no-aggregation worker pool. This setting has no effect in ADP.
 
 ### DogStatsD statistics (`dogstatsd_stats_enable` / `dogstatsd_metrics_stats_enable`)
 
-The core agent has two DogStatsD statistics mechanisms with different scopes.
-`dogstatsd_stats_enable` enables packet-level throughput statistics from a ring buffer, exposed as
-Go expvar data on `dogstatsd_stats_port` (default `5000`). Operators must configure an OpenMetrics
-check to scrape that endpoint before the data is submitted. `dogstatsd_metrics_stats_enable`
-enables runtime-toggleable metric-level debug statistics that track count and last-seen time per
-unique metric and tag combination. That data powers the core agent's `dogstatsd-stats` CLI command
-and HTTP endpoint.
+The core Agent has two DogStatsD statistics keys with different scopes.
 
-ADP does not mirror the packet-level statistics config path. Instead, ADP provides an on-demand
-metric-level view through a DogStatsD statistics destination that is always wired into the
-topology, but only receives metrics during a time-bounded request. To collect statistics, run
-`agent-data-plane dogstatsd stats --duration-secs N` or call the privileged
-`/dogstatsd/stats?collection_duration_secs=N` API. The handler waits for the requested collection
-window, then returns count and last-seen time per metric context inline as JSON. The CLI uses the
-same API and renders the result as either summary or cardinality analysis.
+`dogstatsd_stats_enable` turns on only a packets-per-second counter. The counter counts the
+DogStatsD messages that the core Agent receives each second. The core Agent publishes the
+counter as two Go expvar values, `pktsec` and `dogstatsd.PacketsLastSecond`. Its expvar server listens
+on `expvar_port`. `dogstatsd_stats_buffer` sets the buffer size of the counter.
+`dogstatsd_stats_port` sets the expvar port of the standalone DogStatsD binary. The core Agent
+does not read `dogstatsd_stats_port`.
 
-ADP's per-metric statistics differ from the core agent's in these ways:
+`dogstatsd_metrics_stats_enable` turns on per-metric statistics. These statistics track the
+count and last-seen time of each unique metric and tag combination. They power the core Agent's
+`agent dogstatsd-stats` command and HTTP endpoint, and its warning about a burst of metrics.
+`dogstatsd_stats_enable` does not turn on any of these.
 
-- ADP collects statistics on demand, for a fixed window. The core agent keeps a cumulative map
+ADP does not provide the packets-per-second counter. The keys `dogstatsd_stats_enable`,
+`dogstatsd_stats_buffer`, and `dogstatsd_stats_port` have no effect in ADP. See [#1352].
+
+ADP has the same information in the `dogstatsd.processed` counter, which ADP always updates.
+When ADP registers with the core Agent, the core Agent's `/telemetry` endpoint shows this
+counter as `dogstatsd__processed`, with the `message_type` and `state` labels. The core Agent
+counts its own DogStatsD traffic in the same counter. The `emitter` label tells the two apart.
+To get messages per second, use `rate(dogstatsd__processed)` summed over all `state` values.
+ADP's own `/metrics` endpoint has the source series:
+`data_plane__component_events_received_total{component_id="dsd_in"}` for `state="ok"`, and
+`data_plane__component_errors_total{component_id="dsd_in",error_type="decode"}` for
+`state="error"`. See [Scraping internal telemetry](../telemetry.md).
+
+Some documentation tells you to set `dogstatsd_stats_enable` to get per-metric statistics. This
+is not correct: the core Agent key for per-metric statistics is `dogstatsd_metrics_stats_enable`.
+In ADP, you do not need either key. ADP's per-metric statistics are always available. To collect
+them, run `agent-data-plane dogstatsd stats --duration-secs N` or call the privileged
+`/dogstatsd/stats?collection_duration_secs=N` API. ADP collects the statistics for the requested
+window, then returns the count and last-seen time of each metric context as JSON. The CLI uses
+the same API and shows the result as a summary or as a cardinality analysis.
+
+ADP's per-metric statistics differ from the core Agent's in these ways:
+
+- ADP collects statistics on demand, for a fixed window. The core Agent keeps a cumulative map
   for as long as `dogstatsd_metrics_stats_enable` is `true`. ADP counts only the samples that
   arrive during the requested window, and keeps nothing between requests.
 - `dogstatsd_metrics_stats_enable` does not control the ADP statistics API. The API is always
   available. In ADP, the key only controls the DogStatsD metric debug log.
-- Use `agent-data-plane dogstatsd stats` to read ADP's statistics. The core agent's
-  `agent dogstatsd-stats` command reads the core agent's own statistics, not ADP's.
-- ADP does not log the core agent's warning about a burst of metrics.
+- Use `agent-data-plane dogstatsd stats` to read ADP's statistics. The core Agent's
+  `agent dogstatsd-stats` command reads the core Agent's own statistics, not ADP's.
+- ADP does not log the core Agent's warning about a burst of metrics.
 - ADP records each metric before metric mapping (`dogstatsd_mapper_profiles`) and enrichment.
-  The core agent records each metric after them, so metric names and tags can differ between
+  The core Agent records each metric after them, so metric names and tags can differ between
   the two outputs.
 
 ADP also exposes aggregate DogStatsD counters through its internal telemetry scrape endpoint. This
 endpoint is separate from `/dogstatsd/stats`: it does not return the per-metric count and last-seen
-map, and it is not controlled by the core agent's `dogstatsd_stats_*` keys. See
+map, and the `dogstatsd_stats_*` keys do not control it. See
 [Scraping internal telemetry](../telemetry.md) for endpoint details and scrape examples.
-
-ADP does not expose the core agent's packet-per-second expvar endpoint or a persistent per-metric
-DogStatsD statistics endpoint to scrape. You do not need to set up scraper configuration for this
-per-metric data. The config keys `dogstatsd_stats_enable`, `dogstatsd_stats_buffer`, and
-`dogstatsd_stats_port` have no effect in ADP. See [#1352].
 
 ### `forwarder_requeue_buffer_size`
 
@@ -360,17 +375,10 @@ See [#1755].
 
 ### `heroku_dyno`
 
-The `heroku_dyno` setting affects the core Agent's self-telemetry heartbeat. It changes the Agent
-flavor used by the core Agent aggregator so the running heartbeat is emitted as
-`datadog.heroku_agent.running`.
-
-ADP does not run in the supported Heroku Agent package path: the Heroku Agent package excludes the
-`agent-data-plane` dependency, and the Heroku Datadog launch script starts the core Agent, trace Agent, and
-optionally process Agent without launching an `agent-data-plane` process. ADP also does not emit the
-core Agent's `datadog.<agentName>.running` series.
-
-Because the affected heartbeat is core-Agent-owned and ADP is not part of the supported Heroku
-deployment path, ADP does not implement `heroku_dyno`. See [#1753].
+In the core Agent, this setting changes only the names of the Agent's own heartbeat and
+service check to `datadog.heroku_agent.running` and `datadog.heroku_agent.up`. It has no
+effect on ADP. ADP's own heartbeat and service check keep their fixed names,
+`datadog.agent_data_plane.running` and `datadog.agent_data_plane.up`.
 
 ### `logs_config.delegated_auth.org_uuid`
 
@@ -577,6 +585,14 @@ sizing and is not surfaced by Tonic.
 
 Setting `write_buffer_size` has no effect in ADP.
 
+### `otlp_config.receiver.protocols.http.compression_algorithms`
+
+The Datadog Agent uses `compression_algorithms` to choose which `Content-Encoding` values the
+OTLP HTTP receiver decodes. When it is unset, the Agent decodes all of them: `gzip`, `zstd`,
+`zlib`, `deflate`, `snappy`, `x-snappy-framed`, and `lz4`.
+
+ADP always decodes this default set and ignores the setting.
+
 ### `otlp_config.receiver.protocols.http.include_metadata`
 
 The Datadog Agent uses `include_metadata` to control whether incoming HTTP request headers
@@ -632,6 +648,7 @@ default values.
 | `apm_config.sql_obfuscation_mode`                               | SQL obfuscator mode                              |
 | `apm_config.telemetry.enabled`                                  | Enable the tracer telemetry proxy                |
 | `cri_socket_path`                                               | containerd/CRI socket path                       |
+| `data_plane.stop_timeout`                                       | ADP graceful shutdown timeout                    |
 | `dd_url`                                                        | Override intake endpoint URL                     |
 | `dogstatsd_mapper_cache_size`                                   | Mapper result LRU cache size                     |
 | `dogstatsd_queue_size`                                          | Packet channel buffer size                       |
@@ -649,6 +666,7 @@ default values.
 | `logs_config.tag_filters`                                       | Include/exclude filters on log tags              |
 | `min_tls_version`                                               | Minimum TLS version for HTTPS connections        |
 | `multi_region_failover.enabled`                                 | Enable multi-region failover mode                |
+| `multi_region_failover.failover_apm`                            | Enable APM forwarding to failover region         |
 | `otlp_config.debug.verbosity`                                   | Verbosity of OTLP debug logging                  |
 | `secret_backend_command`                                        | Path to the Agent secret-fetch executable        |
 | `secret_refresh_on_api_key_failure_interval`                    | Minutes between secret refreshes after a 403     |
@@ -657,6 +675,7 @@ default values.
 | `skip_ssl_validation`                                           | Skip TLS cert validation                         |
 | `statsd_forward_host`                                           | UDP packet forwarding destination host           |
 | `telemetry.dogstatsd_origin`                                    | Per-origin processed metrics and context counts  |
+| `telemetry.offlinereporter.enabled`                             | Report DogStatsD offline time after a restart    |
 
 ### `additional_endpoints`
 
@@ -677,13 +696,13 @@ checks, and related data to the forwarder before stopping. If `dogstatsd_flush_i
 is enabled, the same timeout also bounds draining in-flight DogStatsD time sampler batches before
 that final flush.
 
-ADP uses `aggregator_stop_timeout` together with `forwarder_stop_timeout` to configure its
-topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
-`data_plane.stop_timeout` to override the combined timeout directly.
+When `data_plane.stop_timeout` is not set explicitly, ADP uses the sum of
+`aggregator_stop_timeout` and `forwarder_stop_timeout` as its topology-wide shutdown timeout,
+but never less than 10 seconds. See `data_plane.stop_timeout`.
 
-Support is partial because ADP does not apply this timeout only to an aggregator component.
-Shutdown is coordinated by the Saluki topology: sources stop first, downstream inputs close,
-and the aggregate transform performs its final flush when its input stream ends. Whether open
+Support is partial because ADP does not apply this timeout to its aggregator. Shutdown is
+coordinated by the Saluki topology: sources stop first, downstream inputs close, and the
+aggregate transform performs its final flush when its input stream ends. Whether open
 aggregation windows are included is controlled by `dogstatsd_flush_incomplete_buckets`.
 
 ### `apm_config.connection_limit`
@@ -703,20 +722,20 @@ value reads as `0`, with a warning. The APM relay's own connections to the trace
 
 With the experimental native trace intake
 (`data_plane.experimental.apm.native_trace_intake`), ADP applies the timeout to the trace
-endpoints it serves, `/v1.0/traces`, as the trace-agent does: a payload that waits longer for
-a free decoder is read, dropped, and answered with `200 OK`, or with `429 Too Many Requests`
-when `apm_config.features` contains `429` or the tracer sends `Datadog-Send-Real-Http-Status`.
+payloads it serves, as the trace-agent does: a payload that waits longer for a free decoder is
+read, dropped, and answered with `200 OK`, or with `429 Too Many Requests` when
+`apm_config.features` contains `429` or the tracer sends `Datadog-Send-Real-Http-Status`.
 The trace-agent behind the APM relay applies the timeout to the trace endpoints ADP forwards
 to it.
 
 ### `apm_config.decoders`
 
 With the experimental native trace intake
-(`data_plane.experimental.apm.native_trace_intake`), ADP decodes at most this many payloads
-at once on the trace endpoints it serves, `/v1.0/traces`. The trace-agent behind the APM
-relay applies the limit to the trace endpoints ADP forwards to it. As in the trace-agent, `0`
-means half the available parallelism, and at least one. ADP reads a negative value as `0`,
-with a warning, where the trace-agent fails to start.
+(`data_plane.experimental.apm.native_trace_intake`), ADP decodes at most this many of the
+trace payloads it serves at once. The trace-agent behind the APM relay applies the limit to
+the trace endpoints ADP forwards to it. As in the trace-agent, `0` means half the available
+parallelism, and at least one. ADP reads a negative value as `0`, with a warning, where the
+trace-agent fails to start.
 
 ### `apm_config.enable_container_tags_buffer`
 
@@ -752,20 +771,30 @@ ADP recognizes these values:
   with the Agent's V1 logic.
 - `disable_receive_resource_spans_v2` converts OTLP spans the way the Agent's V1 receive path
   does.
+- `disable_otlp_container_tags_v2` keeps container-tag attributes on OTLP spans and uses
+  `k8s.pod.uid` when `container.id` is absent or empty. It affects only the V2 receive path.
 - `disable_otel_scope_convention` stops emitting the `otel.scope.*` tags on OTLP spans.
 - `429`: with the experimental native trace intake
   (`data_plane.experimental.apm.native_trace_intake`), a payload that waits longer than
   `apm_config.decoder_timeout` for a free decoder is answered with `429 Too Many Requests`
   instead of `200 OK`. A tracer can ask for the same on a single request with the
   `Datadog-Send-Real-Http-Status` header.
-- `component2name`: with the experimental native trace intake, trace normalization replaces
-  the operation name of a span that has a `component` tag with that tag. Unlike the
-  trace-agent, ADP doesn't apply it to OTLP traces.
+- `component2name` replaces the operation name of a span that has a `component` tag with
+  that tag. ADP applies it to traces.
+- `disable-convert-traces` makes the trace-agent decode trace payloads into its legacy span
+  model. The native trace intake has no such model, so ADP ignores the feature for the traces
+  it serves, with a warning at startup, and processes them as the trace-agent does by default.
+- `big_resource` raises the span resource limit from `apm_config.max_resource_len` to 15,000
+  bytes, as in the trace-agent. It doesn't change the resource limit of the OTLP translation.
 - `sqllexer` selects the `sqllexer` SQL obfuscator when `apm_config.sql_obfuscation_mode` isn't set.
 - `quantize_sql_tables` and `replace_sql_digits` replace digits in SQL table names and
   identifiers.
 - `keep_sql_alias` keeps SQL aliases instead of removing them.
 - `dollar_quoted_func` treats `$func$` dollar-quoted strings specially in PostgreSQL queries.
+- `disable_cid_stats` leaves the container ID out of APM stats, so traces from different containers
+  share stats, and the stats carry no container tags.
+- `disable_process_stats` leaves the process tags and their hash out of APM stats, so traces from
+  different processes share stats, and the stats carry no process tags.
 - `table_names` is ignored with a warning: ADP can't collect SQL table names, so it doesn't set
   the `sql.tables` tag.
 
@@ -821,10 +850,9 @@ trace-agent, the limit defaults to `0` in a container when the key is unset.
 
 ADP reads this key to describe the trace-agent's configuration to tracers in the APM relay's
 `/info` response. With the experimental native trace intake
-(`data_plane.experimental.apm.native_trace_intake`), ADP also rejects a payload on the trace
-endpoints it serves, `/v1.0/traces`, with `413 Payload Too Large` once it reaches the limit,
-as the trace-agent does. The trace-agent behind the relay enforces the limit on the requests
-ADP forwards to it.
+(`data_plane.experimental.apm.native_trace_intake`), ADP also rejects a trace payload it
+serves with `413 Payload Too Large` once it reaches the limit, as the trace-agent does. The
+trace-agent behind the relay enforces the limit on the requests ADP forwards to it.
 
 ### `apm_config.obfuscation.sql_exec_plan.enabled`
 
@@ -843,8 +871,8 @@ relay; ADP doesn't apply it to the traces it receives over OTLP.
 ADP reads this key to describe the trace-agent's configuration to tracers in the APM relay's
 `/info` response. With the experimental native trace intake
 (`data_plane.experimental.apm.native_trace_intake`), ADP applies the timeout to the trace
-endpoints it serves, `/v1.0/traces`, as the trace-agent does: a request still waiting for a
-decoder is answered with `429 Too Many Requests`, and a body not read in time with
+payloads it serves, as the trace-agent does: a request still waiting for a decoder is
+answered with `429 Too Many Requests`, and a body not read in time with
 `408 Request Timeout`. The trace-agent behind the relay applies it to the requests ADP
 forwards to it.
 
@@ -892,6 +920,25 @@ the well-known containerd socket paths only. An explicitly empty path leaves con
 undetected.
 
 Container ID resolution through cgroups is independent of this key and is unaffected.
+
+### `data_plane.stop_timeout`
+
+ADP uses this value as written as its topology-wide shutdown timeout. The timeout starts when
+shutdown starts, and ADP halts each component that is still running when it elapses.
+Components stop as soon as they finish. When this key is not set explicitly, ADP uses
+`aggregator_stop_timeout + forwarder_stop_timeout`, but never less than 10 seconds.
+
+The forwarder stop grace starts later, when the input of the forwarder closes after the final
+flush of the aggregator. ADP doesn't bound that flush with `aggregator_stop_timeout`. If the
+flush is slow, this timeout can halt the forwarder before it persists its retry queue to disk.
+
+A value of `0` makes ADP halt its components as soon as shutdown starts. ADP then loses
+telemetry that it didn't flush yet, such as open aggregation windows and pending payloads.
+ADP logs a warning at startup when the value is `0`.
+
+Support is partial because the core Agent derives this key from that sum when it is not set,
+and uses the value as written, as its own budget for ADP to stop. ADP ignores the derived
+value, and applies the 10-second floor instead.
 
 ### `dd_url`
 
@@ -1088,12 +1135,20 @@ longer controls the maximum number of concurrent requests per endpoint.
 
 The core Agent uses `forwarder_stop_timeout` as the shutdown grace period for the forwarder.
 
-ADP uses `forwarder_stop_timeout` together with `aggregator_stop_timeout` to configure its
-topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
-`data_plane.stop_timeout` to override the combined timeout directly.
+ADP uses `forwarder_stop_timeout` as the delivery grace of each endpoint of its Datadog
+forwarders. It starts when the endpoint's input closes. During the grace, the endpoint sends
+only payloads that wait for a first attempt, such as the final metrics flush. It does not retry
+failed payloads, and it does not wait for a backoff. When the grace elapses, the endpoint
+cancels its requests in flight and keeps their payloads in its retry queue. The retry queue is
+then persisted to disk if disk storage is enabled, unless the topology-wide timeout halts the
+forwarder first. A value of `0` gives no grace.
 
-Support is partial because ADP does not apply this timeout only to a forwarder component. It
-bounds graceful shutdown for the full Saluki topology.
+When `data_plane.stop_timeout` is not set explicitly, ADP also uses the sum of
+`aggregator_stop_timeout` and `forwarder_stop_timeout` as its topology-wide shutdown timeout,
+but never less than 10 seconds. See `data_plane.stop_timeout`.
+
+Support is partial because the core Agent applies this timeout to the whole forwarder, while
+ADP applies it to each endpoint.
 
 ### `log_level`
 
@@ -1127,19 +1182,18 @@ handles natively, matching against the same content as the Agent. `exclude_trunc
 does nothing with them.
 
 Like the Agent, ADP only reads the rules when `logs_enabled` (or its deprecated spelling
-`log_enabled`) is `true`, and doesn't start when they're invalid. The rules can also be a
-string that holds a JSON array of rules, and an empty string means no rules. ADP differs in
-these ways:
+`log_enabled`) is `true`. When ADP builds its logs pipeline, invalid rules stop startup; an
+OTLP proxy-only topology doesn't build a logs pipeline. The rules can also be a string that
+holds a JSON array of rules, and an empty string means no rules. Patterns and placeholders
+follow Go's `regexp` syntax and expansion rules. ADP differs in these ways:
 
-- Patterns use the Rust `regex` crate rather than Go's `regexp` package. Their dialects
-  differ: for example, `\w`, `\d`, `\s`, and `\b` match Unicode characters in ADP, and only
-  ASCII characters in the Agent. A pattern that only Go accepts stops ADP from starting.
 - ADP doesn't check the patterns of `multi_line` rules, since it doesn't apply them. The Agent
   doesn't start when one of them is invalid.
-- Placeholders follow the `regex` crate's expansion rules, which differ from Go's for
-  unusual group references: `$01` and `${01}` refer to group 1 rather than expanding to
-  nothing, `${}` and `${ 1}` expand to nothing rather than being kept as they are, and `$é` is
-  kept as it is rather than expanding to nothing.
+- Unicode property and case-folding tables come from the Rust `regex` crate rather than Go's
+  standard library.
+- ADP limits the size of a pattern: its length to 1 MiB, its nesting depth to 250, where Go
+  allows 1000, and its compiled size to 10 MiB. A pattern that Go accepts can exceed these
+  limits, and then ADP doesn't start.
 - For OTLP logs, the Agent matches the rules against content that its JSON encoding escapes:
   `<` and `>`, for example, become `\u003c` and `\u003e`. ADP matches against the content as it
   is, so a pattern that relies on those escapes doesn't match in ADP.
@@ -1175,31 +1229,50 @@ OTLP proxying to the core agent, or unrelated HTTP clients.
 
 ### `multi_region_failover.enabled`
 
-ADP supports multi-region failover for metrics. When `multi_region_failover.enabled` and
-`multi_region_failover.failover_metrics` are both `true`, ADP forwards metrics to the
-primary Datadog endpoint and to a second MRF endpoint.
+ADP supports multi-region failover (MRF) for metrics, traces, and APM stats. When MRF is
+enabled, ADP forwards each signal to the primary Datadog endpoint, and also to an MRF
+endpoint while the failover setting of that signal is `true`.
 
-To enable the MRF metrics branch at startup, set `multi_region_failover.enabled` to `true`, and
+To enable the MRF branches at startup, set `multi_region_failover.enabled` to `true`, and
 configure `multi_region_failover.api_key` and one of `multi_region_failover.site` or
 `multi_region_failover.dd_url`. If MRF is disabled or the MRF endpoint configuration is
-incomplete, ADP skips the MRF branch and continues forwarding to the primary endpoint. While
-the MRF branch is enabled, ADP only sends metrics to it while
-`multi_region_failover.failover_metrics` is `true`.
+incomplete, ADP skips the MRF branches and continues forwarding to the primary endpoints.
 
 ADP does not fall back to the primary `api_key`, `site`, or `dd_url` for MRF traffic.
-`multi_region_failover.enabled` and endpoint selection are resolved at startup.
-`multi_region_failover.failover_metrics`, `multi_region_failover.metric_allowlist`, and
-`multi_region_failover.api_key` can refresh from live configuration after the MRF branch
-is enabled.
+`multi_region_failover.enabled` and endpoint selection are resolved at startup. ADP sends
+traces and APM stats to the MRF endpoint only if `multi_region_failover.failover_apm` is
+`true` at startup. `multi_region_failover.failover_metrics`,
+`multi_region_failover.metric_allowlist`, and `multi_region_failover.api_key` can refresh
+from live configuration after an MRF branch is enabled. ADP builds an MRF branch only if
+its API key is set at startup.
 
-| Config Key                               | Behavior                                                                   | Default |
-| ---------------------------------------- | -------------------------------------------------------------------------- | ------- |
-| `multi_region_failover.enabled`          | Enables multi-region failover mode.                                        | `false` |
-| `multi_region_failover.failover_metrics` | Enables metrics forwarding to the failover region when MRF is enabled.     | `false` |
-| `multi_region_failover.metric_allowlist` | Exact metric names to forward to MRF. Empty or unset forwards all metrics. | `[]`    |
-| `multi_region_failover.api_key`          | API key for the failover-region endpoint.                                  | unset   |
-| `multi_region_failover.site`             | Datadog site for the failover region, used as `https://app.mrf.<site>`.    | unset   |
-| `multi_region_failover.dd_url`           | Explicit failover intake URL. Takes precedence over `site` when set.       | unset   |
+| Config Key                               | Behavior                                                                    | Default |
+| ---------------------------------------- | --------------------------------------------------------------------------- | ------- |
+| `multi_region_failover.enabled`          | Enables multi-region failover mode.                                         | `false` |
+| `multi_region_failover.failover_metrics` | Enables metrics forwarding to the failover region when MRF is enabled.      | `false` |
+| `multi_region_failover.metric_allowlist` | Exact metric names to forward to MRF. Empty or unset forwards all metrics.  | `[]`    |
+| `multi_region_failover.failover_apm`     | Enables trace and APM stats forwarding to the failover region at startup.   | `false` |
+| `multi_region_failover.api_key`          | API key for the failover-region endpoints.                                  | unset   |
+| `multi_region_failover.site`             | Datadog site for the failover region. See the URLs below.                   | unset   |
+| `multi_region_failover.dd_url`           | Explicit failover intake URL for all signals. Takes precedence over `site`. | unset   |
+
+With only `multi_region_failover.site`, ADP sends metrics to `https://app.mrf.<site>`, and
+traces and APM stats to `https://trace.agent.mrf.<site>`. ADP sends traces and APM stats to
+`multi_region_failover.dd_url` as provided, as the trace-agent does.
+
+### `multi_region_failover.failover_apm`
+
+When `multi_region_failover.enabled` and `multi_region_failover.failover_apm` are both `true`,
+ADP sends traces and APM stats to the primary trace intake and to the failover region. See
+`multi_region_failover.enabled` for the endpoint and API key that the failover region needs.
+
+Support is partial because ADP reads this key only at startup. The trace-agent also follows
+Remote Config failover decisions on a running process. To change the value in ADP, restart ADP.
+
+In connected mode, ADP reads the value that the core Agent has at startup, and that value can
+come from a Remote Config failover. If ADP starts during a Remote Config failover, it keeps
+sending traces and APM stats to the failover region until the next restart, even after Remote
+Config withdraws the failover.
 
 ### `otlp_config.debug.verbosity`
 
@@ -1213,8 +1286,13 @@ ADP logs the OTLP metrics, logs, and traces it receives natively, at the level t
 The output stays off unless you set the key, and values are matched ignoring case. An unrecognized value
 leaves the output off and logs a warning. A configured `otlp_config.debug` section with no `verbosity`
 doesn't turn it on in ADP. ADP writes the output to its log at the `info` level, so a higher log level hides it.
-The format of the lines is ADP's own. `detailed` prints trace and span IDs as lists of numbers. Support is
-partial because of this format, and because ADP doesn't read the section's other settings, such as log sampling.
+
+In `normal` and `detailed`, ADP logs the summary and body as separate events. A body that exceeds the
+syslog datagram size limit can still be lost. ADP buffers the entire body and doesn't sample the output.
+
+The format of the lines is ADP's own. `detailed` prints trace and span IDs as hex, and prints a byte value as
+hex, or as its size when it's longer than 64 bytes. Support is partial because of this format, and because ADP
+doesn't read the section's other settings, such as log sampling.
 ADP doesn't honor this key for an OTLP signal that it proxies to the core Agent, because it doesn't decode that
 signal. Issue #3281 tracks this.
 
@@ -1297,6 +1375,25 @@ while any of its contexts are counted in overflow; the total across all series i
 reports 0 briefly before its series is removed. This limit is separate from the DogStatsD source's
 per-origin processed-counter limit.
 
+### `telemetry.offlinereporter.enabled`
+
+When `telemetry.offlinereporter.enabled` is `true`, ADP reads the Unix time in
+`<run_path>/agent_data_plane_heartbeat` at startup. When its DogStatsD listeners accept traffic, ADP sends
+the time since that value, in seconds, as the gauge
+`datadog.agent.data_plane.dogstatsd.offline_duration_seconds` with ADP's hostname. ADP then writes the
+current time to the file, and again every `telemetry.offlinereporter.heartbeat_interval`. On the first run,
+when no previous value exists, ADP sends nothing.
+
+The core Agent writes its heartbeat from startup. ADP writes it only while DogStatsD accepts traffic, so a
+restart that fails before the listeners start doesn't shorten the next report.
+
+The core Agent does the same with `<run_path>/agent_heartbeat` and the gauge
+`datadog.agent.dogstatsd.offline_duration_seconds`. ADP uses its own file and metric name, so the two
+processes don't overwrite each other's heartbeat when they share `run_path`.
+
+ADP reports nothing when `run_path` is unset, when DogStatsD is disabled, or when the previous value is
+later than the current time.
+
 
 
 ---
@@ -1308,20 +1405,19 @@ per-origin processed-counter limit.
 The following settings need further investigation. ADP behavior may differ from the core agent in
 ways that are not yet fully characterized.
 
-| Config Key                                                   | Description                     | Issue   |
-| ------------------------------------------------------------ | ------------------------------- | ------- |
-| `forwarder_low_prio_buffer_size`                             | Low-priority request queue size | [#1362] |
-| `otlp_config.receiver.protocols.grpc.dialer.timeout`         | gRPC dialer timeout             |         |
-| `otlp_config.receiver.protocols.http.compression_algorithms` | HTTP compression algorithms     |         |
-| `otlp_config.receiver.protocols.http.idle_timeout`           | HTTP idle timeout               |         |
-| `otlp_config.receiver.protocols.http.keep_alives_enabled`    | HTTP keep-alives enabled        |         |
-| `otlp_config.receiver.protocols.http.logs_url_path`          | HTTP logs URL path              |         |
-| `otlp_config.receiver.protocols.http.metrics_url_path`       | HTTP metrics URL path           |         |
-| `otlp_config.receiver.protocols.http.read_header_timeout`    | HTTP read header timeout        |         |
-| `otlp_config.receiver.protocols.http.read_timeout`           | HTTP read timeout               |         |
-| `otlp_config.receiver.protocols.http.response_headers`       | HTTP response headers           |         |
-| `otlp_config.receiver.protocols.http.traces_url_path`        | HTTP traces URL path            |         |
-| `otlp_config.receiver.protocols.http.write_timeout`          | HTTP write timeout              |         |
+| Config Key                                                | Description                     | Issue   |
+| --------------------------------------------------------- | ------------------------------- | ------- |
+| `forwarder_low_prio_buffer_size`                          | Low-priority request queue size | [#1362] |
+| `otlp_config.receiver.protocols.grpc.dialer.timeout`      | gRPC dialer timeout             |         |
+| `otlp_config.receiver.protocols.http.idle_timeout`        | HTTP idle timeout               |         |
+| `otlp_config.receiver.protocols.http.keep_alives_enabled` | HTTP keep-alives enabled        |         |
+| `otlp_config.receiver.protocols.http.logs_url_path`       | HTTP logs URL path              |         |
+| `otlp_config.receiver.protocols.http.metrics_url_path`    | HTTP metrics URL path           |         |
+| `otlp_config.receiver.protocols.http.read_header_timeout` | HTTP read header timeout        |         |
+| `otlp_config.receiver.protocols.http.read_timeout`        | HTTP read timeout               |         |
+| `otlp_config.receiver.protocols.http.response_headers`    | HTTP response headers           |         |
+| `otlp_config.receiver.protocols.http.traces_url_path`     | HTTP traces URL path            |         |
+| `otlp_config.receiver.protocols.http.write_timeout`       | HTTP write timeout              |         |
 
 
 ---
@@ -1332,46 +1428,47 @@ ways that are not yet fully characterized.
 
 The following settings are specific to ADP and have no equivalent in the core agent.
 
-| Config Key                                                      | Description                                                | Default               |
-| --------------------------------------------------------------- | ---------------------------------------------------------- | --------------------- |
-| `aggregate_context_limit`                                       | Max contexts per aggregation window                        |                       |
-| `aggregate_flush_interval`                                      | Aggregator flush period                                    |                       |
-| `aggregate_passthrough_idle_flush_timeout`                      | Passthrough buffer flush delay                             |                       |
-| `aggregate_window_duration_seconds`                             | Aggregation window size                                    |                       |
-| `apm_config.obfuscation.sql.dbms`                               | SQL obfuscation DBMS dialect                               |                       |
-| `apm_config.obfuscation.sql.dollar_quoted_func`                 | Preserve dollar-quoted SQL functions                       |                       |
-| `apm_config.obfuscation.sql.keep_sql_alias`                     | Preserve SQL aliases in obfuscation                        |                       |
-| `apm_config.obfuscation.sql.replace_digits`                     | Replace digits in SQL obfuscation                          |                       |
-| `apm_config.obfuscation.sql.table_names`                        | Collect table names during obfuscation                     |                       |
-| `data_plane.checks.max_message_size`                            | Maximum checks IPC gRPC request size in bytes              | 33554432              |
-| `data_plane.experimental.apm.enabled`                           | Run the experimental APM proxy in front of the trace-agent | false                 |
-| `data_plane.experimental.apm.native_trace_intake`               | Serve the trace intake endpoints in ADP                    | false                 |
-| `data_plane.experimental.apm.proxy_destination`                 | HTTP or Unix socket URL of the relocated trace-agent       | http://127.0.0.1:8127 |
-| `dogstatsd_allow_context_heap_allocs`                           | Allow heap allocations for contexts                        | true                  |
-| `dogstatsd_autoscale_udp_listeners`                             | Bind multiple UDP sockets via SO_REUSEPORT                 | false                 |
-| `dogstatsd_buffer_count_max`                                    | Maximum receive buffer count                               | 32768                 |
-| `dogstatsd_buffer_count`                                        | Baseline receive buffers                                   | 128                   |
-| `dogstatsd_cached_contexts_limit`                               | Max cached metric contexts                                 | 500000                |
-| `dogstatsd_cached_tagsets_limit`                                | Max cached tagsets                                         | 500000                |
-| `dogstatsd_mapper_string_interner_size`                         | Mapper string interner byte capacity                       | 64KiB                 |
-| `dogstatsd_minimum_sample_rate`                                 | Floor for metric sample rates                              | 0.000000003845        |
-| `dogstatsd_permissive_decoding`                                 | Relaxes decoder strictness                                 | true                  |
-| `dogstatsd_string_interner_size_bytes`                          | Explicit byte budget for context interner                  |                       |
-| `dogstatsd_tcp_port`                                            | DogStatsD TCP listen port; 0 disables TCP                  | 0                     |
-| `enable_global_limiter`                                         | Global memory limiter toggle                               | true                  |
-| `flush_timeout_secs`                                            | Encoder flush timeout (secs)                               |                       |
-| `memory_limit`                                                  | Process memory limit                                       |                       |
-| `memory_mode`                                                   | Memory bounds validation mode                              | disabled              |
-| `memory_slop_factor`                                            | Memory accounting slop fraction                            | 0.25                  |
-| `metric_tag_value_allowlist`                                    | Per-metric tag value allow-list                            | []                    |
-| `otlp_allow_context_heap_allocs`                                | Allow heap allocations for OTLP contexts                   |                       |
-| `otlp_cached_contexts_limit`                                    | Max cached OTLP metric contexts                            |                       |
-| `otlp_cached_tagsets_limit`                                     | Max cached OTLP tagsets                                    |                       |
-| `otlp_config.receiver.protocols.http.transport`                 | OTLP HTTP receiver transport                               |                       |
-| `otlp_config.traces.enable_otlp_compute_top_level_by_span_kind` | Enable OTLP top-level-by-span-kind                         |                       |
-| `otlp_config.traces.string_interner_size`                       | OTLP trace string interner capacity                        |                       |
-| `otlp_string_interner_size`                                     | OTLP context interner capacity                             |                       |
-| `serializer_max_metrics_per_payload`                            | Max metrics per payload                                    |                       |
+| Config Key                                                      | Description                                                       | Default               |
+| --------------------------------------------------------------- | ----------------------------------------------------------------- | --------------------- |
+| `aggregate_context_limit`                                       | Max contexts per aggregation window                               |                       |
+| `aggregate_flush_interval`                                      | Aggregator flush period                                           |                       |
+| `aggregate_passthrough_idle_flush_timeout`                      | Passthrough buffer flush delay                                    |                       |
+| `aggregate_window_duration_seconds`                             | Aggregation window size                                           |                       |
+| `apm_config.obfuscation.sql.dbms`                               | SQL obfuscation DBMS dialect                                      |                       |
+| `apm_config.obfuscation.sql.dollar_quoted_func`                 | Preserve dollar-quoted SQL functions                              |                       |
+| `apm_config.obfuscation.sql.keep_sql_alias`                     | Preserve SQL aliases in obfuscation                               |                       |
+| `apm_config.obfuscation.sql.replace_digits`                     | Replace digits in SQL obfuscation                                 |                       |
+| `apm_config.obfuscation.sql.table_names`                        | Collect table names during obfuscation                            |                       |
+| `data_plane.checks.max_message_size`                            | Maximum checks IPC gRPC request size in bytes                     | 33554432              |
+| `data_plane.experimental.apm.enabled`                           | Run the experimental APM proxy in front of the trace-agent        | false                 |
+| `data_plane.experimental.apm.native_trace_intake`               | Serve the trace intake endpoints in ADP                           | false                 |
+| `data_plane.experimental.apm.proxy_destination`                 | HTTP or Unix socket URL of the relocated trace-agent              | http://127.0.0.1:8127 |
+| `data_plane.experimental.apm.resolved_bytes_per_payload_byte`   | Resolved string bytes allowed per v0.5 or v1.0 trace payload byte | 512                   |
+| `dogstatsd_allow_context_heap_allocs`                           | Allow heap allocations for contexts                               | true                  |
+| `dogstatsd_autoscale_udp_listeners`                             | Bind multiple UDP sockets via SO_REUSEPORT                        | false                 |
+| `dogstatsd_buffer_count_max`                                    | Maximum receive buffer count                                      | 32768                 |
+| `dogstatsd_buffer_count`                                        | Baseline receive buffers                                          | 128                   |
+| `dogstatsd_cached_contexts_limit`                               | Max cached metric contexts                                        | 500000                |
+| `dogstatsd_cached_tagsets_limit`                                | Max cached tagsets                                                | 500000                |
+| `dogstatsd_mapper_string_interner_size`                         | Mapper string interner byte capacity                              | 64KiB                 |
+| `dogstatsd_minimum_sample_rate`                                 | Floor for metric sample rates                                     | 0.000000003845        |
+| `dogstatsd_permissive_decoding`                                 | Relaxes decoder strictness                                        | true                  |
+| `dogstatsd_string_interner_size_bytes`                          | Explicit byte budget for context interner                         |                       |
+| `dogstatsd_tcp_port`                                            | DogStatsD TCP listen port; 0 disables TCP                         | 0                     |
+| `enable_global_limiter`                                         | Global memory limiter toggle                                      | true                  |
+| `flush_timeout_secs`                                            | Encoder flush timeout (secs)                                      |                       |
+| `memory_limit`                                                  | Process memory limit                                              |                       |
+| `memory_mode`                                                   | Memory bounds validation mode                                     | disabled              |
+| `memory_slop_factor`                                            | Memory accounting slop fraction                                   | 0.25                  |
+| `metric_tag_value_allowlist`                                    | Per-metric tag value allow-list                                   | []                    |
+| `otlp_allow_context_heap_allocs`                                | Allow heap allocations for OTLP contexts                          |                       |
+| `otlp_cached_contexts_limit`                                    | Max cached OTLP metric contexts                                   |                       |
+| `otlp_cached_tagsets_limit`                                     | Max cached OTLP tagsets                                           |                       |
+| `otlp_config.receiver.protocols.http.transport`                 | OTLP HTTP receiver transport                                      |                       |
+| `otlp_config.traces.enable_otlp_compute_top_level_by_span_kind` | Enable OTLP top-level-by-span-kind                                |                       |
+| `otlp_config.traces.string_interner_size`                       | OTLP trace string interner capacity                               |                       |
+| `otlp_string_interner_size`                                     | OTLP context interner capacity                                    |                       |
+| `serializer_max_metrics_per_payload`                            | Max metrics per payload                                           |                       |
 
 ### `data_plane.checks.max_message_size`
 
@@ -1379,7 +1476,7 @@ Set a positive number of bytes. The checks IPC server rejects gRPC messages larg
 
 ### `data_plane.experimental.apm.*`
 
-With `data_plane.experimental.apm.enabled` set, ADP takes over the trace-agent's receiver. It listens where the trace-agent normally does (`apm_config.receiver_port`, `apm_config.receiver_socket`, `apm_config.apm_non_local_traffic`, and `bind_host`) and forwards requests for endpoints it does not handle itself to the trace-agent at `data_plane.experimental.apm.proxy_destination`. The Datadog Agent moves the trace-agent's receiver to that address.
+With `data_plane.experimental.apm.enabled` set, ADP takes over the trace-agent's receiver. It listens where the trace-agent normally does (`apm_config.receiver_port`, `apm_config.receiver_socket`, `apm_config.apm_non_local_traffic`, and `bind_host`) and forwards requests for endpoints it does not handle itself to the trace-agent at `data_plane.experimental.apm.proxy_destination`. The Datadog Agent moves the trace-agent's receiver to that address. When `apm_config.enabled` and `apm_config.error_tracking_standalone.enabled` are both false, ADP doesn't take over the receiver: it binds no port and subscribes to no APM Remote Configuration products.
 
 `data_plane.experimental.apm.proxy_destination` accepts either an HTTP endpoint (`http://host:port`, such as the default `http://127.0.0.1:8127`) or a Unix domain socket (`unix:///path/to/socket`, such as `unix:///var/run/datadog/trace-agent.socket`).
 
@@ -1387,6 +1484,16 @@ Prefer an `http://` destination. Over a `unix://` destination, the trace-agent a
 
 > [!WARNING]
 > Settings under `experimental` are unstable and may change, move, or be removed. Do not rely on backward compatibility.
+
+### `data_plane.experimental.apm.native_trace_intake`
+
+ADP serves `/v1.0/traces`, `/v0.4/traces`, `/v0.3/traces` and `/v0.2/traces` itself, in JSON and MessagePack, and picks the decoder from `Content-Type` as the trace-agent does. It also serves `/v0.7/traces` and `/v0.5/traces`, in MessagePack, and the deprecated `/v0.1/spans` and `/spans`, in JSON. As the trace-agent does, `/v0.2/traces`, `/v0.1/spans` and `/spans` reject MessagePack with `415 Unsupported Media Type`. ADP still forwards the other trace endpoints to the trace-agent behind the APM relay.
+
+### `data_plane.experimental.apm.resolved_bytes_per_payload_byte`
+
+The v0.5 and v1.0 trace formats send each string once and then refer to it by index. With the native trace intake, ADP bounds the total length of the strings that the references of a payload resolve to. The bound is this value times the length of the payload, and at least 1 MiB. ADP refuses a payload past the bound with `400 Bad Request`. The trace-agent has no such bound.
+
+A typical span has a ratio near 4. A batch of database spans that share a 5 KB query as resource and tag has a ratio near 200. Increase this value if your tracers share longer strings across many spans.
 
 ### `dogstatsd_minimum_sample_rate`
 
@@ -1483,6 +1590,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `apm_config.bucket_size_seconds`                                                           | APM stats bucket size in seconds                   |
 | `apm_config.compute_stats_by_span_kind`                                                    | Compute APM stats per span kind                    |
 | `apm_config.enable_rare_sampler`                                                           | Enable the APM rare-span sampler                   |
+| `apm_config.enabled`                                                                       | Build the traces pipeline                          |
 | `apm_config.env`                                                                           | Trace environment                                  |
 | `apm_config.error_tracking_standalone.enabled`                                             | Enable Error Tracking standalone                   |
 | `apm_config.errors_per_second`                                                             | APM error-span sampling rate (per sec)             |
@@ -1552,7 +1660,6 @@ The following settings work in ADP with the same behavior as the core agent.
 | `data_plane.remote_agent_enabled`                                                          | Enable remote agent mode                           |
 | `data_plane.secure_api_listen_address`                                                     | mTLS-authenticated privileged API address          |
 | `data_plane.serializer_zstd_compressor_level`                                              | ADP zstd compression level                         |
-| `data_plane.stop_timeout`                                                                  | ADP graceful shutdown timeout                      |
 | `data_plane.use_new_config_stream_endpoint`                                                | Use new config stream endpoint                     |
 | `disable_file_logging`                                                                     | Disable writing logs to a file                     |
 | `dogstatsd_buffer_size`                                                                    | Receive buffer size (bytes)                        |
@@ -1717,6 +1824,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `syslog_rfc`                                                                               | Use RFC-style syslog header                        |
 | `syslog_uri`                                                                               | Syslog destination URI                             |
 | `tags`                                                                                     | Global tags for EKS Fargate OTLP metrics           |
+| `telemetry.offlinereporter.heartbeat_interval`                                             | Heartbeat write interval for the offline reporter  |
 | `tls_handshake_timeout`                                                                    | HTTP TLS handshake timeout                         |
 | `use_proxy_for_cloud_metadata`                                                             | Proxy cloud metadata endpoints                     |
 | `use_v2_api.series`                                                                        | Send series via V2 protobuf endpoint               |
@@ -1740,6 +1848,14 @@ The default is 10 seconds.
 The trace-agent stops on a value of `0` or less, and on a value above 9223372036, which overflows
 its duration. ADP logs a warning for these values and uses the default of 10 seconds instead. A
 value that doesn't fit in a signed 64-bit integer is clamped first, so it gets the same treatment.
+
+### `apm_config.enabled`
+
+When this key and `apm_config.error_tracking_standalone.enabled` are both false, ADP builds no
+traces pipeline: it accepts no OTLP traces, serves no native trace intake, and sends no traces. With
+`data_plane.experimental.apm.enabled`, it also doesn't start the APM source: it binds no receiver port
+and subscribes to no APM Remote Configuration products. Its other pipelines are unaffected. Either key
+set to true builds the pipeline.
 
 ### `apm_config.receiver_port`
 
@@ -1911,11 +2027,6 @@ smaller payloads (65.3 MB versus 69.3 MB) without a net CPU increase, since ADP 
 efficient than the Agent and can afford higher compression. Configure it under `data_plane`
 or with `DD_DATA_PLANE_SERIALIZER_ZSTD_COMPRESSOR_LEVEL`.
 
-### `data_plane.stop_timeout`
-
-ADP uses an explicitly configured value as its topology-wide graceful shutdown timeout. When
-unset, it derives the timeout from `aggregator_stop_timeout + forwarder_stop_timeout`.
-
 ### `data_plane.use_new_config_stream_endpoint`
 
 See `data_plane.remote_agent_enabled` above.
@@ -1985,6 +2096,17 @@ cannot obtain that PID from the socket.
 
 When neither `apm_config.env` nor `env` is set, the first `env:` entry in `tags`, then in
 `extra_tags`, supplies the trace environment.
+
+### `forwarder_stop_wait_for_inflight`
+
+When `true`, requests in flight when the forwarder's input closes can finish within the
+`forwarder_stop_timeout` delivery grace. When `false`, ADP cancels them at once and keeps their
+payloads in the retry queue. With a `forwarder_stop_timeout` of `0`, ADP cancels them at once
+in both cases.
+
+Unless this key is set, ADP uses `true`, while the core Agent default is `false`. With
+`false`, the shutdown cancels a final flush that is already in flight. The core Agent
+proposes the same default change in datadog-agent #59666.
 
 ### `hostname`
 
@@ -2279,6 +2401,11 @@ key logging. Protect the generated file as sensitive data.
 When neither `apm_config.env` nor `env` is set, the first `env:` entry in `tags`, then in
 `extra_tags`, supplies the trace environment.
 
+### `telemetry.offlinereporter.heartbeat_interval`
+
+ADP reads a Go duration, such as `5s`, or a bare integer count of nanoseconds, as the core Agent does. A
+value that can't be read counts as zero. A zero interval turns the offline reporter off, with a warning.
+
 ### `tls_handshake_timeout`
 
 ADP applies `tls_handshake_timeout` to the TLS handshake step of outbound Datadog intake connections,
@@ -2318,12 +2445,12 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#1682]: https://github.com/DataDog/saluki/issues/1682
 [#1687]: https://github.com/DataDog/saluki/issues/1687
 [#1749]: https://github.com/DataDog/saluki/issues/1749
-[#1753]: https://github.com/DataDog/saluki/issues/1753
 [#1754]: https://github.com/DataDog/saluki/issues/1754
 [#1755]: https://github.com/DataDog/saluki/issues/1755
 [#2079]: https://github.com/DataDog/saluki/issues/2079
 [#2398]: https://github.com/DataDog/saluki/issues/2398
 [#2425]: https://github.com/DataDog/saluki/issues/2425
+[#2430]: https://github.com/DataDog/saluki/issues/2430
 [#2557]: https://github.com/DataDog/saluki/issues/2557
 [#2558]: https://github.com/DataDog/saluki/issues/2558
 [#2973]: https://github.com/DataDog/saluki/issues/2973

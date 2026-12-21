@@ -106,8 +106,8 @@ impl<'a> DataPlaneConfiguration<'a> {
 
     /// Returns the topology shutdown timeout.
     ///
-    /// Uses `data_plane.stop_timeout` when configured. Otherwise, it sums `aggregator_stop_timeout`
-    /// and `forwarder_stop_timeout`, returning `Duration::MAX` if the sum overflows. See
+    /// This is `data_plane.stop_timeout` when it is set explicitly. Otherwise, it is
+    /// `aggregator_stop_timeout + forwarder_stop_timeout`, but never less than 10 seconds. See
     /// [`SalukiConfiguration::stop_timeout`].
     pub fn stop_timeout(&self) -> Duration {
         self.config.stop_timeout()
@@ -149,6 +149,11 @@ impl<'a> DataPlaneConfiguration<'a> {
     /// Returns `true` if DogStatsD is enabled.
     pub const fn dogstatsd_enabled(&self) -> bool {
         self.config.control.dogstatsd
+    }
+
+    /// Returns `true` if the experimental single-region programmable metrics engine is enabled.
+    pub const fn programmable_metrics_enabled(&self) -> bool {
+        self.config.control.programmable_metrics
     }
 
     /// Returns `true` if the OTLP pipeline is enabled but no OTLP signal (metrics, logs, or traces) is accepted.
@@ -212,15 +217,16 @@ impl<'a> DataPlaneConfiguration<'a> {
     /// OTLP ingest.
     ///
     /// Like the Agent, ADP only accepts a signal whose pipeline it builds, and doesn't serve the others at all.
-    /// Metrics and traces follow `otlp_config.metrics.enabled` and `otlp_config.traces.enabled`. Logs also need the
-    /// logs agent, `logs_enabled`. A block can still disable every signal: for example, OTLP logs enabled without the
+    /// Metrics and traces follow `otlp_config.metrics.enabled` and `otlp_config.traces.enabled`. Traces also need
+    /// `apm_config.enabled` or `apm_config.error_tracking_standalone.enabled`. Logs also need the logs agent,
+    /// `logs_enabled`. A block can still disable every signal: for example, OTLP logs enabled without the
     /// logs agent block OTLP ingest, metrics and traces included. See [`OtlpBlock::LogsAgentDisabled`].
     pub const fn otlp_signals(&self) -> OtlpSignals {
         let otlp = &self.config.domains.otlp;
         OtlpSignals {
             metrics: otlp.receiver.metrics_enabled,
             logs: otlp.receiver.logs_enabled && self.config.control.logs_enabled,
-            traces: otlp.traces.enabled,
+            traces: otlp.traces.enabled && self.config.domains.traces.enabled(),
         }
     }
 
@@ -230,9 +236,13 @@ impl<'a> DataPlaneConfiguration<'a> {
         signals.metrics || signals.logs || signals.traces
     }
 
-    /// Returns `true` if the APM pipeline is enabled.
+    /// Returns `true` if the experimental APM source runs.
+    ///
+    /// The source feeds the traces pipeline, so it needs `data_plane.experimental.apm.enabled` and the traces switch:
+    /// `apm_config.enabled` or `apm_config.error_tracking_standalone.enabled`. Without the switch, ADP binds no receiver
+    /// port and subscribes to no APM Remote Configuration products.
     pub const fn apm_enabled(&self) -> bool {
-        self.config.control.apm
+        self.config.control.apm && self.config.domains.traces.enabled()
     }
 
     /// Returns `true` if any data pipelines are enabled.
@@ -283,6 +293,8 @@ impl<'a> DataPlaneConfiguration<'a> {
     }
 
     /// Returns `true` if the APM source serves the trace intake endpoints itself.
+    ///
+    /// The intake needs the APM source, so it also follows the traces switch: see [`Self::apm_enabled`].
     pub const fn native_trace_intake_enabled(&self) -> bool {
         self.apm_enabled() && self.config.domains.apm.native_trace_intake
     }
@@ -899,6 +911,39 @@ mod tests {
     }
 
     #[test]
+    fn traces_need_apm_or_error_tracking_standalone() {
+        // The native trace intake needs the experimental APM source. The OTLP row has OTLP ingest on and the native
+        // row has it off, so each row isolates one way into the traces pipeline.
+        for (ingest, otlp_on, native_intake) in [("OTLP", true, false), ("native intake", false, true)] {
+            for (apm_enabled, error_tracking_standalone) in [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let mut config = pipeline_configuration(true, false, otlp_on, Proxy::default());
+                config.control.apm = native_intake;
+                config.domains.apm.native_trace_intake = native_intake;
+                config.domains.traces.apm_enabled = apm_enabled;
+                config.domains.traces.error_tracking_standalone_enabled = error_tracking_standalone;
+                let dp = DataPlaneConfiguration::from_configuration(&config);
+                let otlp = OtlpPlan::without_loop_check(&dp);
+
+                let traces = apm_enabled || error_tracking_standalone;
+                let row = format!(
+                    "{ingest}, apm_config.enabled {apm_enabled}, error tracking standalone {error_tracking_standalone}"
+                );
+                assert_eq!(dp.traces_pipeline_required(&otlp), traces, "{row}");
+                assert_eq!(dp.traces_forwarder_required(&otlp), traces, "{row}");
+                assert_eq!(dp.native_trace_intake_enabled(), native_intake && traces, "{row}");
+                assert_eq!(otlp.routes().traces == OtlpRoute::Internal, otlp_on && traces, "{row}");
+                assert_eq!(dp.active_pipelines(&otlp).contains(&Pipeline::Traces), traces, "{row}");
+                // The other pipelines keep running.
+                assert!(dp.metrics_pipeline_required(&otlp), "{row}");
+                assert!(dp.active_pipelines(&otlp).contains(&Pipeline::Checks), "{row}");
+                assert_eq!(otlp.routes().metrics == OtlpRoute::Internal, otlp_on, "{row}");
+                assert_eq!(otlp.routes().logs == OtlpRoute::Internal, otlp_on, "{row}");
+            }
+        }
+    }
+
+    #[test]
     fn proxying_metrics_keeps_logs_and_traces_internal() {
         let config = pipeline_configuration(false, false, true, proxy(false, true, false));
         let dp = DataPlaneConfiguration::from_configuration(&config);
@@ -1149,6 +1194,48 @@ mod tests {
         assert!(dp.metrics_pipeline_required(&otlp));
         assert!(dp.service_checks_pipeline_required(&otlp));
         assert!(dp.traces_pipeline_required(&otlp));
+    }
+
+    #[test]
+    fn apm_source_needs_apm_or_error_tracking_standalone() {
+        for experimental_apm in [false, true] {
+            for (apm_enabled, error_tracking_standalone) in [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let mut config = pipeline_configuration(true, false, false, Proxy::default());
+                config.control.apm = experimental_apm;
+                config.domains.apm.native_trace_intake = true;
+                config.domains.traces.apm_enabled = apm_enabled;
+                config.domains.traces.error_tracking_standalone_enabled = error_tracking_standalone;
+                let dp = DataPlaneConfiguration::from_configuration(&config);
+                let otlp = OtlpPlan::without_loop_check(&dp);
+
+                let source = experimental_apm && (apm_enabled || error_tracking_standalone);
+                let row = format!(
+                    "experimental apm {experimental_apm}, apm_config.enabled {apm_enabled}, error tracking standalone {error_tracking_standalone}"
+                );
+                assert_eq!(dp.apm_enabled(), source, "{row}");
+                assert_eq!(dp.native_trace_intake_enabled(), source, "{row}");
+                assert_eq!(dp.traces_pipeline_required(&otlp), source, "{row}");
+                // Checks keep running whatever the source does.
+                assert!(dp.data_pipelines_enabled(&otlp), "{row}");
+            }
+        }
+    }
+
+    #[test]
+    fn apm_source_alone_with_traces_off_leaves_no_data_pipelines() {
+        let mut config = pipeline_configuration(false, false, false, Proxy::default());
+        config.control.apm = true;
+        config.domains.traces.apm_enabled = false;
+        config.domains.traces.error_tracking_standalone_enabled = false;
+        let dp = DataPlaneConfiguration::from_configuration(&config);
+        let otlp = OtlpPlan::without_loop_check(&dp);
+
+        assert!(!dp.apm_enabled());
+        assert!(!dp.data_pipelines_enabled(&otlp));
+        assert!(!dp.metrics_pipeline_required(&otlp));
+        assert!(!dp.service_checks_pipeline_required(&otlp));
+        assert!(dp.active_pipelines(&otlp).is_empty());
     }
 
     #[test]
@@ -1614,7 +1701,14 @@ mod tests {
         config.control.aggregator_stop_timeout = Duration::from_secs(3);
         config.shared.endpoints.forwarder.stop_timeout = Duration::from_secs(7);
         let dp = DataPlaneConfiguration::from_configuration(&config);
-
         assert_eq!(dp.stop_timeout(), Duration::from_secs(10));
+
+        config.control.aggregator_stop_timeout = Duration::from_secs(10);
+        let dp = DataPlaneConfiguration::from_configuration(&config);
+        assert_eq!(dp.stop_timeout(), Duration::from_secs(17));
+
+        config.control.stop_timeout = Some(Duration::ZERO);
+        let dp = DataPlaneConfiguration::from_configuration(&config);
+        assert_eq!(dp.stop_timeout(), Duration::ZERO);
     }
 }

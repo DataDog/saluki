@@ -31,6 +31,7 @@ pub trait DatadogConfigWitness {
     fn consume_apm_config_decoders(&mut self, value: i64);
     fn consume_apm_config_enable_container_tags_buffer(&mut self, value: bool);
     fn consume_apm_config_enable_rare_sampler(&mut self, value: bool);
+    fn consume_apm_config_enabled(&mut self, value: bool);
     fn consume_apm_config_env(&mut self, value: String);
     fn consume_apm_config_error_tracking_standalone_enabled(&mut self, value: bool);
     fn consume_apm_config_errors_per_second(&mut self, value: f64);
@@ -218,6 +219,7 @@ pub trait DatadogConfigWitness {
     fn consume_multi_region_failover_api_key(&mut self, value: String);
     fn consume_multi_region_failover_dd_url(&mut self, value: String);
     fn consume_multi_region_failover_enabled(&mut self, value: bool);
+    fn consume_multi_region_failover_failover_apm(&mut self, value: bool);
     fn consume_multi_region_failover_failover_metrics(&mut self, value: bool);
     fn consume_multi_region_failover_metric_allowlist(&mut self, value: Vec<String>);
     fn consume_multi_region_failover_site(&mut self, value: String);
@@ -316,6 +318,8 @@ pub trait DatadogConfigWitness {
     fn consume_syslog_uri(&mut self, value: String);
     fn consume_tags(&mut self, value: Vec<String>);
     fn consume_telemetry_dogstatsd_origin(&mut self, value: bool);
+    fn consume_telemetry_offlinereporter_enabled(&mut self, value: bool);
+    fn consume_telemetry_offlinereporter_heartbeat_interval(&mut self, value: String);
     fn consume_tls_handshake_timeout(&mut self, value: std::time::Duration);
     fn consume_use_proxy_for_cloud_metadata(&mut self, value: bool);
     fn consume_use_v2_api_series(&mut self, value: bool);
@@ -359,6 +363,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_apm_config_decoders(config.apm_config.decoders.clone());
     consumer.consume_apm_config_enable_container_tags_buffer(config.apm_config.enable_container_tags_buffer.clone());
     consumer.consume_apm_config_enable_rare_sampler(config.apm_config.enable_rare_sampler.clone());
+    consumer.consume_apm_config_enabled(config.apm_config.enabled.clone());
     consumer.consume_apm_config_env(config.apm_config.env.clone());
     consumer.consume_apm_config_error_tracking_standalone_enabled(
         config.apm_config.error_tracking_standalone.enabled.clone(),
@@ -616,6 +621,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_multi_region_failover_api_key(config.multi_region_failover.api_key.clone());
     consumer.consume_multi_region_failover_dd_url(config.multi_region_failover.dd_url.clone());
     consumer.consume_multi_region_failover_enabled(config.multi_region_failover.enabled.clone());
+    consumer.consume_multi_region_failover_failover_apm(config.multi_region_failover.failover_apm.clone());
     consumer.consume_multi_region_failover_failover_metrics(config.multi_region_failover.failover_metrics.clone());
     consumer.consume_multi_region_failover_metric_allowlist(config.multi_region_failover.metric_allowlist.clone());
     consumer.consume_multi_region_failover_site(config.multi_region_failover.site.clone());
@@ -870,6 +876,10 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_syslog_uri(config.syslog_uri.clone());
     consumer.consume_tags(config.tags.clone());
     consumer.consume_telemetry_dogstatsd_origin(config.telemetry.dogstatsd_origin.clone());
+    consumer.consume_telemetry_offlinereporter_enabled(config.telemetry.offlinereporter.enabled.clone());
+    consumer.consume_telemetry_offlinereporter_heartbeat_interval(
+        config.telemetry.offlinereporter.heartbeat_interval.clone(),
+    );
     consumer.consume_tls_handshake_timeout(config.tls_handshake_timeout.clone());
     consumer.consume_use_proxy_for_cloud_metadata(config.use_proxy_for_cloud_metadata.clone());
     consumer.consume_use_v2_api_series(config.use_v2_api.series.clone());

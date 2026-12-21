@@ -1,0 +1,12 @@
+seed: [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131]
+target: "{{ self.connections.adp_apm_off.url }}/v1/metrics"
+# Millstone cannot tell that a static payload is OTLP, and the Agent answers 415 to an OTLP/HTTP body that is not
+# labeled as protobuf.
+content_type: "application/x-protobuf"
+volume: 1
+corpus:
+  size: 1
+  payload:
+    # ExportMetricsServiceRequest with three gauges, built by bin/correctness/otlp-fixtures.
+    # Regenerate it with `make generate-correctness-fixtures` rather than editing it here.
+    static_base64: "CpkCCj8KPQoMc2VydmljZS5uYW1lEi0KK290bHAtcm91dGluZy1lbmRwb2ludHMtbXJmLWFkcC1hcG0tb2ZmLWh0dHAS1QESRQotb3RscC5yb3V0aW5nLmVuZHBvaW50cy1tcmYtYWRwLWFwbS1vZmYuaHR0cC5hKhQKEhkAACo2/pyXFyEAAAAAAADwPxJFCi1vdGxwLnJvdXRpbmcuZW5kcG9pbnRzLW1yZi1hZHAtYXBtLW9mZi5odHRwLmIqFAoSGQAAKjb+nJcXIQAAAAAAAABAEkUKLW90bHAucm91dGluZy5lbmRwb2ludHMtbXJmLWFkcC1hcG0tb2ZmLmh0dHAuYyoUChIZAAAqNv6clxchAAAAAAAACEA="

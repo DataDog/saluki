@@ -66,15 +66,6 @@ procedure:
       status: 200
       headers: {content-type: application/x-protobuf, content-encoding: null}
       body: {base64: CgA=}
-    known:
-      gap: gap/otlp-http-response-format
-      issue: 3482
-      reason: >-
-        ADP answers a success with the plain text `OK`. The OTLP specification asks for a serialized response message in
-        the content type of the request, which is what the Agent sends.
-      expect:
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: OK}
     timeout: 10s
   - step: http_request
     on: agent
@@ -102,15 +93,6 @@ procedure:
       status: 200
       headers: {content-type: application/x-protobuf}
       body: {base64: CgA=}
-    known:
-      gap: gap/otlp-http-response-format
-      issue: 3482
-      reason: >-
-        ADP answers a success with the plain text `OK`. The OTLP specification asks for a serialized response message in
-        the content type of the request, which is what the Agent sends.
-      expect:
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: OK}
     timeout: 10s
   - step: http_request
     on: agent
@@ -138,15 +120,6 @@ procedure:
       status: 200
       headers: {content-type: application/x-protobuf}
       body: {base64: CgA=}
-    known:
-      gap: gap/otlp-http-response-format
-      issue: 3482
-      reason: >-
-        ADP answers a success with the plain text `OK`. The OTLP specification asks for a serialized response message in
-        the content type of the request, which is what the Agent sends.
-      expect:
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: OK}
     timeout: 10s
   - step: http_request
     on: agent
@@ -174,16 +147,6 @@ procedure:
       status: 200
       headers: {content-type: application/json}
       body: {text: '{"partialSuccess":{}}'}
-    known:
-      gap: gap/otlp-http-content-type
-      issue: 3480
-      reason: >-
-        ADP ignores the content type and decodes every body as protobuf, so it fails a JSON body with status 400. The
-        Agent decodes the JSON.
-      expect:
-        status: 400
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: Invalid request}
     timeout: 10s
   - step: http_request
     on: agent
@@ -211,16 +174,6 @@ procedure:
       status: 200
       headers: {content-type: application/json}
       body: {text: '{"partialSuccess":{}}'}
-    known:
-      gap: gap/otlp-http-content-type
-      issue: 3480
-      reason: >-
-        ADP ignores the content type and decodes every body as protobuf, so it fails a JSON body with status 400. The
-        Agent decodes the JSON.
-      expect:
-        status: 400
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: Invalid request}
     timeout: 10s
   - step: http_request
     on: agent
@@ -248,15 +201,6 @@ procedure:
       status: 400
       headers: {content-type: application/x-protobuf}
       body_contains: {text: "invalid TraceID length"}
-    known:
-      gap: gap/otlp-http-response-format
-      issue: 3482
-      reason: >-
-        ADP answers a request that it refuses with the plain text `Invalid request`. The OTLP specification asks for a
-        `google.rpc.Status` message in the content type of the request.
-      expect:
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: Invalid request}
     timeout: 10s
   - step: http_request
     on: agent
@@ -284,15 +228,6 @@ procedure:
       status: 400
       headers: {content-type: application/x-protobuf}
       body_contains: {text: "invalid SpanID length"}
-    known:
-      gap: gap/otlp-http-response-format
-      issue: 3482
-      reason: >-
-        ADP answers a request that it refuses with the plain text `Invalid request`. The OTLP specification asks for a
-        `google.rpc.Status` message in the content type of the request.
-      expect:
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: Invalid request}
     timeout: 10s
   - step: http_request
     on: agent
@@ -320,15 +255,6 @@ procedure:
       status: 400
       headers: {content-type: application/x-protobuf}
       body_contains: {text: "invalid SpanID length"}
-    known:
-      gap: gap/otlp-http-response-format
-      issue: 3482
-      reason: >-
-        ADP answers a request that it refuses with the plain text `Invalid request`. The OTLP specification asks for a
-        `google.rpc.Status` message in the content type of the request.
-      expect:
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: Invalid request}
     timeout: 10s
   - step: http_request
     on: agent
@@ -357,16 +283,6 @@ procedure:
       status: 200
       headers: {content-type: application/x-protobuf}
       body: {base64: CgA=}
-    known:
-      gap: gap/otlp-http-content-encoding
-      issue: 3481
-      reason: >-
-        ADP ignores `Content-Encoding` and decodes the compressed body as protobuf, so it fails with status 400. The
-        Agent decompresses the body.
-      expect:
-        status: 400
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: Invalid request}
     timeout: 10s
   - step: http_request
     on: agent
@@ -377,6 +293,87 @@ procedure:
       headers: {Content-Type: application/x-protobuf}
       body: {file: bodies/metrics_gzip.pb}
       content_encoding: gzip
+    expect:
+      status: 200
+      headers: {content-type: application/x-protobuf}
+      body: {base64: CgA=}
+    timeout: 10s
+  # metrics-zstd: A protobuf metrics request with a zstd body and the matching `Content-Encoding`.
+  - step: http_request
+    on: adp
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/x-protobuf, Content-Encoding: zstd}
+      body: {file: bodies/metrics_zstd.pb.zst}
+    expect:
+      status: 200
+      headers: {content-type: application/x-protobuf}
+      body: {base64: CgA=}
+    timeout: 10s
+  - step: http_request
+    on: agent
+    endpoint: agent_otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/x-protobuf, Content-Encoding: zstd}
+      body: {file: bodies/metrics_zstd.pb.zst}
+    expect:
+      status: 200
+      headers: {content-type: application/x-protobuf}
+      body: {base64: CgA=}
+    timeout: 10s
+  # metrics-snappy: A protobuf metrics request with a body in the snappy block format and the matching `Content-Encoding`.
+  - step: http_request
+    on: adp
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/x-protobuf, Content-Encoding: snappy}
+      body: {file: bodies/metrics_snappy.pb.sz}
+    expect:
+      status: 200
+      headers: {content-type: application/x-protobuf}
+      body: {base64: CgA=}
+    timeout: 10s
+  - step: http_request
+    on: agent
+    endpoint: agent_otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/x-protobuf, Content-Encoding: snappy}
+      body: {file: bodies/metrics_snappy.pb.sz}
+    expect:
+      status: 200
+      headers: {content-type: application/x-protobuf}
+      body: {base64: CgA=}
+    timeout: 10s
+  # metrics-lz4: A protobuf metrics request with a body in the LZ4 frame format and the matching `Content-Encoding`.
+  - step: http_request
+    on: adp
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/x-protobuf, Content-Encoding: lz4}
+      body: {file: bodies/metrics_lz4.pb.lz4}
+    expect:
+      status: 200
+      headers: {content-type: application/x-protobuf}
+      body: {base64: CgA=}
+    timeout: 10s
+  - step: http_request
+    on: agent
+    endpoint: agent_otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/x-protobuf, Content-Encoding: lz4}
+      body: {file: bodies/metrics_lz4.pb.lz4}
     expect:
       status: 200
       headers: {content-type: application/x-protobuf}
@@ -395,16 +392,6 @@ procedure:
       status: 400
       headers: {content-type: application/x-protobuf}
       body_contains: {text: "unsupported Content-Encoding: br"}
-    known:
-      gap: gap/otlp-http-content-encoding
-      issue: 3481
-      reason: >-
-        ADP ignores `Content-Encoding`, so it accepts the body. The Agent refuses an encoding that it does not know,
-        with status 400.
-      expect:
-        status: 200
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: OK}
     timeout: 10s
   - step: http_request
     on: agent
@@ -432,16 +419,6 @@ procedure:
       status: 415
       headers: {content-type: text/plain}
       body: {text: "415 unsupported media type, supported: [application/json, application/x-protobuf]"}
-    known:
-      gap: gap/otlp-http-content-type
-      issue: 3480
-      reason: >-
-        ADP ignores the content type, so it accepts the body. The Agent refuses a content type that is not JSON or
-        protobuf, with status 415.
-      expect:
-        status: 200
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: OK}
     timeout: 10s
   - step: http_request
     on: agent
@@ -468,16 +445,6 @@ procedure:
       status: 415
       headers: {content-type: text/plain}
       body: {text: "415 unsupported media type, supported: [application/json, application/x-protobuf]"}
-    known:
-      gap: gap/otlp-http-content-type
-      issue: 3480
-      reason: >-
-        ADP ignores the content type, so it accepts the body. The Agent refuses a request with no content type, with
-        status 415.
-      expect:
-        status: 200
-        headers: {content-type: "text/plain; charset=utf-8"}
-        body: {text: OK}
     timeout: 10s
   - step: http_request
     on: agent
@@ -503,14 +470,6 @@ procedure:
     expect:
       status: 400
       headers: {content-type: application/x-protobuf}
-    known:
-      gap: gap/otlp-http-response-format
-      issue: 3482
-      reason: >-
-        ADP answers a body that it cannot decode with plain text. The Agent answers with a `google.rpc.Status` message,
-        as the OTLP specification says.
-      expect:
-        headers: {content-type: "text/plain; charset=utf-8"}
     timeout: 10s
   - step: http_request
     on: agent
@@ -523,6 +482,32 @@ procedure:
     expect:
       status: 400
       headers: {content-type: application/x-protobuf}
+    timeout: 10s
+  # metrics-json-garbage: A JSON metrics request whose body is not JSON. The messages of the two receivers differ by
+  # design, so the bodies are not compared.
+  - step: http_request
+    on: adp
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/json}
+      body: {text: garbage}
+    expect:
+      status: 400
+      headers: {content-type: application/json}
+    timeout: 10s
+  - step: http_request
+    on: agent
+    endpoint: agent_otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/json}
+      body: {text: garbage}
+    expect:
+      status: 400
+      headers: {content-type: application/json}
     timeout: 10s
   # metrics-get: A GET to the metrics path. The bodies of the two receivers differ, and that is not a gap.
   - step: http_request
@@ -593,10 +578,9 @@ procedure:
   # The metric of each metrics body has the name of the body, so each step selects one request. The exact totals show
   # that no other request delivered. Both receivers refuse the three traces requests with an identifier of the wrong
   # length, and each holds a valid trace with the service of the case. The exact count of spans of that service shows
-  # that no span of those requests reached an intake. The counts follow from the known differences of ADP: when one
-  # goes stale, its count changes first.
+  # that no span of those requests reached an intake.
   - parallel:
-      # The Agent delivers the four metrics requests that it accepts, and both traces requests.
+      # The Agent delivers the seven metrics requests that it accepts, and both traces requests.
       - step: intake_from
         on: intake-agent
         telemetry: metrics
@@ -628,9 +612,30 @@ procedure:
       - step: intake_from
         on: intake-agent
         telemetry: metrics
+        select: {name_prefix: "otlp.rcv.http.metrics_zstd."}
+        sender: agent
+        count: 1
+        timeout: 2m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlp.rcv.http.metrics_snappy."}
+        sender: agent
+        count: 1
+        timeout: 2m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlp.rcv.http.metrics_lz4."}
+        sender: agent
+        count: 1
+        timeout: 2m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
         select: {name_prefix: "otlp.rcv.http."}
         sender: agent
-        count: 4
+        count: 7
         timeout: 2m
       - step: intake_from
         on: intake-agent
@@ -639,8 +644,7 @@ procedure:
         sender: trace-agent
         count: 2
         timeout: 2m
-      # ADP delivers the five metrics requests that it accepts, and the protobuf traces request. It decodes a JSON body
-      # as protobuf, and fails it.
+      # ADP delivers the same requests.
       - step: intake_from
         on: intake-adp
         telemetry: metrics
@@ -658,21 +662,35 @@ procedure:
       - step: intake_from
         on: intake-adp
         telemetry: metrics
-        select: {name_prefix: "otlp.rcv.http.metrics_br."}
+        select: {name_prefix: "otlp.rcv.http.metrics_json."}
         sender: adp
         count: 1
         timeout: 2m
       - step: intake_from
         on: intake-adp
         telemetry: metrics
-        select: {name_prefix: "otlp.rcv.http.metrics_text_plain."}
+        select: {name_prefix: "otlp.rcv.http.metrics_gzip."}
         sender: adp
         count: 1
         timeout: 2m
       - step: intake_from
         on: intake-adp
         telemetry: metrics
-        select: {name_prefix: "otlp.rcv.http.metrics_no_content_type."}
+        select: {name_prefix: "otlp.rcv.http.metrics_zstd."}
+        sender: adp
+        count: 1
+        timeout: 2m
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlp.rcv.http.metrics_snappy."}
+        sender: adp
+        count: 1
+        timeout: 2m
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlp.rcv.http.metrics_lz4."}
         sender: adp
         count: 1
         timeout: 2m
@@ -681,14 +699,14 @@ procedure:
         telemetry: metrics
         select: {name_prefix: "otlp.rcv.http."}
         sender: adp
-        count: 5
+        count: 7
         timeout: 2m
       - step: intake_from
         on: intake-adp
         telemetry: spans
         select: {service: otlp-rcv-http}
         sender: adp
-        count: 1
+        count: 2
         timeout: 2m
   - parallel:
       - {step: process_stable_for, on: adp, duration: 10s}

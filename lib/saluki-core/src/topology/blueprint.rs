@@ -1095,7 +1095,7 @@ impl Supervisable for TopologyBlueprint {
         Ok(Box::pin(async move {
             pin!(shutdown);
 
-            // If a readiness signal was provided, wait for it before building the components, but remain responsive to
+            // If a readiness signal was provided, wait for it before spawning the components, but remain responsive to
             // shutdown so we exit promptly if asked to stop before we've started.
             if let Some(environment_ready) = environment_ready {
                 select! {
@@ -1183,7 +1183,7 @@ mod tests {
         },
     };
 
-    /// A dynamic child worker for exercising [`SourceContext::spawn_handle`].
+    /// A dynamic child worker for exercising ambient spawning with [`runtime::supervisable`].
     ///
     /// Records that it started, then runs until its supervisor shuts it down.
     struct CountingChild {
@@ -1371,7 +1371,7 @@ mod tests {
     /// Builds a connected `source` -> `destination` blueprint of long-running components.
     ///
     /// The source runs until shutdown; the destination drains until its upstream closes. If `spawned_child` is
-    /// provided, the source spawns a dynamic child through its spawn handle that records when it starts.
+    /// provided, the source spawns a dynamic child on its ambient supervisor that records when it starts.
     ///
     /// Returns the blueprint together with the source's "started" counter, so a test can wait for the source to
     /// actually be running (readiness polling) rather than sleeping for a fixed duration.
@@ -1826,7 +1826,7 @@ mod tests {
 
     #[tokio::test]
     async fn component_can_spawn_dynamic_child_via_spawn_handle() {
-        // The source spawns a dynamic child through its context's spawn handle. The child records that it started and
+        // The source spawns a dynamic child on its ambient supervisor. The child records that it started and
         // then runs until torn down. We verify the child actually ran, then shut the topology down cleanly. The dynamic
         // child still runs at that time, and the clean shutdown stops it together with its component. Otherwise, the
         // drain does not complete, and the test times out.

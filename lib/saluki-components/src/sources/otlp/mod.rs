@@ -9,7 +9,7 @@ use otlp_protos::opentelemetry::proto::collector::metrics::v1::ExportMetricsServ
 use otlp_protos::opentelemetry::proto::collector::trace::v1::ExportTraceServiceRequest;
 use otlp_protos::opentelemetry::proto::logs::v1::ResourceLogs as OtlpResourceLogs;
 use otlp_protos::opentelemetry::proto::trace::v1::ResourceSpans as OtlpResourceSpans;
-use prost::Message;
+use prost::{DecodeError, Message};
 use saluki_common::collections::FastHashSet;
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
@@ -26,10 +26,10 @@ use saluki_core::{
     topology::{interconnect::BufferedDispatcher, EventsBuffer, OutputDefinition},
 };
 use saluki_env::WorkloadProvider;
-use saluki_error::ErrorContext as _;
 use saluki_error::{generic_error, GenericError};
 use saluki_io::net::{server::http::Http2Config, ListenAddress};
 use saluki_metrics::MetricsBuilder;
+use serde::de::DeserializeOwned;
 use stringtheory::MetaString;
 use tokio::pin;
 use tokio::select;
@@ -40,9 +40,11 @@ use tracing::{debug, error};
 use crate::common::otlp::{
     bad_request::BadRequestError,
     build_metrics,
+    encoding::Encoding,
     proxy::{OtlpProxy, OtlpProxyDestinations},
     receiver::OtlpReceiver,
     traces::{translator::OtlpTracesSettings, validate::validate_trace_ids},
+    unavailable::UnavailableError,
     CorsConfiguration, Metrics, OtlpHandler, OtlpRoute, OtlpRoutes, OtlpServerConfiguration, OtlpTlsConfiguration,
 };
 
@@ -68,7 +70,8 @@ use crate::common::otlp::traces::translator::OtlpTracesTranslator;
 
 /// Parses `otlp_config.metrics.tags` into a set of tags added to every emitted metric.
 ///
-/// The value is a comma-separated list. An empty configuration yields no tags.
+/// The value is a comma-separated list. An empty configuration yields no tags. The function trims each token and drops
+/// empty tokens.
 fn parse_configured_metric_tags(raw: &str) -> SharedTagSet {
     let mut tags = TagSet::default();
     for tag in raw.split(',') {
@@ -400,7 +403,11 @@ impl Source for Otlp {
 enum OtlpSignal {
     Metrics(ExportMetricsServiceRequest),
     Logs(OtlpResourceLogs),
-    Traces(OtlpResourceSpans),
+    Traces {
+        resource_spans: OtlpResourceSpans,
+        /// Whether the request carried a true `Datadog-Client-Computed-Stats` header.
+        client_computed_stats: bool,
+    },
 }
 
 /// Handler that decodes OTLP bytes and sends resources to the converter.
@@ -419,21 +426,44 @@ impl SourceHandler {
         }
     }
 
-    /// Decodes an export request of any signal.
+    /// Decodes an export request of any signal from a body in `encoding`.
     ///
-    /// A body that is not valid protobuf counts as a bad request, so that the servers answer the client with an error
-    /// that says so.
-    fn decode_request<M: Message + Default>(&self, body: Bytes) -> Result<M, BadRequestError> {
-        M::decode(body)
-            .map_err(|source| BadRequestError::Decode { source })
-            .inspect_err(|_| self.metrics.errors_bad_request().increment(1))
+    /// A body that does not decode counts as a bad request, so that the servers answer the client with an error that
+    /// says so.
+    fn decode_request<M: Message + Default + DeserializeOwned>(
+        &self, body: Bytes, encoding: Encoding,
+    ) -> Result<M, BadRequestError> {
+        self.decode_with(body, encoding, M::decode)
+    }
+
+    /// Decodes a logs export request from a body in `encoding`, and replaces invalid UTF-8 in its protobuf strings
+    /// with U+FFFD.
+    ///
+    /// The OTLP specification asks decoders to replace invalid UTF-8, and replacing it keeps the other records of the
+    /// request. The gRPC server decodes logs requests the same way, in `otlp_protos`. A JSON body must be valid UTF-8,
+    /// so it decodes as the other signals do.
+    fn decode_logs(&self, body: Bytes, encoding: Encoding) -> Result<ExportLogsServiceRequest, BadRequestError> {
+        self.decode_with(body, encoding, otlp_protos::decode_utf8_lossy)
+    }
+
+    /// Decodes an export request from a body in `encoding`, with `decode_protobuf` for a protobuf body.
+    fn decode_with<M: Default + DeserializeOwned>(
+        &self, body: Bytes, encoding: Encoding, decode_protobuf: impl FnOnce(Bytes) -> Result<M, DecodeError>,
+    ) -> Result<M, BadRequestError> {
+        let request = match encoding {
+            Encoding::Protobuf => decode_protobuf(body).map_err(|source| BadRequestError::Decode { source }),
+            Encoding::Json => {
+                otlp_protos::serde::from_json_slice(&body).map_err(|source| BadRequestError::DecodeJson { source })
+            }
+        };
+        request.inspect_err(|_| self.metrics.errors_bad_request().increment(1))
     }
 
     /// Decodes a traces export request, and rejects it if an identifier in it is malformed.
     ///
     /// A rejection counts as a bad request too.
-    fn decode_traces(&self, body: Bytes) -> Result<ExportTraceServiceRequest, BadRequestError> {
-        let request = self.decode_request::<ExportTraceServiceRequest>(body)?;
+    fn decode_traces(&self, body: Bytes, encoding: Encoding) -> Result<ExportTraceServiceRequest, BadRequestError> {
+        let request = self.decode_request::<ExportTraceServiceRequest>(body, encoding)?;
         validate_trace_ids(&request)
             .inspect_err(|_| self.metrics.errors_bad_request().increment(1))
             .map(|()| request)
@@ -442,42 +472,47 @@ impl SourceHandler {
 
 #[async_trait]
 impl OtlpHandler for SourceHandler {
-    async fn handle_metrics(&self, body: Bytes) -> Result<(), GenericError> {
-        let request = self.decode_request::<ExportMetricsServiceRequest>(body)?;
+    async fn handle_metrics(&self, body: Bytes, encoding: Encoding) -> Result<(), GenericError> {
+        let request = self.decode_request::<ExportMetricsServiceRequest>(body, encoding)?;
         self.debug_output.log_metrics(&request);
 
         // Send the entire request as a single channel message so the converter processes it
         // atomically. This preserves the request boundary for usage beacon emission without
         // needing control markers or shared state across concurrent requests.
-        self.tx.send(OtlpSignal::Metrics(request)).await.map_err(|e| {
+        self.tx.send(OtlpSignal::Metrics(request)).await.map_err(|_| {
             self.metrics.metrics_errors_channel().increment(1);
-            generic_error!("Failed to send metrics request to converter: channel is closed: {}", e)
+            UnavailableError::ConverterClosed
         })?;
         Ok(())
     }
 
-    async fn handle_logs(&self, body: Bytes) -> Result<(), GenericError> {
-        let request = self.decode_request::<ExportLogsServiceRequest>(body)?;
+    async fn handle_logs(&self, body: Bytes, encoding: Encoding) -> Result<(), GenericError> {
+        let request = self.decode_logs(body, encoding)?;
         self.debug_output.log_logs(&request);
 
         for resource_logs in request.resource_logs {
             self.tx
                 .send(OtlpSignal::Logs(resource_logs))
                 .await
-                .error_context("Failed to send resource logs to converter: channel is closed.")?;
+                .map_err(|_| UnavailableError::ConverterClosed)?;
         }
         Ok(())
     }
 
-    async fn handle_traces(&self, body: Bytes) -> Result<(), GenericError> {
-        let request = self.decode_traces(body)?;
+    async fn handle_traces(
+        &self, body: Bytes, encoding: Encoding, client_computed_stats: bool,
+    ) -> Result<(), GenericError> {
+        let request = self.decode_traces(body, encoding)?;
         self.debug_output.log_traces(&request);
 
         for resource_spans in request.resource_spans {
             self.tx
-                .send(OtlpSignal::Traces(resource_spans))
+                .send(OtlpSignal::Traces {
+                    resource_spans,
+                    client_computed_stats,
+                })
                 .await
-                .error_context("Failed to send resource spans to converter: channel is closed.")?;
+                .map_err(|_| UnavailableError::ConverterClosed)?;
         }
         Ok(())
     }
@@ -568,11 +603,11 @@ async fn run_converter(
                             }
                         }
                     }
-                    OtlpSignal::Traces(resource_spans) => {
+                    OtlpSignal::Traces { resource_spans, client_computed_stats } => {
                         let traces_translator = traces_translator
                             .as_mut()
                             .expect("traces translator should exist for internal traces");
-                        for trace_event in traces_translator.translate_spans(resource_spans, &metrics) {
+                        for trace_event in traces_translator.translate_spans(resource_spans, &metrics, client_computed_stats) {
                             let dispatcher = traces_dispatcher.get_or_insert_with(|| {
                                 source_context
                                     .dispatcher()
@@ -636,6 +671,7 @@ mod tests {
     use datadog_agent_apm::semantics::test_util::TestRegistryPublisher;
     use datadog_agent_apm::semantics::SemanticRegistryProvider;
     use otlp_protos::opentelemetry::proto::collector::logs::v1::logs_service_client::LogsServiceClient;
+    use otlp_protos::opentelemetry::proto::collector::trace::v1::trace_service_client::TraceServiceClient;
     use otlp_protos::opentelemetry::proto::collector::trace::v1::ExportTraceServiceRequest;
     use otlp_protos::opentelemetry::proto::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
     use otlp_protos::opentelemetry::proto::trace::v1::{
@@ -649,6 +685,7 @@ mod tests {
     use saluki_core::data_model::origin::OriginTagCardinality;
     use saluki_core::runtime::state::{DataspaceUpdate, IdentifierFilter};
     use saluki_core::runtime::NodeSnapshot;
+    use saluki_io::net::client::http::HttpProtocol;
     use saluki_io::net::BoundListenAddress;
     use saluki_metrics::test::TestRecorder;
     use stringtheory::MetaString;
@@ -660,13 +697,16 @@ mod tests {
     };
     use crate::common::datadog::test_util::init_crypto_provider;
     use crate::common::otlp::bad_request::BadRequestError;
+    use crate::common::otlp::encoding::Encoding;
     use crate::common::otlp::infra_attributes::ContainerTagPromotion;
     use crate::common::otlp::origin::OtlpOriginTagResolver;
     use crate::common::otlp::proxy::OtlpProxyDestinations;
     use crate::common::otlp::receiver::receiver;
+    use crate::common::otlp::test_util::TestClient;
     use crate::common::otlp::traces::translator::{
         custom_status_code_registry, traces_settings, translate_custom_status_code,
     };
+    use crate::common::otlp::unavailable::UnavailableError;
     use crate::common::otlp::{build_metrics, Metrics, OtlpHandler, OtlpRoute, OtlpRoutes};
     use crate::common::proxy::Destination;
 
@@ -846,7 +886,7 @@ mod tests {
 
         // The resource carries no host, so the span falls back to the default hostname.
         let hostnames: Vec<String> = translator
-            .translate_spans(resource_spans, &Metrics::for_tests())
+            .translate_spans(resource_spans, &Metrics::for_tests(), false)
             .filter_map(Event::try_into_trace)
             .map(|trace| trace.payload.hostname.to_string())
             .collect();
@@ -1084,7 +1124,7 @@ mod tests {
 
         // Invalid protobuf bytes cause decode to fail.
         let error = handler
-            .handle_metrics(bytes::Bytes::from_static(b"not protobuf"))
+            .handle_metrics(bytes::Bytes::from_static(b"not protobuf"), Encoding::Protobuf)
             .await
             .expect_err("the body should be rejected");
         assert!(matches!(
@@ -1109,8 +1149,14 @@ mod tests {
         // A valid (empty) request that decodes fine but can't be sent because the channel is closed.
         let request = otlp_protos::opentelemetry::proto::collector::metrics::v1::ExportMetricsServiceRequest::default();
         let body = bytes::Bytes::from(request.encode_to_vec());
-        let result = handler.handle_metrics(body).await;
-        assert!(result.is_err());
+        let error = handler
+            .handle_metrics(body, Encoding::Protobuf)
+            .await
+            .expect_err("the send should fail");
+        assert!(matches!(
+            error.downcast_ref::<UnavailableError>(),
+            Some(UnavailableError::ConverterClosed)
+        ));
 
         let tags: &[(&str, &str)] = &[
             ("component_id", "otlp_test"),
@@ -1237,7 +1283,7 @@ mod tests {
             let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
 
             let error = handler
-                .handle_traces(traces_body(span))
+                .handle_traces(traces_body(span), Encoding::Protobuf, false)
                 .await
                 .expect_err(&format!("{name} should be rejected"));
 
@@ -1256,7 +1302,7 @@ mod tests {
         let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
 
         let error = handler
-            .handle_logs(bytes::Bytes::from_static(b"not protobuf"))
+            .handle_logs(bytes::Bytes::from_static(b"not protobuf"), Encoding::Protobuf)
             .await
             .expect_err("the body should be rejected");
 
@@ -1269,6 +1315,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn source_handler_replaces_invalid_utf8_in_logs() {
+        use otlp_protos::opentelemetry::proto::{
+            collector::logs::v1::ExportLogsServiceRequest,
+            common::v1::{any_value, AnyValue},
+            logs::v1::{LogRecord, ResourceLogs, ScopeLogs},
+        };
+
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(1);
+        let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
+
+        // One record holds a placeholder, which becomes invalid UTF-8 of the same length, and its sibling is valid.
+        let record = |body: &str| LogRecord {
+            body: Some(AnyValue {
+                value: Some(any_value::Value::StringValue(body.to_string())),
+            }),
+            ..Default::default()
+        };
+        let request = ExportLogsServiceRequest {
+            resource_logs: vec![ResourceLogs {
+                scope_logs: vec![ScopeLogs {
+                    log_records: vec![record("bad XY"), record("good")],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        };
+        let mut body = request.encode_to_vec();
+        let at = body
+            .windows(2)
+            .position(|window| window == b"XY")
+            .expect("placeholder should be encoded");
+        body[at..at + 2].copy_from_slice(b"\xe0\xa0");
+
+        handler
+            .handle_logs(bytes::Bytes::from(body), Encoding::Protobuf)
+            .await
+            .expect("the body should be accepted");
+
+        let Ok(super::OtlpSignal::Logs(resource_logs)) = rx.try_recv() else {
+            panic!("the resource logs should reach the converter");
+        };
+        let bodies: Vec<_> = resource_logs.scope_logs[0]
+            .log_records
+            .iter()
+            .map(|record| record.body.as_ref().and_then(|body| body.value.clone()))
+            .collect();
+        assert_eq!(
+            bodies,
+            [
+                Some(any_value::Value::StringValue("bad \u{fffd}".to_string())),
+                Some(any_value::Value::StringValue("good".to_string())),
+            ]
+        );
+        assert_eq!(bad_request_counter(&recorder), Some(0));
+    }
+
+    #[tokio::test]
     async fn source_handler_rejects_a_traces_body_that_is_not_protobuf() {
         let recorder = TestRecorder::default();
         let _recorder_guard = metrics::set_default_local_recorder(&recorder);
@@ -1277,7 +1383,7 @@ mod tests {
         let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
 
         let error = handler
-            .handle_traces(bytes::Bytes::from_static(b"not protobuf"))
+            .handle_traces(bytes::Bytes::from_static(b"not protobuf"), Encoding::Protobuf, false)
             .await
             .expect_err("the body should be rejected");
 
@@ -1286,6 +1392,96 @@ mod tests {
             Some(BadRequestError::Decode { .. })
         ));
         assert_eq!(bad_request_counter(&recorder), Some(1));
+    }
+
+    #[tokio::test]
+    async fn source_handler_decodes_a_json_request_of_each_signal() {
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(3);
+        let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
+
+        let metrics_body = r#"{"resourceMetrics":[{"scopeMetrics":[{"metrics":[{"name":"m","gauge":{"dataPoints":[{"asDouble":1}]}}]}]}]}"#;
+        handler
+            .handle_metrics(bytes::Bytes::from_static(metrics_body.as_bytes()), Encoding::Json)
+            .await
+            .expect("the metrics request should be accepted");
+        let Ok(super::OtlpSignal::Metrics(request)) = rx.try_recv() else {
+            panic!("the metrics request should reach the converter");
+        };
+        assert_eq!(request.resource_metrics[0].scope_metrics[0].metrics[0].name, "m");
+
+        let logs_body = r#"{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"body":{"stringValue":"hello"}}]}]}]}"#;
+        handler
+            .handle_logs(bytes::Bytes::from_static(logs_body.as_bytes()), Encoding::Json)
+            .await
+            .expect("the logs request should be accepted");
+        let Ok(super::OtlpSignal::Logs(resource_logs)) = rx.try_recv() else {
+            panic!("the logs request should reach the converter");
+        };
+        assert_eq!(resource_logs.scope_logs[0].log_records.len(), 1);
+
+        let traces_body = r#"{"resourceSpans":[{"scopeSpans":[{"spans":[{"traceId":"01010101010101010101010101010101","spanId":"0101010101010101","name":"op"}]}]}]}"#;
+        handler
+            .handle_traces(bytes::Bytes::from_static(traces_body.as_bytes()), Encoding::Json, true)
+            .await
+            .expect("the traces request should be accepted");
+        let Ok(super::OtlpSignal::Traces {
+            resource_spans,
+            client_computed_stats,
+        }) = rx.try_recv()
+        else {
+            panic!("the traces request should reach the converter");
+        };
+        assert!(client_computed_stats);
+        assert_eq!(
+            resource_spans.scope_spans[0].spans[0],
+            Span {
+                trace_id: vec![1; 16],
+                span_id: vec![1; 8],
+                name: "op".to_string(),
+                ..Default::default()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn source_handler_rejects_a_body_that_is_not_json() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(1);
+        let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
+
+        // A protobuf body is not JSON.
+        let protobuf = traces_body(valid_span());
+        let errors = [
+            handler
+                .handle_metrics(bytes::Bytes::from_static(b"not json"), Encoding::Json)
+                .await,
+            handler
+                .handle_logs(bytes::Bytes::from_static(b"{"), Encoding::Json)
+                .await,
+            handler.handle_traces(protobuf, Encoding::Json, false).await,
+        ];
+
+        for error in errors {
+            let error = error.expect_err("the body should be rejected");
+            assert!(
+                matches!(
+                    error.downcast_ref::<BadRequestError>(),
+                    Some(BadRequestError::DecodeJson { .. })
+                ),
+                "{error:#}"
+            );
+            assert!(
+                error
+                    .to_string()
+                    .starts_with("The request body is not valid OTLP JSON: "),
+                "{error:#}"
+            );
+        }
+        assert!(rx.try_recv().is_err(), "nothing should reach the converter");
+        assert_eq!(bad_request_counter(&recorder), Some(3));
     }
 
     #[tokio::test]
@@ -1298,10 +1494,10 @@ mod tests {
 
         for span in [valid_span(), Span::default()] {
             handler
-                .handle_traces(traces_body(span))
+                .handle_traces(traces_body(span), Encoding::Protobuf, false)
                 .await
                 .expect("the request should be accepted");
-            assert!(matches!(rx.try_recv(), Ok(super::OtlpSignal::Traces(_))));
+            assert!(matches!(rx.try_recv(), Ok(super::OtlpSignal::Traces { .. })));
         }
         assert_eq!(bad_request_counter(&recorder), Some(0));
     }
@@ -1471,6 +1667,127 @@ mod tests {
             assert_eq!(log.message(), r#"{"message":"","status":""}"#);
             assert!(log.additional_properties().is_empty());
         }
+    }
+
+    /// Header values and whether each marks the stats as computed. `None` leaves the header out of the request.
+    const CLIENT_COMPUTED_STATS_HEADERS: [(Option<&str>, bool); 6] = [
+        (Some("true"), true),
+        (Some("1"), true),
+        (Some("yes"), true),
+        (Some(""), false),
+        (Some("false"), false),
+        (None, false),
+    ];
+
+    /// Sends one traces request per value of `headers` to a running source, over gRPC or HTTP, and returns the
+    /// `client_computed_stats` flag of each emitted trace, in order.
+    async fn client_computed_stats_of_requests(grpc: bool, headers: &[Option<&str>]) -> Vec<bool> {
+        let mut config = source_configuration();
+        if grpc {
+            config.receiver.grpc.endpoint = "127.0.0.1:0".to_string();
+            config.receiver.grpc.max_recv_msg_size_mib = 4;
+            // The configuration translator resolves a zero keepalive to these defaults.
+            config.receiver.grpc.keepalive.time = Duration::from_secs(2 * 60 * 60);
+            config.receiver.grpc.keepalive.timeout = Duration::from_secs(20);
+        } else {
+            config.receiver.http.endpoint = "127.0.0.1:0".to_string();
+        }
+        let (mut control, mut outputs) = TestComponentDriver::source(config).await.expect("source should build");
+        let mut traces = outputs.take_named_output("traces");
+
+        let server = if grpc {
+            "http-server-otlp-grpc"
+        } else {
+            "http-server-otlp-http"
+        };
+        let mut bound = control
+            .supervisor()
+            .dataspace()
+            .subscribe::<BoundListenAddress>(IdentifierFilter::exact(server));
+        let address = match bound.recv().await {
+            Some(DataspaceUpdate::Asserted(_, BoundListenAddress::Tcp(address))) => address,
+            update => panic!("expected {server} to bind, got {update:?}"),
+        };
+
+        let request = ExportTraceServiceRequest::decode(traces_body(Span {
+            name: "span".to_owned(),
+            end_time_unix_nano: 2,
+            ..valid_span()
+        }))
+        .expect("body should decode");
+        if grpc {
+            let channel = tonic::transport::Endpoint::from_shared(format!("http://{address}"))
+                .expect("endpoint should parse")
+                .connect()
+                .await
+                .expect("should connect to the gRPC server");
+            let mut client = TraceServiceClient::new(channel);
+            for header in headers {
+                let mut request = tonic::Request::new(request.clone());
+                if let Some(value) = header {
+                    request.metadata_mut().insert(
+                        "datadog-client-computed-stats",
+                        value.parse().expect("metadata value should parse"),
+                    );
+                }
+                client.export(request).await.expect("export should succeed");
+            }
+        } else {
+            let mut client = TestClient::new(HttpProtocol::Http1);
+            for header in headers {
+                let mut request_headers = vec![("content-type", "application/x-protobuf")];
+                if let Some(value) = header {
+                    request_headers.push(("datadog-client-computed-stats", value));
+                }
+                let response = client
+                    .send(
+                        "POST",
+                        &format!("http://{address}/v1/traces"),
+                        &request_headers,
+                        request.encode_to_vec(),
+                    )
+                    .await
+                    .expect("HTTP server should answer");
+                assert_eq!(response.status, http::StatusCode::OK);
+            }
+        }
+
+        control.signal_shutdown();
+        let (result, events) = tokio::join!(control.wait(), traces.collect_events());
+        result.expect("source should stop cleanly");
+        events
+            .into_iter()
+            .map(|event| {
+                let trace = event.try_into_trace().expect("expected a trace");
+                trace.payload.receiver().client_computed_stats
+            })
+            .collect()
+    }
+
+    /// Asserts that a source marks the stats of a trace as computed exactly for the header values that are true.
+    async fn assert_client_computed_stats_follows_the_header(grpc: bool) {
+        let headers: Vec<_> = CLIENT_COMPUTED_STATS_HEADERS
+            .iter()
+            .map(|(header, _)| *header)
+            .collect();
+        let expected: Vec<_> = CLIENT_COMPUTED_STATS_HEADERS
+            .iter()
+            .map(|(_, computed)| *computed)
+            .collect();
+
+        let flags = client_computed_stats_of_requests(grpc, &headers).await;
+
+        assert_eq!(flags, expected, "headers: {headers:?}");
+    }
+
+    #[tokio::test]
+    async fn the_client_computed_stats_header_marks_traces_computed_over_http() {
+        assert_client_computed_stats_follows_the_header(false).await;
+    }
+
+    #[tokio::test]
+    async fn the_client_computed_stats_metadata_marks_traces_computed_over_grpc() {
+        assert_client_computed_stats_follows_the_header(true).await;
     }
 
     #[tokio::test]

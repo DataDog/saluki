@@ -130,6 +130,9 @@ pub enum Payload {
     OpenTelemetryLogs(lading_payload::opentelemetry::log::Config),
 
     /// Datadog trace-agent traces (for example, v0.4 MessagePack), as sent by Datadog tracing libraries.
+    ///
+    /// The lading generator configuration is keyed by its format: `v0.1`, `v0.4`, `v0.4_json`, `v0.5`, `v0.7` or
+    /// `v1.0`.
     #[serde(rename = "datadog_traces")]
     DatadogTraces(lading_payload::trace_agent::Config),
 }
@@ -158,11 +161,18 @@ impl Payload {
                 &[("content-type", "application/x-protobuf")]
             }
             // Mimic a tracing library: the trace-agent reads the tracer's language and version from these headers.
-            Self::DatadogTraces(_) => &[
-                ("content-type", "application/msgpack"),
-                ("datadog-meta-lang", "millstone"),
-                ("datadog-meta-tracer-version", "0.1.0"),
-            ],
+            Self::DatadogTraces(config) => match config.content_type() {
+                "application/json" => &[
+                    ("content-type", "application/json"),
+                    ("datadog-meta-lang", "millstone"),
+                    ("datadog-meta-tracer-version", "0.1.0"),
+                ],
+                _ => &[
+                    ("content-type", "application/msgpack"),
+                    ("datadog-meta-lang", "millstone"),
+                    ("datadog-meta-tracer-version", "0.1.0"),
+                ],
+            },
             _ => &[("content-type", "application/octet-stream")],
         }
     }
@@ -288,6 +298,18 @@ pub struct Config {
     #[serde(default)]
     pub send_delay_us: u64,
 
+    /// Number of payloads to send over a connection before closing it.
+    ///
+    /// After the connection sends this many payloads, it closes, and the next payload opens a new connection. Millstone
+    /// writes that payload as soon as the new connection opens. Thus, the target gets data at about the time that it
+    /// accepts each connection. Use this to test how the target handles that data: for example, whether it gets the
+    /// sender's credentials with the first bytes of a Unix stream connection. This option is valid only with a raw
+    /// `unix://` target, without `http_path`.
+    ///
+    /// Defaults to unset, which sends every payload over one connection.
+    #[serde(default)]
+    pub reconnect_after_payloads: Option<NonZeroUsize>,
+
     /// Corpus blueprint.
     ///
     /// This controls how payloads are generated, including the type of payload to generate and how many payloads to
@@ -320,7 +342,8 @@ impl Config {
     /// # Errors
     ///
     /// If `http_path` is set without a `unix://` target, or doesn't start with `/`, an error is returned. The same
-    /// goes for a `content_type` that isn't a valid header value, or that is set without an HTTP target.
+    /// goes for a `content_type` that isn't a valid header value, or that is set without an HTTP target, and for
+    /// `reconnect_after_payloads` with any target other than a raw `unix://` target.
     pub fn validate(&self) -> Result<(), GenericError> {
         if let Some(http_path) = &self.http_path {
             if !matches!(self.target, TargetAddress::Unix(_)) {
@@ -332,6 +355,13 @@ impl Config {
             if !http_path.starts_with('/') {
                 return Err(generic_error!("`http_path` must start with '/', got '{}'.", http_path));
             }
+        }
+
+        if self.reconnect_after_payloads.is_some() && self.target_kind() != "unix" {
+            return Err(generic_error!(
+                "`reconnect_after_payloads` is only supported with a raw `unix://` target, not a `{}` target.",
+                self.target_kind()
+            ));
         }
 
         if let Some(content_type) = &self.content_type {
@@ -494,6 +524,41 @@ corpus:
         config.corpus.validate().unwrap();
     }
 
+    fn datadog_traces_config(generator: &str) -> Config {
+        serde_saphyr::from_str(&format!(
+            r#"
+seed: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+target: "http://baseline:8126/v0.4/traces"
+volume: 10
+corpus:
+  size: 10
+  payload:
+    datadog_traces:
+      {generator}: {{}}
+"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn parses_every_tracer_datadog_traces_format() {
+        for (generator, content_type) in [
+            ("v0.1", "application/json"),
+            ("v0.4", "application/msgpack"),
+            ("v0.4_json", "application/json"),
+            ("v0.5", "application/msgpack"),
+            ("v0.7", "application/msgpack"),
+        ] {
+            let config = datadog_traces_config(generator);
+            config.corpus.validate().unwrap();
+            assert_eq!(
+                config.corpus.payload.http_headers()[0],
+                ("content-type", content_type),
+                "{generator}"
+            );
+        }
+    }
+
     fn config_with_target(target: &str, http_path: Option<&str>) -> Config {
         config_with_target_and_content_type(target, http_path, None)
     }
@@ -617,6 +682,30 @@ corpus:
             assert!(
                 config.validate().is_err(),
                 "`content_type` should be rejected for '{target}'"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_reconnect_after_payloads_with_a_raw_unix_target() {
+        let mut config = config_with_target("unix:///tmp/metrics.sock", None);
+        config.reconnect_after_payloads = NonZeroUsize::new(1);
+
+        config.validate().unwrap();
+    }
+
+    #[test]
+    fn rejects_reconnect_after_payloads_without_a_raw_unix_target() {
+        for (target, http_path) in [
+            ("tcp://baseline:8126", None),
+            ("unixgram:///tmp/dsd.sock", None),
+            ("unix:///tmp/apm.socket", Some("/v0.4/traces")),
+        ] {
+            let mut config = config_with_target(target, http_path);
+            config.reconnect_after_payloads = NonZeroUsize::new(1);
+            assert!(
+                config.validate().is_err(),
+                "`reconnect_after_payloads` should be rejected for '{target}' with `http_path` {http_path:?}"
             );
         }
     }

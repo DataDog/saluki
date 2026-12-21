@@ -58,6 +58,12 @@ pub(crate) const CRI_SOCKET: &str = "cri_socket";
 /// metadata that the Agent asks the API server for.
 pub(crate) const KUBELET: &str = "kubelet";
 
+/// The kernel parameters of the network namespace of each Linux container and pod.
+///
+/// Linux gives outbound connections source ports 32768–60999 by default. That range covers fixed listen ports such
+/// as ADP's 45100. A connection that takes one of these ports makes the listener's bind fail.
+pub(crate) const LINUX_SYSCTLS: &[(&str, &str)] = &[("net.ipv4.ip_local_port_range", "60000 65535")];
+
 /// What planning knows of one realization backend.
 pub(crate) struct Facts {
     /// What the backend makes for each case.

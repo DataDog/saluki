@@ -9,7 +9,7 @@ use std::sync::Arc;
 use base64::{engine::general_purpose, Engine as _};
 use datadog_agent_apm::semantics::{lookup_int64, lookup_string, lookup_value, Concept, LookupValue, Registry};
 use opentelemetry_semantic_conventions::resource::{
-    CONTAINER_ID, DEPLOYMENT_ENVIRONMENT_NAME, SERVICE_NAME, SERVICE_VERSION,
+    CONTAINER_ID, DEPLOYMENT_ENVIRONMENT_NAME, K8S_POD_UID, SERVICE_NAME, SERVICE_VERSION,
 };
 use otlp_protos::opentelemetry::proto::common::v1::{
     any_value::Value as OtlpValue, AnyValue, InstrumentationScope as OtlpInstrumentationScope, KeyValue,
@@ -42,8 +42,8 @@ use crate::common::otlp::Metrics;
 use crate::common::traces::normalize::{
     is_normalized_tag_value, is_structured_meta_key, needs_name_normalization, normalize_name,
     normalize_peer_service_into, normalize_service_into, normalize_tag_into, normalize_tag_value_into_unchecked,
-    truncate_utf8, truncate_with_ellipses, validate_and_fix_duration, validate_and_fix_start_time, PeerServiceChange,
-    MAX_META_KEY_LEN, MAX_META_VAL_LEN, MAX_TYPE_LEN,
+    truncate_utf8, truncate_utf8_str, truncate_with_ellipses, validate_and_fix_duration, validate_and_fix_start_time,
+    PeerServiceChange, MAX_META_KEY_LEN, MAX_META_VAL_LEN, MAX_TYPE_LEN,
 };
 
 const EVENT_EXTRACTION_METRIC_KEY: &str = "_dd1.sr.eausr";
@@ -94,7 +94,7 @@ const OTEL_SCOPE_NAME_META_KEY: &str = "otel.scope.name";
 const OTEL_SCOPE_VERSION_META_KEY: &str = "otel.scope.version";
 const OTEL_STATUS_CODE_META_KEY: &str = "otel.status_code";
 const OTEL_STATUS_DESCRIPTION_META_KEY: &str = "otel.status_description";
-const INTERNAL_DD_HOSTNAME_KEY: &str = "_dd.hostname";
+pub(super) const INTERNAL_DD_HOSTNAME_KEY: &str = "_dd.hostname";
 const DATADOG_HOSTNAME_ATTR: &str = "datadog.host.name";
 
 // Behavior gated on the Datadog Agent version ADP was built against. The Agent version is baked in at build time (see
@@ -123,6 +123,42 @@ pub struct SpanConversion {
     ///
     /// Only the V2 receive path emits them.
     pub emit_otel_scope: bool,
+
+    /// Whether custom container-tag attributes also reach span metadata.
+    pub keep_custom_container_tags: bool,
+
+    /// Whether the `component` of a converted span replaces its operation name.
+    pub component2name: bool,
+}
+
+impl SpanConversion {
+    /// Sets the final operation name and resource of a converted span.
+    ///
+    /// Runs these steps in order:
+    ///
+    /// 1. If `component2name` is on and the span has a non-empty `component` string, the span's name becomes that
+    ///    value, normalized like any other name. The `component` attribute is left on the span.
+    /// 2. If the resource is empty, it is set to the name from step 1.
+    /// 3. If the resource is longer than `max_resource_len` bytes, it is cut at a character boundary to fit. This can
+    ///    leave it empty.
+    ///
+    /// The cut only bounds the size of the resource before obfuscation. A later transform applies the final
+    /// truncation.
+    pub fn finish_name_and_resource(&self, mut span: DdSpan, registry: &Registry) -> DdSpan {
+        if self.component2name {
+            if let Some(component) = lookup_string(registry, &DdSpanAccessor::new(&span), Concept::Component) {
+                span = span.with_name(normalize_name(MetaString::from(component)));
+            }
+        }
+        if span.resource().is_empty() {
+            span.set_resource(span.name_meta_string().clone());
+        }
+        if span.resource().len() > self.max_resource_len {
+            let resource = MetaString::from(truncate_utf8_str(span.resource(), self.max_resource_len));
+            span.set_resource(resource);
+        }
+        span
+    }
 }
 
 /// How operation and resource names are derived.
@@ -279,8 +315,14 @@ fn grpc_status_code_tag(
     }
 }
 
-// otel_span_to_dd_span converts an OTLP span to DD span and is based on the logic defined in the agent.
-// https://github.com/DataDog/datadog-agent/blob/instrument-otlp-traffic/pkg/trace/transform/transform.go#L357
+/// Converts an OTLP span to a DD span.
+///
+/// The name, resource, service, type, and tags of the DD span are derived from the span's attributes, the attributes of
+/// its resource, and its instrumentation scope. The span is then normalized.
+///
+/// The returned span is not final: its resource may be empty or longer than `max_resource_len`, and its name does not
+/// yet reflect `component2name`. The caller must pass it through [`SpanConversion::finish_name_and_resource`], after
+/// the peer service and HTTP status code normalization.
 #[allow(clippy::too_many_arguments)]
 pub fn otel_span_to_dd_span(
     otel_span: &OtlpSpan, otel_resource: &Resource, instrumentation_scope: Option<&OtlpInstrumentationScope>,
@@ -300,7 +342,13 @@ pub fn otel_span_to_dd_span(
     );
 
     for attribute in span_attributes {
-        map_attribute_generic(attribute, &mut attrs, interner, string_builder);
+        map_attribute_generic(
+            attribute,
+            &mut attrs,
+            interner,
+            string_builder,
+            conversion.keep_custom_container_tags,
+        );
     }
 
     if let Some(trace_id_hex) = trace_id_hex {
@@ -406,6 +454,7 @@ pub fn otel_span_to_dd_span(
                 &mut attrs,
                 interner,
                 string_builder,
+                conversion.keep_custom_container_tags,
             );
         }
     }
@@ -451,7 +500,8 @@ pub fn otel_span_to_dd_span(
 ///   fields fall back to V1 defaults. V2 naming still overrides the operation name.
 /// - Only the deprecated `otel.library.*` scope tags are emitted, and instrumentation scope attributes are dropped.
 ///
-/// The span is normalized as on the V2 path.
+/// The span is normalized as on the V2 path. Like the span from [`otel_span_to_dd_span`], it is not final: the caller
+/// must pass it through [`SpanConversion::finish_name_and_resource`].
 pub fn otel_span_to_dd_span_v1(
     otel_span: &OtlpSpan, otel_resource: &Resource, instrumentation_scope: Option<&OtlpInstrumentationScope>,
     conversion: &SpanConversion, interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
@@ -727,18 +777,12 @@ impl<'a> SpanV1<'a> {
         let SpanFieldsV1 {
             service,
             name,
-            mut resource,
+            resource,
             mut span_type,
         } = self.fields;
         normalize_service_into(&service, self.string_builder);
         let service = self.string_builder.to_meta_string();
         let name = normalize_name(name);
-        if resource.is_empty() {
-            resource = name.clone();
-        }
-        if resource.len() > self.conversion.max_resource_len {
-            resource = MetaString::from(truncate_utf8(&resource, self.conversion.max_resource_len));
-        }
         if span_type.len() > MAX_TYPE_LEN {
             span_type = MetaString::from(truncate_utf8(&span_type, MAX_TYPE_LEN).to_owned());
         }
@@ -890,7 +934,7 @@ fn join_resource_parts(
 /// Keys longer than `MAX_META_KEY_LEN` and string values longer than `MAX_META_VAL_LEN` are
 /// truncated to the limit and suffixed with `...`. Structured meta keys
 /// (`_dd.*.{json,msgpack,protobuf}`) are exempt. Only oversized entries are rewritten.
-fn truncate_attributes(attrs: &mut FastHashMap<MetaString, AttributeValue>) {
+pub(crate) fn truncate_attributes(attrs: &mut FastHashMap<MetaString, AttributeValue>) {
     let oversized_keys: Vec<MetaString> = attrs
         .iter()
         .filter(|(key, value)| {
@@ -923,6 +967,7 @@ fn truncate_attributes(attrs: &mut FastHashMap<MetaString, AttributeValue>) {
 // OtelSpanToDDSpanMinimal otelSpanToDDSpan converts an OTel span to a DD span.
 // The converted DD span only has the minimal number of fields for APM stats calculation and is only meant
 // to be used in OTLPTracesToConcentratorInputs. Do not use them for other purposes.
+// The span's name and resource are not final until `SpanConversion::finish_name_and_resource` has run.
 pub fn otel_to_dd_span_minimal(
     otel_span: &OtlpSpan, otel_resource: &Resource, instrumentation_scope: Option<&OtlpInstrumentationScope>,
     conversion: &SpanConversion, registry: &Registry, interner: &GenericMapInterner,
@@ -930,7 +975,6 @@ pub fn otel_to_dd_span_minimal(
 ) -> (DdSpan, FastHashMap<MetaString, AttributeValue>) {
     let SpanConversion {
         compute_top_level_by_span_kind,
-        max_resource_len,
         ..
     } = *conversion;
     let span_attributes = &otel_span.attributes;
@@ -993,7 +1037,7 @@ pub fn otel_to_dd_span_minimal(
     );
 
     let service = get_otel_service(span_attributes, resource_attributes, true, interner, string_builder);
-    let (mut name, mut resource) = match &conversion.naming {
+    let (mut name, resource) = match &conversion.naming {
         SpanNaming::V2 => (
             get_otel_operation_name_v2(
                 otel_span,
@@ -1041,15 +1085,6 @@ pub fn otel_to_dd_span_minimal(
     }
 
     name = normalize_name(name);
-
-    // An empty resource falls back to the span name.
-    if resource.is_empty() {
-        resource = name.clone();
-    }
-
-    if resource.len() > max_resource_len {
-        resource = MetaString::from(truncate_utf8(&resource, max_resource_len));
-    }
 
     dd_span = dd_span
         .with_service(service)
@@ -1669,70 +1704,27 @@ const SQL_DB_SYSTEMS: &[&str] = &[
 
 fn map_attribute_generic(
     attribute: &KeyValue, attrs: &mut FastHashMap<MetaString, AttributeValue>, interner: &GenericMapInterner,
-    string_builder: &mut StringBuilder<GenericMapInterner>,
+    string_builder: &mut StringBuilder<GenericMapInterner>, keep_custom_container_tags: bool,
 ) {
     if attribute.key.is_empty() {
         return;
     }
 
-    let Some(value) = attribute.value.as_ref().and_then(|wrapper| wrapper.value.as_ref()) else {
-        conditionally_map_otlp_attribute(
-            attribute.key.as_str(),
-            string_attribute_value(None, interner),
-            attrs,
-            interner,
-            string_builder,
-        );
-        return;
+    let value = match attribute.value.as_ref().and_then(|wrapper| wrapper.value.as_ref()) {
+        Some(OtlpValue::StringValue(s)) => AttributeValue::String(MetaString::from_interner(s.as_str(), interner)),
+        Some(OtlpValue::BoolValue(b)) => AttributeValue::Bool(*b),
+        Some(OtlpValue::IntValue(i)) => AttributeValue::Int(*i),
+        Some(OtlpValue::DoubleValue(d)) => AttributeValue::Float(*d),
+        value => string_attribute_value(value, interner),
     };
-
-    match value {
-        OtlpValue::StringValue(s) => {
-            conditionally_map_otlp_attribute(
-                attribute.key.as_str(),
-                AttributeValue::String(MetaString::from_interner(s.as_str(), interner)),
-                attrs,
-                interner,
-                string_builder,
-            );
-        }
-        OtlpValue::BoolValue(b) => {
-            conditionally_map_otlp_attribute(
-                attribute.key.as_str(),
-                AttributeValue::Bool(*b),
-                attrs,
-                interner,
-                string_builder,
-            );
-        }
-        OtlpValue::BytesValue(_) | OtlpValue::ArrayValue(_) | OtlpValue::KvlistValue(_) => {
-            conditionally_map_otlp_attribute(
-                attribute.key.as_str(),
-                string_attribute_value(Some(value), interner),
-                attrs,
-                interner,
-                string_builder,
-            );
-        }
-        OtlpValue::IntValue(i) => {
-            conditionally_map_otlp_attribute(
-                attribute.key.as_str(),
-                AttributeValue::Int(*i),
-                attrs,
-                interner,
-                string_builder,
-            );
-        }
-        OtlpValue::DoubleValue(d) => {
-            conditionally_map_otlp_attribute(
-                attribute.key.as_str(),
-                AttributeValue::Float(*d),
-                attrs,
-                interner,
-                string_builder,
-            );
-        }
-    }
+    conditionally_map_otlp_attribute(
+        &attribute.key,
+        value,
+        attrs,
+        interner,
+        string_builder,
+        keep_custom_container_tags,
+    );
 }
 
 /// Renders an OTLP value that has no numeric or boolean form in a span as a string attribute.
@@ -2124,8 +2116,10 @@ fn key_values_to_json_object(attributes: &[KeyValue]) -> Option<JsonMap<String, 
 fn conditionally_map_otlp_attribute(
     key: &str, value: AttributeValue, attrs: &mut FastHashMap<MetaString, AttributeValue>,
     interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
+    keep_custom_container_tags: bool,
 ) {
-    let Some(mapped_key) = get_dd_key_for_otlp_attribute(key, interner, string_builder) else {
+    let Some(mapped_key) = get_dd_key_for_otlp_attribute(key, interner, string_builder, keep_custom_container_tags)
+    else {
         return;
     };
     if attrs.contains_key(&mapped_key) {
@@ -2166,6 +2160,7 @@ fn conditionally_map_otlp_attribute(
 // based on the logic from the agent code https://github.com/DataDog/datadog-agent/blob/main/pkg/trace/transform/transform.go#L179
 fn get_dd_key_for_otlp_attribute(
     key: &str, interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
+    keep_custom_container_tags: bool,
 ) -> Option<MetaString> {
     if let Some(mapped) = HTTP_MAPPINGS.get(key) {
         return Some(MetaString::from_static(mapped));
@@ -2176,16 +2171,14 @@ fn get_dd_key_for_otlp_attribute(
         let _ = string_builder.push_str(header_suffix);
         return Some(string_builder.to_meta_string());
     }
-    if !is_datadog_apm_convention_key(key) {
+    if !is_datadog_apm_convention_key(key) && (keep_custom_container_tags || !is_custom_container_tag_key(key)) {
         return Some(MetaString::from_interner(key, interner));
     }
     None
 }
 
-// The span fields and the `datadog.container.tag.` custom container tags are handled elsewhere. Every other
-// `datadog.*` attribute, such as `datadog.container_tags` and `datadog.host.name`, is an ordinary tag.
 fn is_datadog_apm_convention_key(key: &str) -> bool {
-    matches!(key, "service.name" | "operation.name" | "resource.name" | "span.type") || is_custom_container_tag_key(key)
+    matches!(key, "service.name" | "operation.name" | "resource.name" | "span.type")
 }
 
 fn parse_bool(value: &str) -> Option<bool> {
@@ -2347,6 +2340,34 @@ pub(crate) fn get_otel_container_id(
 
     MetaString::empty()
 }
+/// Returns the container ID that a resource sets on the V1 receive path, as sent and not normalized.
+///
+/// The container ID is the first non-empty of `container.id` and `k8s.pod.uid`. See [`first_resource_value`].
+pub(crate) fn get_resource_container_id_v1(attributes: &[KeyValue]) -> String {
+    first_resource_value(attributes, &[CONTAINER_ID, K8S_POD_UID])
+}
+
+/// Returns the environment that a resource sets on the V1 receive path, as sent and not normalized.
+///
+/// The environment is the first non-empty of `deployment.environment.name` and `deployment.environment`. See
+/// [`first_resource_value`].
+pub(crate) fn get_resource_env_v1(attributes: &[KeyValue]) -> String {
+    first_resource_value(attributes, &[DEPLOYMENT_ENVIRONMENT_NAME, DEPLOYMENT_ENVIRONMENT_KEY])
+}
+
+/// Returns the first non-empty value of `keys` in a resource, or an empty string if there is none.
+///
+/// A value that isn't a string is rendered as one, and the last of several attributes with one key wins.
+fn first_resource_value(attributes: &[KeyValue], keys: &[&str]) -> String {
+    keys.iter()
+        .find_map(|key| {
+            let attribute = attributes.iter().rfind(|attribute| attribute.key == *key)?;
+            let value = otlp_value_as_string(attribute.value.as_ref().and_then(|wrapper| wrapper.value.as_ref()));
+            (!value.is_empty()).then(|| value.into_owned())
+        })
+        .unwrap_or_default()
+}
+
 // GetOTelStatusCode returns the HTTP status code based on OTel span and resource attributes, with span taking precedence.
 //
 // The status code comes from the semantic registry, as an integer value of the HTTP status code concept.
@@ -2411,6 +2432,8 @@ mod tests {
             max_resource_len: 5000,
             naming: SpanNaming::V2,
             emit_otel_scope: true,
+            keep_custom_container_tags: false,
+            component2name: false,
         }
     }
 
@@ -2548,7 +2571,7 @@ mod tests {
         let mut string_builder = StringBuilder::new().with_interner(interner.clone());
 
         let http_attr = kv_str("http.request.method", "GET");
-        map_attribute_generic(&http_attr, &mut attrs, &interner, &mut string_builder);
+        map_attribute_generic(&http_attr, &mut attrs, &interner, &mut string_builder, false);
         assert_eq!(
             attrs
                 .get("http.method")
@@ -2558,14 +2581,14 @@ mod tests {
         );
 
         let sampling_attr = kv_int("sampling.priority", 2);
-        map_attribute_generic(&sampling_attr, &mut attrs, &interner, &mut string_builder);
+        map_attribute_generic(&sampling_attr, &mut attrs, &interner, &mut string_builder, false);
         assert_eq!(
             attrs.get(SAMPLING_PRIORITY_METRIC_KEY).and_then(AttributeValue::as_f64),
             Some(2.0)
         );
 
         let analytics_attr = kv_bool(ANALYTICS_EVENT_KEY, true);
-        map_attribute_generic(&analytics_attr, &mut attrs, &interner, &mut string_builder);
+        map_attribute_generic(&analytics_attr, &mut attrs, &interner, &mut string_builder, false);
         assert_eq!(
             attrs
                 .get(EVENT_EXTRACTION_METRIC_KEY)
@@ -2574,7 +2597,7 @@ mod tests {
         );
 
         let dd_attr = kv_str("datadog.service", "svc");
-        map_attribute_generic(&dd_attr, &mut attrs, &interner, &mut string_builder);
+        map_attribute_generic(&dd_attr, &mut attrs, &interner, &mut string_builder, false);
         assert_eq!(
             attrs
                 .get("datadog.service")
@@ -2590,6 +2613,7 @@ mod tests {
             &mut attrs,
             &interner,
             &mut string_builder,
+            false,
         );
         assert!(!attrs.contains_key("datadog.container.tag.team"));
         map_attribute_generic(
@@ -2597,6 +2621,7 @@ mod tests {
             &mut attrs,
             &interner,
             &mut string_builder,
+            false,
         );
         assert_eq!(
             attrs
@@ -2616,7 +2641,7 @@ mod tests {
             key: "conv.value".to_string(),
             value: Some(AnyValue { value }),
         };
-        map_attribute_generic(&attribute, &mut attrs, &interner, &mut string_builder);
+        map_attribute_generic(&attribute, &mut attrs, &interner, &mut string_builder, false);
         attrs.get("conv.value").cloned()
     }
 
@@ -2687,14 +2712,14 @@ mod tests {
             key: "conv.value".to_string(),
             value: None,
         };
-        map_attribute_generic(&no_wrapper, &mut attrs, &interner, &mut string_builder);
+        map_attribute_generic(&no_wrapper, &mut attrs, &interner, &mut string_builder, false);
         assert_eq!(attrs.get("conv.value").cloned(), empty);
 
         let no_key = KeyValue {
             key: String::new(),
             value: None,
         };
-        map_attribute_generic(&no_key, &mut attrs, &interner, &mut string_builder);
+        map_attribute_generic(&no_key, &mut attrs, &interner, &mut string_builder, false);
         assert_eq!(attrs.len(), 1);
     }
 
@@ -4807,40 +4832,6 @@ mod tests {
             !links_json.contains("中文"),
             "multi-byte characters are repaired away: {links_json}"
         );
-    }
-
-    #[test]
-    fn otel_span_to_dd_span_truncates_resource_to_configured_limit() {
-        let long_route = "/r".repeat(4000);
-        let span_attrs = vec![kv_str("http.request.method", "GET"), kv_str("http.route", &long_route)];
-
-        // Default cap: the resolved resource (method + route) is truncated to 5000 bytes.
-        let dd_span = build_dd_span(SpanKind::Server, span_attrs.clone(), None, vec![]);
-        assert_eq!(dd_span.resource().len(), 5000);
-
-        // The configured cap overrides the default.
-        let (interner, mut sb) = extraction_env();
-        let span = OtlpSpan {
-            name: "span-name".to_string(),
-            kind: SpanKind::Server as i32,
-            attributes: span_attrs,
-            ..Default::default()
-        };
-        let dd_span = otel_span_to_dd_span(
-            &span,
-            &Resource::default(),
-            None,
-            &SpanConversion {
-                max_resource_len: 100,
-                ..conversion()
-            },
-            &EMBEDDED_REGISTRY,
-            &interner,
-            &mut sb,
-            None,
-        );
-        assert_eq!(dd_span.resource().len(), 100);
-        assert!(dd_span.resource().starts_with("GET /r"));
     }
 
     /// `http.status_code` must be emitted as a numeric (float) attribute, mirroring the Agent's

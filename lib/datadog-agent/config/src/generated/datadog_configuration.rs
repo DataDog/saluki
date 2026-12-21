@@ -867,6 +867,10 @@ pub struct ApmConfig {
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub enable_rare_sampler: bool,
 
+    #[serde(default = "defaults::default_bool::<true>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub enabled: bool,
+
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
     pub env: String,
@@ -994,6 +998,7 @@ impl Default for ApmConfig {
             decoders: Default::default(),
             enable_container_tags_buffer: defaults::default_bool::<true>(),
             enable_rare_sampler: Default::default(),
+            enabled: defaults::default_bool::<true>(),
             env: Default::default(),
             error_tracking_standalone: Default::default(),
             errors_per_second: defaults::datadog_configuration_apm_config_errors_per_second(),
@@ -1714,6 +1719,10 @@ pub struct MultiRegionFailover {
 
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub failover_apm: bool,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub failover_metrics: bool,
 
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
@@ -1731,6 +1740,7 @@ impl Default for MultiRegionFailover {
             api_key: Default::default(),
             dd_url: Default::default(),
             enabled: Default::default(),
+            failover_apm: Default::default(),
             failover_metrics: Default::default(),
             metric_allowlist: Default::default(),
             site: Default::default(),
@@ -2539,12 +2549,38 @@ pub struct Telemetry {
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub dogstatsd_origin: bool,
+
+    #[serde(default)]
+    pub offlinereporter: TelemetryOfflinereporter,
 }
 
 impl Default for Telemetry {
     fn default() -> Self {
         Self {
             dogstatsd_origin: Default::default(),
+            offlinereporter: Default::default(),
+        }
+    }
+}
+
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct TelemetryOfflinereporter {
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub enabled: bool,
+
+    #[serde(
+        default = "defaults::datadog_configuration_telemetry_offlinereporter_heartbeat_interval"
+    )]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
+    pub heartbeat_interval: String,
+}
+
+impl Default for TelemetryOfflinereporter {
+    fn default() -> Self {
+        Self {
+            enabled: Default::default(),
+            heartbeat_interval: defaults::datadog_configuration_telemetry_offlinereporter_heartbeat_interval(),
         }
     }
 }
@@ -2885,6 +2921,9 @@ pub mod defaults {
         String,
     > {
         vec!["datadoghq.com".to_string()]
+    }
+    pub(super) fn datadog_configuration_telemetry_offlinereporter_heartbeat_interval() -> String {
+        "5s".to_string()
     }
     pub(super) fn datadog_configuration_use_v3_api_series_enabled() -> String {
         "datadog_only".to_string()

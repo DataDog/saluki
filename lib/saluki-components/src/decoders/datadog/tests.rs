@@ -24,6 +24,9 @@ use super::{
     value,
 };
 
+/// Resolved string bytes allowed per payload byte, the native trace intake's default.
+pub(super) const RESOLVED_BYTES_PER_PAYLOAD_BYTE: usize = 512;
+
 /// Fixture cases, each pairing a base64-encoded payload with the value it must decode to.
 const FIXTURE_CASES_JSON: &str = include_str!("testdata/v1_decoder_cases.json");
 
@@ -65,7 +68,7 @@ struct ExpectedPayload {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct ExpectedChunk {
-    /// Zero when the fixture omits it, as the reference's chunk keeps its zero value.
+    /// Zero when the fixture omits it, as the trace-agent's chunk keeps its zero value.
     priority: i32,
     origin: String,
     dropped_trace: bool,
@@ -234,8 +237,8 @@ fn check_case(case: &Case) {
     let bytes = general_purpose::STANDARD
         .decode(payload_base64)
         .unwrap_or_else(|e| panic!("case {name}: payload_base64 is not valid base64: {e}"));
-    let decoded =
-        decode_v1_payload(&bytes).unwrap_or_else(|e| panic!("case {name} ({description}): failed to decode: {e}"));
+    let decoded = decode_v1_payload(&bytes, RESOLVED_BYTES_PER_PAYLOAD_BYTE)
+        .unwrap_or_else(|e| panic!("case {name} ({description}): failed to decode: {e}"));
     let traces = decoded.traces;
 
     check!(name, traces.len(), expected.chunks.len());
@@ -328,7 +331,7 @@ fn check_case(case: &Case) {
 #[test]
 fn streaming_string_literal_then_reference() {
     // A literal string is added to the table; a later uint32 index resolves to the same value.
-    let mut strings = StringTable::new();
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
 
     let mut buf = Vec::new();
     encode::write_str(&mut buf, "abc").unwrap();
@@ -350,7 +353,7 @@ fn streaming_string_literal_then_reference() {
 
 #[test]
 fn streaming_string_unseen_index_rejected() {
-    let mut strings = StringTable::new();
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut buf = Vec::new();
     encode::write_uint(&mut buf, 5).unwrap();
     let mut r = buf.as_slice();
@@ -360,7 +363,7 @@ fn streaming_string_unseen_index_rejected() {
 
 #[test]
 fn attributes_array_not_multiple_of_three_rejected() {
-    let mut strings = StringTable::new();
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut buf = Vec::new();
     encode::write_array_len(&mut buf, 2).unwrap();
     encode::write_nil(&mut buf).unwrap();
@@ -372,7 +375,7 @@ fn attributes_array_not_multiple_of_three_rejected() {
 
 #[test]
 fn any_value_array_not_multiple_of_two_rejected() {
-    let mut strings = StringTable::new();
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut buf = Vec::new();
     encode::write_uint(&mut buf, 6).unwrap(); // array type
     encode::write_array_len(&mut buf, 3).unwrap();
@@ -386,7 +389,7 @@ fn any_value_array_not_multiple_of_two_rejected() {
 
 #[test]
 fn any_value_unknown_type_rejected() {
-    let mut strings = StringTable::new();
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut buf = Vec::new();
     encode::write_uint(&mut buf, 99).unwrap();
     let mut r = buf.as_slice();
@@ -407,7 +410,7 @@ fn unknown_field_number_is_skipped() {
     encode::write_uint(&mut buf, 2).unwrap(); // name
     encode::write_str(&mut buf, "op").unwrap();
 
-    let mut strings = StringTable::new();
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut r = buf.as_slice();
     let span = decode_span(&mut r, &mut strings).unwrap();
     assert_eq!(span.service(), "svc");
@@ -426,7 +429,7 @@ fn unknown_field_inline_string_is_harvested() {
     encode::write_uint(&mut buf, 1).unwrap(); // service
     encode::write_uint(&mut buf, 1).unwrap(); // ...by reference to index 1
 
-    let mut strings = StringTable::new();
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut r = buf.as_slice();
     let span = decode_span(&mut r, &mut strings).unwrap();
     assert_eq!(
@@ -455,7 +458,7 @@ fn unknown_field_nested_strings_are_harvested() {
     encode::write_uint(&mut buf, 2).unwrap(); // name
     encode::write_uint(&mut buf, 3).unwrap(); // ...-> "three"
 
-    let mut strings = StringTable::new();
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut r = buf.as_slice();
     let span = decode_span(&mut r, &mut strings).unwrap();
     assert_eq!(strings.len(), 4, "three nested strings should have been harvested");
@@ -474,7 +477,7 @@ fn unknown_field_depth_cap_enforced() {
     }
     encode::write_uint(&mut buf, 0).unwrap();
 
-    let mut strings = StringTable::new();
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut r = buf.as_slice();
     let err = decode_span(&mut r, &mut strings).unwrap_err();
     assert!(matches!(err, DecodeError::DepthExceeded { max: 64 }));
@@ -543,7 +546,7 @@ fn unknown_fields_at_every_level_are_harvested() {
     encode::write_uint(&mut buf, 2).unwrap(); // name
     encode::write_uint(&mut buf, 5).unwrap(); // -> "evt"
 
-    let traces = decode_v1_payload(&buf)
+    let traces = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE)
         .expect("payload with unknown fields should decode")
         .traces;
     assert_eq!(traces.len(), 1);
@@ -568,7 +571,7 @@ fn any_value_depth_cap_enforced() {
     encode::write_uint(&mut buf, 4).unwrap(); // innermost: int
     encode::write_sint(&mut buf, 0).unwrap();
 
-    let mut strings = StringTable::new();
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut r = buf.as_slice();
     let err = value::read_any_value(&mut r, &mut strings).unwrap_err();
     assert!(matches!(err, DecodeError::DepthExceeded { max: 64 }));
@@ -577,21 +580,57 @@ fn any_value_depth_cap_enforced() {
 #[test]
 fn oversize_array_header_rejected() {
     let mut buf = Vec::new();
-    encode::write_array_len(&mut buf, read::MAX_SIZE + 1).unwrap();
+    encode::write_array_len(&mut buf, read::MAX_COLLECTION_SIZE + 1).unwrap();
     let mut r = buf.as_slice();
     let err = read::read_array_len(&mut r, "test").unwrap_err();
     assert!(matches!(err, DecodeError::OversizeHeader { .. }));
 }
 
 #[test]
-fn implausible_array_count_rejected() {
-    // Under MAX_SIZE, but a tiny payload can't possibly back 1000 elements.
+fn collections_are_limited_as_the_reference_limits_them() {
+    // The trace-agent checks a count against its limit before the bytes that remain, at 500,000 for every collection
+    // but the string table, which allows 25,000,000 strings. Over the limit is a decoding error, under it but past the
+    // bytes that remain is short input.
+    let over = read::MAX_COLLECTION_SIZE + 1;
+    let mut map = Vec::new();
+    encode::write_map_len(&mut map, over).unwrap();
+    let err = read::read_map_len(&mut map.as_slice(), "test").unwrap_err();
+    assert!(matches!(err, DecodeError::OversizeHeader { .. }), "{err:?}");
+    let mut array = Vec::new();
+    encode::write_array_len(&mut array, over).unwrap();
+    let err = read::read_array_len(&mut array.as_slice(), "test").unwrap_err();
+    assert!(matches!(err, DecodeError::OversizeHeader { .. }), "{err:?}");
+
+    // A string table of more strings than that, in a payload too short for them.
+    let mut payload = vec![0x81, 0x01];
+    payload.extend(array);
+    let err = decode_v1_payload(&payload, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
+    assert!(matches!(err, DecodeError::ShortBytes { .. }), "{err:?}");
+}
+
+#[test]
+fn array_count_beyond_remaining_bytes_is_short_input() {
+    // Under MAX_COLLECTION_SIZE, but more elements than bytes remain: the trace-agent reports short input.
     let mut buf = Vec::new();
     encode::write_array_len(&mut buf, 1000).unwrap();
-    encode::write_uint(&mut buf, 0).unwrap(); // far fewer bytes than 1000 elements require
+    encode::write_uint(&mut buf, 0).unwrap();
     let mut r = buf.as_slice();
     let err = read::read_array_len(&mut r, "test").unwrap_err();
-    assert!(matches!(err, DecodeError::ImplausibleHeaderCount { len: 1000, .. }));
+    assert!(matches!(err, DecodeError::ShortBytes { context: "test" }), "{err:?}");
+}
+
+#[test]
+fn implausible_array_count_rejected() {
+    // Fewer elements than bytes remain, but more than the per-element minimum allows.
+    let mut buf = Vec::new();
+    encode::write_array_len(&mut buf, 3).unwrap();
+    buf.extend_from_slice(&[0; 10]);
+    let mut r = buf.as_slice();
+    let err = read::read_array_len_with_minimum(&mut r, 4, "test").unwrap_err();
+    assert!(
+        matches!(err, DecodeError::ImplausibleHeaderCount { len: 3, .. }),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -603,7 +642,7 @@ fn implausibly_small_trace_chunks_rejected() {
     encode::write_map_len(&mut buf, 0).unwrap();
     encode::write_map_len(&mut buf, 0).unwrap();
 
-    let err = decode_v1_payload(&buf).unwrap_err();
+    let err = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
     assert!(matches!(
         err,
         DecodeError::ImplausibleHeaderCount {
@@ -628,7 +667,7 @@ fn implausibly_small_spans_rejected() {
     encode::write_uint(&mut buf, 6).unwrap(); // traceID; makes the chunk itself large enough
     encode::write_bin(&mut buf, &[0; 16]).unwrap();
 
-    let err = decode_v1_payload(&buf).unwrap_err();
+    let err = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
     assert!(matches!(
         err,
         DecodeError::ImplausibleHeaderCount {
@@ -640,14 +679,27 @@ fn implausibly_small_spans_rejected() {
 }
 
 #[test]
-fn implausible_map_count_rejected() {
-    // Under MAX_SIZE, but a tiny payload can't possibly back 1000 entries.
+fn map_counts_are_checked_against_the_remaining_bytes_only() {
+    // As in the trace-agent, more entries than bytes remain is short input, and fewer is left
+    // to the entries themselves to fail.
     let mut buf = Vec::new();
     encode::write_map_len(&mut buf, 1000).unwrap();
-    encode::write_uint(&mut buf, 0).unwrap(); // far fewer bytes than 1000 entries require
-    let mut r = buf.as_slice();
-    let err = read::read_map_len(&mut r, "test").unwrap_err();
-    assert!(matches!(err, DecodeError::ImplausibleHeaderCount { len: 1000, .. }));
+    encode::write_uint(&mut buf, 0).unwrap();
+    let err = read::read_map_len(&mut buf.as_slice(), "test").unwrap_err();
+    assert!(matches!(err, DecodeError::ShortBytes { context: "test" }), "{err:?}");
+
+    let mut buf = Vec::new();
+    encode::write_map_len(&mut buf, 2).unwrap();
+    buf.extend_from_slice(&[0; 3]);
+    assert_eq!(read::read_map_len(&mut buf.as_slice(), "test").unwrap(), 2);
+}
+
+#[test]
+fn a_payload_cut_short_after_a_field_is_short_input() {
+    // Four fields declared, the container ID given, then nothing. The trace-agent reads the fields until the bytes run
+    // out, and reports short input.
+    let err = decode_v1_payload(&[0x84, 0x03, 0xa2, b'g', b'o'], RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
+    assert!(matches!(err, DecodeError::ShortBytes { .. }), "{err:?}");
 }
 
 #[test]
@@ -687,7 +739,7 @@ fn overlong_trace_id_in_chunk_uses_final_16_bytes() {
     encode::write_uint(&mut buf, 5).unwrap(); // droppedTrace; keeps the chunk above its plausible minimum
     encode::write_bool(&mut buf, true).unwrap();
 
-    let traces = decode_v1_payload(&buf)
+    let traces = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE)
         .expect("payload with overlong trace ID should decode")
         .traces;
     assert_eq!(traces.len(), 1);
@@ -708,7 +760,7 @@ fn overlong_trace_id_in_span_link_uses_final_16_bytes() {
     encode::write_uint(&mut buf, 1).unwrap(); // traceID
     encode::write_bin(&mut buf, &id).unwrap();
 
-    let mut strings = StringTable::new();
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     let mut r = buf.as_slice();
     let span = decode_span(&mut r, &mut strings).unwrap();
     let (expected_high, expected_low) = split_trace_id(&id[1..]);
@@ -717,23 +769,18 @@ fn overlong_trace_id_in_span_link_uses_final_16_bytes() {
 }
 
 #[test]
-fn trailing_bytes_after_payload_rejected_reserved_marker() {
-    let mut buf = Vec::new();
-    encode::write_map_len(&mut buf, 0).unwrap(); // empty, otherwise-valid tracer payload
-    buf.push(0xc1); // reserved MessagePack marker
+fn bytes_after_the_payload_are_ignored() {
+    // The trace-agent decodes the tracer payload and ignores what follows it.
+    for trailing in [&[0xc1][..], &[0x2a], &[0x91, 0x01]] {
+        let mut buf = Vec::new();
+        encode::write_map_len(&mut buf, 1).unwrap();
+        encode::write_uint(&mut buf, 2).unwrap(); // container ID
+        encode::write_str(&mut buf, "abc").unwrap();
+        buf.extend_from_slice(trailing);
 
-    let err = decode_v1_payload(&buf).unwrap_err();
-    assert!(matches!(err, DecodeError::TrailingBytes { len: 1 }));
-}
-
-#[test]
-fn trailing_bytes_after_payload_rejected_valid_value() {
-    let mut buf = Vec::new();
-    encode::write_map_len(&mut buf, 0).unwrap(); // empty, otherwise-valid tracer payload
-    encode::write_uint(&mut buf, 42).unwrap(); // an otherwise-valid MessagePack value
-
-    let err = decode_v1_payload(&buf).unwrap_err();
-    assert!(matches!(err, DecodeError::TrailingBytes { len: 1 }));
+        let decoded = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap();
+        assert!(decoded.traces.is_empty(), "{trailing:?}");
+    }
 }
 
 fn attrs(key: &str, value: &str) -> FastHashMap<MetaString, AttributeValue> {
@@ -774,10 +821,14 @@ fn process_tags_resolve_payload_then_first_span_then_header() {
     assert_eq!(resolve_process_tags(&empty, Some(&span), Some("from-header")), "");
 }
 
-/// Writes a one-entry attributes map whose key and string value are both literals.
-fn write_string_attribute(buf: &mut Vec<u8>, key: &str, value: &str) {
+/// Writes a one-entry attributes map whose string value is a literal. Its key is the literal `key`, or with `None` a
+/// reference to the first string of the table.
+fn write_string_attribute(buf: &mut Vec<u8>, key: Option<&str>, value: &str) {
     encode::write_array_len(buf, 3).unwrap();
-    encode::write_str(buf, key).unwrap();
+    match key {
+        Some(key) => encode::write_str(buf, key).unwrap(),
+        None => encode::write_uint(buf, 1).map(|_| ()).unwrap(),
+    }
     encode::write_uint(buf, 1).unwrap(); // AnyValue string
     encode::write_str(buf, value).unwrap();
 }
@@ -788,23 +839,23 @@ fn decoded_payload_attributes_stay_apart_from_chunk_attributes() {
     // Tracer payload: attributes (field 10), then one chunk (field 11).
     encode::write_map_len(&mut buf, 2).unwrap();
     encode::write_uint(&mut buf, 10).unwrap();
-    write_string_attribute(&mut buf, "_dd.tags.process", "from-payload");
+    write_string_attribute(&mut buf, Some("_dd.tags.process"), "from-payload");
     encode::write_uint(&mut buf, 11).unwrap();
     encode::write_array_len(&mut buf, 1).unwrap();
     // Trace chunk: attributes (field 3), then one span (field 4).
     encode::write_map_len(&mut buf, 2).unwrap();
     encode::write_uint(&mut buf, 3).unwrap();
-    write_string_attribute(&mut buf, "_dd.tags.process", "from-chunk");
+    write_string_attribute(&mut buf, None, "from-chunk");
     encode::write_uint(&mut buf, 4).unwrap();
     encode::write_array_len(&mut buf, 1).unwrap();
     // Span: service (field 1), then attributes (field 9).
     encode::write_map_len(&mut buf, 2).unwrap();
     encode::write_uint(&mut buf, 1).unwrap();
-    encode::write_str(&mut buf, "svc").unwrap();
+    encode::write_str(&mut buf, "checkout-service").unwrap();
     encode::write_uint(&mut buf, 9).unwrap();
-    write_string_attribute(&mut buf, "_dd.tags.process", "from-span");
+    write_string_attribute(&mut buf, None, "from-span");
 
-    let decoded = decode_v1_payload(&buf).expect("payload should decode");
+    let decoded = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).expect("payload should decode");
 
     assert_eq!(decoded.payload_attributes, attrs("_dd.tags.process", "from-payload"));
     assert_eq!(*decoded.traces[0].attributes, attrs("_dd.tags.process", "from-chunk"));
@@ -833,19 +884,182 @@ fn sdk_otlp_export_resolves_payload_then_first_span() {
     assert_eq!(resolve_sdk_otlp_export(&bool_attr, None), "true");
 }
 
+#[test]
+fn references_that_resolve_to_too_many_bytes_are_rejected() {
+    // One chunk of 100,000 spans whose string fields all reference one 256 KiB string, sent once: 3 MB whose
+    // references would resolve to 100 GB.
+    let large = "x".repeat(256 << 10);
+    let mut buf = Vec::new();
+    encode::write_map_len(&mut buf, 1).unwrap();
+    encode::write_uint(&mut buf, 11).unwrap();
+    encode::write_array_len(&mut buf, 1).unwrap();
+    encode::write_map_len(&mut buf, 1).unwrap();
+    encode::write_uint(&mut buf, 4).unwrap();
+    encode::write_array_len(&mut buf, 100_000).unwrap();
+    for i in 0..100_000u64 {
+        encode::write_map_len(&mut buf, 6).unwrap();
+        encode::write_uint(&mut buf, 1).unwrap();
+        if i == 0 {
+            encode::write_str(&mut buf, &large).unwrap();
+        } else {
+            encode::write_uint(&mut buf, 1).unwrap();
+        }
+        for field in [2, 3, 10] {
+            encode::write_uint(&mut buf, field).unwrap();
+            encode::write_uint(&mut buf, 1).unwrap();
+        }
+        encode::write_uint(&mut buf, 4).unwrap();
+        encode::write_u64(&mut buf, i).unwrap();
+        encode::write_uint(&mut buf, 5).unwrap();
+        encode::write_u64(&mut buf, i).unwrap();
+    }
+
+    let start = std::time::Instant::now();
+    let error = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
+    let elapsed = start.elapsed();
+    let budget = buf.len() * RESOLVED_BYTES_PER_PAYLOAD_BYTE;
+    assert!(
+        matches!(error, DecodeError::ResolvedStringsTooLarge { limit } if limit == budget),
+        "{error:?}"
+    );
+    assert!(elapsed < std::time::Duration::from_secs(5), "took {elapsed:?}");
+
+    // A small table resolves at least `MIN_RESOLVED_BYTES`, however small the payload.
+    let strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
+    for _ in 0..read::MIN_RESOLVED_BYTES {
+        strings.get(0).unwrap();
+    }
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
+    let index = strings
+        .add_streaming("x".repeat(read::MIN_RESOLVED_BYTES).as_bytes())
+        .unwrap();
+    strings.get(index).unwrap();
+    assert!(matches!(
+        strings.get(index),
+        Err(DecodeError::ResolvedStringsTooLarge { .. })
+    ));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2000))]
     #[test]
     fn property_test_arbitrary_bytes_never_panic(input in prop::collection::vec(any::<u8>(), 0..2048)) {
         // The decoder must never panic on malformed input; it returns Ok or Err. This is not
         // exhaustive but catches simple robustness regressions on every test run.
-        let _ = decode_v1_payload(&input);
+        let _ = decode_v1_payload(&input, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
     }
 }
 
 #[test]
+fn truncated_v1_payload_is_short_input() {
+    let mut buf = Vec::new();
+    encode::write_map_len(&mut buf, 2).unwrap();
+    encode::write_uint(&mut buf, 2).unwrap(); // container ID
+    buf.extend_from_slice(&[0xa5, b'a', b'b']); // a 5-byte string cut after 2 bytes
+    let err = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            DecodeError::ShortBytes {
+                context: "container ID"
+            }
+        ),
+        "{err:?}"
+    );
+
+    // A wrong type is still a decoding error.
+    let mut buf = Vec::new();
+    encode::write_map_len(&mut buf, 1).unwrap();
+    encode::write_uint(&mut buf, 2).unwrap();
+    encode::write_bool(&mut buf, true).unwrap();
+    let err = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
+    assert!(matches!(err, DecodeError::Msgpack { .. }), "{err:?}");
+}
+
+/// Encodes a v1.0 payload with `hostname` and a `_dd.git.commit.sha` payload attribute of `sha`, sent once as
+/// literals, and `chunks` chunks of a trace ID and a priority.
+fn fan_out_v1_payload(hostname: &str, sha: &str, chunks: u32) -> Vec<u8> {
+    let mut buf = Vec::new();
+    encode::write_map_len(&mut buf, 3).unwrap();
+    encode::write_uint(&mut buf, 8).unwrap();
+    encode::write_str(&mut buf, hostname).unwrap();
+    encode::write_uint(&mut buf, 10).unwrap();
+    encode::write_array_len(&mut buf, 3).unwrap();
+    encode::write_str(&mut buf, "_dd.git.commit.sha").unwrap();
+    encode::write_uint(&mut buf, 1).unwrap();
+    encode::write_str(&mut buf, sha).unwrap();
+    encode::write_uint(&mut buf, 11).unwrap();
+    encode::write_array_len(&mut buf, chunks).unwrap();
+    for chunk in 0..chunks {
+        encode::write_map_len(&mut buf, 2).unwrap();
+        encode::write_uint(&mut buf, 6).unwrap();
+        encode::write_bin(&mut buf, &(u128::from(chunk) + 1).to_be_bytes()).unwrap();
+        encode::write_uint(&mut buf, 1).unwrap();
+        encode::write_sint(&mut buf, 1).unwrap();
+    }
+    buf
+}
+
+#[test]
+fn payload_fields_and_attributes_are_charged_once_per_trace() {
+    // A 1 MiB hostname and commit SHA sent once, then carried by 100,000 traces: a 4 MB payload whose traces would
+    // carry 200 GB of them downstream.
+    let large = "x".repeat(1 << 20);
+    for (hostname, sha) in [(large.as_str(), "abc"), ("web-1", large.as_str())] {
+        let bytes = fan_out_v1_payload(hostname, sha, 100_000);
+        let budget = bytes.len() * RESOLVED_BYTES_PER_PAYLOAD_BYTE;
+        let error = decode_v1_payload(&bytes, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
+        assert!(
+            matches!(error, DecodeError::ResolvedStringsTooLarge { limit } if limit == budget),
+            "{error:?}"
+        );
+    }
+
+    // Many traces with the usual sizes of hostname and commit SHA are well within the bound.
+    let sha = "4f0e7c2a9b1d3e5f60718293a4b5c6d7e8f90123";
+    let decoded = decode_v1_payload(
+        &fan_out_v1_payload("web-1.us-east-1.example.com", sha, 100_000),
+        RESOLVED_BYTES_PER_PAYLOAD_BYTE,
+    )
+    .unwrap();
+    assert_eq!(decoded.traces.len(), 100_000);
+    assert_eq!(decoded.traces[99_999].payload.hostname, "web-1.us-east-1.example.com");
+    assert_eq!(
+        decoded.payload_attributes.get("_dd.git.commit.sha"),
+        Some(&AttributeValue::String(ms(sha)))
+    );
+}
+
+#[test]
+fn every_reference_to_a_string_shares_it() {
+    // A long service name sent once, then referenced by a second span.
+    let service = "checkout-service-".repeat(8);
+    let mut buf = Vec::new();
+    encode::write_map_len(&mut buf, 1).unwrap();
+    encode::write_uint(&mut buf, 11).unwrap();
+    encode::write_array_len(&mut buf, 1).unwrap();
+    encode::write_map_len(&mut buf, 1).unwrap();
+    encode::write_uint(&mut buf, 4).unwrap();
+    encode::write_array_len(&mut buf, 2).unwrap();
+    for i in 0..2 {
+        encode::write_map_len(&mut buf, 1).unwrap();
+        encode::write_uint(&mut buf, 1).unwrap();
+        if i == 0 {
+            encode::write_str(&mut buf, &service).unwrap();
+        } else {
+            encode::write_uint(&mut buf, 1).unwrap();
+        }
+    }
+
+    let decoded = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap();
+    let spans = decoded.traces[0].spans();
+    assert_eq!(spans[1].service(), service);
+    assert_eq!(spans[0].service().as_ptr(), spans[1].service().as_ptr());
+}
+
+#[test]
 fn a_chunk_without_a_priority_has_priority_zero() {
-    // Found by the parity fuzzer: the reference's chunk keeps its zero value when the payload omits the field.
+    // The trace-agent's chunk keeps its zero value when the payload omits the field.
     let mut buf = Vec::new();
     encode::write_map_len(&mut buf, 1).unwrap(); // tracer payload
     encode::write_uint(&mut buf, 11).unwrap(); // chunks
@@ -856,14 +1070,15 @@ fn a_chunk_without_a_priority_has_priority_zero() {
     encode::write_uint(&mut buf, 2).unwrap(); // origin
     encode::write_str(&mut buf, "synthetics").unwrap();
 
-    let decoded = decode_v1_payload(&buf).unwrap();
+    let decoded = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap();
     assert_eq!(decoded.traces[0].priority, Some(0));
 }
 
 #[test]
-fn a_chunk_of_priority_none_keeps_its_priority() {
-    // The reference keeps -128 on the chunk. Its samplers, and ours, read it as no priority.
-    let payload = |priority: i32| {
+fn invalid_utf8_strings_are_repaired_rather_than_rejected() {
+    // The trace-agent reads strings without validating them, so it accepts the payload and keeps the bytes. Each
+    // invalid byte becomes U+FFFD, as for the v0.7 format's strings.
+    for (field, value) in [(1u64, &b"\xe3heckout"[..]), (2, &b"op\xff\xfe"[..])] {
         let mut buf = Vec::new();
         encode::write_map_len(&mut buf, 1).unwrap(); // tracer payload
         encode::write_uint(&mut buf, 11).unwrap(); // chunks
@@ -871,13 +1086,280 @@ fn a_chunk_of_priority_none_keeps_its_priority() {
         encode::write_map_len(&mut buf, 2).unwrap(); // trace chunk
         encode::write_uint(&mut buf, 6).unwrap(); // traceID
         encode::write_bin(&mut buf, &[1; 16]).unwrap();
-        encode::write_uint(&mut buf, 1).unwrap(); // priority
-        encode::write_sint(&mut buf, priority.into()).unwrap();
-        buf
+        encode::write_uint(&mut buf, 4).unwrap(); // spans
+        encode::write_array_len(&mut buf, 1).unwrap();
+        encode::write_map_len(&mut buf, 3).unwrap(); // span
+        encode::write_uint(&mut buf, 4).unwrap(); // spanID
+        encode::write_u64(&mut buf, 7).unwrap();
+        encode::write_uint(&mut buf, 3).unwrap(); // resource
+        encode::write_str(&mut buf, "GET /checkout").unwrap();
+        encode::write_uint(&mut buf, field).unwrap(); // service or name
+        encode::write_str_len(&mut buf, value.len() as u32).unwrap();
+        buf.extend_from_slice(value);
+
+        let decoded = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap();
+        let span = &decoded.traces[0].spans()[0];
+        let actual = if field == 1 { span.service() } else { span.name() };
+        assert_eq!(actual, read::repair_utf8(value), "{value:?}");
+    }
+}
+
+#[test]
+fn a_payload_that_ends_where_a_string_is_expected_is_a_decoding_error() {
+    // The trace-agent reports its own error, not short input, when no byte is left where a string is expected, so the
+    // payload is dropped as `decoding_error`. A string cut short is still short input.
+    let err = decode_v1_payload(&[0x81, 0x07], RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
+    assert!(matches!(err, DecodeError::Msgpack { context: "env", .. }), "{err:?}");
+
+    let err = decode_v1_payload(&[0x81, 0x07, 0xa5, b'p', b'r'], RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
+    assert!(matches!(err, DecodeError::ShortBytes { .. }), "{err:?}");
+}
+
+#[test]
+fn attribute_doubles_are_read_as_the_reference_reads_them() {
+    // `msgp.ReadFloat64Bytes` checks the length before the marker, so a double cut short is short input whatever its
+    // marker, and it also takes a `float32`.
+    let attribute = |value: &[u8]| {
+        let mut buf = Vec::new();
+        encode::write_array_len(&mut buf, 3).unwrap();
+        encode::write_str(&mut buf, "k").unwrap();
+        encode::write_uint(&mut buf, 3).unwrap(); // double
+        buf.extend_from_slice(value);
+        value::read_attributes_map(
+            &mut buf.as_slice(),
+            &mut StringTable::new(64, RESOLVED_BYTES_PER_PAYLOAD_BYTE),
+            "test",
+        )
     };
-    assert_eq!(
-        decode_v1_payload(&payload(-128)).unwrap().traces[0].priority,
-        Some(-128)
+    let err = attribute(&[0xc9]).unwrap_err();
+    assert!(matches!(err, DecodeError::ShortBytes { .. }), "{err:?}");
+    let attributes = attribute(&[0xca, 0x40, 0x20, 0x00, 0x00]).unwrap();
+    assert_eq!(attributes.get("k"), Some(&AttributeValue::Float(2.5)));
+}
+
+/// Encodes a v1.0 payload of one chunk and one span, whose span map has `num_fields` fields that `fields` writes, after
+/// a span ID and a start time.
+fn span_payload(num_fields: u32, fields: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+    let mut buf = Vec::new();
+    encode::write_map_len(&mut buf, 1).unwrap(); // tracer payload
+    encode::write_uint(&mut buf, 11).unwrap(); // chunks
+    encode::write_array_len(&mut buf, 1).unwrap();
+    encode::write_map_len(&mut buf, 2).unwrap(); // trace chunk
+    encode::write_uint(&mut buf, 6).unwrap(); // traceID
+    encode::write_bin(&mut buf, &[1; 16]).unwrap();
+    encode::write_uint(&mut buf, 4).unwrap(); // spans
+    encode::write_array_len(&mut buf, 1).unwrap();
+    encode::write_map_len(&mut buf, num_fields + 2).unwrap(); // span
+    encode::write_uint(&mut buf, 4).unwrap(); // spanID
+    encode::write_u64(&mut buf, 7).unwrap();
+    encode::write_uint(&mut buf, 5).unwrap(); // start
+    encode::write_u64(&mut buf, 1_700_000_000_000_000_000).unwrap();
+    fields(&mut buf);
+    buf
+}
+
+/// Asserts that `payload` fails as a duplicate streaming string at `index`, first seen at `first`.
+fn assert_duplicate(payload: &[u8], index: u32, first: u32) {
+    let err = decode_v1_payload(payload, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
+    assert!(
+        matches!(err, DecodeError::DuplicateStreamingString { index: i, first: f } if i == index && f == first),
+        "{err:?}"
     );
-    assert_eq!(decode_v1_payload(&payload(2)).unwrap().traces[0].priority, Some(2));
+    assert_eq!(
+        err.to_string(),
+        format!("duplicate streaming string at index {index} (first seen at index {first})")
+    );
+}
+
+#[test]
+fn repeated_literals_are_rejected() {
+    // As in the trace-agent, a literal that the table already holds would shift every later index, so the payload
+    // fails. The empty string is at index 0 from the start.
+    let repeated = span_payload(2, |buf| {
+        encode::write_uint(buf, 1).unwrap(); // service: index 1
+        encode::write_str(buf, "checkout").unwrap();
+        encode::write_uint(buf, 2).unwrap(); // name: the same literal again
+        encode::write_str(buf, "checkout").unwrap();
+    });
+    assert_duplicate(&repeated, 2, 1);
+
+    let empty = span_payload(1, |buf| {
+        encode::write_uint(buf, 10).unwrap(); // type: the empty literal
+        encode::write_str(buf, "").unwrap();
+    });
+    assert_duplicate(&empty, 1, 0);
+
+    // A string sent once and then referenced is accepted.
+    let referenced = span_payload(2, |buf| {
+        encode::write_uint(buf, 1).unwrap(); // service: index 1
+        encode::write_str(buf, "checkout").unwrap();
+        encode::write_uint(buf, 2).unwrap(); // name: index 1
+        encode::write_uint(buf, 1).unwrap();
+    });
+    let decoded = decode_v1_payload(&referenced, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap();
+    let span = &decoded.traces[0].spans()[0];
+    assert_eq!((span.service(), span.name()), ("checkout", "checkout"));
+}
+
+#[test]
+fn repeated_literals_in_unknown_fields_are_rejected() {
+    // Strings in an unknown field are streaming strings too, so the same rule applies to them.
+    let within = span_payload(1, |buf| {
+        encode::write_uint(buf, 99).unwrap(); // unknown field
+        encode::write_array_len(buf, 2).unwrap();
+        encode::write_str(buf, "x").unwrap(); // index 1
+        encode::write_str(buf, "x").unwrap(); // the same literal again
+    });
+    assert_duplicate(&within, 2, 1);
+
+    let after = span_payload(2, |buf| {
+        encode::write_uint(buf, 99).unwrap(); // unknown field
+        encode::write_str(buf, "checkout").unwrap(); // index 1
+        encode::write_uint(buf, 1).unwrap(); // service: the same literal again
+        encode::write_str(buf, "checkout").unwrap();
+    });
+    assert_duplicate(&after, 2, 1);
+
+    let empty = span_payload(1, |buf| {
+        encode::write_uint(buf, 99).unwrap(); // unknown field
+        encode::write_map_len(buf, 1).unwrap();
+        encode::write_str(buf, "").unwrap(); // the empty literal, as a key
+        encode::write_uint(buf, 1).unwrap();
+    });
+    assert_duplicate(&empty, 1, 0);
+}
+
+/// Encodes a v1.0 payload of `table` as its string table, then one chunk of `priority` and one span whose service and
+/// name are references `service` and `name`.
+fn table_payload(table: &[&str], priority: i64, service: u32, name: u32) -> Vec<u8> {
+    let mut buf = Vec::new();
+    encode::write_map_len(&mut buf, 2).unwrap(); // tracer payload
+    encode::write_uint(&mut buf, 1).unwrap(); // string table
+    encode::write_array_len(&mut buf, table.len() as u32).unwrap();
+    for s in table {
+        encode::write_str(&mut buf, s).unwrap();
+    }
+    encode::write_uint(&mut buf, 11).unwrap(); // chunks
+    encode::write_array_len(&mut buf, 1).unwrap();
+    encode::write_map_len(&mut buf, 3).unwrap(); // trace chunk
+    encode::write_uint(&mut buf, 1).unwrap(); // priority
+    encode::write_sint(&mut buf, priority).unwrap();
+    encode::write_uint(&mut buf, 6).unwrap(); // traceID
+    encode::write_bin(&mut buf, &[1; 16]).unwrap();
+    encode::write_uint(&mut buf, 4).unwrap(); // spans
+    encode::write_array_len(&mut buf, 1).unwrap();
+    encode::write_map_len(&mut buf, 4).unwrap(); // span
+    encode::write_uint(&mut buf, 1).unwrap(); // service
+    encode::write_uint(&mut buf, u64::from(service)).unwrap();
+    encode::write_uint(&mut buf, 2).unwrap(); // name
+    encode::write_uint(&mut buf, u64::from(name)).unwrap();
+    encode::write_uint(&mut buf, 3).unwrap(); // resource
+    encode::write_str(&mut buf, "GET /checkout/cart").unwrap();
+    encode::write_uint(&mut buf, 4).unwrap(); // spanID
+    encode::write_u64(&mut buf, 7).unwrap();
+    buf
+}
+
+#[test]
+fn string_table_entries_are_streaming_strings() {
+    // As in the trace-agent, each entry takes the next index. A leading empty string takes none, because index 0
+    // already holds it.
+    for (table, service, name) in [(&["a", "b"][..], 2, 1), (&["", "a", "b"][..], 2, 1)] {
+        let decoded =
+            decode_v1_payload(&table_payload(table, 1, service, name), RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap();
+        let span = &decoded.traces[0].spans()[0];
+        assert_eq!((span.service(), span.name()), ("b", "a"), "{table:?}");
+    }
+
+    // A duplicate entry is rejected, and so is an empty string at any other position.
+    assert_duplicate(&table_payload(&["a", "b", "a"], 1, 1, 1), 3, 1);
+    assert_duplicate(&table_payload(&["a", "", "b"], 1, 1, 1), 2, 0);
+    assert_duplicate(&table_payload(&["", ""], 1, 0, 0), 1, 0);
+
+    // A literal that repeats an entry is rejected too.
+    let mut payload = Vec::new();
+    encode::write_map_len(&mut payload, 2).unwrap(); // tracer payload
+    encode::write_uint(&mut payload, 1).unwrap(); // string table
+    encode::write_array_len(&mut payload, 2).unwrap();
+    encode::write_str(&mut payload, "a").unwrap();
+    encode::write_str(&mut payload, "b").unwrap();
+    encode::write_uint(&mut payload, 7).unwrap(); // env: the literal "a"
+    encode::write_str(&mut payload, "a").unwrap();
+    assert_duplicate(&payload, 3, 1);
+}
+
+#[test]
+fn literals_that_repair_to_the_same_text_are_distinct() {
+    // As in the trace-agent, the table tells literals apart by the bytes sent: two literals that are equal only after
+    // UTF-8 repair each take an index, and both resolve to the repaired text.
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
+    assert_eq!(strings.add_streaming(b"a\xff").unwrap(), 1);
+    assert_eq!(strings.add_streaming(b"a\xfe").unwrap(), 2);
+    assert_eq!(strings.get(1).unwrap(), "a\u{FFFD}");
+    assert_eq!(strings.get(2).unwrap(), "a\u{FFFD}");
+
+    // A repaired literal whose text a valid literal already sent is distinct as well.
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
+    assert_eq!(strings.add_streaming("b\u{FFFD}".as_bytes()).unwrap(), 1);
+    assert_eq!(strings.add_streaming(b"b\xff").unwrap(), 2);
+    assert_eq!(strings.get(2).unwrap(), "b\u{FFFD}");
+}
+
+#[test]
+fn a_repeated_invalid_literal_is_rejected() {
+    // The same invalid bytes sent again are a duplicate, even though repair hides them.
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
+    assert_eq!(strings.add_streaming(b"a\xff").unwrap(), 1);
+    assert_eq!(strings.add_streaming(b"z").unwrap(), 2);
+    let err = strings.add_streaming(b"a\xff").unwrap_err();
+    assert!(
+        matches!(err, DecodeError::DuplicateStreamingString { index: 3, first: 1 }),
+        "{err:?}"
+    );
+
+    let payload = span_payload(2, |buf| {
+        encode::write_uint(buf, 1).unwrap(); // service: index 1
+        encode::write_str_len(buf, 2).unwrap();
+        buf.extend_from_slice(b"a\xff");
+        encode::write_uint(buf, 2).unwrap(); // name: the same bytes again
+        encode::write_str_len(buf, 2).unwrap();
+        buf.extend_from_slice(b"a\xff");
+    });
+    assert_duplicate(&payload, 2, 1);
+}
+
+#[test]
+fn a_valid_literal_after_its_repaired_copy_is_accepted_once() {
+    // The first valid copy of a text whose first copy was repaired collides with it rather than repeats it, so it
+    // takes an index. A second valid copy repeats the first valid one.
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
+    assert_eq!(strings.add_streaming(b"a\xff").unwrap(), 1);
+    assert_eq!(strings.add_streaming("a\u{FFFD}".as_bytes()).unwrap(), 2);
+    assert_eq!(strings.get(2).unwrap(), "a\u{FFFD}");
+    let err = strings.add_streaming("a\u{FFFD}".as_bytes()).unwrap_err();
+    assert!(
+        matches!(err, DecodeError::DuplicateStreamingString { index: 3, first: 2 }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_chunk_of_priority_none_keeps_its_priority() {
+    // The reference keeps -128 on the chunk. Its samplers, and ours, read it as no priority.
+    let decoded = decode_v1_payload(&table_payload(&["svc"], -128, 1, 1), RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap();
+    assert_eq!(decoded.traces[0].priority, Some(-128));
+    let decoded = decode_v1_payload(&table_payload(&["svc"], 2, 1, 1), RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap();
+    assert_eq!(decoded.traces[0].priority, Some(2));
+}
+
+#[test]
+fn oracle_cases_decode_as_the_reference_decodes_them() {
+    // `testdata/v1_cases.json` holds what the trace-agent's own decoder made of each body, where
+    // `testdata/v1_decoder_cases.json` holds payloads of the reference encoder.
+    crate::decoders::datadog::json::tests::check_fixture(
+        include_str!("testdata/v1_cases.json"),
+        |_, body| decode_v1_payload(body, RESOLVED_BYTES_PER_PAYLOAD_BYTE),
+        &[],
+        false,
+    );
 }

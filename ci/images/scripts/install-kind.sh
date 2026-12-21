@@ -2,15 +2,21 @@
 #
 # Installs kind (Kubernetes in Docker) on the host system.
 #
-# When bumping KIND_VERSION, update KIND_SHA256 to match the checksum published
-# at https://github.com/kubernetes-sigs/kind/releases/tag/<version>.
+# When you bump KIND_VERSION, update the checksums from https://github.com/kubernetes-sigs/kind/releases.
+# Set KIND_NODE_IMAGE in .gitlab-ci.yml to a node image that the release lists and the mirror has.
+# The ddoghq/images repository lists the images in the mirror.
 #
 set -euo pipefail
 set -x
 
-KIND_VERSION="v0.31.0"
-KIND_SHA256_AMD64="eb244cbafcc157dff60cf68693c14c9a75c4e6e6fedaf9cd71c58117cb93e3fa"
-KIND_SHA256_ARM64="8e1014e87c34901cc422a1445866835d1e666f2a61301c27e722bdeab5a1f7e4"
+KIND_VERSION="v0.32.0"
+KIND_SHA256_AMD64="50030de23cf40a18505f20426f6a8506bedf13c6e509244bd1fa9463721b0f54"
+KIND_SHA256_ARM64="b92cd615e97585de8ddade28ed5cd7feb4248d717c233eea5b03c37298900f5d"
+
+if version=$(kind version 2>/dev/null) &&
+   [[ "${version}" == "kind ${KIND_VERSION}" || "${version}" == "kind ${KIND_VERSION} "* ]]; then
+  exit 0
+fi
 
 # Determine the architecture suffix and expected checksum.
 case "${TARGETARCH:-$(uname -m)}" in
@@ -19,7 +25,7 @@ case "${TARGETARCH:-$(uname -m)}" in
   *) echo "Unsupported architecture: ${TARGETARCH:-$(uname -m)}" >&2; exit 1 ;;
 esac
 
-curl -sSLo /tmp/kind \
+curl -sSL --retry 3 --retry-connrefused --max-time 60 -o /tmp/kind \
     "https://github.com/kubernetes-sigs/kind/releases/download/${KIND_VERSION}/kind-linux-${ARCH}"
 echo "${KIND_SHA256}  /tmp/kind" | sha256sum --check
 install -m 755 /tmp/kind /usr/local/bin/kind

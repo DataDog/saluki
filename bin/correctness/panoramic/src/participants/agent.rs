@@ -8,11 +8,13 @@
 use std::collections::BTreeMap;
 
 use super::datadog_agent::{
-    self, ListenAt, Listener, With, DATADOG_YAML, DATADOG_YAML_PATH, DOGSTATSD_FORWARD, EVERY_OS, IMAGE, INTAKE,
-    NOT_WINDOWS,
+    self, program_command, ListenAt, Listener, With, AGENT_COMMAND, DATADOG_YAML, DATADOG_YAML_PATH, DOGSTATSD_FORWARD,
+    EVERY_OS, IMAGE, INTAKE, NOT_WINDOWS,
 };
+use super::workload::AgentWorkloadTags;
 use crate::core::participant::{Enclosure, Os, ParticipantType, SpecContext, LINUX_CONTAINER_OR_POD};
 use crate::core::spec::{Evidence, ParticipantSpec, Protocol, Wiring};
+use crate::core::step::Operation;
 use crate::core::template::Template;
 
 /// The endpoint of the Agent's embedded collector, which its own `otel-config.yaml` sets.
@@ -88,6 +90,9 @@ const LISTENERS: &[Listener] = &[
 /// on the Agent's configuration, so the line is matched without it. The Agent opens one UDP listener.
 const DOGSTATSD_UDP_STARTED: &str = "dogstatsd-udp: starting to listen on";
 
+/// What every realization of `agent` offers.
+const OPERATIONS: [&dyn Operation; 1] = [&AgentWorkloadTags];
+
 pub(crate) struct Agent;
 
 impl ParticipantType for Agent {
@@ -104,6 +109,9 @@ impl ParticipantType for Agent {
         if with.own_ip.is_some() {
             return Err("with.own_ip is agent-adp's".to_string());
         }
+        if !with.trace_agent {
+            return Err("with.trace_agent is agent-adp's".to_string());
+        }
         let ready = Evidence::Output {
             pattern: Template::parse(DOGSTATSD_UDP_STARTED)?,
             process: "agent".to_string(),
@@ -119,6 +127,8 @@ impl ParticipantType for Agent {
                 (OTEL_CONFIG_YAML, OTEL_CONFIG_YAML_PATH),
             ]),
             consumes: BTreeMap::from([("intake", INTAKE), ("dogstatsd_forward", DOGSTATSD_FORWARD)]),
+            commands: BTreeMap::from([("agent".to_string(), program_command(AGENT_COMMAND)?)]),
+            operations: &OPERATIONS,
             ..ParticipantSpec::default()
         };
         datadog_agent::add_endpoints(cx, LISTENERS, &mut spec)?;

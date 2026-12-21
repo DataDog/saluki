@@ -1,7 +1,9 @@
 pub(crate) mod api_key;
 pub mod config;
 pub(crate) mod container_tags;
+pub mod dogstatsd;
 pub mod endpoints;
+pub(crate) mod headers;
 pub mod io;
 pub mod middleware;
 pub mod protocol;
@@ -91,6 +93,9 @@ pub const TAG_DECISION_MAKER: &str = "_dd.p.dm";
 /// Metadata tag used to store the trace origin (`_dd.origin`).
 pub const TAG_ORIGIN: &str = "_dd.origin";
 
+/// Span attribute key that holds the base service (`_dd.base_service`).
+pub const TAG_BASE_SERVICE: &str = "_dd.base_service";
+
 /// Span attribute key used to mark top-level spans (`_top_level`).
 pub const TOP_LEVEL_KEY: &str = "_top_level";
 
@@ -131,9 +136,9 @@ pub fn sample_by_rate(trace_id: u64, rate: f64) -> bool {
 
 /// Returns the env a trace is sampled under.
 ///
-/// A Datadog trace is sampled under its tracer payload's env, as `processedTraceV1` sets `TracerEnv` from
-/// `TracerPayload.Env()` (`agent.go`): the env attributes a v0.x payload's spans keep are ignored. An OTLP trace is
-/// sampled under its root span's env, else the first span env, else the payload env, as `traceutil.GetEnv`.
+/// A Datadog trace is sampled under its tracer payload's env, as in the trace-agent: the env attributes a v0.x
+/// payload's spans keep are ignored. An OTLP trace is sampled under its root span's env, else the first span env, else
+/// the payload env, as the trace-agent does.
 pub fn get_trace_env(trace: &Trace, root_span_idx: usize) -> Option<&MetaString> {
     if trace.ingest_info() == TraceIngestInfo::Datadog {
         return (!trace.payload.env.is_empty()).then_some(&trace.payload.env);
@@ -167,8 +172,7 @@ pub fn get_tracer_hostname(trace: &Trace) -> Option<&MetaString> {
     if !trace.payload.hostname.is_empty() {
         return Some(&trace.payload.hostname);
     }
-    get_root_span_index(trace.spans())
-        .and_then(|idx| trace.spans().get(idx))
+    get_root_span(trace.spans())
         .and_then(|span| span.attributes.get("_dd.hostname").and_then(AttributeValue::as_string))
         .filter(|hostname| !hostname.is_empty())
 }
@@ -212,6 +216,13 @@ pub fn get_root_span_index(spans: &[Span]) -> Option<usize> {
     }
 
     Some(length - 1)
+}
+
+/// Returns the root span within the given spans.
+///
+/// [`get_root_span_index`] selects the span. Returns `None` only when `spans` is empty.
+pub fn get_root_span(spans: &[Span]) -> Option<&Span> {
+    get_root_span_index(spans).map(|idx| &spans[idx])
 }
 
 /// Marks the spans the tracer flagged as top-level (`_dd.top_level` = 1) with `_top_level`, in-place.
@@ -388,7 +399,7 @@ mod tests {
             receiver_sampling_rate: 1.0,
         };
 
-        // A v0.4 span keeps its `env` tag as an attribute; the normalized payload env wins, as `TracerEnv` does.
+        // A v0.4 span keeps its `env` tag as an attribute; the normalized payload env wins, as in the trace-agent.
         let datadog = trace(TraceIngestInfo::Datadog, "payload-env");
         assert_eq!(get_trace_env(&datadog, 0).map(|env| env.as_ref()), Some("payload-env"));
         assert_eq!(get_trace_env(&trace(TraceIngestInfo::Datadog, ""), 0), None);

@@ -4,7 +4,7 @@ mod collected;
 pub use self::collected::CollectedData;
 
 mod criteria;
-pub use self::criteria::{MetricCriteria, TagMatch, WrittenCriteria};
+pub use self::criteria::{tag_key, MetricCriteria, Mismatch, TagMatch, WrittenCriteria};
 
 #[cfg(test)]
 pub(crate) mod fixtures;

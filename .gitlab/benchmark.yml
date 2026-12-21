@@ -64,7 +64,7 @@ build-adp-baseline-image:
     # Initialize our AWS credentials, and log in to ECR.
     - ./ci/tooling/configure-smp-aws-credentials.sh
     - aws ecr get-login-password --region us-west-2 --profile ${AWS_NAMED_PROFILE} | docker login --username AWS --password-stdin ${SMP_ECR_HOST}
-    - docker buildx create --name adp-builder --driver docker-container --use
+    - docker buildx create --name adp-builder --driver docker-container --driver-opt image=${BUILDKIT_IMAGE} --use
     # Build the ADP image and the converged Agent image, or reuse them when an image with the same
     # inputs is already in the registry, and write the image variables for the runner jobs. The
     # script resolves the baseline commit with ci/tooling/compute-smp-sha.sh. See
@@ -96,7 +96,7 @@ build-adp-comparison-image:
     # Initialize our AWS credentials, and log in to ECR.
     - ./ci/tooling/configure-smp-aws-credentials.sh
     - aws ecr get-login-password --region us-west-2 --profile ${AWS_NAMED_PROFILE} | docker login --username AWS --password-stdin ${SMP_ECR_HOST}
-    - docker buildx create --name adp-builder --driver docker-container --use
+    - docker buildx create --name adp-builder --driver docker-container --driver-opt image=${BUILDKIT_IMAGE} --use
     # Build the ADP image and the converged Agent image, or reuse them when an image with the same
     # inputs is already in the registry, and write the image variables for the runner jobs. The
     # script resolves the comparison commit with ci/tooling/compute-smp-sha.sh. See

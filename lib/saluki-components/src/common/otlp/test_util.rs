@@ -29,6 +29,7 @@ use saluki_io::net::{BoundListenAddress, ListenAddress};
 use saluki_metrics::MetricsBuilder;
 use tokio::net::TcpListener;
 
+use super::encoding::Encoding;
 use super::proxy::{OtlpProxy, OtlpProxyDestinations};
 use super::{Metrics, OtlpHandler, OtlpServerConfiguration, Signal};
 use crate::common::datadog::test_util::init_crypto_provider;
@@ -186,37 +187,61 @@ pub(super) fn proxy_to(grpc: &FakeUpstream, http: &FakeUpstream) -> OtlpProxy {
     OtlpProxy::new(&destinations, MetricsBuilder::default()).expect("proxy should build")
 }
 
-/// An OTLP handler that records which signals it handled.
+/// An OTLP handler that records the signal, the body and the encoding of each request that it handled.
 #[derive(Clone, Default)]
 pub(super) struct RecordingHandler {
-    handled: Arc<Mutex<Vec<Signal>>>,
+    handled: Arc<Mutex<Vec<(Signal, Bytes, Encoding)>>>,
 }
 
 impl RecordingHandler {
     /// Returns how many requests of `signal` the handler handled.
     pub(super) fn count(&self, signal: Signal) -> usize {
-        let handled = self.handled.lock().expect("lock should not be poisoned");
-        handled.iter().filter(|handled| **handled == signal).count()
+        self.bodies(signal).len()
     }
 
-    fn record(&self, signal: Signal) -> Result<(), GenericError> {
-        self.handled.lock().expect("lock should not be poisoned").push(signal);
+    /// Returns the bodies of the requests of `signal` that the handler handled, in order.
+    pub(super) fn bodies(&self, signal: Signal) -> Vec<Bytes> {
+        let handled = self.handled.lock().expect("lock should not be poisoned");
+        handled
+            .iter()
+            .filter(|(handled, _, _)| *handled == signal)
+            .map(|(_, body, _)| body.clone())
+            .collect()
+    }
+
+    /// Returns the encodings of the requests of `signal` that the handler handled, in order.
+    pub(super) fn encodings(&self, signal: Signal) -> Vec<Encoding> {
+        let handled = self.handled.lock().expect("lock should not be poisoned");
+        handled
+            .iter()
+            .filter(|(handled, _, _)| *handled == signal)
+            .map(|(_, _, encoding)| *encoding)
+            .collect()
+    }
+
+    fn record(&self, signal: Signal, body: Bytes, encoding: Encoding) -> Result<(), GenericError> {
+        self.handled
+            .lock()
+            .expect("lock should not be poisoned")
+            .push((signal, body, encoding));
         Ok(())
     }
 }
 
 #[async_trait]
 impl OtlpHandler for RecordingHandler {
-    async fn handle_metrics(&self, _body: Bytes) -> Result<(), GenericError> {
-        self.record(Signal::Metrics)
+    async fn handle_metrics(&self, body: Bytes, encoding: Encoding) -> Result<(), GenericError> {
+        self.record(Signal::Metrics, body, encoding)
     }
 
-    async fn handle_logs(&self, _body: Bytes) -> Result<(), GenericError> {
-        self.record(Signal::Logs)
+    async fn handle_logs(&self, body: Bytes, encoding: Encoding) -> Result<(), GenericError> {
+        self.record(Signal::Logs, body, encoding)
     }
 
-    async fn handle_traces(&self, _body: Bytes) -> Result<(), GenericError> {
-        self.record(Signal::Traces)
+    async fn handle_traces(
+        &self, body: Bytes, encoding: Encoding, _client_computed_stats: bool,
+    ) -> Result<(), GenericError> {
+        self.record(Signal::Traces, body, encoding)
     }
 }
 
@@ -306,8 +331,8 @@ pub(super) async fn wait_for_port(port: u16) {
 
 /// A response that a test client received, with its body and trailers read in full.
 #[derive(Debug)]
-pub(super) struct Received {
-    pub(super) status: StatusCode,
+pub(crate) struct Received {
+    pub(crate) status: StatusCode,
     pub(super) version: Version,
     pub(super) headers: HeaderMap,
     pub(super) body: Bytes,
@@ -317,12 +342,12 @@ pub(super) struct Received {
 /// A client for plaintext test servers.
 ///
 /// With [`HttpProtocol::Http2`] it speaks HTTP/2 with prior knowledge, as gRPC clients do.
-pub(super) struct TestClient {
+pub(crate) struct TestClient {
     client: HttpClient,
 }
 
 impl TestClient {
-    pub(super) fn new(protocol: HttpProtocol) -> Self {
+    pub(crate) fn new(protocol: HttpProtocol) -> Self {
         // A FIPS build refuses to build a client without the crypto provider, so install it before the client builds.
         init_crypto_provider();
         let client = HttpClient::builder()
@@ -353,7 +378,7 @@ impl TestClient {
     /// # Errors
     ///
     /// If the server doesn't answer, or the response body fails, an error is returned.
-    pub(super) async fn send(
+    pub(crate) async fn send(
         &mut self, method: &str, uri: &str, headers: &[(&'static str, &str)], body: impl Into<Bytes>,
     ) -> Result<Received, GenericError> {
         let mut request = http::Request::builder()

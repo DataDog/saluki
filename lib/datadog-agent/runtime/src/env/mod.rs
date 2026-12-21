@@ -13,6 +13,7 @@ use saluki_core::runtime::Supervisor;
 use saluki_core::support::SubsystemIdentifier;
 use saluki_env::{
     autodiscovery::providers::BoxedAutodiscoveryProvider,
+    features::{Feature, FeatureDetector},
     host::providers::{BoxedHostProvider, FixedHostProvider},
     EnvironmentProvider,
 };
@@ -125,6 +126,7 @@ pub struct RemoteAgentEnvironmentProvider {
     host_provider: BoxedHostProvider,
     workload_provider: Option<RemoteAgentWorkloadProvider>,
     autodiscovery_provider: Option<BoxedAutodiscoveryProvider>,
+    features: FeatureDetector,
     health_registry: HealthRegistry,
 }
 
@@ -167,11 +169,21 @@ impl RemoteAgentEnvironmentProvider {
         // https://github.com/DataDog/datadog-agent/blob/ecdf6b97d143dc18a922bebdec24f69058942fb4/pkg/util/fargate/detection.go#L15-L29
         let hostname = settings.hostname.clone().unwrap_or_default();
 
+        // Without a workload provider, nothing collects container metadata, so only the platform features apply.
+        let features = FeatureDetector::for_feature(
+            None,
+            Feature::AzureAppServicesExtension
+                | Feature::EcsFargate
+                | Feature::EcsManagedInstances
+                | Feature::Kubernetes,
+        );
+
         Self {
             client_config: None,
             host_provider: BoxedHostProvider::from_provider(FixedHostProvider::new(hostname)),
             workload_provider: None,
             autodiscovery_provider: None,
+            features,
             health_registry: health_registry.clone(),
         }
     }
@@ -184,8 +196,11 @@ impl RemoteAgentEnvironmentProvider {
 
         let host_provider = RemoteAgentHostProvider::new(&client_config, component_registry).await?;
 
+        let features = FeatureDetector::automatic(settings.containerd_socket_path.clone());
+
         let (workload_provider, workload_supervisor) =
-            RemoteAgentWorkloadProvider::new(settings, &client_config, component_registry, health_registry).await?;
+            RemoteAgentWorkloadProvider::new(settings, &client_config, &features, component_registry, health_registry)
+                .await?;
         env_supervisor.add_worker(workload_supervisor);
 
         let (autodiscovery_provider, autodiscovery_supervisor) =
@@ -197,6 +212,7 @@ impl RemoteAgentEnvironmentProvider {
             host_provider: BoxedHostProvider::from_provider(host_provider),
             workload_provider: Some(workload_provider),
             autodiscovery_provider: Some(BoxedAutodiscoveryProvider::from_provider(autodiscovery_provider)),
+            features,
             health_registry: health_registry.clone(),
         };
 
@@ -239,6 +255,10 @@ impl EnvironmentProvider for RemoteAgentEnvironmentProvider {
 
     fn autodiscovery(&self) -> &Self::AutodiscoveryProvider {
         &self.autodiscovery_provider
+    }
+
+    fn features(&self) -> &FeatureDetector {
+        &self.features
     }
 }
 

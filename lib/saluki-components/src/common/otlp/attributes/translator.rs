@@ -10,7 +10,7 @@ impl AttributeTranslator {
         Self {}
     }
 
-    /// Returns mapped tags, optionally including every scalar attribute under its original key.
+    /// Returns mapped tags, optionally including every attribute under its original key.
     ///
     /// A tag that several attributes map to occurs once per attribute, as in the Agent.
     pub fn tags_from_attributes(

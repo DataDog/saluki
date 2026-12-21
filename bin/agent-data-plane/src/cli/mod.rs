@@ -50,3 +50,14 @@ pub enum Action {
     Dogstatsd(DogstatsdCommand),
     Version(VersionCommand),
 }
+
+impl Action {
+    /// Returns `true` when this command writes structured output to stdout and must suppress bootstrap console logs.
+    pub fn suppresses_console_logs(&self) -> bool {
+        match self {
+            Action::Config(command) => command.suppresses_console_logs(),
+            Action::Debug(command) => command.suppresses_console_logs(),
+            Action::Run(_) | Action::Dogstatsd(_) | Action::Version(_) => false,
+        }
+    }
+}

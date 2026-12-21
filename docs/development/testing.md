@@ -44,6 +44,10 @@ In both cases, we either include or exclude property tests based on their name, 
 (`ci/tooling/property-test-targets.sh`) to figure out precisely _which_ packages have property tests to avoid
 building any crates that would be excluded once they're filtered at the point of calling `cargo nextest run ...`.
 
+Some tests aren't property tests, but take minutes in a debug build, such as the replay of Go's exhaustive RE2 corpus
+in `lib/go-regex`. Give them the `property_test_` prefix too, so that `make test` skips them and `make test-property`
+runs them in a release build. They can be in a crate's library, binary, or `tests/` directory.
+
 CI runs `make test-property` on Linux: arm64 on development pushes, and amd64 and arm64 on `main`.
 
 ### FIPS unit tests
@@ -79,6 +83,25 @@ cargo nextest run -p architecture-tests
 
 Failures report a dependency route or source location. Inspect symbol matches before changing code: unrelated names
 can produce false positives.
+
+### Trace-agent reference fixtures
+
+Some trace decoder tests compare Saluki's output with what the trace-agent itself produces from the same input, rather
+than with our reading of its code. The `*_cases.json` fixtures in `lib/saluki-components/src/decoders/datadog/testdata/`
+hold, for each body, the tracer payload that the trace-agent's receiver (`decodeConvertedTracerPayload`) decoded from
+it, or the error it reported. We generated them with an oracle, a Go program outside this repository that runs
+`decodeConvertedTracerPayload` on each body. Running it needs Go and a checkout of `datadog-agent`. To add a case, take
+its expected value from the trace-agent's receiver for the same body, then run the decoder tests:
+
+```shell
+cargo nextest run -p saluki-components -E 'test(/decoders::datadog::/)'
+```
+
+The trace-agent groups v0.1 spans into chunks through a map, so their order is random: the test compares them in any
+order.
+
+The v1.0 decoder's other fixtures, `testdata/v1_decoder_cases.json`, were produced by the reference Go encoder when that
+decoder was added.
 
 ## Correctness tests (panoramic)
 
@@ -249,7 +272,10 @@ Reviewers check changes to the test cases under `test/` against these rules:
 <!-- review:test-cases -->
 Apply these rules to files under `test/`: correctness cases, integration cases, and SMP experiments.
 
-- A correctness case must fail when ADP is wrong.
+- A correctness case must fail when ADP is wrong, and must show that each side produced the behavior under test. If
+  both sides skip it, they agree, and `compare` passes, as the External Data cases did with no tags resolved (#3518,
+  #3519). Ask for an expectation of the output that only the behavior makes, such as a `series` criterion with the
+  tag that a feature adds. A minimum count of series or records shows only that the load arrived.
 - The Core Agent and ADP can both run some pipelines, such as DogStatsD and OTLP. If ADP doesn't receive the traffic,
   the Core Agent handles it, and the case compares the Agent with itself. When a case turns on such a pipeline in ADP,
   ask what shows that ADP received the traffic. Don't ask when the case or the description already shows it.

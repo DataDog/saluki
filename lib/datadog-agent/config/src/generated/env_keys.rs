@@ -98,6 +98,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_APM_ENABLED"],
+        path: &["apm_config", "enabled"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
         env_vars: &["DD_APM_ENV"],
         path: &["apm_config", "env"],
         decode: EnvDecode::RawString,
@@ -1038,6 +1043,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_MULTI_REGION_FAILOVER_FAILOVER_APM"],
+        path: &["multi_region_failover", "failover_apm"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
         env_vars: &["DD_MULTI_REGION_FAILOVER_FAILOVER_METRICS"],
         path: &["multi_region_failover", "failover_metrics"],
         decode: EnvDecode::Bool,
@@ -1551,6 +1561,16 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         env_vars: &["DD_TELEMETRY_DOGSTATSD_ORIGIN"],
         path: &["telemetry", "dogstatsd_origin"],
         decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_TELEMETRY_OFFLINEREPORTER_ENABLED"],
+        path: &["telemetry", "offlinereporter", "enabled"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_TELEMETRY_OFFLINEREPORTER_HEARTBEAT_INTERVAL"],
+        path: &["telemetry", "offlinereporter", "heartbeat_interval"],
+        decode: EnvDecode::RawString,
     },
     EnvKey {
         env_vars: &["DD_TLS_HANDSHAKE_TIMEOUT"],
