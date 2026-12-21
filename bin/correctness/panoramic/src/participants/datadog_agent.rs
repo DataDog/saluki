@@ -172,10 +172,14 @@ pub(super) enum ListenAt {
 pub(super) const EVERY_OS: &[Os] = &[Os::Linux, Os::Macos, Os::Windows];
 pub(super) const NOT_WINDOWS: &[Os] = &[Os::Linux, Os::Macos];
 
-/// The s6 overlay, placed over the image's own services: for each service, a `run` that merges standard error into the
-/// log, a `log/run` that writes the log file the harness follows, and a `finish` that writes the exit record. Each is
-/// supervising. The scripts sit beside the image's own in `docker/`, and no image is built with them.
-const S6_OVERLAY: [(&str, &str, &[u8]); 6] = [
+/// The socket record the data-plane `sockets` script writes in the participant's log directory.
+pub(super) const ADP_SOCKETS_FILE: &str = "adp-sockets.txt";
+
+/// The s6 overlay, placed over the image's own services to record logs and diagnostics for the harness. Each script is
+/// supervising.
+///
+/// The scripts sit beside the image's own in `docker/`. No image is built with them.
+const S6_OVERLAY: [(&str, &str, &[u8]); 7] = [
     (
         "/etc/services.d/data-plane/run",
         "s6 adp run",
@@ -185,6 +189,11 @@ const S6_OVERLAY: [(&str, &str, &[u8]); 6] = [
         "/etc/services.d/data-plane/finish",
         "s6 adp finish",
         include_bytes!("../../../../../docker/s6-services-panoramic/data-plane/finish"),
+    ),
+    (
+        "/etc/services.d/data-plane/sockets",
+        "s6 adp sockets",
+        include_bytes!("../../../../../docker/s6-services-panoramic/data-plane/sockets"),
     ),
     (
         "/etc/services.d/data-plane/log/run",
@@ -560,6 +569,69 @@ mod tests {
             assert!(agent.field_env.is_empty());
             assert!(!agent.env.contains_key("DD_KUBELET_TLS_VERIFY"));
         });
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn adp_socket_script_records_the_process_that_holds_a_port() {
+        use std::fs;
+        use std::net::TcpListener;
+        use std::os::fd::AsRawFd as _;
+        use std::process::{self, Command};
+
+        let (_, _, bytes) = S6_OVERLAY
+            .iter()
+            .find(|(destination, _, _)| *destination == "/etc/services.d/data-plane/sockets")
+            .expect("the overlay should place the sockets script");
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("sockets");
+        let record = dir.path().join(ADP_SOCKETS_FILE);
+        fs::write(&script, bytes).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let fd = fs::read_link(format!("/proc/self/fd/{}", listener.as_raw_fd())).unwrap();
+        let inode = fd
+            .to_str()
+            .and_then(|fd| fd.strip_prefix("socket:["))
+            .and_then(|fd| fd.strip_suffix(']'))
+            .expect("the listener fd should name a socket inode");
+        let run = |args: &[&str]| {
+            let status = Command::new("sh")
+                .arg(&script)
+                .args(args)
+                .env("PANORAMIC_LOG_DIR", dir.path())
+                .status()
+                .unwrap();
+            assert!(status.success(), "sockets {args:?} exited with {status}");
+        };
+
+        run(&["start"]);
+        run(&["start"]);
+        let start = fs::read(&record).unwrap();
+        let start_text = String::from_utf8_lossy(&start);
+        assert_eq!(start_text.lines().filter(|line| line.starts_with("=== ")).count(), 1);
+        assert!(start_text
+            .lines()
+            .any(|line| line.starts_with("net.ipv4.ip_local_port_range: ")));
+        let socket = format!("{port} 0 LISTEN {inode} ");
+        assert!(start_text.lines().any(|line| line.starts_with(&socket)));
+        let pid = format!("{} ", process::id());
+        assert!(start_text.lines().any(|line| {
+            line.strip_prefix(&pid)
+                .and_then(|line| line.split_once(" [ "))
+                .and_then(|(_, rest)| rest.split_once(" ] "))
+                .is_some_and(|(inodes, _)| inodes.split_whitespace().any(|value| value == inode))
+        }));
+
+        run(&["exit", "1", "0"]);
+        let full = fs::read(&record).unwrap();
+        let exit = full
+            .strip_prefix(start.as_slice())
+            .expect("the exit section should follow the start");
+        let exit = String::from_utf8_lossy(exit);
+        assert_eq!(exit.lines().filter(|line| line.starts_with("=== ")).count(), 1);
+        assert!(exit.starts_with("=== after ADP exits with code 1, signal 0, at "));
     }
 
     #[test]
