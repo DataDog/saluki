@@ -99,6 +99,8 @@ mod tests {
     }
 
     /// The `panoramic` source directory and the names of its top-level modules, from `main.rs`.
+    ///
+    /// The names leave out modules that `main.rs` declares only for tests, because they aren't part of the binary.
     fn panoramic() -> (PathBuf, BTreeSet<String>) {
         let workspace = workspace();
         let src = workspace
@@ -114,7 +116,7 @@ mod tests {
             .items
             .iter()
             .filter_map(|item| match item {
-                syn::Item::Mod(item) => Some(item.ident.to_string()),
+                syn::Item::Mod(item) if !crate::symbols::is_test_only(&item.attrs) => Some(item.ident.to_string()),
                 _ => None,
             })
             .collect();

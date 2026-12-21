@@ -97,7 +97,7 @@ impl Step for SendBytes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::scripted::{observation, run, Scripted};
+    use crate::fakes::scripted::{observation, run, Scripted};
 
     #[tokio::test]
     async fn a_send_errors_when_the_courier_fails() {

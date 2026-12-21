@@ -131,7 +131,7 @@ async fn states(on: &Handle<'_>, senders: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::scripted::{observation, run_operation, Scripted};
+    use crate::fakes::scripted::{observation, run_operation, Scripted};
 
     /// The file the release creates, once the scripted participant's processes `main` and `job` say that they wait.
     const START: &str = "/scripted/start";

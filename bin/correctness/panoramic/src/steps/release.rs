@@ -127,7 +127,7 @@ impl Step for ReleaseParticipants {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::scripted::{observation, run, run_with_peer, Scripted, RELEASE_FILE};
+    use crate::fakes::scripted::{observation, run, run_with_peer, Scripted, RELEASE_FILE};
 
     /// A participant whose `release` operation succeeds.
     fn releases() -> Scripted {

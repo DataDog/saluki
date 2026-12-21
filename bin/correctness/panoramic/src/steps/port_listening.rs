@@ -88,7 +88,7 @@ impl Step for PortListening {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::scripted::{observation, run, Scripted};
+    use crate::fakes::scripted::{observation, run, Scripted};
 
     #[tokio::test(start_paused = true)]
     async fn a_probe_that_is_refused_fails() {

@@ -25,8 +25,6 @@ pub(crate) mod record;
 pub(crate) mod reference;
 pub(crate) mod registry;
 pub(crate) mod result;
-#[cfg(test)]
-pub(crate) mod scripted;
 pub(crate) mod spec;
 pub(crate) mod step;
 pub(crate) mod tasks;

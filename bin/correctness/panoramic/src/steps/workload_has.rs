@@ -288,7 +288,7 @@ impl Step for WorkloadHas {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::scripted::{observation, run, Scripted, WORKLOAD_EXTERNAL_DATA_FILE, WORKLOAD_TAGS_FILE};
+    use crate::fakes::scripted::{observation, run, Scripted, WORKLOAD_EXTERNAL_DATA_FILE, WORKLOAD_TAGS_FILE};
 
     const TAGS: &[u8] = br#"{"entities": {
         "container_id://abc": {"low": ["kube_container_name:load", "service:s"], "all": []},
