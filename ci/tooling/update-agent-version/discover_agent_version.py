@@ -62,9 +62,8 @@ UPSTREAM_PIPELINE_URL = "https://gitlab.ddbuild.io/DataDog/datadog-agent/-/pipel
 HUB_TAGS_URL = "https://hub.docker.com/v2/repositories/datadog/agent-dev/tags"
 HUB_TAG_FILTER = "py3-jmx-win-servercore"
 HUB_PAGE_SIZE = 100
-# Bounds on one nightly scan. The scan reads tag pages until it has CANDIDATE_LIMIT pipelines newer than the current
-# one, or reaches tags older than the current nightly, at most HUB_PAGE_LIMIT pages. Each candidate costs a few small
-# requests; only the selected one is downloaded.
+# The scan reads at most HUB_PAGE_LIMIT pages. Docker Hub orders them by update time, so apply CANDIDATE_LIMIT only
+# after sorting the collected tags by pipeline ID. A pipeline can publish its tag after a newer pipeline.
 HUB_PAGE_LIMIT = 5
 CANDIDATE_LIMIT = 10
 # A newer pipeline publishes its Windows tag after the current nightly's Linux image was built. The margin allows for
@@ -519,8 +518,8 @@ def parse_hub_time(value, name):
 def windows_pipeline_tags(http, current):
     """Return `[(pipeline_id, sha8)]` for the per-pipeline Windows tags newer than `current`, newest pipeline first.
 
-    The scan reads the Docker Hub tag list, newest first, page by page. It stops when it has CANDIDATE_LIMIT newer
-    pipelines, when it reaches tags older than the current nightly, when the list ends, or after HUB_PAGE_LIMIT pages.
+    The scan stops when it reaches tags older than the current nightly, when the list ends, or after HUB_PAGE_LIMIT
+    pages. The caller applies its candidate limit to the sorted results.
     """
     cutoff = agent_version.parse_built_at(current["built_at"]) - HUB_TAG_CUTOFF_MARGIN
     query = {"name": HUB_TAG_FILTER, "ordering": "last_updated", "page_size": HUB_PAGE_SIZE}
@@ -549,7 +548,7 @@ def windows_pipeline_tags(http, current):
             if pipeline_id > current["pipeline_id"]:
                 newer.setdefault(pipeline_id, sha8)
         url = page.get("next")
-        if reached_cutoff or len(newer) >= CANDIDATE_LIMIT or not url:
+        if reached_cutoff or not url:
             break
         if not (isinstance(url, str) and url.startswith(f"{HUB_TAGS_URL}?")):
             raise DiscoveryError(f"Docker Hub returned an unexpected next page {url!r}")

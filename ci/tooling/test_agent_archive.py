@@ -379,6 +379,26 @@ class EnsureTest(ArchiveTest):
         self.assertEqual(self.fake.package_downloads(), [])
         self.assertEqual(self.archive().verify(self.pin)[0], [])
 
+    def test_repairs_a_missing_index_without_upstream_artifacts(self):
+        digest = self.ensure()
+        del self.fake.tags[ARCHIVE][self.pin.tag()]
+        del self.fake.manifests[SOURCE]
+        self.fake.packages.clear()
+        self.fake.requests.clear()
+
+        self.assertEqual(self.ensure(), digest)
+        self.assertEqual(self.archive().verify(self.pin), ([], digest))
+        self.assertFalse([url for _, url, _ in self.fake.requests if f"/v2/{SOURCE}/" in url])
+
+    def test_restores_a_missing_image_blob_from_the_source(self):
+        digest = self.ensure()
+        image = self.pin.image_digest("linux/amd64")
+        layer = json.loads(self.fake.manifests[ARCHIVE][image][1])["layers"][0]["digest"]
+        self.fake.links[ARCHIVE].remove(layer)
+
+        self.assertEqual(self.ensure(), digest)
+        self.assertIn(layer, self.fake.links[ARCHIVE])
+
     def test_repairs_a_tag_that_points_at_other_content(self):
         self.ensure()
         index = self.index()
@@ -494,6 +514,51 @@ class FetchTest(ArchiveTest):
         subject.fetch(self.archive(), self.pin, "deb/arm64", self.dest, "pin")
         self.assertEqual(self.fake.package_downloads(), [subject.download_url(self.pin.package("deb/arm64")[0])])
         self.assertFalse([url for _, url, _ in self.fake.requests if REGISTRY in url])
+
+    def interrupt_transfer(self, archive, source, artifact, stream_attempts):
+        url, sha256 = self.pin.package(artifact)
+        download_host = subject.download_url(url) if source == "pin" else f"https://{STORAGE}/sha256:{sha256}?"
+        original = self.fake.transport
+
+        class InterruptedBody(io.BytesIO):
+            def read(self, size=-1):
+                if self.tell():
+                    raise ConnectionResetError("reset mid-download")
+                return super().read(1)
+
+        def transport(method, url, headers, body=None):
+            status, response_headers, stream = original(method, url, headers, body)
+            if method == "GET" and url.startswith(download_host) and next(stream_attempts, False):
+                with stream:
+                    data = stream.read()
+                return status, response_headers, InterruptedBody(data)
+            return status, response_headers, stream
+
+        archive.client.transport = archive.registry.client.transport = transport
+
+    def test_restarts_a_package_after_an_interrupted_read(self):
+        artifact = "macos/arm64"
+        for source in ("archive", "pin"):
+            with self.subTest(source=source):
+                archive = self.archive()
+                self.sleeps.clear()
+                self.dest.unlink(missing_ok=True)
+                self.interrupt_transfer(archive, source, artifact, iter([True]))
+
+                subject.fetch(archive, self.pin, artifact, self.dest, source)
+
+                self.assertEqual(subject.sha256_file(self.dest), self.pin.package(artifact)[1])
+                self.assertEqual(list(self.dest.parent.iterdir()), [self.dest])
+                self.assertEqual(self.sleeps, [1])
+
+    def test_names_the_package_if_every_attempt_is_interrupted(self):
+        archive = self.archive()
+        attempts = iter([True] * subject.PACKAGE_READ_ATTEMPTS)
+        self.interrupt_transfer(archive, "archive", "macos/arm64", attempts)
+        with self.assertRaisesRegex(subject.ArchiveError, "reading macos/arm64 from the archive failed after 3 attempts"):
+            subject.fetch(archive, self.pin, "macos/arm64", self.dest, "archive")
+        self.assertEqual(list(self.dest.parent.iterdir()), [])
+        self.assertEqual(self.sleeps, [1, 2])
 
     def test_reuses_a_file_that_has_the_pinned_bytes(self):
         subject.fetch(self.archive(), self.pin, "macos/arm64", self.dest, "archive")

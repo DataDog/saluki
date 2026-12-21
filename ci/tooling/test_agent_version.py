@@ -116,14 +116,14 @@ class PackageUrlTest(unittest.TestCase):
     def test_only_nightlies_have_pregate_urls(self):
         self.assertEqual(
             subject.package_urls("nightly", NIGHTLY_VERSION, "macos", "arm64"),
-            (
+            [
                 subject.macos_package_url("nightly", NIGHTLY_VERSION, "arm64"),
                 subject.pregate_macos_package_url(NIGHTLY_VERSION, "arm64"),
-            ),
+            ],
         )
         self.assertEqual(
             subject.package_urls("rc", "7.87.0-rc.2", "antithesis_debug_debs", "amd64"),
-            (subject.debug_deb_url("rc", "7.87.0-rc.2", "amd64"),),
+            [subject.debug_deb_url("rc", "7.87.0-rc.2", "amd64")],
         )
 
 

@@ -189,9 +189,10 @@ def package_urls(kind, version, section, arch):
         "macos": (macos_package_url, pregate_macos_package_url),
         "antithesis_debug_debs": (debug_deb_url, pregate_debug_deb_url),
     }[section]
+    urls = [gated(kind, version, arch)]
     if kind == "nightly":
-        return gated(kind, version, arch), pregate(version, arch)
-    return (gated(kind, version, arch),)
+        urls.append(pregate(version, arch))
+    return urls
 
 
 def image_repository(kind):

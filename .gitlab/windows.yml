@@ -117,6 +117,10 @@ test-integration-windows-amd64:
     DD_STS_OIDC_TOKEN:
       aud: dd-sts
   needs: [agent-archive]
+  rules:
+    - if: $AGENT_NIGHTLY == "true"
+      needs: []
+    - if: $CI_PIPELINE_SOURCE != "merge_request_event"
   # Matches the retry policy on the linux/darwin integration jobs (see `.test-integration-linux-base` and
   # `.test-integration-macos-base` in .gitlab/e2e.yml). This is a last-resort net stacked under
   # the in-harness mitigations, not the primary fix: a retry re-runs the whole job, including the

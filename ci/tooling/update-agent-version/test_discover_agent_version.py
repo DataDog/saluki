@@ -375,7 +375,7 @@ class NightlyDiscoveryTest(DiscoveryTest):
         self.assertEqual(self.nightly(make_version_file())["integration"]["version"], VERSION)
         self.assertEqual(hub_requests(self.web), [hub_page_url(1), hub_page_url(2), hub_page_url(3)])
 
-    def test_stops_reading_pages_once_it_has_enough_candidates(self):
+    def test_checks_at_most_the_candidate_limit(self):
         versions = [nightly_version(60 + n, "89abcde", 170000000 + n) for n in range(subject.CANDIDATE_LIMIT + 2)]
         for version in versions:
             publish_nightly(self.web, version, skip=("dmg-arm64",))
@@ -385,7 +385,16 @@ class NightlyDiscoveryTest(DiscoveryTest):
             self.nightly(make_version_file())
         self.assertEqual(str(raised.exception).count("pipeline 1700000"), subject.CANDIDATE_LIMIT)
         self.assertNotIn(str(170000001), str(raised.exception))
-        self.assertEqual(hub_requests(self.web), [hub_page_url(1)])
+        self.assertEqual(hub_requests(self.web), [hub_page_url(1), hub_page_url(2)])
+
+    def test_prefers_a_newer_pipeline_that_published_earlier(self):
+        older = [nightly_version(60 + n, "89abcde", 170000000 + n) for n in range(subject.CANDIDATE_LIMIT)]
+        newer = nightly_version(150, "89abcde", 170000100)
+        publish_nightly(self.web, newer)
+        list_tags(self.web, tag_entries(*older), [(windows_tag(newer, REVISION), "2026-11-19T19:00:00Z")])
+
+        self.assertEqual(self.nightly(make_version_file())["integration"]["version"], newer)
+        self.assertEqual(hub_requests(self.web), [hub_page_url(1), hub_page_url(2)])
 
     def test_uses_the_newest_candidates_when_the_page_limit_ends_the_scan(self):
         publish_nightly(self.web)

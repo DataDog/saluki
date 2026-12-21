@@ -47,6 +47,10 @@ build-bundled-agent-adp-image:
   needs:
     - build-adp-image
     - agent-archive
+  rules:
+    - if: $AGENT_NIGHTLY == "true"
+      needs: [build-adp-image]
+    - if: $CI_PIPELINE_SOURCE != "merge_request_event"
   retry: 2
   timeout: 10m
   script:

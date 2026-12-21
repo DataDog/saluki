@@ -96,6 +96,7 @@ TRANSIENT_ERRORS = (urllib.error.URLError, http.client.HTTPException, socket.tim
 REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 CHUNK_SIZE = 1 << 20
 CHECK_WORKERS = 8
+PACKAGE_READ_ATTEMPTS = 3
 
 
 class ArchiveError(Exception):
@@ -556,10 +557,14 @@ class Archive:
         log(f"pushed {self.registry.host}/{self.repository}:{pin.tag()}")
 
     def copy_image(self, pin, artifact):
-        """Copy one image manifest and its blobs from the source by digest; return its index descriptor."""
+        """Reuse or copy one image by digest and return its index descriptor."""
         digest = pin.image_digest(artifact)
-        source = f"{self.registry.host}/{self.source_repository}@{digest}"
-        manifest = self.registry.manifest(self.source_repository, digest)
+        source_repository = self.repository
+        manifest = self.registry.manifest(source_repository, digest)
+        if manifest is None or self.verify_image(manifest, artifact):
+            source_repository = self.source_repository
+            manifest = self.registry.manifest(source_repository, digest)
+        source = f"{self.registry.host}/{source_repository}@{digest}"
         if manifest is None:
             raise ArchiveError(
                 f"{artifact}: {source} doesn't exist, so the archive can't copy it. The Agent CI deletes old nightly "
@@ -569,7 +574,7 @@ class Archive:
             raise ArchiveError(f"{artifact}: {source} is a {manifest.media_type}, not a single-platform image")
         blobs = manifest.blobs()
         try:
-            config = json.loads(self.registry.read_blob(self.source_repository, blobs[0]["digest"]))
+            config = json.loads(self.registry.read_blob(source_repository, blobs[0]["digest"]))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise ArchiveError(f"{artifact}: the image config of {source} isn't JSON") from error
         found = {"architecture": config.get("architecture"), "os": config.get("os")}
@@ -577,18 +582,19 @@ class Archive:
             found["os.version"] = config.get("os.version")
         if found != pin.platform(artifact):
             raise ArchiveError(f"{artifact}: {source} is an image for {found}")
-        log(f"copying {artifact} from {source}")
-        for descriptor in blobs:
-            if descriptor.get("urls") or "foreign" in descriptor.get("mediaType", ""):
-                raise ArchiveError(f"{artifact}: {source} has a foreign layer, which the archive can't hold")
-            if self.registry.blob_size(self.repository, descriptor["digest"]) == descriptor["size"]:
-                continue
-            self.registry.push_blob(
-                self.repository, descriptor["digest"], descriptor["size"],
-                lambda d=descriptor["digest"]: self.registry.open_blob(self.source_repository, d),
-                mount_from=self.source_repository,
-            )
-        self.registry.put_manifest(self.repository, digest, manifest.media_type, manifest.raw)
+        if any(blob.get("urls") or "foreign" in blob.get("mediaType", "") for blob in blobs):
+            raise ArchiveError(f"{artifact}: {source} has a foreign layer, which the archive can't hold")
+        if source_repository != self.repository:
+            log(f"copying {artifact} from {source}")
+            for descriptor in blobs:
+                blob_digest, size = descriptor["digest"], descriptor["size"]
+                if self.registry.blob_size(self.repository, blob_digest) != size:
+                    self.registry.push_blob(
+                        self.repository, blob_digest, size,
+                        lambda d=blob_digest: self.registry.open_blob(source_repository, d),
+                        mount_from=source_repository,
+                    )
+            self.registry.put_manifest(self.repository, digest, manifest.media_type, manifest.raw)
         return {
             "mediaType": manifest.media_type, "digest": digest, "size": len(manifest.raw),
             "platform": pin.platform(artifact),
@@ -663,10 +669,12 @@ def stream_to_file(stream, sha256, path, what):
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, partial = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
-        with os.fdopen(descriptor, "wb") as file, stream:
+        with os.fdopen(descriptor, "wb") as file:
             while chunk := stream.read(CHUNK_SIZE):
                 digest.update(chunk)
                 file.write(chunk)
+            if getattr(stream, "length", None):
+                raise http.client.IncompleteRead(b"", stream.length)
         if digest.hexdigest() != sha256:
             raise ArchiveError(f"{what} has SHA-256 {digest.hexdigest()}, not the pinned {sha256}")
         os.chmod(partial, 0o644)
@@ -675,14 +683,33 @@ def stream_to_file(stream, sha256, path, what):
         Path(partial).unlink(missing_ok=True)
 
 
+def transfer_package(open_stream, sha256, path, what, sleep):
+    """Retry interrupted package reads from the start without reusing partial files."""
+    for attempt in range(1, PACKAGE_READ_ATTEMPTS + 1):
+        try:
+            with open_stream() as stream:
+                stream_to_file(stream, sha256, path, what)
+            return
+        except TRANSIENT_ERRORS as error:
+            if attempt == PACKAGE_READ_ATTEMPTS:
+                raise ArchiveError(f"reading {what} failed after {attempt} attempts: {error}") from error
+            delay = 2 ** (attempt - 1)
+            log(f"reading {what} failed: {error}; retrying in {delay}s")
+            sleep(delay)
+
+
 def download(client, url, sha256, path, artifact):
     """Download a package from its pin URL to `path`, and check its SHA-256."""
     source = download_url(url)
     log(f"downloading {artifact} from {source}")
-    status, _, stream, _ = client.request("GET", source)
-    if status != 200:
-        raise ArchiveError(f"{artifact}: GET {redact(source)} returned HTTP {status}: {read_error(stream)}")
-    stream_to_file(stream, sha256, path, f"{artifact} from {redact(source)}")
+
+    def open_stream():
+        status, _, stream, _ = client.request("GET", source)
+        if status != 200:
+            raise ArchiveError(f"{artifact}: GET {redact(source)} returned HTTP {status}: {read_error(stream)}")
+        return stream
+
+    transfer_package(open_stream, sha256, path, f"{artifact} from {redact(source)}", client.sleep)
 
 
 def sha256_file(path):
@@ -703,9 +730,12 @@ def fetch(archive, pin, artifact, dest, source):
     if source == "pin" or not pin.archived:
         download(archive.client, url, sha256, dest, artifact)
     else:
-        log(f"fetching {artifact} from {archive.reference(f'sha256:{sha256}')}")
-        stream = archive.registry.open_blob(archive.repository, f"sha256:{sha256}")
-        stream_to_file(stream, sha256, dest, f"{artifact} from the archive")
+        digest = f"sha256:{sha256}"
+        log(f"fetching {artifact} from {archive.reference(digest)}")
+        transfer_package(
+            lambda: archive.registry.open_blob(archive.repository, digest),
+            sha256, dest, f"{artifact} from the archive", archive.registry.client.sleep,
+        )
     log(f"fetched {artifact} to {dest} (SHA-256 verified)")
 
 
