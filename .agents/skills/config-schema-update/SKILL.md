@@ -17,7 +17,8 @@ Make the support decisions yourself. Use the upstream code, ADP consumers, and r
 explain the effect of each change, including changes to existing settings.
 
 - `ADDED_UNSUPPORTED`: Use `support: none` for new forwarder, metrics, DogStatsD, OTLP, and traces
-  keys. Track the gaps in issues. Avoid `severity: severe`, which can block startup.
+  keys, and for logs keys that affect ADP's native OTLP logs or check logs. Track the gaps in
+  issues. Avoid `severity: high`, which can block startup.
 - `ADDED_IGNORED`: Exclude unrelated new keys ADP can safely ignore, with an exclusion note.
 - `DELETED`: Remove keys that upstream removed. Check for renames and deliberate Saluki-only
   behavior before removing consumers.
@@ -30,9 +31,16 @@ Use `Signal(source): description` for new keys and `Config: description` for oth
 Choose `area/config`, `Bits AI`, one of `type/enhancement`, `type/investigation`, or `type/bug`,
 and the applicable signal labels. Leave issues unassigned.
 
-Link reused issues by number. For a new issue, use `issue: "#tbd-<group-slug>"` in the overlay,
-with one stable lower-kebab-case slug per group. Give the caller the issue plan and the local
-commit; the caller handles filing and publication.
+Link reused issues by number. For a new issue, use one stable lower-kebab-case slug per group:
+
+- In the overlay, use `issue: "#tbd-<group-slug>"`.
+- In a known-bug replay expectation's `Cause`, use `issue: Some(0), // #tbd-<group-slug>`.
+  The numeric placeholder lets the first turn run the full replay suite before the issue exists.
+
+Give the caller the issue plan, the files with references, and the local commit. The caller files
+issues and sends back the numbers. Replace the overlay markers and each marked `Some(0)` with the
+real issue number, removing the replay comments. Check that no placeholders remain and rerun
+validation before handing back the final commit for publication.
 
 Use any recorder image overrides the caller supplies. Keep the corpus at or below its starting
 size and record count. Replace or consolidate less useful cases if needed while keeping required
