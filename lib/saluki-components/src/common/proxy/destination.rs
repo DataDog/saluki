@@ -148,18 +148,19 @@ where
 
 /// Returns whether connecting to `destination` reaches a TCP listener bound to `listener`.
 ///
-/// A listener on the unspecified address accepts connections to any local address, and connecting to the unspecified
-/// address connects to the local host, so either side being unspecified matches a loopback address of the same family.
+/// A listener on the unspecified address of either family binds a dual-stack socket, so it accepts connections to any
+/// local address, IPv4 or IPv6. Connecting to the unspecified address connects to the local host, so it reaches a
+/// loopback listener of the same family.
 fn tcp_reaches(destination: SocketAddr, listener: SocketAddr) -> bool {
     let is_local = |ip: IpAddr| ip.is_loopback() || ip.is_unspecified();
     let (destination_ip, listener_ip) = (destination.ip(), listener.ip());
 
     destination.port() == listener.port()
         && (destination_ip == listener_ip
-            || ((destination_ip.is_unspecified() || listener_ip.is_unspecified())
-                && destination_ip.is_ipv4() == listener_ip.is_ipv4()
-                && is_local(destination_ip)
-                && is_local(listener_ip)))
+            || (listener_ip.is_unspecified() && is_local(destination_ip))
+            || (destination_ip.is_unspecified()
+                && listener_ip.is_loopback()
+                && destination_ip.is_ipv4() == listener_ip.is_ipv4()))
 }
 
 #[cfg(test)]
@@ -267,10 +268,12 @@ mod tests {
         assert!(tcp_reaches(addr("127.0.0.1:8126"), addr("0.0.0.0:8126")));
         assert!(tcp_reaches(addr("0.0.0.0:8126"), addr("127.0.0.1:8126")));
         assert!(tcp_reaches(addr("[::1]:8126"), addr("[::]:8126")));
+        assert!(tcp_reaches(addr("[::1]:8126"), addr("0.0.0.0:8126")));
+        assert!(tcp_reaches(addr("127.0.0.1:8126"), addr("[::]:8126")));
 
         assert!(!tcp_reaches(addr("127.0.0.1:8127"), addr("127.0.0.1:8126")));
         assert!(!tcp_reaches(addr("10.0.0.2:8126"), addr("10.0.0.1:8126")));
-        assert!(!tcp_reaches(addr("[::1]:8126"), addr("0.0.0.0:8126")));
+        assert!(!tcp_reaches(addr("0.0.0.0:8126"), addr("[::1]:8126")));
         assert!(!tcp_reaches(addr("127.0.0.1:8126"), addr("10.0.0.1:8126")));
     }
 }

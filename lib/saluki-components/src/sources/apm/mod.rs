@@ -123,7 +123,8 @@ pub struct ApmConfiguration {
 
     /// Whether the TCP listener accepts traffic from other hosts.
     ///
-    /// When `true`, the listener binds every interface, overriding `bind_host`, as the trace-agent does.
+    /// When `true`, the listener binds every interface, overriding `bind_host`, as the trace-agent does. It accepts IPv4
+    /// and IPv6 traffic, or IPv4 traffic only when the host has no IPv6 support.
     pub non_local_traffic: bool,
 
     /// TCP port the trace receiver listens on.
@@ -1408,12 +1409,42 @@ mod tests {
 
     #[tokio::test]
     async fn binds_and_serves_over_tcp() {
+        serves_request_over_tcp("tcp://127.0.0.1:0", |bound_addr| bound_addr).await;
+    }
+
+    #[tokio::test]
+    async fn non_local_traffic_serves_over_ipv6() {
+        if std::net::TcpListener::bind("[::1]:0").is_err() {
+            eprintln!("Skipping test: IPv6 loopback is not available.");
+            return;
+        }
+
+        // Use the address the relay listens on when `non_local_traffic` is set, but with an OS-assigned port.
+        let listen_address = test_config(None, true, 8126)
+            .tcp_listen_address()
+            .await
+            .expect("listen address should resolve")
+            .expect("TCP listener should be enabled");
+        let ListenAddress::Tcp(listen_addr) = listen_address else {
+            panic!("expected a TCP listen address, got {listen_address}");
+        };
+        let listen_addr = SocketAddr::new(listen_addr.ip(), 0);
+
+        serves_request_over_tcp(&format!("tcp://{listen_addr}"), |bound_addr| {
+            SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, bound_addr.port()))
+        })
+        .await;
+    }
+
+    /// Serves the relay router on `listen_address`, then sends a request to the address that `connect_to` derives from
+    /// the bound address.
+    async fn serves_request_over_tcp(listen_address: &str, connect_to: impl Fn(SocketAddr) -> SocketAddr) {
         const BOUND_ADDRESS_ID: &str = "apm-relay-tcp-test-bound-address";
 
         let supervisor = TestSupervisor::start("apm-relay-tcp-test").await;
 
         // Bind to an OS-assigned ephemeral port, and discover it via the published `BoundListenAddress`.
-        let tcp_endpoint = ListenAddress::try_from("tcp://127.0.0.1:0").expect("TCP APM endpoint should parse");
+        let tcp_endpoint = ListenAddress::try_from(listen_address).expect("TCP APM endpoint should parse");
 
         let router = test_router();
         let server = HttpServer::from_listen_address(tcp_endpoint)
@@ -1436,7 +1467,7 @@ mod tests {
             update => panic!("expected a bound address assertion for `{BOUND_ADDRESS_ID}`, got {update:?}"),
         };
 
-        let mut stream = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(bound_addr))
+        let mut stream = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(connect_to(bound_addr)))
             .await
             .expect("should connect to TCP listener within the timeout")
             .expect("should connect to TCP listener");

@@ -1,19 +1,26 @@
 //! Network listeners.
 #[cfg(unix)]
 use std::path::PathBuf;
-use std::{collections::VecDeque, future::pending, io, net::SocketAddr, num::NonZeroUsize, sync::Arc};
+use std::{
+    collections::VecDeque,
+    future::pending,
+    io,
+    net::{Ipv6Addr, SocketAddr},
+    num::NonZeroUsize,
+    sync::Arc,
+};
 #[cfg(windows)]
 use std::{ffi::c_void, mem, ptr};
 
 use saluki_core::runtime::state::Subleases;
 use snafu::{ResultExt as _, Snafu};
-use socket2::SockRef;
+use socket2::{Domain, Protocol, SockAddr, SockRef, Socket, Type};
 #[cfg(windows)]
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 use tokio::net::{TcpListener, UdpSocket as TokioUdpSocket};
 #[cfg(unix)]
 use tokio::net::{UnixDatagram, UnixListener};
-use tracing::warn;
+use tracing::{debug, warn};
 #[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{LocalFree, FALSE, HLOCAL},
@@ -28,7 +35,7 @@ use super::unix::socket_reuseport_supported;
 #[cfg(unix)]
 use super::unix::{enable_uds_socket_credentials, ensure_unix_socket_free, set_unix_socket_write_only};
 use super::{
-    addr::ListenAddress,
+    addr::{canonical_peer_addr, ListenAddress},
     stream::{Connection, Stream},
 };
 use crate::net::util::retry::ExponentialBackoff;
@@ -179,8 +186,7 @@ impl Listener {
         listen_address: ListenAddress, mut udp_streams: Option<NonZeroUsize>,
     ) -> Result<Self, ListenerError> {
         let inner = match &listen_address {
-            ListenAddress::Tcp(addr) => TcpListener::bind(addr)
-                .await
+            ListenAddress::Tcp(addr) => bind_tcp_listener(*addr)
                 .and_then(|listener| listener.local_addr().map(|addr| ListenerInner::Tcp(listener, addr)))
                 .context(FailedToBind {
                     address: listen_address.clone(),
@@ -422,7 +428,7 @@ impl Listener {
                     address: self.listen_address.clone(),
                 })?;
                 configure_stream_socket_receive_buffer_size(&socket, self.socket_receive_buffer_size, stream_type)?;
-                Ok((socket, addr).into())
+                Ok((socket, canonical_peer_addr(addr)).into())
             }
             ListenerInner::Udp {
                 sockets, handed_out, ..
@@ -581,21 +587,91 @@ where
     Ok(())
 }
 
-fn bind_udp_socket(addr: SocketAddr, _allow_multi_bind: bool) -> io::Result<TokioUdpSocket> {
-    use socket2::{Domain, Protocol, SockAddr, Socket, Type};
-
-    let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
-
-    #[cfg(target_os = "linux")]
-    if _allow_multi_bind {
-        socket.set_reuse_address(true)?;
-        socket.set_reuse_port(true)?;
+/// Creates a non-blocking socket and binds it to `addr`, as the Go `net.Listen` and `net.ListenPacket` functions do.
+///
+/// An unspecified IPv4 address, such as `0.0.0.0`, means every interface. For this address, the function first binds a
+/// dual-stack socket: the unspecified IPv6 address with `IPV6_V6ONLY` disabled, which accepts both IPv4 and IPv6
+/// traffic. An unspecified IPv6 address also gets `IPV6_V6ONLY` disabled. Other addresses bind as given, so a specific
+/// IPv4 address such as `127.0.0.1` accepts IPv4 traffic only.
+///
+/// The function binds `addr` instead, which accepts IPv4 traffic only, when the host doesn't support dual-stack sockets:
+/// it can't create an IPv6 socket, can't disable `IPV6_V6ONLY`, or has no unspecified IPv6 address to bind. Other bind
+/// errors, such as an address that is already in use, are returned. Thus, the function doesn't quietly drop IPv6 traffic
+/// when another socket holds the IPv6 port.
+///
+/// `configure` sets socket options before the bind.
+fn bind_socket<F>(addr: SocketAddr, ty: Type, protocol: Protocol, configure: F) -> io::Result<Socket>
+where
+    F: Fn(&Socket) -> io::Result<()>,
+{
+    if let SocketAddr::V4(v4_addr) = addr {
+        if v4_addr.ip().is_unspecified() {
+            let dual_stack_addr = SocketAddr::new(Ipv6Addr::UNSPECIFIED.into(), addr.port());
+            let unsupported = match new_socket(dual_stack_addr, ty, protocol) {
+                Ok(socket) => match configure_and_bind(&socket, dual_stack_addr, &configure) {
+                    Ok(()) => return Ok(socket),
+                    Err(e) if e.kind() == io::ErrorKind::AddrNotAvailable => e,
+                    Err(e) => return Err(e),
+                },
+                Err(e) => e,
+            };
+            debug!(
+                %addr,
+                error = %unsupported,
+                "Host doesn't support dual-stack sockets. Binding IPv4 socket instead."
+            );
+        }
     }
 
+    let socket = new_socket(addr, ty, protocol)?;
+    configure_and_bind(&socket, addr, &configure)?;
+    Ok(socket)
+}
+
+/// Creates a socket for the address family of `addr`. For an unspecified IPv6 address, disables `IPV6_V6ONLY`.
+fn new_socket(addr: SocketAddr, ty: Type, protocol: Protocol) -> io::Result<Socket> {
+    let socket = Socket::new(Domain::for_address(addr), ty, Some(protocol))?;
+    if addr.is_ipv6() && addr.ip().is_unspecified() {
+        socket.set_only_v6(false)?;
+    }
+    Ok(socket)
+}
+
+fn configure_and_bind<F>(socket: &Socket, addr: SocketAddr, configure: &F) -> io::Result<()>
+where
+    F: Fn(&Socket) -> io::Result<()>,
+{
+    configure(socket)?;
     socket.set_nonblocking(true)?;
-    socket.bind(&SockAddr::from(addr))?;
-    let std_socket: std::net::UdpSocket = socket.into();
-    TokioUdpSocket::from_std(std_socket)
+    socket.bind(&SockAddr::from(addr))
+}
+
+/// Binds a TCP listener to `addr`. See [`bind_socket`] for how an unspecified address binds.
+///
+/// The listener uses the same options as `tokio::net::TcpListener::bind`: `SO_REUSEADDR` on Unix, and a backlog of 1024.
+fn bind_tcp_listener(addr: SocketAddr) -> io::Result<TcpListener> {
+    let socket = bind_socket(addr, Type::STREAM, Protocol::TCP, |_socket| {
+        #[cfg(unix)]
+        _socket.set_reuse_address(true)?;
+        Ok(())
+    })?;
+    socket.listen(1024)?;
+
+    TcpListener::from_std(socket.into())
+}
+
+/// Binds a UDP socket to `addr`. See [`bind_socket`] for how an unspecified address binds.
+fn bind_udp_socket(addr: SocketAddr, _allow_multi_bind: bool) -> io::Result<TokioUdpSocket> {
+    let socket = bind_socket(addr, Type::DGRAM, Protocol::UDP, |_socket| {
+        #[cfg(target_os = "linux")]
+        if _allow_multi_bind {
+            _socket.set_reuse_address(true)?;
+            _socket.set_reuse_port(true)?;
+        }
+        Ok(())
+    })?;
+
+    TokioUdpSocket::from_std(socket.into())
 }
 
 #[cfg(target_os = "linux")]
@@ -663,8 +739,7 @@ impl ConnectionOrientedListener {
     /// if the listener can't be configured correctly, an error is returned.
     pub async fn from_listen_address(listen_address: ListenAddress) -> Result<Self, ListenerError> {
         let inner = match &listen_address {
-            ListenAddress::Tcp(addr) => TcpListener::bind(addr)
-                .await
+            ListenAddress::Tcp(addr) => bind_tcp_listener(*addr)
                 .and_then(|listener| {
                     listener
                         .local_addr()
@@ -772,7 +847,7 @@ impl ConnectionOrientedListener {
             ConnectionOrientedListenerInner::Tcp(tcp, _) => tcp
                 .accept()
                 .await
-                .map(|(stream, addr)| Connection::Tcp(stream, addr))
+                .map(|(stream, addr)| Connection::Tcp(stream, canonical_peer_addr(addr)))
                 .context(FailedToAccept {
                     address: self.listen_address.clone(),
                 }),
@@ -797,12 +872,13 @@ impl ConnectionOrientedListener {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{future::Future, time::Duration};
 
     use bytes::BytesMut;
-    use tokio::{net::TcpStream, time::timeout};
+    use tokio::{io::AsyncWriteExt as _, net::TcpStream, time::timeout};
 
     use super::*;
+    use crate::net::ConnectionAddress;
 
     const REQUESTED_RECV_BUFFER_SIZE: usize = 131_072;
     const TEST_PACKET: &[u8] = b"hello";
@@ -1105,6 +1181,189 @@ mod tests {
             ListenerInner::Tcp(_, local_addr) => *local_addr,
             _ => panic!("expected TCP listener"),
         }
+    }
+
+    /// Returns `true` when the host can bind the IPv6 loopback address.
+    ///
+    /// Some CI hosts and containers disable IPv6, so the IPv6 tests skip themselves there.
+    fn ipv6_loopback_available() -> bool {
+        std::net::TcpListener::bind("[::1]:0").is_ok()
+    }
+
+    /// Connects a client to `target` while `accept` runs, and returns the accepted value and the client stream.
+    async fn connect_and_accept<T, E: std::fmt::Debug>(
+        accept: impl Future<Output = Result<T, E>>, target: SocketAddr,
+    ) -> (T, TcpStream) {
+        let client = tokio::spawn(async move { TcpStream::connect(target).await });
+        let accepted = timeout(Duration::from_secs(1), accept)
+            .await
+            .expect("accept should not time out")
+            .expect("listener should accept TCP stream");
+        let client = client
+            .await
+            .expect("client task should complete")
+            .expect("client should connect");
+        (accepted, client)
+    }
+
+    /// Asserts that `peer_addr` is a socket address with the IP address of `expected`.
+    fn assert_peer_ip(peer_addr: &ConnectionAddress, expected: SocketAddr) {
+        match peer_addr {
+            ConnectionAddress::SocketLike(addr) => assert_eq!(addr.ip(), expected.ip()),
+            ConnectionAddress::ProcessLike(_) => panic!("expected a socket address"),
+        }
+    }
+
+    #[tokio::test]
+    async fn tcp_listener_on_unspecified_ipv4_accepts_ipv4_and_ipv6() {
+        if !ipv6_loopback_available() {
+            eprintln!("Skipping test: IPv6 loopback is not available.");
+            return;
+        }
+
+        let address = ListenAddress::Tcp(([0, 0, 0, 0], 0).into());
+        let mut listener = Listener::from_listen_address(address, None)
+            .await
+            .expect("listener should bind");
+        let port = tcp_local_addr(&listener).port();
+
+        // A dual-stack socket reports an IPv4 peer as an IPv4-mapped IPv6 address. The listener converts it back.
+        let targets = [
+            SocketAddr::from(([127, 0, 0, 1], port)),
+            SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+        ];
+        for target in targets {
+            let (mut stream, mut client) = connect_and_accept(listener.accept(), target).await;
+            client.write_all(TEST_PACKET).await.expect("client should write");
+
+            let mut buffer = BytesMut::with_capacity(TEST_PACKET.len());
+            let (_, peer_addr) = timeout(Duration::from_secs(1), stream.receive(&mut buffer))
+                .await
+                .expect("receive should not time out")
+                .expect("stream should receive");
+            assert_peer_ip(&peer_addr, target);
+        }
+    }
+
+    #[tokio::test]
+    async fn connection_oriented_listener_on_unspecified_ipv4_accepts_ipv4_and_ipv6() {
+        if !ipv6_loopback_available() {
+            eprintln!("Skipping test: IPv6 loopback is not available.");
+            return;
+        }
+
+        let address = ListenAddress::Tcp(([0, 0, 0, 0], 0).into());
+        let mut listener = ConnectionOrientedListener::from_listen_address(address)
+            .await
+            .expect("listener should bind");
+        let port = match &listener.inner {
+            ConnectionOrientedListenerInner::Tcp(_, local_addr) => local_addr.port(),
+            #[cfg(unix)]
+            _ => panic!("expected TCP listener"),
+        };
+
+        let targets = [
+            SocketAddr::from(([127, 0, 0, 1], port)),
+            SocketAddr::from((Ipv6Addr::LOCALHOST, port)),
+        ];
+        for target in targets {
+            let (connection, _client) = connect_and_accept(listener.accept(), target).await;
+            assert_peer_ip(&connection.remote_addr(), target);
+        }
+    }
+
+    #[tokio::test]
+    async fn tcp_listener_on_unspecified_ipv4_fails_when_ipv6_port_is_in_use() {
+        if !ipv6_loopback_available() {
+            eprintln!("Skipping test: IPv6 loopback is not available.");
+            return;
+        }
+
+        // Another socket holds the IPv6 port, but not the IPv4 port. Binding `0.0.0.0` alone would succeed, but the
+        // listener would then quietly send IPv6 clients to the other socket.
+        let holder = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP)).expect("socket should open");
+        holder.set_only_v6(true).expect("IPV6_V6ONLY should set");
+        holder
+            .bind(&SockAddr::from(SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))))
+            .expect("holder should bind");
+        holder.listen(1).expect("holder should listen");
+        let port = holder
+            .local_addr()
+            .expect("holder should have a local address")
+            .as_socket()
+            .expect("holder address should be a socket address")
+            .port();
+
+        let address = ListenAddress::Tcp(([0, 0, 0, 0], port).into());
+        let result = Listener::from_listen_address(address, None).await;
+        assert!(result.is_err(), "the listener should not fall back to IPv4 only");
+    }
+
+    #[tokio::test]
+    async fn tcp_listener_on_ipv4_loopback_rejects_ipv6() {
+        if !ipv6_loopback_available() {
+            eprintln!("Skipping test: IPv6 loopback is not available.");
+            return;
+        }
+
+        let address = ListenAddress::Tcp(([127, 0, 0, 1], 0).into());
+        let listener = Listener::from_listen_address(address, None)
+            .await
+            .expect("listener should bind");
+        let local_addr = tcp_local_addr(&listener);
+        assert!(local_addr.is_ipv4());
+
+        let result = TcpStream::connect((Ipv6Addr::LOCALHOST, local_addr.port())).await;
+        assert!(
+            result.is_err(),
+            "an IPv4 loopback listener should not accept IPv6 connections"
+        );
+    }
+
+    #[tokio::test]
+    async fn udp_listener_on_unspecified_ipv4_receives_ipv4_and_ipv6() {
+        if !ipv6_loopback_available() {
+            eprintln!("Skipping test: IPv6 loopback is not available.");
+            return;
+        }
+
+        let address = ListenAddress::Udp(([0, 0, 0, 0], 0).into());
+        let mut listener = Listener::from_listen_address(address, None)
+            .await
+            .expect("listener should bind");
+        let port = udp_local_addr(&listener).port();
+        let mut stream = listener.accept().await.expect("listener should accept UDP stream");
+
+        let senders = [
+            ("127.0.0.1:0", SocketAddr::from(([127, 0, 0, 1], port))),
+            ("[::1]:0", SocketAddr::from((Ipv6Addr::LOCALHOST, port))),
+        ];
+        for (sender_addr, target) in senders {
+            let sender = TokioUdpSocket::bind(sender_addr).await.expect("sender should bind");
+            sender.send_to(TEST_PACKET, target).await.expect("packet should send");
+
+            let mut buffer = BytesMut::with_capacity(TEST_PACKET.len());
+            let (bytes_read, peer_addr) = timeout(Duration::from_secs(1), stream.receive(&mut buffer))
+                .await
+                .expect("receive should not time out")
+                .expect("packet should receive");
+            assert_eq!(&buffer[..bytes_read], TEST_PACKET);
+            assert_peer_ip(&peer_addr, target);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn udp_listener_on_unspecified_ipv4_with_streams_shares_port() {
+        let count = NonZeroUsize::new(2).unwrap();
+        let address = ListenAddress::Udp(([0, 0, 0, 0], 0).into());
+        let listener = Listener::from_listen_address(address, Some(count))
+            .await
+            .expect("listener should bind two sockets to the same ephemeral port");
+
+        let ports = udp_socket_ports(&listener);
+        assert_eq!(ports.len(), 2);
+        assert_eq!(ports[0], ports[1]);
     }
 
     fn udp_local_addr(listener: &Listener) -> SocketAddr {
