@@ -1044,8 +1044,10 @@ mod tests {
         Event,
     };
 
+    use super::event_processor::KEY_CLIENT_RATE;
     use super::*;
     use crate::common::datadog::OTEL_TRACE_ID_META_KEY;
+    use crate::common::otlp::traces::transform::W3C_TRACESTATE_META_KEY;
 
     const PRIORITY_USER_DROP: i32 = -1;
 
@@ -3113,8 +3115,6 @@ mod tests {
     // https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/api/otlp.go#L593-L641
     // https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/agent/agent.go#L444-L448
 
-    const KEY_CLIENT_RATE: &str = "_dd1.sr.rcusr";
-
     fn decision_maker_of(span: &DdSpan) -> Option<&str> {
         span.attributes
             .get(TAG_DECISION_MAKER)
@@ -3184,7 +3184,7 @@ mod tests {
                 "a tracestate over a tag of mechanism 0 on the first span",
                 PRIORITY_USER_KEEP,
                 vec![(TAG_DECISION_MAKER, string_value("-0"))],
-                vec![("w3c.tracestate", string_value("dd=s:2;t.dm:-5"))],
+                vec![(W3C_TRACESTATE_META_KEY, string_value("dd=s:2;t.dm:-5"))],
                 "-5",
             ),
             (
