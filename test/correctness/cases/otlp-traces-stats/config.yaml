@@ -158,21 +158,3 @@ procedure:
           kinds: [missing]
           when: {name: [otlpprobe.tstat.grpc]}
           reason: ADP does not write the numeric metric copy of an integer gRPC status code, because a span attribute holds one value per key. The tag keeps the value as sent, and stats grouping reads the tag, so it is unaffected.
-        - gap: gap/otlp-sampling-span-tags
-          issue: 3419
-          paths: [span.metrics._dd1.sr.rcusr]
-          kinds: [missing]
-          when: {name: [otlpprobe.tstat.weight, otlpprobe.tstat.weight_tracestate]}
-          reason: The Agent writes the client sample rate of the root span. ADP does not.
-        - gap: gap/otlp-sampling-span-tags
-          issue: 3419
-          paths: [span.meta._dd.p.dm]
-          kinds: [missing]
-          when: {name: [otlpprobe.tstat.synthetics_first]}
-          reason: The Agent writes the decision maker on the first span.
-        - gap: gap/otlp-sampling-span-tags
-          issue: 3419
-          paths: [span.meta._dd.p.dm]
-          kinds: [extra]
-          when: {name: [otlpprobe.tstat.synthetics_root]}
-          reason: ADP writes the decision maker on the root span.
