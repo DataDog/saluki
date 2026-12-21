@@ -36,7 +36,9 @@ stages:
 workflow:
   # GitLab cancels interruptible jobs from an earlier pipeline when a new commit lands on the same ref.
   # Every job inherits `interruptible: true` from `default`. Signing, publishing, pushing, promoting,
-  # and notification jobs set `interruptible: false` so they run to completion.
+  # and notification jobs set `interruptible: false` so they run to completion. Scheduled pipelines
+  # and manual CI image builds opt out of auto-cancellation so a push to `main` never cancels an
+  # in-flight nightly benchmark, nightly Agent check, or CI image refresh.
   # https://docs.gitlab.com/ci/yaml/#workflowauto_cancelon_new_commit
   auto_cancel:
     on_new_commit: interruptible
@@ -44,6 +46,16 @@ workflow:
     # Graphite deletes temporary PR base branches after restacking.
     - if: '$CI_EXTERNAL_PULL_REQUEST_TARGET_BRANCH_NAME =~ /(^|\/)graphite-base\//'
       when: never
+    # Scheduled pipelines and manual CI image builds run workloads that ordinary pushes exclude,
+    # so a new commit on the same branch must not cancel them or their prerequisite jobs.
+    - if: ($CI_PIPELINE_SOURCE == "schedule" || $BUILD_HELPER_IMAGES == "true") && $CI_COMMIT_TAG == null
+      auto_cancel:
+        on_new_commit: none
+      variables:
+        BASE_ADP_IMAGE_VERSION: "v${CI_PIPELINE_ID}-${CI_COMMIT_SHORT_SHA}"
+        BASE_ADP_PUBLIC_IMAGE_REPO_NAME: "${ADP_DEV_PUBLIC_IMAGE_REPO_NAME}"
+        APP_DEV_BUILD: "true"
+        BUILD_PROFILE: "release"
     - if: $CI_COMMIT_TAG == null
       variables:
         BASE_ADP_IMAGE_VERSION: "v${CI_PIPELINE_ID}-${CI_COMMIT_SHORT_SHA}"
