@@ -26,7 +26,7 @@
 //! `docs/development/agent-differences.md`, records why.
 //!
 //! A request opts in to 429 with the `429` APM feature or the `Datadog-Send-Real-Http-Status` header. Either way, the
-//! body is drained first.
+//! body is read first, up to `max_request_bytes`.
 //!
 //! Before a 413, the intake reads and discards the rest of the body, up to [`DRAIN_BUDGET`] bytes, as the
 //! trace-agent's HTTP server does. A client that sends its whole body before it reads the answer then gets the 413.
