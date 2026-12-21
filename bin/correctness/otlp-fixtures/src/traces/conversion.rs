@@ -9,7 +9,7 @@ use otlp_protos::opentelemetry::proto::{
 };
 
 use super::{probe_request, ProbeResource, ProbeSpan, BASE_TIME_NANOS};
-use crate::common::{array, boolean, bytes, double, empty, int, kv, map, string};
+use crate::common::{array, boolean, bytes, double, empty, int, kv, map, string, EKS_CLUSTER_ARN};
 
 /// The seed of the traces of `conversion_fixture`: trace `n`, counted from 1, has the seed `CONVERSION_SEED + n`.
 const CONVERSION_SEED: u32 = 0x0b00;
@@ -41,6 +41,12 @@ const FARGATE_SERVICE: &str = "probe-conv-fargate";
 
 /// The service of the resource with `datadog.*` attributes.
 const DATADOG_RESOURCE_SERVICE: &str = "probe-conv-dd-resource";
+
+/// The service of the resource with an `aws.eks.cluster.arn`.
+const EKS_SERVICE: &str = "probe-conv-eks";
+
+/// The service of the resource with an `eks_cluster_arn`, the tag that `aws.eks.cluster.arn` maps to.
+const EKS_PREMAPPED_SERVICE: &str = "probe-conv-eks-premapped";
 
 /// The id of the resource with no `service.name`.
 const UNNAMED_RESOURCE: &str = "probe-conv-unnamed";
@@ -546,6 +552,14 @@ fn resource_traces() -> Vec<Vec<ProbeSpan>> {
         internal(FARGATE_SERVICE, "otlpprobe.conv.resource.fargate"),
         internal(UNNAMED_RESOURCE, "otlpprobe.conv.resource.no_service_name"),
         internal(DATADOG_RESOURCE_SERVICE, "otlpprobe.conv.resource.datadog_attributes"),
+        // Both sides add the container tag `eks_cluster_arn` from `aws.eks.cluster.arn`, and keep the attribute in
+        // `meta`.
+        internal(EKS_SERVICE, "otlpprobe.conv.resource.eks_cluster_arn"),
+        // Both sides add the container tag from an `eks_cluster_arn` resource attribute, and drop it from `meta`.
+        internal(
+            EKS_PREMAPPED_SERVICE,
+            "otlpprobe.conv.resource.eks_cluster_arn_premapped",
+        ),
     ]
 }
 
@@ -646,6 +660,8 @@ fn resources() -> Vec<ProbeResource> {
             .with_attribute("datadog.env", string("conv-datadog-resource-env"))
             .with_attribute("datadog.version", string("conv-datadog-resource-version"))
             .with_attribute("datadog.host.name", string("conv-datadog-resource-host")),
+        ProbeResource::new(EKS_SERVICE).with_attribute("aws.eks.cluster.arn", string(EKS_CLUSTER_ARN)),
+        ProbeResource::new(EKS_PREMAPPED_SERVICE).with_attribute("eks_cluster_arn", string(EKS_CLUSTER_ARN)),
         ProbeResource::new(HIGH_SERVICE),
         ProbeResource::new(ZERO_SERVICE),
     ]
@@ -736,7 +752,7 @@ mod tests {
     #[test]
     fn every_span_has_a_distinct_name_of_the_conversion_family() {
         let spans = spans();
-        assert_eq!(spans.len(), 92);
+        assert_eq!(spans.len(), 94);
 
         let names: HashSet<&str> = spans.iter().map(|(_, span)| span.name.as_str()).collect();
         assert_eq!(names.len(), spans.len(), "a span name is not unique");

@@ -1,9 +1,9 @@
-use std::{borrow::Cow, fmt::Write, future::Future, sync::Arc, time::Duration};
+use std::{borrow::Cow, collections::BTreeSet, fmt::Write, future::Future, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use datadog_agent_apm::sampling::{RemoteSampling, SamplerSettings, TraceSamplingSubscription};
 use datadog_protos::traces::builders::{idx::SpanKind, AgentPayloadBuilder};
-use http::{uri::PathAndQuery, HeaderName, HeaderValue, Method, Uri};
+use http::{uri::PathAndQuery, HeaderMap, HeaderName, HeaderValue, Method, Uri};
 use piecemeal::{ScratchBuffer, ScratchWriter};
 use saluki_common::collections::{FastHashMap, FastIndexSet};
 use saluki_common::strings::StringBuilder;
@@ -42,7 +42,7 @@ use crate::common::datadog::{
     container_tags::{self, ContainerTagsResolver, Released, RETRY_INTERVAL},
     get_tracer_hostname,
     io::RB_BUFFER_CHUNK_SIZE,
-    request_builder::{EndpointEncoder, RequestBuilder},
+    request_builder::{EndpointEncoder, FlushResult, FlushedRequest, RequestBuilder},
     telemetry::ComponentTelemetry,
     version_data::ContainerVersionData,
     DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT, KEY_ANALYZED_SPANS,
@@ -65,6 +65,11 @@ const FUNCTION_TAGS_META_KEY: &str = "_dd.tags.function";
 
 const MAX_TRACES_PER_PAYLOAD: usize = 10000;
 static CONTENT_TYPE_PROTOBUF: HeaderValue = HeaderValue::from_static("application/x-protobuf");
+static REPORTED_LANGUAGES_HEADER: HeaderName = HeaderName::from_static("x-datadog-reported-languages");
+/// The longest language name that the reported-languages header lists. A tracer sets the name, and a longer one is skipped.
+const MAX_REPORTED_LANGUAGE_BYTES: usize = 64;
+/// The longest reported-languages header value. A longer value is omitted, so that the optional header never fails a request.
+const MAX_REPORTED_LANGUAGES_BYTES: usize = 1024;
 
 // Sampling metadata keys / values.
 const TAG_OTLP_SAMPLING_RATE: &str = "_dd.otlp_sr";
@@ -73,6 +78,30 @@ const DEFAULT_CHUNK_PRIORITY: i32 = 1; // PRIORITY_AUTO_KEEP
 // ETS chunk-level attribute keys / values.
 const TAG_ETS_STANDALONE_ERROR_KEY: &str = "_dd.error_tracking_standalone.error";
 const TAG_ETS_STANDALONE_ERROR_VALUE: &str = "true";
+
+/// The `tags` entry `_dd.otel.gateway: true` of an `AgentPayload`, as protobuf bytes.
+///
+/// `AgentPayload.tags` is field 6, a map from string to string. The prefix holds the field key (`0x32`, field 6 with
+/// wire type 2), the length of the map entry (`0x18`, 24 bytes), and the entry: the key (`0x0a`, 16 bytes) and the
+/// value (`0x12`, 4 bytes).
+const OTEL_GATEWAY_PAYLOAD_PREFIX: &[u8] = b"\x32\x18\x0a\x10_dd.otel.gateway\x12\x04true";
+
+/// The `tags` entry `_dd.apm_mode: edge` of an `AgentPayload`, as protobuf bytes.
+///
+/// The layout is the one of [`OTEL_GATEWAY_PAYLOAD_PREFIX`]: the entry holds the key (12 bytes) and the value (4 bytes),
+/// so it is 20 bytes long (`0x14`).
+const APM_MODE_EDGE_PAYLOAD_PREFIX: &[u8] = b"\x32\x14\x0a\x0c_dd.apm_mode\x12\x04edge";
+
+/// Both tags. A map decodes the same with its entries in any order.
+const APM_MODE_EDGE_AND_OTEL_GATEWAY_PAYLOAD_PREFIX: &[u8] =
+    b"\x32\x14\x0a\x0c_dd.apm_mode\x12\x04edge\x32\x18\x0a\x10_dd.otel.gateway\x12\x04true";
+
+/// APM mode of the trace payloads (`apm_config.mode`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ApmMode {
+    /// `edge`, written as the payload tag `_dd.apm_mode: edge`.
+    Edge,
+}
 
 /// String interning table for the ETP (Efficient Trace Payload) tracer payload format.
 ///
@@ -157,6 +186,16 @@ pub struct DatadogTraceConfiguration {
     /// Whether Error Tracking standalone mode is enabled.
     pub error_tracking_standalone: bool,
 
+    /// Whether the core agent runs as an OpenTelemetry gateway (`otelcollector.gateway.mode`).
+    ///
+    /// When set, each request carries the payload tag `_dd.otel.gateway` with the value `true`.
+    pub otel_gateway: bool,
+
+    /// APM mode of the trace payloads (`apm_config.mode`), if any.
+    ///
+    /// When set, each request carries the payload tag `_dd.apm_mode` with the name of the mode.
+    pub apm_mode: Option<ApmMode>,
+
     /// Default hostname of emitted payloads.
     ///
     /// If unset, payloads carry an empty hostname. See
@@ -214,6 +253,8 @@ impl DatadogTraceConfiguration {
             },
             self.remote_sampling.clone(),
             self.error_tracking_standalone,
+            self.apm_mode,
+            self.otel_gateway,
         )
         .with_function_tags(self.function_tags.clone())
     }
@@ -420,12 +461,14 @@ impl Encoder for DatadogTrace {
                         let now = Instant::now().into_std();
                         let mut ready = Vec::new();
                         for trace in event_buffer.into_events::<Trace>() {
-                            if trace.payload.container_id.is_empty() {
-                                ready.push(trace);
-                                continue;
-                            }
-                            let container_id = trace.payload.container_id.clone();
-                            tag_resolver.submit(&container_id, trace, &estimated_size, now, &mut released);
+                            route_trace(
+                                trace,
+                                tag_resolver.as_mut(),
+                                replaces_container_tags,
+                                &mut ready,
+                                &mut released,
+                                now,
+                            );
                         }
                         if !was_pending && tag_resolver.has_pending() {
                             // The first retry comes one interval after the trace started to wait.
@@ -498,6 +541,28 @@ where
     Ok(())
 }
 
+/// Routes a trace to `ready` if it has no container, or submits it to wait for the tags of its container.
+///
+/// A trace from a receiver that uses the legacy OTLP container tags goes to `ready` as well, unless the encoder
+/// replaces the container tags (`replaces_container_tags`).
+///
+/// The stats have already read the original root of the trace, and the size estimate of a waiting trace does not
+/// count it, so the encoder clears it before the trace can wait.
+fn route_trace(
+    mut trace: Trace, tag_resolver: &mut dyn ContainerTagsResolver<Trace>, replaces_container_tags: bool,
+    ready: &mut Vec<Trace>, released: &mut Vec<Released<Trace>>, now: std::time::Instant,
+) {
+    trace.original_root = None;
+    if trace.payload.container_id.is_empty()
+        || (trace.payload.receiver().uses_legacy_otlp_container_tags && !replaces_container_tags)
+    {
+        ready.push(trace);
+        return;
+    }
+    let container_id = trace.payload.container_id.clone();
+    tag_resolver.submit(&container_id, trace, &estimated_size, now, released);
+}
+
 /// Appends the released traces to `ready`, with the tags of their containers added.
 fn resolved_traces(released: &mut Vec<Released<Trace>>, mut ready: Vec<Trace>, replace: bool) -> Vec<Trace> {
     ready.extend(released.drain(..).map(|Released { mut item, tags }| {
@@ -520,7 +585,8 @@ fn apply_resolved_container_tags(trace: &mut Trace, provider_tags: &SharedTagSet
         return;
     }
 
-    let fills_version = trace.payload.app_version.is_empty();
+    let fills_version =
+        trace.payload.app_version.is_empty() && !trace.payload.receiver().uses_legacy_otlp_container_tags;
     let mut carried = TagSet::default();
     if fills_version || !replace {
         extract_trace_container_tags(trace.payload.resolved_container_tags(), &trace.attributes, &mut carried);
@@ -556,12 +622,20 @@ async fn run_request_builder(
     flush_timeout: std::time::Duration,
 ) -> Result<(), GenericError> {
     let mut pending_flush = false;
+    let mut input_closed = false;
     let pending_flush_timeout = sleep(flush_timeout);
     pin!(pending_flush_timeout);
 
     loop {
         select! {
-            Some(traces) = events_rx.recv() => {
+            maybe_traces = events_rx.recv(), if !input_closed => {
+                let Some(traces) = maybe_traces else {
+                    // Input has ended, so flush now rather than at the flush timeout.
+                    input_closed = true;
+                    pending_flush_timeout.as_mut().reset(tokio::time::Instant::now());
+                    continue;
+                };
+
                 trace_request_builder.encoder_mut().refresh_remote_sampling();
                 for trace in traces {
                     // Encode the trace. If we get it back, that means the current request is full, and we need to
@@ -582,28 +656,15 @@ async fn run_request_builder(
 
                     let maybe_requests = trace_request_builder.flush().await;
                     if maybe_requests.is_empty() {
-                        panic!("builder told us to flush, but gave us nothing");
+                        // The builder holds no trace, so the trace is too large for an empty request. It fits under the
+                        // size limit by itself, but not with the framing of the request, such as the payload prefix.
+                        // A retry would fail the same way.
+                        error!("Trace did not fit in an empty request; dropping it.");
+                        telemetry.events_dropped_encoder().increment(1);
+                        continue;
                     }
 
-                    for maybe_request in maybe_requests {
-                        match maybe_request {
-                            Ok((events, _data_points, uncompressed_len, request)) => {
-                                payload_telemetry.track_payload(uncompressed_len, request.body().len());
-                                let payload_meta = PayloadMetadata::from_event_count(events);
-                                let http_payload = HttpPayload::new(payload_meta, request);
-                                let payload = Payload::Http(http_payload);
-
-                                payloads_tx.send(payload).await
-                                    .map_err(|_| generic_error!("Failed to send payload to encoder."))?;
-                            },
-                            Err(e) => if e.is_recoverable() {
-                                // If the error is recoverable, we'll hold on to the trace to retry it later.
-                                continue;
-                            } else {
-                                return Err(GenericError::from(e).context("Failed to flush request."));
-                            }
-                        }
-                    }
+                    send_requests(maybe_requests, &telemetry, &payload_telemetry, &payloads_tx).await?;
 
                     // Now try to encode the trace again.
                     match trace_request_builder.encode(trace_to_retry).await {
@@ -635,24 +696,7 @@ async fn run_request_builder(
                 // Once we've encoded and written all traces, we flush the request builders to generate a request with
                 // anything left over. Again, we'll enqueue those requests to be sent immediately.
                 let maybe_trace_requests = trace_request_builder.flush().await;
-                for maybe_request in maybe_trace_requests {
-                    match maybe_request {
-                        Ok((events, _data_points, uncompressed_len, request)) => {
-                            payload_telemetry.track_payload(uncompressed_len, request.body().len());
-                            let payload_meta = PayloadMetadata::from_event_count(events);
-                            let http_payload = HttpPayload::new(payload_meta, request);
-                            let payload = Payload::Http(http_payload);
-
-                            payloads_tx.send(payload).await
-                                .map_err(|_| generic_error!("Failed to send payload to encoder."))?;
-                        },
-                        Err(e) => if e.is_recoverable() {
-                            continue;
-                        } else {
-                            return Err(GenericError::from(e).context("Failed to flush request."));
-                        }
-                    }
-                }
+                send_requests(maybe_trace_requests, &telemetry, &payload_telemetry, &payloads_tx).await?;
 
                 debug!("All flushed requests sent to I/O task. Waiting for next event buffer...");
             },
@@ -660,6 +704,54 @@ async fn run_request_builder(
             // Event buffers channel has been closed, and we have no pending flushing, so we're all done.
             else => break,
         }
+    }
+
+    Ok(())
+}
+
+/// Sends the requests of a flush to the payloads channel.
+///
+/// The request builder drops a trace that is too large for a request by itself, and gives a size error in place of its
+/// request. Each of these traces counts as dropped, and the drops of a flush are logged once.
+///
+/// # Errors
+///
+/// Returns an error if a request failed for another reason, or if the payloads channel is closed.
+async fn send_requests(
+    requests: Vec<FlushResult<TraceEndpointEncoder>>, telemetry: &ComponentTelemetry,
+    payload_telemetry: &TracePayloadTelemetry, payloads_tx: &Sender<PayloadsBuffer>,
+) -> Result<(), GenericError> {
+    let mut dropped_traces = 0;
+    let mut size_error = None;
+    for maybe_request in requests {
+        match maybe_request {
+            Ok(FlushedRequest {
+                inputs,
+                uncompressed_len,
+                request,
+                ..
+            }) => {
+                payload_telemetry.track_payload(uncompressed_len, request.body().len());
+                let payload_meta = PayloadMetadata::from_event_count(inputs);
+                let http_payload = HttpPayload::new(payload_meta, request);
+                let payload = Payload::Http(http_payload);
+
+                payloads_tx
+                    .send(payload)
+                    .await
+                    .map_err(|_| generic_error!("Failed to send payload to encoder."))?;
+            }
+            Err(e) if e.is_recoverable() => {
+                telemetry.events_dropped_encoder().increment(1);
+                dropped_traces += 1;
+                size_error.get_or_insert(e);
+            }
+            Err(e) => return Err(GenericError::from(e).context("Failed to flush request.")),
+        }
+    }
+
+    if let Some(error) = size_error {
+        error!(dropped_traces, %error, "Traces did not fit in a request by themselves; dropping them.");
     }
 
     Ok(())
@@ -684,13 +776,16 @@ struct TraceEndpointEncoder {
     string_table: StringTable,
     error_tracking_standalone: bool,
     extra_headers: Vec<(HeaderName, HeaderValue)>,
+    apm_mode: Option<ApmMode>,
+    otel_gateway: bool,
     function_tags: Option<MetaString>,
 }
 
 impl TraceEndpointEncoder {
     fn new(
         default_hostname: MetaString, version: String, env: String, static_settings: SamplerSettings,
-        remote_sampling: TraceSamplingSubscription, error_tracking_standalone: bool,
+        remote_sampling: TraceSamplingSubscription, error_tracking_standalone: bool, apm_mode: Option<ApmMode>,
+        otel_gateway: bool,
     ) -> Self {
         let extra_headers = if error_tracking_standalone {
             vec![(
@@ -715,6 +810,8 @@ impl TraceEndpointEncoder {
             string_table: StringTable::new(),
             error_tracking_standalone,
             extra_headers,
+            apm_mode,
+            otel_gateway,
             function_tags: None,
         };
         encoder.refresh_remote_sampling();
@@ -782,7 +879,13 @@ impl TraceEndpointEncoder {
         // Datadog traces carry what the receiver resolved, and an empty tracer hostname stays empty, as the trace-agent
         // writer leaves it: the agent's own hostname is reported once, on the agent payload.
         let otlp_container_tags = is_otlp
-            .then(|| resolve_container_tags_from_attrs(&trace.attributes, trace.payload.resolved_container_tags()))
+            .then(|| {
+                let resolved = trace.payload.resolved_container_tags();
+                if resolved.is_empty() && trace.payload.receiver().uses_legacy_otlp_container_tags {
+                    return None;
+                }
+                resolve_container_tags_from_attrs(&trace.attributes, resolved)
+            })
             .flatten();
         // The tags that the workload provider resolved for the trace's container replace the receiver's, which is the
         // case when the container tags buffer is on, or when the receiver resolved none.
@@ -813,7 +916,10 @@ impl TraceEndpointEncoder {
         // The container's `version` tag fills in an application version that the payload leaves empty. The tags are the
         // trace's container tags. The resolver has already filled in the version that the workload provider knows. The
         // tags are gathered only when the version is missing.
-        let version_tags = if trace.payload.app_version.is_empty() && !trace.payload.container_id.is_empty() {
+        let version_tags = if trace.payload.app_version.is_empty()
+            && !trace.payload.container_id.is_empty()
+            && !trace.payload.receiver().uses_legacy_otlp_container_tags
+        {
             let mut tags = TagSet::default();
             extract_trace_container_tags(trace.payload.resolved_container_tags(), &trace.attributes, &mut tags);
             Some(tags)
@@ -1112,6 +1218,19 @@ impl EndpointEncoder for TraceEndpointEncoder {
         DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT
     }
 
+    /// Returns the payload tags of the request, which the core agent writes once on the outer `AgentPayload`.
+    ///
+    /// The request body is a concatenation of `AgentPayload` messages, which the receiver merges into one message. The
+    /// tags go in the first message only, so a request carries each one once, and not once for each trace.
+    fn get_payload_prefix(&self) -> Option<&'static [u8]> {
+        match (self.apm_mode, self.otel_gateway) {
+            (None, false) => None,
+            (None, true) => Some(OTEL_GATEWAY_PAYLOAD_PREFIX),
+            (Some(ApmMode::Edge), false) => Some(APM_MODE_EDGE_PAYLOAD_PREFIX),
+            (Some(ApmMode::Edge), true) => Some(APM_MODE_EDGE_AND_OTEL_GATEWAY_PAYLOAD_PREFIX),
+        }
+    }
+
     fn encode(&mut self, trace: &Self::Input, buffer: &mut Vec<u8>) -> Result<(), Self::EncodeError> {
         self.encode_tracer_payload(trace, buffer)
     }
@@ -1130,6 +1249,26 @@ impl EndpointEncoder for TraceEndpointEncoder {
 
     fn additional_headers(&self) -> &[(HeaderName, HeaderValue)] {
         &self.extra_headers
+    }
+
+    /// Adds the languages of the traces in the request, sorted and joined with `|`, an empty language included.
+    ///
+    /// The header is present when the value is empty. A language name longer than [`MAX_REPORTED_LANGUAGE_BYTES`], or
+    /// with a space or tab at either end, is skipped. A value longer than [`MAX_REPORTED_LANGUAGES_BYTES`] is omitted.
+    fn add_input_headers(&self, inputs: &[Self::Input], headers: &mut HeaderMap) {
+        let languages = inputs
+            .iter()
+            .map(|trace| trace.payload.language_name.as_ref())
+            .filter(|language| language.len() <= MAX_REPORTED_LANGUAGE_BYTES)
+            .filter(|language| *language == language.trim_matches([' ', '\t']))
+            .collect::<BTreeSet<_>>();
+        let languages = languages.into_iter().collect::<Vec<_>>().join("|");
+        if languages.len() > MAX_REPORTED_LANGUAGES_BYTES {
+            return;
+        }
+        if let Ok(value) = HeaderValue::from_str(&languages) {
+            headers.insert(REPORTED_LANGUAGES_HEADER.clone(), value);
+        }
     }
 }
 
@@ -1240,6 +1379,10 @@ fn append_tags(target: &mut String, tags: &str) {
 mod buffered_container_tags;
 
 #[cfg(test)]
+#[path = "tests/oversized_requests.rs"]
+mod oversized_requests;
+
+#[cfg(test)]
 mod sampling_round_trip;
 
 /// Returns trace encoder settings carrying the configuration defaults.
@@ -1255,6 +1398,8 @@ fn trace_configuration(agent_env: AgentEnv) -> DatadogTraceConfiguration {
         rare_sampler_enabled: false,
         remote_sampling: TraceSamplingSubscription::default(),
         error_tracking_standalone: false,
+        otel_gateway: false,
+        apm_mode: None,
         default_hostname: None,
         workload_provider: None,
         container_tags_buffer: None,
@@ -1268,6 +1413,7 @@ mod tests {
 
     use datadog_agent_apm::sampling::test_util::TestSamplingPublisher;
     use datadog_protos::traces::{idx, AgentPayload};
+    use http_body_util::BodyExt as _;
     use protobuf::Message as _;
     use saluki_core::data_model::event::{
         trace::{ReceiverMetadata, Span as DdSpan, Trace, TraceIngestInfo},
@@ -1390,7 +1536,31 @@ mod tests {
             },
             TraceSamplingSubscription::default(),
             ets_enabled,
+            None,
+            false,
         )
+    }
+
+    #[tokio::test]
+    async fn input_close_flushes_without_waiting_for_the_flush_timeout() {
+        let config = DatadogTraceConfiguration {
+            flush_timeout: Duration::from_secs(60),
+            ..trace_configuration(AgentEnv::resolve(None, None, &[], &[]))
+        };
+        let (control, mut output) = saluki_core::components::test_util::TestComponentDriver::encoder(config)
+            .await
+            .expect("trace encoder should build");
+        control
+            .send_events([Event::Trace(make_trace(TraceIngestInfo::Datadog))])
+            .await;
+
+        let (result, payloads) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(control.shutdown(), output.collect())
+        })
+        .await
+        .expect("encoder should flush as soon as its input ends");
+        result.expect("encoder should stop cleanly");
+        assert_eq!(payloads.len(), 1);
     }
 
     fn make_trace(ingest_info: TraceIngestInfo) -> Trace {
@@ -1581,6 +1751,139 @@ mod tests {
         }
     }
 
+    /// The size of the `_dd.otel.gateway` payload tag on the wire: the field key, the entry length and the entry.
+    const OTEL_GATEWAY_TAG_LEN: usize = 26;
+
+    /// The size of the `_dd.apm_mode` payload tag on the wire.
+    const APM_MODE_TAG_LEN: usize = 22;
+
+    /// Encodes `trace_count` identical traces into requests, and returns the body of each request.
+    ///
+    /// The request builder holds at most `max_traces_per_request` traces in a request, and does not compress.
+    async fn encode_requests(
+        otel_gateway: bool, trace_count: usize, max_traces_per_request: usize,
+    ) -> Vec<bytes::Bytes> {
+        let config = DatadogTraceConfiguration {
+            otel_gateway,
+            ..trace_configuration(AgentEnv::resolve(None, None, &[], &[]))
+        };
+        let mut request_builder = RequestBuilder::new(
+            config.endpoint_encoder(),
+            CompressionScheme::noop(),
+            RB_BUFFER_CHUNK_SIZE,
+        )
+        .await
+        .expect("request builder should be created");
+        request_builder.with_max_inputs_per_payload(max_traces_per_request);
+
+        let mut bodies = Vec::new();
+        for _ in 0..trace_count {
+            let mut trace = make_trace(TraceIngestInfo::Datadog);
+            while let Some(rejected) = request_builder.encode(trace).await.expect("encode should succeed") {
+                for request in request_builder.flush().await {
+                    let FlushedRequest { request, .. } = request.expect("flush should succeed");
+                    bodies.push(request.into_body().collect().await.unwrap().to_bytes());
+                }
+                trace = rejected;
+            }
+        }
+        for request in request_builder.flush().await {
+            let FlushedRequest { request, .. } = request.expect("flush should succeed");
+            bodies.push(request.into_body().collect().await.unwrap().to_bytes());
+        }
+        bodies
+    }
+
+    /// Counts the occurrences of `needle` in `haystack`.
+    fn count_occurrences(haystack: &[u8], needle: &[u8]) -> usize {
+        haystack
+            .windows(needle.len())
+            .filter(|window| *window == needle)
+            .count()
+    }
+
+    #[test]
+    fn payload_prefix_decodes_as_the_payload_tags() {
+        let apm_mode = ("_dd.apm_mode".to_string(), "edge".to_string());
+        let otel_gateway = ("_dd.otel.gateway".to_string(), "true".to_string());
+        let cases = [
+            (None, false, HashMap::new()),
+            (None, true, HashMap::from([otel_gateway.clone()])),
+            (Some(ApmMode::Edge), false, HashMap::from([apm_mode.clone()])),
+            (Some(ApmMode::Edge), true, HashMap::from([apm_mode, otel_gateway])),
+        ];
+        for (apm_mode, otel_gateway, expected_tags) in cases {
+            let config = DatadogTraceConfiguration {
+                apm_mode,
+                otel_gateway,
+                ..trace_configuration(AgentEnv::resolve(None, None, &[], &[]))
+            };
+            let prefix = config.endpoint_encoder().get_payload_prefix().unwrap_or_default();
+
+            let payload = AgentPayload::parse_from_bytes(prefix).expect("AgentPayload should decode");
+            assert_eq!(
+                payload.tags, expected_tags,
+                "for {apm_mode:?} and gateway {otel_gateway}"
+            );
+            // A map decodes the same with a duplicate entry, so the length shows that each tag is written once.
+            let expected_len =
+                (apm_mode.is_some() as usize) * APM_MODE_TAG_LEN + (otel_gateway as usize) * OTEL_GATEWAY_TAG_LEN;
+            assert_eq!(
+                prefix.len(),
+                expected_len,
+                "for {apm_mode:?} and gateway {otel_gateway}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn otel_gateway_payload_tag_is_written_once_per_request() {
+        let mut enabled = encode_requests(true, 2, usize::MAX).await;
+        let mut disabled = encode_requests(false, 2, usize::MAX).await;
+        assert_eq!(enabled.len(), 1);
+        assert_eq!(disabled.len(), 1);
+        let (enabled_body, disabled_body) = (enabled.remove(0), disabled.remove(0));
+
+        let enabled_payload = AgentPayload::parse_from_bytes(&enabled_body).expect("AgentPayload should decode");
+        let disabled_payload = AgentPayload::parse_from_bytes(&disabled_body).expect("AgentPayload should decode");
+        assert_eq!(enabled_payload.idxTracerPayloads.len(), 2);
+        assert_eq!(disabled_payload.idxTracerPayloads.len(), 2);
+        assert_eq!(
+            enabled_payload.tags,
+            HashMap::from([("_dd.otel.gateway".to_string(), "true".to_string())])
+        );
+        assert!(disabled_payload.tags.is_empty());
+
+        // The map decodes the same with a duplicate entry, so the length shows that the tag is written once.
+        assert_eq!(enabled_body.len() - disabled_body.len(), OTEL_GATEWAY_TAG_LEN);
+        assert_eq!(count_occurrences(&enabled_body, b"_dd.otel.gateway"), 1);
+        assert_eq!(count_occurrences(&disabled_body, b"_dd.otel.gateway"), 0);
+    }
+
+    #[tokio::test]
+    async fn otel_gateway_payload_tag_is_written_once_in_each_request_after_a_flush() {
+        // Three traces with a limit of two traces for each request make two requests.
+        let bodies = encode_requests(true, 3, 2).await;
+        assert_eq!(bodies.len(), 2);
+
+        let tracer_payload_counts = bodies
+            .iter()
+            .map(|body| {
+                let payload = AgentPayload::parse_from_bytes(body).expect("AgentPayload should decode");
+                assert_eq!(
+                    payload.tags,
+                    HashMap::from([("_dd.otel.gateway".to_string(), "true".to_string())])
+                );
+                payload.idxTracerPayloads.len()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(tracer_payload_counts, vec![2, 1]);
+        for body in &bodies {
+            assert_eq!(count_occurrences(body, b"_dd.otel.gateway"), 1);
+            assert!(body.starts_with(OTEL_GATEWAY_PAYLOAD_PREFIX));
+        }
+    }
+
     #[test]
     fn ets_header_present_when_enabled() {
         let encoder = make_encoder(true);
@@ -1588,6 +1891,49 @@ mod tests {
         assert_eq!(headers.len(), 1);
         assert_eq!(headers[0].0.as_str(), "x-datadog-error-tracking-standalone");
         assert_eq!(headers[0].1, "true");
+    }
+
+    #[test]
+    fn reported_languages_header_lists_the_sorted_languages_of_the_request() {
+        let long_language = "x".repeat(MAX_REPORTED_LANGUAGE_BYTES + 1);
+        let max_language = "y".repeat(MAX_REPORTED_LANGUAGE_BYTES);
+        let many_languages = (0..MAX_REPORTED_LANGUAGES_BYTES / 4)
+            .map(|i| format!("l{i:03}"))
+            .collect::<Vec<_>>();
+        let many_languages = many_languages.iter().map(String::as_str).collect::<Vec<_>>();
+        let cases: [(&[&str], Option<&str>); 11] = [
+            (&[], Some("")),
+            (&["python"], Some("python")),
+            (&["python", "go", "python"], Some("go|python")),
+            (&["python", "", "go"], Some("|go|python")),
+            (&["python", &long_language, "go"], Some("go|python")),
+            (&[&long_language], Some("")),
+            (&["python", " go", "ruby"], Some("python|ruby")),
+            (&["go", "python", "ruby\t"], Some("go|python")),
+            (&["python", "objective c"], Some("objective c|python")),
+            (&[&max_language], Some(&max_language)),
+            (&many_languages, None),
+        ];
+        let encoder = make_encoder(false);
+        for (languages, expected) in cases {
+            let traces = languages
+                .iter()
+                .map(|language| {
+                    let mut trace = make_trace(TraceIngestInfo::Datadog);
+                    trace.payload.language_name = MetaString::from(*language);
+                    trace
+                })
+                .collect::<Vec<_>>();
+            let mut headers = HeaderMap::new();
+            encoder.add_input_headers(&traces, &mut headers);
+            assert_eq!(
+                headers
+                    .get("x-datadog-reported-languages")
+                    .map(|value| value.to_str().unwrap()),
+                expected,
+                "for {languages:?}"
+            );
+        }
     }
 
     #[test]
@@ -2067,6 +2413,8 @@ mod tests {
             max_resource_len: 5000,
             naming: SpanNaming::V2,
             emit_otel_scope: true,
+            keep_custom_container_tags: false,
+            component2name: false,
         };
         let interner = GenericMapInterner::new(NonZeroUsize::new(65536).unwrap());
         let mut strings = StringBuilder::new().with_interner(interner.clone());
@@ -2162,18 +2510,17 @@ mod tests {
         }
     }
 
-    /// Translates a single-span `ResourceSpans` with the given resource attributes, encodes the trace, and returns
-    /// the decoded string-valued tracer payload attributes and span attributes.
-    fn encode_translated_trace(
-        encoder: TraceEndpointEncoder, resource_attrs: &[(&str, &str)],
-    ) -> (HashMap<String, String>, Vec<HashMap<String, String>>) {
+    fn translate_otlp_trace(
+        config: crate::common::otlp::traces::translator::OtlpTracesSettings, provider: TestWorkloadProvider,
+        resource_attrs: &[(&str, &str)],
+    ) -> Trace {
         use datadog_agent_apm::semantics::SemanticRegistryProvider;
         use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value, AnyValue, KeyValue};
         use otlp_protos::opentelemetry::proto::resource::v1::Resource;
         use otlp_protos::opentelemetry::proto::trace::v1::{ResourceSpans, ScopeSpans, Span as OtlpSpan};
 
         use crate::common::otlp::origin::OtlpOriginTagResolver;
-        use crate::common::otlp::traces::translator::{traces_settings, OtlpTracesTranslator};
+        use crate::common::otlp::traces::translator::OtlpTracesTranslator;
         use crate::common::otlp::Metrics;
 
         let kv = |(key, value): (&str, &str)| KeyValue {
@@ -2201,20 +2548,32 @@ mod tests {
         };
 
         let mut translator = OtlpTracesTranslator::new(
-            traces_settings(),
+            config,
             5000,
             SemanticRegistryProvider::default(),
-            OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
+            OtlpOriginTagResolver::new(Arc::new(provider)),
         );
-        let traces: Vec<Trace> = translator
-            .translate_spans(resource_spans, &Metrics::for_tests())
+        let mut traces: Vec<Trace> = translator
+            .translate_spans(resource_spans, &Metrics::for_tests(), false)
             .filter_map(Event::try_into_trace)
             .collect();
         assert_eq!(traces.len(), 1);
 
+        traces.pop().unwrap()
+    }
+
+    /// Translates and encodes a trace, then returns its string-valued payload and span attributes.
+    fn encode_translated_trace(
+        encoder: TraceEndpointEncoder, resource_attrs: &[(&str, &str)],
+    ) -> (HashMap<String, String>, Vec<HashMap<String, String>>) {
+        let trace = translate_otlp_trace(
+            crate::common::otlp::traces::translator::traces_settings(),
+            TestWorkloadProvider::new(),
+            resource_attrs,
+        );
         let mut buf = Vec::new();
         let mut encoder = encoder;
-        encoder.encode(&traces[0], &mut buf).expect("encode should succeed");
+        encoder.encode(&trace, &mut buf).expect("encode should succeed");
         let payload = AgentPayload::parse_from_bytes(&buf).expect("AgentPayload should decode");
         let tracer_payload = &payload.idxTracerPayloads[0];
 
@@ -2226,6 +2585,113 @@ mod tests {
             .map(|span| string_attrs(span.attributes(), tracer_payload.strings()))
             .collect();
         (payload_attrs, span_attrs)
+    }
+
+    #[test]
+    fn legacy_otlp_container_tags_control_wire_tags_and_container_identity() {
+        use saluki_env::workload::EntityId;
+
+        use crate::common::otlp::traces::translator::{traces_settings, OtlpTracesSettings};
+
+        for (receive_v1, legacy, container, launch, expected_id, expected_tags, retained) in [
+            (false, false, "", "", "", "kube_namespace:sender,team:custom", false),
+            (false, true, "", "", "pod-uid", "team:custom,version:high", true),
+            (
+                false,
+                true,
+                "real-id",
+                "",
+                "real-id",
+                "container_id:real-id,team:custom,kube_workload:real",
+                true,
+            ),
+            (
+                false,
+                true,
+                "",
+                "fargate",
+                "pod-uid",
+                "task_arn:arn:test,team:custom,version:high",
+                true,
+            ),
+            (
+                false,
+                true,
+                "missing",
+                "fargate",
+                "missing",
+                "container_id:missing,task_arn:arn:test,team:custom,task_arn:arn:test",
+                true,
+            ),
+            (
+                true,
+                false,
+                "",
+                "",
+                "POD-UID",
+                "kube_namespace:sender,team:custom",
+                true,
+            ),
+            (true, true, "", "", "POD-UID", "kube_namespace:sender,team:custom", true),
+        ] {
+            let mut provider = TestWorkloadProvider::new();
+            provider.add_entity_cardinalities(EntityId::Container("pod-uid".into()), &[], &[], &["version:high"]);
+            provider.add_entity(EntityId::PodUid("POD-UID".into()), &["wrong_entity:pod"]);
+            provider.add_entity(EntityId::Container("real-id".into()), &["kube_workload:real"]);
+            let mut attrs = vec![
+                ("k8s.pod.uid", "POD-UID"),
+                ("container.id", container),
+                ("kube_namespace", "sender"),
+                ("datadog.container.tag.team", "custom"),
+            ];
+            if !launch.is_empty() {
+                attrs.extend([("aws.ecs.launchtype", launch), ("aws.ecs.task.arn", "arn:test")]);
+            }
+            let trace = translate_otlp_trace(
+                OtlpTracesSettings {
+                    disable_receive_resource_spans_v2: receive_v1,
+                    disable_otlp_container_tags_v2: legacy,
+                    infra_attributes_enabled: false,
+                    ..traces_settings()
+                },
+                provider,
+                &attrs,
+            );
+            let mut bytes = Vec::new();
+            make_encoder(false).encode(&trace, &mut bytes).unwrap();
+            let payload = AgentPayload::parse_from_bytes(&bytes).unwrap();
+            let tracer = &payload.idxTracerPayloads[0];
+            assert_eq!(resolve_ref(tracer.strings(), tracer.containerIDRef()), expected_id);
+            let payload_attrs = string_attrs(tracer.attributes(), tracer.strings());
+            assert_eq!(payload_attrs[CONTAINER_TAGS_META_KEY], expected_tags);
+            let span = &tracer.chunks()[0].spans()[0];
+            let span_attrs = string_attrs(span.attributes(), tracer.strings());
+            assert_eq!(span_attrs.contains_key("kube_namespace"), retained);
+            assert_eq!(span_attrs.contains_key("datadog.container.tag.team"), retained);
+            assert_eq!(resolve_ref(tracer.strings(), tracer.appVersionRef()), "");
+        }
+    }
+
+    #[test]
+    fn legacy_otlp_container_tags_do_not_promote_pre_mapped_attributes_on_a_lookup_miss() {
+        use crate::common::otlp::traces::translator::{traces_settings, OtlpTracesSettings};
+
+        let trace = translate_otlp_trace(
+            OtlpTracesSettings {
+                disable_otlp_container_tags_v2: true,
+                ..traces_settings()
+            },
+            TestWorkloadProvider::new(),
+            &[("kube_namespace", "sender"), ("k8s.pod.uid", "unknown")],
+        );
+        assert_eq!(encoded_container_tags(&trace), None);
+        assert_eq!(
+            trace.spans()[0].attributes["kube_namespace"]
+                .as_string()
+                .unwrap()
+                .as_ref(),
+            "sender"
+        );
     }
 
     #[test]
@@ -2332,7 +2798,7 @@ mod tests {
             OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
         );
         let trace = translator
-            .translate_spans(resource_spans, &Metrics::for_tests())
+            .translate_spans(resource_spans, &Metrics::for_tests(), false)
             .find_map(Event::try_into_trace)
             .expect("the span should translate into a trace");
 
@@ -2647,6 +3113,78 @@ mod tests {
         // A dropped trace counts only its analyzed spans, as events.
         let dropped = make_sampled_trace(vec![make_span(1, true), make_span(2, true), make_span(3, false)], true);
         assert_eq!(TraceCounts::from_trace(&dropped), TraceCounts { spans: 0, events: 2 });
+    }
+
+    #[tokio::test]
+    async fn trace_that_cannot_fit_with_the_payload_prefix_is_dropped() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        let metrics_builder = MetricsBuilder::default();
+
+        let large_trace = make_sampled_trace((1..=40).map(|span_id| make_span(span_id, false)).collect(), false);
+        let small_trace = make_sampled_trace(vec![make_span(100, false)], false);
+
+        let config = DatadogTraceConfiguration {
+            otel_gateway: true,
+            ..trace_configuration(AgentEnv::resolve(None, None, &[], &[]))
+        };
+        let mut encoder = config.endpoint_encoder();
+        let mut large_buf = Vec::new();
+        encoder
+            .encode(&large_trace, &mut large_buf)
+            .expect("encode should succeed");
+        let mut small_buf = Vec::new();
+        encoder
+            .encode(&small_trace, &mut small_buf)
+            .expect("encode should succeed");
+
+        // The large trace fits under the limit by itself, but not with the payload prefix. The small trace fits with it.
+        let limit = large_buf.len() + OTEL_GATEWAY_PAYLOAD_PREFIX.len() - 1;
+        assert!(small_buf.len() + OTEL_GATEWAY_PAYLOAD_PREFIX.len() < limit);
+
+        let mut request_builder = RequestBuilder::new(encoder, CompressionScheme::noop(), RB_BUFFER_CHUNK_SIZE)
+            .await
+            .expect("request builder should be created");
+        request_builder
+            .with_len_limits(limit, DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT)
+            .expect("limits should be valid");
+
+        let (events_tx, events_rx) = mpsc::channel(1);
+        let (payloads_tx, mut payloads_rx) = mpsc::channel(8);
+
+        events_tx
+            .send(vec![large_trace, small_trace])
+            .await
+            .expect("traces should be sent");
+        drop(events_tx);
+
+        // The request builder task must not panic on the large trace, and must keep accepting traces after it.
+        run_request_builder(
+            request_builder,
+            ComponentTelemetry::from_builder(&metrics_builder),
+            make_payload_telemetry(),
+            events_rx,
+            payloads_tx,
+            Duration::from_millis(1),
+        )
+        .await
+        .expect("request builder should run to completion");
+
+        let mut bodies = Vec::new();
+        while let Some(payload) = payloads_rx.recv().await {
+            let http_payload = payload.try_into_http_payload().expect("payload should be HTTP");
+            let (_, request) = http_payload.into_parts();
+            bodies.push(request.into_body().collect().await.unwrap().to_bytes());
+        }
+
+        // The request holds the small trace only, after the payload prefix.
+        assert_eq!(bodies.len(), 1);
+        let expected_body = [OTEL_GATEWAY_PAYLOAD_PREFIX, small_buf.as_slice()].concat();
+        assert_eq!(bodies[0].as_ref(), expected_body.as_slice());
+        assert_eq!(
+            recorder.counter(payload_metric_key("component_traces_encoded_total")),
+            Some(1)
+        );
     }
 
     #[tokio::test]
@@ -3045,5 +3583,64 @@ mod send_traces_tests {
             .expect("an empty batch should succeed");
 
         assert!(events_rx.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
+mod route_trace_tests {
+    use saluki_core::data_model::event::trace::{Span, TraceIngestInfo};
+    use stringtheory::MetaString;
+
+    use super::*;
+
+    /// A resolver that holds every submitted trace, as a buffering resolver does while the container has no tags.
+    #[derive(Default)]
+    struct HoldingResolver {
+        held: Vec<Trace>,
+    }
+
+    impl ContainerTagsResolver<Trace> for HoldingResolver {
+        fn submit(
+            &mut self, _container_id: &MetaString, item: Trace, _size: &dyn Fn(&Trace) -> usize,
+            _now: std::time::Instant, _released: &mut Vec<Released<Trace>>,
+        ) {
+            self.held.push(item);
+        }
+
+        fn tick(&mut self, _now: std::time::Instant, _released: &mut Vec<Released<Trace>>) {}
+
+        fn flush_all(&mut self, _released: &mut Vec<Released<Trace>>) {}
+
+        fn has_pending(&self) -> bool {
+            !self.held.is_empty()
+        }
+    }
+
+    #[test]
+    fn a_trace_loses_its_original_root_before_it_is_held_or_sent_on() {
+        let mut resolver = HoldingResolver::default();
+        let mut ready = Vec::new();
+        let mut released = Vec::new();
+
+        for container_id in ["cid-1", ""] {
+            let span = Span::new("svc", "op", "res", "web", 1, 0, 0, 1000, 0);
+            let mut trace = Trace::new(vec![span.clone()], TraceIngestInfo::Datadog);
+            trace.original_root = Some(Box::new(span));
+            trace.payload.container_id = MetaString::from(container_id);
+            route_trace(
+                trace,
+                &mut resolver,
+                false,
+                &mut ready,
+                &mut released,
+                std::time::Instant::now(),
+            );
+        }
+
+        assert_eq!(resolver.held.len(), 1);
+        assert_eq!(ready.len(), 1);
+        for trace in resolver.held.iter().chain(&ready) {
+            assert!(trace.original_root.is_none());
+        }
     }
 }

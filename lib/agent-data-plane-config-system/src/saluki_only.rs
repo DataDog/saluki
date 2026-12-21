@@ -249,6 +249,8 @@ pub struct SalukiOnly {
     // ── nested sections ───────────────────────────────────────────────────────
     /// Cross-cutting data-plane knobs (`data_plane.*`).
     pub data_plane: DataPlane,
+    /// Experimental ADP feature gates (`experimental.*`).
+    pub experimental: Experimental,
     /// APM trace knobs (`apm_config.*`).
     pub apm_config: ApmConfig,
     /// OTLP receiver and trace knobs (`otlp_config.*`).
@@ -257,6 +259,25 @@ pub struct SalukiOnly {
     pub ottl_filter_config: Option<OttlFilterConfig>,
     /// OTTL span-transform processor (`ottl_transform_config`).
     pub ottl_transform_config: Option<OttlTransformConfig>,
+}
+
+/// `experimental.*`: experimental top-level ADP feature gates.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Experimental {
+    /// Experimental programmable metrics execution engine (`experimental.programmable_metrics.*`).
+    pub programmable_metrics: ExperimentalProgrammableMetrics,
+}
+
+/// `experimental.programmable_metrics.*`: boot-time switch for the single-region fused metric engine.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ExperimentalProgrammableMetrics {
+    /// Whether the single-region programmable metrics engine runs instead of the native transform chain
+    /// (`experimental.programmable_metrics.enabled`).
+    ///
+    /// Defaults to `false`.
+    pub enabled: Option<bool>,
 }
 
 /// `data_plane.*` Saluki-only knobs.
@@ -302,6 +323,11 @@ pub struct DataPlaneExperimentalApm {
     ///
     /// Defaults to `false`.
     pub native_trace_intake: Option<bool>,
+    /// Bytes the string references of a v0.5 or v1.0 trace payload may resolve to, per byte of the payload
+    /// (`data_plane.experimental.apm.resolved_bytes_per_payload_byte`).
+    ///
+    /// Defaults to 512.
+    pub resolved_bytes_per_payload_byte: Option<usize>,
 }
 
 /// `data_plane.checks.*`.
@@ -559,6 +585,9 @@ impl SalukiOnly {
         if let Some(v) = self.data_plane.experimental.apm.enabled {
             config.control.apm = v;
         }
+        if let Some(v) = self.experimental.programmable_metrics.enabled {
+            config.control.programmable_metrics = v;
+        }
         config.control.memory_limit = self.memory_limit.map(|v| v.as_u64());
         config.control.memory_slop_factor = self.memory_slop_factor.unwrap_or(DEFAULT_MEMORY_SLOP_FACTOR);
         config.control.enable_global_limiter = self.enable_global_limiter.unwrap_or(DEFAULT_ENABLE_GLOBAL_LIMITER);
@@ -702,6 +731,9 @@ impl SalukiOnly {
         if let Some(v) = self.data_plane.experimental.apm.native_trace_intake {
             config.domains.apm.native_trace_intake = v;
         }
+        if let Some(v) = self.data_plane.experimental.apm.resolved_bytes_per_payload_byte {
+            config.domains.apm.resolved_bytes_per_payload_byte = v;
+        }
 
         // domains.checks
         if let Some(v) = &self.checks_ipc_endpoint {
@@ -717,10 +749,10 @@ impl SalukiOnly {
 mod tests {
     use agent_data_plane_config::defaults::{
         DEFAULT_AGGREGATE_WINDOW_DURATION_SECONDS, DEFAULT_APM_NATIVE_TRACE_INTAKE, DEFAULT_APM_PROXY_DESTINATION,
-        DEFAULT_DOGSTATSD_MAPPER_STRING_INTERNER_SIZE_BYTES, DEFAULT_ENCODER_FLUSH_TIMEOUT,
-        DEFAULT_ERROR_SAMPLING_ENABLED, DEFAULT_MAX_RESOURCE_LEN, DEFAULT_RARE_SAMPLER_CARDINALITY,
-        DEFAULT_RARE_SAMPLER_COOLDOWN_SECS, DEFAULT_RARE_SAMPLER_TPS, DEFAULT_REMOTE_AGENT_STRING_INTERNER_SIZE_BYTES,
-        MAX_STRING_INTERNER_SIZE_BYTES,
+        DEFAULT_APM_RESOLVED_BYTES_PER_PAYLOAD_BYTE, DEFAULT_DOGSTATSD_MAPPER_STRING_INTERNER_SIZE_BYTES,
+        DEFAULT_ENCODER_FLUSH_TIMEOUT, DEFAULT_ERROR_SAMPLING_ENABLED, DEFAULT_MAX_RESOURCE_LEN,
+        DEFAULT_RARE_SAMPLER_CARDINALITY, DEFAULT_RARE_SAMPLER_COOLDOWN_SECS, DEFAULT_RARE_SAMPLER_TPS,
+        DEFAULT_REMOTE_AGENT_STRING_INTERNER_SIZE_BYTES, MAX_STRING_INTERNER_SIZE_BYTES,
     };
     use agent_data_plane_config::domains::dogstatsd::TagValueMismatchAction;
     use serde_json::json;
@@ -781,8 +813,15 @@ mod tests {
                     "apm": {
                         "enabled": true,
                         "proxy_destination": "unix:///var/run/datadog/trace-agent.socket",
-                        "native_trace_intake": true
+                        "native_trace_intake": true,
+                        "resolved_bytes_per_payload_byte": 1024
                     }
+                }
+            },
+            // nested: experimental
+            "experimental": {
+                "programmable_metrics": {
+                    "enabled": true
                 }
             },
             // nested: apm_config
@@ -821,6 +860,7 @@ mod tests {
         assert!(config.control.standalone_mode);
         assert!(config.control.checks);
         assert!(config.control.apm);
+        assert!(config.control.programmable_metrics);
         assert_eq!(config.control.memory_limit, Some(ByteSize::mb(512).as_u64()));
         assert_eq!(config.control.memory_slop_factor, 0.3);
         assert!(!config.control.enable_global_limiter);
@@ -896,6 +936,7 @@ mod tests {
             "unix:///var/run/datadog/trace-agent.socket"
         );
         assert!(config.domains.apm.native_trace_intake);
+        assert_eq!(config.domains.apm.resolved_bytes_per_payload_byte, 1024);
 
         // domains.checks
         assert_eq!(config.domains.checks.ipc_endpoint, "localhost:5006");
@@ -1182,7 +1223,12 @@ mod tests {
         assert_eq!(traces.rare_sampler.cardinality, DEFAULT_RARE_SAMPLER_CARDINALITY);
 
         assert!(!config.control.apm);
+        assert!(!config.control.programmable_metrics);
         assert_eq!(config.domains.apm.proxy_destination, DEFAULT_APM_PROXY_DESTINATION);
         assert_eq!(config.domains.apm.native_trace_intake, DEFAULT_APM_NATIVE_TRACE_INTAKE);
+        assert_eq!(
+            config.domains.apm.resolved_bytes_per_payload_byte,
+            DEFAULT_APM_RESOLVED_BYTES_PER_PAYLOAD_BYTE
+        );
     }
 }

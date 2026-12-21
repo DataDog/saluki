@@ -233,6 +233,27 @@
       ],
       enabled: false,
     },
+    // `lib/prost` is a patched copy of prost, so prost only moves to a new release when we update the copy by hand.
+    // prost-derive generates code for the prost runtime of the same release, and a new prost-build or prost-types can
+    // require a newer prost than the copy, so they stay with it.
+    {
+      matchFileNames: [
+        "lib/prost/**",
+      ],
+      enabled: false,
+    },
+    {
+      matchManagers: [
+        "cargo",
+      ],
+      matchPackageNames: [
+        "prost",
+        "prost-build",
+        "prost-derive",
+        "prost-types",
+      ],
+      enabled: false,
+    },
     // aws-lc-rs selects the AWS-LC FIPS module through its `aws-lc-fips-sys` dependency, and it has only moved to a
     // new FIPS module in a minor release (1.18.0 moved from FIPS 3 to FIPS 4). FIPS builds must stay on a certified
     // module, and the `aws-lc-fips-sys` ban in deny.toml fails CI for an uncertified one. Without this rule, a minor

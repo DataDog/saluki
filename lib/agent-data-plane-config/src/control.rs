@@ -39,6 +39,12 @@ pub struct ControlConfiguration {
     /// Defaults to `false`. See [`domains::apm`](crate::domains::apm).
     pub apm: bool,
 
+    /// Whether the experimental single-region programmable metrics execution engine is enabled
+    /// (`experimental.programmable_metrics.enabled`).
+    ///
+    /// Defaults to `false`.
+    pub programmable_metrics: bool,
+
     /// Whether standalone mode is active, running without a core Agent. (not in Datadog Agent
     /// config schema)
     pub standalone_mode: bool,
@@ -66,10 +72,10 @@ pub struct ControlConfiguration {
     /// Grace period the aggregator is given to flush before shutdown.
     pub aggregator_stop_timeout: Duration,
 
-    /// Override for the topology shutdown grace period.
+    /// Topology shutdown timeout, set only when `data_plane.stop_timeout` is set explicitly.
     ///
-    /// Defaults to `None`. When absent, the topology timeout is the sum of
-    /// `aggregator_stop_timeout` and `forwarder_stop_timeout`.
+    /// See [`SalukiConfiguration::stop_timeout`][crate::SalukiConfiguration::stop_timeout] for how the topology
+    /// timeout is derived from it.
     pub stop_timeout: Option<Duration>,
 
     /// Process memory ceiling, in bytes, that bounds validation and the global limiter work against.

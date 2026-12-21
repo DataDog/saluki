@@ -5,6 +5,10 @@ use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value, AnyValue, 
 /// A qualified AWS Lambda function ARN. The Agent drops the qualifier from the source and the `function_arn` tag.
 pub const LAMBDA_ARN: &str = "arn:aws:lambda:us-east-1:123456789012:function:orders:live";
 
+/// An EKS cluster ARN, the value of the `aws.eks.cluster.arn` probes. Both receivers keep it whole in the
+/// `eks_cluster_arn` tag.
+pub const EKS_CLUSTER_ARN: &str = "arn:aws:eks:us-east-1:123456789012:cluster/prod";
+
 pub fn string(value: &str) -> AnyValue {
     AnyValue {
         value: Some(Value::StringValue(value.to_string())),

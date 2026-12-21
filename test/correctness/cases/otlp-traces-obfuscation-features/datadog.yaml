@@ -18,9 +18,9 @@ process_config:
 
 # Every APM setting that the case moves off its default. The sampler of the traces keeps all that its target allows.
 #
-# The features are one list, because `DD_APM_FEATURES` would replace it. ADP reads `table_names` and ignores it, and it
-# does not read `component2name` and `big_resource`. The marking by span kind is a feature for the core agent, and a
-# separate key for ADP.
+# The features are one list, because `DD_APM_FEATURES` would replace it. ADP reads `table_names` and ignores it, and its
+# OTLP path does not read `big_resource`. The marking by span kind is a feature for the core agent, and a separate key
+# for ADP.
 apm_config:
   enabled: true
   target_traces_per_second: 1000000
@@ -56,7 +56,7 @@ apm_config:
       keep_values: [payment.kept]
     remove_stack_traces: true
 
-# Only the core agent reads this one. It adds a tag to the payload.
+# Both sides read this one. It adds the tag `_dd.otel.gateway` to the payload.
 otelcollector:
   gateway:
     mode: true

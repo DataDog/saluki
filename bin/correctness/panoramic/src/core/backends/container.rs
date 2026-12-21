@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use airlock::container::{Container, ContainerSpec, LINUX_EPHEMERAL_PORT_RANGE};
+use airlock::container::{Container, ContainerSpec};
 use airlock::exec::ExecRequest;
 use airlock::files::Archive;
 use airlock::scope::{CaseScope, ScopePlatform};
@@ -35,7 +35,7 @@ use tokio_util::sync::CancellationToken;
 use super::fill;
 use crate::core::backends::{
     Backend, Created, Exec, Facts, Identities, Preparing, Realized, Running, Scope, EXIT_DIR_ENV,
-    HOST_CGROUP_NAMESPACE, HOST_PID, LOG_DIR_ENV,
+    HOST_CGROUP_NAMESPACE, HOST_PID, LINUX_SYSCTLS, LOG_DIR_ENV,
 };
 use crate::core::handle::HandleError;
 use crate::core::ledger::{random_id, ResourceLedger};
@@ -82,7 +82,7 @@ pub(crate) const LINUX: ContainerOs = ContainerOs {
     network_driver: "bridge",
     volume: true,
     archive_root: "/",
-    sysctls: &[("net.ipv4.ip_local_port_range", LINUX_EPHEMERAL_PORT_RANGE)],
+    sysctls: LINUX_SYSCTLS,
     courier_target: "unknown-linux-musl",
     courier_file: "courier",
 };

@@ -7,9 +7,27 @@ use saluki_common::buf::{ChunkedBytesBuffer, FrozenChunkedBytesBuffer};
 use saluki_io::compression::*;
 use snafu::{ResultExt, Snafu};
 use tokio::io::AsyncWriteExt as _;
-use tracing::{debug, error, trace, warn};
+use tracing::{debug, error, trace};
 
 const SCRATCH_BUF_CAPACITY: usize = 8192;
+
+/// A request that a flush built, with the counts of what it holds.
+pub struct FlushedRequest {
+    /// The number of inputs in the request.
+    pub inputs: usize,
+
+    /// The number of data points in the request.
+    pub data_points: usize,
+
+    /// The size of the request payload before compression, in bytes.
+    pub uncompressed_len: usize,
+
+    /// The request itself.
+    pub request: Request<FrozenChunkedBytesBuffer>,
+}
+
+/// A flushed request, or the error in its place.
+pub type FlushResult<E> = Result<FlushedRequest, RequestBuilderError<E>>;
 
 /// Encodes input events for a specific intake endpoint.
 pub trait EndpointEncoder: std::fmt::Debug {
@@ -155,11 +173,13 @@ where
     E: EndpointEncoder,
 {
     /// Returns `true` if the error is recoverable, allowing the request builder to continue to be used.
+    ///
+    /// The recoverable errors are `PayloadTooLarge` and `InputExceedsUncompressedLimit`. The builder drops the input that
+    /// is too large, and leaves its state consistent. Other errors, including `InputExceedsDataPointLimit`, are not
+    /// recoverable.
     pub fn is_recoverable(&self) -> bool {
         match self {
-            // Payloads that are oversized can be recovered from, because all we do is discard the payload without
-            // leaving the builder/encoder in an inconsistent state.
-            Self::PayloadTooLarge { .. } => true,
+            Self::PayloadTooLarge { .. } | Self::InputExceedsUncompressedLimit { .. } => true,
 
             // Encoder _failures_, or I/O errors, or misconfigurations, are either static (trying again won't help)
             // or they are related to ending up in an inconsistent state that we cannot reason about and automatically
@@ -341,16 +361,22 @@ where
         }
     }
 
-    /// Returns `true` if writing `framing` and then an encoded input of `encoded_len` bytes would take the current
-    /// request payload over the uncompressed size limit, or is likely to take it over the compressed size limit.
-    fn would_exceed_limits(&self, framing: Option<InputFraming>, encoded_len: usize) -> bool {
+    /// Returns the uncompressed length of the finished payload after writing `framing` and then an encoded input of
+    /// `encoded_len` bytes.
+    fn uncompressed_len_with(&self, framing: Option<InputFraming>, encoded_len: usize) -> usize {
         // `self.uncompressed_len()` already includes the payload prefix and suffix, whether or not they've been written
         // yet, so that we know the uncompressed length of the finalized payload. Only an input separator adds to it.
         let counted_framing_len = framing
             .filter(|framing| framing.counts_towards_uncompressed_len())
             .map_or(0, |framing| framing.bytes().len());
+        self.uncompressed_len() + counted_framing_len + encoded_len
+    }
+
+    /// Returns `true` if writing `framing` and then an encoded input of `encoded_len` bytes would take the current
+    /// request payload over the uncompressed size limit, or is likely to take it over the compressed size limit.
+    fn would_exceed_limits(&self, framing: Option<InputFraming>, encoded_len: usize) -> bool {
         let would_exceed_uncompressed_limit =
-            self.uncompressed_len() + counted_framing_len + encoded_len > self.uncompressed_len_limit;
+            self.uncompressed_len_with(framing, encoded_len) > self.uncompressed_len_limit;
 
         // The compression estimator only knows about bytes that have actually been written to the compressor, so it has
         // to be told about all of the framing, including the payload prefix.
@@ -460,29 +486,9 @@ where
     /// Internal implementation of `encode`.
     ///
     /// This method excludes any specific edge case/error handling (such as if the input is valid, or asserting we
-    /// haven't hit input limits), and avoids any of the logic that supports request splitting. It's written this way
-    /// so that it can be used in the request splitting logic itself without any thorny recursion issues.
+    /// haven't hit input limits).
     async fn encode_inner(&mut self, input: &E::Input) -> Result<bool, RequestBuilderError<E>> {
-        // Encode the input and then see if it will fit into the current request payload.
-        //
-        // If not, we return the original input, signaling to the caller that they need to flush the current request
-        // payload before encoding additional inputs.
-        //
-        // We only write to the compressor once the input has been accepted, so that a rejected input, or an input that
-        // fails to encode, leaves the current request payload exactly as it was. That includes any configured
-        // prefix/input separator, which would otherwise be left dangling.
-        self.scratch_buf.clear();
-        self.encoder
-            .encode(input, &mut self.scratch_buf)
-            .context(FailedToEncode)?;
-
-        // If the input would exceed the uncompressed size limit by itself, let the caller know.
-        if self.scratch_buf.len() > self.uncompressed_len_limit {
-            return Err(RequestBuilderError::InputExceedsUncompressedLimit {
-                encoded_len: self.scratch_buf.len(),
-                uncompressed_len_limit: self.uncompressed_len_limit,
-            });
-        }
+        self.encode_to_scratch_buffer(input)?;
 
         // If the input can't fit into the current request payload based on the uncompressed size limit, or isn't likely
         // to fit into the current request payload based on the estimated compressed size limit, then return it to the
@@ -501,7 +507,58 @@ where
             return Ok(false);
         }
 
-        // Write any configured prefix/input separator, and then the scratch buffer, to the compressor.
+        self.write_scratch_buffer(framing).await?;
+        Ok(true)
+    }
+
+    /// Encodes an input again into the current request payload, while the payload of an oversized request is split.
+    ///
+    /// Unlike `encode_inner`, this method doesn't use the compression estimator: the caller checks the compressed length
+    /// once it finishes the payload.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InputExceedsUncompressedLimit` if the input, with its framing, would take the payload over the
+    /// uncompressed size limit. If the payload is empty, the error gives the length of a payload with only this input.
+    async fn replay_input(&mut self, input: &E::Input) -> Result<(), RequestBuilderError<E>> {
+        self.encode_to_scratch_buffer(input)?;
+
+        let framing = self.next_input_framing();
+        let uncompressed_len = self.uncompressed_len_with(framing, self.scratch_buf.len());
+        if uncompressed_len > self.uncompressed_len_limit {
+            return Err(RequestBuilderError::InputExceedsUncompressedLimit {
+                encoded_len: uncompressed_len,
+                uncompressed_len_limit: self.uncompressed_len_limit,
+            });
+        }
+
+        self.write_scratch_buffer(framing).await
+    }
+
+    /// Encodes the input into the scratch buffer.
+    ///
+    /// Nothing is written to the compressor, so that an input that is rejected or fails to encode leaves the current
+    /// request payload exactly as it was. That includes any configured prefix/input separator, which would otherwise be
+    /// left dangling.
+    fn encode_to_scratch_buffer(&mut self, input: &E::Input) -> Result<(), RequestBuilderError<E>> {
+        self.scratch_buf.clear();
+        self.encoder
+            .encode(input, &mut self.scratch_buf)
+            .context(FailedToEncode)?;
+
+        // If the input would exceed the uncompressed size limit by itself, let the caller know.
+        if self.scratch_buf.len() > self.uncompressed_len_limit {
+            return Err(RequestBuilderError::InputExceedsUncompressedLimit {
+                encoded_len: self.scratch_buf.len(),
+                uncompressed_len_limit: self.uncompressed_len_limit,
+            });
+        }
+
+        Ok(())
+    }
+
+    /// Writes `framing`, if any, and then the encoded input in the scratch buffer, to the compressor.
+    async fn write_scratch_buffer(&mut self, framing: Option<InputFraming>) -> Result<(), RequestBuilderError<E>> {
         if let Some(framing) = framing {
             self.write_framing(framing.bytes(), framing.counts_towards_uncompressed_len())
                 .await
@@ -512,117 +569,179 @@ where
         trace!(
             encoder = E::encoder_name(),
             endpoint = ?self.encoder.endpoint_uri(),
-            encoded_len,
+            encoded_len = self.scratch_buf.len(),
             uncompressed_len = self.uncompressed_len(),
             estimated_compressed_len = self.compression_estimator.estimated_len(),
             "Wrote encoded input to compressor."
         );
 
-        Ok(true)
+        Ok(())
     }
 
     /// Flushes the current request payload.
     ///
     /// This resets the internal state and prepares the request builder for further encoding. If there is no data to
-    /// flush, this method will return `Ok(None)`.
+    /// flush, this method returns an empty vector.
     ///
-    /// This attempts to split the request payload into two smaller payloads if the original request payload is too large.
-    ///
-    /// Each flushed request comes with the number of inputs it holds, the number of data points it holds, and the size
-    /// of its payload before compression, in that order.
+    /// If the request payload exceeds a size limit, the inputs are split into as many requests as needed. Each request
+    /// holds a contiguous range of the inputs, in the order they were encoded. An input that exceeds a size limit by
+    /// itself is dropped, and gets a size error in place of its request: each result that is a recoverable error stands
+    /// for exactly one input.
     ///
     /// # Errors
     ///
-    /// If an error occurs while finalizing the compressor or creating the request, an error will be returned.
-    pub async fn flush(
-        &mut self,
-    ) -> Vec<Result<(usize, usize, usize, Request<FrozenChunkedBytesBuffer>), RequestBuilderError<E>>> {
+    /// If an error occurs while finalizing the compressor or creating the request, an error is returned in place of the
+    /// request. Such an error isn't recoverable, and it can stand for more than one input.
+    pub async fn flush(&mut self) -> Vec<FlushResult<E>> {
         if self.encoded_inputs.is_empty() {
             return vec![];
         }
 
-        // Flush the compressor and get the compressed payload, and the uncompressed length of the payload.
-        let (uncompressed_len, compressed_buf) = match self.flush_inner().await {
-            Ok((uncompressed_len, buffer)) => (uncompressed_len, buffer),
-            Err(e) => return vec![Err(e)],
-        };
+        // Take the encoded inputs, so that the builder is empty when this returns, whatever happens. We give the vector
+        // back afterwards to keep its allocation, as it's been sized up over time.
+        let mut encoded_inputs = std::mem::take(&mut self.encoded_inputs);
+        self.encoded_data_points = 0;
 
-        // Make sure we haven't exceeded our compressed size limit, otherwise we'll need to split the request.
-        let compressed_len = compressed_buf.len();
-        let compressed_limit = self.compressed_len_limit;
-        if compressed_len > compressed_limit {
-            // Single input is unable to be split.
-            if self.encoded_inputs.len() == 1 {
-                let _ = self.clear_encoded_inputs();
+        let requests = self.flush_inputs(&encoded_inputs).await;
 
-                return vec![Err(RequestBuilderError::PayloadTooLarge {
-                    compressed_size_bytes: compressed_len,
-                    compressed_limit_bytes: compressed_limit,
-                })];
+        encoded_inputs.clear();
+        self.encoded_inputs = encoded_inputs;
+
+        requests
+    }
+
+    /// Builds the requests for `inputs`, whose payload the compressor holds.
+    async fn flush_inputs(&mut self, inputs: &[E::Input]) -> Vec<FlushResult<E>> {
+        // Each range on the stack is a range of inputs to try in a request of its own. A range that's too large is split
+        // in half, until each half fits or holds a single input. The stack holds at most one waiting range for each
+        // level of splitting, and there are at most `log2(inputs.len())` levels, rounded up.
+        //
+        // The right half goes on the stack first, so that requests come out in the order the inputs were encoded.
+        let mut requests = Vec::new();
+        let mut ranges = Vec::new();
+        ranges.push(0..inputs.len());
+
+        // The compressor already holds the payload for the full range, so only the ranges after it need replaying.
+        let mut replay = false;
+        while let Some(range) = ranges.pop() {
+            let range_inputs = &inputs[range.clone()];
+            let replayed = if replay {
+                self.replay_inputs(range_inputs).await
+            } else {
+                Ok(())
+            };
+            replay = true;
+
+            let result = match replayed {
+                Ok(()) => self.finish_request(range_inputs).await,
+                Err(e) => Err(e),
+            };
+            match result {
+                Err(e) if e.is_recoverable() && range.len() > 1 => {
+                    trace!(
+                        encoder = E::encoder_name(),
+                        endpoint = ?self.encoder.endpoint_uri(),
+                        encoded_inputs = range.len(),
+                        "Splitting oversized request."
+                    );
+
+                    let pivot = range.start + range.len() / 2;
+                    ranges.push(pivot..range.end);
+                    ranges.push(range.start..pivot);
+                }
+                result => requests.push(self.log_if_unrecoverable(range_inputs, result)),
             }
-
-            return self.split_request().await;
         }
 
-        let data_points_written = self.encoded_data_point_count(&self.encoded_inputs);
-        let request = self.create_request(compressed_buf, &self.encoded_inputs);
-        let inputs_written = self.clear_encoded_inputs();
+        requests
+    }
+
+    /// Encodes `inputs` again into the current request payload, which must be empty.
+    ///
+    /// On error, the payload is discarded, so that none of it can end up in the next request payload.
+    async fn replay_inputs(&mut self, inputs: &[E::Input]) -> Result<(), RequestBuilderError<E>> {
+        for input in inputs {
+            if let Err(e) = self.replay_input(input).await {
+                let _ = self.take_payload_compressor();
+                return Err(e);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Finishes the current request payload, and creates the request for `inputs`, the inputs that the payload holds.
+    ///
+    /// The builder starts a new, empty payload, whether or not this succeeds.
+    ///
+    /// # Errors
+    ///
+    /// Returns a size error if the finished payload exceeds a size limit, or an error if the payload can't be finished
+    /// or the request can't be created.
+    async fn finish_request(&mut self, inputs: &[E::Input]) -> FlushResult<E> {
+        let (uncompressed_len, compressed_buf) = self.finish_payload().await?;
+
+        let compressed_len = compressed_buf.len();
+        if uncompressed_len > self.uncompressed_len_limit {
+            return Err(RequestBuilderError::InputExceedsUncompressedLimit {
+                encoded_len: uncompressed_len,
+                uncompressed_len_limit: self.uncompressed_len_limit,
+            });
+        }
+        if compressed_len > self.compressed_len_limit {
+            return Err(RequestBuilderError::PayloadTooLarge {
+                compressed_size_bytes: compressed_len,
+                compressed_limit_bytes: self.compressed_len_limit,
+            });
+        }
+
+        let inputs_written = inputs.len();
+        let data_points_written = self.encoded_data_point_count(inputs);
+        let request = self.create_request(compressed_buf, inputs)?;
         debug!(encoder = E::encoder_name(), endpoint = ?self.encoder.endpoint_uri(), uncompressed_len, compressed_len, inputs_written, data_points_written, "Flushing request.");
 
-        vec![request.map(|req| (inputs_written, data_points_written, uncompressed_len, req))]
+        Ok(FlushedRequest {
+            inputs: inputs_written,
+            data_points: data_points_written,
+            uncompressed_len,
+            request,
+        })
     }
 
-    /// Internal implementation of `flush`.
-    ///
-    /// This method excludes any specific edge case/error handling (such as checking if the (un)compressed size limits
-    /// are exceeded), and doesn't handle request splitting, as it's meant to be used in the request splitting logic
-    /// itself.
-    async fn flush_inner(&mut self) -> Result<(usize, FrozenChunkedBytesBuffer), RequestBuilderError<E>> {
-        // If we have a payload suffix configured, write it now.
-        if let Some(suffix) = self.encoder.get_payload_suffix() {
-            self.write_framing(suffix, false).await.context(Io)?;
+    /// Logs `result` if it is an unrecoverable error for the request for `inputs`, and returns `result` unchanged.
+    fn log_if_unrecoverable(&self, inputs: &[E::Input], result: FlushResult<E>) -> FlushResult<E> {
+        if let Err(e) = &result {
+            if !e.is_recoverable() {
+                // TODO: Propagate the number of inputs dropped in the returned error itself rather than logging here.
+                error!(
+                    encoder = E::encoder_name(),
+                    endpoint = ?self.encoder.endpoint_uri(),
+                    inputs_dropped = inputs.len(),
+                    error = %e,
+                    "Failed to build request. Inputs have been dropped."
+                );
+            }
         }
+        result
+    }
 
-        // Clear our internal state and finalize the compressor. We do it in this order so that if finalization fails,
-        // somehow, the request builder is in a default state and encoding can be attempted again.
+    /// Writes the payload suffix, if any, finalizes the compressor, and returns the uncompressed length of the payload
+    /// and the compressed payload.
+    ///
+    /// The builder starts a new, empty payload, whether or not this succeeds.
+    async fn finish_payload(&mut self) -> Result<(usize, FrozenChunkedBytesBuffer), RequestBuilderError<E>> {
+        let suffix_result = match self.encoder.get_payload_suffix() {
+            Some(suffix) => self.write_framing(suffix, false).await,
+            None => Ok(()),
+        };
+
         let uncompressed_len = self.uncompressed_len();
         let mut compressor = self.take_payload_compressor();
-        if let Err(e) = compressor.flush().await.context(Io) {
-            let inputs_dropped = self.clear_encoded_inputs();
-
-            // TODO: Propagate the number of inputs dropped in the returned error itself rather than logging here.
-            error!(
-                encoder = E::encoder_name(),
-                endpoint = ?self.encoder.endpoint_uri(),
-                inputs_dropped,
-                "Failed to finalize compressor while building request. Inputs have been dropped."
-            );
-
-            return Err(e);
-        }
-
-        if let Err(e) = compressor.shutdown().await.context(Io) {
-            let inputs_dropped = self.clear_encoded_inputs();
-
-            // TODO: Propagate the number of inputs dropped in the returned error itself rather than logging here.
-            error!(
-                encoder = E::encoder_name(),
-                endpoint = ?self.encoder.endpoint_uri(),
-                inputs_dropped,
-                "Failed to finalize compressor while building request. Inputs have been dropped."
-            );
-
-            return Err(e);
-        }
+        suffix_result.context(Io)?;
+        compressor.flush().await.context(Io)?;
+        compressor.shutdown().await.context(Io)?;
 
         Ok((uncompressed_len, compressor.into_inner().freeze()))
-    }
-
-    fn clear_encoded_inputs(&mut self) -> usize {
-        let len = self.encoded_inputs.len();
-        self.encoded_inputs.clear();
-        self.encoded_data_points = 0;
-        len
     }
 
     fn encoded_data_point_count(&self, inputs: &[E::Input]) -> usize {
@@ -630,143 +749,6 @@ where
             .iter()
             .map(|input| self.encoder.input_data_point_count(input))
             .sum()
-    }
-
-    async fn split_request(
-        &mut self,
-    ) -> Vec<Result<(usize, usize, usize, Request<FrozenChunkedBytesBuffer>), RequestBuilderError<E>>> {
-        // Nothing to do if we have no encoded inputs.
-        let mut requests = Vec::new();
-        if self.encoded_inputs.is_empty() {
-            warn!(
-                encoder = E::encoder_name(),
-                endpoint = ?self.encoder.endpoint_uri(),
-                "Tried to split request with no encoded inputs."
-            );
-            return requests;
-        }
-
-        trace!(
-            encoder = E::encoder_name(),
-            endpoint = ?self.encoder.endpoint_uri(),
-            encoded_inputs = self.encoded_inputs.len(),
-            "Starting request split operation.",
-        );
-
-        // We're going to attempt to split all of the previously-encoded inputs between two _new_ compressed payloads,
-        // with the goal that each payload will be under the compressed size limit.
-        //
-        // We achieve this by temporarily consuming the "encoded inputs" buffer, feeding the first half of it back to
-        // ourselves by re-encoding and then flushing, and then doing the same thing with the second half.  If either
-        // half fails to properly encode, we give up entirely.
-        //
-        // We specifically manage the control flow so that we always restore the original "encoded inputs" buffer to
-        // the builder (albeit cleared) before returning, so that we don't waste its allocation as it's been sized up
-        // over time.
-        //
-        // We can do this by swapping it out with a new `Vec<E::Input>` since empty vectors don't allocate at all.
-        let mut encoded_inputs = std::mem::take(&mut self.encoded_inputs);
-        self.encoded_data_points = 0;
-        let encoded_inputs_pivot = encoded_inputs.len() / 2;
-
-        let first_half_encoded_inputs = &encoded_inputs[0..encoded_inputs_pivot];
-        let second_half_encoded_inputs = &encoded_inputs[encoded_inputs_pivot..];
-
-        if let Some(request) = self.try_split_request(first_half_encoded_inputs).await {
-            requests.push(request);
-        }
-
-        if let Some(request) = self.try_split_request(second_half_encoded_inputs).await {
-            requests.push(request);
-        }
-
-        // Restore our original "encoded inputs" buffer before finishing up, but also clear it.
-        encoded_inputs.clear();
-        self.encoded_inputs = encoded_inputs;
-
-        trace!(
-            encoder = E::encoder_name(),
-            endpoint = ?self.encoder.endpoint_uri(),
-            "Finished splitting oversized request. Generated {} subrequest(s).",
-            requests.len(),
-        );
-
-        requests
-    }
-
-    async fn try_split_request(
-        &mut self, inputs: &[E::Input],
-    ) -> Option<Result<(usize, usize, usize, Request<FrozenChunkedBytesBuffer>), RequestBuilderError<E>>> {
-        trace!(
-            encoder = E::encoder_name(),
-            endpoint = ?self.encoder.endpoint_uri(),
-            encoded_inputs = inputs.len(),
-            "Starting request split suboperation.",
-        );
-
-        for input in inputs {
-            // Encode each input and write it to our compressor.
-            //
-            // We skip any of the typical payload size checks here, because we already know we at least fit these
-            // inputs into the previous attempted payload, so there's no reason to redo all of that here.
-            //
-            // If we do fail, we discard what we've written of this subrequest so far, so that it can't end up in the
-            // next request payload.
-            match self.encode_inner(input).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    // If we can't encode the input, we need to stop here and return the input to the caller.
-                    let _ = self.take_payload_compressor();
-                    return None;
-                }
-                Err(e) => {
-                    // If we get an error, we need to stop here and return the error to the caller.
-                    let _ = self.take_payload_compressor();
-                    return Some(Err(e));
-                }
-            }
-        }
-
-        let (uncompressed_len, compressed_buf) = match self.flush_inner().await {
-            Ok((uncompressed_len, buffer)) => (uncompressed_len, buffer),
-            Err(e) => return Some(Err(e)),
-        };
-
-        // Make sure we haven't exceeded our uncompressed size limit.
-        //
-        // Again, this should never happen since we've already gone through this the first time but we're just being
-        // extra sure here since the interface allows for it to happen. :shrug:
-        if uncompressed_len > self.uncompressed_len_limit {
-            let inputs_dropped = inputs.len();
-
-            // TODO: Propagate the number of inputs dropped in the returned error itself rather than logging here.
-            error!(
-                encoder = E::encoder_name(),
-                endpoint = ?self.encoder.endpoint_uri(),
-                uncompressed_len,
-                inputs_dropped,
-                "Uncompressed size limit exceeded while splitting request. This should never occur. Inputs have been dropped."
-            );
-
-            return None;
-        }
-
-        // Finally, make sure we haven't exceeded our compressed size limit.
-        let compressed_len = compressed_buf.len();
-        let compressed_limit = self.compressed_len_limit;
-        if compressed_len > compressed_limit {
-            return Some(Err(RequestBuilderError::PayloadTooLarge {
-                compressed_size_bytes: compressed_len,
-                compressed_limit_bytes: compressed_limit,
-            }));
-        }
-
-        let data_points_written = self.encoded_data_point_count(inputs);
-
-        Some(
-            self.create_request(compressed_buf, inputs)
-                .map(|request| (inputs.len(), data_points_written, uncompressed_len, request)),
-        )
     }
 
     fn create_request(
@@ -801,16 +783,19 @@ fn create_compressor(
 mod tests {
     use std::collections::VecDeque;
 
-    use http::{uri::PathAndQuery, HeaderValue, Method, Uri};
+    use http::{uri::PathAndQuery, HeaderMap, HeaderValue, Method, Uri};
     use http_body_util::BodyExt as _;
     use proptest::{collection::vec_deque as arb_vecdeque, prelude::*, string::string_regex};
     use saluki_io::compression::CompressionScheme;
 
-    use super::{EndpointEncoder, RequestBuilder, RequestBuilderError};
+    use super::{EndpointEncoder, FlushedRequest, RequestBuilder, RequestBuilderError};
     use crate::common::datadog::io::RB_BUFFER_CHUNK_SIZE;
 
     /// An input that `TestEncoder` fails to encode.
     const FAILING_INPUT: &str = "!fail";
+
+    /// The header in which `TestEncoder` lists the inputs of a request.
+    const INPUTS_HEADER: &str = "x-test-inputs";
 
     async fn create_request_builder(
         encoder: TestEncoder, compression_scheme: CompressionScheme,
@@ -842,7 +827,7 @@ mod tests {
 
         for (request, expected_request_body) in requests.into_iter().zip(expected_request_bodies) {
             let (request, expected_request_body) = match request {
-                Ok((_, _data_points, _uncompressed_len, request)) => (request, expected_request_body),
+                Ok(flushed) => (flushed.request, expected_request_body),
                 Err(e) => panic!("failed to create request: {}", e),
             };
 
@@ -891,6 +876,8 @@ mod tests {
         prefix: Option<&'static [u8]>,
         suffix: Option<&'static [u8]>,
         separator: Option<&'static [u8]>,
+        /// The input that fails to encode. A test can change it after it encodes the input, to fail a replay.
+        failing_input: &'static str,
     }
 
     impl TestEncoder {
@@ -902,6 +889,7 @@ mod tests {
                 prefix: None,
                 suffix: None,
                 separator: None,
+                failing_input: FAILING_INPUT,
             }
         }
 
@@ -934,7 +922,7 @@ mod tests {
         }
 
         fn encode(&mut self, input: &String, buffer: &mut Vec<u8>) -> Result<(), Self::EncodeError> {
-            if input == FAILING_INPUT {
+            if input == self.failing_input {
                 return Err(std::io::Error::other("failing input"));
             }
 
@@ -966,18 +954,98 @@ mod tests {
         fn content_type(&self) -> HeaderValue {
             HeaderValue::from_static("application/text")
         }
+
+        fn add_input_headers(&self, inputs: &[Self::Input], headers: &mut HeaderMap) {
+            let value = HeaderValue::from_str(&inputs.join("|")).expect("test inputs should be valid header values");
+            headers.insert(INPUTS_HEADER, value);
+        }
+    }
+
+    /// The parts of a flushed request that the split tests compare.
+    #[derive(Debug, PartialEq)]
+    struct CollectedRequest {
+        inputs: usize,
+        data_points: usize,
+        uncompressed_len: usize,
+        body: String,
+        inputs_header: String,
+    }
+
+    impl CollectedRequest {
+        /// Returns the request that `TestEncoder`, with `[`, `]`, and `,` as delimiters and no compression, makes for
+        /// `inputs`.
+        fn delimited(inputs: &[&str]) -> Self {
+            let body = format!("[{}]", inputs.join(","));
+            Self {
+                inputs: inputs.len(),
+                data_points: inputs.iter().map(|input| input.len()).sum(),
+                uncompressed_len: body.len(),
+                body,
+                inputs_header: inputs.join("|"),
+            }
+        }
+
+        /// Returns the request that `TestEncoder`, with no delimiters and no compression, makes for `inputs`.
+        fn not_delimited(inputs: &[&str]) -> Self {
+            let body = inputs.concat();
+            Self {
+                inputs: inputs.len(),
+                data_points: body.len(),
+                uncompressed_len: body.len(),
+                body,
+                inputs_header: inputs.join("|"),
+            }
+        }
+    }
+
+    /// Flushes the request builder, and returns each request, or the error that took its place, in order.
+    async fn flush_requests(
+        request_builder: &mut RequestBuilder<TestEncoder>,
+    ) -> Vec<Result<CollectedRequest, RequestBuilderError<TestEncoder>>> {
+        let mut flushed = Vec::new();
+        for result in request_builder.flush().await {
+            let flushed_request = match result {
+                Ok(FlushedRequest {
+                    inputs,
+                    data_points,
+                    uncompressed_len,
+                    request,
+                }) => {
+                    let inputs_header = request.headers()[INPUTS_HEADER].to_str().unwrap().to_string();
+                    let body = request.into_body().collect().await.unwrap().to_bytes();
+                    Ok(CollectedRequest {
+                        inputs,
+                        data_points,
+                        uncompressed_len,
+                        body: String::from_utf8(body.to_vec()).unwrap(),
+                        inputs_header,
+                    })
+                }
+                Err(e) => Err(e),
+            };
+            flushed.push(flushed_request);
+        }
+        flushed
     }
 
     #[test]
-    fn request_builder_error_only_oversized_payload_is_recoverable() {
-        // Documented recoverability rule: an oversized compressed payload is recoverable, because the
-        // builder simply discards the payload without ending up in an inconsistent state. Every other
-        // variant is unrecoverable (static failure or unrecoverable inconsistent state).
-        let recoverable: RequestBuilderError<TestEncoder> = RequestBuilderError::PayloadTooLarge {
-            compressed_size_bytes: 100,
-            compressed_limit_bytes: 10,
-        };
-        assert!(recoverable.is_recoverable());
+    fn request_builder_error_only_size_errors_are_recoverable() {
+        // Documented recoverability rule: an input that's too large for a request is recoverable, because the builder
+        // drops that input and stays usable. Every other variant is unrecoverable (static failure or unrecoverable
+        // inconsistent state).
+        let recoverable: Vec<RequestBuilderError<TestEncoder>> = vec![
+            RequestBuilderError::PayloadTooLarge {
+                compressed_size_bytes: 100,
+                compressed_limit_bytes: 10,
+            },
+            RequestBuilderError::InputExceedsUncompressedLimit {
+                encoded_len: 10,
+                uncompressed_len_limit: 5,
+            },
+        ];
+        for error in &recoverable {
+            assert!(error.is_recoverable(), "{error:?} should be recoverable");
+        }
 
         let http_error = http::Request::builder()
             .header("invalid\nheader", "value")
@@ -988,10 +1056,6 @@ mod tests {
                 uncompressed_size_limit: 1,
                 prefix_len: 1,
                 suffix_len: 1,
-            },
-            RequestBuilderError::InputExceedsUncompressedLimit {
-                encoded_len: 10,
-                uncompressed_len_limit: 5,
             },
             RequestBuilderError::InputExceedsDataPointLimit {
                 data_point_count: 10,
@@ -1127,7 +1191,12 @@ mod tests {
 
         let mut actual = Vec::new();
         for request in requests {
-            let (events, data_points, uncompressed_len, request) = request.expect("split request should be created");
+            let FlushedRequest {
+                inputs: events,
+                data_points,
+                uncompressed_len,
+                request,
+            } = request.expect("split request should be created");
             let body = request.into_body().collect().await.unwrap().to_bytes();
             // No compression is configured, so the uncompressed size is the size of the body.
             assert_eq!(uncompressed_len, body.len());
@@ -1360,35 +1429,7 @@ mod tests {
             };
 
             // We were instructed to flush, so we do so.
-            let had_prior_flushes = flushed_inputs_len > 0;
-            let mut total_oversized_subrequests = 0;
-            let requests = request_builder.flush().await;
-            for request in requests {
-                match request {
-                    Ok((events, _data_points, _uncompressed_len, _request)) => {
-                        flushed_inputs_len += events;
-                    }
-                    Err(e) => match e {
-                        RequestBuilderError::PayloadTooLarge { .. } => total_oversized_subrequests += 1,
-                        _ => panic!("should not fail to flush requests (intermediate): {:?}", e),
-                    },
-                }
-            }
-
-            // TODO: Currently, we only support splitting a request into two subrequests.
-            //
-            // If our test here encodes a bunch of metrics that don't require flushing until the very end, we have
-            // no idea how much compressed data we'll end up with. If we do the compression and we've exceeded the limit,
-            // that's fine, and we should try splitting... but if we, for example, have 2-3x more compressed output than
-            // the limit, then we're almost certainly going to be unable to actually split it in half without again
-            // exceeding the limit for the subrequests.
-            //
-            // If we hadn't yet flushed anything prior to getting here, and we failed due to an oversized split payload,
-            // then we simply reject this test because we know that we can't split it in half without exceeding the limit.
-            // Once we remove the limitation of only being able to split a request in half, we'll remove this escape hatch.
-            if !had_prior_flushes {
-                prop_assume!(total_oversized_subrequests == 0);
-            }
+            flushed_inputs_len += flush_and_count_inputs(&mut request_builder).await?;
 
             // Try again to encode our input after flushing.
             match request_builder.encode(original_input).await {
@@ -1399,37 +1440,24 @@ mod tests {
         }
 
         // One final flush to capture anything still in the request builder.
-        let had_prior_flushes = flushed_inputs_len > 0;
-        let mut total_oversized_subrequests = 0;
-        let requests = request_builder.flush().await;
-        for request in requests {
-            match request {
-                Ok((events, _data_points, _uncompressed_len, _request)) => {
-                    flushed_inputs_len += events;
-                }
-                Err(e) => match e {
-                    RequestBuilderError::PayloadTooLarge { .. } => total_oversized_subrequests += 1,
-                    _ => panic!("should not fail to flush requests (final)"),
-                },
-            }
-        }
-
-        // TODO: Currently, we only support splitting a request into two subrequests.
-        //
-        // If our test here encodes a bunch of metrics that don't require flushing until the very end, we have
-        // no idea how much compressed data we'll end up with. If we do the compression and we've exceeded the limit,
-        // that's fine, and we should try splitting... but if we, for example, have 2-3x more compressed output than
-        // the limit, then we're almost certainly going to be unable to actually split it in half without again
-        // exceeding the limit for the subrequests.
-        //
-        // If we hadn't yet flushed anything prior to getting here, and we failed due to an oversized split payload,
-        // then we simply reject this test because we know that we can't split it in half without exceeding the limit.
-        // Once we remove the limitation of only being able to split a request in half, we'll remove this escape hatch.
-        if !had_prior_flushes {
-            prop_assume!(total_oversized_subrequests == 0);
-        }
+        flushed_inputs_len += flush_and_count_inputs(&mut request_builder).await?;
 
         prop_assert_eq!(original_inputs_len, flushed_inputs_len);
+    }
+
+    /// Flushes the request builder, and returns the number of inputs in its requests.
+    ///
+    /// Every input of the property tests fits in a request by itself, so every input must be in a request, however
+    /// many times the builder splits the batch.
+    async fn flush_and_count_inputs(request_builder: &mut RequestBuilder<TestEncoder>) -> Result<usize, TestCaseError> {
+        let mut flushed_inputs_len = 0;
+        for request in request_builder.flush().await {
+            match request {
+                Ok(flushed) => flushed_inputs_len += flushed.inputs,
+                Err(e) => prop_assert!(false, "every input should fit in a request: {:?}", e),
+            }
+        }
+        Ok(flushed_inputs_len)
     }
 
     #[tokio::test]
@@ -1472,7 +1500,7 @@ mod tests {
         );
 
         let requests = request_builder.flush().await;
-        let (_, _, _, request) = requests.into_iter().next().unwrap().unwrap();
+        let FlushedRequest { request, .. } = requests.into_iter().next().unwrap().unwrap();
         assert_eq!(b"[a,b]", &request.into_body().collect().await.unwrap().to_bytes()[..]);
 
         assert_eq!(None, request_builder.encode("cc".to_string()).await.unwrap());
@@ -1490,9 +1518,9 @@ mod tests {
 
         let mut requests = request_builder.flush().await;
         assert_eq!(requests.len(), 1);
-        let (inputs_written, _, uncompressed_len, _) = requests.remove(0).expect("request should be created");
-        assert_eq!(inputs_written, 2);
-        assert_eq!(uncompressed_len, "[alpha,beta]".len());
+        let flushed = requests.remove(0).expect("request should be created");
+        assert_eq!(flushed.inputs, 2);
+        assert_eq!(flushed.uncompressed_len, "[alpha,beta]".len());
     }
 
     #[tokio::test]
@@ -1535,44 +1563,156 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn split_subrequest_that_fails_to_encode_is_discarded() {
-        // The second input either doesn't fit with the first under the 20-byte uncompressed limit, or doesn't fit under
-        // it at all.
-        for (second_input, expect_error) in [("a longer second", false), ("a much longer second input", true)] {
-            let inputs = vec![
-                "first".to_string(),
-                second_input.to_string(),
-                "third".to_string(),
-                "fourth".to_string(),
-            ];
+    async fn split_keeps_every_input_that_fits_by_itself() {
+        // Regression test for #3488: a split halved an oversized request once. When a half was still too large, all of
+        // its inputs were dropped, even the ones that fit in a request by themselves.
+        let large_input = "x".repeat(32);
+        let inputs = ["a1", "a2", large_input.as_str(), "a3", "a4"];
+
+        let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit").with_delimiters(b"[", b"]", b",");
+        let mut request_builder = create_no_compression_request_builder(encoder).await;
+        for input in inputs {
+            assert_eq!(None, request_builder.encode(input.to_string()).await.unwrap());
+        }
+
+        // Pairs of small inputs fit under the compressed limit, and the large input doesn't fit by itself.
+        let limit = "[a1,a2]".len();
+        request_builder.set_custom_len_limits(usize::MAX, limit);
+        let mut flushed = flush_requests(&mut request_builder).await;
+        assert_eq!(flushed.len(), 3, "{flushed:?}");
+        match flushed.remove(1) {
+            Err(RequestBuilderError::PayloadTooLarge {
+                compressed_size_bytes,
+                compressed_limit_bytes,
+            }) => {
+                assert_eq!(compressed_size_bytes, large_input.len() + 2);
+                assert_eq!(compressed_limit_bytes, limit);
+            }
+            other => panic!("expected PayloadTooLarge for the large input, got: {other:?}"),
+        }
+        let requests = flushed.into_iter().map(Result::unwrap).collect::<Vec<_>>();
+        assert_eq!(
+            requests,
+            vec![
+                CollectedRequest::delimited(&["a1", "a2"]),
+                CollectedRequest::delimited(&["a3", "a4"]),
+            ]
+        );
+
+        // The builder starts over empty.
+        request_builder.set_custom_len_limits(usize::MAX, usize::MAX);
+        request_builder.encode("next".to_string()).await.unwrap();
+        flush_and_validate_requests(request_builder, vec!["[next]".to_string()]).await;
+    }
+
+    #[tokio::test]
+    async fn split_makes_as_many_requests_as_the_inputs_need() {
+        let inputs = ["aaaa", "bbbb", "cccc", "dddd", "eeee", "ffff"];
+
+        let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit");
+        let mut request_builder = create_no_compression_request_builder(encoder).await;
+        for input in inputs {
+            assert_eq!(None, request_builder.encode(input.to_string()).await.unwrap());
+        }
+
+        // Every input fits by itself, and at most two inputs fit in a request. Each half of three inputs is too large.
+        request_builder.set_custom_len_limits(usize::MAX, 8);
+        let requests = flush_requests(&mut request_builder)
+            .await
+            .into_iter()
+            .map(|result| result.expect("every input fits in a request by itself"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            requests,
+            vec![
+                CollectedRequest::not_delimited(&["aaaa"]),
+                CollectedRequest::not_delimited(&["bbbb", "cccc"]),
+                CollectedRequest::not_delimited(&["dddd"]),
+                CollectedRequest::not_delimited(&["eeee", "ffff"]),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn split_replays_inputs_under_the_uncompressed_limit() {
+        // Under the 20-byte uncompressed limit, the second input doesn't fit with the first one. Then it fits by
+        // itself, fits by itself only without the payload prefix and suffix, or doesn't fit at all.
+        let fitting_second = "a longer second";
+        let framed_second = "nineteen bytes long";
+        let large_second = "a much longer second input";
+        let cases = [
+            (fitting_second, None),
+            (framed_second, Some(framed_second.len() + 2)),
+            (large_second, Some(large_second.len())),
+        ];
+        for (second_input, expected_error_len) in cases {
+            let inputs = ["first", second_input, "third", "fourth"];
 
             let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit").with_delimiters(b"[", b"]", b",");
             let mut request_builder = create_no_compression_request_builder(encoder).await;
-            for input in &inputs {
-                request_builder.encode(input.clone()).await.unwrap();
+            for input in inputs {
+                request_builder.encode(input.to_string()).await.unwrap();
             }
 
-            // Force a split with limits that the second half, `[third,fourth]`, fits under but the first half doesn't,
-            // so the first subrequest fails to re-encode its second input. The first subrequest is dropped, and none of
-            // it may leak into the second subrequest, or into the next request.
             request_builder.set_custom_len_limits(20, 20);
-            let mut requests = request_builder.flush().await;
-            if expect_error {
-                assert!(matches!(
-                    requests.remove(0),
-                    Err(RequestBuilderError::InputExceedsUncompressedLimit { .. })
-                ));
+            let mut flushed = flush_requests(&mut request_builder).await;
+            assert_eq!(flushed.len(), 3, "{second_input}: {flushed:?}");
+            match (flushed.remove(1), expected_error_len) {
+                (Ok(request), None) => assert_eq!(request, CollectedRequest::delimited(&[second_input])),
+                (
+                    Err(RequestBuilderError::InputExceedsUncompressedLimit {
+                        encoded_len,
+                        uncompressed_len_limit,
+                    }),
+                    Some(expected_len),
+                ) => {
+                    assert_eq!(encoded_len, expected_len, "{second_input}");
+                    assert_eq!(uncompressed_len_limit, 20, "{second_input}");
+                }
+                (other, _) => panic!("{second_input}: unexpected result for the second input: {other:?}"),
             }
-            assert_eq!(requests.len(), 1, "{}", second_input);
-            let (inputs_written, _, _, request) = requests.remove(0).expect("second subrequest should be created");
-            assert_eq!(inputs_written, 2);
+            let requests = flushed.into_iter().map(Result::unwrap).collect::<Vec<_>>();
             assert_eq!(
-                b"[third,fourth]",
-                &request.into_body().collect().await.unwrap().to_bytes()[..]
+                requests,
+                vec![
+                    CollectedRequest::delimited(&["first"]),
+                    CollectedRequest::delimited(&["third", "fourth"]),
+                ],
+                "{second_input}"
             );
 
             request_builder.encode("next".to_string()).await.unwrap();
             flush_and_validate_requests(request_builder, vec!["[next]".to_string()]).await;
         }
+    }
+
+    #[tokio::test]
+    async fn split_request_that_fails_to_encode_is_discarded() {
+        let inputs = ["a", "b", "c", "d"];
+
+        let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit").with_delimiters(b"[", b"]", b",");
+        let mut request_builder = create_no_compression_request_builder(encoder).await;
+        for input in inputs {
+            request_builder.encode(input.to_string()).await.unwrap();
+        }
+
+        // Force a split that each half fits under, and make the second input of the first half fail to encode again.
+        // The first half is dropped as a whole, and none of it may leak into the second half, or into the next request.
+        request_builder.set_custom_len_limits(usize::MAX, "[a,b]".len());
+        request_builder.encoder_mut().failing_input = "b";
+        let mut flushed = flush_requests(&mut request_builder).await;
+        assert_eq!(flushed.len(), 2, "{flushed:?}");
+        assert!(matches!(
+            flushed.remove(0),
+            Err(RequestBuilderError::FailedToEncode { .. })
+        ));
+        assert_eq!(
+            flushed.remove(0).expect("second half should be created"),
+            CollectedRequest::delimited(&["c", "d"])
+        );
+
+        request_builder.set_custom_len_limits(usize::MAX, usize::MAX);
+        request_builder.encode("next".to_string()).await.unwrap();
+        flush_and_validate_requests(request_builder, vec!["[next]".to_string()]).await;
     }
 }

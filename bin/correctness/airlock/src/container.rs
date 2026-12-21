@@ -33,10 +33,6 @@ use crate::{
 /// The host address published ports bind to.
 const PUBLISH_HOST_IP: &str = "127.0.0.1";
 
-/// The ephemeral port range of a Linux container, for `net.ipv4.ip_local_port_range`. It stays above every fixed port a
-/// test process listens on, so an outbound socket cannot take one.
-pub const LINUX_EPHEMERAL_PORT_RANGE: &str = "60000 65535";
-
 /// What to run in a container, and how it joins its case scope.
 #[derive(Clone, Debug, Default)]
 pub struct ContainerSpec {

@@ -31,7 +31,7 @@ use agent_data_plane_config::domains::otlp::{
     InitialCumulativeMonotonicValue, SummaryMode, DEFAULT_GRPC_KEEPALIVE_TIME, DEFAULT_GRPC_KEEPALIVE_TIMEOUT,
     DEFAULT_GRPC_MAX_RECV_MSG_SIZE_MIB,
 };
-use agent_data_plane_config::domains::traces::{ApmFeature, ReplaceRule, SqlObfuscationMode, TagFilter};
+use agent_data_plane_config::domains::traces::{ApmFeature, ApmMode, ReplaceRule, SqlObfuscationMode, TagFilter};
 use agent_data_plane_config::shared::{EcsDeploymentMode, ForwarderHttpProtocol, V3SeriesMode};
 use agent_data_plane_config::{ConfigValue, Provenance, SalukiConfiguration};
 use bytesize::ByteSize;
@@ -82,11 +82,14 @@ impl<'a> DatadogTranslator<'a> {
     pub(crate) fn translate(mut self) -> (SalukiConfiguration, Option<TranslateErrors>) {
         let datadog = self.datadog;
         let errors = drive(datadog, &mut self).err();
+
+        // Apply values that need to be calculated from two or more inputs.
         self.apply_deprecated_max_tps_alias();
         self.detect_receiver_tls();
         self.resolve_v3_sketch_payload_limits();
         self.drop_regex_tag_filters_shadowed_by_exact_ones();
         self.warn_on_alternate_traces_intake_without_url();
+        self.resolve_otlp_metrics_infra_attributes_as_tags();
         (self.config, errors)
     }
 
@@ -173,6 +176,22 @@ impl<'a> DatadogTranslator<'a> {
                 "`{prefix}.traces.enabled` is set but `{prefix}.traces.url` is empty: sending traces to the endpoint \
                  that applies without it."
             );
+        }
+    }
+
+    /// Turns `otlp_config.metrics.infra_attributes.as_tags` off when `resource_attributes_as_tags` is on, with a warning.
+    ///
+    /// The Agent does the same in `comp/otelcol/otlp/config.go`: every resource attribute already becomes a tag, so a
+    /// `datadog.container.tag.` copy of each custom tag would also arrive as a raw tag.
+    fn resolve_otlp_metrics_infra_attributes_as_tags(&mut self) {
+        let metrics = &mut self.config.domains.otlp.metrics;
+        if metrics.infra_attributes_as_tags && metrics.resource_attributes_as_tags {
+            warn!(
+                "Both `otlp_config.metrics.infra_attributes.as_tags` and \
+                 `otlp_config.metrics.resource_attributes_as_tags` are `true`. Ignoring \
+                 `otlp_config.metrics.infra_attributes.as_tags`."
+            );
+            metrics.infra_attributes_as_tags = false;
         }
     }
 
@@ -329,6 +348,25 @@ fn parse_byte_size(key: &str, value: &str) -> Result<u64> {
 }
 
 /// Returns `None` for an empty `s`; otherwise returns `Some(s)`.
+/// Casts a raw value to a boolean: a boolean as is, a nonzero number as `true`, a null or empty string as `false`, and
+/// the strings `1`, `t`, `T`, `TRUE`, `true` and `True` as `true` and `0`, `f`, `F`, `FALSE`, `false` and `False` as
+/// `false`.
+///
+/// Returns `None` for any other string, and for a list or a map.
+fn cast_to_bool(value: &serde_json::Value) -> Option<bool> {
+    match value {
+        serde_json::Value::Null => Some(false),
+        serde_json::Value::Bool(value) => Some(*value),
+        serde_json::Value::Number(number) => number.as_f64().map(|number| number != 0.0),
+        serde_json::Value::String(value) => match value.as_str() {
+            "" | "0" | "f" | "F" | "FALSE" | "false" | "False" => Some(false),
+            "1" | "t" | "T" | "TRUE" | "true" | "True" => Some(true),
+            _ => None,
+        },
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => None,
+    }
+}
+
 fn non_empty(s: String) -> Option<String> {
     if s.is_empty() {
         None
@@ -636,6 +674,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.traces.enable_rare_sampler = value;
     }
 
+    fn consume_apm_config_enabled(&mut self, value: bool) {
+        self.config.domains.traces.apm_enabled = value;
+    }
+
     fn consume_apm_config_env(&mut self, value: String) {
         // The trace environment falls back to `env` only when this key is unset, so an explicit empty
         // value must stay distinguishable from the schema default.
@@ -722,6 +764,23 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         // Applied to the target rate after the drive completes; see
         // `apply_deprecated_max_tps_alias`.
         self.max_traces_per_second = value;
+    }
+
+    fn consume_apm_config_mode(&mut self, value: serde_json::Value) {
+        // An empty value is the schema default, which an unset key can't be told from. A value that isn't a string must
+        // not fail the load, so the key is read as written and dropped here with the other unsupported values.
+        let mode = match &value {
+            serde_json::Value::String(mode) => ApmMode::parse(mode),
+            _ => None,
+        };
+        // The warning leaves out the value: it can be any structure, and a misplaced section could hold secrets.
+        if mode.is_none() && !matches!(value.as_str(), Some("")) && !value.is_null() {
+            warn!(
+                config_key = "apm_config.mode",
+                "Invalid value for `apm_config.mode`. Expected `edge`; dropping the value."
+            );
+        }
+        self.config.domains.traces.mode = mode;
     }
 
     fn consume_apm_config_obfuscation_credit_cards_enabled(&mut self, value: bool) {
@@ -1313,10 +1372,14 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     }
 
     fn consume_dogstatsd_tag_cardinality(&mut self, value: String) {
-        match value.parse::<OriginTagCardinality>() {
-            Ok(cardinality) => self.config.domains.dogstatsd.origin.tag_cardinality = cardinality,
-            Err(error) => self.record_error(TranslateError::new("dogstatsd_tag_cardinality", error)),
-        }
+        // The Agent's tagger doesn't reject an unknown value. It logs a warning and uses `low`.
+        self.config.domains.dogstatsd.origin.tag_cardinality = value.parse().unwrap_or_else(|error| {
+            warn!(
+                config_key = "dogstatsd_tag_cardinality",
+                "Failed to parse dogstatsd tag cardinality, defaulting to low: {error}"
+            );
+            OriginTagCardinality::Low
+        });
     }
 
     fn consume_dogstatsd_tags(&mut self, value: Vec<String>) {
@@ -1516,7 +1579,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     }
 
     fn consume_forwarder_stop_wait_for_inflight(&mut self, value: bool) {
-        self.config.shared.endpoints.forwarder.stop_wait_for_inflight = value;
+        // Unless the key is set, ADP waits, as datadog-agent #59666 proposes for the Agent. Otherwise the shutdown
+        // cancels a final flush that is already in flight.
+        let explicit = self.sources.provenance("forwarder_stop_wait_for_inflight") == Provenance::Explicit;
+        self.config.shared.endpoints.forwarder.stop_wait_for_inflight = !explicit || value;
     }
 
     fn consume_forwarder_storage_max_disk_ratio(&mut self, value: f64) {
@@ -1696,6 +1762,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.multi_region_failover.enabled = value;
     }
 
+    fn consume_multi_region_failover_failover_apm(&mut self, value: bool) {
+        self.config.domains.multi_region_failover.apm_failover = value;
+    }
+
     fn consume_multi_region_failover_failover_metrics(&mut self, value: bool) {
         self.config.domains.multi_region_failover.metric_mirroring.enabled = value;
     }
@@ -1734,6 +1804,20 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
     fn consume_origin_detection_unified(&mut self, value: bool) {
         self.config.domains.dogstatsd.origin.unified = value;
+    }
+
+    fn consume_otelcollector_gateway_mode(&mut self, value: serde_json::Value) {
+        // A value that isn't a boolean must not stop ADP at startup, so the key is read as written and cast here: a
+        // value that can't be cast to a boolean reads as `false`. The warning leaves out the value: it can be any
+        // structure, and a misplaced section could hold secrets.
+        let mode = cast_to_bool(&value).unwrap_or_else(|| {
+            warn!(
+                config_key = "otelcollector.gateway.mode",
+                "Invalid value for `otelcollector.gateway.mode`. Expected a boolean; using `false`."
+            );
+            false
+        });
+        self.config.domains.traces.otel_gateway_mode = mode;
     }
 
     fn consume_otlp_config_debug_verbosity(&mut self, value: String) {
@@ -1788,6 +1872,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.otlp.metrics.send_histogram_aggregations = value;
     }
 
+    fn consume_otlp_config_metrics_infra_attributes_as_tags(&mut self, value: bool) {
+        self.config.domains.otlp.metrics.infra_attributes_as_tags = value;
+    }
+
     fn consume_otlp_config_metrics_resource_attributes_as_tags(&mut self, value: bool) {
         self.config.domains.otlp.metrics.resource_attributes_as_tags = value;
     }
@@ -1824,10 +1912,15 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     }
 
     fn consume_otlp_config_metrics_tag_cardinality(&mut self, value: String) {
-        match value.parse::<OriginTagCardinality>() {
-            Ok(cardinality) => self.config.domains.otlp.metrics.tag_cardinality = cardinality,
-            Err(error) => self.record_error(TranslateError::new("otlp_config.metrics.tag_cardinality", error)),
-        }
+        // The Agent's OTLP ingest never rejects this key: it doesn't read the value, and always adds `low` tags. Use
+        // `low` for a value ADP can't read, rather than fail the whole configuration.
+        self.config.domains.otlp.metrics.tag_cardinality = value.parse().unwrap_or_else(|error| {
+            warn!(
+                config_key = "otlp_config.metrics.tag_cardinality",
+                "Failed to parse OTLP metrics tag cardinality, defaulting to low: {error}"
+            );
+            OriginTagCardinality::Low
+        });
     }
 
     fn consume_otlp_config_metrics_tags(&mut self, value: String) {
@@ -2037,14 +2130,14 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     }
 
     fn consume_run_path(&mut self, value: String) {
-        // In the vendored schema, run_path is defaulted to the placeholder ${run_path}. Though it
-        // seems highly unlikely this could slip through to ADP, we check for it, warn and treat
-        // the value as unset.
-        //
-        // Note that for this config, we do not care whether provenance is explicit or default. We
-        // just want to know whether we have a value or not.
+        // In the vendored schema, run_path is defaulted to the placeholder ${run_path}. ADP treats the
+        // placeholder as unset. The schema default is the placeholder whenever no input sets
+        // `run_path`, which is normal, so only a placeholder that an input set explicitly is worth a
+        // warning.
         if value == "${run_path}" {
-            warn!("`run_path` contains the unresolved schema placeholder '${{run_path}}'. Treating it as unset.");
+            if self.sources.provenance("run_path") == Provenance::Explicit {
+                warn!("`run_path` contains the unresolved schema placeholder '${{run_path}}'. Treating it as unset.");
+            }
             self.config.shared.run_path = None;
         } else if value.is_empty() {
             self.config.shared.run_path = None;
@@ -2207,6 +2300,29 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.dogstatsd.telemetry.origin_breakdown = value;
     }
 
+    fn consume_telemetry_offlinereporter_enabled(&mut self, value: bool) {
+        self.config.domains.dogstatsd.telemetry.offline_reporter.enabled = value;
+    }
+
+    fn consume_telemetry_offlinereporter_heartbeat_interval(&mut self, value: String) {
+        // The Agent reads this key with `GetDuration`, which reads a value it can't parse as zero. A zero interval
+        // turns the offline reporter off.
+        let interval = go_duration::parse_duration_or_nanos(&value).unwrap_or_else(|error| {
+            warn!(
+                %value,
+                %error,
+                "Invalid `telemetry.offlinereporter.heartbeat_interval`. Treating it as zero."
+            );
+            Duration::ZERO
+        });
+        self.config
+            .domains
+            .dogstatsd
+            .telemetry
+            .offline_reporter
+            .heartbeat_interval = interval;
+    }
+
     fn consume_use_proxy_for_cloud_metadata(&mut self, value: bool) {
         self.config.shared.endpoints.proxy.use_proxy_for_cloud_metadata = value;
     }
@@ -2278,7 +2394,7 @@ mod tests {
             CumulativeMonotonicMode, DebugVerbosity, InitialCumulativeMonotonicValue, SummaryMode, DEFAULT_DELTA_TTL,
             DEFAULT_GRPC_MAX_RECV_MSG_SIZE_MIB,
         },
-        traces::{ApmFeature, SqlObfuscationMode, TagFilter},
+        traces::{ApmFeature, ApmMode, SqlObfuscationMode, TagFilter},
     };
     use agent_data_plane_config::shared::{EcsDeploymentMode, V3SeriesMode};
     use agent_data_plane_config::{ConfigValue, SalukiConfiguration};
@@ -2287,6 +2403,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::{DatadogTranslator, DEFAULT_SKETCH_SHADOW_SAMPLE_RATE};
+    use crate::compatibility::log_capture;
     use crate::saluki_only::SalukiOnly;
     use crate::source::SourceTree;
 
@@ -2488,6 +2605,62 @@ mod tests {
             translate_explicit(json!({ "apm_config": { "obfuscation": { "remove_stack_traces": true } } }));
         assert!(errors.is_none(), "translation should succeed: {errors:?}");
         assert!(config.domains.traces.obfuscation.remove_stack_traces);
+    }
+
+    #[test]
+    fn otelcollector_gateway_mode_translates() {
+        let (config, errors) = translate_explicit(json!({}));
+        assert!(errors.is_none(), "translation should succeed: {errors:?}");
+        assert!(!config.domains.traces.otel_gateway_mode);
+
+        for mode in [true, false] {
+            let (config, errors) = translate_explicit(json!({ "otelcollector": { "gateway": { "mode": mode } } }));
+            assert!(errors.is_none(), "translation should succeed: {errors:?}");
+            assert_eq!(config.domains.traces.otel_gateway_mode, mode);
+        }
+    }
+
+    #[test]
+    fn otelcollector_gateway_mode_reads_a_value_that_is_not_a_boolean_as_false() {
+        let cases = [
+            (json!(true), true),
+            (json!("true"), true),
+            (json!(1), true),
+            (json!("1"), true),
+            (json!(false), false),
+            (json!("false"), false),
+            (json!(0), false),
+            (json!(null), false),
+            (json!(""), false),
+            (json!("disabled"), false),
+            (json!([true]), false),
+            (json!({ "a": true }), false),
+        ];
+        for (mode, expected) in cases {
+            let (config, errors) = translate_explicit(json!({ "otelcollector": { "gateway": { "mode": mode } } }));
+            assert!(errors.is_none(), "translation should succeed for {mode}: {errors:?}");
+            assert_eq!(config.domains.traces.otel_gateway_mode, expected, "for {mode}");
+        }
+    }
+
+    #[test]
+    fn apm_config_mode_keeps_only_edge_in_any_case() {
+        let cases = [
+            (json!({}), None),
+            (json!({ "apm_config": { "mode": "" } }), None),
+            (json!({ "apm_config": { "mode": "edge" } }), Some(ApmMode::Edge)),
+            (json!({ "apm_config": { "mode": "EdGe" } }), Some(ApmMode::Edge)),
+            (json!({ "apm_config": { "mode": "core" } }), None),
+            (json!({ "apm_config": { "mode": ["edge"] } }), None),
+            (json!({ "apm_config": { "mode": { "a": "b" } } }), None),
+            (json!({ "apm_config": { "mode": 1 } }), None),
+            (json!({ "apm_config": { "mode": true } }), None),
+        ];
+        for (sources, expected) in cases {
+            let (config, errors) = translate_explicit(sources.clone());
+            assert!(errors.is_none(), "translation should succeed for {sources}: {errors:?}");
+            assert_eq!(config.domains.traces.mode, expected, "for {sources}");
+        }
     }
 
     #[test]
@@ -2963,6 +3136,40 @@ mod tests {
     }
 
     #[test]
+    fn offline_reporter_defaults_to_disabled_with_a_five_second_interval() {
+        let (config, errors) = translate_explicit(json!({}));
+        assert!(errors.is_none());
+
+        let reporter = &config.domains.dogstatsd.telemetry.offline_reporter;
+        assert!(!reporter.enabled);
+        assert_eq!(reporter.heartbeat_interval, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn offline_reporter_reads_the_agent_keys() {
+        let (config, errors) = translate_explicit(json!({
+            "telemetry": { "offlinereporter": { "enabled": true } },
+        }));
+        assert!(errors.is_none());
+        assert!(config.domains.dogstatsd.telemetry.offline_reporter.enabled);
+
+        // The interval is read like the Agent's `GetDuration`: bare nanoseconds work, and an invalid value is zero.
+        for (value, expected) in [
+            ("2m30s", Duration::from_secs(150)),
+            ("1000000000", Duration::from_secs(1)),
+            ("not a duration", Duration::ZERO),
+            ("-5s", Duration::ZERO),
+        ] {
+            let (config, errors) = translate_explicit(json!({
+                "telemetry": { "offlinereporter": { "heartbeat_interval": value } },
+            }));
+            assert!(errors.is_none());
+            let interval = config.domains.dogstatsd.telemetry.offline_reporter.heartbeat_interval;
+            assert_eq!(interval, expected, "{value}");
+        }
+    }
+
+    #[test]
     fn basic_telemetry_container_tags_default_and_translation() {
         let defaulted: DatadogConfiguration = serde_json::from_value(json!({})).expect("datadog source deserializes");
         assert_eq!(
@@ -3278,24 +3485,90 @@ mod tests {
         }
     }
 
+    /// The schema default of `run_path` is its placeholder, so only an explicit placeholder warns.
     #[test]
-    fn dogstatsd_tag_cardinality_accepts_the_agent_spellings() {
-        for (value, expected) in [
-            ("low", OriginTagCardinality::Low),
-            ("orch", OriginTagCardinality::Orchestrator),
-            ("ORCHESTRATOR", OriginTagCardinality::Orchestrator),
-            ("High", OriginTagCardinality::High),
-            ("none", OriginTagCardinality::None),
-        ] {
-            let (config, errors) = translate_explicit(json!({ "dogstatsd_tag_cardinality": value }));
+    fn only_an_explicit_run_path_placeholder_warns() {
+        for (sources, expected_warnings) in [(json!({}), 0), (json!({ "run_path": "${run_path}" }), 1)] {
+            let ((config, errors), events) = log_capture::capture(|| translate_explicit(sources.clone()));
 
-            assert!(errors.is_none(), "`{value}` should translate without error");
-            assert_eq!(config.domains.dogstatsd.origin.tag_cardinality, expected);
+            assert!(errors.is_none(), "{sources}: {errors:?}");
+            assert_eq!(config.shared.run_path, None, "{sources}");
+            let warnings = events
+                .iter()
+                .filter(|event| event.level == tracing::Level::WARN && event.fields["message"].contains("run_path"))
+                .count();
+            assert_eq!(warnings, expected_warnings, "{sources}");
         }
+    }
 
-        let (_, errors) = translate_explicit(json!({ "dogstatsd_tag_cardinality": "orchestral" }));
-        let errors = errors.expect("an unknown cardinality should record a translation error");
-        assert!(errors.to_string().contains("dogstatsd_tag_cardinality"));
+    /// Translates `value` for the tag cardinality `key`, and returns the cardinality it reads as and the number
+    /// of warnings that name the key.
+    fn translate_tag_cardinality(key: &str, value: Value) -> (OriginTagCardinality, usize) {
+        let sources = match key {
+            "dogstatsd_tag_cardinality" => json!({ "dogstatsd_tag_cardinality": value }),
+            "otlp_config.metrics.tag_cardinality" => {
+                json!({ "otlp_config": { "metrics": { "tag_cardinality": value } } })
+            }
+            other => panic!("unexpected key `{other}`"),
+        };
+        let ((config, errors), events) = log_capture::capture(|| translate_explicit(sources));
+
+        assert!(
+            errors.is_none(),
+            "`{key}` = {value} should translate without error: {errors:?}"
+        );
+        let cardinality = match key {
+            "dogstatsd_tag_cardinality" => config.domains.dogstatsd.origin.tag_cardinality,
+            _ => config.domains.otlp.metrics.tag_cardinality,
+        };
+        let warnings = events
+            .iter()
+            .filter(|event| {
+                event.level == tracing::Level::WARN && event.fields.get("config_key").map(String::as_str) == Some(key)
+            })
+            .count();
+        (cardinality, warnings)
+    }
+
+    #[test]
+    fn tag_cardinality_accepts_the_agent_spellings() {
+        for key in ["dogstatsd_tag_cardinality", "otlp_config.metrics.tag_cardinality"] {
+            for (value, expected) in [
+                ("low", OriginTagCardinality::Low),
+                ("orch", OriginTagCardinality::Orchestrator),
+                ("ORCHESTRATOR", OriginTagCardinality::Orchestrator),
+                ("High", OriginTagCardinality::High),
+                ("none", OriginTagCardinality::None),
+            ] {
+                assert_eq!(
+                    translate_tag_cardinality(key, json!(value)),
+                    (expected, 0),
+                    "`{key}` = `{value}`"
+                );
+            }
+        }
+    }
+
+    /// The Agent warns and uses `low` for a `dogstatsd_tag_cardinality` it can't parse, and never rejects an
+    /// `otlp_config.metrics.tag_cardinality`. Neither fails the configuration in ADP.
+    #[test]
+    fn invalid_tag_cardinality_warns_and_reads_as_low() {
+        for key in ["dogstatsd_tag_cardinality", "otlp_config.metrics.tag_cardinality"] {
+            // The Agent lower-cases the value but doesn't trim it, so a padded value is unknown too.
+            for value in [
+                json!("true"),
+                json!(true),
+                json!("orchestral"),
+                json!(" high "),
+                json!(""),
+            ] {
+                assert_eq!(
+                    translate_tag_cardinality(key, value.clone()),
+                    (OriginTagCardinality::Low, 1),
+                    "`{key}` = {value}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -4013,6 +4286,29 @@ mod tests {
     }
 
     #[test]
+    fn an_explicit_empty_dd_url_sends_to_the_site() {
+        // Configuration management tools write `dd_url: ""`. The Agent then sends to `site`, and so
+        // must the primary endpoint, whether the value comes from the file or the Agent's stream.
+        let (config, errors) = translate_explicit(json!({ "site": "datadoghq.eu", "dd_url": "" }));
+        assert!(errors.is_none());
+        assert_eq!(config.shared.endpoints.primary_endpoint(), "https://app.datadoghq.eu");
+
+        let (config, errors) = translate_explicit(json!({ "dd_url": "" }));
+        assert!(errors.is_none());
+        assert_eq!(config.shared.endpoints.primary_endpoint(), "https://app.datadoghq.com");
+
+        let (config, errors) = translate_stream(&[
+            ("site", json!("us5.datadoghq.com"), StreamProvenance::Explicit),
+            ("dd_url", json!(""), StreamProvenance::Explicit),
+        ]);
+        assert!(errors.is_none());
+        assert_eq!(
+            config.shared.endpoints.primary_endpoint(),
+            "https://app.us5.datadoghq.com"
+        );
+    }
+
+    #[test]
     fn v3_sketch_payload_limits_resolve_fallbacks_and_overrides() {
         for (compressed, uncompressed, points, expected) in [
             (0, 0, 0, (100_000, 300_000, usize::MAX)),
@@ -4117,6 +4413,21 @@ mod tests {
             DEFAULT_ZSTD_COMPRESSOR_LEVEL,
             config.shared.endpoints.compression.effective_zstd_level()
         );
+    }
+
+    #[test]
+    fn forwarder_waits_for_inflight_requests_unless_set() {
+        let (config, errors) = translate_stream(&[(
+            "forwarder_stop_wait_for_inflight",
+            json!(false),
+            StreamProvenance::Default,
+        )]);
+        assert!(errors.is_none());
+        assert!(config.shared.endpoints.forwarder.stop_wait_for_inflight);
+
+        let (config, errors) = translate_explicit(json!({ "forwarder_stop_wait_for_inflight": false }));
+        assert!(errors.is_none());
+        assert!(!config.shared.endpoints.forwarder.stop_wait_for_inflight);
     }
 
     #[test]
@@ -4319,6 +4630,10 @@ mod tests {
             Some("https://app.mrf.datadoghq.eu".to_string()),
             mrf.metrics_endpoint_url()
         );
+        assert_eq!(
+            Some("https://trace.agent.mrf.datadoghq.eu".to_string()),
+            mrf.traces_endpoint_url()
+        );
 
         let (config, errors) = translate_explicit(json!({
             "multi_region_failover": { "dd_url": "  https://custom-mrf.example.com  " }
@@ -4345,6 +4660,21 @@ mod tests {
         assert_eq!(None, mrf.site);
         assert_eq!(None, mrf.dd_url);
         assert_eq!(None, mrf.metrics_endpoint_url());
+        assert_eq!(None, mrf.traces_endpoint_url());
+    }
+
+    #[test]
+    fn failover_apm_translates_to_apm_failover() {
+        for (sources, expected) in [
+            (json!({}), false),
+            (json!({ "multi_region_failover": { "failover_apm": true } }), true),
+            (json!({ "multi_region_failover": { "failover_apm": false } }), false),
+        ] {
+            let (config, errors) = translate_explicit(sources.clone());
+
+            assert!(errors.is_none());
+            assert_eq!(expected, config.domains.multi_region_failover.apm_failover, "{sources}");
+        }
     }
 
     #[test]
@@ -5017,6 +5347,52 @@ mod tests {
 
             assert!(errors.is_none());
             assert_eq!(config.domains.otlp.receiver.grpc.max_recv_msg_size_mib, expected);
+        }
+    }
+
+    #[test]
+    fn otlp_metrics_infra_attributes_as_tags_defaults_to_false() {
+        let (config, errors) = translate_explicit(json!({}));
+
+        assert!(errors.is_none());
+        assert!(!config.domains.otlp.metrics.infra_attributes_as_tags);
+    }
+
+    /// `resource_attributes_as_tags` turns `infra_attributes.as_tags` off with a warning, as in the Agent's
+    /// `comp/otelcol/otlp/config.go`.
+    #[test]
+    fn otlp_metrics_infra_attributes_as_tags_yields_to_resource_attributes_as_tags() {
+        for (as_tags, resource_attributes_as_tags, expected) in [
+            (false, false, false),
+            (true, false, true),
+            (false, true, false),
+            (true, true, false),
+        ] {
+            let ((config, errors), events) = log_capture::capture(|| {
+                translate_explicit(json!({
+                    "otlp_config": { "metrics": {
+                        "infra_attributes": { "as_tags": as_tags },
+                        "resource_attributes_as_tags": resource_attributes_as_tags,
+                    } }
+                }))
+            });
+            let case = format!("as_tags: {as_tags}, resource_attributes_as_tags: {resource_attributes_as_tags}");
+
+            assert!(errors.is_none(), "{case}: {errors:?}");
+            let metrics = &config.domains.otlp.metrics;
+            assert_eq!(metrics.infra_attributes_as_tags, expected, "{case}");
+            assert_eq!(
+                metrics.resource_attributes_as_tags, resource_attributes_as_tags,
+                "{case}"
+            );
+            let warnings = events
+                .iter()
+                .filter(|event| {
+                    event.level == tracing::Level::WARN
+                        && event.fields["message"].contains("otlp_config.metrics.infra_attributes.as_tags")
+                })
+                .count();
+            assert_eq!(warnings, usize::from(as_tags && resource_attributes_as_tags), "{case}");
         }
     }
 

@@ -227,10 +227,11 @@ mod tests {
     }
 
     #[test]
-    fn a_high_severity_key_set_to_its_default_value_is_skipped() {
+    fn an_unsupported_key_set_to_its_default_value_is_skipped() {
         // A key written at its schema default asks for the behavior ADP has when nobody sets it, so
-        // it isn't an incompatibility.
-        let system = system_with(json!({ "heroku_dyno": false }));
+        // it isn't an incompatibility. No high-severity key has a schema default, so this test uses a
+        // cross-cutting medium-severity key.
+        let system = system_with(json!({ "forwarder_low_prio_buffer_size": 100 }));
 
         system
             .check_compatibility(&pipelines(&[]))
@@ -295,10 +296,14 @@ mod tests {
     fn a_default_value_the_comparison_misses_is_still_reported() {
         // The default comparison does not coerce a string to a boolean, or a float to integer
         // nanoseconds. A value it can't match is reported, so a miss fails safe.
-        let coerced_scalar = system_with(json!({ "heroku_dyno": "false" }));
-        coerced_scalar
-            .check_compatibility(&pipelines(&[]))
-            .expect_err("a default value the comparison misses is still checked");
+        let coerced_scalar = system_with(json!({ "dogstatsd_telemetry_enabled_listener_id": "false" }));
+        assert_eq!(
+            coerced_scalar.compatibility_findings(&pipelines(&[Pipeline::DogStatsD])),
+            vec![(
+                "dogstatsd_telemetry_enabled_listener_id".to_string(),
+                SupportLevel::Incompatible(Severity::Medium)
+            )]
+        );
 
         let duration = system_with(json!({ "dogstatsd_packet_buffer_flush_timeout": 100_000_000.0 }));
         assert_eq!(
@@ -326,10 +331,39 @@ mod tests {
             .check_compatibility(&pipelines(&[Pipeline::DogStatsD]))
             .expect("only high-severity incompatibilities fail the check");
 
-        let cross_cutting = system_with(json!({ "heroku_dyno": true }));
-        cross_cutting
-            .check_compatibility(&pipelines(&[]))
-            .expect_err("a cross-cutting high-severity key fails the check with no pipeline active");
+        // No high-severity key is cross-cutting, so this part uses a medium-severity key.
+        let cross_cutting = system_with(json!({ "forwarder_low_prio_buffer_size": 200 }));
+        assert_eq!(
+            cross_cutting.compatibility_findings(&pipelines(&[])),
+            vec![(
+                "forwarder_low_prio_buffer_size".to_string(),
+                SupportLevel::Incompatible(Severity::Medium)
+            )],
+            "a cross-cutting key is reported with no pipeline active"
+        );
+    }
+
+    #[test]
+    fn heroku_dyno_is_a_low_severity_finding_that_does_not_stop_adp() {
+        // `heroku_dyno` changes only the names of the Core Agent's own heartbeat and service check.
+        // ADP sends its own, so the setting has no effect on ADP. The check logs it at `debug` level
+        // only, and ADP starts.
+        let from_file = system_with(json!({ "heroku_dyno": true }));
+        let from_stream = system_from_settings(&[("heroku_dyno", json!(true), StreamProvenance::Explicit)]);
+
+        for system in [from_file, from_stream] {
+            assert_eq!(
+                system.compatibility_findings(&pipelines(&[])),
+                vec![("heroku_dyno".to_string(), SupportLevel::Incompatible(Severity::Low))]
+            );
+
+            let (result, events) = super::log_capture::capture(|| system.check_compatibility(&pipelines(&[])));
+            result.expect("`heroku_dyno` does not stop ADP");
+            assert!(
+                events.iter().all(|event| event.level >= tracing::Level::DEBUG),
+                "the check logs `heroku_dyno` at `debug` level or below"
+            );
+        }
     }
 
     #[test]
@@ -407,6 +441,43 @@ mod tests {
             .expect("unclassified keys are not incompatibilities");
     }
 
+    #[test]
+    fn dogstatsd_stats_keys_do_not_log_a_warning() {
+        let system = system_with(json!({
+            "dogstatsd_stats_enable": true,
+            "dogstatsd_stats_buffer": 30,
+            "dogstatsd_stats_port": 5001,
+        }));
+
+        let mut findings = system.compatibility_findings(&pipelines(&[Pipeline::DogStatsD]));
+        findings.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            findings,
+            vec![
+                (
+                    "dogstatsd_stats_buffer".to_string(),
+                    SupportLevel::Incompatible(Severity::Low)
+                ),
+                (
+                    "dogstatsd_stats_enable".to_string(),
+                    SupportLevel::Incompatible(Severity::Low)
+                ),
+                (
+                    "dogstatsd_stats_port".to_string(),
+                    SupportLevel::Incompatible(Severity::Low)
+                ),
+            ]
+        );
+
+        let (result, events) =
+            super::log_capture::capture(|| system.check_compatibility(&pipelines(&[Pipeline::DogStatsD])));
+        result.expect("low-severity keys do not stop ADP");
+        assert!(
+            events.iter().all(|event| event.level > tracing::Level::INFO),
+            "low-severity keys are logged at debug level only"
+        );
+    }
+
     /// The Datadog Agent's ADP pre-flight check reads the compatibility findings from ADP's JSON log.
     /// It identifies them by the log target, and it reads the setting from the `key` field. See
     /// `comp/dataplane/preflightmode/impl/capture.go` in the Datadog Agent. If you change the target
@@ -416,11 +487,12 @@ mod tests {
         let system = system_with(json!({
             "min_tls_version": "tlsv1.3",
             "dogstatsd_telemetry_enabled_listener_id": true,
-            "heroku_dyno": true,
+            "otlp_config": { "receiver": { "protocols": { "http": { "tls": { "min_version": "1.3" } } } } },
         }));
 
-        let (result, events) =
-            super::log_capture::capture(|| system.check_compatibility(&pipelines(&[Pipeline::DogStatsD])));
+        let (result, events) = super::log_capture::capture(|| {
+            system.check_compatibility(&pipelines(&[Pipeline::DogStatsD, Pipeline::Otlp]))
+        });
         result.expect_err("the high-severity key stops ADP");
 
         let mut findings: Vec<_> = events
@@ -435,7 +507,7 @@ mod tests {
                 (
                     tracing::Level::ERROR,
                     "agent_data_plane_config_system::compatibility",
-                    "heroku_dyno"
+                    "otlp_config.receiver.protocols.http.tls.min_version"
                 ),
                 (
                     tracing::Level::WARN,
@@ -454,7 +526,7 @@ mod tests {
 
 /// Captures the tracing events that a closure emits, with each event's target, level, and fields.
 #[cfg(test)]
-mod log_capture {
+pub(crate) mod log_capture {
     use std::collections::HashMap;
     use std::fmt;
     use std::sync::{Arc, Mutex};
@@ -465,10 +537,10 @@ mod log_capture {
 
     /// One captured event. Each field value is its `Display` form, or its `Debug` form when the field
     /// has no `Display` form.
-    pub(super) struct CapturedEvent {
-        pub(super) target: String,
-        pub(super) level: Level,
-        pub(super) fields: HashMap<String, String>,
+    pub(crate) struct CapturedEvent {
+        pub(crate) target: String,
+        pub(crate) level: Level,
+        pub(crate) fields: HashMap<String, String>,
     }
 
     #[derive(Clone, Default)]
@@ -500,7 +572,7 @@ mod log_capture {
     }
 
     /// Runs `f` with a subscriber that captures every event, and returns `f`'s result and the events.
-    pub(super) fn capture<T>(f: impl FnOnce() -> T) -> (T, Vec<CapturedEvent>) {
+    pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, Vec<CapturedEvent>) {
         let layer = CaptureLayer::default();
         let subscriber = tracing_subscriber::registry().with(layer.clone());
         let result = tracing::subscriber::with_default(subscriber, f);

@@ -2,9 +2,9 @@ use agent_data_plane_config_system::LoadedConfiguration;
 use argh::FromArgs;
 use saluki_common::scrubber;
 use saluki_error::{ErrorContext as _, GenericError};
-use tracing::{error, info};
+use tracing::info;
 
-use crate::cli::utils::get_api_client_or_exit;
+use crate::cli::utils::{exit_with_error, get_api_client_or_exit};
 
 /// Prints the current configuration.
 #[derive(FromArgs, Debug)]
@@ -22,6 +22,13 @@ pub struct ConfigCommand {
     pub runtime: bool,
 }
 
+impl ConfigCommand {
+    /// Returns `true` when this command writes structured output to stdout and must suppress bootstrap console logs.
+    pub fn suppresses_console_logs(&self) -> bool {
+        self.json
+    }
+}
+
 fn parse_config_response(response_body: &[u8]) -> Result<serde_json::Value, GenericError> {
     let scrubbed_bytes = scrubber::default_scrubber().scrub_bytes(response_body);
     serde_json::from_slice(&scrubbed_bytes)
@@ -30,7 +37,8 @@ fn parse_config_response(response_body: &[u8]) -> Result<serde_json::Value, Gene
 
 /// Entrypoint for the `config` command.
 pub async fn handle_config_command(local_config: LoadedConfiguration, command: ConfigCommand) {
-    let mut api_client = get_api_client_or_exit(&local_config).await;
+    let console_logs_off = command.suppresses_console_logs();
+    let mut api_client = get_api_client_or_exit(&local_config, console_logs_off).await;
 
     let response_body = match if command.runtime {
         api_client.config_runtime().await
@@ -38,23 +46,20 @@ pub async fn handle_config_command(local_config: LoadedConfiguration, command: C
         api_client.config().await
     } {
         Ok(body) => body,
-        Err(e) => {
-            error!("Failed to get configuration: {:#}.", e);
-            std::process::exit(1);
-        }
+        Err(e) => exit_with_error(console_logs_off, format_args!("Failed to get configuration: {:#}.", e)),
     };
 
     // Both privileged configuration views return JSON. Scrub the response before parsing it so malformed scrubber
     // output fails closed instead of exposing an unredacted response.
     let config_value = match parse_config_response(response_body.as_bytes()) {
         Ok(v) => v,
-        Err(e) => {
-            error!(
+        Err(e) => exit_with_error(
+            console_logs_off,
+            format_args!(
                 "Failed to scrub configuration response safely; refusing to emit configuration: {:#}",
                 e
-            );
-            std::process::exit(1);
-        }
+            ),
+        ),
     };
     let formatted = match if command.json {
         serde_json::to_string(&config_value)
@@ -62,10 +67,10 @@ pub async fn handle_config_command(local_config: LoadedConfiguration, command: C
         serde_json::to_string_pretty(&config_value)
     } {
         Ok(s) => s,
-        Err(e) => {
-            error!("Failed to format configuration response as JSON: {:#}", e);
-            std::process::exit(1);
-        }
+        Err(e) => exit_with_error(
+            console_logs_off,
+            format_args!("Failed to format configuration response as JSON: {:#}", e),
+        ),
     };
 
     if command.json {

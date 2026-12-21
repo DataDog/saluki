@@ -9,14 +9,14 @@ use std::{
 };
 
 use async_trait::async_trait;
-use datadog_agent_apm::semantics::SemanticRegistryProvider;
+use datadog_agent_apm::semantics::{lookup_string, Concept, SemanticRegistryProvider};
 use metrics::Counter;
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
     components::{transforms::*, BuildContext},
     data_model::{
         event::{
-            trace::{AttributeValue, AttributeValueExt, Trace, TraceIngestInfo},
+            trace::{AttributeValue, AttributeValueExt, Span, Trace, TraceIngestInfo},
             trace_stats::{ClientStatsBucket, ClientStatsPayload, TraceStats},
             Event, EventType,
         },
@@ -40,7 +40,8 @@ use tracing::{debug, error};
 
 use crate::common::datadog::container_tags::{self, ContainerTagsResolver, Released, RETRY_INTERVAL};
 use crate::common::datadog::version_data::ContainerVersionData;
-use crate::common::datadog::{get_root_span_index, get_tracer_hostname};
+use crate::common::datadog::{get_root_span, get_tracer_hostname};
+use crate::common::otlp::semantics::DdSpanAccessor;
 use crate::common::otlp::util::extract_trace_container_tags;
 use crate::common::traces::normalize::normalized_tag_value;
 use crate::common::traces::TAG_PROCESS_TAGS;
@@ -129,6 +130,17 @@ pub struct ApmStatsTransformConfiguration {
     /// registry with configured custom peer tags. With a subscribed provider, it checks for changed mappings before
     /// each input event buffer; all spans in that buffer use the same key set.
     pub semantic_registry: SemanticRegistryProvider,
+
+    /// Whether stats leave out the container ID, as the `disable_cid_stats` feature of `apm_config.features` asks.
+    ///
+    /// Traces from different containers then share a payload, and the stats carry no container tags.
+    pub disable_cid_stats: bool,
+
+    /// Whether stats leave out the process tags and their hash, as the `disable_process_stats` feature of
+    /// `apm_config.features` asks.
+    ///
+    /// Traces from different processes then share a payload, and the stats carry no process tags.
+    pub disable_process_stats: bool,
 }
 
 impl ApmStatsTransformConfiguration {
@@ -184,6 +196,8 @@ impl TransformBuilder for ApmStatsTransformConfiguration {
             waits_for_container_tags: self.workload_provider.is_some() && self.container_tags_buffer.is_some(),
             splits: metrics_builder.register_counter("component_stats_splits_total"),
             future_clamps: metrics_builder.register_counter("component_stats_future_bucket_clamps_total"),
+            disable_cid_stats: self.disable_cid_stats,
+            disable_process_stats: self.disable_process_stats,
         }))
     }
 
@@ -220,10 +234,18 @@ struct ApmStats {
     waits_for_container_tags: bool,
     splits: Counter,
     future_clamps: Counter,
+    /// Whether stats leave out the container ID of a trace. See [`ApmStatsTransformConfiguration`].
+    disable_cid_stats: bool,
+    /// Whether stats leave out the process tags of a trace. See [`ApmStatsTransformConfiguration`].
+    disable_process_stats: bool,
 }
 
 impl ApmStats {
     /// Splits flushed stats into events, counting a split whenever a flush needs more than one event.
+    ///
+    /// The payloads must already have their container tags resolved, as those returned by [`Self::flush_stats`] and
+    /// [`Self::retry_held_stats`] do. Each piece of a divided payload then carries the tags that the payload has after
+    /// that resolution, which can differ from the tags it had when the concentrator flushed it.
     fn split_flushed_stats(&self, client_payloads: Vec<ClientStatsPayload>) -> Vec<TraceStats> {
         let events = split_into_trace_stats(client_payloads, MAX_STATS_GROUPS_PER_EVENT);
         if events.len() > 1 {
@@ -236,8 +258,9 @@ impl ApmStats {
     ///
     /// A payload that has no container ID has nothing to resolve. A payload that already has tags skips the lookup,
     /// unless the transform waits for container tags: then the tags that the container has now replace the older ones.
-    fn needs_container_tags(&self, payload: &ClientStatsPayload) -> bool {
-        let needs_updated_tags = self.waits_for_container_tags || payload.tags().is_empty();
+    fn needs_container_tags(&self, payload: &ClientStatsPayload, allows_unbuffered_tag_lookup: bool) -> bool {
+        let needs_updated_tags =
+            self.waits_for_container_tags || (allows_unbuffered_tag_lookup && payload.tags().is_empty());
         !payload.container_id().is_empty() && needs_updated_tags
     }
 
@@ -246,13 +269,13 @@ impl ApmStats {
     /// A payload whose container tags still need resolving goes to the resolver instead. On the final flush, the
     /// resolver releases every payload that it holds.
     fn flush_stats(&mut self, final_flush: bool) -> Vec<ClientStatsPayload> {
-        let payloads = self.concentrator.flush(now_nanos(), final_flush);
+        let payloads = self.concentrator.flush_with_lookup_policy(now_nanos(), final_flush);
         self.future_clamps.increment(self.concentrator.drain_future_clamps());
 
         let now = Instant::now().into_std();
         let mut ready = Vec::new();
-        for payload in payloads {
-            if self.needs_container_tags(&payload) {
+        for (payload, allows_unbuffered_tag_lookup) in payloads {
+            if self.needs_container_tags(&payload, allows_unbuffered_tag_lookup) {
                 let container_id = MetaString::from(payload.container_id());
                 self.tag_resolver
                     .submit(&container_id, payload, &estimated_size, now, &mut self.released);
@@ -288,28 +311,44 @@ impl ApmStats {
         })
     }
 
-    fn process_trace(&mut self, trace: &Trace) {
+    fn process_trace(&mut self, trace: &Trace, now: u64) {
         // The client already sent stats for this payload.
         if trace.payload.receiver().client_computed_stats {
             return;
         }
 
         // The trace-agent weights the stats by the root span it finds with `GetRoot`.
-        let root_span = get_root_span_index(trace.spans()).and_then(|idx| trace.spans().get(idx));
+        let root_span = get_root_span(trace.spans());
 
         let trace_weight = root_span.map(weight).unwrap_or(1.0);
 
-        let process_tags = extract_process_tags(trace);
+        let process_tags = extract_process_tags(trace, root_span);
 
-        let infra_tags = self.build_infra_tags(trace, &process_tags);
-        let container_version = ContainerVersionData::from_tags(&infra_tags.container_tags);
-        let payload_key = self.build_payload_key(trace, &process_tags, container_version);
+        let mut infra_tags = self.build_infra_tags(trace, &process_tags);
+        // Trace wire tags are separate from the lookup that supplies stats version fields.
+        let legacy_version_tags = if infra_tags.buffered_container_tags_only {
+            self.workload_provider
+                .as_ref()
+                .and_then(|provider| {
+                    let id = &infra_tags.container_id;
+                    if id.is_empty() {
+                        return None;
+                    }
+                    provider.get_tags_for_entity(&EntityId::Container(id.clone()), OriginTagCardinality::High)
+                })
+                .map(TagSet::from)
+        } else {
+            None
+        };
+        let container_version =
+            ContainerVersionData::from_tags(legacy_version_tags.as_ref().unwrap_or(&infra_tags.container_tags));
+        let mut payload_key = self.build_payload_key(trace, root_span, &process_tags, container_version);
+        self.apply_disabled_stats_dimensions(&mut infra_tags, &mut payload_key);
 
         // The trace-agent reads the chunk origin, which it sets from the root span before sampling. The trace sampler
         // backfills the chunk origin from the root, before it drops spans, for every trace that reaches the stats.
         let origin = trace.origin.as_ref();
 
-        let now = now_nanos();
         for span in trace.spans() {
             if let Some(stat_span) = self.concentrator.new_stat_span_from_span(span, trace.ingest_info()) {
                 self.concentrator
@@ -318,8 +357,31 @@ impl ApmStats {
         }
     }
 
+    /// Clears the container ID and the process tags that the `disable_cid_stats` and `disable_process_stats` features
+    /// turn off.
+    ///
+    /// This runs on the payload key as well, so traces that differ only in a cleared dimension share a payload. The
+    /// container tags stay: stats keep the tags of a container by its ID, so without an ID they go nowhere.
+    fn apply_disabled_stats_dimensions(&self, infra_tags: &mut InfraTags, payload_key: &mut PayloadAggregationKey) {
+        if self.disable_cid_stats {
+            infra_tags.container_id = MetaString::empty();
+            payload_key.container_id = MetaString::empty();
+        }
+        if self.disable_process_stats {
+            infra_tags.process_tags_hash = 0;
+            infra_tags.process_tags = MetaString::empty();
+            payload_key.process_tags_hash = 0;
+        }
+    }
+
     fn build_infra_tags(&self, trace: &Trace, process_tags: &str) -> InfraTags {
         let container_id = trace.payload.container_id.clone();
+        if trace.payload.receiver().uses_legacy_otlp_container_tags {
+            return InfraTags {
+                buffered_container_tags_only: true,
+                ..InfraTags::new(container_id, TagSet::default(), process_tags)
+            };
+        }
         let mut container_tags = if container_id.is_empty() {
             TagSet::default()
         } else {
@@ -342,16 +404,11 @@ impl ApmStats {
 
     /// Builds the payload aggregation key of a trace.
     ///
-    /// `container_version` supplies the version data that the trace itself leaves empty.
+    /// `root_span` is the root span of the trace. `container_version` supplies the version data that the trace itself
+    /// leaves empty.
     fn build_payload_key(
-        &self, trace: &Trace, process_tags: &str, container_version: ContainerVersionData<'_>,
+        &self, trace: &Trace, root_span: Option<&Span>, process_tags: &str, container_version: ContainerVersionData<'_>,
     ) -> PayloadAggregationKey {
-        let root_span = trace
-            .spans()
-            .iter()
-            .find(|s| s.parent_id() == 0)
-            .or_else(|| trace.spans().first());
-
         let payload_env = || {
             // The trace encoder normalizes the payload's env, so stats do the same to keep both on one env.
             let payload_env = normalized_tag_value(&trace.payload.env);
@@ -395,8 +452,8 @@ impl ApmStats {
         };
         let hostname = tracer_hostname.cloned().unwrap_or_else(|| self.agent_hostname.clone());
 
-        // Datadog traces read the version, git commit SHA and language from the tracer payload alone, as
-        // `processedTraceV1` does (agent.go): the `version` and `_dd.git.commit.sha` attributes a v0.x payload's spans
+        // Datadog traces read the version, git commit SHA and language from the tracer payload alone, as the
+        // trace-agent does: the `version` and `_dd.git.commit.sha` attributes a v0.x payload's spans
         // keep are ignored. The container's tags fill in what the payload leaves empty.
         let is_datadog = trace.ingest_info() == TraceIngestInfo::Datadog;
 
@@ -428,9 +485,10 @@ impl ApmStats {
                 .unwrap_or_default()
         };
 
-        // For OTLP traces, the commit SHA set on the tracer payload wins over the root span's. Datadog traces carry their
-        // tracer payload attributes on the receiver metadata, and a payload SHA that's present wins even when empty, as
-        // in `processedTraceV1` (agent.go). The container's tag comes last.
+        // For OTLP traces, the commit SHA set on the tracer payload wins. Then the root span's applies, and then the first
+        // other span's, as in `GetGitCommitShaFromTrace` (version.go). Datadog traces carry their tracer payload
+        // attributes on the receiver metadata, and a payload SHA that's present wins even when empty, as in the
+        // trace-agent. The container's tag comes last.
         let git_commit_sha = if is_datadog {
             trace
                 .payload
@@ -445,14 +503,8 @@ impl ApmStats {
                 .get(TAG_GIT_COMMIT_SHA)
                 .and_then(AttributeValue::as_string)
                 .filter(|s| !s.is_empty())
-                .or_else(|| {
-                    root_span.and_then(|s| {
-                        s.attributes
-                            .get(TAG_GIT_COMMIT_SHA)
-                            .and_then(AttributeValue::as_string)
-                            .filter(|s| !s.is_empty())
-                    })
-                })
+                .or_else(|| root_span.and_then(span_git_commit_sha))
+                .or_else(|| trace.spans().iter().find_map(span_git_commit_sha))
         }
         .cloned()
         .unwrap_or_else(|| MetaString::from(container_version.git_commit_sha));
@@ -476,6 +528,23 @@ impl ApmStats {
                 .unwrap_or_default()
         };
 
+        // The base service comes from the local root span alone, which is the root from before the sampler pruned
+        // the trace when there is one, through the registry that peer tags use, so a remapped attribute counts. A trace
+        // without one has an empty base service.
+        let base_service = trace
+            .original_root
+            .as_deref()
+            .or(root_span)
+            .and_then(|root| {
+                lookup_string(
+                    self.concentrator.registry_snapshot(),
+                    &DdSpanAccessor::new(root),
+                    Concept::DdBaseService,
+                )
+            })
+            .map(MetaString::from)
+            .unwrap_or_default();
+
         PayloadAggregationKey {
             env,
             hostname,
@@ -485,6 +554,7 @@ impl ApmStats {
             image_tag,
             lang,
             process_tags_hash: process_tags_hash(process_tags),
+            base_service,
         }
     }
 }
@@ -500,6 +570,10 @@ impl ApmStats {
 ///    keeps its entries in one bucket per time window.
 /// 2. The client payloads are then packed into events in order, without being divided again. A new event is started
 ///    whenever the next client payload would push the current one past the limit.
+///
+/// A client payload with exactly `max_entries_per_event` entries is not divided. The Datadog Agent's writer rebuilds
+/// it into one piece, whether or not other client payloads are in the flush. The piece has the same entries, but it
+/// loses the metadata listed on [`split_client_payload`].
 ///
 /// If the stats need more than one event, every event is marked as part of a split flush.
 fn split_into_trace_stats(client_payloads: Vec<ClientStatsPayload>, max_entries_per_event: usize) -> Vec<TraceStats> {
@@ -562,6 +636,18 @@ fn count_grouped_entries(client_payload: &ClientStatsPayload) -> usize {
 ///
 /// Entries are dealt out round-robin, so the resulting payloads differ in size by at most one entry, and each one has
 /// a single bucket per time window.
+///
+/// Each resulting payload keeps the metadata of the client payload, and each bucket keeps the metadata of its source
+/// bucket. Only the entries change. The group limit must not change which client or time window the stats belong to.
+///
+/// The Agent's
+/// [`splitPayload`](https://github.com/DataDog/datadog-agent/blob/34beb40867e11e77cb77f7b9c5bcb5c3f51a2386/pkg/trace/writer/stats.go#L377-L435)
+/// rebuilds the client payload from a fixed list of fields. That list leaves out the git commit SHA, the image tag, the
+/// process tags, the process tags hash, and the bucket time shift. This function keeps them.
+///
+/// Each piece also keeps the tags that the client payload has when it is divided, and does not resolve them again. The
+/// Agent resolves container tags again for a piece that has a container ID but no tags, so it can attach different
+/// tags, or drop the container ID if the lookup fails. Both differences are intentional.
 fn split_client_payload(mut client_payload: ClientStatsPayload, max_entries: usize) -> Vec<ClientStatsPayload> {
     let total_entries = count_grouped_entries(&client_payload);
     if total_entries <= max_entries {
@@ -653,10 +739,11 @@ impl Transform for ApmStats {
                 maybe_events = context.events().next(), if !final_flush => {
                     match maybe_events {
                         Some(events) => {
-                            // Use one peer tag key set for the whole buffer.
+                            // Use one peer tag key set and one clock reading for the whole buffer.
                             self.concentrator.refresh_registry();
+                            let now = now_nanos();
                             for trace in events.into_events::<Trace>() {
-                                self.process_trace(&trace);
+                                self.process_trace(&trace, now);
                             }
                         },
                         None => {
@@ -719,19 +806,22 @@ fn now_nanos() -> u64 {
         .as_nanos() as u64
 }
 
+/// Returns the non-empty commit SHA of a span.
+fn span_git_commit_sha(span: &Span) -> Option<&MetaString> {
+    span.attributes
+        .get(TAG_GIT_COMMIT_SHA)
+        .and_then(AttributeValue::as_string)
+        .filter(|sha| !sha.is_empty())
+}
+
 /// Extracts the process tags of a trace.
 ///
 /// Datadog traces use the process tags the receiver resolved for their payload, as the trace-agent's V1 stats do. OTLP
-/// traces check the root span's attributes, then the trace attributes.
-fn extract_process_tags(trace: &Trace) -> MetaString {
+/// traces check the attributes of `root_span`, the root span of the trace, then the trace attributes.
+fn extract_process_tags(trace: &Trace, root_span: Option<&Span>) -> MetaString {
     if trace.ingest_info() == TraceIngestInfo::Datadog {
         return trace.payload.receiver().process_tags.clone();
     }
-    let root_span = trace
-        .spans()
-        .iter()
-        .find(|s| s.parent_id() == 0)
-        .or_else(|| trace.spans().first());
     if let Some(span) = root_span {
         if let Some(tags) = span
             .attributes
@@ -787,6 +877,8 @@ mod tests {
             workload_provider: None,
             container_tags_buffer: None,
             semantic_registry: SemanticRegistryProvider::default(),
+            disable_cid_stats: false,
+            disable_process_stats: false,
         }
     }
 
@@ -1075,12 +1167,14 @@ mod tests {
             waits_for_container_tags: false,
             splits: Counter::noop(),
             future_clamps: Counter::noop(),
+            disable_cid_stats: false,
+            disable_process_stats: false,
         };
 
         let span = make_test_span("test-service", "test-operation", "test-resource");
         let trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
 
-        transform.process_trace(&trace);
+        transform.process_trace(&trace, now_nanos());
 
         // Flush and verify we got stats
         let stats = transform.concentrator.flush(now + BUCKET_DURATION_NS * 2, true);
@@ -1099,6 +1193,8 @@ mod tests {
             waits_for_container_tags: false,
             splits: Counter::noop(),
             future_clamps: Counter::noop(),
+            disable_cid_stats: false,
+            disable_process_stats: false,
         }
     }
 
@@ -1114,7 +1210,7 @@ mod tests {
             ..ReceiverMetadata::default()
         }));
 
-        transform.process_trace(&trace);
+        transform.process_trace(&trace, now_nanos());
 
         let stats = transform.concentrator.flush(now + BUCKET_DURATION_NS * 2, true);
         assert!(stats.is_empty(), "client-computed stats must not be recomputed");
@@ -1145,7 +1241,7 @@ mod tests {
     /// Processes the trace and returns the `(service, hits, synthetics)` of every flushed group, ordered by service.
     fn flushed_groups(trace: &Trace) -> Vec<(String, u64, bool)> {
         let mut transform = test_transform("");
-        transform.process_trace(trace);
+        transform.process_trace(trace, now_nanos());
 
         let payloads = transform.concentrator.flush(now_nanos() + BUCKET_DURATION_NS * 3, true);
         let mut groups: Vec<_> = payloads
@@ -1222,7 +1318,12 @@ mod tests {
             let mut trace = Trace::new(vec![root_with_hostname()], ingest_info);
             trace.payload.hostname = MetaString::from(payload_hostname);
             transform
-                .build_payload_key(&trace, "", ContainerVersionData::default())
+                .build_payload_key(
+                    &trace,
+                    get_root_span(trace.spans()),
+                    "",
+                    ContainerVersionData::default(),
+                )
                 .hostname
         };
         let otlp = TraceIngestInfo::Otlp {
@@ -1253,6 +1354,8 @@ mod tests {
             waits_for_container_tags: false,
             splits: Counter::noop(),
             future_clamps: Counter::noop(),
+            disable_cid_stats: false,
+            disable_process_stats: false,
         };
 
         // Create a span with 0.5 sample rate (weight = 2.0)
@@ -1274,7 +1377,7 @@ mod tests {
         .with_attributes(attrs);
 
         let trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
-        transform.process_trace(&trace);
+        transform.process_trace(&trace, now_nanos());
 
         let stats = transform.concentrator.flush(now + BUCKET_DURATION_NS * 2, true);
         assert!(!stats.is_empty());
@@ -1732,6 +1835,10 @@ mod tests {
                 MetaString::from("db.system"),
                 AttributeValue::String(MetaString::from("postgres")),
             );
+            attrs.insert(
+                MetaString::from("db.system.name"),
+                AttributeValue::String(MetaString::from("postgres")),
+            );
             attrs.insert(MetaString::from("_dd.measured"), AttributeValue::Float(1.0));
             let client_span =
                 Span::new("myservice", "postgres.query", "SELECT ...", "db", 2, 1, now, 75, 0).with_attributes(attrs);
@@ -1760,15 +1867,11 @@ mod tests {
                     for grouped in bucket.stats() {
                         if grouped.resource() == "SELECT ..." {
                             assert!(!grouped.peer_tags().is_empty(), "Client span should have peer tags");
-                            // Check that peer tags contain db.instance and db.system
+                            // The exported order is the Agent's: sorted as `key:value` strings, so `.` precedes `:`.
                             let peer_tags: Vec<&str> = grouped.peer_tags().iter().map(|s| s.as_ref()).collect();
-                            assert!(
-                                peer_tags.iter().any(|t| t.starts_with("db.instance:")),
-                                "Should have db.instance peer tag"
-                            );
-                            assert!(
-                                peer_tags.iter().any(|t| t.starts_with("db.system:")),
-                                "Should have db.system peer tag"
+                            assert_eq!(
+                                peer_tags,
+                                ["db.instance:i-1234", "db.system.name:postgres", "db.system:postgres"]
                             );
                             found_client_with_peer_tags = true;
                         }
@@ -1892,23 +1995,25 @@ mod tests {
             Span::default().with_attributes(attrs)
         };
 
+        let extract = |trace: &Trace| extract_process_tags(trace, get_root_span(trace.spans()));
+
         // OTLP: no process tags, then the root span's, then an empty value, then no spans.
-        assert!(extract_process_tags(&Trace::new(vec![Span::default()], otlp)).is_empty());
+        assert!(extract(&Trace::new(vec![Span::default()], otlp)).is_empty());
         assert_eq!(
-            extract_process_tags(&Trace::new(vec![span_with_process_tags("a:1,b:2,c:3")], otlp)),
+            extract(&Trace::new(vec![span_with_process_tags("a:1,b:2,c:3")], otlp)),
             "a:1,b:2,c:3"
         );
-        assert!(extract_process_tags(&Trace::new(vec![span_with_process_tags("")], otlp)).is_empty());
-        assert!(extract_process_tags(&Trace::new(vec![], otlp)).is_empty());
+        assert!(extract(&Trace::new(vec![span_with_process_tags("")], otlp)).is_empty());
+        assert!(extract(&Trace::new(vec![], otlp)).is_empty());
 
         // Datadog traces use the receiver's process tags, not the root span's, as the trace-agent's V1 stats do.
         let mut trace = Trace::new(vec![span_with_process_tags("from:span")], TraceIngestInfo::Datadog);
-        assert!(extract_process_tags(&trace).is_empty());
+        assert!(extract(&trace).is_empty());
         trace.payload.receiver = Some(Arc::new(ReceiverMetadata {
             process_tags: MetaString::from("from:receiver"),
             ..ReceiverMetadata::new()
         }));
-        assert_eq!(extract_process_tags(&trace), "from:receiver");
+        assert_eq!(extract(&trace), "from:receiver");
     }
 
     #[test]
@@ -1925,6 +2030,8 @@ mod tests {
             waits_for_container_tags: false,
             splits: Counter::noop(),
             future_clamps: Counter::noop(),
+            disable_cid_stats: false,
+            disable_process_stats: false,
         };
         let mut attrs = FastHashMap::default();
         attrs.insert(
@@ -1935,7 +2042,12 @@ mod tests {
             let mut trace = Trace::new(vec![Span::default().with_attributes(attrs.clone())], ingest_info);
             trace.payload.env = MetaString::from(payload_env);
             transform
-                .build_payload_key(&trace, "", ContainerVersionData::default())
+                .build_payload_key(
+                    &trace,
+                    get_root_span(trace.spans()),
+                    "",
+                    ContainerVersionData::default(),
+                )
                 .env
         };
         let otlp = TraceIngestInfo::Otlp {
@@ -2072,34 +2184,71 @@ mod tests {
         assert_eq!(total, 150);
     }
 
+    /// Returns a client payload that sets every client field to a non-default value, with one bucket that has
+    /// non-default metadata. The client's string fields depend on `name`, so two clients
+    /// never share one. The sequence, the process tags hash, and the bucket's start, duration, and time shift are the
+    /// same for every client.
+    fn make_client_with_metadata(name: &str, groups: usize) -> ClientStatsPayload {
+        let stats = (0..groups)
+            .map(|i| make_grouped_stats(name, &format!("resource-{}", i)))
+            .collect();
+        let bucket = ClientStatsBucket::new(7_000_000_000, 10_000_000_000, stats).with_agent_time_shift(-42);
+        ClientStatsPayload::new(format!("{name}-host"), format!("{name}-env"), format!("{name}-version"))
+            .with_stats(vec![bucket])
+            .with_lang(format!("{name}-lang"))
+            .with_tracer_version(format!("{name}-tracer"))
+            .with_runtime_id(format!("{name}-runtime"))
+            .with_sequence(17)
+            .with_agent_aggregation(format!("{name}-aggregation"))
+            .with_service(format!("{name}-service"))
+            .with_container_id(format!("{name}-container"))
+            .with_tags(TagSet::from_iter([format!("{name}:tag").as_str().into()]))
+            .with_git_commit_sha(format!("{name}-sha"))
+            .with_image_tag(format!("{name}-image"))
+            .with_process_tags_hash(12345)
+            .with_process_tags(format!("{name}:process"))
+    }
+
+    /// Returns the payload with the entries of all its buckets removed, which leaves its metadata and that of its
+    /// buckets.
+    fn without_entries(mut payload: ClientStatsPayload) -> ClientStatsPayload {
+        let buckets = payload
+            .take_stats()
+            .into_iter()
+            .map(|bucket| bucket.with_stats(Vec::new()))
+            .collect();
+        payload.with_stats(buckets)
+    }
+
     #[test]
     fn test_split_into_trace_stats_preserves_metadata() {
-        let bucket = make_bucket_with_stats(250);
-        let payload = ClientStatsPayload::new("test-host", "prod", "2.0.0")
-            .with_stats(vec![bucket])
-            .with_container_id("container-abc")
-            .with_lang("go")
-            .with_git_commit_sha("abc123")
-            .with_image_tag("v1.2.3")
-            .with_process_tags_hash(12345)
-            .with_process_tags("tag1,tag2");
+        let max = MAX_STATS_GROUPS_PER_EVENT;
 
-        let result = split_into_trace_stats(vec![payload], 100);
+        // A client payload over the limit is divided, and every piece keeps the client and bucket metadata.
+        let divided = make_client_with_metadata("divided", max + 1);
+        let result = split_into_trace_stats(vec![divided.clone()], max);
 
-        // All split payloads should have the same metadata
-        for trace_stats in &result {
-            for p in trace_stats.stats() {
-                assert_eq!(p.hostname(), "test-host");
-                assert_eq!(p.env(), "prod");
-                assert_eq!(p.version(), "2.0.0");
-                assert_eq!(p.container_id(), "container-abc");
-                assert_eq!(p.lang(), "go");
-                assert_eq!(p.git_commit_sha(), "abc123");
-                assert_eq!(p.image_tag(), "v1.2.3");
-                assert_eq!(p.process_tags_hash(), 12345);
-                assert_eq!(p.process_tags(), "tag1,tag2");
-            }
+        assert_eq!(result.len(), 2);
+        assert!(result.iter().all(|event| event.is_split_payload()));
+        let pieces: Vec<_> = result.iter().flat_map(|event| event.stats()).collect();
+        assert_eq!(pieces.len(), 2);
+        for piece in &pieces {
+            assert_eq!(without_entries((*piece).clone()), without_entries(divided.clone()));
         }
+        assert_eq!(
+            pieces.iter().map(|piece| count_grouped_entries(piece)).sum::<usize>(),
+            max + 1
+        );
+
+        // A client payload at the limit stays whole. Another client payload still needs a second event.
+        let whole = make_client_with_metadata("whole", max);
+        let other = make_client_with_metadata("other", 1);
+        let result = split_into_trace_stats(vec![whole.clone(), other.clone()], max);
+
+        assert_eq!(result.len(), 2);
+        assert!(result.iter().all(|event| event.is_split_payload()));
+        assert_eq!(result[0].stats(), [whole]);
+        assert_eq!(result[1].stats(), [other]);
     }
 
     #[test]
@@ -2166,6 +2315,8 @@ mod tests {
             waits_for_container_tags: false,
             splits: MetricsBuilder::default().register_counter("component_stats_splits_total"),
             future_clamps: Counter::noop(),
+            disable_cid_stats: false,
+            disable_process_stats: false,
         };
         let flush = |groups: usize| vec![make_payload_with_buckets("host1", vec![make_bucket_with_stats(groups)])];
 
@@ -2336,6 +2487,8 @@ mod tests {
             waits_for_container_tags: false,
             splits: Counter::noop(),
             future_clamps: Counter::noop(),
+            disable_cid_stats: false,
+            disable_process_stats: false,
         };
 
         // Root span carries a span-level version attribute (set by otel_span_to_dd_span with
@@ -2354,7 +2507,12 @@ mod tests {
         // Simulate OTLP resource extraction: payload.app_version comes from resource attrs only.
         trace.payload.app_version = MetaString::from("resource-v1");
 
-        let key = transform.build_payload_key(&trace, "", ContainerVersionData::default());
+        let key = transform.build_payload_key(
+            &trace,
+            get_root_span(trace.spans()),
+            "",
+            ContainerVersionData::default(),
+        );
 
         // The Go agent resolves version from root_span.meta["version"] first, which carries
         // span-over-resource precedence. The span attribute ("span-v2") must win.
@@ -2413,7 +2571,7 @@ mod tests {
             OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
         );
         let trace = translator
-            .translate_spans(resource_spans, &Metrics::for_tests())
+            .translate_spans(resource_spans, &Metrics::for_tests(), false)
             .find_map(Event::try_into_trace)
             .expect("the client span should translate into a trace");
         let span = &trace.spans()[0];
@@ -2457,6 +2615,8 @@ mod tests {
             waits_for_container_tags: false,
             splits: Counter::noop(),
             future_clamps: Counter::noop(),
+            disable_cid_stats: false,
+            disable_process_stats: false,
         }
     }
 
@@ -2478,7 +2638,7 @@ mod tests {
         let transform = transform_with_workload_provider(None);
         let trace = Trace::new(vec![make_test_span("svc", "op", "res")], TraceIngestInfo::Datadog);
 
-        let key = transform.build_payload_key(&trace, "", CONTAINER_VERSION);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
         assert_eq!(key.version, "container-v");
         assert_eq!(key.git_commit_sha, "container-sha");
         assert_eq!(key.image_tag, "container-image");
@@ -2487,8 +2647,8 @@ mod tests {
     #[test]
     fn datadog_payload_git_commit_sha_wins_over_container_tags_even_when_empty() {
         let transform = transform_with_workload_provider(None);
-        // `processedTraceV1` (agent.go) lets a payload attribute that's present override the container's SHA, even an
-        // empty one; only an absent attribute falls back to the container's tag.
+        // As in the trace-agent, a payload attribute that's present overrides the container's SHA, even an empty one;
+        // only an absent attribute falls back to the container's tag.
         let git_commit_sha = |payload_sha: Option<&str>| {
             let mut trace = Trace::new(vec![make_test_span("svc", "op", "res")], TraceIngestInfo::Datadog);
             let mut receiver = ReceiverMetadata::new();
@@ -2502,7 +2662,7 @@ mod tests {
                 .unwrap_or_default();
             trace.payload.receiver = Some(Arc::new(receiver));
             transform
-                .build_payload_key(&trace, "", CONTAINER_VERSION)
+                .build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION)
                 .git_commit_sha
         };
 
@@ -2526,15 +2686,27 @@ mod tests {
         ]));
         let mut trace = Trace::new(vec![span], otlp);
         trace.payload.app_version = MetaString::from("payload-v");
-        let key = transform.build_payload_key(&trace, "", CONTAINER_VERSION);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
         assert_eq!(key.version, "payload-v");
         assert_eq!(key.git_commit_sha, "span-sha");
         assert_eq!(key.image_tag, "span-image");
 
         // The commit SHA set on the tracer payload wins over the root span's.
         trace.attributes = Arc::new(string_attributes(&[(TAG_GIT_COMMIT_SHA, "payload-sha")]));
-        let key = transform.build_payload_key(&trace, "", CONTAINER_VERSION);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
         assert_eq!(key.git_commit_sha, "payload-sha");
+
+        // Without a payload or root span SHA, the first other span that has one supplies it.
+        let root = make_test_span("svc", "op", "res");
+        let child = |span_id: u64, sha: &str| {
+            make_test_span("svc", "op", "res")
+                .with_span_id(span_id)
+                .with_parent_id(1)
+                .with_attributes(string_attributes(&[(TAG_GIT_COMMIT_SHA, sha)]))
+        };
+        let trace = Trace::new(vec![child(2, ""), child(3, "child-sha"), root], otlp);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
+        assert_eq!(key.git_commit_sha, "child-sha");
 
         // Empty trace values don't hide the container's tags.
         let span = make_test_span("svc", "op", "res").with_attributes(string_attributes(&[
@@ -2544,10 +2716,303 @@ mod tests {
         ]));
         let mut trace = Trace::new(vec![span], otlp);
         trace.attributes = Arc::new(string_attributes(&[(TAG_GIT_COMMIT_SHA, "")]));
-        let key = transform.build_payload_key(&trace, "", CONTAINER_VERSION);
+        let key = transform.build_payload_key(&trace, get_root_span(trace.spans()), "", CONTAINER_VERSION);
         assert_eq!(key.version, "container-v");
         assert_eq!(key.git_commit_sha, "container-sha");
         assert_eq!(key.image_tag, "container-image");
+    }
+
+    /// A measured span that starts at `start` and lasts 100 milliseconds, with the given string attributes.
+    fn measured_span_at(start: u64, span_id: u64, parent_id: u64, attributes: &[(&str, &str)]) -> Span {
+        let mut attrs = string_attributes(attributes);
+        attrs.insert(MetaString::from("_dd.measured"), AttributeValue::Float(1.0));
+        Span::new("svc", "op", "res", "web", span_id, parent_id, start, 100_000_000, 0).with_attributes(attrs)
+    }
+
+    /// Processes `traces`, and returns the stats payloads that a forced flush produces.
+    fn flush_traces(transform: &mut ApmStats, traces: &[Trace]) -> Vec<ClientStatsPayload> {
+        for trace in traces {
+            transform.process_trace(trace, now_nanos());
+        }
+        transform.concentrator.flush(now_nanos() + BUCKET_DURATION_NS * 2, true)
+    }
+
+    #[test]
+    fn the_payload_key_carries_the_base_service_of_the_local_root_span() {
+        let now = now_nanos();
+        let span =
+            |span_id, parent_id, attributes: &[(&str, &str)]| measured_span_at(now, span_id, parent_id, attributes);
+        let default_transform = transform_with_workload_provider(None);
+
+        // A registry update moves the base service to `custom.base`, and the next input buffer picks it up.
+        let (publisher, provider) = TestRegistryPublisher::new();
+        let mut remapped_transform = transform_with_workload_provider(None);
+        remapped_transform.concentrator = SpanConcentrator::new(true, true, &[], provider, now);
+        let remapped = registry_json(
+            r#"{"_dd.base_service": {"fallbacks": [
+                {"name": "custom.base", "provider": "datadog", "type": "string"}]}}"#,
+        );
+        publisher.accept_registry(
+            Registry::from_json(&remapped).expect("remapped registry should parse"),
+            "remapped",
+        );
+        remapped_transform.concentrator.refresh_registry();
+
+        // The `bool` says whether the registry maps the base service to `custom.base`. The option holds the attributes
+        // of the root that the sampler removed, which the trace keeps as its dropped root.
+        let cases = [
+            (
+                "literal tag on the root",
+                false,
+                None::<&[(&str, &str)]>,
+                vec![span(1, 0, &[("_dd.base_service", "base")])],
+                "base",
+            ),
+            (
+                "root listed after a child that has its own",
+                false,
+                None,
+                vec![
+                    span(2, 1, &[("_dd.base_service", "child")]),
+                    span(1, 0, &[("_dd.base_service", "base")]),
+                ],
+                "base",
+            ),
+            (
+                "root whose parent is outside the chunk, after a child",
+                false,
+                None,
+                vec![
+                    span(2, 1, &[("_dd.base_service", "child")]),
+                    span(1, 99, &[("_dd.base_service", "base")]),
+                ],
+                "base",
+            ),
+            ("no tag", false, None, vec![span(1, 0, &[])], ""),
+            (
+                "tag on a child only",
+                false,
+                None,
+                vec![span(1, 0, &[]), span(2, 1, &[("_dd.base_service", "child")])],
+                "",
+            ),
+            (
+                "remapped attribute on the root",
+                true,
+                None,
+                vec![span(1, 0, &[("custom.base", "custom")])],
+                "custom",
+            ),
+            (
+                "literal tag once it is remapped away",
+                true,
+                None,
+                vec![span(1, 0, &[("_dd.base_service", "base")])],
+                "",
+            ),
+            (
+                "remapped attribute on a child only",
+                true,
+                None,
+                vec![span(1, 0, &[]), span(2, 1, &[("custom.base", "custom")])],
+                "",
+            ),
+            (
+                "child that survives a dropped root",
+                false,
+                Some(&[("_dd.base_service", "base")]),
+                vec![span(2, 1, &[("_dd.base_service", "child")])],
+                "base",
+            ),
+            (
+                "child without one that survives a dropped root",
+                false,
+                Some(&[("_dd.base_service", "base")]),
+                vec![span(2, 1, &[])],
+                "base",
+            ),
+            (
+                "dropped root with a literal tag once it is remapped away",
+                true,
+                Some(&[("_dd.base_service", "base")]),
+                vec![span(2, 1, &[("custom.base", "child")])],
+                "",
+            ),
+            (
+                "dropped root with a remapped attribute over a child with another",
+                true,
+                Some(&[("custom.base", "custom")]),
+                vec![span(2, 1, &[("custom.base", "child")])],
+                "custom",
+            ),
+            (
+                "dropped root with a remapped attribute that the registry doesn't map",
+                false,
+                Some(&[("custom.base", "custom")]),
+                vec![span(2, 1, &[("_dd.base_service", "child")])],
+                "",
+            ),
+            (
+                "dropped root without one over a child that has one",
+                false,
+                Some(&[]),
+                vec![span(2, 1, &[("_dd.base_service", "child")])],
+                "",
+            ),
+        ];
+
+        for (name, remapped, original_root, spans, expected) in cases {
+            let transform = if remapped {
+                &remapped_transform
+            } else {
+                &default_transform
+            };
+            for ingest_info in [
+                TraceIngestInfo::Datadog,
+                TraceIngestInfo::Otlp {
+                    receiver_sampling_rate: 1.0,
+                },
+            ] {
+                let mut trace = Trace::new(spans.clone(), ingest_info);
+                trace.original_root = original_root.map(|attributes| Box::new(span(1, 0, attributes)));
+                let key = transform.build_payload_key(
+                    &trace,
+                    get_root_span(trace.spans()),
+                    "",
+                    ContainerVersionData::default(),
+                );
+                assert_eq!(key.base_service, expected, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn traces_that_differ_only_in_the_root_base_service_get_separate_payloads() {
+        let mut transform = transform_with_workload_provider(None);
+        let now = now_nanos();
+        let trace = |root_base: Option<&'static str>, child_base: Option<&'static str>| {
+            let attributes = |base: Option<&'static str>| -> Vec<(&'static str, &'static str)> {
+                base.map(|base| vec![("_dd.base_service", base)]).unwrap_or_default()
+            };
+            Trace::new(
+                vec![
+                    measured_span_at(now, 1, 0, &attributes(root_base)),
+                    measured_span_at(now, 2, 1, &attributes(child_base)),
+                ],
+                TraceIngestInfo::Datadog,
+            )
+        };
+
+        let payloads = flush_traces(
+            &mut transform,
+            &[
+                trace(Some("base-a"), None),
+                trace(Some("base-a"), Some("other")),
+                trace(Some("base-b"), None),
+                trace(None, Some("base-a")),
+            ],
+        );
+
+        // Three payloads: base-a, base-b, and no base service. The child's base service changes nothing.
+        assert_eq!(payloads.len(), 3);
+        let hits: u64 = payloads
+            .iter()
+            .flat_map(|payload| payload.stats())
+            .flat_map(|bucket| bucket.stats())
+            .map(|group| group.hits())
+            .sum();
+        assert_eq!(hits, 8);
+    }
+
+    /// Two traces, each from its own container and with its own process tags, with container tags known for both.
+    fn container_and_process_traces(now: u64) -> Vec<Trace> {
+        let otlp = TraceIngestInfo::Otlp {
+            receiver_sampling_rate: 1.0,
+        };
+        [
+            ("cid-1", "pid:1,entrypoint.name:a"),
+            ("cid-2", "pid:2,entrypoint.name:b"),
+        ]
+        .into_iter()
+        .map(|(container_id, process_tags)| {
+            let mut trace = Trace::new(
+                vec![measured_span_at(now, 1, 0, &[(TAG_PROCESS_TAGS, process_tags)])],
+                otlp,
+            );
+            trace.payload.container_id = MetaString::from(container_id);
+            trace
+        })
+        .collect()
+    }
+
+    fn container_transform(disable_cid_stats: bool, disable_process_stats: bool) -> ApmStats {
+        let mut provider = TestWorkloadProvider::new();
+        provider
+            .add_entity(EntityId::Container(MetaString::from("cid-1")), &["image_name:one"])
+            .add_entity(EntityId::Container(MetaString::from("cid-2")), &["image_name:two"]);
+        let mut transform = transform_with_workload_provider(Some(provider));
+        transform.disable_cid_stats = disable_cid_stats;
+        transform.disable_process_stats = disable_process_stats;
+        transform
+    }
+
+    #[test]
+    fn container_and_process_dimensions_stay_by_default() {
+        let mut transform = container_transform(false, false);
+        let mut payloads = flush_traces(&mut transform, &container_and_process_traces(now_nanos()));
+        payloads.sort_by(|a, b| a.container_id().cmp(b.container_id()));
+
+        assert_eq!(payloads.len(), 2, "each container and process gets its own payload");
+        assert_eq!(payloads[0].container_id(), "cid-1");
+        assert_eq!(payloads[1].container_id(), "cid-2");
+        for payload in &payloads {
+            assert!(!payload.tags().is_empty(), "the container tags are kept");
+            assert!(!payload.process_tags().is_empty(), "the process tags are kept");
+            assert_ne!(payload.process_tags_hash(), 0, "the process tags hash is kept");
+        }
+    }
+
+    #[test]
+    fn disable_cid_stats_clears_the_container_id_and_tags() {
+        let mut transform = container_transform(true, false);
+        let payloads = flush_traces(&mut transform, &container_and_process_traces(now_nanos()));
+
+        // The two traces differ in their process tags only, so there are still two payloads.
+        assert_eq!(payloads.len(), 2);
+        for payload in &payloads {
+            assert_eq!(payload.container_id(), "");
+            assert!(payload.tags().is_empty(), "the stats carry no container tags");
+            assert!(!payload.process_tags().is_empty(), "the process tags are kept");
+            assert_ne!(payload.process_tags_hash(), 0);
+        }
+    }
+
+    #[test]
+    fn disable_process_stats_clears_the_process_tags_and_their_hash() {
+        let mut transform = container_transform(false, true);
+        let payloads = flush_traces(&mut transform, &container_and_process_traces(now_nanos()));
+
+        // The two traces differ in their container only, so there are still two payloads.
+        assert_eq!(payloads.len(), 2);
+        for payload in &payloads {
+            assert_eq!(payload.process_tags(), "");
+            assert_eq!(payload.process_tags_hash(), 0);
+            assert!(!payload.container_id().is_empty(), "the container ID is kept");
+            assert!(!payload.tags().is_empty(), "the container tags are kept");
+        }
+    }
+
+    #[test]
+    fn disabling_both_stats_dimensions_merges_traces_that_differ_only_in_them() {
+        let mut transform = container_transform(true, true);
+        let payloads = flush_traces(&mut transform, &container_and_process_traces(now_nanos()));
+
+        assert_eq!(payloads.len(), 1, "the traces share one payload");
+        let payload = &payloads[0];
+        assert_eq!(payload.container_id(), "");
+        assert!(payload.tags().is_empty());
+        assert_eq!(payload.process_tags(), "");
+        assert_eq!(payload.process_tags_hash(), 0);
     }
 
     #[test]
@@ -2564,7 +3029,7 @@ mod tests {
         let span = Span::new("svc", "op", "res", "web", 1, 0, now, 100_000_000, 0).with_attributes(attrs);
         let mut trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
         trace.payload.container_id = MetaString::from("cid-1");
-        transform.process_trace(&trace);
+        transform.process_trace(&trace, now_nanos());
 
         let stats = transform.concentrator.flush(now + BUCKET_DURATION_NS * 2, true);
         assert_eq!(stats.len(), 1);
@@ -2580,7 +3045,12 @@ mod tests {
             let mut trace = Trace::new(vec![make_test_span("svc", "op", "res")], TraceIngestInfo::Datadog);
             trace.payload.env = MetaString::from(payload_env);
             transform
-                .build_payload_key(&trace, "", ContainerVersionData::default())
+                .build_payload_key(
+                    &trace,
+                    get_root_span(trace.spans()),
+                    "",
+                    ContainerVersionData::default(),
+                )
                 .env
                 .to_string()
         };
@@ -2606,6 +3076,8 @@ mod tests {
             waits_for_container_tags: false,
             splits: Counter::noop(),
             future_clamps: Counter::noop(),
+            disable_cid_stats: false,
+            disable_process_stats: false,
         };
         let trace_with = |payload_hostname: &str, root_hostname: Option<&str>| {
             let mut attrs = FastHashMap::default();
@@ -2628,7 +3100,7 @@ mod tests {
         };
         let hostname = |trace: &Trace| {
             transform
-                .build_payload_key(trace, "", ContainerVersionData::default())
+                .build_payload_key(trace, get_root_span(trace.spans()), "", ContainerVersionData::default())
                 .hostname
                 .to_string()
         };
@@ -2653,6 +3125,8 @@ mod tests {
             waits_for_container_tags: false,
             splits: Counter::noop(),
             future_clamps: Counter::noop(),
+            disable_cid_stats: false,
+            disable_process_stats: false,
         };
 
         // A serverless OTLP resource reports no hostname, so its stats use the configured one. The trace payload
@@ -2664,7 +3138,12 @@ mod tests {
                 receiver_sampling_rate: 1.0,
             },
         );
-        let key = transform.build_payload_key(&trace, "", ContainerVersionData::default());
+        let key = transform.build_payload_key(
+            &trace,
+            get_root_span(trace.spans()),
+            "",
+            ContainerVersionData::default(),
+        );
         assert_eq!(key.hostname.as_ref(), "agent-host");
     }
 
@@ -2682,6 +3161,8 @@ mod tests {
             waits_for_container_tags: false,
             splits: Counter::noop(),
             future_clamps: Counter::noop(),
+            disable_cid_stats: false,
+            disable_process_stats: false,
         };
         // A v0.4 root span keeps the tags the decoder promoted from it, here from an earlier span than the one the
         // payload's fields come from.
@@ -2703,11 +3184,16 @@ mod tests {
         )];
         trace.payload.receiver = Some(Arc::new(receiver));
 
-        let key = transform.build_payload_key(&trace, "", ContainerVersionData::default());
+        let key = transform.build_payload_key(
+            &trace,
+            get_root_span(trace.spans()),
+            "",
+            ContainerVersionData::default(),
+        );
 
         assert_eq!(key.version, "payload-version");
         assert_eq!(key.git_commit_sha, "payload-sha");
-        // No `Datadog-Meta-Lang` header: the language stays empty, as `TracerPayload.LanguageName()` would be.
+        // No `Datadog-Meta-Lang` header: the language stays empty, as in the trace-agent.
         assert_eq!(key.lang, "");
     }
 
@@ -2885,7 +3371,69 @@ mod tests {
         let span = make_top_level_span(at, 1, 100, 0, "svc", "resource", 0, None);
         let mut trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
         trace.payload.container_id = MetaString::from(container_id);
-        transform.process_trace(&trace);
+        transform.process_trace(&trace, now_nanos());
+    }
+
+    #[test]
+    fn legacy_otlp_container_tags_keep_stats_versions_separate_from_wire_tags() {
+        use crate::common::datadog::container_tags::test_util::ScriptedProvider;
+
+        for (legacy, buffered, expect_wire_tags, expected_version) in [
+            (false, false, true, "tagger"),
+            (true, false, false, "tagger"),
+            (true, true, true, "tagger"),
+        ] {
+            let provider = Arc::new(ScriptedProvider::default());
+            provider.set_tags("pod-fallback", &["version:tagger", "image_tag:1"]);
+            let (mut transform, at) = transform_waiting_for_container_tags(&provider);
+            if !buffered {
+                transform.waits_for_container_tags = false;
+                transform.tag_resolver =
+                    container_tags::resolver(Some(provider.clone()), None, &MetricsBuilder::default());
+            }
+            let span = make_top_level_span(at, 1, 100, 0, "svc", "resource", 0, None);
+            let mut trace = Trace::new(
+                vec![span],
+                TraceIngestInfo::Otlp {
+                    receiver_sampling_rate: 1.0,
+                },
+            );
+            trace.payload.container_id = "pod-fallback".into();
+            trace.payload.container_tags = Some(Arc::new(vec!["version:resource".into()]));
+            trace.payload.receiver = Some(Arc::new(ReceiverMetadata {
+                uses_legacy_otlp_container_tags: legacy,
+                ..ReceiverMetadata::new()
+            }));
+            transform.process_trace(&trace, now_nanos());
+            let mut stats = transform.flush_stats(false);
+            if buffered {
+                assert!(stats.is_empty());
+                assert!(transform.tag_resolver.has_pending());
+                provider.set_tags(
+                    "pod-fallback",
+                    &["version:refreshed", "image_tag:2", "kube_namespace:prod"],
+                );
+                stats = transform.retry_held_stats();
+                assert!(!transform.tag_resolver.has_pending());
+            }
+            let [stats] = stats.as_slice() else {
+                panic!("expected one stats payload: {stats:?}")
+            };
+            assert_eq!(stats.container_id(), "pod-fallback");
+            assert_eq!(stats.version(), expected_version);
+            assert_eq!(stats.image_tag(), "1");
+            assert_eq!(!stats.tags().is_empty(), expect_wire_tags);
+            if legacy {
+                assert_eq!(provider.last_cardinality(), Some(OriginTagCardinality::High));
+                assert_eq!(provider.lookups(), if buffered { 3 } else { 1 });
+                if buffered {
+                    assert_eq!(
+                        sorted_tags(stats),
+                        vec!["image_tag:2", "kube_namespace:prod", "version:refreshed"]
+                    );
+                }
+            }
+        }
     }
 
     #[test]

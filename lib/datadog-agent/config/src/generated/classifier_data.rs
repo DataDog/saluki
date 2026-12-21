@@ -286,21 +286,21 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
     },
     ClassifierEntry {
         yaml_path: "dogstatsd_stats_buffer",
-        support_level: SupportLevel::Incompatible(Severity::Medium),
+        support_level: SupportLevel::Incompatible(Severity::Low),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::DogStatsD]),
         default: DefaultValue::Json("10"),
         presence_matters: false,
     },
     ClassifierEntry {
         yaml_path: "dogstatsd_stats_enable",
-        support_level: SupportLevel::Incompatible(Severity::Medium),
+        support_level: SupportLevel::Incompatible(Severity::Low),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::DogStatsD]),
         default: DefaultValue::Json("false"),
         presence_matters: false,
     },
     ClassifierEntry {
         yaml_path: "dogstatsd_stats_port",
-        support_level: SupportLevel::Incompatible(Severity::Medium),
+        support_level: SupportLevel::Incompatible(Severity::Low),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::DogStatsD]),
         default: DefaultValue::Json("5000"),
         presence_matters: false,
@@ -405,7 +405,7 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
     },
     ClassifierEntry {
         yaml_path: "heroku_dyno",
-        support_level: SupportLevel::Incompatible(Severity::High),
+        support_level: SupportLevel::Incompatible(Severity::Low),
         pipeline_affinity: PipelineAffinity::CrossCutting,
         default: DefaultValue::Json("false"),
         presence_matters: false,
@@ -901,13 +901,6 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         presence_matters: false,
     },
     ClassifierEntry {
-        yaml_path: "otlp_config.metrics.infra_attributes.as_tags",
-        support_level: SupportLevel::Incompatible(Severity::Low),
-        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Otlp]),
-        default: DefaultValue::Json("false"),
-        presence_matters: false,
-    },
-    ClassifierEntry {
         yaml_path: "otlp_config.receiver.protocols.grpc.include_metadata",
         support_level: SupportLevel::Incompatible(Severity::Medium),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Otlp]),
@@ -1052,6 +1045,13 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         support_level: SupportLevel::Incompatible(Severity::Medium),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Otlp]),
         default: DefaultValue::Json("0"),
+        presence_matters: false,
+    },
+    ClassifierEntry {
+        yaml_path: "otlp_config.receiver.protocols.http.compression_algorithms",
+        support_level: SupportLevel::Incompatible(Severity::Low),
+        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Otlp]),
+        default: DefaultValue::Missing,
         presence_matters: false,
     },
     ClassifierEntry {

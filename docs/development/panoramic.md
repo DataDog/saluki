@@ -80,7 +80,7 @@ target/release/panoramic plan test/integration/cases/adp-cmd-host --subject-os l
 | `-l <dir>`, `PANORAMIC_LOG_DIR` | The base directory for logs. The default is the temporary directory. Each run makes a timestamped subdirectory. |
 | `-v` | Print the details of every step. |
 | `--log-level <level>` | The log level of panoramic and its libraries. The default is `info`. |
-| `--kind-cluster-name <name>`, `--no-delete-kind-cluster` | The kind cluster of the cases that run pods, and whether to keep it after the run. |
+| `--kind-cluster-name <name>`, `--kind-node-image <image>`, `--no-delete-kind-cluster` | Set the kind cluster name, select the node image for a new cluster, and control whether to keep the cluster after the run. Without `--kind-node-image`, kind uses its default node image, which is public on Docker Hub. CI passes a copy from the Datadog image mirror. A reused cluster keeps its node image. |
 | `--kind-setup-timeout <timeout>` | How long making the kind cluster and loading the images may take before the first case, written like a case `timeout`. The default is `30m`. |
 
 `PANORAMIC_SET` takes the `--set` entries as a comma-separated list. CI uses it to run the cases against the images a
@@ -198,10 +198,11 @@ sets the option itself wins.
 ### Files
 
 A key that looks like a path is a destination. Any other key must be a name that the participant type declares, such
-as `datadog.yaml`. A name belongs to some realizations only. `agent-adp` and `agent` declare `datadog.yaml`, and `agent`
-declares `otel-config.yaml`, in a Linux container or pod. On macOS and Windows, write a destination: `./datadog.yaml`
-for macOS host processes, and `C:/ProgramData/Datadog/datadog.yaml` for a Windows container. Planning checks every OS
-in `subject_os`, so a name that one of them does not declare is an error even when the case runs on another.
+as `datadog.yaml`. A name belongs to some realizations only. `agent-adp` declares `datadog.yaml` in every realization:
+`./datadog.yaml` for macOS host processes, and `C:/ProgramData/Datadog/datadog.yaml` for a Windows container. `agent`
+declares `datadog.yaml` and `otel-config.yaml` in a Linux container or pod only. In other realizations, write a
+destination. Planning checks every OS in `subject_os`, so a name that one of them does not declare is an error even when
+the case runs on another.
 
 | Realization | A destination is |
 | --- | --- |
@@ -290,6 +291,8 @@ another image with `image:`. Both take the default environment from `DEFAULT_ENV
 `bin/correctness/panoramic/src/participants/datadog_agent.rs`. That environment moves every listener off its default
 port. A port that a case binds must be below 49152, because
 macOS hands out the ports above it to outbound connections.
+Linux containers and pods give outbound connections ports 60000–65535 (`LINUX_SYSCTLS` in
+`bin/correctness/panoramic/src/core/backends/mod.rs`).
 
 A case that sets a key of `datadog.yaml` hides the default environment entry of the same setting. The default entry
 is withdrawn, and the case must wire the endpoint itself. Panoramic says so when it does not. The same holds when the
@@ -305,7 +308,9 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
 - *`with`.* `host_view: true` mounts `/proc` and the cgroup tree of the host, and the Docker socket where there is
   one, and points the software at them. It is not for host processes or Windows. `own_ip: {env: [...], hosts: [...]}`
   sets each variable in `env` to the address of the participant, and maps each name in `hosts` to it. It is for
-  `agent-adp` in a container.
+  `agent-adp` in a container. `trace_agent: false` keeps the trace service of the Agent image from starting in a
+  Linux container or pod, so that it doesn't pre-bind the APM port when APM is enabled. It is for `agent-adp`, and
+  does nothing on macOS or Windows.
 - *Kubelet.* In a pod, both types turn on the realization option `kubelet`. They set `DD_KUBERNETES_KUBELET_HOST` to
   the address of the pod's node, and `DD_KUBELET_TLS_VERIFY` to `false`, because a kind node signs the certificate of
   its kubelet itself. The Agent then gets the pods of the node from the kubelet, and resolves External Data from them.
@@ -314,12 +319,19 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
   types also set `DD_KUBERNETES_AD_TAGS_DISABLED` to `kube_service`. The Agent maps pods to their services only every
   minute, so the tag of a participant's Service could appear while a case runs, and split its series at a different
   moment on each side.
-- *Files.* In a Linux container or pod, `datadog.yaml` is a name that stands for the file the software reads. `agent`
-  also has `otel-config.yaml`. Other realizations take a destination. See [Files](#files).
+- *Files.* `datadog.yaml` is a name that stands for the file the software reads: in every realization of `agent-adp`,
+  and in a Linux container or pod of `agent`. `agent` also has `otel-config.yaml`. Other realizations take a
+  destination. See [Files](#files).
 - *Processes.* `agent-adp` has `adp` and `agent`. `agent` has `agent`.
-- *Commands.* `agent-adp` names `adp` and `agent`.
-- *Operations.* `agent-adp` offers `config_dump`, `config_set`, `dogstatsd_capture`, `dogstatsd_replay` and
-  `dogstatsd_stats`.
+- *Socket record.* For an `agent-adp` Linux container or pod, the harness keeps `adp-sockets.txt` when the case does
+  not pass. ADP listens on fixed ports, and when another socket holds one, ADP fails to start with "Address already in
+  use". The record shows what held the port: the network namespace's TCP sockets, the processes that own them, and
+  the port range for outbound connections. It is written before ADP first starts and after its first exit, if that
+  exit is an error. A case that sets `collect` replaces this entry.
+- *Commands.* `agent-adp` names `adp` and `agent`. `agent` names `agent`.
+- *Operations.* `agent-adp` offers `config_dump`, `config_set`, `dogstatsd_capture`, `dogstatsd_replay`,
+  `dogstatsd_stats`, `workload_tags` and `workload_external_data`. `agent` offers `workload_tags`. See
+  [Waiting for a workload](#waiting-for-a-workload).
 - *macOS.* ADP and the Agent are two programs. The paths are `target/release/agent-data-plane` and
   `/tmp/saluki-dda/datadog-agent/bin/agent/agent`. `--set` replaces each. `host_view` and `ADP_DD_` keys are errors.
 - *Windows.* The image is `saluki-images/agent-data-plane:testing-windows`. It adds no entrypoint of its own.
@@ -592,8 +604,8 @@ case from `test/integration/cases` that uses the same steps.
   the procedure has a step that expects the same items from a sender, at any intake. Both steps need the same
   `telemetry` and `select`, so an absence cannot pass because the payload went nowhere, or because of a typo in
   `select`. A step in the same `parallel` entry does not count.
-- List only the OSes in `subject_os` where the case passes. On macOS and Windows, write a destination for each file.
-  See [Files](#files).
+- List only the OSes in `subject_os` where the case passes. On macOS and Windows, write a destination for each file
+  that the participant type doesn't name. See [Files](#files).
 
 ### Checking a metric at the intake
 
@@ -601,6 +613,13 @@ In the [DogStatsD example](#steps), one metric series must match all the criteri
 (including `host:<value>` when present) and a type. On each poll, `intake_has_metric` sums counts and rates across
 flushes, merges sketches and takes the latest gauge value. Ask for the total: a partial sum can match an early poll.
 `value` uses approximate equality and is not valid for sketches.
+
+When several points of a gauge share its latest timestamp, `intake_has_metric` and `compare` take the largest value,
+not the one that arrived last. The Agent and ADP send concurrent requests. Points with the same timestamp can arrive in
+either order, so a case can't check which point arrives last. The largest value does not show a change in the other
+points, so `compare` also checks that both sides hold the same gauge values at the latest timestamp, in any order. A
+known value difference covers a series only when the largest values differ. A difference in the other values alone
+always fails `compare`.
 
 With the default `tags_match: subset`, the series can have more tags than the case names. Use `exact` to compare the
 full tag sets, without regard to order or duplicates. With `exact`, `tags: []` means no tags and no host. Even an
@@ -716,18 +735,19 @@ non-finite value in it.
 
 A histogram that a case sends as a distribution reaches an intake as a sketch, next to its `.count` and `.sum` series.
 The series share the name prefix of the sketch, so a step that selects `<name>` with `name_prefix` also selects
-`<name>.count`. Two classes of `points` on `intake_from` read the sketches only:
+`<name>.count`. These classes of `points` on `intake_from` read the sketches only:
 
 - `sketch`: the points that are sketches. A scalar point of a selected item does not count.
 - `zero_count_sketch`: the sketches that have a count of zero and at least one bin that holds an observation. The
   Agent sends such a sketch for an OTLP histogram point that reports no observations and has populated buckets.
+- `non_finite_sketch`: the sketches whose minimum, maximum, sum or average is NaN or an infinity. The Agent sends such
+  a sketch for an OTLP histogram point with a NaN or an infinite minimum, for example. ADP drops it.
 
-Both classes look at the count and the bins of each sketch, and not at its summary. The average of a zero-count sketch
-of the Agent is NaN, and a sketch is not a scalar point, so it does not make a step error. A scalar class returns an
-error for a selected sketch.
+A sketch is not a scalar point, so a non-finite summary does not make a step without `points` error. The average of a
+zero-count sketch of the Agent is NaN, for example. A scalar class returns an error for a selected sketch.
 
 An absence of sketches follows the same rule as an absence of other points. It needs an earlier step with the same
-`select` that expects sketches or zero-count sketches from a sender, at any intake. A `.count` series of the same name
+`select` that expects sketches, or a class of sketches, from a sender, at any intake. A `.count` series of the same name
 does not satisfy it, because the series is not a sketch.
 
 `test/correctness/cases/otlp-metrics-zerobins` is an example. The Agent sends a zero-count sketch for each
@@ -764,10 +784,12 @@ with an earlier step, such as `log_contains` or `port_listening`. `http_request`
 endpoint with `tls: true`, because its client does not trust a test certificate.
 
 `test/integration/cases/otlp-rcv-http` is an example. It sends the same requests to the OTLP/HTTP receivers of ADP and
-the Agent, and each ADP step has a `known` entry for a difference that an issue tracks. Its request bodies are files
-in `bodies/`, which `make generate-correctness-fixtures` writes. See [Static fixtures](./testing.md#static-fixtures).
+the Agent. Its request bodies are files in `bodies/`, which `make generate-correctness-fixtures` writes. See
+[Static fixtures](./testing.md#static-fixtures).
 
-This example sends an OTLP payload and checks for an empty protobuf reply:
+This example sends an OTLP JSON payload and checks for the reply that the Agent gives. Its `known` entry is
+invented for this page, and is not an open ADP gap. It shows how a step records a different reply from ADP, with the
+gap and the issue that track the difference:
 
 ```yaml
 - step: http_request
@@ -776,19 +798,20 @@ This example sends an OTLP payload and checks for an empty protobuf reply:
   request:
     method: POST
     path: /v1/metrics
-    headers: {Content-Type: application/x-protobuf, Accept-Encoding: gzip}
-    body: {file: bodies/metrics_protobuf.pb}
+    headers: {Content-Type: application/json}
+    body: {file: bodies/metrics_json.json}
   expect:
     status: 200
-    headers: {content-type: application/x-protobuf, content-encoding: null}
-    body: {base64: CgA=}
+    headers: {content-type: application/json}
+    body: {text: '{"partialSuccess":{}}'}
   known:
-    gap: gap/otlp-http-response-format
-    issue: 3482
-    reason: ADP answers a plain-text OK instead of an empty ExportMetricsServiceResponse.
+    gap: gap/example-empty-reply
+    issue: 1
+    reason: >-
+      An invented gap: ADP leaves the empty partial success out of its reply, so the body is `{}`. The Agent writes
+      `{"partialSuccess":{}}`.
     expect:
-      headers: {content-type: "text/plain; charset=utf-8"}
-      body: {text: OK}
+      body: {text: '{}'}
   timeout: 10s
 ```
 
@@ -831,6 +854,76 @@ a part with the same value, or to check a part that `expect` does not check.
 
 A request that gets no reply in time fails, and a known entry does not cover it. Each message shows the method, the
 path, the status, the value of each header that `expect` names, and the first 200 bytes of the body.
+
+### Sending OTLP logs written in the case
+
+`send_otlp_logs` builds one OTLP logs request from the resources and records that the step lists. It sends the request
+as protobuf in a `POST` to `/v1/logs` of each endpoint in `to`, once, so every destination gets the same logs:
+
+::: v-pre
+
+```yaml
+- step: send_otlp_logs
+  to: [adp.otlp_http, agent.agent_otlp_http]
+  resources:
+    - attributes: {container.id: "{{ load.container_id }}", host.name: my-host}
+      records:
+        - {body: hello, attributes: {fixture_id: container-id}}
+        - {body: warned, severity_text: WARN, severity_number: 13, attributes: {fixture_id: warn}}
+  timeout: 30s
+```
+
+:::
+
+- `to`: a list of `<participant>.<endpoint>` destinations. Each must be an HTTP endpoint that the runner can reach,
+  and the plan checks it. The step cannot reach a Windows container.
+- `resources`: each resource has `attributes` and `records`. A record has a `body`, `attributes`, and an optional
+  `severity_text` and `severity_number`. Every attribute value is a string. The body, the attribute values, and
+  `severity_text` can hold [references](#references); `severity_number` is an integer. The step sets the timestamps of
+  each record to the time of the send. The records of a resource share one scope with no name.
+
+The step fails if a destination answers with a status other than 2xx, and shows the start of the body of the reply. It
+also fails if a 2xx reply is not a 200 protobuf export response, as OTLP/HTTP requires, or rejects some records in its
+partial success.
+It does not retry, so wait for each endpoint with an earlier step, such as `port_listening`. Use it for logs that must
+hold values that exist only when the case runs. Write other OTLP fixtures in `otlp-fixtures`, as
+[Static fixtures](./testing.md#static-fixtures) describes.
+
+### Waiting for a workload
+
+Each side tags telemetry with what it knows of the sender's workload when the telemetry arrives. A case that checks
+those tags must wait until each side knows the workload. `workload_has` reads the workload state of a participant
+until it holds the entities and External Data entries that the step lists:
+
+::: v-pre
+
+```yaml
+- step: workload_has
+  on: adp
+  entities:
+    - id: "container_id://{{ load.container_id }}"
+      tags: [service:my-service, kube_container_name:load]
+    - id: "kubernetes_pod_uid://{{ load.pod_uid }}"
+      tags: [pod_phase:running]
+  external_data:
+    - {pod_uid: "{{ load.pod_uid }}", container_name: load, container_id: "{{ load.container_id }}"}
+  timeout: 3m
+```
+
+:::
+
+- `entities`: each entity must exist and hold every tag of `tags`. It can hold more tags. On `agent-adp`, the step
+  matches the low-cardinality tags. On `agent`, the tagger list has no cardinality, so the step matches every tag of
+  the entity.
+- `external_data`: each entry must exist with all three fields. Write `container_id` without its `container_id://`
+  prefix. Only `agent-adp` lists External Data, so the plan rejects `external_data` on `agent`.
+- The strings of both fields take [references](#references).
+
+The step reads the operations `workload_tags` and `workload_external_data` once a second. They run the debug commands
+`agent-data-plane debug workload` and `agent tagger-list` with JSON output. An attempt that fails, such as a command
+that errors while the participant starts, counts as unmet. On a timeout, the step lists each unmet entity with the tags
+it holds, and each unmet entry with the entries of the same pod UID. If the last attempt failed, it quotes the error.
+The step is an assertion, so it can run in a `parallel` block with the same step on another participant.
 
 ## Writing a comparison case
 
@@ -876,23 +969,43 @@ A comparison answers two questions:
    check `logs.records` and does not compare the sides. A [known difference](#known-differences) cannot excuse an
    unmet expectation.
 
+The expectations must also show that each side produced the behavior under test. When neither side applies a
+feature, such as a tag that origin detection adds, the sides agree and the comparison passes. So expect the output
+that only the feature makes, such as a `series` criterion with the added tag. The case then fails when the Agent
+skips the feature too. A count such as `min_series` shows only that the load arrived: use it when the case tests no
+feature beyond delivery.
+
 `compare` does not see the encoding or the endpoint of a request. A side that falls back from V3 to V2 sends the same
 series and sketches, so `compare` passes it. A case about the encoding must assert the request path with `intake_from`
 and `path`, as `otlp-metrics-v3` and `dsd-plain-v3` do.
 
 For logs, set expectations under `logs`:
 
-- `min_count`: the minimum number of records per intake.
+- `min_count`: the minimum number of records per intake. It is 1 when you leave it out.
 - `records`: a list of records that each intake must hold. One record of each side must meet every field of an
-  entry. An entry needs at least one of `select`, `fields` or `tags`:
+  entry, or one record of the side that the entry's `side` names. An entry needs at least one of `select`, `fields`
+  or `tags`:
   - `select` and `fields` map a field to the value that it must equal. They match the semantic view of the record:
     the envelope fields, the other top-level keys, and the properties of the content. `select` chooses the records
     that the entry checks. Without `select`, the entry checks every record.
   - `tags` lists tags that the `ddtags` of the record must hold. The record can hold more tags.
+  - `side` limits the entry to `baseline` or `comparison`, as for spans (see
+    [When only one side meets an expectation](#when-only-one-side-meets-an-expectation)). Pair it with a known
+    difference, so that the entries pin the value that each side holds instead of any value at all. To pin both
+    values, write one entry for each side. When the other side meets an entry, the step fails.
+  - `absent_fields` lists fields of the semantic view, and `absent_tag_keys` lists tag keys, that the record must not
+    hold. They apply to every record that meets the rest of the entry, not to one record. A key is the part of a tag
+    before the first colon. Don't name an absent field in `select` or `fields`, or an absent key in `tags`.
 
-  When no record meets an entry, the failure lists up to three records that `select` chooses, and the fields and tags
-  that each one holds wrong. Select a record by the values of its identity fields, such as `fixture_id`. Put what the
-  behavior under test adds in `fields` and `tags`.
+  Two sides that both add a field or a tag by mistake agree, so the comparison can't show it. Use the absences to check
+  that a behavior doesn't add something. One record must still meet the rest of the entry, so an empty side fails.
+  `otlp-logs-k8s-origin` uses both.
+
+  When no record meets `select`, `fields` and `tags`, the failure lists up to three records that `select` chooses, and
+  the fields and tags that each one holds wrong. When records meet them but hold an absence, the failure lists up to
+  three of those records, with the forbidden fields and tags that each one holds. Select a
+  record by the values of its identity fields, such as `fixture_id`. Put what the behavior under test adds in `fields`
+  and `tags`.
 
 ```yaml
 logs:
@@ -903,8 +1016,16 @@ logs:
     - {select: {fixture_id: enrich-known-key}, tags: ["kube_namespace:enrich-namespace"]}
 ```
 
-If you include a `metrics` section, set `min_series`, `series` or both, even if the step also declares a known
-difference:
+::: v-pre
+
+A string value in `select` or `fields`, at any depth, and an entry of `tags`, can hold a [reference](#references),
+such as `container_id:{{ load.container_id }}`. Field names stay literal. `compare` fills in each reference when it
+runs, and Panoramic checks it when it plans the case.
+
+:::
+
+A metrics comparison must have a `metrics` section that sets `min_series`, `series` or both, even if the step also
+declares a known difference or `absent`:
 
 - `min_series`: the minimum number of series that each side is expected to hold after the filter that removes
   internal telemetry.
@@ -912,7 +1033,11 @@ difference:
   optionally `tags`, `tags_match`, `metric_type` and `value`. See
   [Checking a metric at the intake](#checking-a-metric-at-the-intake). A criterion without a `name` needs `tags`, and
   a series of any name can meet it. See
-  [Check a tag when the names are random](#check-a-tag-when-the-names-are-random).
+  [Check a tag when the names are random](#check-a-tag-when-the-names-are-random). A criterion can also set
+  `absent_tag_keys`. See [Check that a tag is absent](#check-that-a-tag-is-absent). A criterion can also set
+  `points`. See [Check the exact points of a series](#check-the-exact-points-of-a-series).
+- `absent`: series that neither side may hold, by `name` or `name_prefix`. See
+  [Check that a side drops a series](#check-that-a-side-drops-a-series).
 
 For traces, set expectations under `traces`:
 
@@ -950,7 +1075,8 @@ For traces, set expectations under `traces`:
 
 When comparing stats, set `min_stats_groups` if you set span or trace expectations or turn off `require_ssi`.
 This minimum counts the groups each intake holds. In spans-only mode (`otlp_direct_analysis_mode: true`), omit
-`min_stats_groups`, `max_stats_groups` and `require_ssi`.
+`min_stats_groups`, `max_stats_groups` and `require_ssi`. That mode checks no stats and no Single Step
+Instrumentation metadata, so set `min_traces`, `min_spans` or `spans`.
 
 For example, `test/correctness/cases/otlp-traces-stats/config.yaml` requires at least 37 stats groups in each intake.
 Its `spans` entries also check that the named probe spans arrived. Neither check proves that a span counted toward
@@ -969,8 +1095,9 @@ shows.
 ::: v-pre
 
 A tag of a `series` criterion can hold a [reference](#references), such as `container_id:{{ load.container_id }}`.
-`compare` fills it in when it runs, and Panoramic checks it when it plans the case. A reference in another field of
-the step is an error. `dsd-origin-detection-matrix-legacy-high-cardinality` checks the tags of the load's container:
+`compare` fills it in when it runs, and Panoramic checks it when it plans the case. A reference in a field other than
+these tags and the strings of `logs.records` is an error. `dsd-origin-detection-matrix-legacy-high-cardinality` checks
+the tags of the load's container:
 
 ```yaml
 - step: compare
@@ -983,6 +1110,89 @@ the step is an error. `dsd-origin-detection-matrix-legacy-high-cardinality` chec
 ```
 
 :::
+
+#### Check that a tag is absent
+
+If both sides ignore a setting that removes a tag, they agree. `absent_tag_keys` lists the tag keys that a criterion
+forbids. It applies to every series of the side that meets the other fields of the criterion, not to one series. Random
+load tags some series without the key, so one series without it shows nothing. One series of the side must still meet
+the other fields, so an empty side fails. A key is the part of a tag before the first colon. Write it without a colon,
+and don't name it in `tags` too.
+
+`tags`, `metric_type` and `value` also narrow which series must lack the keys. A series without an expected tag can
+hold an absent key, and the criterion still passes. To forbid a key on every series of a name, write a criterion with
+only `name` and `absent_tag_keys`, and check the other tags in a criterion of their own.
+
+`test/correctness/cases/dsd-tag-filterlist` checks `metric_tag_filterlist`. The filter removes `pod` from
+`tagfilter.exclude`, and keeps only `env` on `tagfilter.include`. A series of `tagfilter.miss` keeps `pod`, so the
+load reached the side, and its tags reached the filter:
+
+```yaml
+- step: compare
+  telemetry: metrics
+  comparison: intake-adp
+  baseline: intake-agent
+  metrics:
+    series:
+      - {name: tagfilter.miss, tags: [pod:pod-a]}
+      - {name: tagfilter.exclude, absent_tag_keys: [pod]}
+      - {name: tagfilter.exclude, tags: [env:prod]}
+      - {name: tagfilter.include, absent_tag_keys: [pod, service, version]}
+      - {name: tagfilter.include, tags: [env:prod]}
+```
+
+If a side holds a series that meets the rest of a criterion and holds an absent key, the failure lists such series
+and their tags with that key. `intake_has_metric` has no `absent_tag_keys`: it passes on the first poll that meets
+its criteria, so a series that arrives later could hold the key.
+
+#### Check the exact points of a series
+
+`compare` resolves each series to one value, without its timestamps, so two sides that both drop or shift a timestamp
+that a client sets agree. `points` lists the exact raw points that the series must hold. Each point has a `timestamp`,
+in seconds since the Unix epoch, and a `value`. A rate point can also set `interval`, in seconds, which needs
+`metric_type: rate`. The points of the series must be the listed points, in any order and in any requests. A missing,
+extra or duplicate point fails, and so does a wrong timestamp, value or interval. The raw points are not resolved to
+one value, so two gauge points with one timestamp both count. `points` can't be combined with `value`.
+
+`test/correctness/cases/dsd-timestamp-extension` sends a count with a sample rate of 0.5, and two gauge samples with one
+timestamp, each with a fixed `|T` timestamp. The Agent sends each timestamped sample without aggregation, and ignores
+the sample rate of the count. So the count of 20 arrives as one rate of 2 per second over 10 seconds, and both gauge
+samples arrive as points. An aggregator keeps one gauge point at a timestamp, so the gauge criterion also shows that the
+gauge skipped aggregation:
+
+```yaml
+metrics:
+  series:
+    - name: timestamp.probe.count
+      metric_type: rate
+      points: [{timestamp: 1656582003, value: 2.0, interval: 10}]
+    - name: timestamp.probe.gauge
+      metric_type: gauge
+      points: [{timestamp: 1656582017, value: 3.0}, {timestamp: 1656582017, value: 7.0}]
+```
+
+If the points differ, the failure lists the expected points and up to five points that the series holds.
+
+#### Check that a side drops a series
+
+If both sides ignore a setting that drops a metric, they agree. An `absent` entry names a series that neither side may
+hold: `{name: ...}` for one name, or `{name_prefix: ...}` for every name with the prefix. The entry looks at the name
+alone, whatever the tags and the type of the series. Like `traces.absent`, it takes no `side`.
+
+A side that holds nothing also holds no absent series. So `absent` alone is not an expectation: set `series` for a
+metric of the same load that the setting keeps, so that the load reached the side:
+
+```yaml
+metrics:
+  series:
+    - {name: kept.metric}
+  absent:
+    - {name: blocked.metric}
+    - {name_prefix: dropped.}
+```
+
+The check runs after the filter that removes internal telemetry, so a name or a prefix that the filter removes is an
+error. If a side holds a matching series, the failure names the side and lists up to three such series.
 
 #### Check span tags at each intake
 
@@ -1108,6 +1318,9 @@ difference between their outputs that we intend to fix. Instead of disabling the
 Only `logs`, `metrics` and `traces` accept `known_differences`. Metric entries cover the type or the value of a series,
 or a series on one side only. Trace entries cover span fields, whole spans or APM stats.
 
+A difference that ADP makes on purpose isn't a gap, and doesn't go in a `known` or `known_differences` entry. Record
+it in [Agent differences](./agent-differences.md), and name its entry in the description of the case that pins it.
+
 ### Read a known difference
 
 The log comparison tests in `bin/correctness/panoramic/src/steps/analysis/logs/mod.rs` use two logs with the same
@@ -1155,18 +1368,20 @@ A metric entry names its series and its difference in fields of its own. See
 
 ### When a metric has a different type
 
-In `test/correctness/cases/otlp-metrics-cumulative-monotonic/config.yaml`, the Agent sends
-`raymond.test.cumulative.as.gauge` as a count of 30.
-ADP sends its rate over ten seconds as a gauge of 3. Comparing 30 to 3 would not test either value. The case
-records the type difference under `metrics`:
+The metric comparison tests in `bin/correctness/panoramic/src/steps/analysis/metrics/mod.rs` hold `known.series` as a
+count of 30 in the baseline and as a gauge of 3 in the comparison. In
+`a_known_type_difference_leaves_the_other_series_compared`, comparing a count to a gauge would not test either value.
+These are test inputs, not an open ADP gap. The entry records the type difference under `metrics`:
 
 ```yaml
-known_differences:
-  - gap: gap/otlp-rate-as-gauge-test-name
-    issue: 3406
-    names: [raymond.test.cumulative.as.gauge]
-    difference: type
-    reason: ADP reports this sum as a gauge of its rate, and the Agent reports it as a count
+metrics:
+  min_series: 1
+  known_differences:
+    - gap: gap/as-gauge
+      issue: 1
+      names: [known.series]
+      difference: type
+      reason: a gauge in the comparison
 ```
 
 A metric entry has its own fields: `gap`, `issue`, `names`, `difference` and `reason`. It takes no `paths`, `kinds`
@@ -1181,8 +1396,9 @@ known one. An entry also goes stale for each name that it no longer matches.
 With `difference: type`, each intake must hold the same name and tags with exactly one type. If those types differ,
 `compare` leaves that pair out of the value comparison. A missing series or an extra type is not a type difference.
 
-The fixture sends another sum, `otlp.cumulative.monotonic`. Its count must still match. To check the values of the
-pair that `compare` left out, the case uses `intake_has_metric` on each intake: count 30 on one, gauge 3 on the other.
+The test also holds `value.series`, a count of 15 on both sides. It must still match, so the entry doesn't hide it.
+`compare` doesn't check the values of the pair that it leaves out. A case that needs them uses `intake_has_metric` on
+each intake: a count of 30 on one, a gauge of 3 on the other.
 
 ### When a metric has a different value
 
@@ -1231,10 +1447,9 @@ such as `exp (type: sketch, count: 4)`. The pin of a sketch that only one intake
 If both intakes hold the series, the entry goes stale, and `compare` compares the values of the pair. A series with
 the same name and tags but another type on the other intake isn't on one side only.
 
-`test/correctness/cases/otlp-metrics-histogram-nobuckets/config.yaml` records real gaps this way. The Agent sends the
-`.count` and `.sum` of a malformed histogram point that ADP drops, each with a `missing` entry. ADP sends the `.count`
-and `.sum` of an exponential point flagged with no recorded value, each with an `extra` entry. The sketch of an
-exponential histogram that only the Agent sends has a `missing` entry that pins its count.
+`test/correctness/cases/otlp-metrics-configured-tags-spacing/config.yaml` records a real gap this way. The Agent and
+ADP send a gauge and a sketch under different tags, so each series is on one side only. Each series has a `missing`
+entry for the baseline and an `extra` entry for the comparison.
 
 ### APM stats in an OTLP trace case
 

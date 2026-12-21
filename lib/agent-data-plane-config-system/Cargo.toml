@@ -9,6 +9,7 @@ repository = { workspace = true }
 agent-data-plane-config = { workspace = true }
 bytesize = { workspace = true }
 datadog-agent-config = { workspace = true }
+go-duration = { workspace = true }
 saluki-common = { workspace = true }
 saluki-config = { workspace = true }
 saluki-error = { workspace = true }
@@ -17,6 +18,7 @@ serde_json = { workspace = true }
 snafu = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync"] }
 tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["registry"] }
 
 [dev-dependencies]
 datadog-agent-config-corpus = { workspace = true }
@@ -27,7 +29,6 @@ futures = { workspace = true }
 prost-types = { workspace = true }
 saluki-config = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
-tracing-subscriber = { workspace = true, features = ["registry"] }
 
 [lints]
 workspace = true

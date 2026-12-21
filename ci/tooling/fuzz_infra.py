@@ -15,7 +15,7 @@ from subprocess import Popen, PIPE
 import requests
 import tomllib
 
-DEFAULT_FUZZING_SLACK_CHANNEL = "fuzzing-ops"
+DEFAULT_FUZZING_SLACK_CHANNEL = "agent-data-plane-ops"
 
 # Lets reuse the token for all requests to avoid issues with rate limiting.
 # The process should be short lived enough that the token should be valid for the duration (it's only the uploading step)
@@ -46,7 +46,7 @@ def upload_fuzz(
     directory,
     git_sha,
     fuzz_test,
-    team="agent-metric-pipelines",
+    team="agent-data-plane",
 ):
     """
     This builds and uploads fuzz targets to the internal fuzzing infrastructure.
@@ -171,8 +171,10 @@ def search_fuzz_tests(directory) -> list[str]:
     return stdout.decode("utf-8").splitlines()
 
 
-def build_fuzz(directory, fuzz_test) -> bool:
+def build_fuzz(directory, fuzz_test, features) -> bool:
     build_cmd = ["cargo", f"+{get_rust_nightly_version()}", "fuzz", "build", fuzz_test]
+    if features:
+        build_cmd += ["--features", ",".join(features)]
     return Popen(build_cmd, cwd=directory).wait() == 0
 
 
@@ -191,6 +193,17 @@ def is_fuzz_crate(cargo_toml_path) -> bool:
     except Exception as e:
         print(f"Warning: Could not parse {cargo_toml_path}: {e}")
         return False
+
+
+def targets_with_required_features(cargo_root) -> dict[str, list[str]]:
+    """Return the fuzz targets of a crate that only build with non-default features, mapped to those features."""
+    with open(os.path.join(cargo_root, "Cargo.toml"), "rb") as f:
+        cargo_config = tomllib.load(f)
+    return {
+        target["name"]: target["required-features"]
+        for target in cargo_config.get("bin", [])
+        if target.get("required-features")
+    }
 
 
 def find_cargo_roots(directory) -> list[str]:
@@ -219,9 +232,12 @@ if __name__ == "__main__":
             print(f"No fuzz tests found in {cargo_root}, skipping...")
             continue
 
+        required_features = targets_with_required_features(cargo_root)
         for fuzz_test in fuzz_tests:
-            print(f"Building fuzz for {cargo_root}/{fuzz_test} ({git_sha})")
-            err = build_fuzz(cargo_root, fuzz_test)
+            # Build each target with the features it requires. Cargo doesn't build a target without them.
+            features = required_features.get(fuzz_test, [])
+            print(f"Building fuzz for {cargo_root}/{fuzz_test} ({git_sha}) with features {features}")
+            err = build_fuzz(cargo_root, fuzz_test, features)
             if not err:
                 print(
                     f"❌ Failed to build fuzz for {cargo_root}/{fuzz_test} ({git_sha}). Skipping uploading."

@@ -201,6 +201,11 @@ trigger deterministically, but not as a default first choice.
 
 ## Allocation tests
 
+Put each allocation test in its own `harness = false` test binary. Run one `libtest-mimic` trial with
+`test_threads = Some(1)`. The libtest harness runs the test on a worker thread and allocates on the main thread while
+`dhat` profiles. With one test thread, `libtest-mimic` runs the test on the main thread. It also lets `cargo nextest`
+list and run the test.
+
 Set `dhat::Alloc` as the test binary's global allocator. Start the profiler with `.testing()` to enable `dhat`
 assertions. A failed `dhat` assertion writes a JSON profile with allocation stacks. A passing test writes no profile.
 

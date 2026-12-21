@@ -3,6 +3,8 @@ use std::time::Duration;
 use saluki_core::data_model::origin::OriginTagCardinality;
 use saluki_error::{generic_error, GenericError};
 
+use crate::common::otlp::infra_attributes::ContainerTagPromotion;
+
 /// How OTLP histograms are reported.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum HistogramMode {
@@ -62,9 +64,15 @@ pub struct OtlpMetricsSettings {
     /// Whether histograms also report count, sum, min, and max aggregations.
     pub send_histogram_aggregations: bool,
 
-    /// Whether scalar resource attributes are added as tags, in addition to the recognized mappings that are always
+    /// Whether every resource attribute is added as a tag, in addition to the recognized mappings that are always
     /// applied.
     pub resource_attributes_as_tags: bool,
+
+    /// Whether custom entity and global tags become tags, in addition to resource attributes.
+    ///
+    /// The translator ignores this setting when `resource_attributes_as_tags` is `true`. Every resource attribute, and so
+    /// each custom tag, then becomes a tag. Promotion would add a second copy with the `datadog.container.tag.` prefix.
+    pub infra_attributes_as_tags: bool,
 
     /// Whether instrumentation scope metadata is added as tags.
     pub instrumentation_scope_metadata_as_tags: bool,
@@ -96,9 +104,11 @@ pub struct OtlpMetricsTranslatorConfig {
     pub initial_cumulative_monotonic_value: InitialCumulativeMonotonicValue,
     pub instrumentation_scope_metadata_as_tags: bool,
     pub instrumentation_library_metadata_as_tags: bool,
-    // Whether scalar resource attributes should be added as raw tags on emitted metrics, in
+    // Whether every resource attribute should be added as a raw tag on emitted metrics, in
     // addition to the recognized mappings that are always applied.
     pub resource_attributes_as_tags: bool,
+    /// How custom entity and global tags written into the resource attributes are promoted into container tags.
+    pub container_tag_promotion: ContainerTagPromotion,
     // Reports whether certain metrics that are only available when using
     // the Datadog Agent should be obtained by remapping from OTEL counterparts (for example,
     // container.* and system.* metrics). This configuration also enables with_otel_prefix.
@@ -126,6 +136,11 @@ impl OtlpMetricsTranslatorConfig {
             instrumentation_scope_metadata_as_tags: settings.instrumentation_scope_metadata_as_tags,
             instrumentation_library_metadata_as_tags: false,
             resource_attributes_as_tags: settings.resource_attributes_as_tags,
+            container_tag_promotion: if settings.infra_attributes_as_tags && !settings.resource_attributes_as_tags {
+                ContainerTagPromotion::Duplicate
+            } else {
+                ContainerTagPromotion::Off
+            },
             with_remapping: false,
             with_otel_prefix: false,
             quantiles: matches!(settings.summary_mode, SummaryMode::Gauges),
@@ -146,6 +161,7 @@ impl OtlpMetricsTranslatorConfig {
             instrumentation_scope_metadata_as_tags: true,
             instrumentation_library_metadata_as_tags: false,
             resource_attributes_as_tags: false,
+            container_tag_promotion: ContainerTagPromotion::Off,
             with_remapping: false,
             with_otel_prefix: false,
             quantiles: false,

@@ -23,6 +23,7 @@ smallvec = { workspace = true, features = ["union"] }
 [dev-dependencies]
 criterion = { workspace = true }
 dhat = { workspace = true }
+libtest-mimic = { workspace = true }
 ndarray = { workspace = true }
 ndarray-stats = { workspace = true }
 noisy_float = { workspace = true }
@@ -32,6 +33,24 @@ proptest = { workspace = true }
 rand = { workspace = true, features = ["thread_rng"] }
 rand_distr = { workspace = true }
 serde_json = { workspace = true }
+
+# The libtest harness runs each test on a worker thread and allocates on the main thread while dhat profiles.
+# `libtest-mimic` runs each allocation test on the main thread instead.
+[[test]]
+name = "one_thousand_batched_points_ddsketch"
+harness = false
+
+[[test]]
+name = "one_thousand_single_points_ddsketch"
+harness = false
+
+[[test]]
+name = "ten_batched_points_ddsketch"
+harness = false
+
+[[test]]
+name = "ten_single_points_ddsketch"
+harness = false
 
 [[bench]]
 name = "agent_insert"

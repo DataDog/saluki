@@ -97,8 +97,9 @@ check-release-agent-version:
       if [[ -n "${IMG_NEW_TAGS:-}" ]]; then args+=(--new-tags "${IMG_NEW_TAGS}"); fi
       dd-pkg "${args[@]}"
 
+# The manual publish job signs the source image. A separate job pushes the signed digest with dd-pkg.
 .publish-image-linux-definition:
-  extends: .docker_publish_job_definition
+  extends: .sign-adp-image-definition
   stage: release
   rules:
     - if: !reference [.on_mq_branch, rules, if]
@@ -107,11 +108,23 @@ check-release-agent-version:
       when: manual
     - when: manual
       allow_failure: true
+
+.push-image-linux-definition:
+  extends: .docker_publish_job_definition
+  stage: release
+  rules:
+    - if: !reference [.on_mq_branch, rules, if]
+      when: never
+    - if: !reference [.on_official_release, rules, if]
+      when: on_success
+    - when: on_success
+      allow_failure: true
+  before_script:
+    # Development publishes allow failure. Refuse to push if signing failed and produced no report.
+    - export IMG_SOURCES="${SIGNED_IMAGE:?The signing job must provide a signed image digest}"
   variables:
     IMG_REGISTRIES: public
-    IMG_SOURCES: ${SOURCE_IMAGE}
     IMG_DESTINATIONS: ${TARGET_IMAGE}
-    IMG_SIGNING: "false"
 
 .push-release-tarball-linux-definition:
   stage: release
@@ -143,13 +156,25 @@ check-release-agent-version:
 publish-standalone-adp-image-linux:
   extends: [.publish-image-linux-definition, .release-gating-linux]
   variables:
-    SOURCE_IMAGE: ${ADP_FULL_IMAGE_TAG}
-    TARGET_IMAGE: ${ADP_PUBLIC_IMAGE_TAG}
+    IMAGE_TAG: ${ADP_FULL_IMAGE_TAG}
 
 publish-standalone-adp-image-linux-fips:
   extends: [.publish-image-linux-definition, .release-gating-linux]
   variables:
-    SOURCE_IMAGE: ${ADP_FULL_IMAGE_TAG_FIPS}
+    IMAGE_TAG: ${ADP_FULL_IMAGE_TAG_FIPS}
+
+push-standalone-adp-image-linux:
+  extends: .push-image-linux-definition
+  needs:
+    - publish-standalone-adp-image-linux
+  variables:
+    TARGET_IMAGE: ${ADP_PUBLIC_IMAGE_TAG}
+
+push-standalone-adp-image-linux-fips:
+  extends: .push-image-linux-definition
+  needs:
+    - publish-standalone-adp-image-linux-fips
+  variables:
     TARGET_IMAGE: ${ADP_PUBLIC_IMAGE_TAG_FIPS}
 
 push-release-tarball-linux-amd64:

@@ -1,0 +1,12 @@
+fixes:
+  - |
+    Answer OTLP HTTP export requests for metrics, logs, and traces as the OpenTelemetry Collector does. A success now
+    has an empty export response in protobuf, with ``Content-Type: application/x-protobuf``, instead of the plain text
+    ``OK``. A failure now has a ``google.rpc.Status`` message in protobuf, instead of plain text.
+  - |
+    Answer an OTLP HTTP request with status ``503`` instead of ``500`` when Agent Data Plane is shutting down and
+    can't take the request, so that the client retries it.
+  - |
+    Start the error message for an OTLP trace or span ID of the wrong length with ``invalid TraceID length`` or
+    ``invalid SpanID length``, the text of the OpenTelemetry Collector. This applies to OTLP HTTP and gRPC traces
+    requests.

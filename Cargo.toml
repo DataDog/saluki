@@ -1,4 +1,7 @@
 [workspace]
+# `lib/prost` is a copy of a published crate, with a patch of our own on top, built through `[patch.crates-io]`. It
+# stays out of the workspace so that our lints and formatting leave its code as upstream wrote it.
+exclude = ["lib/prost"]
 members = [
   "bin/agent-data-plane",
   "bin/correctness/airlock",
@@ -24,6 +27,7 @@ members = [
   "lib/datadog-agent/tag-normalization",
   "lib/ddsketch",
   "lib/go-duration",
+  "lib/go-regex",
   "lib/ottl",
   "lib/process-memory",
   "lib/prometheus-exposition",
@@ -74,6 +78,7 @@ datadog-protos = { path = "lib/protos/datadog" }
 containerd-protos = { path = "lib/protos/containerd" }
 ddsketch = { path = "lib/ddsketch" }
 go-duration = { path = "lib/go-duration" }
+go-regex = { path = "lib/go-regex" }
 process-memory = { path = "lib/process-memory" }
 prometheus-exposition = { path = "lib/prometheus-exposition" }
 saluki-api = { path = "lib/saluki-api" }
@@ -129,10 +134,14 @@ tokio = { version = "1.52.2", default-features = false }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 async-compression = { version = "0.4.42", default-features = false, features = [
   "gzip",
+  "lz4",
   "zlib",
   "zstd",
 ] }
 zstd = { version = "0.14.3", default-features = false }
+lz4 = { version = "1.28", default-features = false }
+snap = { version = "1.1", default-features = false }
+bzip2 = { version = "0.6.1", default-features = false }
 bitmask-enum = { version = "2.2", default-features = false }
 figment = { version = "0.10", default-features = false }
 foldhash = { version = "0.2", default-features = false, features = ["std"] }
@@ -166,13 +175,15 @@ proc-macro2 = { version = "1", default-features = false, features = ["proc-macro
 quote = { version = "1", default-features = false, features = ["proc-macro"] }
 derive-where = { version = "1.6", default-features = false }
 proptest = { version = "1.11", default-features = false, features = ["std"] }
-prost = { version = "0.14", default-features = false }
+# Pinned to the release that `lib/prost` holds, so that `cargo update` can't pick a newer one over the copy.
+prost = { version = "=0.14.6", default-features = false }
 crossterm = { version = "0.29", default-features = false }
 rand = { version = "0.10", default-features = false }
 rand_distr = { version = "0.6", default-features = false }
 k8s-openapi = { version = "0.29", default-features = false, features = ["v1_33"] }
 kube = { version = "5.0", default-features = false }
-regex = { version = "1.12", default-features = false }
+regex = { version = "1.13.2", default-features = false }
+regex-syntax = { version = "0.8.12", default-features = false }
 rustls = { version = "0.23", default-features = false, features = [
   "logging",
   "std",
@@ -220,6 +231,7 @@ anyhow = { version = "1", default-features = false }
 bytesize = { version = "2", default-features = false, features = ["serde"] }
 criterion = { version = "0.8", features = ["html_reports"] }
 dhat = { version = "0.3", default-features = false }
+libtest-mimic = { version = "0.8", default-features = false }
 average = { version = "0.17", default-features = false }
 loom = { version = "0.7", default-features = false }
 trybuild = { version = "1", default-features = false }
@@ -242,7 +254,7 @@ tower-http = { version = "0.7", default-features = false }
 bollard = { version = "0.21", default-features = false }
 home = { version = "0.5", default-features = false }
 reqwest = { version = "0.13", default-features = false }
-lading-payload = { git = "https://github.com/DataDog/lading", rev = "7b3d3f78ec60ccab474565fc3fd8aa027d50d5c0" }
+lading-payload = { git = "https://github.com/DataDog/lading", rev = "769bdf9e32d62b6c51390a1bc47a687e1f0ef5ec" }
 # `comments` is enabled explicitly (and turned off at runtime with `emit_comments: false`) because kube-client enables
 # it through feature unification in workspace builds; doing so keeps our YAML parsing identical in every build.
 serde-saphyr = { version = "2.0", default-features = false, features = ["comments","deserialize", "serialize"] }
@@ -290,6 +302,7 @@ treediff = { version = "5", default-features = false }
 argh = { version = "0.1", default-features = false }
 rmp = { version = "0.8", default-features = false, features = ["std"] }
 rmp-serde = { version = "1.3", default-features = false }
+rmpv = { version = "1.3", default-features = false }
 serde_bytes = { version = "0.11.19", default-features = false }
 num-traits = { version = "0.2", default-features = false }
 chumsky = { version = "0.14.2", default-features = false }
@@ -333,3 +346,5 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(system_allocator)'] }
 # byteorder's `read_f64_into` asserts `align_of::<u64>() <= align_of::<f64>()`, which does not hold on AIX, breaking
 # the build: https://github.com/BurntSushi/byteorder/issues/221. We replace it with the subset our dependencies use.
 byteorder = { path = "lib/byteorder" }
+# prost has no option to decode a string field that holds invalid UTF-8, so we build a copy that we can patch.
+prost = { path = "lib/prost" }

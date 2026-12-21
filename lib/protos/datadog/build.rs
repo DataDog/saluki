@@ -127,7 +127,10 @@ fn stage_trace_protos() -> PathBuf {
 fn get_field_serde_annotation(field: &FieldDescriptor, serde_custom_fn_suffix: Option<&str>) -> String {
     // Adjust the case of the field name to match what will be coming from the Go/MessagePack versions of these
     // payloads.
-    let field_name = field_name_to_go_case(field.name());
+    let field_name = match msgpack_key_override(field) {
+        Some(key) => key.to_string(),
+        None => field_name_to_go_case(field.name()),
+    };
 
     match serde_custom_fn_suffix {
         Some(suffix) => format!(
@@ -135,6 +138,15 @@ fn get_field_serde_annotation(field: &FieldDescriptor, serde_custom_fn_suffix: O
             field_name, suffix, suffix
         ),
         None => format!("#[serde(rename = \"{}\", default)]", field_name),
+    }
+}
+
+/// Returns the MessagePack key of a field that the stats protocol names differently from its field name.
+fn msgpack_key_override(field: &FieldDescriptor) -> Option<&'static str> {
+    match field.full_name().as_str() {
+        // The stats protocol names this field `srv_src`.
+        "datadog.trace.ClientGroupedStats.service_source" => Some("srv_src"),
+        _ => None,
     }
 }
 

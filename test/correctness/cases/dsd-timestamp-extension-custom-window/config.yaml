@@ -34,11 +34,42 @@ participants:
     files:
       millstone.yaml: {from: millstone.yaml, template: true}
     connect: {comparison_target: adp.dogstatsd_uds, baseline_target: agent.dogstatsd_uds}
+  probe:
+    type: millstone
+    files:
+      millstone.yaml: {from: ../dsd-timestamp-extension/millstone-probe.yaml, template: true}
+    connect: {comparison_target: adp.dogstatsd_uds, baseline_target: agent.dogstatsd_uds}
 procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
+  - {step: log_contains, on: probe, process: comparison, pattern: Millstone finished sending, timeout: 1m}
+  - {step: log_contains, on: probe, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   # Each intake holds the flush that follows its side's last aggregation bucket.
   - parallel:
       - {step: intake_settled, on: intake-adp, telemetry: dogstatsd, sender: adp, timeout: 2m}
       - {step: intake_settled, on: intake-agent, telemetry: dogstatsd, sender: agent, timeout: 2m}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    metrics:
+      # Each of the load's 3000 contexts gives at least one series: the corpus holds more than 600,000 messages, and
+      # the seed fixes it. The probe adds two series. The count shows only that the load arrived.
+      min_series: 3002
+      # Each probe series holds exactly these points. The points keep their `|T` timestamps, which are not on a
+      # 10-second boundary. The count of 20 arrives as one rate of 2 per second over the Agent's fixed 10 seconds, not
+      # reinflated by its sample rate. Both gauge samples arrive as points: an aggregator keeps one gauge point at a
+      # timestamp. A side that drops, shifts or rounds a timestamp, changes a value or an interval, adds a point, or
+      # aggregates the gauge fails.
+      # A count that ADP aggregates over its 60-second window has an interval of 60 and a rate of 40 / 60, not 2.
+      series:
+        - name: timestamp.probe.count
+          metric_type: rate
+          points: [{timestamp: 1656582003, value: 2.0, interval: 10}]
+        - name: timestamp.probe.gauge
+          metric_type: gauge
+          points: [{timestamp: 1656582017, value: 3.0}, {timestamp: 1656582017, value: 7.0}]
+      # This case does not check that each side drops the probe's timestamped distribution. ADP drops it before the
+      # aggregator, so the window does not change the drop, and dsd-timestamp-extension checks it. Here, a distribution
+      # that ADP aggregates by mistake reaches its intake only when the 60-second window closes, after the intakes
+      # settle.

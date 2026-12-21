@@ -1,6 +1,7 @@
 //! Translation of OTLP cumulative monotonic sum data points into deltas or rates.
 
 use std::sync::LazyLock;
+use std::time::Instant;
 
 use otlp_protos::opentelemetry::proto::metrics::v1::{DataPointFlags, NumberDataPoint as OtlpNumberDataPoint};
 use saluki_common::collections::FastHashSet;
@@ -27,7 +28,6 @@ static RATE_AS_GAUGE_METRICS: LazyLock<FastHashSet<&'static str>> = LazyLock::ne
     m.insert("kafka.request.fetch.failed.rate");
     m.insert("kafka.replication.unclean_leader_elections.rate");
     m.insert("kafka.log.flush_rate.rate");
-    m.insert("raymond.test.cumulative.as.gauge");
     m
 });
 
@@ -59,9 +59,13 @@ impl OtlpMetricsTranslator {
             }
 
             if RATE_AS_GAUGE_METRICS.contains(point_dims.name.as_str()) {
-                let (rate, is_first_point, should_drop_point) =
-                    self.prev_pts
-                        .monotonic_rate(&point_dims, dp.start_time_unix_nano, dp.time_unix_nano, value);
+                let (rate, is_first_point, should_drop_point) = self.prev_pts.monotonic_rate(
+                    &point_dims,
+                    dp.start_time_unix_nano,
+                    dp.time_unix_nano,
+                    value,
+                    Instant::now(),
+                );
 
                 if should_drop_point {
                     // debug!(
@@ -72,22 +76,19 @@ impl OtlpMetricsTranslator {
                 }
 
                 if !is_first_point {
-                    self.record_metric_event(
-                        &point_dims,
-                        rate,
-                        dp.time_unix_nano,
-                        DataType::Gauge,
-                        &mut events,
-                        context,
-                    );
+                    self.record_metric_event(&point_dims, rate, dp.time_unix_nano, DataType::Gauge, &mut events);
                 }
                 continue;
             }
 
             // Default behavior: calculate delta and consume as a Counter.
-            let (delta, is_first_point, should_drop_point) =
-                self.prev_pts
-                    .monotonic_diff(&point_dims, dp.start_time_unix_nano, dp.time_unix_nano, value);
+            let (delta, is_first_point, should_drop_point) = self.prev_pts.monotonic_diff(
+                &point_dims,
+                dp.start_time_unix_nano,
+                dp.time_unix_nano,
+                value,
+                Instant::now(),
+            );
 
             if should_drop_point {
                 // debug!(
@@ -98,24 +99,10 @@ impl OtlpMetricsTranslator {
             }
 
             if !is_first_point {
-                self.record_metric_event(
-                    &point_dims,
-                    delta,
-                    dp.time_unix_nano,
-                    DataType::Count,
-                    &mut events,
-                    context,
-                );
+                self.record_metric_event(&point_dims, delta, dp.time_unix_nano, DataType::Count, &mut events);
             } else if i == 0 && self.should_consume_initial_value(dp.start_time_unix_nano, dp.time_unix_nano) {
                 // We only compute the first point in the timeseries if it is the first value in the datapoint slice.
-                self.record_metric_event(
-                    &point_dims,
-                    value,
-                    dp.time_unix_nano,
-                    DataType::Count,
-                    &mut events,
-                    context,
-                );
+                self.record_metric_event(&point_dims, value, dp.time_unix_nano, DataType::Count, &mut events);
             }
         }
         events
@@ -124,12 +111,15 @@ impl OtlpMetricsTranslator {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use otlp_protos::opentelemetry::proto::common::v1::KeyValue as OtlpKeyValue;
     use otlp_protos::opentelemetry::proto::metrics::v1::number_data_point::Value as OtlpNumberDataPointValue;
     use saluki_core::data_model::event::metric::MetricValues;
 
-    use super::super::tests::{nanos_from_seconds, scalar_value};
+    use super::super::tests::{nanos_from_seconds, scalar_value, string_attribute};
     use super::*;
+    use crate::sources::otlp::metrics::cache::PointsCache;
     use crate::sources::otlp::Metrics;
 
     /// Drives `map_number_monotonic_metrics` for a metric named `name`, hiding the repeated
@@ -964,7 +954,7 @@ mod tests {
         };
         translator
             .prev_pts
-            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0);
+            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0, Instant::now());
 
         let slice = vec![
             OtlpNumberDataPoint {
@@ -1013,7 +1003,7 @@ mod tests {
         };
         translator
             .prev_pts
-            .monotonic_rate(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0);
+            .monotonic_rate(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0, Instant::now());
 
         let slice = vec![
             OtlpNumberDataPoint {
@@ -1115,7 +1105,7 @@ mod tests {
         // Pre-populate the cache with a previous point.
         translator
             .prev_pts
-            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(1), 1.0);
+            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(1), 1.0, Instant::now());
 
         let slice = build_test_cumulative_monotonic_int_points(&translator, &[10, 15, 20], false);
         let start_ts_s = slice[0].start_time_unix_nano / 1_000_000_000;
@@ -1159,7 +1149,7 @@ mod tests {
         // Pre-populate the cache with a previous point.
         translator
             .prev_pts
-            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(1), 1.0);
+            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(1), 1.0, Instant::now());
 
         let slice = build_test_cumulative_monotonic_int_points(&translator, &[10, 15, 20], false);
         let start_ts_s = slice[0].start_time_unix_nano / 1_000_000_000;
@@ -1258,7 +1248,7 @@ mod tests {
         };
         translator
             .prev_pts
-            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0);
+            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0, Instant::now());
 
         let slice = vec![
             OtlpNumberDataPoint {
@@ -1303,7 +1293,7 @@ mod tests {
         };
         translator
             .prev_pts
-            .monotonic_rate(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0);
+            .monotonic_rate(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0, Instant::now());
 
         let slice = vec![
             OtlpNumberDataPoint {
@@ -1345,7 +1335,7 @@ mod tests {
         };
         translator
             .prev_pts
-            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0);
+            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(2), 10.0, Instant::now());
 
         let slice = vec![
             OtlpNumberDataPoint {
@@ -1387,7 +1377,7 @@ mod tests {
         };
         translator
             .prev_pts
-            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(3), 10.0);
+            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(3), 10.0, Instant::now());
 
         let slice = vec![
             OtlpNumberDataPoint {
@@ -1469,7 +1459,7 @@ mod tests {
         let start_ts = translator.process_start_time_ns + 1;
         translator
             .prev_pts
-            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(1), 1.0);
+            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(1), 1.0, Instant::now());
         let slice = build_test_cumulative_monotonic_double_points(&translator, &[10.0, 15.0, 20.0], false);
         let start_ts_s = slice[0].start_time_unix_nano / 1_000_000_000;
         let events = run_monotonic(&mut translator, "metric.example", slice, &metrics);
@@ -1494,7 +1484,7 @@ mod tests {
         let start_ts = translator.process_start_time_ns + 1;
         translator
             .prev_pts
-            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(1), 1.0);
+            .monotonic_diff(&dims, start_ts, start_ts + nanos_from_seconds(1), 1.0, Instant::now());
         let slice = build_test_cumulative_monotonic_double_points(&translator, &[10.0, 15.0, 20.0], false);
         let start_ts_s = slice[0].start_time_unix_nano / 1_000_000_000;
         let events = run_monotonic(&mut translator, "kafka.net.bytes_out.rate", slice, &metrics);
@@ -1540,5 +1530,82 @@ mod tests {
         assert_eq!(differences.len(), 2, "{differences:?}");
         assert_eq!(differences[0], f64::INFINITY);
         assert!((differences[1] - 5e307).abs() < 1e293, "{}", differences[1]);
+    }
+
+    fn monotonic_int_point(
+        value: i64, start_time_unix_nano: u64, time_unix_nano: u64, attributes: Vec<OtlpKeyValue>,
+    ) -> OtlpNumberDataPoint {
+        OtlpNumberDataPoint {
+            value: Some(OtlpNumberDataPointValue::AsInt(value)),
+            start_time_unix_nano,
+            time_unix_nano,
+            attributes,
+            ..Default::default()
+        }
+    }
+
+    // The translator forgets a series `delta_ttl` after its last point, so the next point is a first value. This
+    // matches the Agent (#3565):
+    // https://github.com/DataDog/datadog-agent/blob/256236cec94fa81bcb902de3e559f3c33b094db8/pkg/opentelemetry-mapping-go/otlp/metrics/ttlcache.go#L90-L113
+    #[test]
+    fn cumulative_monotonic_series_restarts_after_delta_ttl() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        translator.prev_pts = PointsCache::for_tests_with_ttl(Duration::from_millis(50));
+        let start_ts = translator.process_start_time_ns + 1;
+
+        let first = vec![monotonic_int_point(
+            10,
+            start_ts,
+            start_ts + nanos_from_seconds(1),
+            vec![],
+        )];
+        let events = run_monotonic(&mut translator, "metric.example", first, &metrics);
+        let values: Vec<f64> = events
+            .iter()
+            .map(|e| scalar_value(e.try_as_metric().unwrap()))
+            .collect();
+        assert_eq!(values, vec![10.0], "the first point is reported as a first value");
+
+        // The test needs real time to pass, because the cache reads the clock itself.
+        std::thread::sleep(Duration::from_millis(100));
+
+        let next = vec![monotonic_int_point(
+            15,
+            start_ts,
+            start_ts + nanos_from_seconds(2),
+            vec![],
+        )];
+        let events = run_monotonic(&mut translator, "metric.example", next, &metrics);
+        let values: Vec<f64> = events
+            .iter()
+            .map(|e| scalar_value(e.try_as_metric().unwrap()))
+            .collect();
+        assert_eq!(values, vec![15.0], "the expired series restarts with a first value");
+    }
+
+    // Each metric has a `name` attribute that holds the name of the other metric. The Agent mixes the metric name into
+    // the tags of its series key, so the two metrics share one series there. The translator keeps them apart
+    // (#3564).
+    #[test]
+    fn cumulative_monotonic_series_with_swapped_name_tags_stay_apart() {
+        let metrics = Metrics::for_tests();
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        // The series started before the translator, so the translator does not report first values.
+        let start_ts = nanos_from_seconds(1);
+        let mut send = |name: &str, other: &str, value: i64, seconds: u64| {
+            let attributes = vec![string_attribute("name", other)];
+            let point = monotonic_int_point(value, start_ts, start_ts + nanos_from_seconds(seconds), attributes);
+            let events = run_monotonic(&mut translator, name, vec![point], &metrics);
+            events
+                .iter()
+                .map(|e| scalar_value(e.try_as_metric().unwrap()))
+                .collect::<Vec<f64>>()
+        };
+
+        assert!(send("swap.x", "swap.y", 10, 1).is_empty());
+        assert!(send("swap.y", "swap.x", 100, 2).is_empty());
+        assert_eq!(send("swap.x", "swap.y", 15, 3), vec![5.0]);
+        assert_eq!(send("swap.y", "swap.x", 130, 4), vec![30.0]);
     }
 }
