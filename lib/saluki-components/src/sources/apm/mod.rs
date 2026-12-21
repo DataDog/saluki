@@ -785,10 +785,10 @@ mod tests {
     use stringtheory::MetaString;
     #[cfg(unix)]
     use tempfile::tempdir;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::TcpStream;
+    use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
     #[cfg(unix)]
     use tokio::net::UnixStream;
+    use tokio::net::{TcpListener, TcpStream};
     use tower::service_fn;
     use tower::ServiceExt;
 
@@ -856,6 +856,90 @@ mod tests {
             metrics: Metrics::new("dd_traces_in", "sources"),
         });
         (router, traces_rx)
+    }
+
+    /// Reads one HTTP/1.1 response with a `Content-Length` from `stream`, and returns its status code.
+    async fn read_status<R>(stream: &mut R) -> std::io::Result<u16>
+    where
+        R: AsyncBufRead + Unpin,
+    {
+        let closed = || std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+        let mut status_line = String::new();
+        if stream.read_line(&mut status_line).await? == 0 {
+            return Err(closed());
+        }
+        let status = status_line
+            .split(' ')
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .ok_or_else(|| std::io::Error::other(format!("not a status line: {status_line:?}")))?;
+        let mut body_len = 0;
+        loop {
+            let mut line = String::new();
+            if stream.read_line(&mut line).await? == 0 {
+                return Err(closed());
+            }
+            let line = line.trim_end();
+            if line.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    body_len = value.trim().parse().map_err(std::io::Error::other)?;
+                }
+            }
+        }
+        stream.read_exact(&mut vec![0; body_len]).await?;
+        Ok(status)
+    }
+
+    /// A client that sends its whole request before it reads the answer gets a 413 for a body over the limit, and the
+    /// connection stays open for its next request.
+    ///
+    /// Without the drain, hyper finds the body unread after the 413, and closes the connection. That resets the
+    /// connection, and the client can get `EPIPE` instead of the 413, as in `apm-trace-intake-responses`.
+    #[tokio::test]
+    async fn a_connection_stays_open_after_a_payload_too_large() {
+        let (router, _traces) = native_intake_router(test_info());
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("should bind an ephemeral port");
+        let address = listener.local_addr().expect("listener should have a local address");
+        tokio::spawn(async move { axum::serve(listener, router).await });
+
+        // 8 KiB in 1 KiB chunks: over the intake's limit of 1 KiB, and within the drain budget.
+        let mut too_large = b"POST /v0.4/traces HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/msgpack\r\n\
+            Transfer-Encoding: chunked\r\n\r\n"
+            .to_vec();
+        for _ in 0..8 {
+            too_large.extend_from_slice(b"400\r\n");
+            too_large.extend_from_slice(&[0x90; 1024]);
+            too_large.extend_from_slice(b"\r\n");
+        }
+        too_large.extend_from_slice(b"0\r\n\r\n");
+        let accepted = b"POST /v0.4/traces HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/msgpack\r\n\
+            Content-Length: 1\r\n\r\n\x90";
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut stream = BufReader::new(TcpStream::connect(address).await.expect("should connect"));
+            stream
+                .write_all(&too_large)
+                .await
+                .expect("should send the whole request");
+            let status = read_status(&mut stream).await.expect("should read the 413");
+            assert_eq!(status, 413);
+
+            stream
+                .write_all(accepted)
+                .await
+                .expect("should send a second request on the connection");
+            let status = read_status(&mut stream)
+                .await
+                .expect("the connection should stay open after the 413");
+            assert_eq!(status, 200);
+        })
+        .await
+        .expect("the server should answer both requests in time");
     }
 
     #[tokio::test]
