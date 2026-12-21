@@ -788,7 +788,6 @@ impl<'a> SpanV1<'a> {
         }
         let span_id = convert_span_id(&self.otel_span.span_id);
         let parent_id = convert_span_id(&self.otel_span.parent_span_id);
-        let parent_id = if parent_id == span_id { 0 } else { parent_id };
         let start = self.otel_span.start_time_unix_nano;
         let duration = validate_and_fix_duration(start, self.otel_span.end_time_unix_nano.wrapping_sub(start));
         let start = validate_and_fix_start_time(start, duration);
@@ -982,13 +981,7 @@ pub fn otel_to_dd_span_minimal(
     let mut dd_span = DdSpan::default();
 
     let span_id = convert_span_id(&otel_span.span_id);
-    let mut parent_id = convert_span_id(&otel_span.parent_span_id);
-
-    // Mirrors `normalizeV1` (`pkg/trace/agent/normalizer.go`): a span that is its own parent is
-    // treated as a root span.
-    if parent_id == span_id {
-        parent_id = 0;
-    }
+    let parent_id = convert_span_id(&otel_span.parent_span_id);
 
     // Mirrors `validateAndFixDurationV1` and `validateAndFixStartTimeV1`, in that order: the duration
     // is fixed first using the original start, then the start is fixed using the corrected duration.
@@ -5183,11 +5176,11 @@ mod tests {
         assert_eq!(dd_span.duration(), duration, "a valid duration must survive");
     }
 
-    /// A parent ID equal to the span ID is cleared to zero, mirroring `normalizeV1`
-    /// (`pkg/trace/agent/normalizer.go`). https://github.com/DataDog/saluki/issues/2382
+    /// Both receive paths copy a parent ID equal to the span ID, as `OtelSpanToDDSpan` and `convertSpan` do in the
+    /// Agent. The translator applies the `normalize` rule (`pkg/trace/agent/normalizer.go`) to the parent ID later.
+    /// Regression test for https://github.com/DataDog/saluki/issues/3414.
     #[test]
-    fn otel_to_dd_span_clears_self_referencing_parent_id() {
-        let (interner, mut sb) = extraction_env();
+    fn otel_to_dd_span_keeps_self_referencing_parent_id() {
         let span = OtlpSpan {
             name: "span-name".to_string(),
             span_id: [1u8; 8].to_vec(),
@@ -5195,22 +5188,16 @@ mod tests {
             ..Default::default()
         };
         let resource = Resource::default();
-        let dd_span = otel_span_to_dd_span(
-            &span,
-            &resource,
-            None,
-            &conversion(),
-            &EMBEDDED_REGISTRY,
-            &interner,
-            &mut sb,
-            None,
-        );
-
-        assert_eq!(dd_span.parent_id(), 0);
-        assert_eq!(dd_span.span_id(), u64::from_be_bytes([1u8; 8]));
+        for (path, dd_span) in [
+            ("v1", convert_v1(&span, &resource, None, &conversion())),
+            ("v2", convert_v2(&span, &resource, None, &conversion())),
+        ] {
+            assert_eq!(dd_span.parent_id(), u64::from_be_bytes([1u8; 8]), "{path}");
+            assert_eq!(dd_span.span_id(), u64::from_be_bytes([1u8; 8]), "{path}");
+        }
     }
 
-    /// A distinct parent ID survives the self-referencing check.
+    /// The conversion copies a parent ID that differs from the span ID.
     #[test]
     fn otel_to_dd_span_keeps_distinct_parent_id() {
         let (interner, mut sb) = extraction_env();
