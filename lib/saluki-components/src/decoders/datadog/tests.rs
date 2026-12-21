@@ -821,10 +821,14 @@ fn process_tags_resolve_payload_then_first_span_then_header() {
     assert_eq!(resolve_process_tags(&empty, Some(&span), Some("from-header")), "");
 }
 
-/// Writes a one-entry attributes map whose key and string value are both literals.
-fn write_string_attribute(buf: &mut Vec<u8>, key: &str, value: &str) {
+/// Writes a one-entry attributes map whose string value is a literal. Its key is the literal `key`, or with `None` a
+/// reference to the first string of the table.
+fn write_string_attribute(buf: &mut Vec<u8>, key: Option<&str>, value: &str) {
     encode::write_array_len(buf, 3).unwrap();
-    encode::write_str(buf, key).unwrap();
+    match key {
+        Some(key) => encode::write_str(buf, key).unwrap(),
+        None => encode::write_uint(buf, 1).map(|_| ()).unwrap(),
+    }
     encode::write_uint(buf, 1).unwrap(); // AnyValue string
     encode::write_str(buf, value).unwrap();
 }
@@ -835,21 +839,21 @@ fn decoded_payload_attributes_stay_apart_from_chunk_attributes() {
     // Tracer payload: attributes (field 10), then one chunk (field 11).
     encode::write_map_len(&mut buf, 2).unwrap();
     encode::write_uint(&mut buf, 10).unwrap();
-    write_string_attribute(&mut buf, "_dd.tags.process", "from-payload");
+    write_string_attribute(&mut buf, Some("_dd.tags.process"), "from-payload");
     encode::write_uint(&mut buf, 11).unwrap();
     encode::write_array_len(&mut buf, 1).unwrap();
     // Trace chunk: attributes (field 3), then one span (field 4).
     encode::write_map_len(&mut buf, 2).unwrap();
     encode::write_uint(&mut buf, 3).unwrap();
-    write_string_attribute(&mut buf, "_dd.tags.process", "from-chunk");
+    write_string_attribute(&mut buf, None, "from-chunk");
     encode::write_uint(&mut buf, 4).unwrap();
     encode::write_array_len(&mut buf, 1).unwrap();
     // Span: service (field 1), then attributes (field 9).
     encode::write_map_len(&mut buf, 2).unwrap();
     encode::write_uint(&mut buf, 1).unwrap();
-    encode::write_str(&mut buf, "svc").unwrap();
+    encode::write_str(&mut buf, "checkout-service").unwrap();
     encode::write_uint(&mut buf, 9).unwrap();
-    write_string_attribute(&mut buf, "_dd.tags.process", "from-span");
+    write_string_attribute(&mut buf, None, "from-span");
 
     let decoded = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).expect("payload should decode");
 
@@ -926,7 +930,9 @@ fn references_that_resolve_to_too_many_bytes_are_rejected() {
         strings.get(0).unwrap();
     }
     let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
-    let index = strings.add("x".repeat(read::MIN_RESOLVED_BYTES).as_bytes());
+    let index = strings
+        .add_streaming("x".repeat(read::MIN_RESOLVED_BYTES).as_bytes())
+        .unwrap();
     strings.get(index).unwrap();
     assert!(matches!(
         strings.get(index),
@@ -1131,10 +1137,9 @@ fn attribute_doubles_are_read_as_the_reference_reads_them() {
     assert_eq!(attributes.get("k"), Some(&AttributeValue::Float(2.5)));
 }
 
-#[test]
-fn repeated_literals_take_no_new_index() {
-    // The trace-agent's string table adds a literal it already holds, the empty string included, at its existing index,
-    // so a repeated literal doesn't shift the indexes after it.
+/// Encodes a v1.0 payload of one chunk and one span, whose span map has `num_fields` fields that `fields` writes, after
+/// a span ID and a start time.
+fn span_payload(num_fields: u32, fields: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
     let mut buf = Vec::new();
     encode::write_map_len(&mut buf, 1).unwrap(); // tracer payload
     encode::write_uint(&mut buf, 11).unwrap(); // chunks
@@ -1144,27 +1149,84 @@ fn repeated_literals_take_no_new_index() {
     encode::write_bin(&mut buf, &[1; 16]).unwrap();
     encode::write_uint(&mut buf, 4).unwrap(); // spans
     encode::write_array_len(&mut buf, 1).unwrap();
-    encode::write_map_len(&mut buf, 6).unwrap(); // span
-    encode::write_uint(&mut buf, 1).unwrap(); // service: index 1
-    encode::write_str(&mut buf, "checkout").unwrap();
-    encode::write_uint(&mut buf, 2).unwrap(); // name: the same literal again
-    encode::write_str(&mut buf, "checkout").unwrap();
-    encode::write_uint(&mut buf, 10).unwrap(); // type: the empty literal
-    encode::write_str(&mut buf, "").unwrap();
-    encode::write_uint(&mut buf, 3).unwrap(); // resource: index 2
-    encode::write_str(&mut buf, "GET /cart").unwrap();
-    encode::write_uint(&mut buf, 13).unwrap(); // env: index 2
-    encode::write_uint(&mut buf, 2).unwrap();
+    encode::write_map_len(&mut buf, num_fields + 2).unwrap(); // span
     encode::write_uint(&mut buf, 4).unwrap(); // spanID
     encode::write_u64(&mut buf, 7).unwrap();
+    encode::write_uint(&mut buf, 5).unwrap(); // start
+    encode::write_u64(&mut buf, 1_700_000_000_000_000_000).unwrap();
+    fields(&mut buf);
+    buf
+}
 
-    let decoded = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap();
-    let span = &decoded.traces[0].spans()[0];
-    assert_eq!(
-        (span.service(), span.name(), span.span_type()),
-        ("checkout", "checkout", "")
+/// Asserts that `payload` fails as a duplicate streaming string at `index`, first seen at `first`.
+fn assert_duplicate(payload: &[u8], index: u32, first: u32) {
+    let err = decode_v1_payload(payload, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap_err();
+    assert!(
+        matches!(err, DecodeError::DuplicateStreamingString { index: i, first: f } if i == index && f == first),
+        "{err:?}"
     );
-    assert_eq!(span.env.as_ref(), "GET /cart");
+    assert_eq!(
+        err.to_string(),
+        format!("duplicate streaming string at index {index} (first seen at index {first})")
+    );
+}
+
+#[test]
+fn repeated_literals_are_rejected() {
+    // As in the trace-agent, a literal that the table already holds would shift every later index, so the payload
+    // fails. The empty string is at index 0 from the start.
+    let repeated = span_payload(2, |buf| {
+        encode::write_uint(buf, 1).unwrap(); // service: index 1
+        encode::write_str(buf, "checkout").unwrap();
+        encode::write_uint(buf, 2).unwrap(); // name: the same literal again
+        encode::write_str(buf, "checkout").unwrap();
+    });
+    assert_duplicate(&repeated, 2, 1);
+
+    let empty = span_payload(1, |buf| {
+        encode::write_uint(buf, 10).unwrap(); // type: the empty literal
+        encode::write_str(buf, "").unwrap();
+    });
+    assert_duplicate(&empty, 1, 0);
+
+    // A string sent once and then referenced is accepted.
+    let referenced = span_payload(2, |buf| {
+        encode::write_uint(buf, 1).unwrap(); // service: index 1
+        encode::write_str(buf, "checkout").unwrap();
+        encode::write_uint(buf, 2).unwrap(); // name: index 1
+        encode::write_uint(buf, 1).unwrap();
+    });
+    let decoded = decode_v1_payload(&referenced, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap();
+    let span = &decoded.traces[0].spans()[0];
+    assert_eq!((span.service(), span.name()), ("checkout", "checkout"));
+}
+
+#[test]
+fn repeated_literals_in_unknown_fields_are_rejected() {
+    // Strings in an unknown field are streaming strings too, so the same rule applies to them.
+    let within = span_payload(1, |buf| {
+        encode::write_uint(buf, 99).unwrap(); // unknown field
+        encode::write_array_len(buf, 2).unwrap();
+        encode::write_str(buf, "x").unwrap(); // index 1
+        encode::write_str(buf, "x").unwrap(); // the same literal again
+    });
+    assert_duplicate(&within, 2, 1);
+
+    let after = span_payload(2, |buf| {
+        encode::write_uint(buf, 99).unwrap(); // unknown field
+        encode::write_str(buf, "checkout").unwrap(); // index 1
+        encode::write_uint(buf, 1).unwrap(); // service: the same literal again
+        encode::write_str(buf, "checkout").unwrap();
+    });
+    assert_duplicate(&after, 2, 1);
+
+    let empty = span_payload(1, |buf| {
+        encode::write_uint(buf, 99).unwrap(); // unknown field
+        encode::write_map_len(buf, 1).unwrap();
+        encode::write_str(buf, "").unwrap(); // the empty literal, as a key
+        encode::write_uint(buf, 1).unwrap();
+    });
+    assert_duplicate(&empty, 1, 0);
 }
 
 /// Encodes a v1.0 payload of `table` as its string table, then one chunk of `priority` and one span whose service and
@@ -1199,35 +1261,86 @@ fn table_payload(table: &[&str], priority: i64, service: u32, name: u32) -> Vec<
 }
 
 #[test]
-fn string_table_entries_each_take_an_index() {
-    // As in the trace-agent, a duplicate string table entry takes its own index,
-    // and the empty string none.
-    let decoded = decode_v1_payload(
-        &table_payload(&["a", "", "a", "b"], 1, 3, 2),
-        RESOLVED_BYTES_PER_PAYLOAD_BYTE,
-    )
-    .unwrap();
-    let span = &decoded.traces[0].spans()[0];
-    assert_eq!((span.service(), span.name()), ("b", "a"));
+fn string_table_entries_are_streaming_strings() {
+    // As in the trace-agent, each entry takes the next index. A leading empty string takes none, because index 0
+    // already holds it.
+    for (table, service, name) in [(&["a", "b"][..], 2, 1), (&["", "a", "b"][..], 2, 1)] {
+        let decoded =
+            decode_v1_payload(&table_payload(table, 1, service, name), RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap();
+        let span = &decoded.traces[0].spans()[0];
+        assert_eq!((span.service(), span.name()), ("b", "a"), "{table:?}");
+    }
 
-    // A literal sent after them takes the index of the entry added last.
-    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
-    assert_eq!(strings.add_unchecked(b"a"), 1);
-    assert_eq!(strings.add_unchecked(b"a"), 2);
-    assert_eq!(strings.add_unchecked(b"b"), 3);
-    assert_eq!(strings.add(b"a"), 2);
-    assert_eq!(strings.add(b"c"), 4);
+    // A duplicate entry is rejected, and so is an empty string at any other position.
+    assert_duplicate(&table_payload(&["a", "b", "a"], 1, 1, 1), 3, 1);
+    assert_duplicate(&table_payload(&["a", "", "b"], 1, 1, 1), 2, 0);
+    assert_duplicate(&table_payload(&["", ""], 1, 0, 0), 1, 0);
+
+    // A literal that repeats an entry is rejected too.
+    let mut payload = Vec::new();
+    encode::write_map_len(&mut payload, 2).unwrap(); // tracer payload
+    encode::write_uint(&mut payload, 1).unwrap(); // string table
+    encode::write_array_len(&mut payload, 2).unwrap();
+    encode::write_str(&mut payload, "a").unwrap();
+    encode::write_str(&mut payload, "b").unwrap();
+    encode::write_uint(&mut payload, 7).unwrap(); // env: the literal "a"
+    encode::write_str(&mut payload, "a").unwrap();
+    assert_duplicate(&payload, 3, 1);
 }
 
 #[test]
-fn repaired_literals_are_told_apart_by_their_bytes() {
-    // As the trace-agent's table, which holds the bytes sent: two literals that repair to the same text are distinct.
+fn literals_that_repair_to_the_same_text_are_distinct() {
+    // As in the trace-agent, the table tells literals apart by the bytes sent: two literals that are equal only after
+    // UTF-8 repair each take an index, and both resolve to the repaired text.
     let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
-    assert_eq!(strings.add(b"a\xff"), 1);
-    assert_eq!(strings.add(b"a\xfe"), 2);
-    assert_eq!(strings.add(b"a\xff"), 1);
-    assert_eq!(strings.add("a\u{FFFD}".as_bytes()), 3);
+    assert_eq!(strings.add_streaming(b"a\xff").unwrap(), 1);
+    assert_eq!(strings.add_streaming(b"a\xfe").unwrap(), 2);
+    assert_eq!(strings.get(1).unwrap(), "a\u{FFFD}");
     assert_eq!(strings.get(2).unwrap(), "a\u{FFFD}");
+
+    // A repaired literal whose text a valid literal already sent is distinct as well.
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
+    assert_eq!(strings.add_streaming("b\u{FFFD}".as_bytes()).unwrap(), 1);
+    assert_eq!(strings.add_streaming(b"b\xff").unwrap(), 2);
+    assert_eq!(strings.get(2).unwrap(), "b\u{FFFD}");
+}
+
+#[test]
+fn a_repeated_invalid_literal_is_rejected() {
+    // The same invalid bytes sent again are a duplicate, even though repair hides them.
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
+    assert_eq!(strings.add_streaming(b"a\xff").unwrap(), 1);
+    assert_eq!(strings.add_streaming(b"z").unwrap(), 2);
+    let err = strings.add_streaming(b"a\xff").unwrap_err();
+    assert!(
+        matches!(err, DecodeError::DuplicateStreamingString { index: 3, first: 1 }),
+        "{err:?}"
+    );
+
+    let payload = span_payload(2, |buf| {
+        encode::write_uint(buf, 1).unwrap(); // service: index 1
+        encode::write_str_len(buf, 2).unwrap();
+        buf.extend_from_slice(b"a\xff");
+        encode::write_uint(buf, 2).unwrap(); // name: the same bytes again
+        encode::write_str_len(buf, 2).unwrap();
+        buf.extend_from_slice(b"a\xff");
+    });
+    assert_duplicate(&payload, 2, 1);
+}
+
+#[test]
+fn a_valid_literal_after_its_repaired_copy_is_accepted_once() {
+    // The first valid copy of a text whose first copy was repaired collides with it rather than repeats it, so it
+    // takes an index. A second valid copy repeats the first valid one.
+    let mut strings = StringTable::new(0, RESOLVED_BYTES_PER_PAYLOAD_BYTE);
+    assert_eq!(strings.add_streaming(b"a\xff").unwrap(), 1);
+    assert_eq!(strings.add_streaming("a\u{FFFD}".as_bytes()).unwrap(), 2);
+    assert_eq!(strings.get(2).unwrap(), "a\u{FFFD}");
+    let err = strings.add_streaming("a\u{FFFD}".as_bytes()).unwrap_err();
+    assert!(
+        matches!(err, DecodeError::DuplicateStreamingString { index: 3, first: 2 }),
+        "{err:?}"
+    );
 }
 
 #[test]
