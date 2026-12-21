@@ -98,20 +98,16 @@ procedure:
       spans:
         # SQL, with `keep_sql_alias`, `replace_sql_digits` and `dollar_quoted_func`: the alias stays, the digit of a
         # table name becomes `?`, and the body of a dollar-quoted function is obfuscated as a query. Both sides
-        # send the obfuscated query as the resource. The Agent obfuscates `db.statement` too, and ADP leaves it as
-        # it was sent and adds `sql.query`. With `table_names`, the Agent sends the tables of the query.
-        - {service: probe-feat-sql, name: feat.sql.alias, resource: "SELECT username AS person FROM users WHERE id = ?"}
-        - {side: baseline, service: probe-feat-sql, name: feat.sql.alias, meta: {db.statement: "SELECT username AS person FROM users WHERE id = ?", sql.tables: users}}
-        - {side: comparison, service: probe-feat-sql, name: feat.sql.alias, meta: {sql.query: "SELECT username AS person FROM users WHERE id = ?"}}
-        - {service: probe-feat-sql, name: feat.sql.digits, resource: "SELECT host, status FROM ec?_status WHERE org_id = ?"}
-        - {side: baseline, service: probe-feat-sql, name: feat.sql.digits, meta: {db.statement: "SELECT host, status FROM ec?_status WHERE org_id = ?", sql.tables: "ec?_status"}}
-        - {side: comparison, service: probe-feat-sql, name: feat.sql.digits, meta: {sql.query: "SELECT host, status FROM ec?_status WHERE org_id = ?"}}
-        - {service: probe-feat-sql, name: feat.sql.dollar, resource: "SELECT $func$INSERT INTO table VALUES ( ? )$func$ FROM users"}
-        - {side: baseline, service: probe-feat-sql, name: feat.sql.dollar, meta: {db.statement: "SELECT $func$INSERT INTO table VALUES ( ? )$func$ FROM users", sql.tables: users}}
-        - {side: comparison, service: probe-feat-sql, name: feat.sql.dollar, meta: {sql.query: "SELECT $func$INSERT INTO table VALUES ( ? )$func$ FROM users"}}
-        - {service: probe-feat-sql, name: feat.sql.tables, resource: "select * from users where id = ?"}
-        - {side: baseline, service: probe-feat-sql, name: feat.sql.tables, meta: {db.statement: "select * from users where id = ?", sql.tables: users}}
-        - {side: comparison, service: probe-feat-sql, name: feat.sql.tables, meta: {sql.query: "select * from users where id = ?"}}
+        # send the obfuscated query in the resource and in `db.statement`. With `table_names`, the Agent sends the
+        # tables of the query.
+        - {service: probe-feat-sql, name: feat.sql.alias, resource: "SELECT username AS person FROM users WHERE id = ?", meta: {db.statement: "SELECT username AS person FROM users WHERE id = ?"}}
+        - {side: baseline, service: probe-feat-sql, name: feat.sql.alias, meta: {sql.tables: users}}
+        - {service: probe-feat-sql, name: feat.sql.digits, resource: "SELECT host, status FROM ec?_status WHERE org_id = ?", meta: {db.statement: "SELECT host, status FROM ec?_status WHERE org_id = ?"}}
+        - {side: baseline, service: probe-feat-sql, name: feat.sql.digits, meta: {sql.tables: "ec?_status"}}
+        - {service: probe-feat-sql, name: feat.sql.dollar, resource: "SELECT $func$INSERT INTO table VALUES ( ? )$func$ FROM users", meta: {db.statement: "SELECT $func$INSERT INTO table VALUES ( ? )$func$ FROM users"}}
+        - {side: baseline, service: probe-feat-sql, name: feat.sql.dollar, meta: {sql.tables: users}}
+        - {service: probe-feat-sql, name: feat.sql.tables, resource: "select * from users where id = ?", meta: {db.statement: "select * from users where id = ?"}}
+        - {side: baseline, service: probe-feat-sql, name: feat.sql.tables, meta: {sql.tables: users}}
 
         # URLs, with the query string and the digits of the path removed. The percent-escape of a letter in a path with
         # no digit stays as it is in the Agent, and a control with the letter in place shows what both sides write.
@@ -163,19 +159,6 @@ procedure:
         - {service: probe-feat-rare, name: feat.rare.keep, env: staging}
       # The baseline is the Agent, and the comparison is ADP.
       known_differences:
-        # The SQL query attributes. ADP adds `sql.query`, and leaves `db.statement` as the tracer sent it.
-        - gap: gap/otlp-sql-query-tag
-          issue: 3388
-          paths: [span.meta.sql.query]
-          kinds: [extra]
-          when: {service: [probe-feat-sql]}
-          reason: ADP adds `sql.query` to a span that the tracer sent no `sql.query` for. The Agent does not.
-        - gap: gap/otlp-sql-query-attributes
-          issue: 3388
-          paths: [span.meta.db.statement]
-          kinds: [value]
-          when: {service: [probe-feat-sql]}
-          reason: ADP keeps `db.statement` as the tracer sent it, with its literals. The Agent obfuscates it.
         - gap: gap/otlp-sql-table-names
           issue: 3579
           paths: [span.meta.sql.tables]
