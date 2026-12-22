@@ -144,17 +144,19 @@ impl ConfigurationSystem {
 
     /// Installs a static configuration without an update task.
     ///
-    /// Live views retain their initial values because nothing publishes an update.
+    /// Live views are fixed because nothing publishes an update.
     pub(crate) fn standalone(config: SalukiConfiguration, sources: SourceTree) -> Self {
-        let (_, current) = live::channel(config);
         Self {
-            current,
+            current: LiveSource::fixed(config),
             sources: Arc::new(RwLock::new(Arc::new(sources))),
         }
     }
 
     /// Returns a live view of the given projection of the current configuration. Narrow further with
     /// [`Live::project`].
+    ///
+    /// Without updates from a configuration producer, as in standalone mode, the view is fixed (see
+    /// [`Live::is_fixed`]).
     pub fn live<T>(&self, project: impl for<'a> Fn(&'a SalukiConfiguration) -> &'a T + Send + Sync + 'static) -> Live<T>
     where
         T: Clone + PartialEq + 'static,
@@ -2137,6 +2139,13 @@ mod tests {
 
         let multi_region_failover = system.live(|c| &c.domains.multi_region_failover);
         assert_eq!(&*multi_region_failover, &config.domains.multi_region_failover);
+
+        // Nothing publishes an update, so each view is fixed, also through the handle.
+        assert!(debug_log.is_fixed() && prefix_filter.is_fixed() && multi_region_failover.is_fixed());
+        assert!(system
+            .current_handle()
+            .live(|c| &c.domains.multi_region_failover)
+            .is_fixed());
     }
 
     #[test]

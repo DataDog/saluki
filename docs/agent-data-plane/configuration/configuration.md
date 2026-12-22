@@ -666,7 +666,6 @@ default values.
 | `logs_config.tag_filters`                                       | Include/exclude filters on log tags              |
 | `min_tls_version`                                               | Minimum TLS version for HTTPS connections        |
 | `multi_region_failover.enabled`                                 | Enable multi-region failover mode                |
-| `multi_region_failover.failover_apm`                            | Enable APM forwarding to failover region         |
 | `otlp_config.debug.verbosity`                                   | Verbosity of OTLP debug logging                  |
 | `secret_backend_command`                                        | Path to the Agent secret-fetch executable        |
 | `secret_refresh_on_api_key_failure_interval`                    | Minutes between secret refreshes after a 403     |
@@ -1239,19 +1238,19 @@ configure `multi_region_failover.api_key` and one of `multi_region_failover.site
 incomplete, ADP skips the MRF branches and continues forwarding to the primary endpoints.
 
 ADP does not fall back to the primary `api_key`, `site`, or `dd_url` for MRF traffic.
-`multi_region_failover.enabled` and endpoint selection are resolved at startup. ADP sends
-traces and APM stats to the MRF endpoint only if `multi_region_failover.failover_apm` is
-`true` at startup. `multi_region_failover.failover_metrics`,
+`multi_region_failover.enabled` and endpoint selection are resolved at startup. ADP builds
+an MRF branch only if its API key is set at startup. In connected mode, after that,
+`multi_region_failover.failover_metrics`, `multi_region_failover.failover_apm`,
 `multi_region_failover.metric_allowlist`, and `multi_region_failover.api_key` can refresh
-from live configuration after an MRF branch is enabled. ADP builds an MRF branch only if
-its API key is set at startup.
+from live configuration. In standalone mode, ADP reads these keys only at startup, and
+doesn't build the MRF branch of a signal whose failover setting is `false` at startup.
 
 | Config Key                               | Behavior                                                                    | Default |
 | ---------------------------------------- | --------------------------------------------------------------------------- | ------- |
 | `multi_region_failover.enabled`          | Enables multi-region failover mode.                                         | `false` |
 | `multi_region_failover.failover_metrics` | Enables metrics forwarding to the failover region when MRF is enabled.      | `false` |
 | `multi_region_failover.metric_allowlist` | Exact metric names to forward to MRF. Empty or unset forwards all metrics.  | `[]`    |
-| `multi_region_failover.failover_apm`     | Enables trace and APM stats forwarding to the failover region at startup.   | `false` |
+| `multi_region_failover.failover_apm`     | Enables trace and APM stats forwarding to the failover region.              | `false` |
 | `multi_region_failover.api_key`          | API key for the failover-region endpoints.                                  | unset   |
 | `multi_region_failover.site`             | Datadog site for the failover region. See the URLs below.                   | unset   |
 | `multi_region_failover.dd_url`           | Explicit failover intake URL for all signals. Takes precedence over `site`. | unset   |
@@ -1259,20 +1258,6 @@ its API key is set at startup.
 With only `multi_region_failover.site`, ADP sends metrics to `https://app.mrf.<site>`, and
 traces and APM stats to `https://trace.agent.mrf.<site>`. ADP sends traces and APM stats to
 `multi_region_failover.dd_url` as provided, as the trace-agent does.
-
-### `multi_region_failover.failover_apm`
-
-When `multi_region_failover.enabled` and `multi_region_failover.failover_apm` are both `true`,
-ADP sends traces and APM stats to the primary trace intake and to the failover region. See
-`multi_region_failover.enabled` for the endpoint and API key that the failover region needs.
-
-Support is partial because ADP reads this key only at startup. The trace-agent also follows
-Remote Config failover decisions on a running process. To change the value in ADP, restart ADP.
-
-In connected mode, ADP reads the value that the core Agent has at startup, and that value can
-come from a Remote Config failover. If ADP starts during a Remote Config failover, it keeps
-sending traces and APM stats to the failover region until the next restart, even after Remote
-Config withdraws the failover.
 
 ### `otlp_config.debug.verbosity`
 
@@ -1742,6 +1727,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `metric_tag_filterlist`                                                                    | Per-metric tag allow/deny filter list              |
 | `multi_region_failover.api_key`                                                            | API key for the failover-region endpoint           |
 | `multi_region_failover.dd_url`                                                             | Failover intake URL                                |
+| `multi_region_failover.failover_apm`                                                       | Enable APM forwarding to failover region           |
 | `multi_region_failover.failover_metrics`                                                   | Enable metrics forwarding to failover region       |
 | `multi_region_failover.metric_allowlist`                                                   | Metric name allowlist for MRF forwarding           |
 | `multi_region_failover.site`                                                               | Datadog site for the failover region               |
@@ -2040,11 +2026,14 @@ defaults to `true`, so most configurations only need to enable
 
 When `dogstatsd_logging_enabled` is `true`, ADP connects an extra DogStatsD destination to the
 decoded metric stream. The destination writes one line per metric sample with the metric
-name, tags, count, and last-seen time while `dogstatsd_metrics_stats_enable` is `true`. When
-`dogstatsd_metrics_stats_enable` is `false`, the destination drains decoded metrics and drops
-them. This lets runtime configuration changes start and stop the debug log without rebuilding
-the topology. This feature is for support and troubleshooting. It does not change normal
-metric forwarding, and it does not replace the on-demand `/dogstatsd/stats` API.
+name, tags, count, and last-seen time while `dogstatsd_metrics_stats_enable` is `true`. In
+connected mode, ADP builds the destination even if `dogstatsd_metrics_stats_enable` is
+`false`, and sends metrics to it only while the value is `true`. This lets runtime
+configuration changes start and stop the debug log without rebuilding the topology. In
+standalone mode, ADP reads `dogstatsd_metrics_stats_enable` only at startup, and builds the
+destination only if the value is `true`. This feature is for support and troubleshooting.
+It does not change normal metric forwarding, and it does not replace the on-demand
+`/dogstatsd/stats` API.
 
 The destination records each metric before metric mapping (`dogstatsd_mapper_profiles`) and
 enrichment. The core agent records each metric after them, so metric names and tags in the
@@ -2205,6 +2194,35 @@ Whitespace in a tag key is normalized like any other character, so `"env "` beco
 and no longer matches `env`. Tags that are kept are sent unchanged. See
 `SPEC.md` in the `datadog-agent-tag-normalization` crate (`lib/datadog-agent/tag-normalization/`)
 for the rules.
+
+### `multi_region_failover.failover_apm`
+
+When `multi_region_failover.enabled` and `multi_region_failover.failover_apm` are both `true`,
+ADP sends traces and APM stats to the primary trace intake and to the failover region. See
+`multi_region_failover.enabled` for the endpoint and API key that the failover region needs.
+
+In connected mode, ADP follows the value that the core Agent streams. ADP starts and stops
+sending traces and APM stats to the failover region while it runs, with no restart. This
+includes a Remote Config failover: when Remote Config withdraws it, ADP goes back to the
+configured value. Delivery to the primary trace intake doesn't change. When the value
+changes to `false`, payloads already queued for the failover region can still go out. ADP
+never sends the payloads that it skipped while the value was `false`.
+
+In connected mode, ADP builds the failover traces forwarder at startup if the failover
+region is configured. It builds the forwarder even if the value is `false`, so that sending
+can start later. This forwarder adds to the memory bounds that ADP declares, and it validates the failover API
+key against the failover region at intervals. With `memory_mode: strict` and a memory
+limit, make sure that the limit covers this forwarder, or ADP doesn't start.
+
+The core Agent streams a change only if it changes the core Agent's value. Suppose that the
+ADP configuration sets `true`, and the core Agent's configuration leaves the key unset. Then
+a Remote Config `false` doesn't change the core Agent's value, so it doesn't stop ADP. Also,
+the core Agent gets Remote Config failover decisions only if its own `multi_region_failover.enabled`
+is `true`. If only the ADP configuration enables MRF, ADP gets no Remote Config failover
+decisions. To prevent both problems, set the `multi_region_failover.*` keys in the
+configuration that the core Agent reads.
+
+In standalone mode, ADP reads this key only at startup.
 
 ### `otlp_config.logs.enabled`
 
@@ -2450,7 +2468,6 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#2079]: https://github.com/DataDog/saluki/issues/2079
 [#2398]: https://github.com/DataDog/saluki/issues/2398
 [#2425]: https://github.com/DataDog/saluki/issues/2425
-[#2430]: https://github.com/DataDog/saluki/issues/2430
 [#2557]: https://github.com/DataDog/saluki/issues/2557
 [#2558]: https://github.com/DataDog/saluki/issues/2558
 [#2973]: https://github.com/DataDog/saluki/issues/2973

@@ -3,6 +3,7 @@
 //! [`channel`] creates a [`LivePublisher`] and a [`LiveSource`] that share one root value. The publisher replaces the
 //! root and notifies views. The source reads the root and creates [`Live`] views of parts of it. Each view caches a
 //! snapshot of its selected value and refreshes it only when [`Live::changed`] processes a notification.
+//! [`LiveSource::fixed`] creates a source with no publisher, whose views are fixed.
 //!
 //! ```
 //! use saluki_common::sync::live;
@@ -51,7 +52,13 @@ where
         cell: Arc::clone(&cell),
         tick,
     };
-    (publisher, LiveSource { cell, tick: tick_rx })
+    (
+        publisher,
+        LiveSource {
+            cell,
+            tick: Some(tick_rx),
+        },
+    )
 }
 
 /// The handle that replaces a channel's root value.
@@ -99,11 +106,21 @@ impl<S> LivePublisher<S> {
 pub struct LiveSource<S> {
     cell: Arc<ArcSwap<S>>,
 
-    // Never polled: each new view takes a clone.
-    tick: watch::Receiver<()>,
+    // Never polled: each new view takes a clone. `None` when no publisher exists, so that every view is fixed.
+    tick: Option<watch::Receiver<()>>,
 }
 
 impl<S> LiveSource<S> {
+    /// Creates a source with `value` as its root and no publisher.
+    ///
+    /// The root never changes, so each view that [`live`](Self::live) creates is fixed (see [`Live::is_fixed`]).
+    pub fn fixed(value: S) -> Self {
+        Self {
+            cell: Arc::new(ArcSwap::from_pointee(value)),
+            tick: None,
+        }
+    }
+
     /// Returns an `Arc` holding the current root value.
     ///
     /// It keeps this version alive across later publications, even after the channel's handles are dropped.
@@ -119,13 +136,16 @@ where
     /// Creates a view of the value selected by `project`, starting from the current root.
     ///
     /// `project` borrows part of the root; the view clones that selected value into its snapshot. The view retains access
-    /// to the source and can outlive this handle.
+    /// to the source and can outlive this handle. A view of a [`fixed`](Self::fixed) source is fixed.
     pub fn live<T>(&self, project: impl for<'a> Fn(&'a S) -> &'a T + Send + Sync + 'static) -> Live<T>
     where
         T: Clone + PartialEq + 'static,
     {
+        let Some(tick) = &self.tick else {
+            return Live::new_fixed(project(&self.cell.load()).clone());
+        };
         // Mark before reading the snapshot, so a concurrent publish is either in the snapshot or still unseen.
-        let mut tick = self.tick.clone();
+        let mut tick = tick.clone();
         tick.mark_unchanged();
 
         let cell = Arc::clone(&self.cell);
@@ -148,9 +168,9 @@ impl<S> Clone for LiveSource<S> {
 
 /// A typed view of one projection of a shared value.
 ///
-/// Consumers use the same API for fixed values and for dynamic views created by [`LiveSource::live`]. `Deref` returns
-/// this view's cached snapshot, not a fresh source read. Only [`changed`](Self::changed) refreshes the snapshot; source
-/// updates alone do not.
+/// Consumers use the same API for fixed values and for dynamic views of a [`channel`]. `Deref` returns this view's
+/// cached snapshot, not a fresh source read. Only [`changed`](Self::changed) refreshes the snapshot; source updates
+/// alone do not.
 ///
 /// Cloning copies the snapshot and the record of which notifications this view has processed. Each view then
 /// processes updates independently.
@@ -384,6 +404,19 @@ mod tests {
         let mut child = parent.project(|selected| &selected.sibling);
         assert_eq!(*child, 2);
         assert_pending!(spawn(child.changed()).poll());
+    }
+
+    #[test]
+    fn a_fixed_source_creates_fixed_views_of_its_root() {
+        let source = LiveSource::fixed(Root {
+            selected: Selected { value: 1, sibling: 2 },
+            unrelated: 3,
+        });
+        let mut view = source.live(|root| &root.selected.value);
+        assert!(view.is_fixed());
+        assert_eq!(*view, 1);
+        assert_pending!(spawn(view.changed()).poll());
+        assert_eq!(source.load().unrelated, 3);
     }
 
     #[test]
