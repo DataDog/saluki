@@ -638,7 +638,8 @@ it plans the case. A reference in another field of the step is an error. The rep
 
 The `select` of an `intake_from` step on `metrics` is a selector. `intake_has_metric` takes one too, in place of
 `name`, and passes once one selected series meets its other criteria. It reads the dump of the intake, which keeps no
-headers of the requests, so its selector takes no `sender`. Each field that it holds must hold for a series, so a
+headers of the requests, so its selector takes no `sender`. Its selector needs `name`, `name_prefix`, `name_regex` or
+`tags`, so that it does not select every series. Each field that it holds must hold for a series, so a
 selector with no field selects every series:
 
 | Field | Selects |
@@ -713,8 +714,9 @@ select the names that ADP forwards from other senders and never makes itself, su
 procedure entry after the last one, so it sees everything that the case made ADP send. It shows in `panoramic plan`, in
 `result.json` and in the terminal like any other step. The plan marks it with `audit: true`.
 
-The audit has its own time budget after the case's `timeout`, so a case that uses its whole timeout does not fail on
-the audit. The audit does not run when the procedure did not pass, and its result is then `not_run`. It needs no earlier
+The audit has its own time budget after the case's `timeout`. A case whose procedure runs past its `timeout` still
+times out, and a case that uses its whole timeout does not fail on the audit. The audit watches for 30 seconds after its
+first read, so that a name that ADP makes in the last step has time to arrive. The audit does not run when the procedure did not pass, and its result is then `not_run`. It needs no earlier
 step that shows that ADP delivered metrics. Its report says how many metrics requests from ADP it read, so a pass with
 no request shows.
 
@@ -746,8 +748,8 @@ the steps on the intake of the Agent set `points`, and the steps on the intake o
 a dump that a step of ADP reads fails that step. A step passes on the first dump that meets its criterion, so it does
 not see a value that ADP sends after that dump.
 
-`intake_has_metric` takes `points: finite`. The step then leaves out the non-finite points of the metrics that have
-the name of its criterion before it adds up the metric, and a non-finite point in another metric cannot fail it. It
+`intake_has_metric` takes `points: finite`. The step then leaves out the non-finite points of the metrics that it
+selects before it adds up the metric, and a non-finite point in another metric cannot fail it. It
 still fails when the finite points do not meet the criterion, and its message tells how many points it left out. A
 metric with only non-finite points does not exist for the step.
 

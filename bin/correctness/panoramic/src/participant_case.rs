@@ -192,9 +192,7 @@ impl ParticipantCase {
             suite: suite(&dir),
             dir,
             description: case.info.description.clone(),
-            // The audit runs on its own budget after the procedure, so the runner gives the case its timeout and the
-            // audit's budget.
-            timeout: case.info.timeout.duration + plan.as_ref().map_or(Duration::ZERO, |plan| plan.audit_budget),
+            timeout: case.info.timeout.duration,
             runtime: match &plan {
                 Ok(plan) if uses_pods([plan]) => KIND_RUNTIME,
                 _ => runtime_of(subject_os),
@@ -252,6 +250,12 @@ impl Test for ParticipantCase {
         self.timeout
     }
 
+    /// The budget of the telemetry name audit, which runs after the procedure. The case asks for it when the audit
+    /// starts.
+    fn extension(&self) -> Duration {
+        self.plan.as_ref().map_or(Duration::ZERO, |plan| plan.audit_budget)
+    }
+
     fn runtime(&self) -> String {
         self.runtime.to_string()
     }
@@ -279,13 +283,14 @@ impl Test for ParticipantCase {
             ledger: &tctx.ledger,
             tasks: &tctx.tasks,
             cancel: &cancel,
-            // The runner's deadline covers the case's timeout and the audit's budget. The case's own steps get the timeout,
-            // and the audit the rest.
-            deadline: Deadline {
-                at: tctx.deadline.at - plan.audit_budget,
+            // The setup and the case's own steps get the timeout. The audit gets its budget after the timeout, which
+            // the runner gives once the audit sets `extended`.
+            deadline: tctx.deadline,
+            audit_deadline: Deadline {
+                at: tctx.deadline.at + plan.audit_budget,
                 budget: tctx.deadline.budget,
             },
-            audit_deadline: tctx.deadline,
+            audit_started: &tctx.extended,
             log_dir: tctx.log_dir(),
             phases: &tctx.phases,
             record: &tctx.record,

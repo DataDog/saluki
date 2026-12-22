@@ -62,12 +62,14 @@ impl OneOrMany {
             Self::Many(values) => values,
         };
         if values.is_empty() {
-            return Err(format!("'{}' is an empty list, so it selects no series", field));
+            return Err(format!(
+                "'{}' is an empty list: give a value, or leave the field out",
+                field
+            ));
         }
         if values.iter().any(String::is_empty) {
             return Err(format!(
-                "'{}' holds an empty string. An empty name selects no series, and an empty prefix selects every \
-                 series: leave the field out instead",
+                "'{}' holds an empty string: give a value, or leave the field out",
                 field
             ));
         }
@@ -107,8 +109,15 @@ impl MetricSelector {
 
     /// Reads the selector `value`, which is the outer selector if `outer` is true, or a selector in `not`.
     fn parse_at(value: Value, outer: bool) -> Result<Self, String> {
-        if !value.is_object() {
+        let Some(fields) = value.as_object() else {
             return Err(format!("a metric selector is a map, not {}", value));
+        };
+        // Serde reads a field with no value as a field that the case leaves out, which widens the selector.
+        if let Some((field, _)) = fields.iter().find(|(_, value)| value.is_null()) {
+            return Err(format!(
+                "'{}' has no value: give it a value, or leave the field out",
+                field
+            ));
         }
         let written: Written = serde_json::from_value(value).map_err(|e| e.to_string())?;
         if written.sender.is_some() && !outer {
@@ -169,6 +178,12 @@ impl MetricSelector {
     /// Whether the selector names a sender.
     pub(crate) fn names_sender(&self) -> bool {
         self.sender.is_some()
+    }
+
+    /// Whether the selector narrows the series by name or by tag. A selector without `name`, `name_prefix`,
+    /// `name_regex` or `tags` selects every series, except the ones that `not` excludes.
+    pub(crate) fn narrows(&self) -> bool {
+        !self.names.is_empty() || !self.prefixes.is_empty() || self.regex.is_some() || !self.tags.is_empty()
     }
 
     /// Whether the selector selects series of a request of `sender`. `None` is a request with no known `User-Agent`,
@@ -247,7 +262,9 @@ impl MetricSelector {
         clauses
     }
 
-    /// A short label of the selector for a file name. A selector of one prefix alone is the prefix.
+    /// A short label of the selector for a file name. A selector of one prefix alone is the prefix, and a selector with
+    /// no field is `every-series`. Another label ends with a hash of the description, so two selectors that select
+    /// different series have different labels.
     pub(crate) fn label(&self) -> String {
         if let ([prefix], [], None, [], None, []) = (
             self.prefixes.as_slice(),
@@ -277,12 +294,19 @@ impl MetricSelector {
         }
         let label = label.trim_end_matches('-');
         if label.is_empty() {
-            "every-series".to_string()
-        } else {
-            label.to_string()
+            return "every-series".to_string();
         }
+        // FNV-1a, which is stable across runs and builds, unlike the hasher of the standard library.
+        let hash = self.describe().bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        });
+        let short: String = label.chars().take(LABEL_CHARS).collect();
+        format!("{}-{:08x}", short, hash)
     }
 }
+
+/// Most characters of a label before its hash, so that the label fits the 60 characters of a file name.
+const LABEL_CHARS: usize = 48;
 
 /// Quotes each of `values` and joins them with commas, such as `'a', 'b'`.
 fn quoted(values: &[String]) -> String {
@@ -440,6 +464,12 @@ mod tests {
                 "in 'not[1]': 'name_regex' does not compile",
             ),
             ("{not: {not: {nam: a}}}", "in 'not': in 'not': unknown field `nam`"),
+            ("{name_prefix: }", "'name_prefix' has no value"),
+            ("{name: ~}", "'name' has no value"),
+            ("{tags: null}", "'tags' has no value"),
+            ("{sender: ~}", "'sender' has no value"),
+            ("{name_prefix: a, not: ~}", "'not' has no value"),
+            ("{not: {name: ~}}", "in 'not': 'name' has no value"),
         ];
         for (yaml, error) in cases {
             let rejected = rejected(yaml);
@@ -472,10 +502,25 @@ mod tests {
     #[test]
     fn the_label_of_one_prefix_is_the_prefix() {
         assert_eq!(selector("{name_prefix: 'fx.'}").label(), "fx.");
-        assert_eq!(
-            selector("{sender: adp, name_prefix: datadog., not: {name: a}}").label(),
-            "adp-datadog.-not"
-        );
+        assert!(selector("{sender: adp, name_prefix: datadog., not: {name: a}}")
+            .label()
+            .starts_with("adp-datadog.-not-"));
         assert_eq!(selector("{}").label(), "every-series");
+    }
+
+    #[test]
+    fn selectors_that_select_different_series_have_different_labels() {
+        for (a, b) in [
+            ("{name: 'fx.'}", "{name_prefix: 'fx.', tags: ['a:b']}"),
+            ("{name: 'fx.'}", "{name: 'fx.', tags: ['a:b']}"),
+            (
+                "{sender: adp, not: {name_prefix: datadog.agent.}}",
+                "{sender: adp, not: {name: x}}",
+            ),
+        ] {
+            assert_ne!(selector(a).label(), selector(b).label(), "{} and {}", a, b);
+        }
+        let long = format!("{{name: '{}', tags: ['a:b']}}", "x".repeat(100));
+        assert!(selector(&long).label().len() <= 57);
     }
 }

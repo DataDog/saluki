@@ -11,8 +11,8 @@
 //! step tries again until `timeout`.
 //!
 //! To check the finite points of a metric on an intake that holds non-finite points, set `points: finite`. The step then
-//! selects the metrics that have the name of the criterion and leaves out their non-finite points before it normalizes
-//! them. A non-finite point of a metric with another name does not fail it:
+//! selects the metrics that `name` or `select` selects, and leaves out their non-finite points before it normalizes
+//! them. A non-finite point of a metric that the step does not select does not fail it:
 //!
 //! ```yaml
 //! - step: intake_has_metric
@@ -32,7 +32,8 @@
 //! - `on`: the intake participant.
 //! - `name`: the name of the metric. Give `name` or `select`.
 //! - `select`: a metric selector in place of `name`, as `intake_from` takes it, without `sender`: the dump keeps no
-//!   headers of the requests. The step passes once one selected context meets the other criteria.
+//!   headers of the requests. The selector needs `name`, `name_prefix`, `name_regex` or `tags`. The step passes once
+//!   one selected context meets the other criteria.
 //! - `metric_type`, `value`, `tags` and `tags_match`: the other criteria. A tag may hold
 //!   references to the endpoint or the identity of a participant, such as `container_id:{{ sender.container_id }}`. The
 //!   step fills them in when it runs, so a tag can name a value that exists only then. The other fields hold none.
@@ -63,7 +64,7 @@ use crate::core::template::Template;
 /// The operation the step calls on its participant.
 const DUMP: &str = "dump";
 
-/// Most metric contexts with the expected name, and most other metric names, a failure message lists.
+/// Most selected metric contexts, and most other metric names, a failure message lists.
 const MAX_LISTED: usize = 10;
 
 pub(super) struct IntakeHasMetricFactory;
@@ -94,6 +95,13 @@ impl StepFactory for IntakeHasMetricFactory {
                     return Err(
                         "'select' cannot name a sender here: the step reads the dump of the intake, which keeps no \
                          headers of the requests. Check the sender with 'intake_from'"
+                            .to_string(),
+                    );
+                }
+                if !selector.narrows() {
+                    return Err(
+                        "'select' needs 'name', 'name_prefix', 'name_regex' or 'tags': without them it selects every \
+                         series, so any metric on the intake can meet the step"
                             .to_string(),
                     );
                 }
@@ -278,7 +286,7 @@ impl Step for IntakeHasMetric {
 }
 
 impl IntakeHasMetric {
-    /// Selects the metrics that have the name of the criterion from `dump`. With `points: finite`, leaves out their
+    /// Selects the metrics that `name` or `select` selects from `dump`. With `points: finite`, leaves out their
     /// points whose value is not finite.
     ///
     /// # Errors
@@ -307,7 +315,9 @@ impl IntakeHasMetric {
     }
 
     /// The description of the criteria that a context meets, if one in `metrics` meets `criteria`. With a selector,
-    /// tries the criteria with each name in `metrics`, which holds only selected metrics.
+    /// tries the criteria with each name in `metrics`, which holds only selected metrics. A criterion with a name also
+    /// matches the series of an Agent check, which a criterion without a name leaves out, so the selector can select
+    /// them as `name` can.
     fn met(&self, criteria: &MetricCriteria, metrics: &NormalizedMetrics) -> Option<String> {
         match &self.selection {
             Selection::Name(_) => criteria.is_met_by(metrics).then(|| criteria.describe()),
@@ -338,7 +348,7 @@ impl IntakeHasMetric {
         }
     }
 
-    /// Lists, into `out`, the contexts with the expected name and why each fails, or else the other names observed.
+    /// Lists, into `out`, the selected contexts and why each fails, or else the other names observed.
     fn describe(&self, criteria: &MetricCriteria, snapshot: &Snapshot, out: &mut String) {
         let selected = self.selected_label();
         let mut candidates: Vec<String> = snapshot
@@ -761,6 +771,11 @@ procedure:
             "{}",
             report.message
         );
+
+        // `app.rate` meets the same criteria, but this selector leaves it out.
+        let fields = "{on: app, select: {name: app.count}, value: 2, tags: ['env:test'], timeout: 2s}";
+        let report = run(&IntakeHasMetricFactory, fields, &three_gauges(), &observation()).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
     }
 
     #[tokio::test(start_paused = true)]
@@ -774,7 +789,7 @@ procedure:
             "{}",
             report.message
         );
-        assert!(!report.message.contains("app.count_extra{"), "{}", report.message);
+        assert!(!report.message.contains("app.count_extra["), "{}", report.message);
 
         let fields = "{on: app, select: {tags: ['team:a']}, timeout: 2s}";
         let report = run(&IntakeHasMetricFactory, fields, &three_gauges(), &observation()).await;
@@ -799,6 +814,14 @@ procedure:
             (
                 "{on: app, select: {sender: adp}, timeout: 2s}",
                 "'select' cannot name a sender here",
+            ),
+            (
+                "{on: app, select: {}, timeout: 2s}",
+                "'select' needs 'name', 'name_prefix'",
+            ),
+            (
+                "{on: app, select: {not: {name: a}}, value: 1, timeout: 2s}",
+                "'select' needs 'name', 'name_prefix'",
             ),
             (
                 "{on: app, select: {name_regex: '('}, timeout: 2s}",

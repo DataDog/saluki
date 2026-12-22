@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::path::Path;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -324,6 +325,7 @@ async fn run_case(config: &str, cancel_in_a_step: bool) -> Lived {
         cancel: &cancel,
         deadline: Deadline::after(Budget::Case, BUDGET),
         audit_deadline: Deadline::after(Budget::Case, BUDGET),
+        audit_started: &AtomicBool::new(false),
         log_dir: logs.path(),
         phases: &phases,
         record: &record,

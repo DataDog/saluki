@@ -36,8 +36,9 @@ pub(crate) const FORWARDED_PREFIXES: &[&str] = &["datadog.dogstatsd.client."];
 /// ADP sends is almost always ADP's own.
 const NAMESPACE: &str = "datadog.";
 
-/// How long the audit watches for a name after its first read.
-const AUDIT_SETTLE: &str = "20s";
+/// How long the audit watches for a name after its first read. ADP aggregates in windows of 10 seconds and flushes
+/// every 15 seconds, so a name that ADP makes in the last step of a case can take about 25 seconds to arrive.
+const AUDIT_SETTLE: &str = "30s";
 
 /// How long the audit may wait for a read that fails.
 const AUDIT_TIMEOUT: &str = "1m";
@@ -69,9 +70,8 @@ pub(crate) fn audit_fields(on: &str, allow: &[String], dir: &Path) -> StepFields
     }
 }
 
-/// The prefixes that ADP must never use again.
-#[cfg(test)]
-const RETIRED_PREFIXES: &[&str] = &["datadog.agent_data_plane."];
+/// The prefixes that ADP must never use again. A case cannot allow a name under them.
+pub(crate) const RETIRED_PREFIXES: &[&str] = &["datadog.agent_data_plane."];
 
 #[cfg(test)]
 mod tests {
@@ -125,6 +125,14 @@ mod tests {
             .filter(|step| step["count"] == 0 && step["select"]["sender"] == "adp")
             .collect();
         assert_eq!(strict.len(), 1, "the idle case has one strict absence of ADP");
+        // Another field in the selector narrows it, and the strict rule then checks fewer names.
+        let keys = |value: &serde_json::Value| {
+            let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(keys(&strict[0]["select"]), ["not", "sender"]);
+        assert_eq!(keys(&strict[0]["select"]["not"]), ["name_prefix"]);
         let written: Vec<&str> = strict[0]["select"]["not"]["name_prefix"]
             .as_array()
             .unwrap()
@@ -251,6 +259,10 @@ procedure:
             (
                 "telemetry_name_audit: {allow: [datadog.dogstatsd.client.metrics]}",
                 "starts with 'datadog.dogstatsd.client.', which the audit does not select",
+            ),
+            (
+                "telemetry_name_audit: {allow: [datadog.agent_data_plane.running]}",
+                "starts with the retired prefix 'datadog.agent_data_plane.'",
             ),
             (
                 "telemetry_name_audit: {enabled: false}",
