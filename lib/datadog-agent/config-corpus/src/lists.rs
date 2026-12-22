@@ -12,7 +12,7 @@
 use std::fmt;
 
 /// The Agent commit these lists were last checked against.
-pub const REVIEWED_AT_AGENT_COMMIT: &str = "9d24022b7be1969f301f96d6c72deb97a26c9ca3";
+pub const REVIEWED_AT_AGENT_COMMIT: &str = "08928675fde4d22c9e0b19a896d4786465889050";
 
 /// Declares a string enum with its full list and its string forms.
 macro_rules! string_enum {

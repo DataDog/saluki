@@ -1,0 +1,10 @@
+---
+upgrade:
+  - |
+    Agent Data Plane no longer reads ``dogstatsd_origin_optout_enabled`` or
+    ``DD_DOGSTATSD_ORIGIN_OPTOUT_ENABLED``, which the Datadog Agent removed. A DogStatsD metric that requests the
+    ``none`` cardinality never gets origin tags, as in the Datadog Agent. Remove the setting from your configuration.
+  - |
+    ``telemetry.offlinereporter.heartbeat_interval`` is now read as a duration, as the Datadog Agent schema declares
+    it. A value that isn't a duration, such as ``5x``, now stops Agent Data Plane at startup instead of turning the
+    DogStatsD offline reporter off.

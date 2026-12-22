@@ -201,7 +201,12 @@ fn prune(
             } else {
                 for keyword in LEAF_KEYWORDS {
                     if let Some(value) = node.get(*keyword) {
-                        leaf.insert((*keyword).to_string(), value.clone());
+                        let value = if *keyword == "items" {
+                            element_shape(value)
+                        } else {
+                            value.clone()
+                        };
+                        leaf.insert((*keyword).to_string(), value);
                     }
                 }
                 if let Some(platform_default) = platform_default {
@@ -218,6 +223,33 @@ fn prune(
     }
 
     out
+}
+
+/// JSON Schema keywords that shape the Rust type of a list element. `element_shape` keeps only these.
+const ELEMENT_KEYWORDS: &[&str] = &["type", "items", "additionalProperties"];
+
+/// Projects a list leaf's `items` schema down to the keywords that shape the element's Rust type.
+///
+/// The schema can describe list elements in detail: the values a string element may take (`enum`), a
+/// `pattern`, or the fields of an object element (`properties`). Given those, typify generates an enum
+/// or a struct for the element, and deserialization then rejects any value outside them. The Agent
+/// reads these lists with its permissive getters, which accept any element of the declared `type`.
+/// So the element keeps its declared `type`, and the translator validates the values it uses.
+fn element_shape(items: &Value) -> Value {
+    let Some(items) = items.as_object() else {
+        return items.clone();
+    };
+    let mut shape = Map::new();
+    for keyword in ELEMENT_KEYWORDS {
+        if let Some(value) = items.get(*keyword) {
+            let value = match *keyword {
+                "items" | "additionalProperties" => element_shape(value),
+                _ => value.clone(),
+            };
+            shape.insert((*keyword).to_string(), value);
+        }
+    }
+    Value::Object(shape)
 }
 
 /// Parses a duration leaf's schema default into nanoseconds, or `0` when the schema omits one.

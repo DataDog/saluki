@@ -204,10 +204,6 @@ pub struct DatadogConfiguration {
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub dogstatsd_origin_detection_client: bool,
 
-    #[serde(default = "defaults::default_bool::<true>")]
-    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
-    pub dogstatsd_origin_optout_enabled: bool,
-
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
     pub dogstatsd_pipe_name: String,
@@ -673,7 +669,6 @@ impl Default for DatadogConfiguration {
             dogstatsd_non_local_traffic: Default::default(),
             dogstatsd_origin_detection: Default::default(),
             dogstatsd_origin_detection_client: Default::default(),
-            dogstatsd_origin_optout_enabled: defaults::default_bool::<true>(),
             dogstatsd_pipe_name: Default::default(),
             dogstatsd_port: defaults::default_u64::<i64, 8125>(),
             dogstatsd_queue_size: defaults::default_u64::<i64, 1024>(),
@@ -1468,7 +1463,7 @@ pub struct DataPlane {
     #[serde(default)]
     pub dogstatsd: DataPlaneDogstatsd,
 
-    #[serde(default)]
+    #[serde(default = "platform_defaults::data_plane_enabled")]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub enabled: bool,
 
@@ -1510,7 +1505,7 @@ impl Default for DataPlane {
         Self {
             api_listen_address: defaults::datadog_configuration_data_plane_api_listen_address(),
             dogstatsd: Default::default(),
-            enabled: Default::default(),
+            enabled: platform_defaults::data_plane_enabled(),
             experimental: Default::default(),
             log_file: defaults::datadog_configuration_data_plane_log_file(),
             otlp: Default::default(),
@@ -2570,17 +2565,18 @@ pub struct TelemetryOfflinereporter {
     pub enabled: bool,
 
     #[serde(
-        default = "defaults::datadog_configuration_telemetry_offlinereporter_heartbeat_interval"
+        default = "duration_defaults::telemetry_offlinereporter_heartbeat_interval",
+
+        deserialize_with = "crate::duration_de::deserialize_go_duration"
     )]
-    #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
-    pub heartbeat_interval: String,
+    pub heartbeat_interval: std::time::Duration,
 }
 
 impl Default for TelemetryOfflinereporter {
     fn default() -> Self {
         Self {
             enabled: Default::default(),
-            heartbeat_interval: defaults::datadog_configuration_telemetry_offlinereporter_heartbeat_interval(),
+            heartbeat_interval: duration_defaults::telemetry_offlinereporter_heartbeat_interval(),
         }
     }
 }
@@ -2922,9 +2918,6 @@ pub mod defaults {
     > {
         vec!["datadoghq.com".to_string()]
     }
-    pub(super) fn datadog_configuration_telemetry_offlinereporter_heartbeat_interval() -> String {
-        "5s".to_string()
-    }
     pub(super) fn datadog_configuration_use_v3_api_series_enabled() -> String {
         "datadog_only".to_string()
     }
@@ -2946,6 +2939,9 @@ mod duration_defaults {
     pub(super) fn otlp_config_receiver_protocols_grpc_keepalive_server_parameters_timeout() -> std::time::Duration {
         std::time::Duration::from_nanos(0)
     }
+    pub(super) fn telemetry_offlinereporter_heartbeat_interval() -> std::time::Duration {
+        std::time::Duration::from_nanos(5000000000)
+    }
     pub(super) fn tls_handshake_timeout() -> std::time::Duration {
         std::time::Duration::from_nanos(10000000000)
     }
@@ -2957,6 +2953,13 @@ mod platform_defaults {
             "aix" => "/var/run/datadog/apm.socket".to_string(),
             "linux" => "/var/run/datadog/apm.socket".to_string(),
             "other" => "".to_string(),
+            _ => Default::default(),
+        }
+    }
+    pub(super) fn data_plane_enabled() -> bool {
+        match crate::platform_default::resolve(&["aix", "other"]) {
+            "aix" => true,
+            "other" => false,
             _ => Default::default(),
         }
     }

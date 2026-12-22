@@ -660,11 +660,6 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
-        env_vars: &["DD_DOGSTATSD_ORIGIN_OPTOUT_ENABLED"],
-        path: &["dogstatsd_origin_optout_enabled"],
-        decode: EnvDecode::Bool,
-    },
-    EnvKey {
         env_vars: &["DD_DOGSTATSD_PIPE_NAME"],
         path: &["dogstatsd_pipe_name"],
         decode: EnvDecode::RawString,
@@ -1570,7 +1565,7 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
     EnvKey {
         env_vars: &["DD_TELEMETRY_OFFLINEREPORTER_HEARTBEAT_INTERVAL"],
         path: &["telemetry", "offlinereporter", "heartbeat_interval"],
-        decode: EnvDecode::RawString,
+        decode: EnvDecode::DurationString,
     },
     EnvKey {
         env_vars: &["DD_TLS_HANDSHAKE_TIMEOUT"],

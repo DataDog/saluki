@@ -65,12 +65,6 @@ pub struct OriginEnrichmentConfiguration {
     /// `false`.
     pub origin_detection_unified: bool,
 
-    /// Whether or not to opt out of origin detection for DogStatsD metrics.
-    ///
-    /// When set to `true`, and the metric explicitly denotes a cardinality of `"none"`, origin enrichment will be
-    /// skipped. This is only applicable to DogStatsD metrics when unified origin detection behavior isn't enabled.
-    pub origin_detection_optout: bool,
-
     /// Whether or not to parse client-provided origin fields from DogStatsD payloads.
     ///
     /// When enabled, the `c:` (Local Data), `e:` (External Data), and `card:` (Cardinality) protocol fields are
@@ -88,7 +82,6 @@ impl OriginEnrichmentConfiguration {
             entity_id_precedence: false,
             tag_cardinality: OriginTagCardinality::Low,
             origin_detection_unified: false,
-            origin_detection_optout: true,
             origin_detection_client: false,
         }
     }
@@ -139,7 +132,8 @@ impl DogStatsDOriginTagResolver {
         let tag_cardinality = origin.cardinality().unwrap_or(self.config.tag_cardinality);
 
         if !self.config.origin_detection_unified {
-            if self.config.origin_detection_optout && tag_cardinality == OriginTagCardinality::None {
+            // A metric that requests a cardinality of `none` gets no origin tags, as in the Agent.
+            if tag_cardinality == OriginTagCardinality::None {
                 trace!("Skipping origin enrichment for DogStatsD metric with cardinality 'none'.");
                 return collected_tags;
             }
@@ -463,7 +457,6 @@ mod tests {
                 entity_id_precedence,
                 tag_cardinality: OriginTagCardinality::High,
                 origin_detection_unified: false,
-                origin_detection_optout: false,
                 origin_detection_client: false,
             };
 
@@ -494,7 +487,6 @@ mod tests {
             entity_id_precedence: false,
             tag_cardinality: OriginTagCardinality::High,
             origin_detection_unified: true,
-            origin_detection_optout: false,
             origin_detection_client: false,
         };
 

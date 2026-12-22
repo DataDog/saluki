@@ -226,7 +226,7 @@ var, and the byte-first deprecated name (`renamed_from`) of a modeled key, set i
 - Each case must run in its own harness process. Nothing may be shared between cases.
 - Before any case, the driver must run one baseline process: a case with no inputs, whose first
   snapshot is the reference for `side_effects` and the header (record.md §2, §3.2).
-- Regeneration must run in the digest-pinned `golang:1.26.11` Linux container.
+- Regeneration must run in the digest-pinned `golang:1.27.5` Linux container.
 - The harness must build the config through the Agent's production `fx` path:
   `fxutil.OneShot` with `fx.Supply(config.NewAgentParams(path,
   opts...))`, `config.Module()`, `comp/core/secrets/fx-noop`, `comp/core/delegatedauth/fx-noop`,

@@ -443,6 +443,12 @@ mod tests {
         },
     ];
 
+    /// `data_plane.enabled` defaults to `true` on AIX and to `false` everywhere else.
+    const DATA_PLANE_ENABLED: &str = "data_plane.enabled";
+
+    /// The origins whose bootstrap check of `data_plane.enabled` has a platform-default note.
+    const DATA_PLANE_ENABLED_ASSESSED: &[&str] = &["baseline-default", "breadth-env", "breadth-yaml"];
+
     /// Whether the replay host is a platform whose sockets default to their Linux paths.
     const HOST_HAS_LINUX_SOCKETS: bool = cfg!(any(target_os = "linux", target_os = "aix"));
 
@@ -567,13 +573,17 @@ mod tests {
                     );
                 }
             }
-            let baselines: BTreeSet<CheckKey> = SOCKETS.iter().map(|s| check_of(BASELINE_CASE, s)).collect();
+            let mut baselines: BTreeSet<CheckKey> = if expected {
+                SOCKETS.iter().map(|s| check_of(BASELINE_CASE, s)).collect()
+            } else {
+                BTreeSet::new()
+            };
+            // The Linux recording selects `other` for `data_plane.enabled`, so only AIX selects another value.
+            if goos == "aix" {
+                baselines.insert(bootstrap_check(BASELINE_CASE, "GetBool", DATA_PLANE_ENABLED));
+            }
             let generated: BTreeSet<CheckKey> = collected.platform_defaults.iter().map(|e| e.check.clone()).collect();
-            assert_eq!(
-                generated,
-                if expected { baselines } else { BTreeSet::new() },
-                "{goos}: only the baseline sockets"
-            );
+            assert_eq!(generated, baselines, "{goos}: only the baseline platform defaults");
 
             let noted: BTreeSet<(&str, &str)> = collected
                 .results
@@ -584,10 +594,15 @@ mod tests {
             let assessed: BTreeSet<(&str, &str)> = SOCKETS
                 .iter()
                 .flat_map(|s| s.assessed.iter().map(move |origin| (*origin, s.key)))
+                .chain(
+                    DATA_PLANE_ENABLED_ASSESSED
+                        .iter()
+                        .map(|origin| (*origin, DATA_PLANE_ENABLED)),
+                )
                 .collect();
             assert_eq!(
                 noted, assessed,
-                "{goos}: only the sockets' bootstrap checks are assessed"
+                "{goos}: only the platform defaults' bootstrap checks are assessed"
             );
         }
     }
