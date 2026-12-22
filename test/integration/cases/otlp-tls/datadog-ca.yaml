@@ -1,4 +1,4 @@
-# The Agent rejects receiver TLS with `ca_file` and no `client_ca_file`.
+# Both products reject receiver TLS with `ca_file` and no `client_ca_file`.
 otlp_config:
   receiver:
     protocols:

@@ -394,6 +394,22 @@ impl OtlpPlan {
             Some(OtlpBlock::LogsAgentDisabled)
         } else if dp.otlp_without_endpoints() {
             Some(OtlpBlock::NoEndpoints)
+        } else if dp.config.control.otlp && dp.otlp_signals_enabled() {
+            let receiver = &otlp.receiver;
+            let keys: Vec<_> = [
+                (
+                    "otlp_config.receiver.protocols.grpc.tls.ca_file",
+                    &receiver.grpc.tls.ca_file,
+                ),
+                (
+                    "otlp_config.receiver.protocols.http.tls.ca_file",
+                    &receiver.http.tls.ca_file,
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(key, value)| (!value.is_empty()).then_some(key))
+            .collect();
+            (!keys.is_empty()).then_some(OtlpBlock::ServerCaFile { keys })
         } else {
             None
         };
@@ -453,6 +469,12 @@ pub enum OtlpBlock {
 
         /// Configuration keys of the proxy flags that are `true`.
         proxy_keys: Vec<&'static str>,
+    },
+
+    /// A receiver sets `ca_file`, which is not a server-side TLS setting. ADP does not support `client_ca_file`.
+    ServerCaFile {
+        /// Configuration keys of the receivers that set `ca_file`.
+        keys: Vec<&'static str>,
     },
 
     /// OTLP logs are enabled, but the logs agent isn't.
@@ -520,6 +542,12 @@ impl fmt::Display for OtlpBlock {
                 set {} to false",
                 receiver_keys.join(" and "),
                 proxy_keys.join(" and ")
+            ),
+            Self::ServerCaFile { keys } => write!(
+                f,
+                "OTLP server TLS does not accept ca_file: {}. The Agent uses client_ca_file for client certificate \
+                verification, which ADP does not support.",
+                keys.join(" and ")
             ),
             // Worded like the Agent's pipeline error.
             Self::LogsAgentDisabled => write!(
@@ -1377,6 +1405,34 @@ mod tests {
         assert!(otlp.blocked().is_none());
         assert!(otlp.enabled());
         assert!(dp.active_pipelines(&otlp).contains(&Pipeline::Otlp));
+    }
+
+    #[test]
+    fn receiver_ca_file_on_either_protocol_blocks_all_otlp_ingest() {
+        const GRPC_KEY: &str = "otlp_config.receiver.protocols.grpc.tls.ca_file";
+        const HTTP_KEY: &str = "otlp_config.receiver.protocols.http.tls.ca_file";
+
+        for (grpc, http, keys) in [
+            ("/ca.pem", "", vec![GRPC_KEY]),
+            ("", "/ca.pem", vec![HTTP_KEY]),
+            ("/ca.pem", "/ca.pem", vec![GRPC_KEY, HTTP_KEY]),
+        ] {
+            let mut config = pipeline_configuration(false, true, true, Proxy::default());
+            let receiver = &mut config.domains.otlp.receiver;
+            receiver.http.endpoint = "localhost:4318".to_string();
+            receiver.grpc.tls.ca_file = grpc.to_string();
+            receiver.http.tls.ca_file = http.to_string();
+            let dp = DataPlaneConfiguration::from_configuration(&config);
+            let plan = OtlpPlan::without_loop_check(&dp);
+
+            assert_eq!(plan.blocked(), Some(&OtlpBlock::ServerCaFile { keys }));
+            assert_eq!(plan.routes(), OtlpRoutes::ALL_DISABLED);
+            assert_eq!(dp.active_pipelines(&plan), HashSet::from([Pipeline::DogStatsD]));
+
+            config.control.otlp = false;
+            let dp = DataPlaneConfiguration::from_configuration(&config);
+            assert_eq!(OtlpPlan::without_loop_check(&dp).blocked(), None);
+        }
     }
 
     #[test]

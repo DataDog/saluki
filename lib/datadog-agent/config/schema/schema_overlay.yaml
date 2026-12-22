@@ -3895,14 +3895,13 @@ inventory:
       Setting `read_buffer_size` has no effect in ADP.
 
   otlp_config.receiver.protocols.grpc.tls.ca_file:
-    support: full
+    support: partial
     pipelines: [otlp]
     description: "gRPC TLS CA file path"
     documentation: |-
-      Path to a PEM-encoded CA certificate file for verifying client certificates on the OTLP gRPC receiver.
-      When set, the server requests client certificates and verifies them if presented, but does not require them.
-      Defaults to empty (no client certificate verification).
-      ADP starts no OTLP ingest if this key is set while any `data_plane.experimental.otlp.proxy.*` setting is `true`.
+      The Agent rejects `ca_file` on an OTLP receiver without `client_ca_file`. ADP does not support
+      `client_ca_file`, so a non-empty `ca_file` stops all OTLP ingest, including the HTTP receiver.
+      Use the Agent's OTLP receivers when you need to verify client certificates.
 
   otlp_config.receiver.protocols.grpc.tls.ca_pem:
     support: none
@@ -3911,7 +3910,7 @@ inventory:
     pipelines: [otlp]
     description: "gRPC TLS CA PEM"
     documentation: |-
-      Not supported. Use `ca_file` to provide CA certificates for client verification on the OTLP gRPC receiver.
+      Not supported. The Agent uses `client_ca_file` for client certificate verification.
 
   otlp_config.receiver.protocols.grpc.tls.cert_file:
     support: full
@@ -4156,14 +4155,13 @@ inventory:
     description: "HTTP response headers"
 
   otlp_config.receiver.protocols.http.tls.ca_file:
-    support: full
+    support: partial
     pipelines: [otlp]
     description: "HTTP TLS CA file path"
     documentation: |-
-      Path to a PEM-encoded CA certificate file for verifying client certificates on the OTLP HTTP receiver.
-      When set, the server requests client certificates and verifies them if presented, but does not require them.
-      Defaults to empty (no client certificate verification).
-      ADP starts no OTLP ingest if this key is set while any `data_plane.experimental.otlp.proxy.*` setting is `true`.
+      The Agent rejects `ca_file` on an OTLP receiver without `client_ca_file`. ADP does not support
+      `client_ca_file`, so a non-empty `ca_file` stops all OTLP ingest, including the gRPC receiver.
+      Use the Agent's OTLP receivers when you need to verify client certificates.
 
   otlp_config.receiver.protocols.http.tls.ca_pem:
     support: none
@@ -4172,7 +4170,7 @@ inventory:
     pipelines: [otlp]
     description: "HTTP TLS CA PEM"
     documentation: |-
-      Not supported. Use `ca_file` to provide CA certificates for client verification on the OTLP HTTP receiver.
+      Not supported. The Agent uses `client_ca_file` for client certificate verification.
 
   otlp_config.receiver.protocols.http.tls.cert_file:
     support: full
