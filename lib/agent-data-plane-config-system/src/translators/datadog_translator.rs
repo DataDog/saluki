@@ -28,8 +28,8 @@ use agent_data_plane_config::domains::dogstatsd::{
 use agent_data_plane_config::domains::logs::{ProcessingRuleEntry, ProcessingRules};
 use agent_data_plane_config::domains::otlp::{
     ContainerTagPromotion, CumulativeMonotonicMode, DebugVerbosity, GrpcTransport, HistogramMode,
-    InitialCumulativeMonotonicValue, SummaryMode, DEFAULT_GRPC_KEEPALIVE_TIME, DEFAULT_GRPC_KEEPALIVE_TIMEOUT,
-    DEFAULT_GRPC_MAX_RECV_MSG_SIZE_MIB,
+    InitialCumulativeMonotonicValue, InvalidLogsBatch, LogsBatch, SummaryMode, DEFAULT_GRPC_KEEPALIVE_TIME,
+    DEFAULT_GRPC_KEEPALIVE_TIMEOUT, DEFAULT_GRPC_MAX_RECV_MSG_SIZE_MIB,
 };
 use agent_data_plane_config::domains::traces::{ApmFeature, ApmMode, ReplaceRule, SqlObfuscationMode, TagFilter};
 use agent_data_plane_config::shared::{EcsDeploymentMode, ForwarderHttpProtocol, V3SeriesMode};
@@ -60,6 +60,16 @@ pub(crate) struct DatadogTranslator<'a> {
     // alias can be applied when `target_traces_per_second` was not set explicitly. Initialized to
     // the schema default, which the drive always overwrites.
     max_traces_per_second: f64,
+    // `otlp_config.logs.batch` values, held until the drive completes so they can be checked together.
+    otlp_logs_batch: RawLogsBatch,
+}
+
+/// `otlp_config.logs.batch` values as the Datadog configuration holds them.
+#[derive(Debug, Default)]
+struct RawLogsBatch {
+    min_size: i64,
+    max_size: i64,
+    flush_timeout: String,
 }
 
 type Result<T> = std::result::Result<T, TranslateError>;
@@ -74,6 +84,7 @@ impl<'a> DatadogTranslator<'a> {
             config: SalukiConfiguration::default(),
             errors: Vec::new(),
             max_traces_per_second: 10.0,
+            otlp_logs_batch: RawLogsBatch::default(),
         }
     }
 
@@ -90,6 +101,7 @@ impl<'a> DatadogTranslator<'a> {
         self.drop_regex_tag_filters_shadowed_by_exact_ones();
         self.warn_on_alternate_traces_intake_without_url();
         self.resolve_otlp_metrics_infra_attributes_as_tags();
+        self.resolve_otlp_logs_batch();
         (self.config, errors)
     }
 
@@ -193,6 +205,57 @@ impl<'a> DatadogTranslator<'a> {
             );
             metrics.infra_attributes_as_tags = false;
         }
+    }
+
+    /// Checks `otlp_config.logs.batch` as the Agent's OTLP pipeline does when it starts.
+    ///
+    /// An invalid value doesn't fail the translation: the Agent then runs without its OTLP pipeline while OTLP logs are
+    /// enabled, and ADP does the same with the reasons recorded here. The reasons follow the order and wording of the
+    /// OpenTelemetry Collector's batch settings check, which the Agent runs.
+    fn resolve_otlp_logs_batch(&mut self) {
+        let RawLogsBatch {
+            min_size,
+            max_size,
+            flush_timeout,
+        } = std::mem::take(&mut self.otlp_logs_batch);
+
+        // The Agent decodes the value as a Go duration, which can be negative. A negative duration then fails the
+        // check below that the timeout is greater than zero.
+        let flush_timeout = match go_duration::parse_duration_or_nanos(&flush_timeout) {
+            Ok(duration) => duration,
+            Err(go_duration::ParseDurationError::Negative) => Duration::ZERO,
+            Err(error) => {
+                self.config.domains.otlp.logs.batch = Err(InvalidLogsBatch {
+                    reasons: vec![format!("`flush_timeout`: {error}")],
+                });
+                return;
+            }
+        };
+
+        let mut reasons = Vec::new();
+        if max_size > 0 && max_size < min_size {
+            reasons.push(format!(
+                "`max_size` ({max_size}) must be greater or equal to `min_size` ({min_size})"
+            ));
+        }
+        if flush_timeout.is_zero() {
+            reasons.push("flush_timeout value must be greater than 0".to_string());
+        }
+        if min_size < 0 {
+            reasons.push("min_size value must be greater than or equal to 0".to_string());
+        }
+        if max_size < 0 {
+            reasons.push("max_size value must be greater than or equal to 0".to_string());
+        }
+
+        self.config.domains.otlp.logs.batch = match (u64::try_from(min_size), u64::try_from(max_size)) {
+            (Ok(min_size), Ok(max_size)) if reasons.is_empty() => Ok(LogsBatch {
+                min_size,
+                max_size,
+                flush_timeout,
+            }),
+            _ => Err(InvalidLogsBatch { reasons }),
+        };
     }
 
     /// Records a translation error encountered while consuming.
@@ -1833,6 +1896,18 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
             Ok(verbosity) => self.config.domains.otlp.debug.verbosity = verbosity,
             Err(error) => warn!(%error, "Invalid `otlp_config.debug.verbosity`; OTLP debug output stays off."),
         }
+    }
+
+    fn consume_otlp_config_logs_batch_flush_timeout(&mut self, value: String) {
+        self.otlp_logs_batch.flush_timeout = value;
+    }
+
+    fn consume_otlp_config_logs_batch_max_size(&mut self, value: i64) {
+        self.otlp_logs_batch.max_size = value;
+    }
+
+    fn consume_otlp_config_logs_batch_min_size(&mut self, value: i64) {
+        self.otlp_logs_batch.min_size = value;
     }
 
     fn consume_otlp_config_logs_enabled(&mut self, value: bool) {
@@ -5437,6 +5512,104 @@ mod tests {
         let errors = errors.expect("zero delta_ttl should record a translation error");
         assert!(errors.to_string().contains("otlp_config.metrics.delta_ttl"));
         assert!(errors.to_string().contains("time to live must be positive"));
+    }
+
+    #[test]
+    fn otlp_logs_batch_defaults_to_the_agent_defaults() {
+        use agent_data_plane_config::domains::otlp::LogsBatch;
+
+        let (config, errors) = translate_explicit(json!({}));
+
+        assert!(errors.is_none());
+        assert_eq!(
+            config.domains.otlp.logs.batch,
+            Ok(LogsBatch {
+                min_size: 8192,
+                max_size: 0,
+                flush_timeout: Duration::from_millis(200),
+            })
+        );
+    }
+
+    #[test]
+    fn otlp_logs_batch_translates_valid_values() {
+        use agent_data_plane_config::domains::otlp::LogsBatch;
+
+        for (min_size, max_size, flush_timeout, expected_timeout) in [
+            (json!(10), json!(20), json!("1s"), Duration::from_secs(1)),
+            (json!(0), json!(0), json!("1h30m"), Duration::from_secs(5400)),
+            (json!(5), json!(5), json!("250us"), Duration::from_micros(250)),
+            // A bare integer is a number of nanoseconds, as the Agent reads one from `datadog.yaml`.
+            (json!(1), json!(0), json!(5), Duration::from_nanos(5)),
+        ] {
+            let (config, errors) = translate_explicit(json!({
+                "otlp_config": { "logs": { "batch": {
+                    "min_size": min_size, "max_size": max_size, "flush_timeout": flush_timeout,
+                } } }
+            }));
+
+            assert!(errors.is_none(), "{min_size} {max_size} {flush_timeout}");
+            assert_eq!(
+                config.domains.otlp.logs.batch,
+                Ok(LogsBatch {
+                    min_size: min_size.as_u64().unwrap(),
+                    max_size: max_size.as_u64().unwrap(),
+                    flush_timeout: expected_timeout,
+                }),
+                "{min_size} {max_size} {flush_timeout}"
+            );
+        }
+    }
+
+    #[test]
+    fn otlp_logs_batch_records_why_invalid_values_are_invalid_without_failing_translation() {
+        let reasons = |batch: Value| {
+            let (config, errors) = translate_explicit(json!({ "otlp_config": { "logs": { "batch": batch } } }));
+            assert!(
+                errors.is_none(),
+                "an invalid batch shouldn't fail the translation: {errors:?}"
+            );
+            match config.domains.otlp.logs.batch {
+                Ok(batch) => panic!("expected invalid batch settings, got {batch:?}"),
+                Err(invalid) => invalid.reasons,
+            }
+        };
+
+        assert_eq!(
+            reasons(json!({ "min_size": 10, "max_size": 5 })),
+            ["`max_size` (5) must be greater or equal to `min_size` (10)"]
+        );
+        assert_eq!(
+            reasons(json!({ "flush_timeout": "0s" })),
+            ["flush_timeout value must be greater than 0"]
+        );
+        assert_eq!(
+            reasons(json!({ "flush_timeout": "-1s" })),
+            ["flush_timeout value must be greater than 0"]
+        );
+        assert_eq!(
+            reasons(json!({ "min_size": -1 })),
+            ["min_size value must be greater than or equal to 0"]
+        );
+        assert_eq!(
+            reasons(json!({ "max_size": -1 })),
+            ["max_size value must be greater than or equal to 0"]
+        );
+        // Every failed check is reported, in the Collector's order.
+        assert_eq!(
+            reasons(json!({ "min_size": -1, "max_size": -2, "flush_timeout": "0" })),
+            [
+                "flush_timeout value must be greater than 0",
+                "min_size value must be greater than or equal to 0",
+                "max_size value must be greater than or equal to 0",
+            ]
+        );
+        let reasons = reasons(json!({ "flush_timeout": "soon" }));
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(
+            reasons[0].starts_with("`flush_timeout`: invalid duration"),
+            "{reasons:?}"
+        );
     }
 
     #[test]

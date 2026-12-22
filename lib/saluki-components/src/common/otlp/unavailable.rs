@@ -16,4 +16,11 @@ pub enum UnavailableError {
     /// part, as with the OpenTelemetry Collector after a partial send.
     #[snafu(display("The converter is closed."))]
     ConverterClosed,
+
+    /// The logs sending queue is full.
+    ///
+    /// The queue took nothing from the request, so the client can retry it without a repeat of any log. The Core
+    /// Agent's OTLP logs exporter answers the same way when its sending queue is full.
+    #[snafu(display("The logs sending queue is full."))]
+    LogsSendingQueueFull,
 }

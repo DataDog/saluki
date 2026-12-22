@@ -1,5 +1,6 @@
 //! Inputs of the OTLP source.
 
+use std::num::NonZeroUsize;
 #[cfg(unix)]
 use std::path::PathBuf;
 
@@ -8,8 +9,8 @@ use saluki_components::config::AgentEnv;
 use saluki_components::sources::{
     ContainerTagPromotion, CorsConfiguration, CumulativeMonotonicMode, GrpcTransport, HistogramMode,
     InitialCumulativeMonotonicValue, OtlpContextSettings, OtlpDebugVerbosity, OtlpGrpcReceiver, OtlpHttpReceiver,
-    OtlpKeepalive, OtlpLogsSettings, OtlpMetricsSettings, OtlpProxyDestinations, OtlpReceiver, OtlpReceiverTls,
-    OtlpTracesSettings, ProxyDestination, SummaryMode,
+    OtlpKeepalive, OtlpLogsBatchSettings, OtlpLogsSettings, OtlpMetricsSettings, OtlpProxyDestinations, OtlpReceiver,
+    OtlpReceiverTls, OtlpTracesSettings, ProxyDestination, SummaryMode,
 };
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
 
@@ -113,6 +114,18 @@ pub(crate) fn otlp_logs_settings(logs: &otlp::Logs) -> OtlpLogsSettings {
     OtlpLogsSettings {
         tags_as_ddtags: logs.tags_as_ddtags,
     }
+}
+
+/// Builds the OTLP logs batching settings, or `None` if `otlp_config.logs.batch` is invalid.
+///
+/// Invalid settings block OTLP ingest while OTLP logs are enabled, so the source only batches logs with valid settings.
+pub(crate) fn otlp_logs_batch_settings(logs: &otlp::Logs) -> Option<OtlpLogsBatchSettings> {
+    let batch = logs.batch.as_ref().ok()?;
+    Some(OtlpLogsBatchSettings {
+        min_size: usize::try_from(batch.min_size).unwrap_or(usize::MAX),
+        max_size: usize::try_from(batch.max_size).ok().and_then(NonZeroUsize::new),
+        flush_timeout: batch.flush_timeout,
+    })
 }
 
 /// Builds the OTLP trace translation settings from the OTLP trace settings, the APM features, and the trace pipeline's
@@ -624,5 +637,40 @@ mod tests {
 
             assert_eq!(otlp_debug_verbosity(&debug), expected);
         }
+    }
+
+    #[test]
+    fn otlp_logs_batch_settings_come_from_resolved_configuration() {
+        let logs = |batch| otlp::Logs {
+            tags_as_ddtags: false,
+            batch,
+        };
+
+        assert_eq!(
+            otlp_logs_batch_settings(&logs(Ok(otlp::LogsBatch {
+                min_size: 10,
+                max_size: 20,
+                flush_timeout: Duration::from_millis(300),
+            }))),
+            Some(OtlpLogsBatchSettings {
+                min_size: 10,
+                max_size: NonZeroUsize::new(20),
+                flush_timeout: Duration::from_millis(300),
+            })
+        );
+
+        // A zero `max_size` means no limit.
+        let unlimited = otlp_logs_batch_settings(&logs(Ok(otlp::LogsBatch {
+            min_size: 10,
+            max_size: 0,
+            flush_timeout: Duration::from_millis(300),
+        })))
+        .expect("valid settings");
+        assert_eq!(unlimited.max_size, None);
+
+        let invalid = otlp::InvalidLogsBatch {
+            reasons: vec!["min_size value must be greater than or equal to 0".to_string()],
+        };
+        assert_eq!(otlp_logs_batch_settings(&logs(Err(invalid))), None);
     }
 }

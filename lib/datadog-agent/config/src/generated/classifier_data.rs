@@ -852,27 +852,6 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         presence_matters: false,
     },
     ClassifierEntry {
-        yaml_path: "otlp_config.logs.batch.flush_timeout",
-        support_level: SupportLevel::Incompatible(Severity::Low),
-        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Logs]),
-        default: DefaultValue::Json("\"200ms\""),
-        presence_matters: false,
-    },
-    ClassifierEntry {
-        yaml_path: "otlp_config.logs.batch.max_size",
-        support_level: SupportLevel::Incompatible(Severity::Low),
-        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Logs]),
-        default: DefaultValue::Json("0"),
-        presence_matters: false,
-    },
-    ClassifierEntry {
-        yaml_path: "otlp_config.logs.batch.min_size",
-        support_level: SupportLevel::Incompatible(Severity::Low),
-        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Logs]),
-        default: DefaultValue::Json("8192"),
-        presence_matters: false,
-    },
-    ClassifierEntry {
         yaml_path: "otlp_config.metrics.batch.flush_timeout",
         support_level: SupportLevel::Incompatible(Severity::Low),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Otlp]),

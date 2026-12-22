@@ -3529,61 +3529,51 @@ inventory:
       signal. Issue #3281 tracks this.
 
   otlp_config.logs.batch.flush_timeout:
-    support: none
-    severity: low
-    planned: true
-    issue: "#2973"
+    support: partial
     pipelines: [logs]
     description: "OTLP logs exporter batch flush timeout"
     documentation: |-
-      In the core Agent's OTLP logs path: passed as `sending_queue.batch.flush_timeout` of the logsagent
-      exporter: time after which a partial batch is flushed.
+      In the core Agent's OTLP logs path: passed as `sending_queue.batch.flush_timeout` of the `logsagent`
+      exporter: time after which a partial batch is flushed. The timer of a batch starts when the batch
+      starts.
 
-      ADP ignores this key: it has no pre-translation batcher for OTLP logs, and translates each request
-      as it arrives. This only matters when ADP handles OTLP logs itself: in proxy mode, the core Agent
-      processes the logs and applies this key.
+      ADP batches OTLP logs before translation the same way. Like the Agent, ADP starts no OTLP receiver
+      while `otlp_config.logs.enabled` is `true` and this key isn't a duration greater than zero, so OTLP
+      metrics and traces stop too.
 
-      The startup check warns about this key whenever ADP runs its logs pipeline, so it also warns when
-      ADP runs only checks and the core Agent handles OTLP logs. Narrowing the warning to native OTLP
-      logs is revisited with OTLP signal gating (#2969).
+      Support is partial because of a bare integer, such as `5`. ADP reads it as nanoseconds wherever it's
+      set. The Agent reads it as nanoseconds in `datadog.yaml`, but rejects it in an environment variable.
+
+      In proxy mode, the core Agent batches the logs, and ADP only checks the value.
 
   otlp_config.logs.batch.max_size:
-    support: none
-    severity: low
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "OTLP logs exporter batch max size"
     documentation: |-
-      In the core Agent's OTLP logs path: passed as `sending_queue.batch.max_size` of the logsagent
-      exporter (0 means unlimited).
+      In the core Agent's OTLP logs path: passed as `sending_queue.batch.max_size` of the `logsagent`
+      exporter (0 means unlimited). A request with more log records than fit in a batch is split across
+      batches.
 
-      ADP ignores this key: it has no pre-translation batcher for OTLP logs, and translates each request
-      as it arrives. This only matters when ADP handles OTLP logs itself: in proxy mode, the core Agent
-      processes the logs and applies this key.
+      ADP batches OTLP logs before translation the same way. Like the Agent, ADP starts no OTLP receiver
+      while `otlp_config.logs.enabled` is `true` and this key is negative, or is greater than zero but less
+      than `otlp_config.logs.batch.min_size`, so OTLP metrics and traces stop too.
 
-      The startup check warns about this key whenever ADP runs its logs pipeline, so it also warns when
-      ADP runs only checks and the core Agent handles OTLP logs. Narrowing the warning to native OTLP
-      logs is revisited with OTLP signal gating (#2969).
+      In proxy mode, the core Agent batches the logs, and ADP only checks the value.
 
   otlp_config.logs.batch.min_size:
-    support: none
-    severity: low
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "OTLP logs exporter batch min size"
     documentation: |-
-      In the core Agent's OTLP logs path: passed as `sending_queue.batch.min_size` of the logsagent
-      exporter: minimum batch size that triggers a flush.
+      In the core Agent's OTLP logs path: passed as `sending_queue.batch.min_size` of the `logsagent`
+      exporter: minimum number of log records that triggers a flush.
 
-      ADP ignores this key: it has no pre-translation batcher for OTLP logs, and translates each request
-      as it arrives. This only matters when ADP handles OTLP logs itself: in proxy mode, the core Agent
-      processes the logs and applies this key.
+      ADP batches OTLP logs before translation the same way. Like the Agent, ADP starts no OTLP receiver
+      while `otlp_config.logs.enabled` is `true` and this key is negative, so OTLP metrics and traces stop
+      too.
 
-      The startup check warns about this key whenever ADP runs its logs pipeline, so it also warns when
-      ADP runs only checks and the core Agent handles OTLP logs. Narrowing the warning to native OTLP
-      logs is revisited with OTLP signal gating (#2969).
+      In proxy mode, the core Agent batches the logs, and ADP only checks the value.
 
   otlp_config.logs.enabled:
     support: full
