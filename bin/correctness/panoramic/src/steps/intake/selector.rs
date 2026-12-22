@@ -171,6 +171,12 @@ impl MetricSelector {
         self.sender.is_some()
     }
 
+    /// Whether the selector narrows the series by name or by tag. A selector without `name`, `name_prefix`,
+    /// `name_regex` or `tags` selects every series, except the ones that `not` excludes.
+    pub(crate) fn narrows(&self) -> bool {
+        !self.names.is_empty() || !self.prefixes.is_empty() || self.regex.is_some() || !self.tags.is_empty()
+    }
+
     /// Whether the selector selects series of a request of `sender`. `None` is a request with no known `User-Agent`,
     /// which the selector cannot rule out.
     pub(super) fn selects_request(&self, sender: Option<Sender>) -> bool {
