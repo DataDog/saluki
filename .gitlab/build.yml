@@ -227,6 +227,7 @@ build-adp-image-fips-internal:
 .sign-adp-image-definition:
   stage: build
   image: ${SALUKI_GENERAL_CI_IMAGE}
+  interruptible: false
   id_tokens:
     DDSIGN_ID_TOKEN:
       aud: image-integrity
@@ -293,6 +294,7 @@ sign-adp-image-internal-fips:
 publish-adp-image-internal:
   stage: build
   extends: [.build-common-variables]
+  interruptible: false
   rules:
     - if: !reference [.on_mq_branch, rules, if]
       when: never
@@ -316,6 +318,7 @@ publish-adp-image-internal:
 publish-adp-image-internal-fips:
   stage: build
   extends: [.build-common-variables]
+  interruptible: false
   rules:
     - if: !reference [.on_mq_branch, rules, if]
       when: never

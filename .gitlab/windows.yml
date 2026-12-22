@@ -30,7 +30,6 @@
 
 .windows-amd64-test-job:
   tags: ["windows-v2:2022"]
-  interruptible: true
   hooks:
     pre_get_sources_script:
       - *windows-remove-stale-containers-script

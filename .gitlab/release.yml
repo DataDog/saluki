@@ -80,6 +80,7 @@ check-release-agent-version:
 
 .docker_publish_job_definition:
   image: registry.ddbuild.io/agent-delivery/dd-pkg:v159349830-5b76aaad@sha256:8dbe9f8d9f386651bd6d29d0a0c56026ccdefccc42194109e711ae68d3ab00b5
+  interruptible: false
   variables:
     IMG_SIGNING: "false"
     PUBLIC_IMAGES_PUBLISH_TIMEOUT: "1800"
@@ -128,6 +129,7 @@ check-release-agent-version:
 
 .push-release-tarball-linux-definition:
   stage: release
+  interruptible: false
   rules:
     - if: !reference [.on_mq_branch, rules, if]
       when: never
@@ -211,6 +213,7 @@ push-release-tarball-linux-arm64-fips:
 
 .push-release-tarball-darwin-definition:
   stage: release
+  interruptible: false
   rules:
     - if: !reference [.on_mq_branch, rules, if]
       when: never
@@ -241,6 +244,7 @@ push-release-tarball-darwin-arm64:
 
 .push-release-zip-windows-definition:
   stage: release
+  interruptible: false
   rules:
     - if: !reference [.on_mq_branch, rules, if]
       when: never
