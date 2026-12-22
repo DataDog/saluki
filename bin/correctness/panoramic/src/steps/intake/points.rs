@@ -231,13 +231,18 @@ pub(crate) struct Selected {
 impl Selected {
     /// Selects the metrics named `name` from `metrics`, and lists the names of the others.
     pub(crate) fn by_name(metrics: Vec<Metric>, name: &str) -> Self {
+        Self::by(metrics, |metric| metric.context().name() == name)
+    }
+
+    /// Selects the metrics of `metrics` that `selects` holds for, and lists the names of the others.
+    pub(crate) fn by(metrics: Vec<Metric>, selects: impl Fn(&Metric) -> bool) -> Self {
         let mut selected = Self {
             metrics: Vec::new(),
             other_names: BTreeSet::new(),
             left_out: 0,
         };
         for metric in metrics {
-            if metric.context().name() == name {
+            if selects(&metric) {
                 selected.metrics.push(metric);
             } else {
                 selected.other_names.insert(metric.context().name().to_string());

@@ -274,6 +274,15 @@ impl MetricCriteria {
         &self.tags
     }
 
+    /// These criteria with `name` as the expected name, or with no name if it is `None`. Unlike
+    /// [`MetricCriteria::new`], it allows criteria with no name and no tags, for a step that selects the metrics itself.
+    pub fn with_name(&self, name: Option<&str>) -> Self {
+        Self {
+            name: name.map(str::to_string),
+            ..self.clone()
+        }
+    }
+
     /// These criteria with `tags` as the expected tags, normalized like those of [`MetricCriteria::new`].
     pub fn with_tags(&self, mut tags: Vec<String>) -> Self {
         tags.sort_unstable();

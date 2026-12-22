@@ -636,7 +636,10 @@ it plans the case. A reference in another field of the step is an error. The rep
 
 ### Selecting metrics
 
-The `select` of an `intake_from` step on `metrics` is a selector. Each field that it holds must hold for a series, so a
+The `select` of an `intake_from` step on `metrics` is a selector. `intake_has_metric` takes one too, in place of
+`name`, and passes once one selected series meets its other criteria. It reads the dump of the intake, which keeps no
+headers of the requests, so its selector takes no `sender`. Its selector needs `name`, `name_prefix`, `name_regex` or
+`tags`, so that it does not select every series. Each field that it holds must hold for a series, so a
 selector with no field selects every series:
 
 | Field | Selects |
@@ -746,8 +749,8 @@ the steps on the intake of the Agent set `points`, and the steps on the intake o
 a dump that a step of ADP reads fails that step. A step passes on the first dump that meets its criterion, so it does
 not see a value that ADP sends after that dump.
 
-`intake_has_metric` takes `points: finite`. The step then leaves out the non-finite points of the metrics that have
-the name of its criterion before it adds up the metric, and a non-finite point in another metric cannot fail it. It
+`intake_has_metric` takes `points: finite`. The step then leaves out the non-finite points of the metrics that it
+selects before it adds up the metric, and a non-finite point in another metric cannot fail it. It
 still fails when the finite points do not meet the criterion, and its message tells how many points it left out. A
 metric with only non-finite points does not exist for the step.
 

@@ -171,13 +171,24 @@ impl MetricSelector {
     }
 
     /// The sender that the selector names, or `None` if it selects the requests of every sender.
-    pub(crate) fn sender(&self) -> Option<Sender> {
+    pub(super) fn sender(&self) -> Option<Sender> {
         self.sender
+    }
+
+    /// Whether the selector names a sender.
+    pub(crate) fn names_sender(&self) -> bool {
+        self.sender.is_some()
+    }
+
+    /// Whether the selector narrows the series by name or by tag. A selector without `name`, `name_prefix`,
+    /// `name_regex` or `tags` selects every series, except the ones that `not` excludes.
+    pub(crate) fn narrows(&self) -> bool {
+        !self.names.is_empty() || !self.prefixes.is_empty() || self.regex.is_some() || !self.tags.is_empty()
     }
 
     /// Whether the selector selects series of a request of `sender`. `None` is a request with no known `User-Agent`,
     /// which the selector cannot rule out.
-    pub(crate) fn selects_request(&self, sender: Option<Sender>) -> bool {
+    pub(super) fn selects_request(&self, sender: Option<Sender>) -> bool {
         match (self.sender, sender) {
             (None, _) | (Some(_), None) => true,
             (Some(expected), Some(sender)) => expected == sender,
