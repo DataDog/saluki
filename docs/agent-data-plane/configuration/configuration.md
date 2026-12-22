@@ -1298,7 +1298,7 @@ signal. Issue #3281 tracks this.
 
 ### `otlp_config.logs.batch.flush_timeout`
 
-In the core Agent's OTLP logs path: passed as `sending_queue.batch.flush_timeout` of the logsagent
+In the core Agent's OTLP logs path: passed as `sending_queue.batch.flush_timeout` of the `logsagent`
 exporter: time after which a partial batch is flushed. The timer of a batch starts when the batch
 starts.
 
@@ -2231,7 +2231,7 @@ for the rules.
 
 ### `otlp_config.logs.batch.max_size`
 
-In the core Agent's OTLP logs path: passed as `sending_queue.batch.max_size` of the logsagent
+In the core Agent's OTLP logs path: passed as `sending_queue.batch.max_size` of the `logsagent`
 exporter (0 means unlimited). A request with more log records than fit in a batch is split across
 batches.
 
@@ -2243,7 +2243,7 @@ In proxy mode, the core Agent batches the logs, and ADP only checks the value.
 
 ### `otlp_config.logs.batch.min_size`
 
-In the core Agent's OTLP logs path: passed as `sending_queue.batch.min_size` of the logsagent
+In the core Agent's OTLP logs path: passed as `sending_queue.batch.min_size` of the `logsagent`
 exporter: minimum number of log records that triggers a flush.
 
 ADP batches OTLP logs before translation the same way. Like the Agent, ADP starts no OTLP receiver
