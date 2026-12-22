@@ -2,10 +2,12 @@
 """Discover a complete Datadog Agent artifact set for `.datadog-agent-version.json`.
 
 `nightly` looks for the newest Agent `main` nightly whose Windows, Linux, macOS and debug-package artifacts all come
-from one commit and one upstream pipeline. It takes its candidates from the published nightly macOS DMGs, newest
-pipeline first, and checks each one until it finds a complete set. `release` looks for the newest complete RC or
-stable release within a release line's target minor. Both read public registries and package buckets, hash every
-package, and compare the result with the version file on the branch being updated.
+from one commit and one upstream pipeline. It takes its candidates from the per-pipeline Windows tags on Docker Hub,
+newest pipeline first, and checks each one until it finds a complete set. It doesn't wait for the upstream pipeline to
+pass: each package comes from its gated location if the pipeline has promoted it, and from its pre-gate location
+otherwise. `release` looks for the newest complete RC or stable release within a release line's target minor. Both read
+public registries and package buckets, hash every package, and compare the result with the version file on the branch
+being updated.
 
 The outcome is written to `--output-dir`:
 
@@ -32,7 +34,6 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-import xml.etree.ElementTree
 from pathlib import Path
 
 # `agent_version` lives one directory up, in `ci/tooling`.
@@ -45,28 +46,33 @@ DATADOG_REGISTRY = "registry.datadoghq.com"
 NIGHTLY_REPOSITORY = "datadog/agent-dev"
 RELEASE_REPOSITORY = "agent"
 # Where the Agent publishes its images. Discovery fails, rather than skips, when these stop matching what's published.
-WINDOWS_PIPELINE_TAG = "nightly-main-{sha8}-{pipeline_id}-py3-jmx-win-servercore"
-# The first Agent `main` nightly pipeline that published WINDOWS_PIPELINE_TAG. Older nightlies have only a floating
-# Windows tag, so discovery can't find their Windows image; recover one with `--windows-digest`.
-FIRST_PIPELINE_WITH_WINDOWS_TAG = 160605523
+# Each Agent `main` nightly pipeline pushes its Windows servercore image under a tag of its own, after it signs the
+# image. It's the last image that a pipeline publishes.
+WINDOWS_PIPELINE_TAG_RE = re.compile(r"nightly-main-([0-9a-f]{8})-([1-9][0-9]*)-py3-jmx-win-servercore")
+WINDOWS_PIPELINE_TAG_PREFIX = "nightly-main-"
+WINDOWS_PIPELINE_TAG_SUFFIX = "-py3-jmx-win-servercore"
 LINUX_NIGHTLY_TAG = "nightly-full-main-{sha8}-jmx"
 LINUX_RELEASE_TAG = "{version}-full"
 WINDOWS_RELEASE_TAG = "{version}-servercore-ltsc2022-jmx"
 AGENT_REPOSITORY = "DataDog/datadog-agent"
 UPSTREAM_PIPELINE_URL = "https://gitlab.ddbuild.io/DataDog/datadog-agent/-/pipelines/{}"
-# The published nightly DMGs, listed anonymously with S3 `ListObjectsV2`. Agent pipelines publish them only after the
-# whole pipeline passes, together with the debug packages, so every complete nightly has a DMG here.
-MACOS_NIGHTLY_BUCKET = "https://s3.amazonaws.com/dd-agent-macostesting"
-MACOS_NIGHTLY_PREFIX = "nightly/datadog-agent-"
-S3_NAMESPACE = "{http://s3.amazonaws.com/doc/2006-03-01/}"
-# Agent `main` starts each minor at a `<major>.<minor>.0-devel` tag; nightly versions count commits from it.
-DEVEL_TAG = "{major}.{minor}.0-devel"
-# Bounds on one nightly scan. The scan lists each minor from the current nightly's to the newest one separately, at
-# most MINOR_LIMIT of them. Since Agent 7.70, no minor has had more than 30 nightly DMGs, so one page of 1000 keys
-# holds a minor. Each candidate costs a few small requests; only the selected one is downloaded.
-MINOR_LIMIT = 6
-LISTING_PAGE_LIMIT = 2
+# The Docker Hub API lists the tags of a repository, newest first, filtered by a substring of their names. Many other
+# tags contain the substring, such as the floating `main-py3-jmx-win-servercore-ltsc2022` and the tags of Agent
+# feature branches. On 2026-12-21, the first page of 100 held six per-pipeline tags.
+HUB_TAGS_URL = "https://hub.docker.com/v2/repositories/datadog/agent-dev/tags"
+HUB_TAG_FILTER = "py3-jmx-win-servercore"
+HUB_PAGE_SIZE = 100
+# The scan reads at most HUB_PAGE_LIMIT pages. Docker Hub orders them by update time, so apply CANDIDATE_LIMIT only
+# after sorting the collected tags by pipeline ID. A pipeline can publish its tag after a newer pipeline.
+HUB_PAGE_LIMIT = 5
 CANDIDATE_LIMIT = 10
+# A newer pipeline publishes its Windows tag after the current nightly's Linux image was built. The margin allows for
+# clock differences between the two.
+HUB_TAG_CUTOFF_MARGIN = datetime.timedelta(days=1)
+# The packages of a version file, as `(section, arch)`.
+PACKAGES = [("macos", arch) for arch in agent_version.MACOS_ARCHITECTURES] + [
+    ("antithesis_debug_debs", arch) for arch in agent_version.LINUX_ARCHITECTURES
+]
 VERSION_LABEL = "org.opencontainers.image.version"
 REVISION_LABEL = "org.opencontainers.image.revision"
 
@@ -368,32 +374,31 @@ def resolve_linux(registry, reference, version, revision, missing=Skip):
     return section, built_at
 
 
-def planned_packages(kind, version):
-    """Return `(section, arch, url)` for each package of an Agent version."""
-    return [
-        ("macos", arch, agent_version.macos_package_url(kind, version, arch))
-        for arch in agent_version.MACOS_ARCHITECTURES
-    ] + [
-        ("antithesis_debug_debs", arch, agent_version.debug_deb_url(kind, version, arch))
-        for arch in agent_version.LINUX_ARCHITECTURES
-    ]
+def locate_packages(http, kind, version):
+    """Return `(section, arch, url)` for each package of an Agent version, or raise Skip if one isn't published.
+
+    A HEAD request checks each location that `agent_version.package_urls` allows, gated first, and the first that
+    answers wins.
+    """
+    located = []
+    for section, arch in PACKAGES:
+        urls = agent_version.package_urls(kind, version, section, arch)
+        for url in urls:
+            status, _, _ = http.request("HEAD", url)
+            if status == 200:
+                located.append((section, arch, url))
+                break
+            if status not in (403, 404):
+                raise DiscoveryError(f"HEAD {url} returned HTTP {status}")
+        else:
+            raise Skip(f"package {' or '.join(urls)} is not published")
+    return located
 
 
-def check_packages_published(http, kind, version):
-    """Raise Skip unless every package of an Agent version is published, checking each with a HEAD request."""
-    for _, _, url in planned_packages(kind, version):
-        status, _, _ = http.request("HEAD", url)
-        if status in (403, 404):
-            raise Skip(f"package {url} is not published")
-        if status != 200:
-            raise DiscoveryError(f"HEAD {url} returned HTTP {status}")
-
-
-def hash_packages(http, kind, version):
-    """Return the macOS and debug-package sections, after a HEAD check and a full download of each file."""
-    check_packages_published(http, kind, version)
+def hash_packages(http, located):
+    """Return the macOS and debug-package sections, after a full download of each located file."""
     sections = {"macos": {}, "antithesis_debug_debs": {}}
-    for section, arch, url in planned_packages(kind, version):
+    for section, arch, url in located:
         print(f"[*] Downloading and hashing {url}...")
 
         def consume(chunks):
@@ -422,32 +427,6 @@ class GitHub:
 
     def get(self, path):
         return self.http.json(f"https://api.github.com/repos/{AGENT_REPOSITORY}/{path}", self.headers)
-
-    def full_revision(self, short_sha):
-        """Return the full commit for an abbreviated one, or raise Skip when GitHub can't resolve it to one commit."""
-        url = f"https://api.github.com/repos/{AGENT_REPOSITORY}/commits/{short_sha}"
-        status, _, body = self.http.request("GET", url, {**self.headers, "Accept": "application/vnd.github.sha"})
-        if status == 422:
-            raise Skip(f"GitHub can't resolve Agent commit {short_sha} to one commit")
-        if status != 200:
-            raise DiscoveryError(f"GET {url} returned HTTP {status}")
-        revision = body.decode("ascii", "replace").strip()
-        if not agent_version.REVISION_RE.fullmatch(revision) or not revision.startswith(short_sha):
-            raise DiscoveryError(f"GitHub resolved Agent commit {short_sha} to {revision!r}")
-        return revision
-
-    def has_tag(self, tag):
-        """Return whether the Agent repository has exactly this tag."""
-        url = f"https://api.github.com/repos/{AGENT_REPOSITORY}/git/ref/tags/{tag}"
-        status, _, body = self.http.request("GET", url, self.headers)
-        if status == 404:
-            return False
-        if status != 200:
-            raise DiscoveryError(f"GET {url} returned HTTP {status}")
-        ref = parse_json(body, url)
-        if not isinstance(ref, dict) or ref.get("ref") != f"refs/tags/{tag}":
-            raise DiscoveryError(f"GitHub returned another ref for tag {tag}")
-        return True
 
     def is_at_or_ahead(self, base, head):
         """Return whether commit `head` equals `base` or descends from it."""
@@ -508,99 +487,80 @@ def eligible_versions(versions, current_kind, current_version):
     return sorted(eligible, key=release_key, reverse=True)
 
 
-def development_minors(github, major, minor):
-    """Return `(major, minor)` for the given Agent minor and each later one on Agent `main`, oldest first.
+def parse_windows_pipeline_tag(name):
+    """Return `(sha8, pipeline_id)` for a per-pipeline Windows tag, or `None` for any other tag.
 
-    Each step follows the next minor's development tag, or the next major's, so the walk never depends on how version
-    strings sort.
+    A name with the prefix and suffix of a per-pipeline tag and a dash between them, but another shape, is an error: the
+    Agent has changed its tag names. The floating `nightly-main-<sha8>-py3-jmx-win-servercore` has no dash between them.
     """
-    minors = [(major, minor)]
-    while True:
-        following = None
-        for step in ((major, minor + 1), (major + 1, 0)):
-            if github.has_tag(DEVEL_TAG.format(major=step[0], minor=step[1])):
-                following = step
-                break
-        if following is None:
-            return minors
-        if len(minors) == MINOR_LIMIT:
-            raise DiscoveryError(
-                f"Agent main is more than {MINOR_LIMIT - 1} minors past the current nightly's "
-                f"{minors[0][0]}.{minors[0][1]}, more than one scan covers. Propose a newer nightly with "
-                "--windows-digest."
-            )
-        minors.append(following)
-        major, minor = following
-
-
-def list_nightly_dmgs(http, prefix):
-    """Return the keys of the published nightly DMGs under `prefix`, reading at most LISTING_PAGE_LIMIT pages."""
-    keys = []
-    token = None
-    for _ in range(LISTING_PAGE_LIMIT):
-        query = {"list-type": "2", "prefix": prefix}
-        if token:
-            query["continuation-token"] = token
-        url = f"{MACOS_NIGHTLY_BUCKET}?{urllib.parse.urlencode(query)}"
-        status, _, body = http.request("GET", url)
-        if status != 200:
-            raise DiscoveryError(f"listing the nightly DMGs returned HTTP {status}")
-        try:
-            root = xml.etree.ElementTree.fromstring(body)
-        except xml.etree.ElementTree.ParseError as error:
-            raise DiscoveryError(f"listing the nightly DMGs returned malformed XML: {error}") from error
-        if root.tag != f"{S3_NAMESPACE}ListBucketResult":
-            raise DiscoveryError(f"listing the nightly DMGs returned {root.tag}, not an S3 ListBucketResult")
-        keys += [element.text or "" for element in root.iterfind(f"{S3_NAMESPACE}Contents/{S3_NAMESPACE}Key")]
-        if root.findtext(f"{S3_NAMESPACE}IsTruncated") != "true":
-            return keys
-        token = root.findtext(f"{S3_NAMESPACE}NextContinuationToken")
-        if not token:
-            raise DiscoveryError("the nightly DMG listing is truncated but has no continuation token")
-    raise DiscoveryError(
-        f"the nightly DMGs under {prefix} fill more than {LISTING_PAGE_LIMIT} listing pages. If the Agent now "
-        "publishes many more nightlies, raise LISTING_PAGE_LIMIT."
-    )
-
-
-def nightly_version_of_dmg(key):
-    """Return the nightly Agent version of a published DMG key.
-
-    A key that doesn't map back to a nightly DMG URL is an error: the DMG names have changed.
-    """
-    name = key.removeprefix(MACOS_NIGHTLY_PREFIX)
-    match = re.fullmatch(r"(.+-devel)\.(git\..+)-1\.([a-z0-9_]+)\.dmg", name)
-    version = f"{match.group(1)}+{match.group(2)}" if match else None
-    url = f"{MACOS_NIGHTLY_BUCKET}/{key}"
-    if not (
-        version
-        and agent_version.NIGHTLY_VERSION_RE.fullmatch(version)
-        and match.group(3) in agent_version.MACOS_ARCHITECTURES
-        and agent_version.macos_package_url("nightly", version, match.group(3)) == url
-    ):
+    if not (name.startswith(WINDOWS_PIPELINE_TAG_PREFIX) and name.endswith(WINDOWS_PIPELINE_TAG_SUFFIX)):
+        return None
+    if "-" not in name[len(WINDOWS_PIPELINE_TAG_PREFIX):-len(WINDOWS_PIPELINE_TAG_SUFFIX)]:
+        return None
+    match = WINDOWS_PIPELINE_TAG_RE.fullmatch(name)
+    if not match:
         raise DiscoveryError(
-            f"the nightly DMG {url} doesn't match the name discovery expects, "
-            "such as datadog-agent-7.87.0-devel.git.394.462b537.pipeline.151347634-1.arm64.dmg. If the Agent renamed "
-            "its nightly DMGs, update nightly_version_of_dmg and agent_version.macos_package_url."
+            f"{NIGHTLY_REPOSITORY}:{name} looks like a per-pipeline Windows tag but doesn't match the format discovery "
+            "expects, such as nightly-main-6be280a8-163102713-py3-jmx-win-servercore. If the Agent renamed these tags, "
+            f"update WINDOWS_PIPELINE_TAG_RE in {Path(__file__).name}."
         )
-    return version
+    return match.group(1), int(match.group(2))
 
 
-def nightly_candidates(http, github, current):
-    """Return the nightly versions with a published DMG and a pipeline newer than `current`'s, newest first.
+def parse_hub_time(value, name):
+    """Parse a Docker Hub `last_updated` timestamp, such as `2026-12-21T04:18:23.18192Z`, as an aware UTC datetime."""
+    match = re.fullmatch(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z", value) if isinstance(value, str) else None
+    if not match:
+        raise DiscoveryError(f"Docker Hub lists tag {name} with a malformed last_updated {value!r}")
+    return agent_version.parse_built_at(match.group(1) + "Z")
 
-    The scan lists the DMGs of each minor from the current nightly's to the newest on Agent `main`, one prefix per
-    minor, such as `nightly/datadog-agent-7.88.`.
+
+def windows_pipeline_tags(http, current):
+    """Return `[(pipeline_id, sha8)]` for the per-pipeline Windows tags newer than `current`, newest pipeline first.
+
+    The scan stops when it reaches tags older than the current nightly, when the list ends, or after HUB_PAGE_LIMIT
+    pages. The caller applies its candidate limit to the sorted results.
     """
-    _, major, minor, _ = agent_version.parse_agent_version(current["version"])
-    versions = set()
-    for line in development_minors(github, major, minor):
-        prefix = f"{MACOS_NIGHTLY_PREFIX}{line[0]}.{line[1]}."
-        for key in list_nightly_dmgs(http, prefix):
-            version = nightly_version_of_dmg(key)
-            if pipeline_of(version) > current["pipeline_id"]:
-                versions.add(version)
-    return sorted(versions, key=pipeline_of, reverse=True)
+    cutoff = agent_version.parse_built_at(current["built_at"]) - HUB_TAG_CUTOFF_MARGIN
+    query = {"name": HUB_TAG_FILTER, "ordering": "last_updated", "page_size": HUB_PAGE_SIZE}
+    url = f"{HUB_TAGS_URL}?{urllib.parse.urlencode(query)}"
+    newer, any_pipeline_tag, previous = {}, False, None
+    for _ in range(HUB_PAGE_LIMIT):
+        page = http.json(url)
+        results = page.get("results") if isinstance(page, dict) else None
+        if not isinstance(results, list):
+            raise DiscoveryError(f"GET {url} returned no list of tags")
+        reached_cutoff = False
+        for entry in results:
+            name = entry.get("name") if isinstance(entry, dict) else None
+            if not isinstance(name, str):
+                raise DiscoveryError(f"GET {url} returned a tag without a name")
+            updated = parse_hub_time(entry.get("last_updated"), name)
+            if previous is not None and updated > previous:
+                raise DiscoveryError(f"Docker Hub listed tag {name} out of order; discovery expects the newest first")
+            previous = updated
+            reached_cutoff = reached_cutoff or updated < cutoff
+            parsed = parse_windows_pipeline_tag(name)
+            if parsed is None:
+                continue
+            any_pipeline_tag = True
+            sha8, pipeline_id = parsed
+            if pipeline_id > current["pipeline_id"]:
+                newer.setdefault(pipeline_id, sha8)
+        url = page.get("next")
+        if reached_cutoff or not url:
+            break
+        if not (isinstance(url, str) and url.startswith(f"{HUB_TAGS_URL}?")):
+            raise DiscoveryError(f"Docker Hub returned an unexpected next page {url!r}")
+    else:
+        if not any_pipeline_tag:
+            raise DiscoveryError(
+                f"the newest {HUB_PAGE_LIMIT} pages of {NIGHTLY_REPOSITORY} tags matching {HUB_TAG_FILTER!r} have no "
+                f"per-pipeline Windows tag. If the Agent renamed these tags, update WINDOWS_PIPELINE_TAG_RE in "
+                f"{Path(__file__).name}."
+            )
+        print(f"[*] Read {HUB_PAGE_LIMIT} pages of tags without reaching the current nightly; using the newest")
+    return sorted(newer.items(), reverse=True)
 
 
 def pipeline_of(version):
@@ -622,24 +582,24 @@ def discover_nightly(hub, http, github, merged, windows_digest=None):
             "nightly discovery scans from the current nightly, and the version file has none. Pass --windows-digest "
             "to choose the first nightly."
         )
-    candidates = nightly_candidates(http, github, merged_integration)
+    candidates = windows_pipeline_tags(http, merged_integration)
     if not candidates:
-        raise Skip(f"no published nightly DMG has a pipeline newer than {merged_integration['pipeline_id']}")
+        raise Skip(f"no per-pipeline Windows tag has a pipeline newer than {merged_integration['pipeline_id']}")
     if len(candidates) > CANDIDATE_LIMIT:
-        print(f"[*] {len(candidates)} newer nightlies have DMGs; checking the newest {CANDIDATE_LIMIT}")
+        print(f"[*] {len(candidates)} newer nightlies have Windows tags; checking the newest {CANDIDATE_LIMIT}")
     reasons = []
-    for version in candidates[:CANDIDATE_LIMIT]:
+    for pipeline_id, sha8 in candidates[:CANDIDATE_LIMIT]:
         try:
-            windows, revision = resolve_pipeline_windows(hub, github, version)
+            windows, version, revision = resolve_pipeline_windows(hub, sha8, pipeline_id)
             return complete_nightly(hub, http, github, merged, windows, version, revision)
         except Skip as skip:
-            print(f"[*] Skipping Agent {version}: {skip}")
-            reasons.append(f"pipeline {pipeline_of(version)}: {skip}")
+            print(f"[*] Skipping Agent pipeline {pipeline_id}: {skip}")
+            reasons.append(f"pipeline {pipeline_id}: {skip}")
     raise Skip("no newer complete nightly; " + "; ".join(reasons))
 
 
 def supplied_windows_version(windows, windows_labels):
-    """Return `(version, revision)` from a supplied Windows image's labels, which must name an Agent main nightly."""
+    """Return `(version, revision)` from a Windows image's labels, which must name an Agent main nightly."""
     version = windows_labels.get(VERSION_LABEL)
     revision = windows_labels.get(REVISION_LABEL)
     if not agent_version.NIGHTLY_VERSION_RE.fullmatch(version or ""):
@@ -655,37 +615,27 @@ def supplied_windows_version(windows, windows_labels):
     return version, revision
 
 
-def resolve_pipeline_windows(hub, github, version):
-    """Return `(windows section, revision)` for a nightly version, from its per-pipeline Windows tag."""
-    pipeline_id = pipeline_of(version)
-    if pipeline_id < FIRST_PIPELINE_WITH_WINDOWS_TAG:
-        raise Skip(
-            f"it predates the per-pipeline Windows tags, which start at pipeline {FIRST_PIPELINE_WITH_WINDOWS_TAG}; "
-            "recover it with --windows-digest"
-        )
-    revision = github.full_revision(agent_version.NIGHTLY_VERSION_RE.fullmatch(version).group(5))
-    tag = WINDOWS_PIPELINE_TAG.format(sha8=revision[:8], pipeline_id=pipeline_id)
+def resolve_pipeline_windows(hub, sha8, pipeline_id):
+    """Return `(windows section, version, revision)` from the per-pipeline Windows tag of an upstream pipeline.
+
+    The image's labels must name the tag's commit and pipeline.
+    """
+    tag = f"{WINDOWS_PIPELINE_TAG_PREFIX}{sha8}-{pipeline_id}{WINDOWS_PIPELINE_TAG_SUFFIX}"
     resolved = hub.manifest(tag)
     if resolved is None:
-        # Release-branch nightlies publish under another branch name. Check that before blaming the tag format.
-        if not github.is_at_or_ahead(revision, "main"):
-            raise Skip(f"Agent commit {revision} is not on Agent main")
-        raise DiscoveryError(
-            f"{NIGHTLY_REPOSITORY}:{tag} does not exist, but the DMGs for {version} are published, so the Windows "
-            f"image should be. If the Agent renamed its Windows nightly tags, update WINDOWS_PIPELINE_TAG in "
-            f"{Path(__file__).name}."
-        )
+        raise Skip(f"Docker Hub lists {NIGHTLY_REPOSITORY}:{tag}, but the registry has no such tag")
     index_digest, index = resolved
     if not is_index(index):
         raise DiscoveryError(f"{NIGHTLY_REPOSITORY}:{tag} is not an image index")
     child_digest, os_version = select_windows(index, f"{NIGHTLY_REPOSITORY}:{tag}")
     windows, found = resolve_windows_child(hub, child_digest, index_digest, os_version)
-    if found.get(VERSION_LABEL) != version or found.get(REVISION_LABEL) != revision:
+    version, revision = supplied_windows_version(windows, found)
+    short_sha = agent_version.NIGHTLY_VERSION_RE.fullmatch(version).group(5)
+    if pipeline_of(version) != pipeline_id or not revision.startswith(sha8) or not revision.startswith(short_sha):
         raise DiscoveryError(
-            f"{NIGHTLY_REPOSITORY}:{tag} is {found.get(VERSION_LABEL)} at {found.get(REVISION_LABEL)}, "
-            f"not {version} at {revision}"
+            f"{NIGHTLY_REPOSITORY}:{tag} is {version} at {revision}, not pipeline {pipeline_id} at {sha8}"
         )
-    return windows, revision
+    return windows, version, revision
 
 
 def complete_nightly(hub, http, github, merged, windows, version, revision):
@@ -707,9 +657,9 @@ def complete_nightly(hub, http, github, merged, windows, version, revision):
             current = merged_integration["git_revision"]
             raise Skip(f"Agent commit {revision} is not ahead of the current commit {current}")
 
-    # The packages are published only after the whole upstream pipeline passes, and the Linux images well before that.
-    # So once the packages exist, a missing Linux image means its tag name has changed.
-    check_packages_published(http, "nightly", version)
+    # A pipeline uploads its packages after it has published its Linux images. So once the packages exist, a missing
+    # Linux image means its tag name has changed.
+    located = locate_packages(http, "nightly", version)
     linux_tag = LINUX_NIGHTLY_TAG.format(sha8=revision[:8])
 
     def linux_missing(message):
@@ -728,7 +678,7 @@ def complete_nightly(hub, http, github, merged, windows, version, revision):
         "built_at": built_at,
         "linux": linux,
         "windows": windows,
-        **hash_packages(http, "nightly", version),
+        **hash_packages(http, located),
     }
     return finish_version_file(merged, integration)
 
@@ -761,7 +711,7 @@ def discover_release(registry, http, github, merged):
                 "built_at": built_at,
                 "linux": linux,
                 "windows": windows,
-                **hash_packages(http, kind, version),
+                **hash_packages(http, locate_packages(http, kind, version)),
             }
             return finish_version_file(merged, integration)
         except Skip as skip:
@@ -833,16 +783,26 @@ def describe(version_file, merged, base_branch):
         f"arm64 `{new['linux']['platform_digests']['arm64']}`)",
         f"- Windows ltsc2022 {new['windows']['os_version']}: `{new['windows']['image']}`",
     ]
-    lines += [f"- macOS {arch}: {new['macos'][arch]['url']}" for arch in agent_version.MACOS_ARCHITECTURES]
+    pregate = []
+    for section, arch in PACKAGES:
+        url = new[section][arch]["url"]
+        name = f"macOS {arch}" if section == "macos" else f"Debug package {arch}"
+        if url != agent_version.package_urls(new["kind"], new["version"], section, arch)[0]:
+            pregate.append(name)
+            name += " (pre-gate)"
+        lines.append(f"- {name}: {url}")
+    if new["kind"] == "nightly":
+        ci = "copies these artifacts into Saluki's Agent archive, and tests ADP against the copies."
+    else:
+        ci = "tests ADP against these artifacts."
+    lines += ["", f"The SHA-256 checksums are in `{agent_version.VERSION_FILE}`. CI on this pull request {ci}", ""]
+    if pregate:
+        lines += [
+            f"**Not promoted:** {', '.join(pregate)} came from the upstream pipeline's pre-gate locations. The "
+            + "pipeline had not passed and promoted them when discovery ran.",
+            "",
+        ]
     lines += [
-        f"- Debug package {arch}: {new['antithesis_debug_debs'][arch]['url']}"
-        for arch in agent_version.LINUX_ARCHITECTURES
-    ]
-    lines += [
-        "",
-        f"The SHA-256 checksums are in `{agent_version.VERSION_FILE}`. CI on this pull request tests ADP against these "
-        + "artifacts.",
-        "",
         "If this Agent needs an accompanying ADP change, push it to this branch. The automation then keeps this "
         + "candidate and stops proposing newer ones until this pull request merges or closes.",
         "",

@@ -37,9 +37,11 @@ services:
       context: ../../../..
       dockerfile: test/antithesis/scenarios/general/Dockerfile
       target: datadog-agent
+      # `make antithesis-build` and `test/antithesis/bin/launch.sh` fetch the debug package of `.datadog-agent-version.json`
+      # into this directory and set its SHA-256.
+      additional_contexts:
+        agent-debug-deb: ${AGENT_DEBUG_DEB_DIR:?build with make antithesis-build}
       args:
-        # Set from `.datadog-agent-version.json` by `make antithesis-build` and `test/antithesis/bin/launch.sh`.
-        AGENT_DEBUG_DEB_URL: ${AGENT_DEBUG_DEB_URL:?build with make antithesis-build}
         AGENT_DEBUG_DEB_SHA256: ${AGENT_DEBUG_DEB_SHA256:?build with make antithesis-build}
     image: datadog-agent:${ANTITHESIS_IMAGE_TAG:-latest}
     environment:

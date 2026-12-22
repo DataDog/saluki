@@ -1,0 +1,54 @@
+# Copies every artifact of the nightly in `.datadog-agent-version.json` into Saluki's Agent archive, or verifies the
+# copy that's there. The dotenv report passes image references to the pinned CI jobs. `required-checks` gates on this
+# job in pinned pipelines, so a pin whose archive fails can't merge. For an RC or a stable release, the job only
+# writes the pin's own references. See docs/development/agent-version.md#the-agent-archive.
+#
+# `smp-ci` is the CI image that has both Python and the registry credential helper.
+agent-archive:
+  stage: test
+  image: ${SALUKI_SMP_CI_IMAGE}
+  tags: ["arch:amd64"]
+  needs: []
+  rules:
+    - if: $AGENT_NIGHTLY == "true"
+      when: never
+    - if: $CI_PIPELINE_SOURCE != "merge_request_event"
+  retry: 2
+  timeout: 45m
+  script:
+    - python3 ci/tooling/agent_archive.py ensure --dotenv agent-archive.env
+  artifacts:
+    reports:
+      dotenv: agent-archive.env
+
+# This job passes checksum-verified DMGs to the macOS runners, which have no registry credentials. The floating
+# schedule only needs the DMGs, so it can use the pin's URLs when the DMGs aren't in the archive.
+agent-macos-packages:
+  stage: test
+  image: ${SALUKI_SMP_CI_IMAGE}
+  tags: ["arch:amd64"]
+  needs:
+    - job: agent-archive
+      artifacts: false
+      optional: true
+  retry: 2
+  timeout: 20m
+  script:
+    - |
+      # Leave time for both upstream downloads when the registry stalls. Zero disables the per-fetch timeout.
+      archive_timeout=0
+      if [ "${AGENT_NIGHTLY:-}" = "true" ]; then
+        archive_timeout=4m
+      fi
+      for arch in arm64 x86_64; do
+        dest="agent-packages/datadog-agent-${arch}.dmg"
+        if ! timeout --verbose --signal=INT --kill-after=10s "$archive_timeout" \
+            python3 ci/tooling/agent_archive.py fetch "macos/${arch}" "$dest"; then
+          [ "${AGENT_NIGHTLY:-}" = "true" ] || exit 1
+          python3 ci/tooling/agent_archive.py fetch "macos/${arch}" "$dest" --source pin || exit 1
+        fi
+      done
+  artifacts:
+    expire_in: 1 day
+    paths:
+      - agent-packages/*.dmg

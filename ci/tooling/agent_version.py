@@ -130,7 +130,7 @@ def next_release_line(lines, adp_line):
 
 
 def macos_package_url(kind, version, arch):
-    """Return the long-lived macOS DMG URL for an Agent version."""
+    """Return the gated macOS DMG URL for an Agent version, where packages go once they're promoted."""
     if kind == "nightly":
         package_version = version.replace("+", ".")
         return f"https://s3.amazonaws.com/dd-agent-macostesting/nightly/datadog-agent-{package_version}-1.{arch}.dmg"
@@ -140,7 +140,7 @@ def macos_package_url(kind, version, arch):
 
 
 def debug_deb_url(kind, version, arch):
-    """Return the Agent debug-symbol package URL for an Agent version."""
+    """Return the gated Agent debug-symbol package URL for an Agent version, where packages go once they're promoted."""
     if kind == "nightly":
         deb_version = version.replace("+", ".").replace("-devel", "~devel")
         host = "apt.datad0g.com"
@@ -151,6 +151,48 @@ def debug_deb_url(kind, version, arch):
         deb_version = version
         host = "apt.datadoghq.com"
     return f"https://{host}/pool/d/da/datadog-agent-dbg_{deb_version}-1_{arch}.deb"
+
+
+def pregate_macos_package_url(version, arch):
+    """Return the pre-gate macOS DMG URL of a nightly, which its upstream pipeline uploads during the build.
+
+    The Agent's lifecycle rule deletes these DMGs 30 days after the upload.
+    """
+    match = NIGHTLY_VERSION_RE.fullmatch(version)
+    dmg_arch = "x64" if arch == "x86_64" else arch
+    return (
+        f"https://s3.amazonaws.com/dd-agent-macostesting/ci/datadog-agent/pipeline-{match.group(6)}-{dmg_arch}/"
+        f"datadog-agent-{match.group(1)}-latest.dmg"
+    )
+
+
+def pregate_debug_deb_url(version, arch):
+    """Return the test-signed debug-symbol package URL of a nightly, which its upstream pipeline uploads early.
+
+    It holds other bytes than the promoted package of the same version, because promotion signs the package again.
+    """
+    match = NIGHTLY_VERSION_RE.fullmatch(version)
+    deb_version = version.replace("+", ".").replace("-devel", "~devel")
+    return (
+        f"https://apttesting.datad0g.com/datadog-agent/pipeline-{match.group(6)}-a{match.group(1)}/pool/d/da/"
+        f"datadog-agent-dbg_{deb_version}-1_{arch}.deb"
+    )
+
+
+def package_urls(kind, version, section, arch):
+    """Return the URLs a package of an Agent version may have, gated first.
+
+    A nightly's package is pre-gate until its upstream pipeline passes and promotes it. RCs and stable releases have
+    only their gated location.
+    """
+    gated, pregate = {
+        "macos": (macos_package_url, pregate_macos_package_url),
+        "antithesis_debug_debs": (debug_deb_url, pregate_debug_deb_url),
+    }[section]
+    urls = [gated(kind, version, arch)]
+    if kind == "nightly":
+        urls.append(pregate(version, arch))
+    return urls
 
 
 def image_repository(kind):
@@ -180,16 +222,14 @@ def check_image(value, path, repository):
     return errors
 
 
-def check_package(value, path, expected_url):
+def check_package(value, path, expected_urls):
     """Return errors for a package entry whose URL or checksum is wrong."""
     errors = check_keys(value, path, ("url", "sha256"))
     if errors:
         return errors
     url = value["url"]
-    if isinstance(url, str) and "/dd-agent-macostesting/ci/" in url:
-        errors.append(f"{path}.url uses the expiring macOS ci/ prefix; use the long-lived package instead")
-    elif url != expected_url:
-        errors.append(f"{path}.url must be {expected_url}, not {url!r}")
+    if url not in expected_urls:
+        errors.append(f"{path}.url must be {' or '.join(expected_urls)}, not {url!r}")
     if not isinstance(value["sha256"], str) or not SHA256_RE.fullmatch(value["sha256"]):
         errors.append(f"{path}.sha256 must be 64 lowercase hexadecimal characters")
     return errors
@@ -265,16 +305,15 @@ def validate_integration(integration):
             windows_errors.append("integration.windows.os_version must be an ltsc2022 version, 10.0.20348.<build>")
     errors.extend(windows_errors)
 
-    for section, architectures, url_for in (
-        ("macos", MACOS_ARCHITECTURES, macos_package_url),
-        ("antithesis_debug_debs", LINUX_ARCHITECTURES, debug_deb_url),
-    ):
+    for section, architectures in (("macos", MACOS_ARCHITECTURES), ("antithesis_debug_debs", LINUX_ARCHITECTURES)):
         packages = integration[section]
         section_errors = check_keys(packages, f"integration.{section}", architectures)
         if not section_errors:
             for arch in architectures:
                 section_errors.extend(
-                    check_package(packages[arch], f"integration.{section}.{arch}", url_for(kind, version, arch))
+                    check_package(
+                        packages[arch], f"integration.{section}.{arch}", package_urls(kind, version, section, arch)
+                    )
                 )
         errors.extend(section_errors)
 
