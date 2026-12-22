@@ -7,17 +7,17 @@
 //! - A batch never holds more than `max_size` log records, if set. A request that doesn't fit is split across batches.
 //! - A batch that holds fewer than `min_size` log records is ready `flush_timeout` after the batcher started it.
 
+use std::collections::VecDeque;
+use std::mem;
 use std::num::NonZeroUsize;
+use std::slice;
 use std::sync::Arc;
 use std::time::Duration;
-use std::vec;
 
-use otlp_protos::opentelemetry::proto::common::v1::InstrumentationScope;
 use otlp_protos::opentelemetry::proto::logs::v1::{LogRecord, ResourceLogs, ScopeLogs};
-use otlp_protos::opentelemetry::proto::resource::v1::Resource;
 use tokio::time::Instant;
 
-use super::sending_queue::{Admission, QueuedLogs};
+use super::sending_queue::{record_count, Admission, QueuedLogs};
 
 /// OTLP logs batching settings.
 #[derive(Clone, Debug, PartialEq)]
@@ -84,9 +84,10 @@ impl LogsBatcher {
             admission,
         } = logs;
         self.pending = Some(PendingRequest {
-            resources: resource_logs.into_iter(),
-            partial: None,
-            records,
+            resources: resource_logs.into(),
+            scopes: VecDeque::new(),
+            log_records: VecDeque::new(),
+            remaining_records: records,
             admission: Arc::new(admission),
         });
     }
@@ -103,11 +104,8 @@ impl LogsBatcher {
             .settings
             .max_size
             .map_or(usize::MAX, |max_size| max_size.get().saturating_sub(batch.records));
-        let (mut resource_logs, records) = pending.take(room);
-        batch.resource_logs.append(&mut resource_logs);
-        batch.records += records;
-        batch.admissions.push(Arc::clone(&pending.admission));
-        if pending.records == 0 {
+        pending.append_to(&mut batch, room);
+        if pending.remaining_records == 0 {
             self.pending = None;
         }
 
@@ -140,150 +138,93 @@ impl LogsBatcher {
     }
 }
 
-/// The part of a request that isn't in a batch yet.
+/// A cursor over the records that a request still holds.
 ///
-/// The batcher consumes the request from front to back. Each log record moves once, so splitting a request into many
-/// batches takes time and memory linear in its size.
+/// Groups that fit move whole. To split a group, the cursor moves its children into the next queue.
+/// The group stays at the front with its metadata until that queue is empty. Draining from the front leaves the
+/// remaining records in place.
 struct PendingRequest {
-    /// The resources that are untouched.
-    resources: vec::IntoIter<ResourceLogs>,
-    /// The resource whose first log records are in a batch already.
-    partial: Option<PartialResource>,
-    /// The number of log records that aren't in a batch yet.
-    records: usize,
+    resources: VecDeque<ResourceLogs>,
+    /// The remaining scopes of the front resource, if it spans batches.
+    scopes: VecDeque<ScopeLogs>,
+    /// The remaining records of the front scope, if it spans batches.
+    log_records: VecDeque<LogRecord>,
+    remaining_records: usize,
     admission: Arc<Admission>,
 }
 
 impl PendingRequest {
-    /// Takes up to `count` log records, and returns them with their resources and scopes, and their number.
-    ///
-    /// A resource or scope whose log records end up in two batches is copied to both, as the Core Agent's batcher does.
-    fn take(&mut self, count: usize) -> (Vec<ResourceLogs>, usize) {
-        let taken = count.min(self.records);
-        let mut left = taken;
-        let mut resource_logs = Vec::new();
-        while left > 0 {
-            if self.partial.is_none() {
-                let resource = self.resources.next().expect("the request should hold the records left");
-                let records = record_count(&resource.scope_logs);
-                if records <= left {
-                    left -= records;
-                    resource_logs.push(resource);
-                    continue;
-                }
-                let ResourceLogs {
-                    resource,
-                    scope_logs,
-                    schema_url,
-                } = resource;
-                self.partial = Some(PartialResource {
-                    resource,
-                    schema_url,
-                    scopes: scope_logs.into_iter(),
-                    partial: None,
-                });
-            }
-
-            let partial = self.partial.as_mut().expect("a resource should be partly taken");
-            let (scope_logs, records) = partial.take(left);
-            left -= records;
-            resource_logs.push(if partial.is_empty() {
-                let partial = self.partial.take().expect("a resource should be partly taken");
-                ResourceLogs {
-                    resource: partial.resource,
-                    scope_logs,
-                    schema_url: partial.schema_url,
-                }
-            } else {
-                ResourceLogs {
-                    resource: partial.resource.clone(),
-                    scope_logs,
-                    schema_url: partial.schema_url.clone(),
-                }
-            });
+    /// Adds up to `limit` records and keeps the request's queue admission with the batch.
+    fn append_to(&mut self, batch: &mut LogsBatch, limit: usize) {
+        let count = limit.min(self.remaining_records);
+        let mut room = count;
+        while room > 0 {
+            let Some(resource) = self.take_resource(&mut room) else {
+                break;
+            };
+            batch.resource_logs.push(resource);
         }
-        self.records -= taken;
-        (resource_logs, taken)
+
+        let taken = count - room;
+        batch.records += taken;
+        batch.admissions.push(Arc::clone(&self.admission));
+        self.remaining_records -= taken;
     }
-}
 
-/// A resource whose first log records are in a batch already.
-struct PartialResource {
-    resource: Option<Resource>,
-    schema_url: String,
-    /// The scopes that are untouched.
-    scopes: vec::IntoIter<ScopeLogs>,
-    /// The scope whose first log records are in a batch already.
-    partial: Option<PartialScope>,
-}
+    /// Takes the front resource or the part that fits in `room`.
+    fn take_resource(&mut self, room: &mut usize) -> Option<ResourceLogs> {
+        if self.scopes.is_empty() {
+            let resource = self.resources.front_mut()?;
+            let records = record_count(slice::from_ref(resource));
+            if records <= *room {
+                *room -= records;
+                return self.resources.pop_front();
+            }
+            self.scopes = mem::take(&mut resource.scope_logs).into();
+        }
 
-impl PartialResource {
-    /// Takes up to `count` log records of the resource, and returns them with their scopes, and their number.
-    fn take(&mut self, mut count: usize) -> (Vec<ScopeLogs>, usize) {
-        let mut taken = 0;
         let mut scope_logs = Vec::new();
-        while count > 0 {
-            if self.partial.is_none() {
-                let Some(scope) = self.scopes.next() else {
-                    break;
-                };
-                let records = scope.log_records.len();
-                if records <= count {
-                    count -= records;
-                    taken += records;
-                    scope_logs.push(scope);
-                    continue;
-                }
-                let ScopeLogs {
-                    scope,
-                    log_records,
-                    schema_url,
-                } = scope;
-                self.partial = Some(PartialScope {
-                    scope,
-                    schema_url,
-                    records: log_records.into_iter(),
-                });
-            }
-
-            let partial = self.partial.as_mut().expect("a scope should be partly taken");
-            let log_records: Vec<LogRecord> = partial.records.by_ref().take(count).collect();
-            count -= log_records.len();
-            taken += log_records.len();
-            scope_logs.push(if partial.records.len() == 0 {
-                let partial = self.partial.take().expect("a scope should be partly taken");
-                ScopeLogs {
-                    scope: partial.scope,
-                    log_records,
-                    schema_url: partial.schema_url,
-                }
-            } else {
-                ScopeLogs {
-                    scope: partial.scope.clone(),
-                    log_records,
-                    schema_url: partial.schema_url.clone(),
-                }
-            });
+        while *room > 0 {
+            let Some(scope) = self.take_scope(room) else {
+                break;
+            };
+            scope_logs.push(scope);
         }
-        (scope_logs, taken)
+
+        let mut resource = if self.scopes.is_empty() {
+            self.resources.pop_front()?
+        } else {
+            self.resources.front()?.clone()
+        };
+        resource.scope_logs = scope_logs;
+        Some(resource)
     }
 
-    /// Returns whether every scope of the resource is taken.
-    fn is_empty(&self) -> bool {
-        self.partial.is_none() && self.scopes.len() == 0
+    /// Takes the front scope or the part that fits in `room`.
+    fn take_scope(&mut self, room: &mut usize) -> Option<ScopeLogs> {
+        if self.log_records.is_empty() {
+            let scope = self.scopes.front_mut()?;
+            let records = scope.log_records.len();
+            if records <= *room {
+                *room -= records;
+                return self.scopes.pop_front();
+            }
+            self.log_records = mem::take(&mut scope.log_records).into();
+        }
+
+        let count = (*room).min(self.log_records.len());
+        let mut log_records = Vec::with_capacity(count);
+        log_records.extend(self.log_records.drain(..count));
+        *room -= count;
+
+        let mut scope = if self.log_records.is_empty() {
+            self.scopes.pop_front()?
+        } else {
+            self.scopes.front()?.clone()
+        };
+        scope.log_records = log_records;
+        Some(scope)
     }
-}
-
-/// A scope whose first log records are in a batch already.
-struct PartialScope {
-    scope: Option<InstrumentationScope>,
-    schema_url: String,
-    /// The log records that aren't in a batch yet.
-    records: vec::IntoIter<LogRecord>,
-}
-
-fn record_count(scope_logs: &[ScopeLogs]) -> usize {
-    scope_logs.iter().map(|scope| scope.log_records.len()).sum()
 }
 
 #[cfg(test)]
@@ -472,6 +413,21 @@ mod tests {
             };
             assert_eq!(resource.resource.as_ref().map(|r| r.dropped_attributes_count), Some(1));
         }
+    }
+
+    #[test]
+    fn a_split_continues_past_empty_scopes_and_resources() {
+        let mut batcher = batcher(1, 2);
+        let ready = push(
+            &mut batcher,
+            queued(vec![resource("a", &[4, 0]), resource("b", &[]), resource("c", &[0, 1])]),
+            Instant::now(),
+        );
+
+        assert_eq!(
+            all_bodies(&ready),
+            [vec!["a0.0", "a0.1"], vec!["a0.2", "a0.3"], vec!["c1.0"]]
+        );
     }
 
     #[test]
