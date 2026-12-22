@@ -1,8 +1,9 @@
 description: >-
   The OTLP receivers of ADP and of the Agent serve TLS from the files that `cert_file` and `key_file` name, and an ADP
-  receiver with TLS answers GET and PUT on a signal path with 405 and refuses plaintext. A `ca_file` makes ADP verify the
-  client certificates that it is shown, and the Agent ignores it. ADP refuses to start on `client_ca_file`,
-  `min_version` and inline PEM text, which the Agent honors.
+  receiver with TLS answers GET and PUT on a signal path with 405 and refuses plaintext.
+  gap/otlp-server-ca-file (#4070): With `ca_file` and no `client_ca_file`, ADP verifies client certificates when
+  presented, but the Agent rejects the OTLP configuration and leaves both receivers closed.
+  ADP refuses to start on `client_ca_file`, `min_version` and inline PEM text, which the Agent honors.
 timeout: 5m
 subject_os: [linux]
 
@@ -70,9 +71,7 @@ participants:
       datadog.yaml: datadog-adp-unsupported.yaml
       /tmp/otlp-tls/server.pem: server.pem
       /tmp/otlp-tls/ca.pem: ca.pem
-  # The Agent on its own, with each receiver at its `agent_otlp_*` endpoint. The Agent has no environment variable for
-  # a TLS key, so each arm sets them in `datadog.yaml`.
-  # `ca_file` next to a certificate and key.
+  # The Agent reads receiver TLS settings from `datadog.yaml`. This arm sets `ca_file` without `client_ca_file`.
   agent-ca:
     type: agent
     env:
@@ -82,10 +81,7 @@ participants:
       datadog.yaml: datadog-agent-ca.yaml
       /tmp/otlp-tls/server.pem: server.pem
       /tmp/otlp-tls/ca.pem: ca.pem
-      /tmp/otlp-tls/client.pem: client.pem
-      /tmp/otlp-tls/other-client.pem: other-client.pem
       /tmp/otlp-tls/probe.sh: probe.sh
-      /tmp/otlp-tls/h2ping.py: h2ping.py
   # `client_ca_file` on HTTP and `min_version` on gRPC.
   agent-policy:
     type: agent
@@ -116,9 +112,8 @@ participants:
       /tmp/otlp-tls/h2ping.py: h2ping.py
 
 procedure:
-  # Every arm waits for its receivers before any probe. ADP logs `tls_enabled:true` for a listener that serves TLS, and
-  # the Agent logs that its pipeline runs. The probes run inside each container, on the loopback address, because a
-  # connection from the host can end at Docker's proxy.
+  # Wait for each arm to start its receivers or reject its configuration. The probes run on the loopback address
+  # inside each container because a connection from the host can end at Docker's proxy.
   - parallel:
       - step: log_contains
         on: adp
@@ -143,7 +138,18 @@ procedure:
       - step: log_contains
         on: agent-ca
         process: agent
-        pattern: "Everything is ready. Begin running and processing data."
+        pattern: >-
+          Error running the OTLP ingest pipeline: invalid configuration: receivers::otlp::protocols::grpc:.*
+          ca_file/ca_pem are not used by server connections; set client_ca_file to verify client certificates
+        regex: true
+        timeout: 60s
+      - step: log_contains
+        on: agent-ca
+        process: agent
+        pattern: >-
+          receivers::otlp::protocols::http:.*
+          ca_file/ca_pem are not used by server connections; set client_ca_file to verify client certificates
+        regex: true
         timeout: 60s
       - step: log_contains
         on: agent-policy
@@ -196,11 +202,9 @@ procedure:
   - {step: exec, on: adp-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ adp-ca.endpoints.otlp_http.port }}", "405", "GET", "/v1/metrics", "-cert", "/tmp/otlp-tls/client.pem"], timeout: 30s}
   - {step: exec, on: adp-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "https-silent", "{{ adp-ca.endpoints.otlp_http.port }}", "GET", "/v1/metrics", "-cert", "/tmp/otlp-tls/other-client.pem"], timeout: 30s}
   - {step: exec, on: adp-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "h2-ping", "{{ adp-ca.endpoints.otlp_grpc.port }}", "1.3"], timeout: 30s}
-  # the Agent: `ca_file` does not make the receiver verify a client. The same three requests all get 405.
-  - {step: exec, on: agent-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ agent-ca.endpoints.agent_otlp_http.port }}", "405", "GET", "/v1/metrics"], timeout: 30s}
-  - {step: exec, on: agent-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ agent-ca.endpoints.agent_otlp_http.port }}", "405", "GET", "/v1/metrics", "-cert", "/tmp/otlp-tls/client.pem"], timeout: 30s}
-  - {step: exec, on: agent-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "https-status", "{{ agent-ca.endpoints.agent_otlp_http.port }}", "405", "GET", "/v1/metrics", "-cert", "/tmp/otlp-tls/other-client.pem"], timeout: 30s}
-  - {step: exec, on: agent-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "h2-ping", "{{ agent-ca.endpoints.agent_otlp_grpc.port }}", "1.3"], timeout: 30s}
+  # The Agent leaves both OTLP ports closed after rejecting the configuration.
+  - {step: exec, on: agent-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "tcp-refused", "{{ agent-ca.endpoints.agent_otlp_http.port }}"], timeout: 30s}
+  - {step: exec, on: agent-ca, command: [bash, "/tmp/otlp-tls/probe.sh", "tcp-refused", "{{ agent-ca.endpoints.agent_otlp_grpc.port }}"], timeout: 30s}
 
   # the Agent: `client_ca_file` on HTTP requires a client certificate that `ca.pem` signed. The request with
   # that certificate is the positive control. `min_version: "1.3"` on gRPC refuses a TLS 1.2 client, and a TLS
@@ -246,7 +250,7 @@ procedure:
     timeout: 60s
   - {step: exits_with, on: adp-unsupported, process: adp, code: 1, timeout: 60s}
 
-  # Every arm that serves TLS stays up and does not panic.
+  # The Agent that rejects its OTLP configuration stays up, as do the arms that serve TLS.
   - parallel:
       - {step: process_stable_for, on: adp, process: adp, duration: 10s}
       - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}

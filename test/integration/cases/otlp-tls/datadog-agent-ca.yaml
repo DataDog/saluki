@@ -1,5 +1,4 @@
-# The server certificate and key come with a `ca_file`, which the collector loads as the root CAs of a client. It does not
-# make the server ask a client for a certificate.
+# The Agent rejects receiver TLS with `ca_file` and no `client_ca_file`.
 otlp_config:
   receiver:
     protocols:
