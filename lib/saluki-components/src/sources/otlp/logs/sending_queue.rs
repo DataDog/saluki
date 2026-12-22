@@ -6,6 +6,12 @@
 //! `503` over HTTP and `Unavailable` over gRPC, and the client retries the request later.
 //!
 //! The queue takes a whole request or none of it, so a client that retries a rejected request repeats no log.
+//!
+//! The Core Agent's queue frees a place only when the request is done
+//! ([source](https://github.com/open-telemetry/opentelemetry-collector/blob/exporter/exporterhelper/v0.166.0/exporter/exporterhelper/internal/queue/memory_queue.go#L190-L199)),
+//! and its batcher marks a request done only after the batch that holds it is exported
+//! ([source](https://github.com/open-telemetry/opentelemetry-collector/blob/exporter/exporterhelper/v0.166.0/exporter/exporterhelper/internal/queuebatch/partition_batcher.go#L288-L293)).
+//! So a request that waits in a batch keeps its place, here as in the Core Agent.
 
 use std::sync::Arc;
 
