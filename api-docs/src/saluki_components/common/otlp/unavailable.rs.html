@@ -16,5 +16,12 @@
 <a href=#16 id=16 data-nosnippet>16</a>    /// part, as with the OpenTelemetry Collector after a partial send.
 <a href=#17 id=17 data-nosnippet>17</a>    </span><span class="attr">#[snafu(display(<span class="string">"The converter is closed."</span>))]
 <a href=#18 id=18 data-nosnippet>18</a>    </span>ConverterClosed,
-<a href=#19 id=19 data-nosnippet>19</a>}
+<a href=#19 id=19 data-nosnippet>19</a>
+<a href=#20 id=20 data-nosnippet>20</a>    <span class="doccomment">/// The logs sending queue is full.
+<a href=#21 id=21 data-nosnippet>21</a>    ///
+<a href=#22 id=22 data-nosnippet>22</a>    /// The queue took nothing from the request, so the client can retry it without a repeat of any log. The Core
+<a href=#23 id=23 data-nosnippet>23</a>    /// Agent's OTLP logs exporter answers the same way when its sending queue is full.
+<a href=#24 id=24 data-nosnippet>24</a>    </span><span class="attr">#[snafu(display(<span class="string">"The logs sending queue is full."</span>))]
+<a href=#25 id=25 data-nosnippet>25</a>    </span>LogsSendingQueueFull,
+<a href=#26 id=26 data-nosnippet>26</a>}
 </code></pre></div></section></main></body></html>
