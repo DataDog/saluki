@@ -1,0 +1,64 @@
+description: >-
+  Run ADP with the DogStatsD, OTLP and APM receivers on and send it nothing. Check that every metric that ADP sends of
+  its own has a name under an approved prefix, such as `datadog.agent.`. Check also that no name of ADP outside
+  `datadog.agent.data_plane.` reaches the intake from the Core Agent.
+timeout: 6m
+subject_os: [linux]
+
+participants:
+  adp:
+    type: agent-adp
+    subject: true
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-self-telemetry-names"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_DOGSTATSD_ENABLED: "true"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+      DD_DATA_PLANE_EXPERIMENTAL_APM_ENABLED: "true"
+      DD_APM_ENABLED: "true"
+      # Turns off the Core Agent's own APM receiver wherever the Agent runs one itself.
+      DD_APM_RECEIVER_ENABLED: "false"
+    # The image's trace service pre-binds the APM port when APM is enabled, so keep it down.
+    with:
+      trace_agent: false
+    connect: {intake: intake.api}
+  intake: {type: datadog-intake}
+
+procedure:
+  # No load. Several flush intervals pass, and ADP sends the liveness gauge every 15 seconds.
+  - parallel:
+      - {step: process_stable_for, on: adp, process: adp, duration: 60s}
+      - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 60s}
+  # Both senders delivered metrics to the intake. These steps pass on a build with any liveness name. The first one
+  # shows that the strict absence below is not empty by accident.
+  - parallel:
+      - {step: intake_from, on: intake, telemetry: metrics, select: {sender: adp}, timeout: 2m}
+      - {step: intake_from, on: intake, telemetry: metrics, select: {sender: agent}, timeout: 2m}
+  - parallel:
+      # Strict rule: ADP sends no load in this case, so every name that it sends is its own, and must start with an
+      # approved prefix. When idle, ADP sends `datadog.agent.data_plane.running` and six `datadog.trace_agent.*` names
+      # of its APM pipeline. The list is the same as `APPROVED_PREFIXES` in
+      # `bin/correctness/panoramic/src/steps/intake/approved.rs`, and a unit test checks it.
+      - step: intake_from
+        on: intake
+        telemetry: metrics
+        select: {sender: adp, not: {name_prefix: ["datadog.agent.", "datadog.trace_agent."]}}
+        count: 0
+        settle: 30s
+        timeout: 1m
+      # A tripwire for names of ADP that the Core Agent sends to the intake. Today the Core Agent sends the telemetry
+      # of ADP to the Agent telemetry intake, not to this one, so the step reads no name of ADP. `\.adp[._]` catches
+      # names such as the old `datadog.agent.adp.*`. A bare `adp` matches unrelated names, such as `loadpercent`.
+      - step: intake_from
+        on: intake
+        telemetry: metrics
+        select: {sender: agent, name_regex: 'data.?plane|\.adp[._]', not: {name_prefix: "datadog.agent.data_plane."}}
+        count: 0
+        settle: 30s
+        timeout: 1m
+  # Last, because panoramic runs no step after a failed one. A build that sends the liveness gauge under a wrong name
+  # fails here, and the name checks above have already reported the name.
+  - {step: intake_has_metric, on: intake, name: datadog.agent.data_plane.running, metric_type: gauge, timeout: 2m}

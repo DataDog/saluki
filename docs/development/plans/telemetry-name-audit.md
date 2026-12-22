@@ -204,10 +204,29 @@ ADP send.
 | # | Pull request | Status |
 |---|---|---|
 | 1 | Add the metric selector to `intake_from`: `name` and `name_prefix` with lists, `name_regex`, `tags`, `sender`, and `not` with a list. Add the sender-scoped absence, its absence rule, and the list of names in its failure message. Add the module of approved prefixes, unit tests, and the selector's section in `panoramic.md`. | Done |
-| 2 | Add the idle case. Run it against a build from before [#3725](https://github.com/DataDog/saluki/pull/3725) (`41fdf5524e8^`) to show that it fails on `datadog.agent_data_plane.running`, and against `main` to show that it passes. Record the names that ADP sends when it is idle in this file. | To do |
+| 2 | Add the idle case. Run it against a build from before [#3725](https://github.com/DataDog/saluki/pull/3725) (`41fdf5524e8^`) to show that it fails on `datadog.agent_data_plane.running`, and against `main` to show that it passes. Record the names that ADP sends when it is idle in this file. | Done |
 | 3 | Add the automatic audit to planning, with `telemetry_name_audit`. Run every case. Add `allow` entries, or fix ADP, for each case that fails. | To do |
 | 4 | Optional: let `intake_has_metric` take the selector in place of `name`. | To do |
 | 5 | Move the lasting guidance into `panoramic.md` and `testing.md`, link the audit from the comment on `is_internal_telemetry_name`, and delete this file. | To do |
+
+### Findings of the idle case
+
+On `main`, with the DogStatsD, OTLP and APM receivers on and no load, ADP sends these names:
+
+- `datadog.agent.data_plane.running`
+- `datadog.trace_agent.events.max_eps.current_rate`, `datadog.trace_agent.events.max_eps.max_rate`,
+  `datadog.trace_agent.events.max_eps.reached_max`, `datadog.trace_agent.events.max_eps.sample_rate`,
+  `datadog.trace_agent.sampler.rare.shrinks` and `datadog.trace_agent.sampler.size`, from the APM pipeline
+
+ADP sends the trace-agent's names directly, so `datadog.trace_agent.` is an approved prefix. Against a build from before
+#3725, the strict rule fails on `datadog.agent_data_plane.running`. No check metric of the Core
+Agent arrives from the `adp` sender, so the strict rule needs no exception for checks. The Core Agent sends the telemetry
+of ADP to the Agent telemetry intake, which the case does not record, so the check of the Core Agent is only a
+tripwire.
+
+The case does not check the service check `datadog.agent.data_plane.up`, because `intake_from` does not read service
+checks. It also watches only for about two minutes after ADP starts, so it misses a name that ADP sends less often, or
+only when it stops.
 
 To run a case against the old build, build the integration image with `ADP_IMAGE` set to an ADP image from that
 commit, and pass the image to panoramic with `--set`.
