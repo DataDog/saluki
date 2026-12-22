@@ -24,11 +24,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
 
 use super::case::{is_name, CaseError, CaseInfo, LoadedCase, LoadedParticipant, Source, NAME_RULE};
+use super::lifecycle::STEP_SLACK;
 use super::participant::{Enclosure, Os, Realization, SpecContext};
 use super::reference::Later;
 use super::registry::Registry;
@@ -59,6 +61,10 @@ pub(crate) struct CasePlan {
     /// What each consumer waits for before it starts.
     pub(crate) gates: BTreeMap<String, Vec<Gate>>,
     pub(crate) procedure: Vec<ProcedureNode<PlannedStep>>,
+    /// The time that the telemetry name audit at the end of the procedure may take, outside the case's timeout. Zero
+    /// without an audit.
+    #[serde(skip)]
+    pub(crate) audit_budget: Duration,
 }
 
 /// A participant's merged spec, checked and made concrete for its realization.
@@ -189,6 +195,9 @@ pub(crate) struct PlannedStep {
     /// `<participant>.<endpoint>`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) reach: BTreeMap<String, Reach>,
+    /// Panoramic added the step to audit the names of ADP's own telemetry. It runs on the audit's own budget.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) audit: bool,
     #[serde(skip)]
     pub(crate) step: Box<dyn Step>,
 }
@@ -297,7 +306,22 @@ pub(crate) fn plan(
     let gates = wiring::gates(&participants);
 
     let checked = planned_cleanly.then_some(&participants);
-    let procedure = build_procedure(case, registry, checked, &mut unwired, &mut problems);
+    let mut procedure = build_procedure(case, registry, checked, &mut unwired, &mut problems);
+    let mut audit_budget = Duration::ZERO;
+    if let Some(participants) = checked.filter(|_| case.telemetry_name_audit.enabled) {
+        if let Some(audit) = plan_audit(case, registry, participants, &mut unwired, &mut problems) {
+            // The steps of the entry run together, so the longest one sets the budget. A step may report within the
+            // slack after its own budget.
+            audit_budget = audit
+                .steps()
+                .iter()
+                .map(|planned| planned.step.budget())
+                .max()
+                .unwrap_or_default()
+                + STEP_SLACK;
+            procedure.push(audit);
+        }
+    }
     wiring::report_unwired(&participants, unwired, &mut problems);
     if !problems.errors.is_empty() {
         return Err(problems.errors);
@@ -311,7 +335,71 @@ pub(crate) fn plan(
         start_order,
         gates,
         procedure,
+        audit_budget,
     })
+}
+
+/// The participant type of ADP, whose own telemetry the audit checks.
+const ADP_TYPE: &str = "agent-adp";
+
+/// The participant type of the intakes that the audit reads.
+const INTAKE_TYPE: &str = "datadog-intake";
+
+/// The connection over which ADP sends its telemetry to an intake.
+const INTAKE_CONNECTION: &str = "intake";
+
+/// Plans the audit of the names of ADP's own telemetry: an `intake_from` absence at each `datadog-intake` that an
+/// `agent-adp` connects to as `intake`, in one entry after the procedure. Returns `None` if no ADP connects to an intake.
+///
+/// The audit does not need an earlier delivery from ADP, unlike an absence that a case writes. Not every case has a
+/// step that shows that ADP delivered metrics, so the report of the audit says how many requests of ADP it read.
+fn plan_audit(
+    case: &LoadedCase, registry: &Registry, participants: &BTreeMap<String, PlannedParticipant>,
+    unwired: &mut UnwiredUses, problems: &mut Problems<'_>,
+) -> Option<ProcedureNode<PlannedStep>> {
+    let is = |name: &str, participant_type: &str| {
+        participants
+            .get(name)
+            .is_some_and(|participant| participant.participant_type.as_deref() == Some(participant_type))
+    };
+    let intakes: BTreeSet<&str> = participants
+        .values()
+        .filter(|participant| participant.participant_type.as_deref() == Some(ADP_TYPE))
+        .filter_map(|participant| participant.connections.get(INTAKE_CONNECTION))
+        .map(|connection| connection.target.participant.as_str())
+        .filter(|target| is(target, INTAKE_TYPE))
+        .collect();
+    let factory = registry.step("intake_from")?;
+    let dir = case.info.file.parent().unwrap_or(std::path::Path::new("."));
+    let mut steps = Vec::new();
+    for on in intakes {
+        let at = format!("telemetry name audit of '{}'", on);
+        let fields = crate::steps::intake::approved::audit_fields(on, &case.telemetry_name_audit.allow, dir);
+        let step = match factory.build(&fields) {
+            Ok(step) => step,
+            Err(message) => {
+                problems.push(Some(at), format!("intake_from: {}", message));
+                continue;
+            }
+        };
+        let mut reach = BTreeMap::new();
+        for message in check_needs(step.as_ref(), &at, participants, unwired, &mut reach) {
+            problems.push(Some(at.clone()), format!("intake_from: {}", message));
+        }
+        steps.push(PlannedStep {
+            name: factory.name().to_string(),
+            fields,
+            needs: step.needs(),
+            reach,
+            audit: true,
+            step,
+        });
+    }
+    match steps.len() {
+        0 => None,
+        1 => steps.pop().map(ProcedureNode::Step),
+        _ => Some(ProcedureNode::Parallel(steps)),
+    }
 }
 
 /// Gives every participant a realization: the subject gets the enclosure it requests or its OS's default, and every
@@ -432,6 +520,7 @@ fn build_procedure(
                 fields: entry.fields.clone(),
                 needs: step.needs(),
                 reach,
+                audit: false,
                 step,
             });
         }

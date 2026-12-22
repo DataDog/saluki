@@ -46,6 +46,9 @@ impl fmt::Display for CasePlan {
                     ProcedureNode::Parallel(_) => format!("{}.{}", index + 1, member + 1),
                 };
                 let mut line = format!("  {:<5}{}", label, step.name);
+                if step.audit {
+                    line.push_str("  (telemetry name audit)");
+                }
                 for (key, value) in &step.fields.values {
                     let _ = write!(line, "  {} {}", key, value);
                 }

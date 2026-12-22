@@ -45,7 +45,7 @@ procedure:
       - step: intake_from
         on: intake
         telemetry: metrics
-        select: {sender: adp, not: {name_prefix: ["datadog.agent.", "datadog.trace_agent."]}}
+        select: {sender: adp, not: {name_prefix: ["datadog.agent.", "datadog.otel.gateway.", "datadog.trace_agent."]}}
         count: 0
         settle: 30s
         timeout: 1m

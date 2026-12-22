@@ -51,7 +51,7 @@ const GATE_POLL: Duration = Duration::from_millis(250);
 /// How long one probe or request of a gate may take.
 const GATE_ATTEMPT: Duration = Duration::from_secs(5);
 /// How long a step may run past its deadline to report its own result.
-const STEP_SLACK: Duration = Duration::from_secs(10);
+pub(crate) const STEP_SLACK: Duration = Duration::from_secs(10);
 /// How long the output of exited participants has to arrive after the procedure.
 const OUTPUT_GRACE: Duration = Duration::from_secs(2);
 /// How long observing after the procedure may take. The case's deadline may have passed by then.
@@ -69,7 +69,10 @@ pub(crate) struct CaseRun<'a> {
     pub(crate) tasks: &'a CaseTasks,
     /// Fires when the runner stops the case.
     pub(crate) cancel: &'a CancellationToken,
+    /// When the case's timeout ends. The setup and the steps that the case writes run within it.
     pub(crate) deadline: Deadline,
+    /// When the budget of the telemetry name audit ends, after `deadline`. The audit's steps run within it.
+    pub(crate) audit_deadline: Deadline,
     /// Where each participant's output and collected files are written, under its name.
     pub(crate) log_dir: &'a Path,
     pub(crate) phases: &'a PhaseTracker,
@@ -540,7 +543,11 @@ impl Case<'_> {
         handles: &BTreeMap<String, Handle<'_>>,
     ) -> StepStatus {
         let step = &planned.step;
-        let case = self.run.deadline;
+        let case = if planned.audit {
+            self.run.audit_deadline
+        } else {
+            self.run.deadline
+        };
         let remaining = case.at.saturating_duration_since(Instant::now());
         // On a tie, the step's own budget is the one that runs out. A step that asks for more than
         // the case has left is recorded with what is left.

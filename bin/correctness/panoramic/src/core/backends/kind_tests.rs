@@ -98,6 +98,7 @@ where
         tasks: &tasks,
         cancel: &cancel,
         deadline: Deadline::after(Budget::Case, BUDGET),
+        audit_deadline: Deadline::after(Budget::Case, BUDGET),
         log_dir: logs.path(),
         phases: &phases,
         record: &record,

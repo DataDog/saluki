@@ -22,6 +22,7 @@ use super::spec::{
 };
 use super::step::{ProcedureNode, StepEntry};
 use super::template::Template;
+use crate::steps::intake::approved::{APPROVED_PREFIXES, FORWARDED_PREFIXES};
 
 /// The file in a case directory that defines the case.
 pub(crate) const CASE_FILE: &str = "config.yaml";
@@ -132,6 +133,82 @@ struct CaseFile {
     subject_os: Vec<Os>,
     participants: BTreeMap<String, ParticipantEntry>,
     procedure: Vec<Value>,
+    #[serde(default)]
+    telemetry_name_audit: TelemetryNameAudit,
+}
+
+/// How a case changes the automatic audit of the names of ADP's own telemetry. Panoramic appends the audit to the
+/// procedure when it plans the case: an `intake_from` absence at each `datadog-intake` that an `agent-adp` connects to
+/// as `intake`. See `steps::intake::approved`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TelemetryNameAudit {
+    /// Whether the audit runs. A case that turns it off gives a `reason`.
+    #[serde(default = "audit_enabled")]
+    pub(crate) enabled: bool,
+    #[serde(default, deserialize_with = "strict_optional_string")]
+    pub(crate) reason: Option<String>,
+    /// Names under `datadog.` that ADP may send in this case, because the fixture sends them.
+    #[serde(default)]
+    pub(crate) allow: Vec<String>,
+}
+
+impl Default for TelemetryNameAudit {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            reason: None,
+            allow: Vec::new(),
+        }
+    }
+}
+
+fn audit_enabled() -> bool {
+    true
+}
+
+impl TelemetryNameAudit {
+    /// The problems of the settings, as `telemetry_name_audit` names them.
+    fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        let reason = self
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty());
+        match (self.enabled, reason) {
+            (false, None) => problems.push(
+                "telemetry_name_audit: 'enabled: false' needs a 'reason' that says why the case cannot run the audit"
+                    .to_string(),
+            ),
+            (true, Some(_)) => problems
+                .push("telemetry_name_audit: 'reason' says why the audit is off, and the audit is on".to_string()),
+            _ => {}
+        }
+        if !self.enabled && !self.allow.is_empty() {
+            problems.push("telemetry_name_audit: 'allow' is not an option when the audit is off".to_string());
+        }
+        for name in &self.allow {
+            if !name.starts_with("datadog.") {
+                problems.push(format!(
+                    "telemetry_name_audit: the allowed name '{}' does not start with 'datadog.', so the audit does not \
+                     select it anyway",
+                    name
+                ));
+            } else if let Some(prefix) = APPROVED_PREFIXES
+                .iter()
+                .chain(FORWARDED_PREFIXES)
+                .find(|prefix| name.starts_with(*prefix))
+            {
+                problems.push(format!(
+                    "telemetry_name_audit: the allowed name '{}' starts with '{}', which the audit does not select \
+                     anyway",
+                    name, prefix
+                ));
+            }
+        }
+        problems
+    }
 }
 
 /// A participant as the case wrote it.
@@ -265,6 +342,7 @@ pub(crate) struct LoadedCase {
     pub(crate) participants: BTreeMap<String, LoadedParticipant>,
     pub(crate) procedure: Vec<ProcedureNode<StepEntry>>,
     pub(crate) sources: CaseSources,
+    pub(crate) telemetry_name_audit: TelemetryNameAudit,
 }
 
 /// The files and directories a case supplies, read once at load and keyed by their source as written. A file a
@@ -639,6 +717,10 @@ pub(crate) fn load(dir: &Path, registry: &Registry) -> Result<LoadedCase, Vec<Ca
         }
     }
 
+    for message in case.telemetry_name_audit.problems() {
+        errors.push(error(None, message));
+    }
+
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -654,6 +736,7 @@ pub(crate) fn load(dir: &Path, registry: &Registry) -> Result<LoadedCase, Vec<Ca
         participants,
         procedure,
         sources,
+        telemetry_name_audit: case.telemetry_name_audit,
     })
 }
 

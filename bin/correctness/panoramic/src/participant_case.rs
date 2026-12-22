@@ -26,6 +26,7 @@ use crate::core::backends::host::{locate, HostBackend};
 use crate::core::backends::pod::PodBackend;
 use crate::core::backends::Backends;
 use crate::core::case::{self, CaseError};
+use crate::core::deadline::Deadline;
 use crate::core::lifecycle::{self, CaseRun};
 use crate::core::participant::{Enclosure, Os};
 use crate::core::plan::{self, CasePlan, Launch};
@@ -191,7 +192,9 @@ impl ParticipantCase {
             suite: suite(&dir),
             dir,
             description: case.info.description.clone(),
-            timeout: case.info.timeout.duration,
+            // The audit runs on its own budget after the procedure, so the runner gives the case its timeout and the
+            // audit's budget.
+            timeout: case.info.timeout.duration + plan.as_ref().map_or(Duration::ZERO, |plan| plan.audit_budget),
             runtime: match &plan {
                 Ok(plan) if uses_pods([plan]) => KIND_RUNTIME,
                 _ => runtime_of(subject_os),
@@ -276,7 +279,13 @@ impl Test for ParticipantCase {
             ledger: &tctx.ledger,
             tasks: &tctx.tasks,
             cancel: &cancel,
-            deadline: tctx.deadline,
+            // The runner's deadline covers the case's timeout and the audit's budget. The case's own steps get the timeout,
+            // and the audit the rest.
+            deadline: Deadline {
+                at: tctx.deadline.at - plan.audit_budget,
+                budget: tctx.deadline.budget,
+            },
+            audit_deadline: tctx.deadline,
             log_dir: tctx.log_dir(),
             phases: &tctx.phases,
             record: &tctx.record,

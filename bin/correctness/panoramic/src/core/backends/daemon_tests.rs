@@ -323,6 +323,7 @@ async fn run_case(config: &str, cancel_in_a_step: bool) -> Lived {
         tasks: &tasks,
         cancel: &cancel,
         deadline: Deadline::after(Budget::Case, BUDGET),
+        audit_deadline: Deadline::after(Budget::Case, BUDGET),
         log_dir: logs.path(),
         phases: &phases,
         record: &record,

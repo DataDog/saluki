@@ -3,16 +3,71 @@
 //! ADP publishes its own telemetry under `datadog.agent.`. It sent its liveness gauge as
 //! `datadog.agent_data_plane.running` for a while, and must not use that prefix again. Each entry other than
 //! `datadog.agent.` needs a comment that gives the reason that ADP does not send the name under `datadog.agent.`.
+//!
+//! Panoramic audits each case that runs ADP. When it plans the case, it appends an `intake_from` absence at each
+//! `datadog-intake` that an `agent-adp` connects to as `intake`. The absence selects the names that ADP sends under
+//! `datadog.` outside the approved prefixes, and expects none. A case that sends such a name in its fixture lists it in
+//! `telemetry_name_audit.allow`.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde_json::{json, Value};
+
+use crate::core::step::StepFields;
 
 /// The name prefixes under which ADP may send its own telemetry.
-// TODO(telemetry-name-audit): the automatic audit reads the list. Until then, only tests do.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const APPROVED_PREFIXES: &[&str] = &[
     "datadog.agent.",
+    // The OTLP source sends the usage beacon `datadog.otel.gateway.configured` under the name that the Agent's OTLP
+    // receiver uses, so that what reads the beacon of the Agent reads the beacon of ADP too.
+    "datadog.otel.gateway.",
     // ADP does the trace-agent's work when it runs the APM pipeline, and sends the trace-agent's own telemetry under
     // the trace-agent's names, so that what reads those names keeps working. See `docs/development/telemetry-matrix.md`.
     "datadog.trace_agent.",
 ];
+
+/// The name prefixes of telemetry that ADP forwards from other senders and never makes itself. The audit does not
+/// select them. ADP's DogStatsD forwards the client telemetry of every DogStatsD client, such as the Go clients of the
+/// Agent's other processes, so nearly every case that runs DogStatsD or APM holds these names.
+pub(crate) const FORWARDED_PREFIXES: &[&str] = &["datadog.dogstatsd.client."];
+
+/// The name prefix of the namespace that the audit checks. Fixtures seldom send names under it, so a name under it that
+/// ADP sends is almost always ADP's own.
+const NAMESPACE: &str = "datadog.";
+
+/// How long the audit watches for a name after its first read.
+const AUDIT_SETTLE: &str = "20s";
+
+/// How long the audit may wait for a read that fails.
+const AUDIT_TIMEOUT: &str = "1m";
+
+/// The fields of the `intake_from` step that audits the names that ADP sends to the intake `on`. `allow` holds the
+/// names that the case allows on top of the approved prefixes. `dir` is the case directory.
+pub(crate) fn audit_fields(on: &str, allow: &[String], dir: &Path) -> StepFields {
+    let mut not = vec![
+        json!({"name_prefix": APPROVED_PREFIXES}),
+        json!({"name_prefix": FORWARDED_PREFIXES}),
+    ];
+    if !allow.is_empty() {
+        not.push(json!({"name": allow}));
+    }
+    let values: BTreeMap<String, Value> = [
+        ("on", json!(on)),
+        ("telemetry", json!("metrics")),
+        ("select", json!({"sender": "adp", "name_prefix": NAMESPACE, "not": not})),
+        ("count", json!(0)),
+        ("settle", json!(AUDIT_SETTLE)),
+        ("timeout", json!(AUDIT_TIMEOUT)),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_string(), value))
+    .collect();
+    StepFields {
+        values,
+        dir: dir.to_path_buf(),
+    }
+}
 
 /// The prefixes that ADP must never use again.
 #[cfg(test)]
@@ -20,6 +75,8 @@ const RETIRED_PREFIXES: &[&str] = &["datadog.agent_data_plane."];
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     #[test]
@@ -95,6 +152,139 @@ mod tests {
                     other
                 );
             }
+        }
+    }
+
+    /// Plans a case with an `agent-adp` participant `adp` that connects to `intake` as its `intake`, another intake
+    /// `other`, the top-level keys `extra` and the one step `step`. Returns the plan on Linux, or the problems.
+    fn plan_case(extra: &str, connect: &str) -> Result<crate::core::plan::CasePlan, Vec<String>> {
+        let suite = tempfile::tempdir().unwrap();
+        let dir = suite.path().join("case");
+        std::fs::create_dir(&dir).unwrap();
+        let config = format!(
+            "
+timeout: 1m
+subject_os: [linux]
+{}
+participants:
+  adp:
+    type: agent-adp
+    subject: true
+    {}
+  intake: {{type: datadog-intake}}
+  other: {{type: datadog-intake}}
+procedure:
+  - {{step: process_stable_for, on: adp, duration: 1s}}
+",
+            extra, connect
+        );
+        std::fs::write(dir.join(crate::core::case::CASE_FILE), config).unwrap();
+        crate::load_and_plan(&dir, &std::collections::BTreeMap::new())
+            .map(|mut plans| plans.remove(&crate::core::participant::Os::Linux).unwrap())
+            .map_err(|errors| errors.iter().map(ToString::to_string).collect())
+    }
+
+    const CONNECTED: &str = "connect: {intake: intake.api}";
+
+    #[test]
+    fn the_audit_is_the_last_entry_of_a_case_where_adp_sends_to_an_intake() {
+        let plan = plan_case("", CONNECTED).unwrap();
+        assert_eq!(plan.procedure.len(), 2);
+        let crate::core::step::ProcedureNode::Step(audit) = &plan.procedure[1] else {
+            panic!("the audit is one step");
+        };
+        assert!(audit.audit);
+        assert!(!plan.procedure[0].steps()[0].audit);
+        assert_eq!(audit.name, "intake_from");
+        assert_eq!(audit.fields.values["on"], json!("intake"));
+        assert_eq!(audit.fields.values["count"], json!(0));
+        assert_eq!(
+            audit.fields.values["select"],
+            json!({"sender": "adp", "name_prefix": "datadog.", "not": [
+                {"name_prefix": APPROVED_PREFIXES},
+                {"name_prefix": FORWARDED_PREFIXES},
+            ]})
+        );
+        // The audit needs no earlier delivery, and runs on its own budget.
+        assert_eq!(
+            plan.audit_budget,
+            audit.step.budget() + crate::core::lifecycle::STEP_SLACK
+        );
+        // The plan shows it.
+        let json = serde_json::to_value(&plan).unwrap();
+        assert_eq!(json["procedure"][1]["step"]["audit"], json!(true));
+        assert!(json["procedure"][0]["step"].get("audit").is_none());
+    }
+
+    #[test]
+    fn allowed_names_are_an_exception_of_their_own() {
+        let plan = plan_case("telemetry_name_audit: {allow: [datadog.example.fixture]}", CONNECTED).unwrap();
+        let audit = &plan.procedure[1].steps()[0];
+        assert_eq!(
+            audit.fields.values["select"]["not"],
+            json!([
+                {"name_prefix": APPROVED_PREFIXES},
+                {"name_prefix": FORWARDED_PREFIXES},
+                {"name": ["datadog.example.fixture"]},
+            ])
+        );
+    }
+
+    #[test]
+    fn a_case_without_adp_sending_to_an_intake_or_with_the_audit_off_has_no_audit() {
+        for (extra, connect) in [
+            ("", ""),
+            (
+                "telemetry_name_audit: {enabled: false, reason: 'the case checks the old name'}",
+                CONNECTED,
+            ),
+        ] {
+            let plan = plan_case(extra, connect).unwrap();
+            assert_eq!(plan.procedure.len(), 1, "{} {}", extra, connect);
+            assert_eq!(plan.audit_budget, Duration::ZERO);
+        }
+    }
+
+    #[test]
+    fn settings_that_cannot_be_honored_are_rejected() {
+        for (extra, error) in [
+            (
+                "telemetry_name_audit: {allow: [datadog.dogstatsd.client.metrics]}",
+                "starts with 'datadog.dogstatsd.client.', which the audit does not select",
+            ),
+            (
+                "telemetry_name_audit: {enabled: false}",
+                "'enabled: false' needs a 'reason'",
+            ),
+            (
+                "telemetry_name_audit: {enabled: false, reason: ' '}",
+                "'enabled: false' needs a 'reason'",
+            ),
+            (
+                "telemetry_name_audit: {reason: because}",
+                "'reason' says why the audit is off",
+            ),
+            (
+                "telemetry_name_audit: {enabled: false, reason: r, allow: [datadog.x]}",
+                "'allow' is not an option when the audit is off",
+            ),
+            (
+                "telemetry_name_audit: {allow: [app.count]}",
+                "does not start with 'datadog.'",
+            ),
+            (
+                "telemetry_name_audit: {allow: [datadog.agent.running]}",
+                "starts with 'datadog.agent.', which the audit does not select",
+            ),
+            ("telemetry_name_audit: {allowed: []}", "unknown field `allowed`"),
+        ] {
+            let errors = plan_case(extra, CONNECTED).unwrap_err();
+            assert!(
+                errors.iter().any(|e| e.contains(error)),
+                "'{}' is not in: {:?}",
+                error,
+                errors
+            );
         }
     }
 }
