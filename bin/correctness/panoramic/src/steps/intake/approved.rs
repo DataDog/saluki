@@ -7,7 +7,12 @@
 /// The name prefixes under which ADP may send its own telemetry.
 // TODO(telemetry-name-audit): the automatic audit reads the list. Until then, only tests do.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const APPROVED_PREFIXES: &[&str] = &["datadog.agent."];
+pub(crate) const APPROVED_PREFIXES: &[&str] = &[
+    "datadog.agent.",
+    // ADP does the trace-agent's work when it runs the APM pipeline, and sends the trace-agent's own telemetry under
+    // the trace-agent's names, so that what reads those names keeps working. See `docs/development/telemetry-matrix.md`.
+    "datadog.trace_agent.",
+];
 
 /// The prefixes that ADP must never use again.
 #[cfg(test)]
@@ -39,6 +44,41 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The idle case writes the approved prefixes in its YAML, so that the case reads on its own.
+    const IDLE_CASE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../test/integration/cases/adp-self-telemetry-names/config.yaml"
+    );
+
+    #[test]
+    fn the_idle_case_writes_the_approved_prefixes() {
+        let text = std::fs::read_to_string(IDLE_CASE).unwrap();
+        let case: serde_json::Value = serde_saphyr::from_str(&text).unwrap();
+        let steps = case["procedure"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|entry| match entry["parallel"].as_array() {
+                Some(members) => members.clone(),
+                None => vec![entry.clone()],
+            });
+        let strict: Vec<_> = steps
+            .filter(|step| step["count"] == 0 && step["select"]["sender"] == "adp")
+            .collect();
+        assert_eq!(strict.len(), 1, "the idle case has one strict absence of ADP");
+        let written: Vec<&str> = strict[0]["select"]["not"]["name_prefix"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|prefix| prefix.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            written, APPROVED_PREFIXES,
+            "update {} to match APPROVED_PREFIXES",
+            IDLE_CASE
+        );
     }
 
     #[test]
