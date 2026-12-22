@@ -636,7 +636,9 @@ it plans the case. A reference in another field of the step is an error. The rep
 
 ### Selecting metrics
 
-The `select` of an `intake_from` step on `metrics` is a selector. Each field that it holds must hold for a series, so a
+The `select` of an `intake_from` step on `metrics` is a selector. `intake_has_metric` takes one too, in place of
+`name`, and passes once one selected series meets its other criteria. It reads the dump of the intake, which keeps no
+headers of the requests, so its selector takes no `sender`. Each field that it holds must hold for a series, so a
 selector with no field selects every series:
 
 | Field | Selects |

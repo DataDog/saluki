@@ -16,6 +16,7 @@ pub mod metrics;
 pub(crate) mod points;
 
 mod selector;
+pub(crate) use self::selector::MetricSelector;
 
 mod sender;
 pub(crate) use self::sender::IntakeFromFactory;
