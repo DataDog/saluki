@@ -701,8 +701,8 @@ async fn run_logs_converter(
                     break;
                 };
 
-                // A request that spans several batches is split one batch at a time, so only one part of it is copied
-                // at a time.
+                // A request that spans several batches is split one batch at a time, so the converter dispatches each
+                // part before the batcher builds the next one.
                 batcher.push(logs);
                 while let Some(batch) = batcher.next_ready(Instant::now()) {
                     dispatch_logs(batch, &source_context, &mut logs_translator, &metrics).await;

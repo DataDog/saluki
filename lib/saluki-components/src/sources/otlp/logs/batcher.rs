@@ -142,8 +142,8 @@ impl LogsBatcher {
 
 /// The part of a request that isn't in a batch yet.
 ///
-/// The request is consumed front to back, and each log record moves once, so splitting a request into many batches
-/// takes time and memory linear in its size.
+/// The batcher consumes the request from front to back. Each log record moves once, so splitting a request into many
+/// batches takes time and memory linear in its size.
 struct PendingRequest {
     /// The resources that are untouched.
     resources: vec::IntoIter<ResourceLogs>,

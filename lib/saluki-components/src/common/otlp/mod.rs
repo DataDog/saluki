@@ -861,8 +861,8 @@ async fn http_traces_handler<H: OtlpHandler>(
 
 /// Logs a request of `signal` that failed for a reason other than the request itself.
 ///
-/// A full logs sending queue is logged at the debug level only: it is expected while the logs pipeline is backed up,
-/// and the client retries the request. The Core Agent doesn't log it either.
+/// A full logs sending queue is expected while the logs pipeline is backed up, so it is logged at the debug level only.
+/// The client retries the request.
 fn log_failure(signal: Signal, error: &GenericError) {
     let signal_name = signal.as_str();
     if matches!(
