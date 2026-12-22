@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    When ``apm_config.features`` includes ``component2name``, Agent Data Plane now names an OTLP span after its
+    ``component`` attribute, as the Datadog Agent does. The name is normalized, so ``probe-http-lib`` becomes
+    ``probe_http_lib``. A span without a resource also takes this name as its resource. Previously Agent Data Plane
+    kept the operation name of OTLP spans.

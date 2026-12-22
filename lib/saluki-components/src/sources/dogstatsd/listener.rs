@@ -29,8 +29,8 @@ use tracing::{debug, error, info, trace, warn};
 
 use super::{
     build_metrics, get_adjusted_buffer_size, get_framer, BufferDecodeContext, DecodeOutcome, DecoderContext,
-    DogStatsDDecoder, DogStatsDListening, DogStatsDReplayControl, DsdFramer, EolRequired, ForwarderMetrics, Metrics,
-    PacketForwarder, PacketForwarderTarget, ProcessOrigin, REPLAY_CREDENTIALS_GID,
+    DogStatsDDecoder, DogStatsDListening, DogStatsDReplayControl, DsdFramer, EolRequired, Metrics, PacketForwarder,
+    ProcessOrigin, REPLAY_CREDENTIALS_GID,
 };
 
 /// DogStatsD source.
@@ -43,7 +43,7 @@ pub struct DogStatsD {
     pub(super) decoder_context: DecoderContext,
     pub(super) eol_required: EolRequired,
     pub(super) workload_provider: Option<Arc<dyn WorkloadProvider + Send + Sync>>,
-    pub(super) packet_forwarder_target: Option<PacketForwarderTarget>,
+    pub(super) packet_forwarder: Option<PacketForwarder>,
     pub(super) replay_control: DogStatsDReplayControl,
     pub(super) listening: DogStatsDListening,
 }
@@ -240,12 +240,7 @@ impl Source for DogStatsD {
         // The packet forwarder is shared across all listeners, and is spawned like the decoder tasks: it
         // has an infinite shutdown timeout and uses the closing of its input channel as a signal to stop, ensuring
         // that all packets are drained and forwarded before completing.
-        //
-        // TODO: Build the packet forwarder worker only when packet forwarding is configured, and spawn it directly.
-        let packet_forwarder = self
-            .packet_forwarder_target
-            .as_ref()
-            .map(|target| target.to_forwarder(ForwarderMetrics::new(context.component_context())));
+        let packet_forwarder = self.packet_forwarder;
         if let Some(packet_forwarder) = &packet_forwarder {
             packet_forwarder.spawn();
         }

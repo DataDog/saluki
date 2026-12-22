@@ -140,13 +140,13 @@ inventory:
       is enabled, the same timeout also bounds draining in-flight DogStatsD time sampler batches before
       that final flush.
 
-      ADP uses `aggregator_stop_timeout` together with `forwarder_stop_timeout` to configure its
-      topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
-      `data_plane.stop_timeout` to override the combined timeout directly.
+      When `data_plane.stop_timeout` is not set explicitly, ADP uses the sum of
+      `aggregator_stop_timeout` and `forwarder_stop_timeout` as its topology-wide shutdown timeout,
+      but never less than 10 seconds. See `data_plane.stop_timeout`.
 
-      Support is partial because ADP does not apply this timeout only to an aggregator component.
-      Shutdown is coordinated by the Saluki topology: sources stop first, downstream inputs close,
-      and the aggregate transform performs its final flush when its input stream ends. Whether open
+      Support is partial because ADP does not apply this timeout to its aggregator. Shutdown is
+      coordinated by the Saluki topology: sources stop first, downstream inputs close, and the
+      aggregate transform performs its final flush when its input stream ends. Whether open
       aggregation windows are included is controlled by `dogstatsd_flush_incomplete_buckets`.
     issue: "#1681"
 
@@ -344,9 +344,8 @@ inventory:
         `apm_config.decoder_timeout` for a free decoder is answered with `429 Too Many Requests`
         instead of `200 OK`. A tracer can ask for the same on a single request with the
         `Datadog-Send-Real-Http-Status` header.
-      - `component2name`: with the experimental native trace intake, trace normalization replaces
-        the operation name of a span that has a `component` tag with that tag. Unlike the
-        trace-agent, ADP doesn't apply it to OTLP traces.
+      - `component2name` replaces the operation name of a span that has a `component` tag with
+        that tag. ADP applies it to traces.
       - `disable-convert-traces` makes the trace-agent decode trace payloads into its legacy span
         model. The native trace intake has no such model, so ADP ignores the feature for the traces
         it serves, with a warning at startup, and processes them as the trace-agent does by default.
@@ -1071,12 +1070,26 @@ inventory:
       or with `DD_DATA_PLANE_SERIALIZER_ZSTD_COMPRESSOR_LEVEL`.
 
   data_plane.stop_timeout:
-    support: full
+    support: partial
     pipelines: [cross_cutting]
     description: "ADP graceful shutdown timeout"
     documentation: |-
-      ADP uses an explicitly configured value as its topology-wide graceful shutdown timeout. When
-      unset, it derives the timeout from `aggregator_stop_timeout + forwarder_stop_timeout`.
+      ADP uses this value as written as its topology-wide shutdown timeout. The timeout starts when
+      shutdown starts, and ADP halts each component that is still running when it elapses.
+      Components stop as soon as they finish. When this key is not set explicitly, ADP uses
+      `aggregator_stop_timeout + forwarder_stop_timeout`, but never less than 10 seconds.
+
+      The forwarder stop grace starts later, when the input of the forwarder closes after the final
+      flush of the aggregator. ADP doesn't bound that flush with `aggregator_stop_timeout`. If the
+      flush is slow, this timeout can halt the forwarder before it persists its retry queue to disk.
+
+      A value of `0` makes ADP halt its components as soon as shutdown starts. ADP then loses
+      telemetry that it didn't flush yet, such as open aggregation windows and pending payloads.
+      ADP logs a warning at startup when the value is `0`.
+
+      Support is partial because the core Agent derives this key from that sum when it is not set,
+      and uses the value as written, as its own budget for ADP to stop. ADP ignores the derived
+      value, and applies the 10-second floor instead.
 
   data_plane.telemetry_enabled:
     support: none
@@ -1574,70 +1587,84 @@ inventory:
 
   dogstatsd_stats_buffer:
     support: none
-    severity: medium
+    severity: low
     planned: false
     pipelines: [dogstatsd]
-    description: "Internal stats buffer size"
-    documentation: "ADP does not expose the core agent's packet-per-second expvar endpoint, so there is no persistent stats endpoint buffer to configure."
+    description: "Packets-per-second counter buffer size"
+    documentation: "In the core Agent, `dogstatsd_stats_buffer` sets the buffer size of the packets-per-second counter that `dogstatsd_stats_enable` turns on. ADP does not provide this counter, so the key has no effect. See `dogstatsd_stats_enable`."
     issue: "#1352"
 
   dogstatsd_stats_enable:
     support: none
-    severity: medium
+    severity: low
     planned: false
     pipelines: [dogstatsd]
-    description: "Enable internal stats endpoint"
+    description: "Enable packets-per-second counter"
     documentation: |
       ### DogStatsD statistics (`dogstatsd_stats_enable` / `dogstatsd_metrics_stats_enable`)
 
-      The core agent has two DogStatsD statistics mechanisms with different scopes.
-      `dogstatsd_stats_enable` enables packet-level throughput statistics from a ring buffer, exposed as
-      Go expvar data on `dogstatsd_stats_port` (default `5000`). Operators must configure an OpenMetrics
-      check to scrape that endpoint before the data is submitted. `dogstatsd_metrics_stats_enable`
-      enables runtime-toggleable metric-level debug statistics that track count and last-seen time per
-      unique metric and tag combination. That data powers the core agent's `dogstatsd-stats` CLI command
-      and HTTP endpoint.
+      The core Agent has two DogStatsD statistics keys with different scopes.
 
-      ADP does not mirror the packet-level statistics config path. Instead, ADP provides an on-demand
-      metric-level view through a DogStatsD statistics destination that is always wired into the
-      topology, but only receives metrics during a time-bounded request. To collect statistics, run
-      `agent-data-plane dogstatsd stats --duration-secs N` or call the privileged
-      `/dogstatsd/stats?collection_duration_secs=N` API. The handler waits for the requested collection
-      window, then returns count and last-seen time per metric context inline as JSON. The CLI uses the
-      same API and renders the result as either summary or cardinality analysis.
+      `dogstatsd_stats_enable` turns on only a packets-per-second counter. The counter counts the
+      DogStatsD messages that the core Agent receives each second. The core Agent publishes the
+      counter as two Go expvar values, `pktsec` and `dogstatsd.PacketsLastSecond`. Its expvar server listens
+      on `expvar_port`. `dogstatsd_stats_buffer` sets the buffer size of the counter.
+      `dogstatsd_stats_port` sets the expvar port of the standalone DogStatsD binary. The core Agent
+      does not read `dogstatsd_stats_port`.
 
-      ADP's per-metric statistics differ from the core agent's in these ways:
+      `dogstatsd_metrics_stats_enable` turns on per-metric statistics. These statistics track the
+      count and last-seen time of each unique metric and tag combination. They power the core Agent's
+      `agent dogstatsd-stats` command and HTTP endpoint, and its warning about a burst of metrics.
+      `dogstatsd_stats_enable` does not turn on any of these.
 
-      - ADP collects statistics on demand, for a fixed window. The core agent keeps a cumulative map
+      ADP does not provide the packets-per-second counter. The keys `dogstatsd_stats_enable`,
+      `dogstatsd_stats_buffer`, and `dogstatsd_stats_port` have no effect in ADP. See [#1352].
+
+      ADP has the same information in the `dogstatsd.processed` counter, which ADP always updates.
+      When ADP registers with the core Agent, the core Agent's `/telemetry` endpoint shows this
+      counter as `dogstatsd__processed`, with the `message_type` and `state` labels. The core Agent
+      counts its own DogStatsD traffic in the same counter. The `emitter` label tells the two apart.
+      To get messages per second, use `rate(dogstatsd__processed)` summed over all `state` values.
+      ADP's own `/metrics` endpoint has the source series:
+      `data_plane__component_events_received_total{component_id="dsd_in"}` for `state="ok"`, and
+      `data_plane__component_errors_total{component_id="dsd_in",error_type="decode"}` for
+      `state="error"`. See [Scraping internal telemetry](../telemetry.md).
+
+      Some documentation tells you to set `dogstatsd_stats_enable` to get per-metric statistics. This
+      is not correct: the core Agent key for per-metric statistics is `dogstatsd_metrics_stats_enable`.
+      In ADP, you do not need either key. ADP's per-metric statistics are always available. To collect
+      them, run `agent-data-plane dogstatsd stats --duration-secs N` or call the privileged
+      `/dogstatsd/stats?collection_duration_secs=N` API. ADP collects the statistics for the requested
+      window, then returns the count and last-seen time of each metric context as JSON. The CLI uses
+      the same API and shows the result as a summary or as a cardinality analysis.
+
+      ADP's per-metric statistics differ from the core Agent's in these ways:
+
+      - ADP collects statistics on demand, for a fixed window. The core Agent keeps a cumulative map
         for as long as `dogstatsd_metrics_stats_enable` is `true`. ADP counts only the samples that
         arrive during the requested window, and keeps nothing between requests.
       - `dogstatsd_metrics_stats_enable` does not control the ADP statistics API. The API is always
         available. In ADP, the key only controls the DogStatsD metric debug log.
-      - Use `agent-data-plane dogstatsd stats` to read ADP's statistics. The core agent's
-        `agent dogstatsd-stats` command reads the core agent's own statistics, not ADP's.
-      - ADP does not log the core agent's warning about a burst of metrics.
+      - Use `agent-data-plane dogstatsd stats` to read ADP's statistics. The core Agent's
+        `agent dogstatsd-stats` command reads the core Agent's own statistics, not ADP's.
+      - ADP does not log the core Agent's warning about a burst of metrics.
       - ADP records each metric before metric mapping (`dogstatsd_mapper_profiles`) and enrichment.
-        The core agent records each metric after them, so metric names and tags can differ between
+        The core Agent records each metric after them, so metric names and tags can differ between
         the two outputs.
 
       ADP also exposes aggregate DogStatsD counters through its internal telemetry scrape endpoint. This
       endpoint is separate from `/dogstatsd/stats`: it does not return the per-metric count and last-seen
-      map, and it is not controlled by the core agent's `dogstatsd_stats_*` keys. See
+      map, and the `dogstatsd_stats_*` keys do not control it. See
       [Scraping internal telemetry](../telemetry.md) for endpoint details and scrape examples.
-
-      ADP does not expose the core agent's packet-per-second expvar endpoint or a persistent per-metric
-      DogStatsD statistics endpoint to scrape. You do not need to set up scraper configuration for this
-      per-metric data. The config keys `dogstatsd_stats_enable`, `dogstatsd_stats_buffer`, and
-      `dogstatsd_stats_port` have no effect in ADP. See [#1352].
     issue: "#1352"
 
   dogstatsd_stats_port:
     support: none
-    severity: medium
+    severity: low
     planned: false
     pipelines: [dogstatsd]
-    description: "Internal stats endpoint port"
-    documentation: "ADP does not expose the core agent's packet-per-second expvar endpoint, so `dogstatsd_stats_port` has no effect."
+    description: "Standalone DogStatsD expvar port"
+    documentation: "Only the standalone DogStatsD binary reads `dogstatsd_stats_port`, to set the port of its expvar server. The core Agent serves its expvar data on `expvar_port`. ADP does not provide the packets-per-second counter, so the key has no effect. See `dogstatsd_stats_enable`."
     issue: "#1352"
 
   dogstatsd_stream_log_too_big:
@@ -2129,12 +2156,12 @@ inventory:
       then persisted to disk if disk storage is enabled, unless the topology-wide timeout halts the
       forwarder first. A value of `0` gives no grace.
 
-      ADP also uses `forwarder_stop_timeout` together with `aggregator_stop_timeout` to configure
-      its topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
-      `data_plane.stop_timeout` to override the combined timeout directly.
+      When `data_plane.stop_timeout` is not set explicitly, ADP also uses the sum of
+      `aggregator_stop_timeout` and `forwarder_stop_timeout` as its topology-wide shutdown timeout,
+      but never less than 10 seconds. See `data_plane.stop_timeout`.
 
-      Support is partial because this timeout also bounds graceful shutdown for the full Saluki
-      topology.
+      Support is partial because the core Agent applies this timeout to the whole forwarder, while
+      ADP applies it to each endpoint.
     issue: "#1754"
 
   forwarder_stop_wait_for_inflight:
@@ -2173,23 +2200,15 @@ inventory:
 
   heroku_dyno:
     support: none
-    severity: high
+    severity: low
     planned: false
     pipelines: [cross_cutting]
     description: "Heroku dyno telemetry mode"
-    documentation: |
-      The `heroku_dyno` setting affects the core Agent's self-telemetry heartbeat. It changes the Agent
-      flavor used by the core Agent aggregator so the running heartbeat is emitted as
-      `datadog.heroku_agent.running`.
-
-      ADP does not run in the supported Heroku Agent package path: the Heroku Agent package excludes the
-      `agent-data-plane` dependency, and the Heroku Datadog launch script starts the core Agent, trace Agent, and
-      optionally process Agent without launching an `agent-data-plane` process. ADP also does not emit the
-      core Agent's `datadog.<agentName>.running` series.
-
-      Because the affected heartbeat is core-Agent-owned and ADP is not part of the supported Heroku
-      deployment path, ADP does not implement `heroku_dyno`. See [#1753].
-    issue: "#1753"
+    documentation: |-
+      In the core Agent, this setting changes only the names of the Agent's own heartbeat and
+      service check to `datadog.heroku_agent.running` and `datadog.heroku_agent.up`. It has no
+      effect on ADP. ADP's own heartbeat and service check keep their fixed names,
+      `datadog.agent_data_plane.running` and `datadog.agent_data_plane.up`.
 
   histogram_aggregates:
     support: full
@@ -3279,31 +3298,54 @@ inventory:
     pipelines: [cross_cutting]
     description: "Enable multi-region failover mode"
     documentation: |
-      ADP supports multi-region failover for metrics. When `multi_region_failover.enabled` and
-      `multi_region_failover.failover_metrics` are both `true`, ADP forwards metrics to the
-      primary Datadog endpoint and to a second MRF endpoint.
+      ADP supports multi-region failover (MRF) for metrics, traces, and APM stats. When MRF is
+      enabled, ADP forwards each signal to the primary Datadog endpoint, and also to an MRF
+      endpoint while the failover setting of that signal is `true`.
 
-      To enable the MRF metrics branch at startup, set `multi_region_failover.enabled` to `true`, and
+      To enable the MRF branches at startup, set `multi_region_failover.enabled` to `true`, and
       configure `multi_region_failover.api_key` and one of `multi_region_failover.site` or
       `multi_region_failover.dd_url`. If MRF is disabled or the MRF endpoint configuration is
-      incomplete, ADP skips the MRF branch and continues forwarding to the primary endpoint. While
-      the MRF branch is enabled, ADP only sends metrics to it while
-      `multi_region_failover.failover_metrics` is `true`.
+      incomplete, ADP skips the MRF branches and continues forwarding to the primary endpoints.
 
       ADP does not fall back to the primary `api_key`, `site`, or `dd_url` for MRF traffic.
-      `multi_region_failover.enabled` and endpoint selection are resolved at startup.
-      `multi_region_failover.failover_metrics`, `multi_region_failover.metric_allowlist`, and
-      `multi_region_failover.api_key` can refresh from live configuration after the MRF branch
-      is enabled.
+      `multi_region_failover.enabled` and endpoint selection are resolved at startup. ADP sends
+      traces and APM stats to the MRF endpoint only if `multi_region_failover.failover_apm` is
+      `true` at startup. `multi_region_failover.failover_metrics`,
+      `multi_region_failover.metric_allowlist`, and `multi_region_failover.api_key` can refresh
+      from live configuration after an MRF branch is enabled. ADP builds an MRF branch only if
+      its API key is set at startup.
 
-      | Config Key                               | Behavior                                                                   | Default |
-      | ---------------------------------------- | -------------------------------------------------------------------------- | ------- |
-      | `multi_region_failover.enabled`          | Enables multi-region failover mode.                                        | `false` |
-      | `multi_region_failover.failover_metrics` | Enables metrics forwarding to the failover region when MRF is enabled.     | `false` |
-      | `multi_region_failover.metric_allowlist` | Exact metric names to forward to MRF. Empty or unset forwards all metrics. | `[]`    |
-      | `multi_region_failover.api_key`          | API key for the failover-region endpoint.                                  | unset   |
-      | `multi_region_failover.site`             | Datadog site for the failover region, used as `https://app.mrf.<site>`.    | unset   |
-      | `multi_region_failover.dd_url`           | Explicit failover intake URL. Takes precedence over `site` when set.       | unset   |
+      | Config Key                               | Behavior                                                                    | Default |
+      | ---------------------------------------- | --------------------------------------------------------------------------- | ------- |
+      | `multi_region_failover.enabled`          | Enables multi-region failover mode.                                         | `false` |
+      | `multi_region_failover.failover_metrics` | Enables metrics forwarding to the failover region when MRF is enabled.      | `false` |
+      | `multi_region_failover.metric_allowlist` | Exact metric names to forward to MRF. Empty or unset forwards all metrics.  | `[]`    |
+      | `multi_region_failover.failover_apm`     | Enables trace and APM stats forwarding to the failover region at startup.   | `false` |
+      | `multi_region_failover.api_key`          | API key for the failover-region endpoints.                                  | unset   |
+      | `multi_region_failover.site`             | Datadog site for the failover region. See the URLs below.                   | unset   |
+      | `multi_region_failover.dd_url`           | Explicit failover intake URL for all signals. Takes precedence over `site`. | unset   |
+
+      With only `multi_region_failover.site`, ADP sends metrics to `https://app.mrf.<site>`, and
+      traces and APM stats to `https://trace.agent.mrf.<site>`. ADP sends traces and APM stats to
+      `multi_region_failover.dd_url` as provided, as the trace-agent does.
+
+  multi_region_failover.failover_apm:
+    support: partial
+    pipelines: [traces]
+    description: "Enable APM forwarding to failover region"
+    issue: "#2430"
+    documentation: |-
+      When `multi_region_failover.enabled` and `multi_region_failover.failover_apm` are both `true`,
+      ADP sends traces and APM stats to the primary trace intake and to the failover region. See
+      `multi_region_failover.enabled` for the endpoint and API key that the failover region needs.
+
+      Support is partial because ADP reads this key only at startup. The trace-agent also follows
+      Remote Config failover decisions on a running process. To change the value in ADP, restart ADP.
+
+      In connected mode, ADP reads the value that the core Agent has at startup, and that value can
+      come from a Remote Config failover. If ADP starts during a Remote Config failover, it keeps
+      sending traces and APM stats to the failover region until the next restart, even after Remote
+      Config withdraws the failover.
 
   multi_region_failover.failover_logs:
     support: none
@@ -5989,7 +6031,6 @@ excluded:
   metric_lookback.enabled_checks: "2026-09-08 ADP does not currently support checks."
   metric_tag_filterlist_adp_only: "2026-11-05: Gate controlling whether the core Agent applies `metric_tag_filterlist` only when ADP is enabled; ADP always applies the filter."
   metrics_port: "ignored in initial audit 2026-04-23"
-  multi_region_failover.failover_apm: "ignored in initial audit 2026-04-23"
   multi_region_failover.remote_configuration.clients.cache_bypass_limit: "ignored in initial audit 2026-04-23"
   multi_region_failover.remote_configuration.clients.ttl_seconds: "ignored in initial audit 2026-04-23"
   multi_region_failover.remote_configuration.config_root: "ignored in initial audit 2026-04-23"

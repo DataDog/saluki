@@ -18,6 +18,11 @@ use crate::{ConfigValue, Error};
 /// configuration yields the same byte budget in ADP and the Agent.
 pub const MAX_PAYLOAD_SIZE_BYTES: u64 = 2 * 1024 * 1024;
 
+/// Site that the primary intake endpoint uses when neither `dd_url` nor `site` gives one.
+///
+/// This matches the Agent's `constants.DefaultSite`, which the Agent uses in place of an empty `site`.
+pub const DEFAULT_SITE: &str = "datadoghq.com";
+
 /// Cross-cutting configuration shared across domains.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct SharedConfiguration {
@@ -234,7 +239,8 @@ pub struct Endpoints {
     /// `Explicit` only when the value was explicitly configured.
     pub site: ConfigValue<String>,
 
-    /// Full primary intake URL, which overrides [`site`](Self::site) when set explicitly.
+    /// Full primary intake URL, which overrides [`site`](Self::site) when set explicitly to a
+    /// non-empty value.
     ///
     /// The Core Agent supplies this key at its schema default even when not set by the user or
     /// operator. Provenance is preserved so that we know when this was explicitly set and should
@@ -273,15 +279,26 @@ pub struct Endpoints {
 impl Endpoints {
     /// Returns the primary intake endpoint, as configured and without normalization.
     ///
-    /// An explicitly configured [`dd_url`](Self::dd_url) overrides [`site`](Self::site), even when
-    /// its value equals the schema default: the operator asked for that URL. Otherwise the endpoint
-    /// is derived from `site`. An empty `site` cannot produce an endpoint, so the effective `dd_url`
-    /// value is used instead; it already carries the source schema's default URL.
+    /// This resolves the endpoint as the Agent's `GetMainEndpoint` does:
+    ///
+    /// - An explicit, non-empty [`dd_url`](Self::dd_url) is used verbatim. It overrides
+    ///   [`site`](Self::site) even when its value equals the schema default.
+    /// - Otherwise, a non-empty `site` gives `https://app.<site>`, with whitespace trimmed from
+    ///   `site`.
+    /// - Otherwise, the endpoint uses [`DEFAULT_SITE`].
+    ///
+    /// An explicit empty `dd_url` is the same as an unset one. Configuration management tools often
+    /// write `dd_url: ""`, and the Agent then sends to the site. The Agent compares `dd_url` with the
+    /// empty string without trimming, so a `dd_url` of only whitespace is still an override.
+    ///
+    /// See <https://github.com/DataDog/datadog-agent/blob/9f3782b7d0d3ce6be48d7c77d121ccb200dd687c/pkg/config/utils/endpoints.go#L356-L380>.
     pub fn primary_endpoint(&self) -> String {
-        if self.dd_url.is_explicit() || self.site.value.is_empty() {
+        if self.dd_url.is_explicit() && !self.dd_url.value.is_empty() {
             self.dd_url.value.clone()
+        } else if !self.site.value.is_empty() {
+            format!("https://app.{}", self.site.value.trim())
         } else {
-            format!("https://app.{}", self.site.value)
+            format!("https://app.{DEFAULT_SITE}")
         }
     }
 }
@@ -1125,16 +1142,69 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_site_falls_back_to_the_effective_dd_url() {
-        // `https://app.` is not an endpoint, and the model does not restate the source schema's
-        // default site. The effective `dd_url` already carries the schema default URL.
+    fn an_empty_site_falls_back_to_the_default_site() {
+        // The Agent ignores a `dd_url` that nothing set, so a defaulted URL doesn't take part.
         let endpoints = Endpoints {
             site: ConfigValue::explicit(String::new()),
-            dd_url: ConfigValue::defaulted("https://app.datadoghq.com".to_string()),
+            dd_url: ConfigValue::defaulted("https://app.datadoghq.eu".to_string()),
             ..Default::default()
         };
 
         assert_eq!("https://app.datadoghq.com", endpoints.primary_endpoint());
+    }
+
+    #[test]
+    fn an_explicit_empty_dd_url_is_unset() {
+        // Regression test: configurations that Puppet and Chef generate often hold `dd_url: ""`. The primary
+        // endpoint was then the empty string, so the forwarder failed to build and the `primary`
+        // topology failed to start. The Agent treats an empty `dd_url` as unset, and sends to the
+        // site, or to the default site when `site` is empty too.
+        for (site, expected) in [
+            (
+                ConfigValue::explicit("datadoghq.eu".to_string()),
+                "https://app.datadoghq.eu",
+            ),
+            (
+                ConfigValue::defaulted("datadoghq.com".to_string()),
+                "https://app.datadoghq.com",
+            ),
+            (ConfigValue::explicit(String::new()), "https://app.datadoghq.com"),
+            (ConfigValue::defaulted(String::new()), "https://app.datadoghq.com"),
+            (
+                ConfigValue::explicit("  us5.datadoghq.com\n".to_string()),
+                "https://app.us5.datadoghq.com",
+            ),
+        ] {
+            let endpoints = Endpoints {
+                dd_url: ConfigValue::explicit(String::new()),
+                site: site.clone(),
+                ..Default::default()
+            };
+
+            assert_eq!(expected, endpoints.primary_endpoint(), "site: {site:?}");
+        }
+    }
+
+    #[test]
+    fn whitespace_is_trimmed_from_site_but_not_from_dd_url() {
+        // The Agent trims `site` when it builds the URL, but compares `dd_url` with the empty
+        // string as written. A `site` of only whitespace isn't empty, so it gives a host of `app.`.
+        let endpoints = |dd_url: ConfigValue<String>, site: &str| Endpoints {
+            dd_url,
+            site: ConfigValue::explicit(site.to_string()),
+            ..Default::default()
+        };
+        let defaulted_dd_url = || ConfigValue::defaulted("https://app.datadoghq.com".to_string());
+
+        assert_eq!(
+            "https://app.datadoghq.eu",
+            endpoints(defaulted_dd_url(), " datadoghq.eu ").primary_endpoint()
+        );
+        assert_eq!("https://app.", endpoints(defaulted_dd_url(), "   ").primary_endpoint());
+        assert_eq!(
+            " ",
+            endpoints(ConfigValue::explicit(" ".to_string()), "datadoghq.eu").primary_endpoint()
+        );
     }
 
     #[test]

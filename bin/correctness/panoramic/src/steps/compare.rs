@@ -15,7 +15,8 @@
 //! A criterion of `metrics.series` can leave out `name`, so that a series of any name meets it, as with random load.
 //! It must then set `tags`, such as a tag that origin detection adds, which two sides that both leave it out agree on.
 //! A tag of a criterion may hold references to the endpoint or the identity of a participant, such as
-//! `container_id:{{ load.container_id }}`, which the step fills in when it runs. No other field holds references.
+//! `container_id:{{ load.container_id }}`, which the step fills in when it runs. The strings of `select`, `fields` and
+//! `tags` of `logs.records` hold references too. No other field holds references.
 //!
 //! The step reads metrics with finite values only: a NaN or an infinite point value in any metric of either dump makes
 //! it error, and the message names the metric. A case that expects non-finite values on both sides sets
@@ -41,6 +42,7 @@ use crate::core::handle::HandleError;
 use crate::core::record::StepStatus;
 use crate::core::spec::Keep;
 use crate::core::step::{Need, Step, StepContext, StepFactory, StepFields, StepReport};
+use crate::core::template::Template;
 
 /// The operation the step calls on both participants.
 const DUMP: &str = "dump";
@@ -62,7 +64,12 @@ impl StepFactory for CompareFactory {
     }
 
     fn template_fields(&self) -> &'static [&'static str] {
-        &["metrics.series.tags"]
+        &[
+            "metrics.series.tags",
+            "logs.records.select",
+            "logs.records.fields",
+            "logs.records.tags",
+        ]
     }
 
     fn build(&self, fields: &StepFields) -> Result<Box<dyn Step>, String> {
@@ -257,6 +264,11 @@ impl Step for Compare {
             if let Some(metrics) = &mut metrics {
                 metrics.fill(|tag| cx.fill(tag, false))?;
             }
+            let mut logs = self.logs.clone();
+            logs.fill(|text| {
+                let template = Template::parse(text).map_err(HandleError::Harness)?;
+                cx.fill(&template, false)
+            })?;
             let (comparison, baseline) =
                 tokio::try_join!(self.dump(cx, &self.comparison), self.dump(cx, &self.baseline))?;
             let traces = TracesAnalysisOptions {
@@ -267,7 +279,7 @@ impl Step for Compare {
                 expectations: self.traces.expectations(),
             };
             let runner = AnalysisRunner::new(self.telemetry.mode(), baseline, comparison, Some(traces))
-                .with_logs_options(self.logs.clone())
+                .with_logs_options(logs)
                 .with_metrics_options(metrics)
                 .with_dogstatsd_forwarding_requirement(self.require_dogstatsd_forwarded_packets);
             let report = match runner.run_analysis() {
@@ -2486,6 +2498,12 @@ mod tests {
     /// Plans a case with the participants `load`, `intake-a` and `intake-b`, and one `compare` of the intakes whose
     /// `metrics` section is `metrics`. Returns the problems the plan finds.
     fn plan_with(metrics: &str) -> Result<(), Vec<String>> {
+        plan_compare(&format!("telemetry: metrics, metrics: {}", metrics))
+    }
+
+    /// Plans a case with the participants `load`, `intake-a` and `intake-b`, and one `compare` of the intakes with the
+    /// fields `fields` in addition to `comparison` and `baseline`. Returns the problems the plan finds.
+    fn plan_compare(fields: &str) -> Result<(), Vec<String>> {
         let suite = tempfile::tempdir().unwrap();
         let dir = suite.path().join("case");
         std::fs::create_dir(&dir).unwrap();
@@ -2502,9 +2520,9 @@ participants:
   intake-b:
     type: datadog-intake
 procedure:
-  - {{step: compare, telemetry: metrics, comparison: intake-a, baseline: intake-b, metrics: {}}}
+  - {{step: compare, comparison: intake-a, baseline: intake-b, {}}}
 ",
-            metrics
+            fields
         );
         std::fs::write(dir.join(crate::core::case::CASE_FILE), config).unwrap();
         crate::load_and_plan(&dir, &BTreeMap::new())
@@ -2532,6 +2550,38 @@ procedure:
         assert_eq!(errors.len(), 1, "{:#?}", errors);
         assert!(
             errors[0].contains("compare: 'metrics.series.name' holds no references, so it cannot contain '{{'"),
+            "{}",
+            errors[0]
+        );
+    }
+
+    #[test]
+    fn the_plan_checks_references_in_the_records_of_logs_and_rejects_them_elsewhere() {
+        assert_eq!(
+            plan_compare(
+                r#"telemetry: logs, logs: {records: [{select: {fixture_id: a}, fields: {"container.id": "{{ load.container_id }}"}, tags: ["container_id:{{ load.container_id }}"]}]}"#
+            ),
+            Ok(())
+        );
+
+        let errors =
+            plan_compare(r#"telemetry: logs, logs: {records: [{select: {"k8s.pod.uid": "{{ nobody.pod_uid }}"}}]}"#)
+                .unwrap_err();
+        assert_eq!(errors.len(), 1, "{:#?}", errors);
+        assert!(
+            errors[0].contains("compare: logs.records.select.k8s.pod.uid: ")
+                && errors[0].contains("names participant 'nobody', which the case does not have"),
+            "{}",
+            errors[0]
+        );
+
+        let errors = plan_compare(
+            r#"telemetry: logs, logs: {identity_fields: ["{{ load.container_id }}"], records: [{tags: [a:b]}]}"#,
+        )
+        .unwrap_err();
+        assert_eq!(errors.len(), 1, "{:#?}", errors);
+        assert!(
+            errors[0].contains("compare: 'logs.identity_fields' holds no references, so it cannot contain '{{'"),
             "{}",
             errors[0]
         );

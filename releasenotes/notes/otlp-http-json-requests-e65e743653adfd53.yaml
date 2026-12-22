@@ -1,0 +1,9 @@
+fixes:
+  - |
+    Decode OTLP HTTP requests with ``Content-Type: application/json`` for metrics, logs, and traces, as the
+    OpenTelemetry Collector does. Agent Data Plane answers a JSON request in JSON. Before, it decoded every body as
+    protobuf, so it refused a JSON request with status ``400``.
+  - |
+    Refuse an OTLP HTTP request whose ``Content-Type`` is not ``application/x-protobuf`` or ``application/json``,
+    or that has no ``Content-Type``, with status ``415``, as the OpenTelemetry Collector does. Before, Agent Data
+    Plane decoded the body as protobuf.

@@ -1043,6 +1043,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_MULTI_REGION_FAILOVER_FAILOVER_APM"],
+        path: &["multi_region_failover", "failover_apm"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
         env_vars: &["DD_MULTI_REGION_FAILOVER_FAILOVER_METRICS"],
         path: &["multi_region_failover", "failover_metrics"],
         decode: EnvDecode::Bool,

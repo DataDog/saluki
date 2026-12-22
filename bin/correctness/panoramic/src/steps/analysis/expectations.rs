@@ -440,6 +440,16 @@ impl Side {
             Self::Comparison => COMPARISON,
         }
     }
+
+    /// Returns the name of the side that an entry with `side` is for, or `both` if it sets none.
+    fn name_of(side: Option<Self>) -> &'static str {
+        side.map_or("both", Self::name)
+    }
+
+    /// Returns whether an entry with `side` applies to the side named `name`.
+    fn includes(side: Option<Self>, name: &str) -> bool {
+        side.is_none_or(|only| only.name() == name)
+    }
 }
 
 /// The fields of [`ExpectedSpan`], as a case writes them.
@@ -514,12 +524,12 @@ impl ExpectedSpan {
 
     /// Returns the name of the side that the entry is for, or `both` if it sets none.
     fn side_name(&self) -> &'static str {
-        self.side.map_or("both", Side::name)
+        Side::name_of(self.side)
     }
 
     /// Returns whether the entry applies to the side named `side`.
     fn applies_to(&self, side: &str) -> bool {
-        self.side.is_none_or(|only| only.name() == side)
+        Side::includes(self.side, side)
     }
 
     /// Returns whether `span` has the service, the name and the resource that the expectation sets.
@@ -894,7 +904,8 @@ impl MetricExpectation {
 /// What each side must hold of logs. The `records` field of the `logs` section of a `compare` step sets it.
 #[derive(Clone, Debug, Default)]
 pub struct LogsExpectations {
-    /// Logs that each side must hold, one entry for each. One log of the side must meet every field of an entry.
+    /// Logs that each side must hold, one entry for each. One log of the side must meet every field of an entry. An
+    /// entry that sets `side` holds only that side, and fails when the other side meets it.
     pub records: Vec<ExpectedLog>,
 }
 
@@ -916,38 +927,61 @@ impl LogsExpectations {
         }
 
         let views = logs.iter().map(|log| log.semantic_view()).collect::<Vec<_>>();
-        self.records
-            .iter()
-            .enumerate()
-            .filter(|(_, expected)| !expected.is_met_by_side(logs, &views))
-            .map(|(idx, expected)| {
-                format!(
-                    "The {} holds no log that meets `records[{}]` ({}): {}.",
+        let mut unmet = Vec::new();
+        for (idx, expected) in self.records.iter().enumerate() {
+            let met = expected.is_met_by_side(logs, &views);
+            if expected.applies_to(side) {
+                if !met {
+                    unmet.push(format!(
+                        "The {} does not meet `records[{}]` ({}): {}.",
+                        side,
+                        idx,
+                        expected.describe(),
+                        expected.describe_held(logs, &views)
+                    ));
+                }
+            } else if met {
+                // As for `spans`: when the other side meets the entry, `side` no longer separates the sides. This
+                // side's check doesn't know whether the named side meets it too, so the advice is conditional.
+                unmet.push(format!(
+                    "The {} meets `records[{}]` ({}), but the entry is `side: {}`. If both sides meet it, drop \
+                     `side`, so that the entry holds both sides.",
                     side,
                     idx,
                     expected.describe(),
-                    expected.describe_held(logs, &views)
-                )
-            })
-            .collect()
+                    expected.side_name()
+                ));
+            }
+        }
+        unmet
     }
 }
 
-/// A log that a side must hold, by the fields that select it, and the fields and the tags that it must have.
+/// A log that a side must hold, by the fields that select it, the fields and the tags that it must have, and the fields
+/// and the tag keys that it must not have.
 ///
 /// `select` and `fields` match the fields of the semantic view of the log (see `stele::Log::semantic_view`): the
 /// envelope fields, the other top-level keys, and the content properties. A value must equal the value of the field.
 /// `tags` must all be in the `ddtags` of the log, which may hold more. A side meets the entry when one log that `select`
 /// selects has every field of `fields` and every tag of `tags`. Without `select`, every log is selected.
 ///
+/// `absent_fields` and `absent_tag_keys` apply to every log that meets the rest of the entry, not to one log: none of
+/// them may have a field of `absent_fields`, or a tag whose key is in `absent_tag_keys`. A key is the part of a tag
+/// before the first colon.
+///
 /// `select` and `fields` differ only in the failure message: it lists the selected logs and the fields and tags that
 /// each one holds wrong.
+///
+/// An entry applies to both sides, unless it sets `side`, as an entry of `spans` does (see [`ExpectedSpan`]).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "ExpectedLogFields")]
 pub struct ExpectedLog {
     select: BTreeMap<String, Value>,
     fields: BTreeMap<String, Value>,
     tags: Vec<String>,
+    side: Option<Side>,
+    absent_fields: Vec<String>,
+    absent_tag_keys: Vec<String>,
 }
 
 /// The fields of [`ExpectedLog`], as a case writes them.
@@ -960,25 +994,93 @@ struct ExpectedLogFields {
     fields: BTreeMap<String, Value>,
     #[serde(default)]
     tags: Vec<String>,
+    #[serde(default)]
+    side: Option<Side>,
+    #[serde(default)]
+    absent_fields: Vec<String>,
+    #[serde(default)]
+    absent_tag_keys: Vec<String>,
 }
 
 impl TryFrom<ExpectedLogFields> for ExpectedLog {
     type Error = String;
 
     fn try_from(fields: ExpectedLogFields) -> Result<Self, Self::Error> {
-        if fields.select.is_empty() && fields.fields.is_empty() && fields.tags.is_empty() {
+        let ExpectedLogFields {
+            select,
+            fields,
+            tags,
+            side,
+            mut absent_fields,
+            mut absent_tag_keys,
+        } = fields;
+        if select.is_empty() && fields.is_empty() && tags.is_empty() {
             return Err("a log of `records` needs `select`, `fields` or `tags`: any log would meet it".to_string());
         }
+        for field in &absent_fields {
+            if select.contains_key(field) || fields.contains_key(field) {
+                return Err(format!(
+                    "`absent_fields` holds `{}`, but `select` or `fields` expects it: no log can meet both",
+                    field
+                ));
+            }
+        }
+        for key in &absent_tag_keys {
+            if key.is_empty() || key.contains(':') {
+                return Err(format!(
+                    "`absent_tag_keys` holds `{}`: write a tag key alone, such as `pod`",
+                    key
+                ));
+            }
+            if let Some(tag) = tags.iter().find(|tag| tag_key(tag) == key) {
+                return Err(format!(
+                    "`absent_tag_keys` holds `{}`, but `tags` expects `{}`: no log can meet both",
+                    key, tag
+                ));
+            }
+        }
+        absent_fields.sort_unstable();
+        absent_fields.dedup();
+        absent_tag_keys.sort_unstable();
+        absent_tag_keys.dedup();
 
         Ok(Self {
-            select: fields.select,
-            fields: fields.fields,
-            tags: fields.tags,
+            select,
+            fields,
+            tags,
+            side,
+            absent_fields,
+            absent_tag_keys,
         })
     }
 }
 
 impl ExpectedLog {
+    /// Returns the name of the side that the entry is for, or `both` if it sets none.
+    fn side_name(&self) -> &'static str {
+        Side::name_of(self.side)
+    }
+
+    /// Returns whether the entry applies to the side named `side`.
+    fn applies_to(&self, side: &str) -> bool {
+        Side::includes(self.side, side)
+    }
+
+    /// Fills in the references of every string in `select` and `fields`, however deep, and of `tags`, with `fill`.
+    ///
+    /// # Errors
+    ///
+    /// If `fill` fails for a text, its error is returned.
+    pub fn fill<E>(&mut self, mut fill: impl FnMut(&str) -> Result<String, E>) -> Result<(), E> {
+        for value in self.select.values_mut().chain(self.fields.values_mut()) {
+            fill_strings(value, &mut fill)?;
+        }
+        for tag in &mut self.tags {
+            *tag = fill(tag)?;
+        }
+        Ok(())
+    }
+
     /// Returns whether the semantic view of a log has every field of `select`.
     fn selects(&self, view: &BTreeMap<String, Value>) -> bool {
         self.select.iter().all(|(key, value)| view.get(key) == Some(value))
@@ -1018,12 +1120,53 @@ impl ExpectedLog {
         mismatches
     }
 
-    /// Returns whether one log of a side is selected and meets `fields` and `tags`. `views` holds the semantic view of
-    /// each log of `logs`, in the same order.
-    fn is_met_by_side(&self, logs: &[&Log], views: &[BTreeMap<String, Value>]) -> bool {
+    /// Returns a line for each field of `absent_fields`, and one for the tags with a key of `absent_tag_keys`, that the
+    /// log holds.
+    fn present(&self, log: &Log, view: &BTreeMap<String, Value>) -> Vec<String> {
+        let mut present = self
+            .absent_fields
+            .iter()
+            .filter_map(|key| {
+                view.get(key)
+                    .map(|value| format!("`{}` = {}", key, abbreviate(&value.to_string())))
+            })
+            .collect::<Vec<_>>();
+
+        let tags = log
+            .ddtags()
+            .iter()
+            .filter(|tag| self.absent_tag_keys.iter().any(|key| key == tag_key(tag)))
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        if !tags.is_empty() {
+            present.push(format!("the tags [{}]", abbreviate(&tags.join(", "))));
+        }
+        present
+    }
+
+    /// Returns the index of each log that is selected and meets `fields` and `tags`, with what it holds of
+    /// `absent_fields` and `absent_tag_keys`. `views` holds the semantic view of each log of `logs`, in the same order.
+    fn meeting(&self, logs: &[&Log], views: &[BTreeMap<String, Value>]) -> Vec<(usize, Vec<String>)> {
         logs.iter()
             .zip(views)
-            .any(|(log, view)| self.selects(view) && self.mismatches(log, view).is_empty())
+            .enumerate()
+            .filter(|(_, (log, view))| self.selects(view) && self.mismatches(log, view).is_empty())
+            .map(|(idx, (log, view))| (idx, self.present(log, view)))
+            .collect()
+    }
+
+    /// Returns whether one log of a side is selected and meets `fields` and `tags`, and no such log holds a field of
+    /// `absent_fields` or a tag key of `absent_tag_keys`. `views` holds the semantic view of each log of `logs`, in the
+    /// same order.
+    fn is_met_by_side(&self, logs: &[&Log], views: &[BTreeMap<String, Value>]) -> bool {
+        if self.absent_fields.is_empty() && self.absent_tag_keys.is_empty() {
+            return logs
+                .iter()
+                .zip(views)
+                .any(|(log, view)| self.selects(view) && self.mismatches(log, view).is_empty());
+        }
+        let meeting = self.meeting(logs, views);
+        !meeting.is_empty() && meeting.iter().all(|(_, present)| present.is_empty())
     }
 
     /// Writes the entry as `select.<key> = .., <key> = .., tags=[..]`, leaving out what it doesn't set.
@@ -1038,11 +1181,36 @@ impl ExpectedLog {
         if !self.tags.is_empty() {
             parts.push(format!("tags=[{}]", self.tags.join(", ")));
         }
+        if !self.absent_fields.is_empty() {
+            parts.push(format!("absent_fields=[{}]", self.absent_fields.join(", ")));
+        }
+        if !self.absent_tag_keys.is_empty() {
+            parts.push(format!("absent_tag_keys=[{}]", self.absent_tag_keys.join(", ")));
+        }
         parts.join(", ")
     }
 
     /// Says what the logs that the entry selects hold, to show how close a side came.
     fn describe_held(&self, logs: &[&Log], views: &[BTreeMap<String, Value>]) -> String {
+        let holding = self
+            .meeting(logs, views)
+            .into_iter()
+            .filter(|(_, present)| !present.is_empty())
+            .collect::<Vec<_>>();
+        if !holding.is_empty() {
+            let listed = holding
+                .iter()
+                .take(MAX_LISTED)
+                .map(|(idx, present)| format!("log #{} has {}", idx, present.join(" and ")))
+                .collect::<Vec<_>>();
+            return format!(
+                "{} log(s) meet the rest of the entry but hold what it forbids: {}{}",
+                holding.len(),
+                listed.join("; "),
+                if holding.len() > MAX_LISTED { "; and more" } else { "" }
+            );
+        }
+
         let failing = logs
             .iter()
             .zip(views)
@@ -1066,6 +1234,17 @@ impl ExpectedLog {
             if failing.len() > MAX_LISTED { "; and more" } else { "" }
         )
     }
+}
+
+/// Fills in the references of every string in `value`, however deep, with `fill`.
+fn fill_strings<E>(value: &mut Value, fill: &mut impl FnMut(&str) -> Result<String, E>) -> Result<(), E> {
+    match value {
+        Value::String(text) => *text = fill(text)?,
+        Value::Array(values) => values.iter_mut().try_for_each(|value| fill_strings(value, fill))?,
+        Value::Object(values) => values.values_mut().try_for_each(|value| fill_strings(value, fill))?,
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+    Ok(())
 }
 
 /// Cuts a tag value to the length that a line of an unmet expectation shows, and writes its line breaks as `\n`, so that
@@ -1169,4 +1348,29 @@ pub(super) fn require_met(baseline: Vec<String>, comparison: Vec<String>) -> Res
     }
 
     Err((generic_error!("{}", summary), details))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_log_of_records_fills_the_strings_of_select_fields_and_tags() {
+        let mut expected: ExpectedLog = serde_saphyr::from_str(
+            "{select: {fixture_id: 'f-{{ x }}', count: 3}, fields: {id: '{{ x }}', ids: ['{{ x }}', {a: '{{ x }}'}]}, \
+             tags: ['id:{{ x }}']}",
+        )
+        .unwrap();
+        expected
+            .fill(|text| Ok::<_, ()>(text.replace("{{ x }}", "filled")))
+            .unwrap();
+
+        assert_eq!(expected.select["fixture_id"], json!("f-filled"));
+        assert_eq!(expected.select["count"], json!(3));
+        assert_eq!(expected.fields["id"], json!("filled"));
+        assert_eq!(expected.fields["ids"], json!(["filled", {"a": "filled"}]));
+        assert_eq!(expected.tags, vec!["id:filled".to_string()]);
+    }
 }

@@ -739,14 +739,10 @@ mod tests {
         (TraceIntake::new(config, tx), rx)
     }
 
-    fn write_string_attribute(buf: &mut Vec<u8>, key: &str, value: &str) {
-        encode::write_array_len(buf, 3).unwrap();
-        encode::write_str(buf, key).unwrap();
-        encode::write_uint(buf, 1).unwrap(); // AnyValue string
-        encode::write_str(buf, value).unwrap();
-    }
-
     /// Builds a v1.0 tracer payload with `chunks` chunks of one span each, and the container ID, if any.
+    ///
+    /// The first span sends its strings as literals, and the other spans reference them, since a v1.0 payload sends
+    /// each string once.
     fn v1_payload(container_id: Option<&str>, chunks: u32) -> Vec<u8> {
         let mut buf = Vec::new();
         encode::write_map_len(&mut buf, if container_id.is_some() { 2 } else { 1 }).unwrap();
@@ -754,18 +750,34 @@ mod tests {
             encode::write_uint(&mut buf, 2).unwrap();
             encode::write_str(&mut buf, container_id).unwrap();
         }
+        let first_index = if container_id.is_some() { 2 } else { 1 };
+        let string = |buf: &mut Vec<u8>, chunk: u32, offset: u64, value: &str| {
+            if chunk == 0 {
+                encode::write_str(buf, value).unwrap();
+            } else {
+                encode::write_uint(buf, first_index + offset).unwrap();
+            }
+        };
         encode::write_uint(&mut buf, 11).unwrap();
         encode::write_array_len(&mut buf, chunks).unwrap();
-        for _ in 0..chunks {
-            // Trace chunk: one span (field 4) with a service (field 1) and attributes (field 9).
+        for chunk in 0..chunks {
+            // Trace chunk: one span (field 4) with a service (field 1), attributes (field 9), a start (field 5) and a
+            // span ID (field 4).
             encode::write_map_len(&mut buf, 1).unwrap();
             encode::write_uint(&mut buf, 4).unwrap();
             encode::write_array_len(&mut buf, 1).unwrap();
-            encode::write_map_len(&mut buf, 2).unwrap();
+            encode::write_map_len(&mut buf, 4).unwrap();
             encode::write_uint(&mut buf, 1).unwrap();
-            encode::write_str(&mut buf, "checkout-service").unwrap();
+            string(&mut buf, chunk, 0, "checkout-service");
             encode::write_uint(&mut buf, 9).unwrap();
-            write_string_attribute(&mut buf, "_dd.tags.process", "entrypoint.name:app");
+            encode::write_array_len(&mut buf, 3).unwrap();
+            string(&mut buf, chunk, 1, "_dd.tags.process");
+            encode::write_uint(&mut buf, 1).unwrap(); // AnyValue string
+            string(&mut buf, chunk, 2, "entrypoint.name:app");
+            encode::write_uint(&mut buf, 5).unwrap();
+            encode::write_u64(&mut buf, 1_700_000_000_000_000_000).unwrap();
+            encode::write_uint(&mut buf, 4).unwrap();
+            encode::write_u64(&mut buf, u64::from(chunk) + 1).unwrap();
         }
         buf
     }

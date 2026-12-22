@@ -249,6 +249,20 @@ In tests and harness code, flag only an ignored error that lets a test pass when
 - Each path that drops or changes input increments a counter. Count an outcome after it happens, such as bytes sent
   after a successful response.
 
+### Trace telemetry matrix
+
+Ensure that `lib/datadog-agent/telemetry/telemetry_matrix.yaml` is updated accordingly when a PR takes any of these
+actions:
+
+- adds, renames, or removes a `datadog.trace_agent.*` metric
+- changes what a `datadog.trace_agent.*` metric measures
+- adds an ADP-only trace series
+- changes who emits a metric, such as when ADP takes over an endpoint that it only forwarded before
+
+Flag a pull request that does one of these and leaves the matrix unchanged, because the matrix records which trace
+metrics ADP covers. Flag an entry that breaks the field rules: `planned` needs `issue`, `ignored` and
+`not_planned` need `reason`, and `mapped` needs `adp_name`.
+
 ### Numbers and identity
 
 - Use checked or saturating math on sizes, bounds, and durations from configuration. Tagged releases build with

@@ -39,10 +39,11 @@ services:
       context: ../../../..
       dockerfile: test/antithesis/scenarios/differential/Dockerfile
       target: datadog-agent
+      # `make antithesis-build-differential` and `test/antithesis/bin/launch.sh` fetch the debug package of `.datadog-agent-version.json`
+      # into this directory and set its SHA-256.
+      additional_contexts:
+        agent-debug-deb: ${AGENT_DEBUG_DEB_DIR:?build with make antithesis-build-differential}
       args:
-        # Set from `.datadog-agent-version.json` by `make antithesis-build-differential` and
-        # `test/antithesis/bin/launch.sh`.
-        AGENT_DEBUG_DEB_URL: ${AGENT_DEBUG_DEB_URL:?build with make antithesis-build-differential}
         AGENT_DEBUG_DEB_SHA256: ${AGENT_DEBUG_DEB_SHA256:?build with make antithesis-build-differential}
     image: datadog-agent-differential:${ANTITHESIS_IMAGE_TAG:-latest}
     environment:
@@ -70,10 +71,11 @@ services:
       context: ../../../..
       dockerfile: test/antithesis/scenarios/differential/Dockerfile
       target: datadog-agent
+      # `make antithesis-build-differential` and `test/antithesis/bin/launch.sh` fetch the debug package of `.datadog-agent-version.json`
+      # into this directory and set its SHA-256.
+      additional_contexts:
+        agent-debug-deb: ${AGENT_DEBUG_DEB_DIR:?build with make antithesis-build-differential}
       args:
-        # Set from `.datadog-agent-version.json` by `make antithesis-build-differential` and
-        # `test/antithesis/bin/launch.sh`.
-        AGENT_DEBUG_DEB_URL: ${AGENT_DEBUG_DEB_URL:?build with make antithesis-build-differential}
         AGENT_DEBUG_DEB_SHA256: ${AGENT_DEBUG_DEB_SHA256:?build with make antithesis-build-differential}
     image: datadog-agent-differential:${ANTITHESIS_IMAGE_TAG:-latest}
     environment:

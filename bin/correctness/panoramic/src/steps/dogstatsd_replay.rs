@@ -322,6 +322,7 @@ mod tests {
             ]
             .into(),
             exit: Some((0, "")),
+            ..Scripted::default()
         };
         let report = run(&DogstatsdReplayFactory, fields, &scripted, &observation()).await;
         assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
@@ -349,6 +350,7 @@ mod tests {
             ]
             .into(),
             exit: Some((0, "")),
+            ..Scripted::default()
         };
         let report = run(&DogstatsdReplayFactory, fields, &scripted, &observation()).await;
         assert_eq!(report.status, StepStatus::Failed, "{}", report.message);

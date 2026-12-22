@@ -488,6 +488,7 @@ mod tests {
     use super::*;
     use crate::common::datadog::{
         config::OpwMetricsSettings,
+        endpoints::EndpointResolution,
         test_util::{forwarder_configuration, TEST_API_KEY},
     };
 
@@ -778,6 +779,7 @@ mod tests {
             url: "https://only.example.com".to_string(),
             api_key: "destination-api-key".to_string(),
             accepts_v3_series: false,
+            resolution: EndpointResolution::Datadog,
         };
         let config = config.for_single_destination(&destination);
 
@@ -802,6 +804,7 @@ mod tests {
             url: "https://mrf.example.com".to_string(),
             api_key: "mrf-api-key".to_string(),
             accepts_v3_series: true,
+            resolution: EndpointResolution::Datadog,
         };
         let config = config.for_single_destination(&destination);
 
