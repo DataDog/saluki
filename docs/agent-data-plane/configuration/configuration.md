@@ -51,11 +51,6 @@ tracking.
 | `logs_config.additional_endpoints`                              | Extra logs intake endpoints (host, key, options)  | [#2973] |
 | `logs_config.api_key`                                           | API key for logs intake (falls back to `api_key`) | [#2973] |
 | `logs_config.batch_max_concurrent_send`                         | Concurrent HTTP sends per pipeline                | [#2973] |
-| `logs_config.batch_max_content_size`                            | Max bytes per HTTP payload                        | [#2973] |
-| `logs_config.batch_max_size`                                    | Max logs per HTTP payload                         | [#2973] |
-| `logs_config.batch_wait`                                        | Max seconds to wait to fill a batch               | [#2973] |
-| `logs_config.compression_kind`                                  | Payload compression algorithm (zstd or gzip)      | [#2973] |
-| `logs_config.compression_level`                                 | Gzip compression level                            | [#2973] |
 | `logs_config.connection_reset_interval`                         | Seconds before recycling intake connections       | [#2973] |
 | `logs_config.dd_port`                                           | TCP intake port override                          | [#2976] |
 | `logs_config.dd_url`                                            | Override logs intake URL or host                  | [#2973] |
@@ -75,12 +70,10 @@ tracking.
 | `logs_config.sender_recovery_interval`                          | Backoff error decrease per success                | [#2974] |
 | `logs_config.sender_recovery_reset`                             | Reset backoff errors on success                   | [#2974] |
 | `logs_config.socks5_proxy_address`                              | SOCKS5 proxy address for TCP logs                 | [#2976] |
-| `logs_config.use_compression`                                   | Enable payload compression                        | [#2973] |
 | `logs_config.use_http`                                          | Force the HTTP transport                          | [#2976] |
 | `logs_config.use_port_443`                                      | Send TCP logs to the 443 intake                   | [#2976] |
 | `logs_config.use_tcp`                                           | Force the TCP transport                           | [#2976] |
 | `logs_config.use_v2_api`                                        | Use the v2 logs intake API                        | [#2973] |
-| `logs_config.zstd_compression_level`                            | Zstd compression level                            | [#2973] |
 | `metric_lookback.capacity`                                      | Metric lookback ring capacity                     | [#2558] |
 | `metric_lookback.dogstatsd.metric_names`                        | DogStatsD metric lookback selection               | [#2558] |
 | `metric_lookback.egress.post_recovery_window`                   | Lookback post-recovery replay window              | [#2558] |
@@ -658,6 +651,8 @@ default values.
 | `forwarder_high_prio_buffer_size`                               | High-priority request queue size                 |
 | `forwarder_stop_timeout`                                        | Timeout (s) for forwarder graceful stop          |
 | `log_level`                                                     | Log verbosity directives                         |
+| `logs_config.batch_max_content_size`                            | Max bytes per HTTP payload                       |
+| `logs_config.compression_kind`                                  | Payload compression algorithm (zstd or gzip)     |
 | `logs_config.processing_rules`                                  | Global logs processing rules                     |
 | `logs_config.tag_filters`                                       | Include/exclude filters on log tags              |
 | `min_tls_version`                                               | Minimum TLS version for HTTPS connections        |
@@ -1164,6 +1159,34 @@ under it. ADP applies those directive strings as configured:
 ```yaml
 log_level: warn,agent_data_plane=debug,hyper=warn
 ```
+
+### `logs_config.batch_max_content_size`
+
+In the core Agent's OTLP logs path: maximum uncompressed payload content size; a single message
+larger than this is dropped by the batcher (must be > 0, else default).
+
+ADP limits the logs of each payload to this many bytes before compression, and counts the bytes as
+the core Agent does: the envelopes of the logs, without the brackets and commas between them. ADP
+drops a log whose envelope is larger than this, and counts it as dropped. A value of 0 or less
+selects the default, with a warning.
+
+Unlike the core Agent, ADP also splits a compressed payload that is larger than 3.2 MB after
+compression. Only content that compresses poorly reaches this limit. With
+`logs_config.use_compression: false`, ADP doesn't split payloads. This only applies to the logs ADP
+handles itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP logs
+and applies this key.
+
+### `logs_config.compression_kind`
+
+In the core Agent's OTLP logs path: selects the compressor of the HTTP batch strategy. Invalid
+values warn and fall back to the default (zstd). If `additional_endpoints` are configured and this
+key is not explicitly configured, gzip is forced for compatibility.
+
+ADP compresses logs payloads with this algorithm, and falls back to zstd with a warning on an
+invalid value. ADP doesn't select gzip when `logs_config.additional_endpoints` is set and this key
+isn't, because it doesn't send logs to `logs_config.additional_endpoints` yet. This only applies
+to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core Agent
+processes OTLP logs and applies this key.
 
 ### `logs_config.processing_rules`
 
@@ -1759,6 +1782,11 @@ The following settings work in ADP with the same behavior as the core agent.
 | `log_payloads`                                                                             | Debug-log decoded payload contents before encoding |
 | `log_to_console`                                                                           | Write logs to the console                          |
 | `log_to_syslog`                                                                            | Write logs to syslog                               |
+| `logs_config.batch_max_size`                                                               | Max logs per HTTP payload                          |
+| `logs_config.batch_wait`                                                                   | Max seconds to wait to fill a batch                |
+| `logs_config.compression_level`                                                            | Gzip compression level                             |
+| `logs_config.use_compression`                                                              | Enable payload compression                         |
+| `logs_config.zstd_compression_level`                                                       | Zstd compression level                             |
 | `logs_enabled`                                                                             | Enable the logs agent                              |
 | `metric_filterlist`                                                                        | Metric name blocklist                              |
 | `metric_filterlist_match_prefix`                                                           | Blocklist uses prefix matching                     |
@@ -2179,6 +2207,54 @@ To enable syslog logging, set `log_to_syslog: true`. Console logging remains con
 empty while syslog logging is enabled, ADP uses the platform default local syslog socket:
 `unixgram:///dev/log` on Linux and `unixgram:///var/run/syslog` on macOS. Set
 `syslog_rfc: true` when the receiving syslog daemon expects the Agent's RFC-style header.
+
+### `logs_config.batch_max_size`
+
+In the core Agent's OTLP logs path: maximum number of messages in a payload before the batch is
+flushed (must be > 0, else default).
+
+ADP sends a logs payload when it holds this many logs. A value of 0 or less selects the default,
+with a warning. This only applies to the logs ADP handles itself: native OTLP logs and check logs.
+In proxy mode, the core Agent processes OTLP logs and applies this key.
+
+### `logs_config.batch_wait`
+
+In the core Agent's OTLP logs path: batch strategy flush timeout (valid range 0.1 to 10 seconds;
+invalid falls back to the default with a warning).
+
+ADP sends the logs it holds at this interval, as the core Agent's batch strategy does. A value
+outside 0.1 to 10 seconds selects the default, with a warning. This only applies to the logs ADP
+handles itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP logs
+and applies this key.
+
+### `logs_config.compression_level`
+
+In the core Agent's OTLP logs path: level passed to the gzip compressor; only read when the
+effective compression kind is gzip.
+
+ADP compresses gzip logs payloads at this level. Like the core Agent, ADP reads a level under 0 as
+0 and a level over 9 as 9. This only applies to the logs ADP handles itself: native OTLP logs and
+check logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+
+### `logs_config.use_compression`
+
+In the core Agent's OTLP logs path: when false the batch strategy uses the no-op compressor and
+payloads are sent uncompressed (no Content-Encoding).
+
+When this is false, ADP sends logs payloads uncompressed, with no `Content-Encoding` header, and
+sends payloads up to `logs_config.batch_max_content_size` without splitting them. This only
+applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core
+Agent processes OTLP logs and applies this key.
+
+### `logs_config.zstd_compression_level`
+
+In the core Agent's OTLP logs path: level passed to the zstd compressor; only read when the
+effective compression kind is zstd.
+
+ADP compresses zstd logs payloads at this level. It doesn't apply
+`data_plane.serializer_zstd_compressor_level` or `serializer_zstd_compressor_level` to logs. This
+only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the
+core Agent processes OTLP logs and applies this key.
 
 ### `logs_enabled`
 

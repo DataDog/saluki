@@ -140,6 +140,15 @@ where
         encoded_len: usize,
         uncompressed_len_limit: usize,
     },
+    #[snafu(display(
+        "input would exceed per-payload content size limit ({} bytes > {} bytes)",
+        encoded_len,
+        content_len_limit
+    ))]
+    InputExceedsContentLimit {
+        encoded_len: usize,
+        content_len_limit: usize,
+    },
     #[snafu(display("input was invalid for request builder: {:?}'", input))]
     InvalidInput { input: E::Input },
     #[snafu(display(
@@ -174,12 +183,14 @@ where
 {
     /// Returns `true` if the error is recoverable, allowing the request builder to continue to be used.
     ///
-    /// The recoverable errors are `PayloadTooLarge` and `InputExceedsUncompressedLimit`. The builder drops the input that
-    /// is too large, and leaves its state consistent. Other errors, including `InputExceedsDataPointLimit`, are not
-    /// recoverable.
+    /// The recoverable errors are `PayloadTooLarge`, `InputExceedsUncompressedLimit`, and `InputExceedsContentLimit`.
+    /// The builder drops the input that is too large, and leaves its state consistent. Other errors, including
+    /// `InputExceedsDataPointLimit`, are not recoverable.
     pub fn is_recoverable(&self) -> bool {
         match self {
-            Self::PayloadTooLarge { .. } | Self::InputExceedsUncompressedLimit { .. } => true,
+            Self::PayloadTooLarge { .. }
+            | Self::InputExceedsUncompressedLimit { .. }
+            | Self::InputExceedsContentLimit { .. } => true,
 
             // Encoder _failures_, or I/O errors, or misconfigurations, are either static (trying again won't help)
             // or they are related to ending up in an inconsistent state that we cannot reason about and automatically
@@ -233,6 +244,8 @@ where
     uncompressed_len_limit: usize,
     max_inputs_per_payload: usize,
     max_data_points_per_payload: usize,
+    max_content_len_per_payload: usize,
+    content_len: usize,
     encoded_data_points: usize,
     encoded_inputs: Vec<E::Input>,
 }
@@ -266,6 +279,8 @@ where
             uncompressed_len_limit,
             max_inputs_per_payload: usize::MAX,
             max_data_points_per_payload: usize::MAX,
+            max_content_len_per_payload: usize::MAX,
+            content_len: 0,
             encoded_data_points: 0,
             encoded_inputs: Vec::new(),
         })
@@ -274,6 +289,13 @@ where
     /// Returns the number of inputs encoded into the current payload that haven't been flushed yet.
     pub fn pending_inputs(&self) -> usize {
         self.encoded_inputs.len()
+    }
+
+    /// Returns `true` if the current payload holds as many inputs, or as much content, as a payload can hold.
+    ///
+    /// No further input fits in a full payload, so the caller can flush it without waiting for the next input.
+    pub fn is_full(&self) -> bool {
+        self.encoded_inputs.len() >= self.max_inputs_per_payload || self.content_len >= self.max_content_len_per_payload
     }
 
     /// Sets the maximum number of inputs that can be encoded in a single payload.
@@ -288,6 +310,18 @@ where
     /// limit, encoding returns the input to the caller so they can flush the current payload first.
     pub fn with_max_data_points_per_payload(&mut self, max_data_points_per_payload: usize) -> &mut Self {
         self.max_data_points_per_payload = max_data_points_per_payload;
+        self
+    }
+
+    /// Sets the maximum content length, in bytes, of a single payload.
+    ///
+    /// The content length is the sum of the lengths of the encoded inputs. It leaves out the payload prefix and suffix
+    /// and the input separators, which the uncompressed size limit counts. When an input would take the content length
+    /// over this limit, encoding returns the input to the caller so they can flush the current payload first. An input
+    /// that is longer than this limit on its own fails to encode with
+    /// [`RequestBuilderError::InputExceedsContentLimit`], which is recoverable.
+    pub fn with_max_content_len_per_payload(&mut self, max_content_len_per_payload: usize) -> &mut Self {
+        self.max_content_len_per_payload = max_content_len_per_payload;
         self
     }
 
@@ -373,10 +407,22 @@ where
     }
 
     /// Returns `true` if writing `framing` and then an encoded input of `encoded_len` bytes would take the current
-    /// request payload over the uncompressed size limit, or is likely to take it over the compressed size limit.
+    /// request payload over the uncompressed or content size limit, or is likely to take it over the compressed size
+    /// limit.
     fn would_exceed_limits(&self, framing: Option<InputFraming>, encoded_len: usize) -> bool {
-        let would_exceed_uncompressed_limit =
-            self.uncompressed_len_with(framing, encoded_len) > self.uncompressed_len_limit;
+        let uncompressed_len = self.uncompressed_len_with(framing, encoded_len);
+        let would_exceed_uncompressed_limit = uncompressed_len > self.uncompressed_len_limit;
+        let would_exceed_content_limit = self.content_len + encoded_len > self.max_content_len_per_payload;
+
+        // Without compression, the payload is exactly as long as its uncompressed length, so the compressed size limit
+        // applies to that length. Checking it exactly lets a payload fill the limit, where the estimate below keeps a
+        // margin under it. Like the estimate, the check lets the first input of a payload through: `flush` handles a
+        // single input over the limit.
+        if matches!(self.compression_scheme, CompressionScheme::Noop) {
+            let would_exceed_compressed_limit =
+                self.uncompressed_len > 0 && uncompressed_len > self.compressed_len_limit;
+            return would_exceed_uncompressed_limit || would_exceed_content_limit || would_exceed_compressed_limit;
+        }
 
         // The compression estimator only knows about bytes that have actually been written to the compressor, so it has
         // to be told about all of the framing, including the payload prefix.
@@ -385,7 +431,7 @@ where
             .compression_estimator
             .would_write_exceed_threshold(framing_len + encoded_len, self.compressed_len_limit);
 
-        would_exceed_uncompressed_limit || likely_exceeds_compressed_limit
+        would_exceed_uncompressed_limit || would_exceed_content_limit || likely_exceeds_compressed_limit
     }
 
     /// Writes framing, such as the payload prefix, an input separator, or the payload suffix, to the compressor.
@@ -410,6 +456,7 @@ where
         self.compressor.write_all(buf).await?;
         self.compression_estimator.track_write(&self.compressor, buf.len());
         self.uncompressed_len += buf.len();
+        self.content_len += buf.len();
 
         Ok(())
     }
@@ -418,6 +465,7 @@ where
     /// start a new payload.
     fn take_payload_compressor(&mut self) -> Compressor<ChunkedBytesBuffer> {
         self.uncompressed_len = 0;
+        self.content_len = 0;
         self.compression_estimator.reset();
 
         let new_compressor = create_compressor(self.compression_scheme, self.buffer_chunk_size);
@@ -546,7 +594,13 @@ where
             .encode(input, &mut self.scratch_buf)
             .context(FailedToEncode)?;
 
-        // If the input would exceed the uncompressed size limit by itself, let the caller know.
+        // If the input would exceed the content or uncompressed size limit by itself, let the caller know.
+        if self.scratch_buf.len() > self.max_content_len_per_payload {
+            return Err(RequestBuilderError::InputExceedsContentLimit {
+                encoded_len: self.scratch_buf.len(),
+                content_len_limit: self.max_content_len_per_payload,
+            });
+        }
         if self.scratch_buf.len() > self.uncompressed_len_limit {
             return Err(RequestBuilderError::InputExceedsUncompressedLimit {
                 encoded_len: self.scratch_buf.len(),
@@ -1540,6 +1594,111 @@ mod tests {
 
         assert_eq!(None, request_builder.encode("b".to_string()).await.unwrap());
         flush_and_validate_requests(request_builder, vec!["[b]".to_string()]).await;
+    }
+
+    #[tokio::test]
+    async fn content_limit_counts_inputs_without_framing() {
+        // The inputs hold 6 bytes in all, which fills the content limit exactly. The framing doesn't count towards it.
+        let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit").with_delimiters(b"[", b"]", b",");
+        let mut request_builder = create_no_compression_request_builder(encoder).await;
+        request_builder.with_max_content_len_per_payload(6);
+
+        for input in ["aa", "bb", "cc"] {
+            assert_eq!(None, request_builder.encode(input.to_string()).await.unwrap());
+        }
+        // One more byte goes over the limit, so the input waits for the next payload.
+        assert_eq!(
+            Some("d".to_string()),
+            request_builder.encode("d".to_string()).await.unwrap()
+        );
+
+        let mut requests = request_builder.flush().await;
+        let FlushedRequest {
+            inputs,
+            uncompressed_len,
+            request,
+            ..
+        } = requests.remove(0).expect("request should be created");
+        assert_eq!(inputs, 3);
+        assert_eq!(uncompressed_len, "[aa,bb,cc]".len());
+        assert_eq!(
+            b"[aa,bb,cc]",
+            &request.into_body().collect().await.unwrap().to_bytes()[..]
+        );
+
+        assert_eq!(None, request_builder.encode("d".to_string()).await.unwrap());
+        flush_and_validate_requests(request_builder, vec!["[d]".to_string()]).await;
+    }
+
+    #[tokio::test]
+    async fn payload_is_full_at_exactly_the_input_or_content_limit() {
+        let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit").with_delimiters(b"[", b"]", b",");
+
+        let mut request_builder = create_no_compression_request_builder(encoder.clone()).await;
+        request_builder.with_max_inputs_per_payload(2);
+        assert!(!request_builder.is_full());
+        request_builder.encode("a".to_string()).await.unwrap();
+        assert!(!request_builder.is_full());
+        request_builder.encode("b".to_string()).await.unwrap();
+        assert!(request_builder.is_full());
+        request_builder.flush().await;
+        assert!(!request_builder.is_full());
+
+        let mut request_builder = create_no_compression_request_builder(encoder).await;
+        request_builder.with_max_content_len_per_payload(4);
+        request_builder.encode("abc".to_string()).await.unwrap();
+        assert!(!request_builder.is_full());
+        request_builder.encode("d".to_string()).await.unwrap();
+        assert!(request_builder.is_full());
+    }
+
+    #[tokio::test]
+    async fn input_over_the_content_limit_is_a_recoverable_error() {
+        let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit").with_delimiters(b"[", b"]", b",");
+        let mut request_builder = create_no_compression_request_builder(encoder).await;
+        request_builder.with_max_content_len_per_payload(3);
+
+        assert_eq!(None, request_builder.encode("abc".to_string()).await.unwrap());
+        let error = request_builder
+            .encode("abcd".to_string())
+            .await
+            .expect_err("an input over the content limit should fail");
+        assert!(matches!(
+            error,
+            RequestBuilderError::InputExceedsContentLimit {
+                encoded_len: 4,
+                content_len_limit: 3
+            }
+        ));
+        assert!(error.is_recoverable());
+
+        // The payload holds what it held before.
+        flush_and_validate_requests(request_builder, vec!["[abc]".to_string()]).await;
+    }
+
+    #[tokio::test]
+    async fn uncompressed_payload_fills_the_compressed_limit_exactly() {
+        // Without compression, the body is the uncompressed payload, so it can grow to the compressed limit exactly.
+        let encoder = TestEncoder::new(9, usize::MAX, "/submit").with_delimiters(b"[", b"]", b",");
+        let mut request_builder = create_no_compression_request_builder(encoder).await;
+
+        for input in ["aa", "bb"] {
+            assert_eq!(None, request_builder.encode(input.to_string()).await.unwrap());
+        }
+        // `[aa,bb,c]` is 9 bytes.
+        assert_eq!(None, request_builder.encode("c".to_string()).await.unwrap());
+        assert_eq!(
+            Some("d".to_string()),
+            request_builder.encode("d".to_string()).await.unwrap()
+        );
+
+        let mut requests = request_builder.flush().await;
+        assert_eq!(requests.len(), 1);
+        let FlushedRequest { request, .. } = requests.remove(0).expect("request should be created");
+        assert_eq!(
+            b"[aa,bb,c]",
+            &request.into_body().collect().await.unwrap().to_bytes()[..]
+        );
     }
 
     #[tokio::test]

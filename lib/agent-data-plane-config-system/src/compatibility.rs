@@ -248,12 +248,12 @@ mod tests {
             .expect_err("a key without a schema default is checked whatever its value");
         assert!(error.to_string().contains("2 incompatible configuration detected"));
 
-        // With additional endpoints, the Agent falls back to gzip only when `compression_kind` is not set.
-        let marked = system_with(json!({ "logs_config": { "compression_kind": "zstd" } }));
+        // The trace-agent logs a deprecation warning whenever `disable_rare_sampler` is set, whatever its value.
+        let marked = system_with(json!({ "apm_config": { "disable_rare_sampler": false } }));
         assert_eq!(
-            marked.compatibility_findings(&pipelines(&[Pipeline::Logs])),
+            marked.compatibility_findings(&pipelines(&[Pipeline::Traces])),
             vec![(
-                "logs_config.compression_kind".to_string(),
+                "apm_config.disable_rare_sampler".to_string(),
                 SupportLevel::Incompatible(Severity::Medium)
             )]
         );

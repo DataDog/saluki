@@ -2,6 +2,7 @@ use std::mem;
 
 use async_trait::async_trait;
 use http::{uri::PathAndQuery, HeaderMap, HeaderName, HeaderValue, Method, Uri};
+use metrics::Counter;
 use saluki_common::iter::ReusableDeduplicator;
 use saluki_common::time::Timestamp;
 use saluki_core::{
@@ -24,15 +25,13 @@ use tracing::{error, warn};
 use crate::common::datadog::{
     io::RB_BUFFER_CHUNK_SIZE,
     middleware::formatted_app_name,
-    request_builder::{EndpointEncoder, FlushedRequest, RequestBuilder},
+    request_builder::{EndpointEncoder, FlushedRequest, RequestBuilder, RequestBuilderError},
     telemetry::ComponentTelemetry,
     DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
 };
 
 mod tag_filter;
 pub use self::tag_filter::{LogsTagFilters, RejectedTagFilterPattern, TagFiltersReport};
-
-const MAX_LOGS_PER_PAYLOAD: usize = 1000;
 
 /// The most tags buffer capacity that the encoder keeps between logs.
 ///
@@ -54,16 +53,52 @@ static DD_MESSAGE_TIMESTAMP_HEADER: HeaderName = HeaderName::from_static("dd-mes
 /// The `DD-PROTOCOL` value of the JSON envelope, under which the intake reads only the envelope fields.
 static AGENT_JSON_PROTOCOL: HeaderValue = HeaderValue::from_static("agent-json");
 
+/// Compression of logs payloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogsCompression {
+    /// No compression. Payloads have no `Content-Encoding` header.
+    None,
+
+    /// Gzip at the given level.
+    Gzip {
+        /// Compression level.
+        level: i32,
+    },
+
+    /// Zstd at the given level.
+    Zstd {
+        /// Compression level.
+        level: i32,
+    },
+}
+
+impl LogsCompression {
+    fn scheme(self) -> CompressionScheme {
+        match self {
+            Self::None => CompressionScheme::noop(),
+            Self::Gzip { level } => CompressionScheme::gzip(level),
+            Self::Zstd { level } => CompressionScheme::zstd(level),
+        }
+    }
+}
+
 /// Datadog Logs incremental encoder.
+///
+/// The encoder fills payloads as the Agent's logs batch strategy does. A payload holds at most a given number of logs,
+/// and at most a given number of bytes of encoded logs before compression. The brackets and commas between the logs
+/// don't count towards that size: the Agent counts the content of each log when it adds the log to its buffer
+/// ([`MessageBuffer.AddMessage`][add-message]), and its serializer writes the framing separately
+/// ([`arraySerializer.Serialize`][serialize]). A log that is larger than that size on its own is dropped
+/// ([`batch.processMessage`][process-message]), and a full payload goes out at once ([`MessageBuffer.IsFull`][is-full]).
+///
+/// [add-message]: https://github.com/DataDog/datadog-agent/blob/61eda211fab8eae5e985d054def338756d631c1f/comp/logs-library/sender/message_buffer.go#L29
+/// [serialize]: https://github.com/DataDog/datadog-agent/blob/61eda211fab8eae5e985d054def338756d631c1f/comp/logs-library/sender/serializer.go#L38
+/// [process-message]: https://github.com/DataDog/datadog-agent/blob/61eda211fab8eae5e985d054def338756d631c1f/comp/logs-library/sender/batch.go#L98
+/// [is-full]: https://github.com/DataDog/datadog-agent/blob/61eda211fab8eae5e985d054def338756d631c1f/comp/logs-library/sender/message_buffer.go#L53
 #[derive(Debug)]
 pub struct DatadogLogsConfiguration {
-    /// Compression kind for Logs payloads.
-    compressor_kind: String,
-
-    /// The compression level to use when `zstd` is the algorithm.
-    ///
-    /// Ignored for algorithms other than `zstd`.
-    zstd_level: i32,
+    /// Compression of the payloads.
+    compression: LogsCompression,
 
     /// Hostname for the envelope of a log that has none.
     default_hostname: MetaString,
@@ -81,23 +116,43 @@ pub struct DatadogLogsConfiguration {
 
     /// Filters on the envelope tags.
     tag_filters: LogsTagFilters,
+
+    /// Number of logs that one payload holds.
+    max_logs_per_payload: usize,
+
+    /// Size, in bytes, of the encoded logs that one payload holds before compression.
+    max_content_size: usize,
 }
 
 impl DatadogLogsConfiguration {
     /// Creates a new `DatadogLogsConfiguration`.
     ///
+    /// A payload holds at most `max_logs_per_payload` logs, and at most `max_content_size` bytes of encoded logs before
+    /// compression. A log that is larger than `max_content_size` on its own is dropped.
+    ///
     /// The `DD-EVP-ORIGIN` and `DD-EVP-ORIGIN-VERSION` headers name the application, from its registered details.
-    pub fn new(compressor_kind: impl Into<String>, zstd_level: i32) -> Self {
+    pub fn new(compression: LogsCompression, max_logs_per_payload: usize, max_content_size: usize) -> Self {
         let app_details = saluki_metadata::get_app_details();
         Self {
-            compressor_kind: compressor_kind.into(),
-            zstd_level,
+            compression,
             default_hostname: MetaString::empty(),
             origin: formatted_app_name(app_details),
             origin_version: app_details.version().raw().to_string(),
             clock: Timestamp::now,
             tag_filters: LogsTagFilters::default(),
+            max_logs_per_payload,
+            max_content_size,
         }
+    }
+
+    /// Returns the greatest size, in bytes, of a payload before compression.
+    ///
+    /// That is the content size, plus the framing that the content size leaves out: the brackets around the logs and
+    /// the commas between them.
+    fn max_uncompressed_len(&self) -> usize {
+        self.max_content_size
+            .saturating_add(self.max_logs_per_payload)
+            .saturating_add(1)
     }
 
     /// Sets the values of the `DD-EVP-ORIGIN` and `DD-EVP-ORIGIN-VERSION` headers, so tests can pin them.
@@ -148,7 +203,6 @@ impl IncrementalEncoderBuilder for DatadogLogsConfiguration {
     async fn build(&self, context: BuildContext) -> Result<Self::Output, GenericError> {
         let metrics_builder = MetricsBuilder::from_component_context(context.component_context());
         let telemetry = ComponentTelemetry::from_builder(&metrics_builder);
-        let compression_scheme = CompressionScheme::new(&self.compressor_kind, self.zstd_level);
 
         let origin =
             HeaderValue::from_str(&self.origin).error_context("Invalid origin for the `DD-EVP-ORIGIN` header.")?;
@@ -167,15 +221,29 @@ impl IncrementalEncoderBuilder for DatadogLogsConfiguration {
                 self.clock,
                 self.tag_filters.clone(),
             ),
-            compression_scheme,
+            self.compression.scheme(),
             RB_BUFFER_CHUNK_SIZE,
         )
         .await?;
-        request_builder.with_max_inputs_per_payload(MAX_LOGS_PER_PAYLOAD);
+        // An uncompressed payload is sent as it is, so it can be as large as the content limit allows. A compressed
+        // payload must also stay under the intake's compressed size limit.
+        let max_uncompressed_len = self.max_uncompressed_len();
+        let max_compressed_len = match self.compression {
+            LogsCompression::None => max_uncompressed_len,
+            LogsCompression::Gzip { .. } | LogsCompression::Zstd { .. } => DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
+        };
+        request_builder
+            .with_max_inputs_per_payload(self.max_logs_per_payload)
+            .with_max_content_len_per_payload(self.max_content_size)
+            .with_len_limits(max_uncompressed_len, max_compressed_len)?;
 
         Ok(DatadogLogs {
             request_builder,
             telemetry,
+            events_dropped_too_large: metrics_builder.register_counter_with_tags(
+                "component_events_dropped_total",
+                ["intentional:true", "drop_reason:too_large"],
+            ),
         })
     }
 }
@@ -188,13 +256,17 @@ impl MemoryBounds for DatadogLogsConfiguration {
             .minimum()
             .with_single_value::<DatadogLogs>("component struct")
             .with_fixed_amount("tags buffer", TAGS_BUFFER_RETENTION_LIMIT_BYTES);
-        builder.firm().with_array::<Log>("logs buffer", MAX_LOGS_PER_PAYLOAD);
+        builder
+            .firm()
+            .with_array::<Log>("logs buffer", self.max_logs_per_payload);
     }
 }
 
 pub struct DatadogLogs {
     request_builder: RequestBuilder<LogsEndpointEncoder>,
     telemetry: ComponentTelemetry,
+    /// Logs dropped because they are larger than one payload on their own.
+    events_dropped_too_large: Counter,
 }
 
 #[async_trait]
@@ -205,8 +277,25 @@ impl IncrementalEncoder for DatadogLogs {
             _ => return Ok(ProcessResult::Continue),
         };
         match self.request_builder.encode(log).await {
+            // Like the Agent's batch strategy, send a payload as soon as it is full.
+            Ok(None) if self.request_builder.is_full() => Ok(ProcessResult::FlushNow),
             Ok(None) => Ok(ProcessResult::Continue),
             Ok(Some(log)) => Ok(ProcessResult::FlushRequired(Event::Log(log))),
+            // Like the Agent's batch strategy, drop a log that never fits in a payload.
+            Err(RequestBuilderError::InputExceedsContentLimit {
+                encoded_len,
+                content_len_limit,
+            }) => {
+                // The Agent's batch strategy also warns for each log it drops this way (`batch.processMessage`, linked
+                // from `DatadogLogsConfiguration`), and so does ADP. DataDog/saluki#4072 tracks whether to bound it.
+                warn!(
+                    content_len = encoded_len,
+                    content_size_limit = content_len_limit,
+                    "Dropped a log larger than the content size limit of a payload."
+                );
+                self.events_dropped_too_large.increment(1);
+                Ok(ProcessResult::Continue)
+            }
             Err(e) => {
                 if e.is_recoverable() {
                     warn!(error = %e, "Failed to encode Datadog log due to recoverable error. Continuing...");
@@ -373,6 +462,7 @@ impl EndpointEncoder for LogsEndpointEncoder {
     }
 
     fn uncompressed_size_limit(&self) -> usize {
+        // `DatadogLogsConfiguration` replaces this limit with one that follows the content size limit.
         DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT
     }
 
