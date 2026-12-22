@@ -2,7 +2,7 @@
 
 use agent_data_plane_config::{
     domains::{apm, traces},
-    shared::SharedConfiguration,
+    shared::{HistogramEncoding, SharedConfiguration},
 };
 use datadog_agent_apm::{sampling::TraceSamplingSubscription, semantics::SemanticRegistryProvider};
 use libdd_trace_obfuscation::{
@@ -250,6 +250,25 @@ pub(crate) fn ottl_error_mode(mode: traces::OttlErrorMode) -> ErrorMode {
         traces::OttlErrorMode::Silent => ErrorMode::Silent,
         traces::OttlErrorMode::Propagate => ErrorMode::Propagate,
     }
+}
+
+/// Name prefix of the metrics that the trace components emit under the trace-agent's names.
+const TRACE_METRIC_PREFIX: &str = "datadog.trace_agent.";
+
+/// Returns the name prefixes of the trace metrics.
+///
+/// The APM source renames the distribution copies of its receiver histograms when `histogram_copy_to_distribution` is
+/// on, as DogStatsD does: it puts `histogram_copy_to_distribution_prefix` in front of the name. Only the copies change
+/// names. The statistics of a histogram, and every other trace metric, keep the plain prefix.
+pub(crate) fn trace_metric_name_prefixes(histogram: &HistogramEncoding) -> Vec<String> {
+    let mut prefixes = vec![TRACE_METRIC_PREFIX.to_string()];
+    if histogram.copy_to_distribution && !histogram.copy_to_distribution_prefix.is_empty() {
+        prefixes.push(format!(
+            "{}{TRACE_METRIC_PREFIX}",
+            histogram.copy_to_distribution_prefix
+        ));
+    }
+    prefixes
 }
 
 #[cfg(test)]
@@ -740,5 +759,30 @@ mod tests {
         assert_eq!(effective_max_resource_len(&traces), 1234);
         traces.features.push(traces::ApmFeature::BigResource);
         assert_eq!(effective_max_resource_len(&traces), 15_000);
+    }
+
+    #[test]
+    fn trace_metric_name_prefixes_follow_the_histogram_copy_settings() {
+        let cases = [
+            ("copy off", false, "dist.", vec!["datadog.trace_agent."]),
+            ("copy off without a prefix", false, "", vec!["datadog.trace_agent."]),
+            ("copy on without a prefix", true, "", vec!["datadog.trace_agent."]),
+            (
+                "copy on with a prefix",
+                true,
+                "dist.",
+                vec!["datadog.trace_agent.", "dist.datadog.trace_agent."],
+            ),
+        ];
+
+        for (case, copy_to_distribution, prefix, expected) in cases {
+            let histogram = HistogramEncoding {
+                copy_to_distribution,
+                copy_to_distribution_prefix: prefix.to_string(),
+                ..HistogramEncoding::default()
+            };
+
+            assert_eq!(trace_metric_name_prefixes(&histogram), expected, "{case}");
+        }
     }
 }

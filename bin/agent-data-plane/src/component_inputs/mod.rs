@@ -33,7 +33,8 @@ pub(crate) use self::otlp::{
 pub(crate) use self::static_tags::{resolve_static_tags, EcsEnvironment};
 pub(crate) use self::traces::{
     apm_stats_configuration, container_tags_buffer, effective_max_resource_len, obfuscation_configuration,
-    ottl_error_mode, trace_configuration, trace_sampler_configuration, trace_tag_replacer_configuration,
+    ottl_error_mode, trace_configuration, trace_metric_name_prefixes, trace_sampler_configuration,
+    trace_tag_replacer_configuration,
 };
 
 /// Maps the configured tag cardinality onto the cardinality the context resolver understands.
