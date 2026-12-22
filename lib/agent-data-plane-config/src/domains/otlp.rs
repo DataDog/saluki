@@ -386,8 +386,7 @@ pub struct KeepaliveServerParameters {
 /// TLS settings for an OTLP receiver (gRPC or HTTP).
 ///
 /// These configure server-side TLS for the receiver. When `cert_file` and `key_file` are both set, the receiver
-/// accepts encrypted connections. When `ca_file` is also set, the server requests client certificates and verifies
-/// them if presented, but does not require them (optional verification).
+/// accepts encrypted connections. A non-empty `ca_file` prevents OTLP ingest from starting.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Tls {
     /// Path to the PEM-encoded certificate chain file.
@@ -400,11 +399,7 @@ pub struct Tls {
     /// The private key must correspond to the leaf certificate in `cert_file`. Defaults to empty (TLS disabled).
     pub key_file: String,
 
-    /// Path to the PEM-encoded CA certificate file for verifying client certificates.
-    ///
-    /// When set, the server requests client certificates and verifies them against the CA certificates in this file.
-    /// Clients that present a certificate must provide a valid one; clients that present no certificate are still
-    /// accepted. Defaults to empty (no client certificate verification).
+    /// The server-side `ca_file` setting, retained so the OTLP plan can reject it.
     pub ca_file: String,
 }
 
