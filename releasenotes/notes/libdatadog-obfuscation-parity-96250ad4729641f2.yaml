@@ -10,7 +10,8 @@ fixes:
   - |
     Redis and Valkey obfuscation now replaces the values of more commands with ``?``, such as ``CONFIG SET``,
     ``EVAL``, ``XADD``, ``GEOADD`` and the commands added in Redis 8.4 to 8.12. The arguments of ``ECHO`` and
-    ``PING`` are now obfuscated as well.
+    ``PING`` are now obfuscated as well, as are the ``LINSERT`` pivot, the ``SSCAN`` and ``ZSCAN`` ``MATCH``
+    pattern, and the values of the command inside ``COMMAND GETKEYS`` and ``COMMAND GETKEYSANDFLAGS``.
   - |
     In the default SQL obfuscation mode, a dollar-quoted string that has no end, a lone ``$`` or a ``$name``
     now gives ``Non-parsable SQL query``, matching the Trace Agent. With the ``dollar_quoted_func`` feature, a
