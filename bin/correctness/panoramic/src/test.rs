@@ -1,4 +1,6 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -27,8 +29,12 @@ pub(crate) struct TestContext {
     /// The runner cancels it on an interrupt or timeout. Tests should return their result within the grace period.
     test_cancel_token: CancellationToken,
 
-    /// The case deadline; the runner cancels the test token when it passes.
+    /// The case deadline; the runner cancels the test token when it passes, unless the test sets `extended` first.
     pub(crate) deadline: Deadline,
+
+    /// Set by the test before `deadline` to run for [`Test::extension`] after it. A participant case sets it when its
+    /// telemetry name audit starts, so a procedure that runs past the timeout of the case still times out.
+    pub(crate) extended: Arc<AtomicBool>,
 
     /// A directory, which has been created for them, into which tests may write their logs.
     log_dir: PathBuf,
@@ -57,6 +63,7 @@ impl TestContext {
             tasks: CaseTasks::new(&cancel),
             test_cancel_token: cancel,
             deadline,
+            extended: Arc::default(),
             log_dir,
             settings,
             phases: PhaseTracker::default(),
@@ -91,6 +98,11 @@ pub(crate) trait Test: Send + Sync {
 
     /// How long the test should be allowed to run for before it's considered a failure.
     fn timeout(&self) -> Duration;
+
+    /// How long the test may run after its timeout, if it sets [`TestContext::extended`] before the timeout.
+    fn extension(&self) -> Duration {
+        Duration::ZERO
+    }
 
     /// The runtime name of the test: the name of the subject OS it runs on (`linux`, `mac` or `windows`), or
     /// `kubernetes_in_docker` for a test that runs pods.

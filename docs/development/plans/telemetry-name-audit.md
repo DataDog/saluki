@@ -187,7 +187,7 @@ ADP send.
 
   ```yaml
   telemetry_name_audit:
-    allow: [datadog.dogstatsd.client.metrics]  # names that the fixture sends under datadog.*
+    allow: [datadog.example.fixture]  # names that the fixture sends under datadog.*
   ```
 
   `telemetry_name_audit: {enabled: false, reason: <text>}` turns the audit off. Planning rejects `enabled: false`
@@ -235,8 +235,11 @@ commit, and pass the image to panoramic with `--set`.
 - **Which names does ADP send directly today?** The liveness gauge, the OTLP usage beacons (`datadog.agent.otlp.*`),
   and maybe the `datadog.trace_agent.*` names of the APM source. If ADP sends `datadog.trace_agent.*` directly, it
   needs an entry in the approved list. Pull requests 2 and 3 answer this.
-- **How many existing cases fail the namespace rule?** Cases that forward DogStatsD client telemetry
-  (`datadog.dogstatsd.client.*`) may send `datadog.*` names from the fixture. Pull request 3 finds them.
+- **How many existing cases fail the namespace rule?** Answered by pull request 3. Seven OTLP cases failed on
+  `datadog.otel.gateway.configured`, which ADP sends under the Agent's name, so `datadog.otel.gateway.` is an approved
+  prefix. About forty DogStatsD and APM cases failed on `datadog.dogstatsd.client.*`, which ADP forwards from the
+  DogStatsD clients of the Agent's other processes. The audit skips those names through `FORWARDED_PREFIXES`, so a case
+  cannot allow them.
 - **Can the Metrics team give us a machine-readable copy of the standard metric allowlist?** With one, a test could
   check that each approved prefix is on the billing allowlist. This is the long-term action item of the postmortem,
   and is not part of this plan.

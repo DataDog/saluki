@@ -20,6 +20,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -73,6 +74,8 @@ pub(crate) struct CaseRun<'a> {
     pub(crate) deadline: Deadline,
     /// When the budget of the telemetry name audit ends, after `deadline`. The audit's steps run within it.
     pub(crate) audit_deadline: Deadline,
+    /// Set when the first step of the audit starts, so that the runner gives the case the audit's budget.
+    pub(crate) audit_started: &'a AtomicBool,
     /// Where each participant's output and collected files are written, under its name.
     pub(crate) log_dir: &'a Path,
     pub(crate) phases: &'a PhaseTracker,
@@ -442,7 +445,8 @@ impl Case<'_> {
         tokio::fs::create_dir_all(&dir)
             .await
             .map_err(|e| format!("Failed to create '{}': {}", dir.display(), e))?;
-        let limit = self.run.deadline.at.saturating_duration_since(Instant::now());
+        // The audit reads the intake after the procedure, so capture runs until the audit's budget ends.
+        let limit = self.run.audit_deadline.at.saturating_duration_since(Instant::now());
         let tasks = self.run.tasks;
         for process in &planned.processes {
             started
@@ -544,6 +548,7 @@ impl Case<'_> {
     ) -> StepStatus {
         let step = &planned.step;
         let case = if planned.audit {
+            self.run.audit_started.store(true, Ordering::SeqCst);
             self.run.audit_deadline
         } else {
             self.run.deadline

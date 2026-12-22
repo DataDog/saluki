@@ -6,6 +6,7 @@ use std::num::NonZeroUsize;
 use std::{
     io::Write as _,
     path::{Path, PathBuf},
+    sync::atomic::Ordering,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -262,6 +263,16 @@ impl Runner {
 
         let case = Deadline::after(Budget::Case, timeout);
         let tctx = TestContext::new(test_cancel.clone(), case, log_dir.clone(), settings);
+        let extended = tctx.extended.clone();
+        let extension = test.extension();
+        // The case timer fires at the timeout, or, if the test has asked for its extension by then, at the end of it.
+        let limit = |extended: bool| if extended { timeout + extension } else { timeout };
+        let timer = async {
+            tokio::time::sleep_until(case.at).await;
+            if extended.load(Ordering::SeqCst) {
+                tokio::time::sleep_until(case.at + extension).await;
+            }
+        };
 
         let _ = event_sender.send(TestEvent::TestStarted { name: name.clone() });
 
@@ -273,6 +284,7 @@ impl Runner {
         let mut result = {
             let run_fut = test.run(tctx);
             pin!(run_fut);
+            pin!(timer);
 
             // On timeout or run cancellation, cancel the test and allow GRACE_TIME for it to return.
             //
@@ -280,11 +292,12 @@ impl Runner {
             // The body precedes `cancel_all` to preserve a result ready when external cancellation arrives.
             tokio::select! {
                 biased;
-                _ = tokio::time::sleep_until(case.at) => {
+                _ = &mut timer => {
                     let stop = Stop::snapshot(StoppedBy::CaseDeadline, &phases, &record);
                     test_cancel.cancel();
                     let returned = tokio::time::timeout(GRACE_TIME, &mut run_fut).await.ok();
-                    stop.settle(returned, &name, timeout, started.elapsed(), &phases, &record)
+                    let limit = limit(extended.load(Ordering::SeqCst));
+                    stop.settle(returned, &name, limit, started.elapsed(), &phases, &record)
                 }
                 r = &mut run_fut => r,
                 _ = cancel_all.cancelled() => {
@@ -580,6 +593,10 @@ pub(crate) mod test_support {
         pub(crate) spawns: Option<TaskProbe>,
         /// The participant case the test stands for, which the runner reads the plan of.
         pub(crate) case: Option<ParticipantCase>,
+        /// What [`Test::extension`] returns.
+        pub(crate) extension: Duration,
+        /// Whether the test asks for its extension when it starts.
+        pub(crate) extends: bool,
     }
 
     /// Observes task shutdown for a [`ScriptedTest`].
@@ -628,6 +645,8 @@ pub(crate) mod test_support {
                 registers: None,
                 spawns: None,
                 case: None,
+                extension: Duration::ZERO,
+                extends: false,
             }
         }
     }
@@ -654,6 +673,10 @@ pub(crate) mod test_support {
             self.timeout
         }
 
+        fn extension(&self) -> Duration {
+            self.extension
+        }
+
         fn runtime(&self) -> String {
             "linux".to_string()
         }
@@ -663,6 +686,9 @@ pub(crate) mod test_support {
         }
 
         async fn run(&self, tctx: TestContext) -> TestResult {
+            if self.extends {
+                tctx.extended.store(true, Ordering::SeqCst);
+            }
             if let Some(dir) = &self.registers {
                 std::fs::create_dir_all(dir).expect("the registered directory should be creatable");
                 tctx.ledger.directory(dir.clone());
@@ -992,6 +1018,34 @@ mod tests {
         assert_eq!(timeout.deadline, TimeoutDeadline::TestDeadline);
         assert_eq!(timeout.active_phase, "container_start");
         assert_eq!(timeout.configured_ms, 50);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_test_times_out_at_its_timeout_unless_it_asks_for_its_extension() {
+        let log_base_dir = tempfile::tempdir().expect("temp dir should be creatable");
+        let extendable = |extends| ScriptedTest {
+            extension: Duration::from_millis(200),
+            extends,
+            ..timing_out_in("assertions")
+        };
+
+        let started = tokio::time::Instant::now();
+        let result = run_scripted_test(
+            &extendable(false),
+            log_base_dir.path(),
+            &CancellationToken::new(),
+            BOUND,
+        )
+        .await;
+        assert_eq!(result.outcome, TestOutcome::TimedOut);
+        assert_eq!(result.timeout.map(|timeout| timeout.configured_ms), Some(50));
+        assert!(started.elapsed() < Duration::from_millis(200));
+
+        let started = tokio::time::Instant::now();
+        let result = run_scripted_test(&extendable(true), log_base_dir.path(), &CancellationToken::new(), BOUND).await;
+        assert_eq!(result.outcome, TestOutcome::TimedOut);
+        assert_eq!(result.timeout.map(|timeout| timeout.configured_ms), Some(250));
+        assert!(started.elapsed() >= Duration::from_millis(250));
     }
 
     #[tokio::test]

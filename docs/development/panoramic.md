@@ -711,8 +711,9 @@ select the names that ADP forwards from other senders and never makes itself, su
 procedure entry after the last one, so it sees everything that the case made ADP send. It shows in `panoramic plan`, in
 `result.json` and in the terminal like any other step. The plan marks it with `audit: true`.
 
-The audit has its own time budget after the case's `timeout`, so a case that uses its whole timeout does not fail on
-the audit. The audit does not run when the procedure did not pass, and its result is then `not_run`. It needs no earlier
+The audit has its own time budget after the case's `timeout`. A case whose procedure runs past its `timeout` still
+times out, and a case that uses its whole timeout does not fail on the audit. The audit watches for 30 seconds after its
+first read, so that a name that ADP makes in the last step has time to arrive. The audit does not run when the procedure did not pass, and its result is then `not_run`. It needs no earlier
 step that shows that ADP delivered metrics. Its report says how many metrics requests from ADP it read, so a pass with
 no request shows.
 
