@@ -345,6 +345,8 @@ pub struct DataPlaneForwarder {
     ///
     /// The Datadog Agent registers this key with a schema default of `1` and streams that default.
     /// [`SalukiOnly::seed`] ignores a value that no input set explicitly.
+    // TODO: move this to DatadogConfiguration when we update the schema
+    // with https://github.com/DataDog/datadog-agent/pull/63470
     pub max_idle_connections_per_host: Option<usize>,
 }
 
