@@ -574,8 +574,9 @@ impl Target {
     }
 
     /// A file name that is safe on every host. Two steps share it if they have the same telemetry, expected sender,
-    /// class of points and selector, or selectors that differ only in replaced characters or after the first 60. The API
-    /// key of a step does not change the name, because the name must not show it.
+    /// class of points and selection. The label of a metric selector ends with a hash, so two metric selectors that
+    /// differ share it only if their hashes collide. Two services share it if they differ only in replaced characters or
+    /// after the first 60. The API key of a step does not change the name, because the name must not show it.
     fn file_name(&self, expected: &str) -> String {
         let selector: String = self
             .selection
@@ -647,10 +648,18 @@ impl Target {
                         Some(points) => points.count_in(metrics.iter().copied()).map_err(Unreadable::Point)?,
                         None => metrics.iter().map(|metric| metric.values().len() as u64).sum(),
                     };
-                    let mut names: Vec<String> = metrics
-                        .iter()
-                        .map(|metric| metric.context().name().to_string())
-                        .collect();
+                    // A name counts only if its series has a counted item, so that a failure lists no series that it
+                    // did not count.
+                    let mut names = Vec::new();
+                    for metric in &metrics {
+                        let counted = match self.points {
+                            Some(points) => points.count_in(std::iter::once(*metric)).map_err(Unreadable::Point)? > 0,
+                            None => !metric.values().is_empty(),
+                        };
+                        if counted {
+                            names.push(metric.context().name().to_string());
+                        }
+                    }
                     names.sort();
                     names.dedup();
                     counted.push(Counted {
@@ -3586,12 +3595,28 @@ procedure:
         );
         assert!(!outcome.report.message.contains("datadog.agent.data_plane.running ("));
         let (file, kept) = &outcome.kept[0];
-        assert_eq!(file, "intake_from-metrics-none-adp-not.txt");
+        assert!(file.starts_with("intake_from-metrics-none-adp-not-"), "{}", file);
         assert!(
             kept.contains("  datadog.agent_data_plane.running (request 4)"),
             "{}",
             kept
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_absence_of_a_class_lists_only_the_names_with_points_of_the_class() {
+        let absent = step(
+            "{on: intake, telemetry: metrics, select: {name_prefix: 'fx.'}, points: non_finite, count: 0, \
+             settle: 2s, timeout: 10s}",
+        );
+        let answer = records(vec![series_request(
+            ADP,
+            vec![gauge_series("fx.a", &[f64::NAN]), gauge_series("fx.b", &[1.0])],
+        )]);
+        let outcome = watch(&absent, vec![answer]).await;
+        assert_status(&outcome, StepStatus::Failed);
+        assert_mentions(&outcome, &["1 selected metric name(s)", "  fx.a (request "]);
+        assert!(!outcome.report.message.contains("fx.b ("), "{}", outcome.report.message);
     }
 
     #[tokio::test(start_paused = true)]
