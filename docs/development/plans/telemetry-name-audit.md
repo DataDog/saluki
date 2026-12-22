@@ -220,8 +220,13 @@ On `main`, with the DogStatsD, OTLP and APM receivers on and no load, ADP sends 
 
 ADP sends the trace-agent's names directly, so `datadog.trace_agent.` is an approved prefix. Against a build from before
 #3725, the strict rule fails on `datadog.agent_data_plane.running`. No check metric of the Core
-Agent arrives from the `adp` sender, so the strict rule needs no exception for checks. The Core Agent forwards no name
-of ADP outside `datadog.agent.data_plane.`.
+Agent arrives from the `adp` sender, so the strict rule needs no exception for checks. The Core Agent sends the telemetry
+of ADP to the Agent telemetry intake, which the case does not record, so the check of the Core Agent is only a
+tripwire.
+
+The case does not check the service check `datadog.agent.data_plane.up`, because `intake_from` does not read service
+checks. It also watches only for about two minutes after ADP starts, so it misses a name that ADP sends less often, or
+only when it stops.
 
 To run a case against the old build, build the integration image with `ADP_IMAGE` set to an ADP image from that
 commit, and pass the image to panoramic with `--set`.
