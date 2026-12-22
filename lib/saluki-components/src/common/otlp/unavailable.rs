@@ -1,8 +1,8 @@
 //! Errors for OTLP requests that the server can't take at this time.
 //!
-//! A handler returns an [`UnavailableError`] inside its `GenericError` when the request is valid but the pipeline
-//! can't take it. The HTTP routes of every signal answer such a request with `503`, and the gRPC services with
-//! `Unavailable`, so the client can retry it later.
+//! A handler returns an [`UnavailableError`] inside its [`OtlpHandlerError`](super::handler_error::OtlpHandlerError)
+//! when the request is valid but the pipeline can't take it. The HTTP routes of every signal answer such a request with
+//! `503`, and the gRPC services with `Unavailable`, so the client can retry it later.
 
 use snafu::Snafu;
 

@@ -30,6 +30,7 @@ use saluki_metrics::MetricsBuilder;
 use tokio::net::TcpListener;
 
 use super::encoding::Encoding;
+use super::handler_error::OtlpHandlerError;
 use super::proxy::{OtlpProxy, OtlpProxyDestinations};
 use super::{Metrics, OtlpHandler, OtlpServerConfiguration, Signal};
 use crate::common::datadog::test_util::init_crypto_provider;
@@ -219,7 +220,7 @@ impl RecordingHandler {
             .collect()
     }
 
-    fn record(&self, signal: Signal, body: Bytes, encoding: Encoding) -> Result<(), GenericError> {
+    fn record(&self, signal: Signal, body: Bytes, encoding: Encoding) -> Result<(), OtlpHandlerError> {
         self.handled
             .lock()
             .expect("lock should not be poisoned")
@@ -230,17 +231,17 @@ impl RecordingHandler {
 
 #[async_trait]
 impl OtlpHandler for RecordingHandler {
-    async fn handle_metrics(&self, body: Bytes, encoding: Encoding) -> Result<(), GenericError> {
+    async fn handle_metrics(&self, body: Bytes, encoding: Encoding) -> Result<(), OtlpHandlerError> {
         self.record(Signal::Metrics, body, encoding)
     }
 
-    async fn handle_logs(&self, body: Bytes, encoding: Encoding) -> Result<(), GenericError> {
+    async fn handle_logs(&self, body: Bytes, encoding: Encoding) -> Result<(), OtlpHandlerError> {
         self.record(Signal::Logs, body, encoding)
     }
 
     async fn handle_traces(
         &self, body: Bytes, encoding: Encoding, _client_computed_stats: bool,
-    ) -> Result<(), GenericError> {
+    ) -> Result<(), OtlpHandlerError> {
         self.record(Signal::Traces, body, encoding)
     }
 }
