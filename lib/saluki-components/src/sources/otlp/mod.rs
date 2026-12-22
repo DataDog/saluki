@@ -325,8 +325,7 @@ impl Source for Otlp {
         // Create the internal channel for decoupling the servers from the converter.
         let (tx, rx) = mpsc::channel::<OtlpSignal>(SIGNAL_CHANNEL_CAPACITY);
 
-        // Logs get a channel of their own, so that a logs output that stopped accepting events only fills the logs
-        // channel, and the converter that translates metrics and traces keeps running.
+        // Logs get a channel and a converter of their own. See `run_logs_converter`.
         let (logs_tx, logs_rx) = mpsc::channel::<OtlpResourceLogs>(SIGNAL_CHANNEL_CAPACITY);
 
         // Build our gRPC and HTTP servers and spawn them.
@@ -382,9 +381,7 @@ impl Source for Otlp {
             .needed()
             .spawn();
 
-            // Logs have a converter of their own: a logs output that stopped accepting events holds up only the
-            // logs converter, and the servers still hand over the metrics and traces requests that arrive. Only an
-            // internal logs route has a logs translator.
+            // Only an internal logs route has a logs translator.
             if let Some(logs_translator) = logs_translator {
                 let converter_context = context.clone();
                 runtime::worker(
