@@ -323,10 +323,13 @@ impl Source for Otlp {
         let memory_limiter = context.topology_context().memory_limiter();
 
         // Create the internal channel for decoupling the servers from the converter.
-        let (tx, rx) = mpsc::channel::<OtlpSignal>(1024);
+        let (tx, rx) = mpsc::channel::<OtlpSignal>(SIGNAL_CHANNEL_CAPACITY);
+
+        // Logs get a channel and a converter of their own. See `run_logs_converter`.
+        let (logs_tx, logs_rx) = mpsc::channel::<OtlpResourceLogs>(SIGNAL_CHANNEL_CAPACITY);
 
         // Build our gRPC and HTTP servers and spawn them.
-        let handler = SourceHandler::new(tx, metrics.clone(), debug_output);
+        let handler = SourceHandler::new(tx, logs_tx, metrics.clone(), debug_output);
         let mut server_config =
             OtlpServerConfiguration::new(http_endpoint, grpc_endpoint, grpc_max_recv_msg_size_bytes)
                 .with_routes(routes)
@@ -369,15 +372,27 @@ impl Source for Otlp {
                     rx,
                     converter_context,
                     metrics_translator,
-                    logs_translator,
                     traces_translator,
-                    metrics,
+                    metrics.clone(),
                 ),
             )
             .on_runtime(context.topology_context().global_thread_pool().clone())
             .with_shutdown_timeout(Duration::MAX)
             .needed()
             .spawn();
+
+            // Only an internal logs route has a logs translator.
+            if let Some(logs_translator) = logs_translator {
+                let converter_context = context.clone();
+                runtime::worker(
+                    "logs_converter",
+                    run_logs_converter(logs_rx, converter_context, logs_translator, metrics),
+                )
+                .on_runtime(context.topology_context().global_thread_pool().clone())
+                .with_shutdown_timeout(Duration::MAX)
+                .needed()
+                .spawn();
+            }
         }
 
         health.mark_ready();
@@ -400,9 +415,11 @@ impl Source for Otlp {
     }
 }
 
+/// The number of signals that the servers hand over to a converter, for one signal group.
+const SIGNAL_CHANNEL_CAPACITY: usize = 1024;
+
 enum OtlpSignal {
     Metrics(ExportMetricsServiceRequest),
-    Logs(OtlpResourceLogs),
     Traces {
         resource_spans: OtlpResourceSpans,
         /// Whether the request carried a true `Datadog-Client-Computed-Stats` header.
@@ -413,14 +430,19 @@ enum OtlpSignal {
 /// Handler that decodes OTLP bytes and sends resources to the converter.
 struct SourceHandler {
     tx: mpsc::Sender<OtlpSignal>,
+    logs_tx: mpsc::Sender<OtlpResourceLogs>,
     metrics: Metrics,
     debug_output: OtlpDebugOutput,
 }
 
 impl SourceHandler {
-    fn new(tx: mpsc::Sender<OtlpSignal>, metrics: Metrics, debug_output: OtlpDebugOutput) -> Self {
+    fn new(
+        tx: mpsc::Sender<OtlpSignal>, logs_tx: mpsc::Sender<OtlpResourceLogs>, metrics: Metrics,
+        debug_output: OtlpDebugOutput,
+    ) -> Self {
         Self {
             tx,
+            logs_tx,
             metrics,
             debug_output,
         }
@@ -491,8 +513,8 @@ impl OtlpHandler for SourceHandler {
         self.debug_output.log_logs(&request);
 
         for resource_logs in request.resource_logs {
-            self.tx
-                .send(OtlpSignal::Logs(resource_logs))
+            self.logs_tx
+                .send(resource_logs)
                 .await
                 .map_err(|_| UnavailableError::ConverterClosed)?;
         }
@@ -520,8 +542,8 @@ impl OtlpHandler for SourceHandler {
 
 async fn run_converter(
     mut receiver: mpsc::Receiver<OtlpSignal>, source_context: SourceContext,
-    mut metrics_translator: Option<OtlpMetricsTranslator>, mut logs_translator: Option<OtlpLogsTranslator>,
-    mut traces_translator: Option<OtlpTracesTranslator>, metrics: Metrics,
+    mut metrics_translator: Option<OtlpMetricsTranslator>, mut traces_translator: Option<OtlpTracesTranslator>,
+    metrics: Metrics,
 ) {
     debug!("OTLP resource converter task started.");
 
@@ -531,7 +553,6 @@ async fn run_converter(
     buffer_flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
 
     let mut metrics_dispatcher: Option<BufferedDispatcher<'_, EventsBuffer>> = None;
-    let mut logs_dispatcher: Option<BufferedDispatcher<'_, EventsBuffer>> = None;
     let mut traces_dispatcher: Option<BufferedDispatcher<'_, EventsBuffer>> = None;
 
     loop {
@@ -587,22 +608,6 @@ async fn run_converter(
                             }
                         }
                     }
-                    OtlpSignal::Logs(resource_logs) => {
-                        let logs_translator = logs_translator
-                            .as_mut()
-                            .expect("logs translator should exist for internal logs");
-                        for log in logs_translator.translate_logs(resource_logs, &metrics) {
-                            let dispatcher = logs_dispatcher.get_or_insert_with(|| {
-                                source_context
-                                    .dispatcher()
-                                    .buffered_named("logs")
-                                    .expect("logs output should exist")
-                            });
-                            if let Err(e) = dispatcher.push(Event::Log(log)).await {
-                                error!(error = %e, "Failed to dispatch log event.");
-                            }
-                        }
-                    }
                     OtlpSignal::Traces { resource_spans, client_computed_stats } => {
                         let traces_translator = traces_translator
                             .as_mut()
@@ -628,11 +633,6 @@ async fn run_converter(
                         metrics.metrics_errors_flush().increment(1);
                     }
                 }
-                if let Some(dispatcher) = logs_dispatcher.take() {
-                    if let Err(e) = dispatcher.flush().await {
-                        error!(error = %e, "Failed to flush log events.");
-                    }
-                }
                 if let Some(dispatcher) = traces_dispatcher.take() {
                     if let Err(e) = dispatcher.flush().await {
                         error!(error = %e, "Failed to flush trace events.");
@@ -648,11 +648,6 @@ async fn run_converter(
             metrics.metrics_errors_flush().increment(1);
         }
     }
-    if let Some(dispatcher) = logs_dispatcher.take() {
-        if let Err(e) = dispatcher.flush().await {
-            error!(error = %e, "Failed to flush log events.");
-        }
-    }
     if let Some(dispatcher) = traces_dispatcher.take() {
         if let Err(e) = dispatcher.flush().await {
             error!(error = %e, "Failed to flush trace events.");
@@ -660,6 +655,62 @@ async fn run_converter(
     }
 
     debug!("OTLP resource converter task stopped.");
+}
+
+/// Translates the logs resources that the servers accepted into log events.
+///
+/// Logs have a converter of their own, so that a logs output that stopped accepting events holds up only the logs
+/// converter, and the metrics and traces converter keeps translating what the servers hand over.
+async fn run_logs_converter(
+    mut receiver: mpsc::Receiver<OtlpResourceLogs>, source_context: SourceContext,
+    mut logs_translator: OtlpLogsTranslator, metrics: Metrics,
+) {
+    debug!("OTLP logs converter task started.");
+
+    // Set a buffer flush interval of 100ms, which will ensure we always flush buffered events at least every 100ms if
+    // we're otherwise idle and not receiving packets from the client.
+    let mut buffer_flush = interval(Duration::from_millis(100));
+    buffer_flush.set_missed_tick_behavior(MissedTickBehavior::Delay);
+
+    let mut logs_dispatcher: Option<BufferedDispatcher<'_, EventsBuffer>> = None;
+
+    loop {
+        select! {
+            maybe_logs = receiver.recv() => {
+                let Some(resource_logs) = maybe_logs else {
+                    debug!("Logs converter task's input closed.");
+                    break;
+                };
+
+                for log in logs_translator.translate_logs(resource_logs, &metrics) {
+                    let dispatcher = logs_dispatcher.get_or_insert_with(|| {
+                        source_context
+                            .dispatcher()
+                            .buffered_named("logs")
+                            .expect("logs output should exist")
+                    });
+                    if let Err(e) = dispatcher.push(Event::Log(log)).await {
+                        error!(error = %e, "Failed to dispatch log event.");
+                    }
+                }
+            },
+            _ = buffer_flush.tick() => {
+                if let Some(dispatcher) = logs_dispatcher.take() {
+                    if let Err(e) = dispatcher.flush().await {
+                        error!(error = %e, "Failed to flush log events.");
+                    }
+                }
+            },
+        }
+    }
+
+    if let Some(dispatcher) = logs_dispatcher.take() {
+        if let Err(e) = dispatcher.flush().await {
+            error!(error = %e, "Failed to flush log events.");
+        }
+    }
+
+    debug!("OTLP logs converter task stopped.");
 }
 
 #[cfg(test)]
@@ -685,6 +736,7 @@ mod tests {
     use saluki_core::data_model::origin::OriginTagCardinality;
     use saluki_core::runtime::state::{DataspaceUpdate, IdentifierFilter};
     use saluki_core::runtime::NodeSnapshot;
+    use saluki_core::topology::DEFAULT_EVENTS_BUFFER_CAPACITY;
     use saluki_io::net::client::http::HttpProtocol;
     use saluki_io::net::BoundListenAddress;
     use saluki_metrics::test::TestRecorder;
@@ -709,6 +761,21 @@ mod tests {
     use crate::common::otlp::unavailable::UnavailableError;
     use crate::common::otlp::{build_metrics, Metrics, OtlpHandler, OtlpRoute, OtlpRoutes};
     use crate::common::proxy::Destination;
+
+    /// Builds a source handler with its own signal channels, and returns the receivers of those channels.
+    #[allow(clippy::type_complexity)]
+    fn handler(
+        capacity: usize, metrics: Metrics,
+    ) -> (
+        super::SourceHandler,
+        tokio::sync::mpsc::Receiver<super::OtlpSignal>,
+        tokio::sync::mpsc::Receiver<super::OtlpResourceLogs>,
+    ) {
+        let (tx, rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(capacity);
+        let (logs_tx, logs_rx) = tokio::sync::mpsc::channel::<super::OtlpResourceLogs>(capacity);
+        let handler = super::SourceHandler::new(tx, logs_tx, metrics, super::OtlpDebugOutput::default());
+        (handler, rx, logs_rx)
+    }
 
     /// Returns metrics settings carrying the configuration defaults.
     pub(super) fn metrics_settings() -> OtlpMetricsSettings {
@@ -1119,8 +1186,7 @@ mod tests {
         let _recorder_guard = metrics::set_default_local_recorder(&recorder);
 
         let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
-        let (tx, _rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(1);
-        let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
+        let (handler, _rx, _logs_rx) = handler(1, metrics);
 
         // Invalid protobuf bytes cause decode to fail.
         let error = handler
@@ -1141,10 +1207,9 @@ mod tests {
         let _recorder_guard = metrics::set_default_local_recorder(&recorder);
 
         let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
-        // Create a channel with no receiver, then drop the receiver so the send fails.
-        let (tx, rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(1);
+        // Create the handler, then drop the receivers so that the sends fail.
+        let (handler, rx, _logs_rx) = handler(1, metrics);
         drop(rx);
-        let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
 
         // A valid (empty) request that decodes fine but can't be sent because the channel is closed.
         let request = otlp_protos::opentelemetry::proto::collector::metrics::v1::ExportMetricsServiceRequest::default();
@@ -1279,8 +1344,7 @@ mod tests {
             let recorder = TestRecorder::default();
             let _recorder_guard = metrics::set_default_local_recorder(&recorder);
             let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
-            let (tx, mut rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(1);
-            let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
+            let (handler, mut rx, _logs_rx) = handler(1, metrics);
 
             let error = handler
                 .handle_traces(traces_body(span), Encoding::Protobuf, false)
@@ -1298,8 +1362,7 @@ mod tests {
         let recorder = TestRecorder::default();
         let _recorder_guard = metrics::set_default_local_recorder(&recorder);
         let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(1);
-        let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
+        let (handler, mut rx, mut logs_rx) = handler(1, metrics);
 
         let error = handler
             .handle_logs(bytes::Bytes::from_static(b"not protobuf"), Encoding::Protobuf)
@@ -1311,6 +1374,7 @@ mod tests {
             Some(BadRequestError::Decode { .. })
         ));
         assert!(rx.try_recv().is_err(), "nothing should reach the converter");
+        assert!(logs_rx.try_recv().is_err(), "nothing should reach the logs converter");
         assert_eq!(bad_request_counter(&recorder), Some(1));
     }
 
@@ -1325,8 +1389,7 @@ mod tests {
         let recorder = TestRecorder::default();
         let _recorder_guard = metrics::set_default_local_recorder(&recorder);
         let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(1);
-        let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
+        let (handler, mut rx, mut logs_rx) = handler(1, metrics);
 
         // One record holds a placeholder, which becomes invalid UTF-8 of the same length, and its sibling is valid.
         let record = |body: &str| LogRecord {
@@ -1356,9 +1419,13 @@ mod tests {
             .await
             .expect("the body should be accepted");
 
-        let Ok(super::OtlpSignal::Logs(resource_logs)) = rx.try_recv() else {
-            panic!("the resource logs should reach the converter");
+        let Ok(resource_logs) = logs_rx.try_recv() else {
+            panic!("the resource logs should reach the logs converter");
         };
+        assert!(
+            rx.try_recv().is_err(),
+            "no metric or trace signal should reach the converter"
+        );
         let bodies: Vec<_> = resource_logs.scope_logs[0]
             .log_records
             .iter()
@@ -1379,8 +1446,7 @@ mod tests {
         let recorder = TestRecorder::default();
         let _recorder_guard = metrics::set_default_local_recorder(&recorder);
         let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
-        let (tx, _rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(1);
-        let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
+        let (handler, _rx, _logs_rx) = handler(1, metrics);
 
         let error = handler
             .handle_traces(bytes::Bytes::from_static(b"not protobuf"), Encoding::Protobuf, false)
@@ -1397,8 +1463,7 @@ mod tests {
     #[tokio::test]
     async fn source_handler_decodes_a_json_request_of_each_signal() {
         let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(3);
-        let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
+        let (handler, mut rx, mut logs_rx) = handler(3, metrics);
 
         let metrics_body = r#"{"resourceMetrics":[{"scopeMetrics":[{"metrics":[{"name":"m","gauge":{"dataPoints":[{"asDouble":1}]}}]}]}]}"#;
         handler
@@ -1415,8 +1480,8 @@ mod tests {
             .handle_logs(bytes::Bytes::from_static(logs_body.as_bytes()), Encoding::Json)
             .await
             .expect("the logs request should be accepted");
-        let Ok(super::OtlpSignal::Logs(resource_logs)) = rx.try_recv() else {
-            panic!("the logs request should reach the converter");
+        let Ok(resource_logs) = logs_rx.try_recv() else {
+            panic!("the logs request should reach the logs converter");
         };
         assert_eq!(resource_logs.scope_logs[0].log_records.len(), 1);
 
@@ -1449,8 +1514,7 @@ mod tests {
         let recorder = TestRecorder::default();
         let _recorder_guard = metrics::set_default_local_recorder(&recorder);
         let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(1);
-        let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
+        let (handler, mut rx, mut logs_rx) = handler(1, metrics);
 
         // A protobuf body is not JSON.
         let protobuf = traces_body(valid_span());
@@ -1481,6 +1545,7 @@ mod tests {
             );
         }
         assert!(rx.try_recv().is_err(), "nothing should reach the converter");
+        assert!(logs_rx.try_recv().is_err(), "nothing should reach the logs converter");
         assert_eq!(bad_request_counter(&recorder), Some(3));
     }
 
@@ -1489,8 +1554,7 @@ mod tests {
         let recorder = TestRecorder::default();
         let _recorder_guard = metrics::set_default_local_recorder(&recorder);
         let metrics = build_metrics(&ComponentContext::test_source("otlp_test"));
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<super::OtlpSignal>(2);
-        let handler = super::SourceHandler::new(tx, metrics, super::OtlpDebugOutput::default());
+        let (handler, mut rx, _logs_rx) = handler(2, metrics);
 
         for span in [valid_span(), Span::default()] {
             handler
@@ -1600,6 +1664,95 @@ mod tests {
             format!("{error:#}").contains("Every OTLP signal is disabled"),
             "unexpected error: {error:#}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_stalled_logs_output_does_not_hold_up_metrics_or_traces() {
+        let mut config = source_configuration();
+        config.receiver.http.endpoint = "127.0.0.1:0".to_string();
+
+        let (mut control, mut outputs) = TestComponentDriver::options()
+            .with_interconnect_capacity(NonZeroUsize::MIN)
+            .source(config)
+            .await
+            .expect("source should build");
+        let mut metrics = outputs.take_named_output("metrics");
+        let mut traces = outputs.take_named_output("traces");
+        // Held open and never read: the logs converter blocks once the logs output is full.
+        let logs = outputs.take_named_output("logs");
+
+        let mut bound = control
+            .supervisor()
+            .dataspace()
+            .subscribe::<BoundListenAddress>(IdentifierFilter::exact("http-server-otlp-http"));
+        let address = match bound.recv().await {
+            Some(DataspaceUpdate::Asserted(_, BoundListenAddress::Tcp(address))) => address,
+            update => panic!("expected the HTTP server to bind, got {update:?}"),
+        };
+
+        let mut client = TestClient::new(HttpProtocol::Http1);
+        let mut post = async |path: &str, body: String| {
+            let response = client
+                .send(
+                    "POST",
+                    &format!("http://{address}{path}"),
+                    &[("content-type", "application/json")],
+                    body.into_bytes(),
+                )
+                .await
+                .expect("HTTP server should answer the request");
+            assert_eq!(response.status, http::StatusCode::OK, "{path}");
+        };
+
+        // More records than the logs output and the converter's event buffer hold, so the logs converter blocks on the
+        // logs output. The source accepts the logs before the metrics and traces, so a converter shared by all signals
+        // would block on the logs before it reached them.
+        let records = vec![r#"{"body":{"stringValue":"hello"}}"#; 4 * DEFAULT_EVENTS_BUFFER_CAPACITY].join(",");
+        post(
+            "/v1/logs",
+            format!(r#"{{"resourceLogs":[{{"scopeLogs":[{{"logRecords":[{records}]}}]}}]}}"#),
+        )
+        .await;
+        post(
+            "/v1/metrics",
+            r#"{"resourceMetrics":[{"scopeMetrics":[{"metrics":[{"name":"m","gauge":{"dataPoints":[{"asDouble":1}]}}]}]}]}"#
+                .to_string(),
+        )
+        .await;
+        post(
+            "/v1/traces",
+            r#"{"resourceSpans":[{"scopeSpans":[{"spans":[{"traceId":"01010101010101010101010101010101","spanId":"0101010101010101","name":"op"}]}]}]}"#
+                .to_string(),
+        )
+        .await;
+
+        // The logs converter is blocked on its output, and the metric and the trace still reach their outputs before
+        // the wait times out.
+        let events: Vec<_> = metrics
+            .next()
+            .await
+            .expect("the metrics output should stay open")
+            .into_iter()
+            .collect();
+        assert!(
+            events.iter().any(|event| matches!(event, Event::Metric(_))),
+            "expected a metric event, got {events:?}"
+        );
+        let events: Vec<_> = traces
+            .next()
+            .await
+            .expect("the traces output should stay open")
+            .into_iter()
+            .collect();
+        assert!(
+            events.iter().any(|event| matches!(event, Event::Trace(_))),
+            "expected a trace event, got {events:?}"
+        );
+
+        // Dropping the logs output releases the blocked logs converter, so that the source stops cleanly.
+        drop(logs);
+        control.signal_shutdown();
+        control.wait().await.expect("source should stop cleanly");
     }
 
     #[tokio::test]

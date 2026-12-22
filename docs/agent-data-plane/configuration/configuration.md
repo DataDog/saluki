@@ -173,7 +173,7 @@ architecture is fundamentally different or the feature is platform-specific.
 | `otlp_config.receiver.protocols.grpc.keepalive.enforcement_policy.permit_without_stream` | gRPC keepalive: allow no-stream pings              | See below                                                                                                                                                                                                                                                                     |
 | `otlp_config.receiver.protocols.grpc.keepalive.server_parameters.max_connection_idle`    | gRPC keepalive: max connection idle                | See below                                                                                                                                                                                                                                                                     |
 | `otlp_config.receiver.protocols.grpc.read_buffer_size`                                   | gRPC read buffer size (not supported)              | See below                                                                                                                                                                                                                                                                     |
-| `otlp_config.receiver.protocols.grpc.tls.ca_pem`                                         | gRPC TLS CA PEM                                    | Not supported. Use `ca_file` to provide CA certificates for client verification on the OTLP gRPC receiver.                                                                                                                                                                    |
+| `otlp_config.receiver.protocols.grpc.tls.ca_pem`                                         | gRPC TLS CA PEM                                    | Not supported.                                                                                                                                                                                                                                                                |
 | `otlp_config.receiver.protocols.grpc.tls.cert_pem`                                       | gRPC TLS cert PEM                                  | Not supported. Use `cert_file` to provide the certificate chain for the OTLP gRPC receiver.                                                                                                                                                                                   |
 | `otlp_config.receiver.protocols.grpc.tls.cipher_suites`                                  | gRPC TLS cipher suites                             |                                                                                                                                                                                                                                                                               |
 | `otlp_config.receiver.protocols.grpc.tls.client_ca_file`                                 | gRPC TLS client CA file                            |                                                                                                                                                                                                                                                                               |
@@ -191,7 +191,7 @@ architecture is fundamentally different or the feature is platform-specific.
 | `otlp_config.receiver.protocols.grpc.write_buffer_size`                                  | gRPC write buffer size (not supported)             | See below                                                                                                                                                                                                                                                                     |
 | `otlp_config.receiver.protocols.http.compression_algorithms`                             | HTTP compression algorithms                        | See below                                                                                                                                                                                                                                                                     |
 | `otlp_config.receiver.protocols.http.include_metadata`                                   | HTTP metadata propagation (not supported)          | See below                                                                                                                                                                                                                                                                     |
-| `otlp_config.receiver.protocols.http.tls.ca_pem`                                         | HTTP TLS CA PEM                                    | Not supported. Use `ca_file` to provide CA certificates for client verification on the OTLP HTTP receiver.                                                                                                                                                                    |
+| `otlp_config.receiver.protocols.http.tls.ca_pem`                                         | HTTP TLS CA PEM                                    | Not supported.                                                                                                                                                                                                                                                                |
 | `otlp_config.receiver.protocols.http.tls.cert_pem`                                       | HTTP TLS cert PEM                                  | Not supported. Use `cert_file` to provide the certificate chain for the OTLP HTTP receiver.                                                                                                                                                                                   |
 | `otlp_config.receiver.protocols.http.tls.cipher_suites`                                  | HTTP TLS cipher suites                             |                                                                                                                                                                                                                                                                               |
 | `otlp_config.receiver.protocols.http.tls.client_ca_file`                                 | HTTP TLS client CA file                            |                                                                                                                                                                                                                                                                               |
@@ -668,6 +668,8 @@ default values.
 | `multi_region_failover.enabled`                                 | Enable multi-region failover mode                |
 | `multi_region_failover.failover_apm`                            | Enable APM forwarding to failover region         |
 | `otlp_config.debug.verbosity`                                   | Verbosity of OTLP debug logging                  |
+| `otlp_config.receiver.protocols.grpc.tls.ca_file`               | gRPC TLS CA file path                            |
+| `otlp_config.receiver.protocols.http.tls.ca_file`               | HTTP TLS CA file path                            |
 | `secret_backend_command`                                        | Path to the Agent secret-fetch executable        |
 | `secret_refresh_on_api_key_failure_interval`                    | Minutes between secret refreshes after a 403     |
 | `serializer_zstd_compressor_level`                              | Zstd compression level (Agent)                   |
@@ -1296,6 +1298,14 @@ doesn't read the section's other settings, such as log sampling.
 ADP doesn't honor this key for an OTLP signal that it proxies to the core Agent, because it doesn't decode that
 signal. Issue #3281 tracks this.
 
+### `otlp_config.receiver.protocols.grpc.tls.ca_file`
+
+ADP doesn't start OTLP ingest when this key is set, matching the Agent.
+
+### `otlp_config.receiver.protocols.http.tls.ca_file`
+
+ADP doesn't start OTLP ingest when this key is set, matching the Agent.
+
 ### `secret_backend_command`
 
 ADP resolves no secrets of its own. The core Agent runs `secret_backend_command` to resolve `ENC[...]`
@@ -1774,7 +1784,6 @@ The following settings work in ADP with the same behavior as the core agent.
 | `otlp_config.receiver.protocols.grpc.keepalive.server_parameters.timeout`                  | gRPC keepalive: ping timeout                       |
 | `otlp_config.receiver.protocols.grpc.max_concurrent_streams`                               | HTTP/2 max concurrent streams (0 = unlimited)      |
 | `otlp_config.receiver.protocols.grpc.max_recv_msg_size_mib`                                | Max OTLP inbound gRPC message size (MiB)           |
-| `otlp_config.receiver.protocols.grpc.tls.ca_file`                                          | gRPC TLS CA file path                              |
 | `otlp_config.receiver.protocols.grpc.tls.cert_file`                                        | gRPC TLS cert file path                            |
 | `otlp_config.receiver.protocols.grpc.tls.key_file`                                         | gRPC TLS key file path                             |
 | `otlp_config.receiver.protocols.grpc.transport`                                            | otlp_config.receiver.protocols.grpc.transport      |
@@ -1784,7 +1793,6 @@ The following settings work in ADP with the same behavior as the core agent.
 | `otlp_config.receiver.protocols.http.cors.max_age`                                         | HTTP CORS max age                                  |
 | `otlp_config.receiver.protocols.http.endpoint`                                             | OTLP HTTP receiver listen address                  |
 | `otlp_config.receiver.protocols.http.max_request_body_size`                                | HTTP max request body size in bytes (0 = 20 MiB)   |
-| `otlp_config.receiver.protocols.http.tls.ca_file`                                          | HTTP TLS CA file path                              |
 | `otlp_config.receiver.protocols.http.tls.cert_file`                                        | HTTP TLS cert file path                            |
 | `otlp_config.receiver.protocols.http.tls.key_file`                                         | HTTP TLS key file path                             |
 | `otlp_config.traces.enabled`                                                               | Accept OTLP traces                                 |
@@ -2287,13 +2295,6 @@ which a key under `otlp_config.receiver.protocols.<protocol>` is set. An environ
 counts. ADP differs because it gets each key with its default value applied, so it can't tell whether the
 configuration lists a protocol.
 
-### `otlp_config.receiver.protocols.grpc.tls.ca_file`
-
-Path to a PEM-encoded CA certificate file for verifying client certificates on the OTLP gRPC receiver.
-When set, the server requests client certificates and verifies them if presented, but does not require them.
-Defaults to empty (no client certificate verification).
-ADP starts no OTLP ingest if this key is set while any `data_plane.experimental.otlp.proxy.*` setting is `true`.
-
 ### `otlp_config.receiver.protocols.grpc.tls.cert_file`
 
 Path to the PEM-encoded certificate chain file for the OTLP gRPC receiver. When set together with
@@ -2320,13 +2321,6 @@ doesn't list the protocol under `otlp_config.receiver.protocols`. The Datadog Ag
 which a key under `otlp_config.receiver.protocols.<protocol>` is set. An environment variable for such a key
 counts. ADP differs because it gets each key with its default value applied, so it can't tell whether the
 configuration lists a protocol.
-
-### `otlp_config.receiver.protocols.http.tls.ca_file`
-
-Path to a PEM-encoded CA certificate file for verifying client certificates on the OTLP HTTP receiver.
-When set, the server requests client certificates and verifies them if presented, but does not require them.
-Defaults to empty (no client certificate verification).
-ADP starts no OTLP ingest if this key is set while any `data_plane.experimental.otlp.proxy.*` setting is `true`.
 
 ### `otlp_config.receiver.protocols.http.tls.cert_file`
 
