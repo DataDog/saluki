@@ -220,12 +220,13 @@ The `panoramic` skill walks LLM agents through choosing and running a suite non-
 
 ADP sends its own metrics under approved prefixes, such as `datadog.agent.`. The list is `APPROVED_PREFIXES` in
 `bin/correctness/panoramic/src/steps/intake/approved.rs`. Each entry other than `datadog.agent.` has a comment that
-gives the reason for it. Two checks hold ADP to the list:
+gives the reason for it. `APPROVED_NAMES` in the same file holds single names that are approved outside those prefixes.
+Two checks hold ADP to both lists:
 
-- The `adp-self-telemetry-names` integration case runs ADP with no load. It fails on any name from ADP outside the
-  approved prefixes.
+- The `adp-self-telemetry-names` integration case runs ADP with no load. It fails on any name from ADP that is not
+  approved.
 - Panoramic appends an audit to every correctness and integration case where ADP sends to a `datadog-intake` through
-  its `intake` connection. The audit fails on a name from ADP under `datadog.` that no approved prefix covers. It skips
+  its `intake` connection. The audit fails on a name from ADP under `datadog.` that is not approved. It skips
   the names in `FORWARDED_PREFIXES`, which ADP only forwards from other processes, and the names in the case's
   `telemetry_name_audit.allow` list. See [The telemetry name audit](./panoramic.md#the-telemetry-name-audit).
 
@@ -235,9 +236,9 @@ checks, find where the name comes from:
 - If ADP makes the metric, rename it.
 - If the case sends the metric to ADP, add its name to `telemetry_name_audit.allow` in the case.
 
-Add a prefix to `APPROVED_PREFIXES` only with a reason that ADP cannot send the name under `datadog.agent.`. Add the
-same prefix to the strict check of the `adp-self-telemetry-names` case, in the same order. A unit test checks that the
-two lists are equal.
+Approve a name only with a reason that ADP cannot send it under `datadog.agent.`. Add a single name to `APPROVED_NAMES`.
+Add a prefix to `APPROVED_PREFIXES` only if ADP sends a family of names under it. Make the same change in the strict
+check of the `adp-self-telemetry-names` case, in the same order. A unit test checks that the lists are equal.
 
 ## Benchmark tests: Single Machine Performance (SMP)
 
