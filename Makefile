@@ -38,9 +38,15 @@ export ADP_STANDALONE_IPC_CERT_FILE := /tmp/adp-ipc-cert.pem
 DD_AGENT_IMAGE = $(or $(shell $(PYTHON) ci/tooling/agent_version.py get integration.linux.image), \
 	$(error could not read integration.linux.image from .datadog-agent-version.json))
 
-# macOS integration-test settings. The Agent package comes from `.datadog-agent-version.json`.
+# Where the macOS targets get the Agent packages of `.datadog-agent-version.json`: `pin`, their public
+# URLs in the file, or `archive`, Saluki's Agent archive, which needs registry credentials.
+AGENT_ARTIFACT_SOURCE ?= pin
+
+# macOS integration-test settings. The Agent package comes from `.datadog-agent-version.json`, or from the DMG in
+# MACOS_TEST_AGENT_DMG when it's set.
 MACOS_TEST_AGENT_DMG_DIR ?= /tmp/saluki-dda-dmg-cache
 MACOS_TEST_AGENT_INSTALL_DIR ?= /tmp/saluki-dda/datadog-agent
+MACOS_TEST_AGENT_DMG ?=
 
 # General build settings used for tooling, etc.
 export GO_BUILD_IMAGE ?= golang:1.23-bullseye
@@ -765,7 +771,8 @@ provision-macos-test-env: ## Installs the macOS Datadog Agent named in .datadog-
 		echo "provision-macos-test-env only runs on macOS hosts" >&2; exit 1; \
 	fi
 	@$(PYTHON) ci/tooling/install_macos_agent.py \
-		--install-dir "$(MACOS_TEST_AGENT_INSTALL_DIR)" --cache-dir "$(MACOS_TEST_AGENT_DMG_DIR)"
+		--install-dir "$(MACOS_TEST_AGENT_INSTALL_DIR)" --cache-dir "$(MACOS_TEST_AGENT_DMG_DIR)" \
+		--source "$(AGENT_ARTIFACT_SOURCE)" $(if $(MACOS_TEST_AGENT_DMG),--dmg "$(MACOS_TEST_AGENT_DMG)")
 	@if [ ! -f $(MACOS_TEST_AGENT_INSTALL_DIR)/etc/ipc_cert.pem ] || [ ! -f $(MACOS_TEST_AGENT_INSTALL_DIR)/etc/auth_token ]; then \
 		echo "[*] Bootstrapping IPC cert + auth_token by running the Agent briefly..."; \
 		mkdir -p $(MACOS_TEST_AGENT_INSTALL_DIR)/etc $(MACOS_TEST_AGENT_INSTALL_DIR)/run; \
@@ -1007,7 +1014,8 @@ render-release-notes: ## Renders VERSION=X.Y.Z Reno notes as GitHub-flavored Mar
 .PHONY: test-agent-version
 test-agent-version: ## Runs unit tests for the Agent version tooling
 	@$(PYTHON) -m unittest ci/tooling/test_agent_version.py ci/tooling/update-agent-version/test_discover_agent_version.py \
-		ci/tooling/update-agent-version/test_propose_agent_version.py ci/tooling/test_install_macos_agent.py
+		ci/tooling/update-agent-version/test_propose_agent_version.py ci/tooling/test_install_macos_agent.py \
+		ci/tooling/test_agent_archive.py
 
 .PHONY: test-devcontainer-updates
 test-devcontainer-updates: ## Runs unit tests for the devcontainer update pull request tooling

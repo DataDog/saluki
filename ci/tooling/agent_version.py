@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Validate and read `.datadog-agent-version.json`, the Datadog Agent that Saluki builds with and tests against.
 
-The file holds the Integration version: one Agent build's Linux, Windows and macOS artifacts. On a
-release branch it also holds `target`, the Agent minor the ADP line supports, which must match the line's entry in
+The file holds the Integration version: one Agent build's Linux, Windows and macOS artifacts. On a release branch it
+also holds `target`, the Agent minor the ADP line supports, which must match the line's entry in
 `.datadog-agent-release-lines.jsonl`. This module only reads local files and Git objects. Discovery, which reads
 registries and hashes packages, is `update-agent-version/discover_agent_version.py`.
 """
@@ -130,13 +130,41 @@ def next_release_line(lines, adp_line):
 
 
 def macos_package_url(kind, version, arch):
-    """Return the long-lived macOS DMG URL for an Agent version."""
+    """Return the gated macOS DMG URL for an Agent version, where packages go once they're promoted."""
     if kind == "nightly":
         package_version = version.replace("+", ".")
         return f"https://s3.amazonaws.com/dd-agent-macostesting/nightly/datadog-agent-{package_version}-1.{arch}.dmg"
     if kind == "rc":
         return f"https://s3.amazonaws.com/dd-agent-macostesting/beta/datadog-agent-{version}-1.{arch}.dmg"
     return f"https://s3.amazonaws.com/dd-agent/datadog-agent-{version}-1.{arch}.dmg"
+
+
+def pregate_macos_package_url(version, arch):
+    """Return the pre-gate macOS DMG URL of a nightly, which its upstream pipeline uploads during the build.
+
+    The Agent's lifecycle rule deletes these DMGs 30 days after the upload.
+    """
+    match = NIGHTLY_VERSION_RE.fullmatch(version)
+    dmg_arch = "x64" if arch == "x86_64" else arch
+    return (
+        f"https://s3.amazonaws.com/dd-agent-macostesting/ci/datadog-agent/pipeline-{match.group(6)}-{dmg_arch}/"
+        f"datadog-agent-{match.group(1)}-latest.dmg"
+    )
+
+
+def package_urls(kind, version, section, arch):
+    """Return the URLs a package of an Agent version may have, gated first.
+
+    A nightly's package is pre-gate until its upstream pipeline passes and promotes it. RCs and stable releases have
+    only their gated location.
+    """
+    gated, pregate = {
+        "macos": (macos_package_url, pregate_macos_package_url),
+    }[section]
+    urls = [gated(kind, version, arch)]
+    if kind == "nightly":
+        urls.append(pregate(version, arch))
+    return urls
 
 
 def image_repository(kind):
@@ -166,16 +194,14 @@ def check_image(value, path, repository):
     return errors
 
 
-def check_package(value, path, expected_url):
+def check_package(value, path, expected_urls):
     """Return errors for a package entry whose URL or checksum is wrong."""
     errors = check_keys(value, path, ("url", "sha256"))
     if errors:
         return errors
     url = value["url"]
-    if isinstance(url, str) and "/dd-agent-macostesting/ci/" in url:
-        errors.append(f"{path}.url uses the expiring macOS ci/ prefix; use the long-lived package instead")
-    elif url != expected_url:
-        errors.append(f"{path}.url must be {expected_url}, not {url!r}")
+    if url not in expected_urls:
+        errors.append(f"{path}.url must be {' or '.join(expected_urls)}, not {url!r}")
     if not isinstance(value["sha256"], str) or not SHA256_RE.fullmatch(value["sha256"]):
         errors.append(f"{path}.sha256 must be 64 lowercase hexadecimal characters")
     return errors
@@ -256,7 +282,7 @@ def validate_integration(integration):
     if not macos_errors:
         for arch in MACOS_ARCHITECTURES:
             macos_errors.extend(
-                check_package(macos[arch], f"integration.macos.{arch}", macos_package_url(kind, version, arch))
+                check_package(macos[arch], f"integration.macos.{arch}", package_urls(kind, version, "macos", arch))
             )
     errors.extend(macos_errors)
 
