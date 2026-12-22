@@ -40,6 +40,7 @@ use crate::common::otlp::{
     bad_request::BadRequestError,
     build_metrics,
     encoding::Encoding,
+    handler_error::OtlpHandlerError,
     proxy::{OtlpProxy, OtlpProxyDestinations},
     receiver::OtlpReceiver,
     traces::{translator::OtlpTracesSettings, validate::validate_trace_ids},
@@ -519,7 +520,7 @@ impl SourceHandler {
 
 #[async_trait]
 impl OtlpHandler for SourceHandler {
-    async fn handle_metrics(&self, body: Bytes, encoding: Encoding) -> Result<(), GenericError> {
+    async fn handle_metrics(&self, body: Bytes, encoding: Encoding) -> Result<(), OtlpHandlerError> {
         let request = self.decode_request::<ExportMetricsServiceRequest>(body, encoding)?;
         self.debug_output.log_metrics(&request);
 
@@ -533,7 +534,7 @@ impl OtlpHandler for SourceHandler {
         Ok(())
     }
 
-    async fn handle_logs(&self, body: Bytes, encoding: Encoding) -> Result<(), GenericError> {
+    async fn handle_logs(&self, body: Bytes, encoding: Encoding) -> Result<(), OtlpHandlerError> {
         let request = self.decode_logs(body, encoding)?;
         self.debug_output.log_logs(&request);
 
@@ -545,7 +546,7 @@ impl OtlpHandler for SourceHandler {
 
     async fn handle_traces(
         &self, body: Bytes, encoding: Encoding, client_computed_stats: bool,
-    ) -> Result<(), GenericError> {
+    ) -> Result<(), OtlpHandlerError> {
         let request = self.decode_traces(body, encoding)?;
         self.debug_output.log_traces(&request);
 
@@ -793,6 +794,7 @@ mod tests {
     use crate::common::datadog::test_util::init_crypto_provider;
     use crate::common::otlp::bad_request::BadRequestError;
     use crate::common::otlp::encoding::Encoding;
+    use crate::common::otlp::handler_error::OtlpHandlerError;
     use crate::common::otlp::infra_attributes::ContainerTagPromotion;
     use crate::common::otlp::origin::OtlpOriginTagResolver;
     use crate::common::otlp::proxy::OtlpProxyDestinations;
@@ -1248,8 +1250,10 @@ mod tests {
             .await
             .expect_err("the body should be rejected");
         assert!(matches!(
-            error.downcast_ref::<BadRequestError>(),
-            Some(BadRequestError::Decode { .. })
+            error,
+            OtlpHandlerError::BadRequest {
+                source: BadRequestError::Decode { .. }
+            }
         ));
 
         assert_eq!(bad_request_counter(&recorder), Some(1));
@@ -1273,8 +1277,10 @@ mod tests {
             .await
             .expect_err("the send should fail");
         assert!(matches!(
-            error.downcast_ref::<UnavailableError>(),
-            Some(UnavailableError::ConverterClosed)
+            error,
+            OtlpHandlerError::Unavailable {
+                source: UnavailableError::ConverterClosed
+            }
         ));
 
         let tags: &[(&str, &str)] = &[
@@ -1405,7 +1411,7 @@ mod tests {
                 .await
                 .expect_err(&format!("{name} should be rejected"));
 
-            assert!(error.downcast_ref::<BadRequestError>().is_some(), "{name}: {error:#}");
+            assert!(matches!(error, OtlpHandlerError::BadRequest { .. }), "{name}: {error}");
             assert!(rx.try_recv().is_err(), "{name}: nothing should reach the converter");
             assert_eq!(bad_request_counter(&recorder), Some(1), "{name}");
         }
@@ -1424,8 +1430,10 @@ mod tests {
             .expect_err("the body should be rejected");
 
         assert!(matches!(
-            error.downcast_ref::<BadRequestError>(),
-            Some(BadRequestError::Decode { .. })
+            error,
+            OtlpHandlerError::BadRequest {
+                source: BadRequestError::Decode { .. }
+            }
         ));
         assert!(rx.try_recv().is_err(), "nothing should reach the converter");
         assert!(logs_rx.try_recv().is_err(), "nothing should reach the logs converter");
@@ -1511,8 +1519,10 @@ mod tests {
             .expect_err("the body should be rejected");
 
         assert!(matches!(
-            error.downcast_ref::<BadRequestError>(),
-            Some(BadRequestError::Decode { .. })
+            error,
+            OtlpHandlerError::BadRequest {
+                source: BadRequestError::Decode { .. }
+            }
         ));
         assert_eq!(bad_request_counter(&recorder), Some(1));
     }
@@ -1592,8 +1602,10 @@ mod tests {
             let error = error.expect_err("the body should be rejected");
             assert!(
                 matches!(
-                    error.downcast_ref::<BadRequestError>(),
-                    Some(BadRequestError::DecodeJson { .. })
+                    error,
+                    OtlpHandlerError::BadRequest {
+                        source: BadRequestError::DecodeJson { .. }
+                    }
                 ),
                 "{error:#}"
             );
@@ -1894,8 +1906,10 @@ mod tests {
         let error = send(logs_request(&[2, 1, 3])).await.expect_err("the queue is full");
         assert!(
             matches!(
-                error.downcast_ref::<UnavailableError>(),
-                Some(UnavailableError::LogsSendingQueueFull)
+                error,
+                OtlpHandlerError::Unavailable {
+                    source: UnavailableError::LogsSendingQueueFull
+                }
             ),
             "{error:#}"
         );

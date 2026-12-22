@@ -8,6 +8,7 @@ pub mod client_spans;
 pub mod container_id;
 mod decompression;
 pub mod encoding;
+pub mod handler_error;
 pub mod infra_attributes;
 pub mod origin;
 pub mod proxy;
@@ -67,10 +68,10 @@ use tonic::{Code, Request as TonicRequest, Response, Status};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tracing::{debug, error, warn};
 
-use self::bad_request::BadRequestError;
 use self::client_spans::ClientSpanCounters;
 use self::decompression::Decompression;
 use self::encoding::Encoding;
+use self::handler_error::OtlpHandlerError;
 use self::proxy::OtlpProxy;
 use self::unavailable::UnavailableError;
 use crate::common::datadog::headers::{header_str, is_header_true, COMPUTED_STATS_HEADER};
@@ -273,8 +274,8 @@ pub fn build_metrics(component_context: &ComponentContext) -> Metrics {
 /// Each method takes an export request of its signal, as a body in `encoding`.
 #[async_trait]
 pub trait OtlpHandler: Send + Sync + 'static {
-    async fn handle_metrics(&self, body: Bytes, encoding: Encoding) -> Result<(), GenericError>;
-    async fn handle_logs(&self, body: Bytes, encoding: Encoding) -> Result<(), GenericError>;
+    async fn handle_metrics(&self, body: Bytes, encoding: Encoding) -> Result<(), OtlpHandlerError>;
+    async fn handle_logs(&self, body: Bytes, encoding: Encoding) -> Result<(), OtlpHandlerError>;
 
     /// Handles a traces export request.
     ///
@@ -282,7 +283,7 @@ pub trait OtlpHandler: Send + Sync + 'static {
     /// HTTP header or as gRPC metadata.
     async fn handle_traces(
         &self, body: Bytes, encoding: Encoding, client_computed_stats: bool,
-    ) -> Result<(), GenericError>;
+    ) -> Result<(), OtlpHandlerError>;
 }
 
 /// CORS settings for an OTLP HTTP server.
@@ -863,15 +864,13 @@ async fn http_traces_handler<H: OtlpHandler>(
 ///
 /// A full logs sending queue is expected while the logs pipeline is backed up, so it is logged at the debug level only.
 /// The client retries the request.
-fn log_failure(signal: Signal, error: &GenericError) {
+fn log_failure(signal: Signal, error: &OtlpHandlerError) {
     let signal_name = signal.as_str();
-    if matches!(
-        error.downcast_ref::<UnavailableError>(),
-        Some(UnavailableError::LogsSendingQueueFull)
-    ) {
-        debug!(%error, "Rejected OTLP {signal_name} request for a retry.");
-    } else {
-        error!(%error, "Failed to handle OTLP {signal_name}.");
+    match error {
+        OtlpHandlerError::Unavailable {
+            source: UnavailableError::LogsSendingQueueFull,
+        } => debug!(%error, "Rejected OTLP {signal_name} request for a retry."),
+        _ => error!(%error, "Failed to handle OTLP {signal_name}."),
     }
 }
 
@@ -883,25 +882,25 @@ fn log_failure(signal: Signal, error: &GenericError) {
 /// - A request that is at fault gets `400` and `InvalidArgument`, with the reason.
 /// - A request that the pipeline can't take gets `503` and `Unavailable`, with the reason. The client can retry it.
 /// - Every other failure gets `500` and `Internal`. The message doesn't show the internal error.
-fn http_failure(signal: Signal, encoding: Encoding, error: &GenericError) -> response::Response {
-    let signal_name = signal.as_str();
-    if let Some(bad_request) = error.downcast_ref::<BadRequestError>() {
-        warn!(%error, "Rejected invalid OTLP {signal_name} request.");
-        return encoding.status(StatusCode::BAD_REQUEST, Code::InvalidArgument, bad_request.to_string());
-    }
-
-    log_failure(signal, error);
-    match error.downcast_ref::<UnavailableError>() {
-        Some(unavailable) => encoding.status(
-            StatusCode::SERVICE_UNAVAILABLE,
-            Code::Unavailable,
-            unavailable.to_string(),
-        ),
-        None => encoding.status(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Code::Internal,
-            "Internal processing error".to_string(),
-        ),
+fn http_failure(signal: Signal, encoding: Encoding, error: &OtlpHandlerError) -> response::Response {
+    match error {
+        OtlpHandlerError::BadRequest { source } => {
+            let signal_name = signal.as_str();
+            warn!(%error, "Rejected invalid OTLP {signal_name} request.");
+            encoding.status(StatusCode::BAD_REQUEST, Code::InvalidArgument, source.to_string())
+        }
+        OtlpHandlerError::Unavailable { source } => {
+            log_failure(signal, error);
+            encoding.status(StatusCode::SERVICE_UNAVAILABLE, Code::Unavailable, source.to_string())
+        }
+        OtlpHandlerError::Internal { .. } => {
+            log_failure(signal, error);
+            encoding.status(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Code::Internal,
+                "Internal processing error".to_string(),
+            )
+        }
     }
 }
 
@@ -916,12 +915,13 @@ fn http_failure(signal: Signal, encoding: Encoding, error: &GenericError) -> res
 /// Collector answers `400`, as ADP does.
 ///
 /// Every other failure gets the status of [`grpc_failure`].
-fn grpc_traces_failure(error: &GenericError) -> Status {
-    if let Some(bad_request) = error.downcast_ref::<BadRequestError>() {
-        warn!(%error, "Rejected invalid OTLP traces request.");
-        Status::invalid_argument(bad_request.to_string())
-    } else {
-        grpc_failure(Signal::Traces, error)
+fn grpc_traces_failure(error: &OtlpHandlerError) -> Status {
+    match error {
+        OtlpHandlerError::BadRequest { source } => {
+            warn!(%error, "Rejected invalid OTLP traces request.");
+            Status::invalid_argument(source.to_string())
+        }
+        OtlpHandlerError::Unavailable { .. } | OtlpHandlerError::Internal { .. } => grpc_failure(Signal::Traces, error),
     }
 }
 
@@ -930,11 +930,13 @@ fn grpc_traces_failure(error: &GenericError) -> Status {
 /// A request that the pipeline can't take gets `Unavailable`, with the reason, as the OpenTelemetry Collector answers a pipeline error
 /// that isn't permanent. The client can retry it. Every other failure gets `Internal`. The message doesn't show the
 /// internal error.
-fn grpc_failure(signal: Signal, error: &GenericError) -> Status {
+fn grpc_failure(signal: Signal, error: &OtlpHandlerError) -> Status {
     log_failure(signal, error);
-    match error.downcast_ref::<UnavailableError>() {
-        Some(unavailable) => Status::unavailable(unavailable.to_string()),
-        None => Status::internal("Internal processing error"),
+    match error {
+        OtlpHandlerError::Unavailable { source } => Status::unavailable(source.to_string()),
+        OtlpHandlerError::BadRequest { .. } | OtlpHandlerError::Internal { .. } => {
+            Status::internal("Internal processing error")
+        }
     }
 }
 
@@ -1061,6 +1063,7 @@ mod tests {
     use tokio_rustls::TlsConnector;
     use tower::ServiceExt;
 
+    use super::bad_request::BadRequestError;
     use super::decompression::BODY_TOO_LARGE;
     use super::proxy::OtlpProxyDestinations;
     use super::test_util::{
@@ -1074,17 +1077,17 @@ mod tests {
 
     #[async_trait]
     impl OtlpHandler for NoopHandler {
-        async fn handle_metrics(&self, _body: Bytes, _encoding: Encoding) -> Result<(), GenericError> {
+        async fn handle_metrics(&self, _body: Bytes, _encoding: Encoding) -> Result<(), OtlpHandlerError> {
             Ok(())
         }
 
-        async fn handle_logs(&self, _body: Bytes, _encoding: Encoding) -> Result<(), GenericError> {
+        async fn handle_logs(&self, _body: Bytes, _encoding: Encoding) -> Result<(), OtlpHandlerError> {
             Ok(())
         }
 
         async fn handle_traces(
             &self, _body: Bytes, _encoding: Encoding, _client_computed_stats: bool,
-        ) -> Result<(), GenericError> {
+        ) -> Result<(), OtlpHandlerError> {
             Ok(())
         }
     }
@@ -1103,7 +1106,7 @@ mod tests {
     }
 
     impl FailingHandler {
-        fn error(&self) -> GenericError {
+        fn error(&self) -> OtlpHandlerError {
             match self.failure {
                 Failure::BadRequest => BadRequestError::InvalidId {
                     kind: bad_request::IdKind::TraceId,
@@ -1113,24 +1116,24 @@ mod tests {
                 }
                 .into(),
                 Failure::Unavailable => UnavailableError::ConverterClosed.into(),
-                Failure::Internal => generic_error!("The internal state is broken."),
+                Failure::Internal => generic_error!("The internal state is broken.").into(),
             }
         }
     }
 
     #[async_trait]
     impl OtlpHandler for FailingHandler {
-        async fn handle_metrics(&self, _body: Bytes, _encoding: Encoding) -> Result<(), GenericError> {
+        async fn handle_metrics(&self, _body: Bytes, _encoding: Encoding) -> Result<(), OtlpHandlerError> {
             Err(self.error())
         }
 
-        async fn handle_logs(&self, _body: Bytes, _encoding: Encoding) -> Result<(), GenericError> {
+        async fn handle_logs(&self, _body: Bytes, _encoding: Encoding) -> Result<(), OtlpHandlerError> {
             Err(self.error())
         }
 
         async fn handle_traces(
             &self, _body: Bytes, _encoding: Encoding, _client_computed_stats: bool,
-        ) -> Result<(), GenericError> {
+        ) -> Result<(), OtlpHandlerError> {
             Err(self.error())
         }
     }
@@ -1909,8 +1912,8 @@ mod tests {
 
         #[async_trait]
         impl OtlpHandler for MetricNameHandler {
-            async fn handle_metrics(&self, body: Bytes, _encoding: Encoding) -> Result<(), GenericError> {
-                let request = ExportMetricsServiceRequest::decode(body)?;
+            async fn handle_metrics(&self, body: Bytes, _encoding: Encoding) -> Result<(), OtlpHandlerError> {
+                let request = ExportMetricsServiceRequest::decode(body).map_err(GenericError::from)?;
                 let names = request
                     .resource_metrics
                     .into_iter()
@@ -1921,14 +1924,14 @@ mod tests {
                 Ok(())
             }
 
-            async fn handle_logs(&self, _body: Bytes, _encoding: Encoding) -> Result<(), GenericError> {
-                Err(generic_error!("Unexpected logs request."))
+            async fn handle_logs(&self, _body: Bytes, _encoding: Encoding) -> Result<(), OtlpHandlerError> {
+                Err(generic_error!("Unexpected logs request.").into())
             }
 
             async fn handle_traces(
                 &self, _body: Bytes, _encoding: Encoding, _client_computed_stats: bool,
-            ) -> Result<(), GenericError> {
-                Err(generic_error!("Unexpected traces request."))
+            ) -> Result<(), OtlpHandlerError> {
+                Err(generic_error!("Unexpected traces request.").into())
             }
         }
 
