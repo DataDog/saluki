@@ -243,8 +243,9 @@ commit, and pass the image to panoramic with `--set`.
 - **How many existing cases fail the namespace rule?** Answered by pull request 3. Seven OTLP cases failed on
   `datadog.otel.gateway.configured`, which ADP sends under the Agent's name, so that one name is approved in
   `APPROVED_NAMES`. About forty DogStatsD and APM cases failed on `datadog.dogstatsd.client.*`, which ADP forwards from
-  the DogStatsD clients of the Agent's other processes. The audit skips those names through `FORWARDED_PREFIXES`, so a
-  case cannot allow them.
+  the DogStatsD clients of the Agent's other processes. On Windows, one case failed on
+  `datadog.process.agent`, which the process-agent sends through DogStatsD. The audit skips both groups of names through
+  `FORWARDED_PREFIXES`, so a case cannot allow them.
 - **Can the Metrics team give us a machine-readable copy of the standard metric allowlist?** With one, a test could
   check that each approved prefix is on the billing allowlist. This is the long-term action item of the postmortem,
   and is not part of this plan.

@@ -711,7 +711,7 @@ Panoramic audits the names of the metrics that ADP sends of its own in every cas
 `intake_from` absence at each `datadog-intake` that an `agent-adp` connects to as `intake`. The absence selects the
 names from ADP that start with `datadog.` and are not approved, and expects none. It does not
 select the names that ADP forwards from other senders and never makes itself, such as the DogStatsD client telemetry
-`datadog.dogstatsd.client.*`. That list is `FORWARDED_PREFIXES` in the same module. It runs in its own
+`datadog.dogstatsd.client.*` and the process-agent's `datadog.process.*`. That list is `FORWARDED_PREFIXES` in the same module. It runs in its own
 procedure entry after the last one, so it sees everything that the case made ADP send. It shows in `panoramic plan`, in
 `result.json` and in the terminal like any other step. The plan marks it with `audit: true`.
 

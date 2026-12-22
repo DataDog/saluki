@@ -15,10 +15,11 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
+use crate::core::audit::NameAudit;
 use crate::core::step::StepFields;
 
 /// The name prefixes under which ADP may send its own telemetry.
-pub(crate) const APPROVED_PREFIXES: &[&str] = &[
+const APPROVED_PREFIXES: &[&str] = &[
     "datadog.agent.",
     // ADP does the trace-agent's work when it runs the APM pipeline, and sends the trace-agent's own telemetry under
     // the trace-agent's names, so that what reads those names keeps working. See `docs/development/telemetry-matrix.md`.
@@ -26,16 +27,22 @@ pub(crate) const APPROVED_PREFIXES: &[&str] = &[
 ];
 
 /// The exact names that ADP may send outside the approved prefixes.
-pub(crate) const APPROVED_NAMES: &[&str] = &[
+const APPROVED_NAMES: &[&str] = &[
     // The OTLP source sends this usage beacon under the name that the Agent's OTLP receiver uses, so that what reads
     // the beacon of the Agent reads the beacon of ADP too.
     "datadog.otel.gateway.configured",
 ];
 
 /// The name prefixes of telemetry that ADP forwards from other senders and never makes itself. The audit does not
-/// select them. ADP's DogStatsD forwards the client telemetry of every DogStatsD client, such as the Go clients of the
-/// Agent's other processes, so nearly every case that runs DogStatsD or APM holds these names.
-pub(crate) const FORWARDED_PREFIXES: &[&str] = &["datadog.dogstatsd.client."];
+/// select them.
+const FORWARDED_PREFIXES: &[&str] = &[
+    // ADP's DogStatsD forwards the client telemetry of every DogStatsD client, such as the Go clients of the Agent's
+    // other processes, so nearly every case that runs DogStatsD or APM holds these names.
+    "datadog.dogstatsd.client.",
+    // The process-agent sends its heartbeat and its host counts through DogStatsD. It runs beside ADP in the Agent's
+    // installation on Windows.
+    "datadog.process.",
+];
 
 /// The name prefix of the namespace that the audit checks. Fixtures seldom send names under it, so a name under it that
 /// ADP sends is almost always ADP's own.
@@ -48,9 +55,60 @@ const AUDIT_SETTLE: &str = "30s";
 /// How long the audit may wait for a read that fails.
 const AUDIT_TIMEOUT: &str = "1m";
 
+/// The audit of the names of ADP's own telemetry.
+pub(crate) struct TelemetryNameAudit;
+
+impl NameAudit for TelemetryNameAudit {
+    fn participant_type(&self) -> &'static str {
+        "agent-adp"
+    }
+
+    fn connection(&self) -> &'static str {
+        "intake"
+    }
+
+    fn target_type(&self) -> &'static str {
+        "datadog-intake"
+    }
+
+    fn step(&self) -> &'static str {
+        "intake_from"
+    }
+
+    fn fields(&self, on: &str, allow: &[String], dir: &Path) -> StepFields {
+        audit_fields(on, allow, dir)
+    }
+
+    fn check_allowed(&self, name: &str) -> Result<(), String> {
+        let covers = |prefixes: &[&'static str]| prefixes.iter().copied().find(|prefix| name.starts_with(prefix));
+        if let Some(prefix) = covers(RETIRED_PREFIXES) {
+            return Err(format!(
+                "starts with the retired prefix '{}', which ADP must never use again",
+                prefix
+            ));
+        }
+        if !name.starts_with(NAMESPACE) {
+            return Err(format!(
+                "does not start with '{}', so the audit does not select it anyway",
+                NAMESPACE
+            ));
+        }
+        if APPROVED_NAMES.contains(&name) {
+            return Err("is an approved name, which the audit does not select anyway".to_string());
+        }
+        match covers(APPROVED_PREFIXES).or_else(|| covers(FORWARDED_PREFIXES)) {
+            Some(prefix) => Err(format!(
+                "starts with '{}', which the audit does not select anyway",
+                prefix
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
 /// The fields of the `intake_from` step that audits the names that ADP sends to the intake `on`. `allow` holds the
 /// names that the case allows on top of the approved prefixes and names. `dir` is the case directory.
-pub(crate) fn audit_fields(on: &str, allow: &[String], dir: &Path) -> StepFields {
+fn audit_fields(on: &str, allow: &[String], dir: &Path) -> StepFields {
     let mut not = vec![
         json!({"name_prefix": APPROVED_PREFIXES}),
         json!({"name": APPROVED_NAMES}),
@@ -77,7 +135,7 @@ pub(crate) fn audit_fields(on: &str, allow: &[String], dir: &Path) -> StepFields
 }
 
 /// The prefixes that ADP must never use again. A case cannot allow a name under them.
-pub(crate) const RETIRED_PREFIXES: &[&str] = &["datadog.agent_data_plane."];
+const RETIRED_PREFIXES: &[&str] = &["datadog.agent_data_plane."];
 
 #[cfg(test)]
 mod tests {
@@ -276,6 +334,10 @@ procedure:
             (
                 "telemetry_name_audit: {allow: [datadog.dogstatsd.client.metrics]}",
                 "starts with 'datadog.dogstatsd.client.', which the audit does not select",
+            ),
+            (
+                "telemetry_name_audit: {allow: [datadog.process.agent]}",
+                "starts with 'datadog.process.', which the audit does not select",
             ),
             (
                 "telemetry_name_audit: {allow: [datadog.agent_data_plane.running]}",
