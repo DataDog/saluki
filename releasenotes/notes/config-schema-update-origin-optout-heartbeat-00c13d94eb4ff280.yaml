@@ -1,0 +1,10 @@
+---
+upgrade:
+  - |
+    ADP no longer reads ``dogstatsd_origin_optout_enabled``, because the Datadog Agent removed the setting. ADP now
+    always skips origin enrichment for DogStatsD metrics that request the ``none`` cardinality, which is the previous
+    default. Remove the setting from your configuration.
+  - |
+    ADP now reads ``telemetry.offlinereporter.heartbeat_interval`` as a duration, as for other duration settings. A
+    value that is not a non-negative duration, such as ``not a duration`` or ``-5s``, stops ADP from loading its
+    configuration. Before, ADP read such a value as zero and turned the offline reporter off.

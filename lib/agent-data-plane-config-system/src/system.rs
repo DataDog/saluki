@@ -549,7 +549,7 @@ fn translate(
     datadog: &DatadogConfiguration, saluki: &SalukiOnly, sources: &SourceTree,
 ) -> (SalukiConfiguration, Option<TranslateErrors>) {
     let (mut config, errors) = DatadogTranslator::new(datadog, sources).translate();
-    saluki.seed(&mut config, sources);
+    saluki.seed(&mut config);
     (config, errors)
 }
 
@@ -1024,6 +1024,30 @@ mod tests {
                 .effective_max_idle_connections_per_host(),
             1
         );
+    }
+
+    #[test]
+    fn standalone_reads_the_idle_pool_size_from_file_and_environment() {
+        let file = json!({
+            "data_plane": { "forwarder": { "max_idle_connections_per_host": 7 } },
+            "forwarder_num_workers": 4,
+        });
+        let from_file = standalone_system(file.clone()).expect("file config translates");
+        let from_env =
+            standalone_system_with_env(file, &[("DD_DATA_PLANE_FORWARDER_MAX_IDLE_CONNECTIONS_PER_HOST", "0")])
+                .expect("environment config translates");
+
+        for (system, expected) in [(from_file, 7), (from_env, 0)] {
+            assert_eq!(
+                system
+                    .config()
+                    .shared
+                    .endpoints
+                    .forwarder
+                    .effective_max_idle_connections_per_host(),
+                expected
+            );
+        }
     }
 
     #[tokio::test]

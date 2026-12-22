@@ -515,6 +515,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_DATA_PLANE_FORWARDER_MAX_IDLE_CONNECTIONS_PER_HOST"],
+        path: &["data_plane", "forwarder", "max_idle_connections_per_host"],
+        decode: EnvDecode::Integer,
+    },
+    EnvKey {
         env_vars: &["DD_DATA_PLANE_LOG_FILE"],
         path: &["data_plane", "log_file"],
         decode: EnvDecode::RawString,
@@ -657,11 +662,6 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
     EnvKey {
         env_vars: &["DD_DOGSTATSD_ORIGIN_DETECTION_CLIENT"],
         path: &["dogstatsd_origin_detection_client"],
-        decode: EnvDecode::Bool,
-    },
-    EnvKey {
-        env_vars: &["DD_DOGSTATSD_ORIGIN_OPTOUT_ENABLED"],
-        path: &["dogstatsd_origin_optout_enabled"],
         decode: EnvDecode::Bool,
     },
     EnvKey {
@@ -1585,7 +1585,7 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
     EnvKey {
         env_vars: &["DD_TELEMETRY_OFFLINEREPORTER_HEARTBEAT_INTERVAL"],
         path: &["telemetry", "offlinereporter", "heartbeat_interval"],
-        decode: EnvDecode::RawString,
+        decode: EnvDecode::DurationString,
     },
     EnvKey {
         env_vars: &["DD_TLS_HANDSHAKE_TIMEOUT"],

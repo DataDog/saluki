@@ -6,8 +6,8 @@
 # recorder. See README.md.
 set -euo pipefail
 
-# Multi-arch index of golang:1.26.11, the Go version the Agent pin's go.work requires.
-GO_IMAGE="golang@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62"
+# Multi-arch index of golang:1.27.5, the Go version the Agent pin's go.work requires.
+GO_IMAGE="golang@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a"
 # Multi-arch index of uv 0.9.7-python3.12-bookworm-slim (Python 3.12.12).
 # Use an index that both GHCR and the Datadog mirror serve. The mirror lacks the 0.9.30 index.
 PYTHON_IMAGE="ghcr.io/astral-sh/uv@sha256:4f52717de41541452f5318571b05da783d2ddf346a94b4d5c6512a4b51e986bd"
