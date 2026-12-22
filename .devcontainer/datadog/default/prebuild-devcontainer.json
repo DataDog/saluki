@@ -20,7 +20,7 @@
   "forwardPorts": [22],
   "features": {
     // Campaigner update PRs should take care of bumping those versions
-    "registry.ddbuild.io/workspaces/features/base:0.4.163372757": {},
+    "registry.ddbuild.io/workspaces/features/base:0.4.163812187": {},
     "registry.ddbuild.io/workspaces/features/claude-code:0.1.163797008": {},
     "registry.ddbuild.io/workspaces/features/trajectory:0.2.163741024": {},
     // ADP-specific setup
