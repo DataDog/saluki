@@ -1,0 +1,6 @@
+---
+enhancements:
+  - |
+    Compress trace payloads at zstd level 1 by default, as the trace-agent does, instead of level 3. This lowers the
+    CPU usage of trace compression, and makes compressed trace payloads slightly larger. A level that you set with
+    ``data_plane.serializer_zstd_compressor_level`` or ``serializer_zstd_compressor_level`` still applies to traces.

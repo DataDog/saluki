@@ -7,7 +7,10 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::defaults::{DEFAULT_ENCODER_FLUSH_TIMEOUT, DEFAULT_MAX_METRICS_PER_PAYLOAD, DEFAULT_ZSTD_COMPRESSOR_LEVEL};
+use crate::defaults::{
+    DEFAULT_ENCODER_FLUSH_TIMEOUT, DEFAULT_MAX_METRICS_PER_PAYLOAD, DEFAULT_TRACE_ZSTD_COMPRESSOR_LEVEL,
+    DEFAULT_ZSTD_COMPRESSOR_LEVEL,
+};
 use crate::{ConfigValue, Error};
 
 /// Assumed maximum size, in bytes, of a single payload in the retry queue.
@@ -453,29 +456,46 @@ pub struct Compression {
 impl Compression {
     /// Returns the effective compression level used when the algorithm is zstd.
     ///
+    /// Trace payloads have another default, so read [`effective_trace_zstd_level`] for them.
+    ///
     /// Defaults to `3`, which is higher than the Agent's default of `1` because ADP compresses more
     /// cheaply than the Agent. The setting is determined as followed:
     /// - If an operator explicitly sets `data_plane.serializer_zstd_compressor_level`, it wins.
     /// - If an operator explicitly sets `serializer_zstd_compressor_level`, ADP uses it.
     /// - If neither is set, the ADP default of `3` is used.
+    ///
+    /// [`effective_trace_zstd_level`]: Compression::effective_trace_zstd_level
     pub fn effective_zstd_level(&self) -> i32 {
+        self.explicit_zstd_level().unwrap_or(self.adp_zstd_level.value)
+    }
+
+    /// Returns the effective compression level for trace payloads, used when the algorithm is zstd.
+    ///
+    /// A level that an operator sets applies to traces with the same precedence as in
+    /// [`effective_zstd_level`]. If neither level is set, traces use `1`, as in the trace-agent.
+    ///
+    /// [`effective_zstd_level`]: Compression::effective_zstd_level
+    pub fn effective_trace_zstd_level(&self) -> i32 {
+        self.explicit_zstd_level()
+            .unwrap_or(DEFAULT_TRACE_ZSTD_COMPRESSOR_LEVEL)
+    }
+
+    /// Returns the compression level that an operator set, if any. ADP's own level wins over the Agent's.
+    fn explicit_zstd_level(&self) -> Option<i32> {
         // Resolution options that depend on the order in which values are applied to a single field
         // are more brittle and harder to understand. Keeping these fields separate and applying
         // precedence with this helper function makes the override logic easier to understand.
 
         // If the operator explicitly set ADP zstd level, use it.
         if self.adp_zstd_level.is_explicit() {
-            return self.adp_zstd_level.value;
+            return Some(self.adp_zstd_level.value);
         }
 
         // If the operator explicitly set Agent zstd level, use it (even if it happens to equal the
         // default).
-        if self.agent_zstd_level.is_explicit() {
-            return self.agent_zstd_level.value;
-        }
-
-        // If nothing was explicitly set, use ADP's default.
-        self.adp_zstd_level.value
+        self.agent_zstd_level
+            .is_explicit()
+            .then_some(self.agent_zstd_level.value)
     }
 }
 
@@ -914,7 +934,7 @@ pub struct AutoscalingFailover {
 #[cfg(test)]
 mod tests {
     use super::{AltTracesIntake, Compression, Endpoints, Forwarder, GlobalTags, Secrets, TracesIntake, V3SeriesMode};
-    use crate::defaults::DEFAULT_ZSTD_COMPRESSOR_LEVEL;
+    use crate::defaults::{DEFAULT_TRACE_ZSTD_COMPRESSOR_LEVEL, DEFAULT_ZSTD_COMPRESSOR_LEVEL};
     use crate::ConfigValue;
 
     fn alternate(enabled: bool, url: &str) -> AltTracesIntake {
@@ -1269,6 +1289,38 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(DEFAULT_ZSTD_COMPRESSOR_LEVEL, both_explicit.effective_zstd_level());
+    }
+
+    #[test]
+    fn the_effective_trace_zstd_level_has_its_own_default_and_the_same_precedence() {
+        // Neither the default level of ADP nor the default that the Agent supplies applies to traces.
+        let agent_defaulted = Compression {
+            agent_zstd_level: ConfigValue::defaulted(7),
+            ..Default::default()
+        };
+        for defaulted in [Compression::default(), agent_defaulted] {
+            assert_eq!(
+                DEFAULT_TRACE_ZSTD_COMPRESSOR_LEVEL,
+                defaulted.effective_trace_zstd_level()
+            );
+        }
+
+        let agent_explicit = Compression {
+            agent_zstd_level: ConfigValue::explicit(5),
+            ..Default::default()
+        };
+        assert_eq!(5, agent_explicit.effective_trace_zstd_level());
+
+        // A level equal to the default for other payloads still applies to traces when an operator sets it.
+        let both_explicit = Compression {
+            adp_zstd_level: ConfigValue::explicit(DEFAULT_ZSTD_COMPRESSOR_LEVEL),
+            agent_zstd_level: ConfigValue::explicit(5),
+            ..Default::default()
+        };
+        assert_eq!(
+            DEFAULT_ZSTD_COMPRESSOR_LEVEL,
+            both_explicit.effective_trace_zstd_level()
+        );
     }
 
     #[test]
