@@ -610,7 +610,7 @@ inventory:
     support: none
     severity: medium
     planned: true
-    issue: "#tbd-k8s-peer-tags"
+    issue: "#4081"
     pipelines: [traces]
     description: "Kubernetes peer tags on APM stats"
     documentation: |-
@@ -1827,7 +1827,7 @@ inventory:
     support: none
     severity: low
     planned: true
-    issue: "#tbd-metrics-endpoint-routing-scope"
+    issue: "#4083"
     pipelines: [checks, dogstatsd, otlp]
     description: "Limit endpoint routing to DogStatsD metrics"
     documentation: |-
