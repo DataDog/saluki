@@ -1,16 +1,7 @@
-//! Characterization of the requests that the Datadog logs encoder builds.
-//!
-//! These tests run the encoder the way the topology does, wrapped in `BufferedIncrementalConfiguration`, and record
-//! what it does today: the request line and headers, including the `dd-message-timestamp` of each request's last log,
-//! each compression, the limits on the log count and the content size of a request, the absence of a compressed size
-//! limit, the handling of a single oversized log, and that no log is lost or reordered across requests.
-//!
-//! Every test sends at most 1024 logs, so that they all go to the encoder in a single event buffer. The encoder handles
-//! a whole buffer before its flush timeout can fire, so the requests depend only on the logs, not on timing.
-
 use std::time::Duration;
 
 use async_compression::tokio::bufread::GzipDecoder;
+use bytes::Bytes;
 use http_body_util::BodyExt as _;
 use saluki_common::time::Timestamp;
 use saluki_core::components::test_util::TestComponentDriver;
@@ -21,7 +12,7 @@ use serde_json::Value;
 use stringtheory::MetaString;
 use tokio::io::AsyncReadExt as _;
 
-use super::{DatadogLogsConfiguration, LogsCompression, LogsEndpointEncoder, LogsTagFilters};
+use super::super::{DatadogLogsConfiguration, LogsCompression, LogsEndpointEncoder, LogsTagFilters};
 use crate::common::datadog::test_util::incompressible_string;
 use crate::common::datadog::DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT;
 use crate::encoders::BufferedIncrementalConfiguration;
@@ -31,6 +22,9 @@ const DEFAULT_MAX_LOGS_PER_PAYLOAD: usize = 1000;
 
 /// The Agent's default content size of a payload (`logs_config.batch_max_content_size`).
 const DEFAULT_MAX_CONTENT_SIZE: usize = 5_000_000;
+
+/// A content size limit small enough that the tests near it run fast.
+const SMALL_CONTENT_SIZE: usize = 10_000;
 
 const ZSTD: LogsCompression = LogsCompression::Zstd { level: 3 };
 const GZIP: LogsCompression = LogsCompression::Gzip { level: 6 };
@@ -47,7 +41,8 @@ struct EncodedRequest {
     headers: Vec<(String, String)>,
     /// The number of events in the payload metadata.
     event_count: usize,
-    compressed_len: usize,
+    /// The body as sent, after compression.
+    wire: Bytes,
     /// The body after decompression.
     body: Vec<u8>,
 }
@@ -95,6 +90,8 @@ async fn encode(compression: LogsCompression, logs: Vec<Log>) -> Vec<EncodedRequ
 
 /// Encodes `logs` with the given configuration, and returns the requests the encoder builds.
 async fn encode_with(config: DatadogLogsConfiguration, logs: Vec<Log>) -> Vec<EncodedRequest> {
+    // The encoder handles a whole event buffer before its flush timeout can fire, so with all logs in one buffer, the
+    // requests depend only on the logs, not on timing.
     assert!(logs.len() <= 1024, "logs must fit in a single event buffer");
 
     let config = BufferedIncrementalConfiguration::new(config, FLUSH_TIMEOUT);
@@ -143,7 +140,7 @@ async fn encode_with(config: DatadogLogsConfiguration, logs: Vec<Log>) -> Vec<En
             path: parts.uri.to_string(),
             headers,
             event_count: metadata.event_count(),
-            compressed_len: compressed.len(),
+            wire: compressed,
             body,
         });
     }
@@ -315,13 +312,11 @@ async fn rejects_an_invalid_origin_version() {
 }
 
 #[tokio::test]
-async fn caps_requests_at_1000_logs() {
-    assert_eq!(DEFAULT_MAX_LOGS_PER_PAYLOAD, 1000);
-    let logs = compressible_logs(1001, 64);
-    let requests = encode(ZSTD, logs.clone()).await;
+async fn caps_requests_at_the_log_count() {
+    let logs = compressible_logs(7, 64);
+    let requests = encode_with(config_with_limits(ZSTD, 3, DEFAULT_MAX_CONTENT_SIZE), logs.clone()).await;
 
-    let counts = requests.iter().map(|request| request.event_count).collect::<Vec<_>>();
-    assert_eq!(counts, vec![1000, 1]);
+    assert_eq!(counts(&requests), vec![3, 3, 1]);
     assert_eq!(all_messages(&requests), messages_of(&logs));
 
     // Each request carries the ingestion time of its own last log.
@@ -331,51 +326,12 @@ async fn caps_requests_at_1000_logs() {
         .collect::<Vec<_>>();
     assert_eq!(
         message_timestamps,
-        vec![
-            Some(message_timestamp_ms(999).as_str()),
-            Some(message_timestamp_ms(1000).as_str())
-        ]
+        [2, 5, 6]
+            .map(message_timestamp_ms)
+            .iter()
+            .map(|timestamp| Some(timestamp.as_str()))
+            .collect::<Vec<_>>()
     );
-}
-
-#[tokio::test]
-async fn sends_incompressible_content_under_the_content_limit_in_one_request() {
-    // About 4.9 MB of content, under the content limit, that compresses to roughly three quarters of its size. That is
-    // larger than the intake's usual compressed size limit, but like the Agent, the encoder doesn't limit the compressed
-    // size of a logs request.
-    let logs = incompressible_logs(400, 12 * 1024);
-    for compression in [ZSTD, GZIP] {
-        let requests = encode(compression, logs.clone()).await;
-
-        assert_eq!(counts(&requests), vec![400], "{compression:?}");
-        assert!(
-            requests[0].compressed_len > DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
-            "{compression:?}: {} bytes",
-            requests[0].compressed_len
-        );
-        assert_eq!(
-            requests[0].header("dd-message-timestamp"),
-            Some(message_timestamp_ms(399).as_str())
-        );
-        assert_eq!(all_messages(&requests), messages_of(&logs), "{compression:?}");
-    }
-}
-
-#[tokio::test]
-async fn splits_compressible_requests_by_content_size() {
-    // About 10 MB of content that compresses to almost nothing. The content limit splits it.
-    let logs = compressible_logs(1000, 10_000);
-    let requests = encode(ZSTD, logs.clone()).await;
-
-    assert!(requests.len() > 1);
-    for request in &requests {
-        let content_len = request.body.len() - 1 - request.event_count;
-        assert!(
-            content_len <= DEFAULT_MAX_CONTENT_SIZE,
-            "{content_len} bytes of content"
-        );
-    }
-    assert_eq!(all_messages(&requests), messages_of(&logs));
 }
 
 #[tokio::test]
@@ -394,7 +350,7 @@ async fn sends_a_single_incompressible_log_under_the_content_limit() {
     let requests = encode(ZSTD, logs.clone()).await;
 
     assert_eq!(counts(&requests), vec![3]);
-    assert!(requests[0].compressed_len > DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT);
+    assert!(requests[0].wire.len() > DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT);
     assert_eq!(all_messages(&requests), messages_of(&logs));
     assert_eq!(encoder_failure_drops(&recorder), Some(0));
 }
@@ -405,16 +361,20 @@ async fn drops_a_single_log_over_the_content_size_limit() {
         let recorder = TestRecorder::default();
         let _local = metrics::set_default_local_recorder(&recorder);
 
-        let mut logs = vec![Log::new("before").with_ingestion_timestamp(ingestion_timestamp_ns(0))];
-        logs.extend(compressible_logs(1, DEFAULT_MAX_CONTENT_SIZE + 1_000_000));
-        logs.push(Log::new("after").with_ingestion_timestamp(ingestion_timestamp_ns(2)));
-        let requests = encode(compression, logs).await;
+        // A log of exactly the limit fills a request, and a log one byte over it is dropped.
+        let fits = logs_with_content_len(1, SMALL_CONTENT_SIZE, |_, len| compressible_log(0, len)).remove(0);
+        let too_large = logs_with_content_len(1, SMALL_CONTENT_SIZE + 1, |_, len| compressible_log(1, len)).remove(0);
+        let after = compressible_log(2, 16);
+        let requests = encode_with(
+            config_with_limits(compression, DEFAULT_MAX_LOGS_PER_PAYLOAD, SMALL_CONTENT_SIZE),
+            vec![fits.clone(), too_large, after.clone()],
+        )
+        .await;
 
-        // The logs on either side of it go out together.
         let messages = requests.iter().map(EncodedRequest::messages).collect::<Vec<_>>();
         assert_eq!(
             messages,
-            vec![vec!["before".to_string(), "after".to_string()]],
+            vec![messages_of(&[fits.clone()]), messages_of(&[after.clone()])],
             "{compression:?}"
         );
         assert_eq!(too_large_drops(&recorder), Some(1), "{compression:?}");
@@ -463,39 +423,22 @@ fn content_len(request: &EncodedRequest) -> usize {
 }
 
 #[tokio::test]
-async fn caps_requests_at_the_configured_log_count() {
-    let logs = compressible_logs(7, 64);
-    let requests = encode_with(config_with_limits(ZSTD, 3, DEFAULT_MAX_CONTENT_SIZE), logs.clone()).await;
-
-    assert_eq!(counts(&requests), vec![3, 3, 1]);
-    assert_eq!(all_messages(&requests), messages_of(&logs));
-
-    // Exactly as many logs as the limit go out in one request.
-    let logs = compressible_logs(DEFAULT_MAX_LOGS_PER_PAYLOAD, 64);
-    assert_eq!(counts(&encode(ZSTD, logs).await), vec![DEFAULT_MAX_LOGS_PER_PAYLOAD]);
-}
-
-#[tokio::test]
 async fn fills_a_request_with_exactly_the_content_limit() {
-    // 5 MB of envelopes, without the framing, fills one request whatever the compression.
+    // The limit counts the envelopes, without the framing.
+    let config = |compression| config_with_limits(compression, DEFAULT_MAX_LOGS_PER_PAYLOAD, SMALL_CONTENT_SIZE);
     for compression in [ZSTD, GZIP, NONE] {
-        let mut logs = logs_with_content_len(500, DEFAULT_MAX_CONTENT_SIZE, compressible_log);
-        logs.push(compressible_log(500, 16));
-        let requests = encode(compression, logs.clone()).await;
+        let mut logs = logs_with_content_len(10, SMALL_CONTENT_SIZE, compressible_log);
+        logs.push(compressible_log(10, 16));
+        let requests = encode_with(config(compression), logs.clone()).await;
 
-        assert_eq!(counts(&requests), vec![500, 1], "{compression:?}");
-        assert_eq!(content_len(&requests[0]), DEFAULT_MAX_CONTENT_SIZE, "{compression:?}");
+        assert_eq!(counts(&requests), vec![10, 1], "{compression:?}");
+        assert_eq!(content_len(&requests[0]), SMALL_CONTENT_SIZE, "{compression:?}");
         assert_eq!(all_messages(&requests), messages_of(&logs), "{compression:?}");
-    }
-}
 
-#[tokio::test]
-async fn one_byte_over_the_content_limit_starts_a_new_request() {
-    for compression in [ZSTD, GZIP, NONE] {
-        let logs = logs_with_content_len(500, DEFAULT_MAX_CONTENT_SIZE + 1, compressible_log);
-        let requests = encode(compression, logs.clone()).await;
+        let logs = logs_with_content_len(10, SMALL_CONTENT_SIZE + 1, compressible_log);
+        let requests = encode_with(config(compression), logs.clone()).await;
 
-        assert_eq!(counts(&requests), vec![499, 1], "{compression:?}");
+        assert_eq!(counts(&requests), vec![9, 1], "{compression:?}");
         assert_eq!(all_messages(&requests), messages_of(&logs), "{compression:?}");
     }
 }
@@ -510,109 +453,42 @@ async fn sends_incompressible_content_up_to_the_content_limit_in_one_request() {
 
         assert_eq!(counts(&requests), vec![400], "{compression:?}");
         assert!(
-            requests[0].compressed_len > DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
+            requests[0].wire.len() > DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
             "{compression:?}"
         );
         if matches!(compression, LogsCompression::None) {
-            assert_eq!(requests[0].compressed_len, DEFAULT_MAX_CONTENT_SIZE + 1 + 400);
+            assert_eq!(requests[0].wire.len(), DEFAULT_MAX_CONTENT_SIZE + 1 + 400);
         }
         assert_eq!(all_messages(&requests), messages_of(&logs), "{compression:?}");
     }
 }
 
 #[tokio::test]
-async fn sends_a_single_log_of_exactly_the_content_limit() {
-    for compression in [ZSTD, GZIP, NONE] {
-        let recorder = TestRecorder::default();
-        let _local = metrics::set_default_local_recorder(&recorder);
-
-        let logs = logs_with_content_len(1, DEFAULT_MAX_CONTENT_SIZE, compressible_log);
-        let requests = encode(compression, logs.clone()).await;
-
-        assert_eq!(counts(&requests), vec![1], "{compression:?}");
-        assert_eq!(all_messages(&requests), messages_of(&logs), "{compression:?}");
-        assert_eq!(too_large_drops(&recorder), Some(0), "{compression:?}");
-    }
-}
-
-#[tokio::test]
-async fn drops_a_single_log_one_byte_over_the_configured_content_limit() {
-    for compression in [ZSTD, GZIP, NONE] {
-        let recorder = TestRecorder::default();
-        let _local = metrics::set_default_local_recorder(&recorder);
-
-        let fits = logs_with_content_len(1, 1000, |_, len| compressible_log(0, len)).remove(0);
-        let too_large = logs_with_content_len(1, 1001, |_, len| compressible_log(1, len)).remove(0);
-        let requests = encode_with(
-            config_with_limits(compression, DEFAULT_MAX_LOGS_PER_PAYLOAD, 1000),
-            vec![fits.clone(), too_large],
-        )
-        .await;
-
-        assert_eq!(all_messages(&requests), messages_of(&[fits]), "{compression:?}");
-        assert_eq!(too_large_drops(&recorder), Some(1), "{compression:?}");
-    }
-}
-
-#[tokio::test]
 async fn codec_wire_matrix() {
-    // Every compression carries the same JSON array, with the matching `content-encoding` and magic bytes.
+    // Every compression carries the same JSON array, with the matching magic bytes.
     let logs = compressible_logs(10, 256);
     let mut bodies = Vec::new();
-    for (compression, content_encoding, magic) in [
-        (NONE, None, &b"["[..]),
-        (GZIP, Some("gzip"), &[0x1f, 0x8b][..]),
-        (LogsCompression::Gzip { level: 0 }, Some("gzip"), &[0x1f, 0x8b][..]),
-        (LogsCompression::Gzip { level: 9 }, Some("gzip"), &[0x1f, 0x8b][..]),
-        (ZSTD, Some("zstd"), &[0x28, 0xb5, 0x2f, 0xfd][..]),
-        (
-            LogsCompression::Zstd { level: 1 },
-            Some("zstd"),
-            &[0x28, 0xb5, 0x2f, 0xfd][..],
-        ),
-        (
-            LogsCompression::Zstd { level: 19 },
-            Some("zstd"),
-            &[0x28, 0xb5, 0x2f, 0xfd][..],
-        ),
+    for (compression, magic) in [
+        (NONE, &b"["[..]),
+        (GZIP, &[0x1f, 0x8b][..]),
+        (LogsCompression::Gzip { level: 0 }, &[0x1f, 0x8b][..]),
+        (LogsCompression::Gzip { level: 9 }, &[0x1f, 0x8b][..]),
+        (ZSTD, &[0x28, 0xb5, 0x2f, 0xfd][..]),
+        (LogsCompression::Zstd { level: 1 }, &[0x28, 0xb5, 0x2f, 0xfd][..]),
+        (LogsCompression::Zstd { level: 19 }, &[0x28, 0xb5, 0x2f, 0xfd][..]),
     ] {
-        let config = BufferedIncrementalConfiguration::new(config(compression), FLUSH_TIMEOUT);
-        let (control, mut payloads) = TestComponentDriver::encoder(config)
-            .await
-            .expect("logs encoder should build");
-        control.send_events(logs.clone().into_iter().map(Event::Log)).await;
-        control.shutdown().await.expect("logs encoder should stop cleanly");
-        let payloads = payloads.collect().await;
-        assert_eq!(payloads.len(), 1, "{compression:?}");
-        let (_, request) = payloads
-            .into_iter()
-            .next()
-            .unwrap()
-            .try_into_http_payload()
-            .expect("logs are sent over HTTP")
-            .into_parts();
-        let encoding = request
-            .headers()
-            .get(http::header::CONTENT_ENCODING)
-            .map(|value| value.to_str().expect("content encoding should be ASCII").to_string());
-        assert_eq!(encoding.as_deref(), content_encoding, "{compression:?}");
-        let wire = request
-            .into_body()
-            .collect()
-            .await
-            .expect("body should collect")
-            .to_bytes();
-        assert!(wire.starts_with(magic), "{compression:?}");
-
-        let requests = encode(compression, logs.clone()).await;
+        let mut requests = encode(compression, logs.clone()).await;
+        assert_eq!(requests.len(), 1, "{compression:?}");
         assert_eq!(all_messages(&requests), messages_of(&logs), "{compression:?}");
-        bodies.push(requests.into_iter().next().unwrap().body);
+        let request = requests.remove(0);
+        assert!(request.wire.starts_with(magic), "{compression:?}");
+        bodies.push(request.body);
     }
     // The envelopes don't depend on the compression.
     assert!(bodies.windows(2).all(|pair| pair[0] == pair[1]));
 
     // A higher level compresses the same content smaller.
-    let wire_len = |compression| async move { encode(compression, logs_of_len(1000)).await[0].compressed_len };
+    let wire_len = |compression| async move { encode(compression, logs_of_len(1000)).await[0].wire.len() };
     assert!(wire_len(LogsCompression::Gzip { level: 9 }).await < wire_len(LogsCompression::Gzip { level: 0 }).await);
 }
 

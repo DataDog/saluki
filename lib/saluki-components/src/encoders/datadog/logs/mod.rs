@@ -503,10 +503,9 @@ impl EndpointEncoder for LogsEndpointEncoder {
 }
 
 #[cfg(test)]
-mod characterization;
-
-#[cfg(test)]
 mod tests {
+    mod requests;
+
     use std::collections::HashMap;
 
     use saluki_common::time::Timestamp;
