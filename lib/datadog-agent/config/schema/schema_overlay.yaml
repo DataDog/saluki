@@ -2084,14 +2084,22 @@ inventory:
     issue: "#1363"
 
   forwarder_num_workers:
-    support: partial
+    support: full
     pipelines: [cross_cutting]
     description: "Concurrent forwarder workers"
     documentation: |
-      ADP uses `forwarder_max_concurrent_requests` to control endpoint concurrency.
-      `forwarder_num_workers` is still read for HTTP connection pool sizing but no
-      longer controls the maximum number of concurrent requests per endpoint.
-    warn: true
+      ADP creates no forwarder workers. As in the Agent, the request concurrency of
+      each endpoint is `forwarder_max_concurrent_requests` multiplied by
+      `forwarder_num_workers`.
+
+      The HTTP connection pool differs. The Agent opens at most
+      `forwarder_num_workers` connections to each intake host. ADP doesn't limit the
+      number of connections, and keeps up to `forwarder_num_workers` idle connections
+      open to each intake host.
+
+      To size the idle connection pool without changing request concurrency, set
+      `data_plane.forwarder.max_idle_connections_per_host`. When it's set, it takes
+      precedence over `forwarder_num_workers` for the pool.
     issue: "#1363"
 
   forwarder_outdated_file_in_days:

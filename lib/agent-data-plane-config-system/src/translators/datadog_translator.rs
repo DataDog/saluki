@@ -3109,7 +3109,7 @@ mod tests {
             "dogstatsd_tcp_port": 8126,
         }))
         .expect("saluki-only source deserializes");
-        saluki_only.seed(&mut config);
+        saluki_only.seed(&mut config, &SourceTree::empty());
         assert!(errors.is_none());
 
         // Driven scalar conversion: i64 -> u16.
