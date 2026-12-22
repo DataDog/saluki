@@ -68,6 +68,14 @@ mod tests {
             .filter(|step| step["count"] == 0 && step["select"]["sender"] == "adp")
             .collect();
         assert_eq!(strict.len(), 1, "the idle case has one strict absence of ADP");
+        // Another field in the selector narrows it, and the strict rule then checks fewer names.
+        let keys = |value: &serde_json::Value| {
+            let mut keys: Vec<String> = value.as_object().unwrap().keys().cloned().collect();
+            keys.sort();
+            keys
+        };
+        assert_eq!(keys(&strict[0]["select"]), ["not", "sender"]);
+        assert_eq!(keys(&strict[0]["select"]["not"]), ["name_prefix"]);
         let written: Vec<&str> = strict[0]["select"]["not"]["name_prefix"]
             .as_array()
             .unwrap()

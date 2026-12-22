@@ -1,7 +1,7 @@
 description: >-
   Run ADP with the DogStatsD, OTLP and APM receivers on and send it nothing. Check that every metric that ADP sends of
-  its own has a name under an approved prefix, such as `datadog.agent.`. Check also that the Core Agent forwards no
-  name of ADP outside `datadog.agent.data_plane.`.
+  its own has a name under an approved prefix, such as `datadog.agent.`. Check also that no name of ADP outside
+  `datadog.agent.data_plane.` reaches the intake from the Core Agent.
 timeout: 6m
 subject_os: [linux]
 
@@ -32,8 +32,8 @@ procedure:
   - parallel:
       - {step: process_stable_for, on: adp, process: adp, duration: 60s}
       - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 60s}
-  # Both senders delivered metrics to the intake. These steps pass on a build with any liveness name, and they show
-  # that the absences below are not empty by accident.
+  # Both senders delivered metrics to the intake. These steps pass on a build with any liveness name. The first one
+  # shows that the strict absence below is not empty by accident.
   - parallel:
       - {step: intake_from, on: intake, telemetry: metrics, select: {sender: adp}, timeout: 2m}
       - {step: intake_from, on: intake, telemetry: metrics, select: {sender: agent}, timeout: 2m}
@@ -49,12 +49,13 @@ procedure:
         count: 0
         settle: 30s
         timeout: 1m
-      # The names of ADP that the Core Agent forwards. `\.adp\.` catches the old `datadog.agent.adp.*` names. A bare
-      # `adp` matches unrelated names, such as `loadpercent`.
+      # A tripwire for names of ADP that the Core Agent sends to the intake. Today the Core Agent sends the telemetry
+      # of ADP to the Agent telemetry intake, not to this one, so the step reads no name of ADP. `\.adp[._]` catches
+      # names such as the old `datadog.agent.adp.*`. A bare `adp` matches unrelated names, such as `loadpercent`.
       - step: intake_from
         on: intake
         telemetry: metrics
-        select: {sender: agent, name_regex: 'data_plane|\.adp\.', not: {name_prefix: "datadog.agent.data_plane."}}
+        select: {sender: agent, name_regex: 'data.?plane|\.adp[._]', not: {name_prefix: "datadog.agent.data_plane."}}
         count: 0
         settle: 30s
         timeout: 1m
