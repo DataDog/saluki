@@ -38,14 +38,18 @@ procedure:
       - {step: intake_from, on: intake, telemetry: metrics, select: {sender: adp}, timeout: 2m}
       - {step: intake_from, on: intake, telemetry: metrics, select: {sender: agent}, timeout: 2m}
   - parallel:
-      # Strict rule: ADP sends no load in this case, so every name that it sends is its own, and must start with an
-      # approved prefix. When idle, ADP sends `datadog.agent.data_plane.running` and six `datadog.trace_agent.*` names
-      # of its APM pipeline. The list is the same as `APPROVED_PREFIXES` in
-      # `bin/correctness/panoramic/src/steps/intake/approved.rs`, and a unit test checks it.
+      # Strict rule: ADP sends no load in this case, so every name that it sends is its own, and must be approved. When
+      # idle, ADP sends `datadog.agent.data_plane.running` and six `datadog.trace_agent.*` names of its APM pipeline.
+      # The lists are the same as `APPROVED_PREFIXES` and `APPROVED_NAMES` in
+      # `bin/correctness/panoramic/src/steps/intake/approved.rs`, and a unit test checks them.
       - step: intake_from
         on: intake
         telemetry: metrics
-        select: {sender: adp, not: {name_prefix: ["datadog.agent.", "datadog.trace_agent."]}}
+        select:
+          sender: adp
+          not:
+            - {name_prefix: ["datadog.agent.", "datadog.trace_agent."]}
+            - {name: ["datadog.otel.gateway.configured"]}
         count: 0
         settle: 30s
         timeout: 1m

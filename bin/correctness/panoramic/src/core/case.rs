@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use super::audit::NameAudit;
 use super::participant::{ConnectionTarget, Enclosure, Os};
 use super::registry::Registry;
 use super::spec::{
@@ -132,6 +133,67 @@ struct CaseFile {
     subject_os: Vec<Os>,
     participants: BTreeMap<String, ParticipantEntry>,
     procedure: Vec<Value>,
+    #[serde(default)]
+    telemetry_name_audit: TelemetryNameAudit,
+}
+
+/// How a case changes the automatic audit of the names of ADP's own telemetry, which planning appends to the procedure.
+/// The registered [`NameAudit`] says what it checks.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TelemetryNameAudit {
+    /// Whether the audit runs. A case that turns it off gives a `reason`.
+    #[serde(default = "audit_enabled")]
+    pub(crate) enabled: bool,
+    #[serde(default, deserialize_with = "strict_optional_string")]
+    pub(crate) reason: Option<String>,
+    /// Names that ADP may send in this case, because the fixture sends them.
+    #[serde(default)]
+    pub(crate) allow: Vec<String>,
+}
+
+impl Default for TelemetryNameAudit {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            reason: None,
+            allow: Vec::new(),
+        }
+    }
+}
+
+fn audit_enabled() -> bool {
+    true
+}
+
+impl TelemetryNameAudit {
+    /// The problems of the settings, as `telemetry_name_audit` names them. `audit` checks the allowed names.
+    fn problems(&self, audit: Option<&dyn NameAudit>) -> Vec<String> {
+        let mut problems = Vec::new();
+        let reason = self
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|reason| !reason.is_empty());
+        match (self.enabled, reason) {
+            (false, None) => problems.push(
+                "telemetry_name_audit: 'enabled: false' needs a 'reason' that says why the case cannot run the audit"
+                    .to_string(),
+            ),
+            (true, Some(_)) => problems
+                .push("telemetry_name_audit: 'reason' says why the audit is off, and the audit is on".to_string()),
+            _ => {}
+        }
+        if !self.enabled && !self.allow.is_empty() {
+            problems.push("telemetry_name_audit: 'allow' is not an option when the audit is off".to_string());
+        }
+        for name in &self.allow {
+            if let Some(Err(message)) = audit.map(|audit| audit.check_allowed(name)) {
+                problems.push(format!("telemetry_name_audit: the allowed name '{}' {}", name, message));
+            }
+        }
+        problems
+    }
 }
 
 /// A participant as the case wrote it.
@@ -265,6 +327,7 @@ pub(crate) struct LoadedCase {
     pub(crate) participants: BTreeMap<String, LoadedParticipant>,
     pub(crate) procedure: Vec<ProcedureNode<StepEntry>>,
     pub(crate) sources: CaseSources,
+    pub(crate) telemetry_name_audit: TelemetryNameAudit,
 }
 
 /// The files and directories a case supplies, read once at load and keyed by their source as written. A file a
@@ -639,6 +702,10 @@ pub(crate) fn load(dir: &Path, registry: &Registry) -> Result<LoadedCase, Vec<Ca
         }
     }
 
+    for message in case.telemetry_name_audit.problems(registry.name_audit()) {
+        errors.push(error(None, message));
+    }
+
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -654,6 +721,7 @@ pub(crate) fn load(dir: &Path, registry: &Registry) -> Result<LoadedCase, Vec<Ca
         participants,
         procedure,
         sources,
+        telemetry_name_audit: case.telemetry_name_audit,
     })
 }
 

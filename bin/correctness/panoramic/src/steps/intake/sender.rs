@@ -624,6 +624,7 @@ impl Target {
             (Selection::Metrics(selector), _) => {
                 let requests: Vec<IntakeRequest<Vec<Metric>>> = decode(body)?;
                 let mut counted = Vec::with_capacity(requests.len());
+                let mut from_sender = 0;
                 for request in &requests {
                     if self.points.is_none() {
                         if let Some(non_finite) = first_non_finite(request.items()) {
@@ -631,6 +632,9 @@ impl Target {
                         }
                     }
                     let sender = request.header(USER_AGENT).and_then(Sender::of);
+                    if sender.is_some() && sender == selector.sender() {
+                        from_sender += 1;
+                    }
                     let metrics: Vec<&Metric> = if selector.selects_request(sender) {
                         request
                             .items()
@@ -666,7 +670,9 @@ impl Target {
                         names,
                     });
                 }
-                Tally::of(bounds, counted)
+                let mut tally = Tally::of(bounds, counted);
+                tally.1 = from_sender;
+                tally
             }
             (Selection::Service(_), Telemetry::Spans | Telemetry::Metrics) => {
                 let requests: Vec<IntakeRequest<Vec<Span>>> = decode(body)?;
@@ -789,9 +795,10 @@ impl Selected {
     }
 }
 
-/// The requests that carried selected items, in the order the intake received them.
+/// The requests that carried selected items, in the order the intake received them, and the number of requests that the
+/// step read from the sender that its selector names, whether they carried selected items or not.
 #[derive(Debug)]
-struct Tally(Vec<Selected>);
+struct Tally(Vec<Selected>, usize);
 
 impl Tally {
     /// Keeps the requests that carried items. It finds the bound of `bounds` that the API key of each request falls
@@ -817,6 +824,7 @@ impl Tally {
                     names: request.names,
                 })
                 .collect(),
+            0,
         )
     }
 
@@ -1363,7 +1371,21 @@ impl IntakeFrom {
                     settle
                 )
             }
-            Expect::Nothing => format!("No selected item reached '{}' within the settle of {}.", on, settle),
+            Expect::Nothing => {
+                let mut message = format!("No selected item reached '{}' within the settle of {}.", on, settle);
+                // An absence that a request of the sender never tested is empty, so the message shows how many there
+                // were.
+                if let Some(sender) = self.target.selection.sender() {
+                    let _ = write!(
+                        message,
+                        " The step read {} {} request(s) from {}.",
+                        tally.1,
+                        self.target.telemetry.name(),
+                        sender.name()
+                    );
+                }
+                message
+            }
         }
     }
 
@@ -3541,6 +3563,8 @@ procedure:
         let outcome = watch(&strict_step(), vec![answer]).await;
         assert_status(&outcome, StepStatus::Passed);
         assert_eq!(outcome.elapsed, Duration::from_secs(2));
+        // The report shows how many requests of the sender the absence read, so an empty pass is visible.
+        assert_mentions(&outcome, &["The step read 1 metrics request(s) from adp."]);
     }
 
     #[tokio::test(start_paused = true)]

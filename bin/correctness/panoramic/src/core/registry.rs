@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use super::audit::NameAudit;
 use super::participant::ParticipantType;
 use super::step::StepFactory;
 
@@ -10,6 +11,7 @@ use super::step::StepFactory;
 pub(crate) struct Registry {
     participant_types: BTreeMap<&'static str, Box<dyn ParticipantType>>,
     steps: BTreeMap<&'static str, Box<dyn StepFactory>>,
+    name_audit: Option<Box<dyn NameAudit>>,
 }
 
 impl Registry {
@@ -33,6 +35,20 @@ impl Registry {
         let name = step.name();
         let previous = self.steps.insert(name, step);
         assert!(previous.is_none(), "step '{}' is registered twice", name);
+    }
+
+    /// Registers the audit that the plan of each case appends to its procedure.
+    ///
+    /// # Panics
+    ///
+    /// Panics if an audit is already registered.
+    pub(crate) fn set_name_audit(&mut self, audit: Box<dyn NameAudit>) {
+        let previous = self.name_audit.replace(audit);
+        assert!(previous.is_none(), "the name audit is registered twice");
+    }
+
+    pub(crate) fn name_audit(&self) -> Option<&dyn NameAudit> {
+        self.name_audit.as_deref()
     }
 
     pub(crate) fn participant_type(&self, name: &str) -> Option<&dyn ParticipantType> {

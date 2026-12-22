@@ -699,7 +699,36 @@ An absence watches the selected series only. Other series, such as the liveness 
 
 The name prefixes under which ADP may send its own telemetry are in
 `bin/correctness/panoramic/src/steps/intake/approved.rs`. ADP publishes its own telemetry under `datadog.agent.`. Each
-other entry needs a comment that gives the reason that ADP does not send the name under `datadog.agent.`.
+other entry needs a comment that gives the reason that ADP does not send the name under `datadog.agent.`. For a single
+name, add it to `APPROVED_NAMES` in the same module, so that other names under its prefix still fail.
+
+### The telemetry name audit
+
+Panoramic audits the names of the metrics that ADP sends of its own in every case. When it plans a case, it appends an
+`intake_from` absence at each `datadog-intake` that an `agent-adp` connects to as `intake`. The absence selects the
+names from ADP that start with `datadog.` and are not approved, and expects none. It does not
+select the names that ADP forwards from other senders and never makes itself, such as the DogStatsD client telemetry
+`datadog.dogstatsd.client.*` and the process-agent's `datadog.process.*`. That list is `FORWARDED_PREFIXES` in the same module. It runs in its own
+procedure entry after the last one, so it sees everything that the case made ADP send. It shows in `panoramic plan`, in
+`result.json` and in the terminal like any other step. The plan marks it with `audit: true`.
+
+The audit has its own time budget after the case's `timeout`. A case whose procedure runs past its `timeout` still
+times out, and a case that uses its whole timeout does not fail on the audit. The audit watches for 30 seconds after its
+first read, so that a name that ADP makes in the last step has time to arrive. The audit does not run when the procedure did not pass, and its result is then `not_run`. It needs no earlier
+step that shows that ADP delivered metrics. Its report says how many metrics requests from ADP it read, so a pass with
+no request shows.
+
+A case changes the audit with the top-level key `telemetry_name_audit`. List in `allow` each name under `datadog.` that
+the fixture sends, so that ADP forwards it:
+
+```yaml
+telemetry_name_audit:
+  allow: [datadog.example.fixture]
+```
+
+Turn the audit off with `telemetry_name_audit: {enabled: false, reason: <text>}`. The plan rejects `enabled: false`
+without a `reason`. A case cannot remove an approved prefix. To find what ADP sends when it is idle, see the
+`adp-self-telemetry-names` case, which checks every name with the strict rule.
 
 ### Checking metrics with a value that is not a number
 

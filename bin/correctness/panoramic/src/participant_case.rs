@@ -26,6 +26,7 @@ use crate::core::backends::host::{locate, HostBackend};
 use crate::core::backends::pod::PodBackend;
 use crate::core::backends::Backends;
 use crate::core::case::{self, CaseError};
+use crate::core::deadline::Deadline;
 use crate::core::lifecycle::{self, CaseRun};
 use crate::core::participant::{Enclosure, Os};
 use crate::core::plan::{self, CasePlan, Launch};
@@ -249,6 +250,12 @@ impl Test for ParticipantCase {
         self.timeout
     }
 
+    /// The budget of the telemetry name audit, which runs after the procedure. The case asks for it when the audit
+    /// starts.
+    fn extension(&self) -> Duration {
+        self.plan.as_ref().map_or(Duration::ZERO, |plan| plan.audit_budget)
+    }
+
     fn runtime(&self) -> String {
         self.runtime.to_string()
     }
@@ -276,7 +283,14 @@ impl Test for ParticipantCase {
             ledger: &tctx.ledger,
             tasks: &tctx.tasks,
             cancel: &cancel,
+            // The setup and the case's own steps get the timeout. The audit gets its budget after the timeout, which
+            // the runner gives once the audit sets `extended`.
             deadline: tctx.deadline,
+            audit_deadline: Deadline {
+                at: tctx.deadline.at + plan.audit_budget,
+                budget: tctx.deadline.budget,
+            },
+            audit_started: &tctx.extended,
             log_dir: tctx.log_dir(),
             phases: &tctx.phases,
             record: &tctx.record,

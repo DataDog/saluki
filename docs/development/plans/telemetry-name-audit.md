@@ -187,7 +187,7 @@ ADP send.
 
   ```yaml
   telemetry_name_audit:
-    allow: [datadog.dogstatsd.client.metrics]  # names that the fixture sends under datadog.*
+    allow: [datadog.example.fixture]  # names that the fixture sends under datadog.*
   ```
 
   `telemetry_name_audit: {enabled: false, reason: <text>}` turns the audit off. Planning rejects `enabled: false`
@@ -205,7 +205,7 @@ ADP send.
 |---|---|---|
 | 1 | Add the metric selector to `intake_from`: `name` and `name_prefix` with lists, `name_regex`, `tags`, `sender`, and `not` with a list. Add the sender-scoped absence, its absence rule, and the list of names in its failure message. Add the module of approved prefixes, unit tests, and the selector's section in `panoramic.md`. | Done |
 | 2 | Add the idle case. Run it against a build from before [#3725](https://github.com/DataDog/saluki/pull/3725) (`41fdf5524e8^`) to show that it fails on `datadog.agent_data_plane.running`, and against `main` to show that it passes. Record the names that ADP sends when it is idle in this file. | Done |
-| 3 | Add the automatic audit to planning, with `telemetry_name_audit`. Run every case. Add `allow` entries, or fix ADP, for each case that fails. | To do |
+| 3 | Add the automatic audit to planning, with `telemetry_name_audit`. Run every case. Add `allow` entries, or fix ADP, for each case that fails. | Done |
 | 4 | Optional: let `intake_has_metric` take the selector in place of `name`. | To do |
 | 5 | Move the lasting guidance into `panoramic.md` and `testing.md`, link the audit from the comment on `is_internal_telemetry_name`, and delete this file. | To do |
 
@@ -240,8 +240,12 @@ commit, and pass the image to panoramic with `--set`.
 - **Which names does ADP send directly today?** The liveness gauge, the OTLP usage beacons (`datadog.agent.otlp.*`),
   and maybe the `datadog.trace_agent.*` names of the APM source. If ADP sends `datadog.trace_agent.*` directly, it
   needs an entry in the approved list. Pull requests 2 and 3 answer this.
-- **How many existing cases fail the namespace rule?** Cases that forward DogStatsD client telemetry
-  (`datadog.dogstatsd.client.*`) may send `datadog.*` names from the fixture. Pull request 3 finds them.
+- **How many existing cases fail the namespace rule?** Answered by pull request 3. Seven OTLP cases failed on
+  `datadog.otel.gateway.configured`, which ADP sends under the Agent's name, so that one name is approved in
+  `APPROVED_NAMES`. About forty DogStatsD and APM cases failed on `datadog.dogstatsd.client.*`, which ADP forwards from
+  the DogStatsD clients of the Agent's other processes. On Windows, one case failed on
+  `datadog.process.agent`, which the process-agent sends through DogStatsD. The audit skips both groups of names through
+  `FORWARDED_PREFIXES`, so a case cannot allow them.
 - **Can the Metrics team give us a machine-readable copy of the standard metric allowlist?** With one, a test could
   check that each approved prefix is on the billing allowlist. This is the long-term action item of the postmortem,
   and is not part of this plan.
