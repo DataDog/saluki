@@ -47,15 +47,37 @@ participants:
   intake-agent: {type: datadog-intake}
   load:
     type: millstone
+    with: {start: on_release}
     files:
       millstone.yaml: {from: ../dsd-origin-detection-matrix/millstone.yaml, template: true}
     connect: {comparison_target: adp.dogstatsd_uds, baseline_target: agent.dogstatsd_uds}
   probe:
     type: millstone
+    with: {start: on_release}
     files:
       millstone.yaml: {from: millstone-probe.yaml, template: true}
     connect: {comparison_target: adp.dogstatsd_udp, baseline_target: agent.dogstatsd_udp}
 procedure:
+  # Each side tags a payload with what it knows of the sender when the payload arrives. The Agent learns of a container
+  # from the kubelet after its pod starts. ADP learns of it from the Agent. The senders send once both sides know the
+  # containers of the load and the probe.
+  # The probe sends over UDP. ADP uses External Data to identify its container. The case waits for that entry.
+  - parallel:
+      - step: workload_has
+        on: adp
+        entities:
+          - {id: "container_id://{{ load.container_id }}", tags: [kube_container_name:load]}
+          - {id: "container_id://{{ probe.container_id }}", tags: [kube_container_name:probe]}
+        external_data:
+          - {pod_uid: "{{ probe.pod_uid }}", container_name: probe, container_id: "{{ probe.container_id }}"}
+        timeout: 3m
+      - step: workload_has
+        on: agent
+        entities:
+          - {id: "container_id://{{ load.container_id }}", tags: [kube_container_name:load]}
+          - {id: "container_id://{{ probe.container_id }}", tags: [kube_container_name:probe]}
+        timeout: 3m
+  - {step: release, on: [load, probe], timeout: 30s}
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   - {step: log_contains, on: probe, process: comparison, pattern: Millstone finished sending, timeout: 2m}
