@@ -14,6 +14,7 @@ use std::time::Duration;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use super::audit::NameAudit;
 use super::participant::{ConnectionTarget, Enclosure, Os};
 use super::registry::Registry;
 use super::spec::{
@@ -22,7 +23,6 @@ use super::spec::{
 };
 use super::step::{ProcedureNode, StepEntry};
 use super::template::Template;
-use crate::steps::intake::approved::{APPROVED_NAMES, APPROVED_PREFIXES, FORWARDED_PREFIXES, RETIRED_PREFIXES};
 
 /// The file in a case directory that defines the case.
 pub(crate) const CASE_FILE: &str = "config.yaml";
@@ -137,9 +137,8 @@ struct CaseFile {
     telemetry_name_audit: TelemetryNameAudit,
 }
 
-/// How a case changes the automatic audit of the names of ADP's own telemetry. Panoramic appends the audit to the
-/// procedure when it plans the case: an `intake_from` absence at each `datadog-intake` that an `agent-adp` connects to
-/// as `intake`. See `steps::intake::approved`.
+/// How a case changes the automatic audit of the names of ADP's own telemetry, which planning appends to the procedure.
+/// The registered [`NameAudit`] says what it checks.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TelemetryNameAudit {
@@ -148,7 +147,7 @@ pub(crate) struct TelemetryNameAudit {
     pub(crate) enabled: bool,
     #[serde(default, deserialize_with = "strict_optional_string")]
     pub(crate) reason: Option<String>,
-    /// Names under `datadog.` that ADP may send in this case, because the fixture sends them.
+    /// Names that ADP may send in this case, because the fixture sends them.
     #[serde(default)]
     pub(crate) allow: Vec<String>,
 }
@@ -168,8 +167,8 @@ fn audit_enabled() -> bool {
 }
 
 impl TelemetryNameAudit {
-    /// The problems of the settings, as `telemetry_name_audit` names them.
-    fn problems(&self) -> Vec<String> {
+    /// The problems of the settings, as `telemetry_name_audit` names them. `audit` checks the allowed names.
+    fn problems(&self, audit: Option<&dyn NameAudit>) -> Vec<String> {
         let mut problems = Vec::new();
         let reason = self
             .reason
@@ -189,34 +188,8 @@ impl TelemetryNameAudit {
             problems.push("telemetry_name_audit: 'allow' is not an option when the audit is off".to_string());
         }
         for name in &self.allow {
-            if let Some(prefix) = RETIRED_PREFIXES.iter().find(|prefix| name.starts_with(*prefix)) {
-                problems.push(format!(
-                    "telemetry_name_audit: the allowed name '{}' starts with the retired prefix '{}', which ADP must \
-                     never use again",
-                    name, prefix
-                ));
-            } else if !name.starts_with("datadog.") {
-                problems.push(format!(
-                    "telemetry_name_audit: the allowed name '{}' does not start with 'datadog.', so the audit does not \
-                     select it anyway",
-                    name
-                ));
-            } else if APPROVED_NAMES.contains(&name.as_str()) {
-                problems.push(format!(
-                    "telemetry_name_audit: the allowed name '{}' is an approved name, which the audit does not select \
-                     anyway",
-                    name
-                ));
-            } else if let Some(prefix) = APPROVED_PREFIXES
-                .iter()
-                .chain(FORWARDED_PREFIXES)
-                .find(|prefix| name.starts_with(*prefix))
-            {
-                problems.push(format!(
-                    "telemetry_name_audit: the allowed name '{}' starts with '{}', which the audit does not select \
-                     anyway",
-                    name, prefix
-                ));
+            if let Some(Err(message)) = audit.map(|audit| audit.check_allowed(name)) {
+                problems.push(format!("telemetry_name_audit: the allowed name '{}' {}", name, message));
             }
         }
         problems
@@ -729,7 +702,7 @@ pub(crate) fn load(dir: &Path, registry: &Registry) -> Result<LoadedCase, Vec<Ca
         }
     }
 
-    for message in case.telemetry_name_audit.problems() {
+    for message in case.telemetry_name_audit.problems(registry.name_audit()) {
         errors.push(error(None, message));
     }
 

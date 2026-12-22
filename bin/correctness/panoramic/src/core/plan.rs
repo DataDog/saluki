@@ -339,52 +339,44 @@ pub(crate) fn plan(
     })
 }
 
-/// The participant type of ADP, whose own telemetry the audit checks.
-const ADP_TYPE: &str = "agent-adp";
-
-/// The participant type of the intakes that the audit reads.
-const INTAKE_TYPE: &str = "datadog-intake";
-
-/// The connection over which ADP sends its telemetry to an intake.
-const INTAKE_CONNECTION: &str = "intake";
-
-/// Plans the audit of the names of ADP's own telemetry: an `intake_from` absence at each `datadog-intake` that an
-/// `agent-adp` connects to as `intake`, in one entry after the procedure. Returns `None` if no ADP connects to an intake.
+/// Plans the registered name audit: one step for each target that it reads, in one entry after the procedure. Returns
+/// `None` if no participant that the audit checks connects to such a target.
 ///
-/// The audit does not need an earlier delivery from ADP, unlike an absence that a case writes. Not every case has a
-/// step that shows that ADP delivered metrics, so the report of the audit says how many requests of ADP it read.
+/// The audit does not need an earlier delivery, unlike an absence that a case writes. Not every case has a step that
+/// shows that the participant delivered telemetry, so the report of the audit says how many requests it read.
 fn plan_audit(
     case: &LoadedCase, registry: &Registry, participants: &BTreeMap<String, PlannedParticipant>,
     unwired: &mut UnwiredUses, problems: &mut Problems<'_>,
 ) -> Option<ProcedureNode<PlannedStep>> {
+    let audit = registry.name_audit()?;
     let is = |name: &str, participant_type: &str| {
         participants
             .get(name)
             .is_some_and(|participant| participant.participant_type.as_deref() == Some(participant_type))
     };
-    let intakes: BTreeSet<&str> = participants
+    let targets: BTreeSet<&str> = participants
         .values()
-        .filter(|participant| participant.participant_type.as_deref() == Some(ADP_TYPE))
-        .filter_map(|participant| participant.connections.get(INTAKE_CONNECTION))
+        .filter(|participant| participant.participant_type.as_deref() == Some(audit.participant_type()))
+        .filter_map(|participant| participant.connections.get(audit.connection()))
         .map(|connection| connection.target.participant.as_str())
-        .filter(|target| is(target, INTAKE_TYPE))
+        .filter(|target| is(target, audit.target_type()))
         .collect();
-    let factory = registry.step("intake_from")?;
+    let factory = registry.step(audit.step())?;
     let dir = case.info.file.parent().unwrap_or(std::path::Path::new("."));
     let mut steps = Vec::new();
-    for on in intakes {
+    for on in targets {
         let at = format!("telemetry name audit of '{}'", on);
-        let fields = crate::steps::intake::approved::audit_fields(on, &case.telemetry_name_audit.allow, dir);
+        let fields = audit.fields(on, &case.telemetry_name_audit.allow, dir);
         let step = match factory.build(&fields) {
             Ok(step) => step,
             Err(message) => {
-                problems.push(Some(at), format!("intake_from: {}", message));
+                problems.push(Some(at), format!("{}: {}", audit.step(), message));
                 continue;
             }
         };
         let mut reach = BTreeMap::new();
         for message in check_needs(step.as_ref(), &at, participants, unwired, &mut reach) {
-            problems.push(Some(at.clone()), format!("intake_from: {}", message));
+            problems.push(Some(at.clone()), format!("{}: {}", audit.step(), message));
         }
         steps.push(PlannedStep {
             name: factory.name().to_string(),

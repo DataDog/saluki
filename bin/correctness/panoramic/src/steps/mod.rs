@@ -42,6 +42,7 @@ const EXEC_SLACK: Duration = Duration::from_secs(5);
 
 /// Registers every step.
 pub(crate) fn register(registry: &mut Registry) {
+    registry.set_name_audit(Box::new(intake::approved::TelemetryNameAudit));
     registry.add_step(Box::new(compare::CompareFactory));
     registry.add_step(Box::new(config_key_equals::ConfigKeyEqualsFactory));
     registry.add_step(Box::new(config_set::ConfigSetFactory));

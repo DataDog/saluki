@@ -8,6 +8,7 @@
 //!
 //! Core names neither participant types nor steps: the binary registers both in a [`registry::Registry`].
 
+pub(crate) mod audit;
 pub(crate) mod backends;
 pub(crate) mod case;
 pub(crate) mod courier;
