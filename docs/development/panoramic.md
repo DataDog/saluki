@@ -728,7 +728,7 @@ telemetry_name_audit:
 
 Turn the audit off with `telemetry_name_audit: {enabled: false, reason: <text>}`. The plan rejects `enabled: false`
 without a `reason`. A case cannot remove an approved prefix. To find what ADP sends when it is idle, see the
-`adp-self-telemetry-names` case, which checks every name with the strict rule.
+`adp-self-telemetry-names` case, which checks that every name from ADP starts with an approved prefix.
 
 ### Checking metrics with a value that is not a number
 
