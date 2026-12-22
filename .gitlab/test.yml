@@ -184,6 +184,7 @@ check-correctness-fixtures:
   stage: test
   script:
     - python3 -m unittest -v ci/tooling/test_panoramic_junit.py
+    - python3 -m unittest -v ci/tooling/test_generate_correctness_pipeline.py
     - make generate-correctness-fixtures
     - git diff --exit-code || (echo "Correctness case fixtures not up-to-date. Run 'make generate-correctness-fixtures' locally and commit."; exit 1)
 

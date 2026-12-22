@@ -346,7 +346,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("base", type=Path, help="the attempt's Panoramic log directory, as passed to `-l`")
     parser.add_argument("suite", choices=("integration", "correctness"))
-    parser.add_argument("--case", help="the case a correctness job runs, to name its harness result")
+    parser.add_argument("--case", help="the case or shard a correctness job runs, to name its harness result")
     parser.add_argument("--wait", type=float, default=0, help="seconds to wait for a running report to settle")
     args = parser.parse_args()
     try:
