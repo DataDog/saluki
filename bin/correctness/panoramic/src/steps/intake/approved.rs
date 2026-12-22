@@ -3,10 +3,11 @@
 //! ADP publishes its own telemetry under `datadog.agent.`. It sent its liveness gauge as
 //! `datadog.agent_data_plane.running` for a while, and must not use that prefix again. Each entry other than
 //! `datadog.agent.` needs a comment that gives the reason that ADP does not send the name under `datadog.agent.`.
+//! Approve one name in `APPROVED_NAMES` rather than a prefix, unless ADP sends a family of names under the prefix.
 //!
 //! Panoramic audits each case that runs ADP. When it plans the case, it appends an `intake_from` absence at each
 //! `datadog-intake` that an `agent-adp` connects to as `intake`. The absence selects the names that ADP sends under
-//! `datadog.` outside the approved prefixes, and expects none. A case that sends such a name in its fixture lists it in
+//! `datadog.` and that are not approved, and expects none. A case that sends such a name in its fixture lists it in
 //! `telemetry_name_audit.allow`.
 
 use std::collections::BTreeMap;
@@ -19,12 +20,16 @@ use crate::core::step::StepFields;
 /// The name prefixes under which ADP may send its own telemetry.
 pub(crate) const APPROVED_PREFIXES: &[&str] = &[
     "datadog.agent.",
-    // The OTLP source sends the usage beacon `datadog.otel.gateway.configured` under the name that the Agent's OTLP
-    // receiver uses, so that what reads the beacon of the Agent reads the beacon of ADP too.
-    "datadog.otel.gateway.",
     // ADP does the trace-agent's work when it runs the APM pipeline, and sends the trace-agent's own telemetry under
     // the trace-agent's names, so that what reads those names keeps working. See `docs/development/telemetry-matrix.md`.
     "datadog.trace_agent.",
+];
+
+/// The exact names that ADP may send outside the approved prefixes.
+pub(crate) const APPROVED_NAMES: &[&str] = &[
+    // The OTLP source sends this usage beacon under the name that the Agent's OTLP receiver uses, so that what reads
+    // the beacon of the Agent reads the beacon of ADP too.
+    "datadog.otel.gateway.configured",
 ];
 
 /// The name prefixes of telemetry that ADP forwards from other senders and never makes itself. The audit does not
@@ -44,10 +49,11 @@ const AUDIT_SETTLE: &str = "30s";
 const AUDIT_TIMEOUT: &str = "1m";
 
 /// The fields of the `intake_from` step that audits the names that ADP sends to the intake `on`. `allow` holds the
-/// names that the case allows on top of the approved prefixes. `dir` is the case directory.
+/// names that the case allows on top of the approved prefixes and names. `dir` is the case directory.
 pub(crate) fn audit_fields(on: &str, allow: &[String], dir: &Path) -> StepFields {
     let mut not = vec![
         json!({"name_prefix": APPROVED_PREFIXES}),
+        json!({"name": APPROVED_NAMES}),
         json!({"name_prefix": FORWARDED_PREFIXES}),
     ];
     if !allow.is_empty() {
@@ -103,14 +109,29 @@ mod tests {
         }
     }
 
-    /// The idle case writes the approved prefixes in its YAML, so that the case reads on its own.
+    #[test]
+    fn each_approved_name_is_sorted_and_no_prefix_covers_it() {
+        assert!(APPROVED_NAMES.is_sorted());
+        for name in APPROVED_NAMES {
+            assert!(name.starts_with("datadog.") && !name.ends_with('.'), "{}", name);
+            for prefix in APPROVED_PREFIXES
+                .iter()
+                .chain(FORWARDED_PREFIXES)
+                .chain(RETIRED_PREFIXES)
+            {
+                assert!(!name.starts_with(prefix), "'{}' covers '{}'", prefix, name);
+            }
+        }
+    }
+
+    /// The idle case writes the approved prefixes and names in its YAML, so that the case reads on its own.
     const IDLE_CASE: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../../test/integration/cases/adp-self-telemetry-names/config.yaml"
     );
 
     #[test]
-    fn the_idle_case_writes_the_approved_prefixes() {
+    fn the_idle_case_writes_the_approved_prefixes_and_names() {
         let text = std::fs::read_to_string(IDLE_CASE).unwrap();
         let case: serde_json::Value = serde_saphyr::from_str(&text).unwrap();
         let steps = case["procedure"]
@@ -132,16 +153,10 @@ mod tests {
             keys
         };
         assert_eq!(keys(&strict[0]["select"]), ["not", "sender"]);
-        assert_eq!(keys(&strict[0]["select"]["not"]), ["name_prefix"]);
-        let written: Vec<&str> = strict[0]["select"]["not"]["name_prefix"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|prefix| prefix.as_str().unwrap())
-            .collect();
         assert_eq!(
-            written, APPROVED_PREFIXES,
-            "update {} to match APPROVED_PREFIXES",
+            strict[0]["select"]["not"],
+            json!([{"name_prefix": APPROVED_PREFIXES}, {"name": APPROVED_NAMES}]),
+            "update {} to match APPROVED_PREFIXES and APPROVED_NAMES",
             IDLE_CASE
         );
     }
@@ -210,6 +225,7 @@ procedure:
             audit.fields.values["select"],
             json!({"sender": "adp", "name_prefix": "datadog.", "not": [
                 {"name_prefix": APPROVED_PREFIXES},
+                {"name": APPROVED_NAMES},
                 {"name_prefix": FORWARDED_PREFIXES},
             ]})
         );
@@ -232,6 +248,7 @@ procedure:
             audit.fields.values["select"]["not"],
             json!([
                 {"name_prefix": APPROVED_PREFIXES},
+                {"name": APPROVED_NAMES},
                 {"name_prefix": FORWARDED_PREFIXES},
                 {"name": ["datadog.example.fixture"]},
             ])
@@ -287,6 +304,10 @@ procedure:
             (
                 "telemetry_name_audit: {allow: [datadog.agent.running]}",
                 "starts with 'datadog.agent.', which the audit does not select",
+            ),
+            (
+                "telemetry_name_audit: {allow: [datadog.otel.gateway.configured]}",
+                "is an approved name, which the audit does not select",
             ),
             ("telemetry_name_audit: {allowed: []}", "unknown field `allowed`"),
         ] {
