@@ -61,43 +61,6 @@ COPY datadog-intake.exe millstone.exe C:\tools\
     Invoke-Native docker build --tag $ImageTag $ContextDir
 }
 
-# Runs `cargo build --profile release` with faster codegen settings for integration test binaries.
-# Restores the previous environment in `finally` so overrides never leak into non-release profiles
-# such as `optimized-release`, which inherits from `release`.
-function Invoke-FastReleaseCargoBuild {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string[]]$Packages
-    )
-
-    $Overrides = @{
-        CARGO_PROFILE_RELEASE_LTO           = "false"
-        CARGO_PROFILE_RELEASE_DEBUG         = "line-tables-only"
-        CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
-    }
-    $Previous = @{}
-    try {
-        foreach ($Key in $Overrides.Keys) {
-            $Item = Get-Item "env:$Key" -ErrorAction SilentlyContinue
-            $Previous[$Key] = if ($null -ne $Item) { $Item.Value } else { $null }
-            Set-Item "env:$Key" -Value $Overrides[$Key]
-        }
-        $CargoArgs = @("build", "--profile", "release")
-        foreach ($Package in $Packages) {
-            $CargoArgs += @("--package", $Package)
-        }
-        Invoke-Native -FilePath "cargo" -Arguments $CargoArgs
-    } finally {
-        foreach ($Key in $Previous.Keys) {
-            if ($null -eq $Previous[$Key]) {
-                Remove-Item "env:$Key" -ErrorAction SilentlyContinue
-            } else {
-                Set-Item "env:$Key" -Value $Previous[$Key]
-            }
-        }
-    }
-}
-
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Set-Location $RepoRoot
 
@@ -125,27 +88,14 @@ if (-not $env:APP_GIT_HASH) {
         try { (git rev-parse --short HEAD) } catch { "not-in-git" }
     }
 }
-# Build all five binaries in one Cargo invocation when `BUILD_PROFILE` is `release`.
-# Otherwise, build the four test harnesses with fast release overrides and build ADP separately
-# with `$env:BUILD_PROFILE` so tagged releases test the shipped binary.
+$FastReleaseArgs = @("--config", "ci/tooling/cargo-fast-release.toml")
+# ADP uses the fast release settings only with the `release` profile. Tagged releases use `optimized-release`, and must
+# test the binary that they ship.
+$AdpArgs = @()
+if ($env:BUILD_PROFILE -eq "release") { $AdpArgs = $FastReleaseArgs }
 $BuildTimer = [System.Diagnostics.Stopwatch]::StartNew()
-if ($env:BUILD_PROFILE -eq "release") {
-    Invoke-FastReleaseCargoBuild -Packages @(
-        "panoramic",
-        "panoramic-courier",
-        "agent-data-plane",
-        "datadog-intake",
-        "millstone"
-    )
-} else {
-    Invoke-FastReleaseCargoBuild -Packages @(
-        "panoramic",
-        "panoramic-courier",
-        "datadog-intake",
-        "millstone"
-    )
-    Invoke-Native cargo build --profile $env:BUILD_PROFILE --package agent-data-plane --bin agent-data-plane
-}
+Invoke-Native cargo build --profile release @FastReleaseArgs --package panoramic --package panoramic-courier --package datadog-intake --package millstone
+Invoke-Native cargo build --profile $env:BUILD_PROFILE @AdpArgs --package agent-data-plane
 Write-Host ("[*] Windows integration cargo build: {0:N1}s" -f $BuildTimer.Elapsed.TotalSeconds)
 
 # The Windows container backend copies the courier into every container, from where panoramic looks for it.
