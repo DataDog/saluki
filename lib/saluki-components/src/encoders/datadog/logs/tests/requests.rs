@@ -374,7 +374,10 @@ async fn drops_a_single_log_over_the_content_size_limit() {
         let messages = requests.iter().map(EncodedRequest::messages).collect::<Vec<_>>();
         assert_eq!(
             messages,
-            vec![messages_of(&[fits.clone()]), messages_of(&[after.clone()])],
+            vec![
+                messages_of(std::slice::from_ref(&fits)),
+                messages_of(std::slice::from_ref(&after))
+            ],
             "{compression:?}"
         );
         assert_eq!(too_large_drops(&recorder), Some(1), "{compression:?}");
