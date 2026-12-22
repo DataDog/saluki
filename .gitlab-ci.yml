@@ -155,6 +155,11 @@ default:
   rules:
     if: $CI_COMMIT_BRANCH != "main" && $CI_COMMIT_TAG == null
 
+# Matches pushes to development branches, which include merge queue branches.
+.on_development_push:
+  rules:
+    if: ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "external_pull_request_event") && $CI_COMMIT_TAG == null && $CI_COMMIT_BRANCH != "main" && $CI_COMMIT_BRANCH !~ /^releases\//
+
 # We're running on an MQ branch.
 .on_mq_branch:
   rules:
@@ -254,6 +259,6 @@ default:
     # A job without `rules` never runs in a merge request pipeline. Keep that behavior.
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
       when: never
-    - if: ($CI_PIPELINE_SOURCE == "push" || $CI_PIPELINE_SOURCE == "external_pull_request_event") && $CI_COMMIT_TAG == null && $CI_COMMIT_BRANCH != "main" && $CI_COMMIT_BRANCH !~ /^releases\//
+    - if: !reference [.on_development_push, rules, if]
       when: never
     - when: on_success

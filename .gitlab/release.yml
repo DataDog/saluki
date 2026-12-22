@@ -27,7 +27,8 @@ check-release-agent-version:
     - job: check-release-agent-version
       optional: true
     - build-adp-image
-    - build-adp-image-fips
+    - job: build-adp-image-fips
+      optional: true
     - job: unit-tests-linux-amd64
       optional: true
     - job: unit-tests-miri-linux-amd64
@@ -101,7 +102,7 @@ check-release-agent-version:
 .publish-image-linux-definition:
   extends: .sign-adp-image-definition
   stage: release
-  rules:
+  rules: &publish-image-linux-rules
     - if: !reference [.on_mq_branch, rules, if]
       when: never
     - if: !reference [.on_official_release, rules, if]
@@ -112,7 +113,7 @@ check-release-agent-version:
 .push-image-linux-definition:
   extends: .docker_publish_job_definition
   stage: release
-  rules:
+  rules: &push-image-linux-rules
     - if: !reference [.on_mq_branch, rules, if]
       when: never
     - if: !reference [.on_official_release, rules, if]
@@ -128,7 +129,7 @@ check-release-agent-version:
 
 .push-release-tarball-linux-definition:
   stage: release
-  rules:
+  rules: &push-release-tarball-linux-rules
     - if: !reference [.on_mq_branch, rules, if]
       when: never
     - if: !reference [.on_official_release, rules, if]
@@ -152,6 +153,16 @@ check-release-agent-version:
     - sha256sum /tmp/${TARBALL_NAME}
     - aws s3 cp /tmp/${TARBALL_NAME} ${TARGET_BUCKET_PATH}
 
+# FIPS image builds skip development pushes, so the FIPS public publish and push jobs do the same.
+# Reuse the parent rules via same-file YAML anchors (GitLab flattens nested `rules` lists, whereas
+# nested `!reference` inside `rules` is unsupported when the target rules also use `!reference`).
+.push-release-tarball-linux-fips-definition:
+  extends: .push-release-tarball-linux-definition
+  rules:
+    - if: !reference [.on_development_push, rules, if]
+      when: never
+    - *push-release-tarball-linux-rules
+
 # Publish our standalone ADP images and tarballs.
 publish-standalone-adp-image-linux:
   extends: [.publish-image-linux-definition, .release-gating-linux]
@@ -160,6 +171,10 @@ publish-standalone-adp-image-linux:
 
 publish-standalone-adp-image-linux-fips:
   extends: [.publish-image-linux-definition, .release-gating-linux]
+  rules:
+    - if: !reference [.on_development_push, rules, if]
+      when: never
+    - *publish-image-linux-rules
   variables:
     IMAGE_TAG: ${ADP_FULL_IMAGE_TAG_FIPS}
 
@@ -172,6 +187,10 @@ push-standalone-adp-image-linux:
 
 push-standalone-adp-image-linux-fips:
   extends: .push-image-linux-definition
+  rules:
+    - if: !reference [.on_development_push, rules, if]
+      when: never
+    - *push-image-linux-rules
   needs:
     - publish-standalone-adp-image-linux-fips
   variables:
@@ -194,7 +213,7 @@ push-release-tarball-linux-arm64:
     SOURCE_IMAGE_VERSION: ${ADP_IMAGE_VERSION}
 
 push-release-tarball-linux-amd64-fips:
-  extends: [.push-release-tarball-linux-definition, .release-gating-linux]
+  extends: [.push-release-tarball-linux-fips-definition, .release-gating-linux]
   variables:
     TARGET_OS: "linux"
     TARGET_ARCH: "amd64"
@@ -202,7 +221,7 @@ push-release-tarball-linux-amd64-fips:
     SOURCE_IMAGE_VERSION: ${ADP_IMAGE_VERSION_FIPS}
 
 push-release-tarball-linux-arm64-fips:
-  extends: [.push-release-tarball-linux-definition, .release-gating-linux]
+  extends: [.push-release-tarball-linux-fips-definition, .release-gating-linux]
   variables:
     TARGET_OS: "linux"
     TARGET_ARCH: "arm64"

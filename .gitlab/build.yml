@@ -121,7 +121,7 @@ build-adp-image:
     IMAGE_TAG: ${ADP_FULL_IMAGE_TAG}
 
 build-adp-image-fips-amd64:
-  extends: [.build-common-variables, .build-amd64-variables, .build-adp-definition]
+  extends: [.build-common-variables, .build-amd64-variables, .build-adp-definition, .skip-on-development-push]
   tags: ["docker-in-docker:amd64"]
   variables:
     APP_IMAGE: ${ADP_PUBLIC_BASE_IMAGE}
@@ -129,7 +129,7 @@ build-adp-image-fips-amd64:
     BUILD_FEATURES: "fips"
 
 build-adp-image-fips-arm64:
-  extends: [.build-common-variables, .build-arm64-variables, .build-adp-definition]
+  extends: [.build-common-variables, .build-arm64-variables, .build-adp-definition, .skip-on-development-push]
   tags: ["docker-in-docker:arm64"]
   variables:
     APP_IMAGE: ${ADP_PUBLIC_BASE_IMAGE}
@@ -137,7 +137,7 @@ build-adp-image-fips-arm64:
     BUILD_FEATURES: "fips"
 
 build-adp-image-fips:
-  extends: [.build-common-variables, .build-adp-multi-arch-definition]
+  extends: [.build-common-variables, .build-adp-multi-arch-definition, .skip-on-development-push]
   needs:
     - build-adp-image-fips-amd64
     - build-adp-image-fips-arm64
