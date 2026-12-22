@@ -135,10 +135,33 @@ run-benchmarks-adp:
     paths:
       - submission_metadata # for provenance, debugging
       - outputs/report.v1.json # input of the condensed report, also on S3
+      - outputs/skipped.md # present when baseline and comparison resolve to identical inputs
     when: always
   script:
     # Do some pre-flight steps like creating directories, installing helper utilities, setting credentials, and so on.
     - mkdir -p outputs
+    # Short-circuit when baseline and comparison resolve to identical SMP image inputs and quality-gate
+    # configs (for example, docs, CI, or test-only PRs). Set `SMP_FORCE_RUN=true` on a manual pipeline
+    # or `SMP_IMAGE_REUSE=false` to force a full SMP run.
+    - |
+      if [ "${SMP_FORCE_RUN:-false}" != "true" ] \
+        && [ -n "${BASELINE_SMP_CONTENT_KEY:-}" ] \
+        && [ "${BASELINE_SMP_CONTENT_KEY}" != "none" ] \
+        && [ "${BASELINE_SMP_CONTENT_KEY}" = "${COMPARISON_SMP_CONTENT_KEY:-}" ] \
+        && [ -n "${BASELINE_BENCH_CONFIG_HASH:-}" ] \
+        && [ "${BASELINE_BENCH_CONFIG_HASH}" = "${COMPARISON_BENCH_CONFIG_HASH:-}" ]; then
+        echo "Skipping SMP run: baseline (${BASELINE_ADP_SHA}) and comparison (${COMPARISON_ADP_SHA}) resolve to identical target image inputs (${COMPARISON_SMP_CONTENT_KEY}) and quality-gate configs."
+        cat <<EOF > outputs/skipped.md
+      **Baseline:** ${BASELINE_ADP_SHA} &middot; **Comparison:** ${COMPARISON_ADP_SHA} &middot; [diff](../../compare/${BASELINE_ADP_SHA}..${COMPARISON_ADP_SHA})
+
+      ## ⏭️ Benchmarks skipped
+
+      No Agent Data Plane build inputs or quality-gate configurations changed between baseline and comparison, so both sides resolve to the same target image.
+
+      Set \`SMP_FORCE_RUN=true\` on a manual pipeline or trigger \`run-benchmarks-adp-full\` to run SMP anyway.
+      EOF
+        exit 0
+      fi
     - ./ci/tooling/configure-smp-aws-credentials.sh
     # Download the SMP binary.
     - aws --profile ${AWS_NAMED_PROFILE} s3 cp s3://smp-cli-releases/v${SMP_VERSION}/x86_64-unknown-linux-musl/smp smp && chmod +x smp
@@ -207,6 +230,14 @@ report-benchmarks-adp:
   script:
     # Do some pre-flight steps like creating directories, installing helper utilities, setting credentials, and so on.
     - mkdir -p outputs
+    # When `run-benchmarks-adp` short-circuited due to identical inputs, post the skip notice without
+    # downloading the SMP CLI.
+    - |
+      if [ -f outputs/skipped.md ]; then
+        cp outputs/skipped.md outputs/condensed-report.md
+        cat outputs/condensed-report.md | /usr/local/bin/pr-commenter --for-pr="$CI_COMMIT_REF_NAME" --header="Regression Detector (Agent Data Plane)"
+        exit 0
+      fi
     - ./ci/tooling/configure-smp-aws-credentials.sh
     # Download the SMP binary.
     - aws --profile ${AWS_NAMED_PROFILE} s3 cp s3://smp-cli-releases/v${SMP_VERSION}/x86_64-unknown-linux-musl/smp smp && chmod +x smp
@@ -316,6 +347,33 @@ binary-size-analysis:
       - size-report.md
     when: always
   script:
+    # Short-circuit when baseline and comparison resolve to identical ADP image inputs and the
+    # binary-size analyzer itself didn't change. Set `SMP_FORCE_RUN=true` on a manual pipeline or
+    # `SMP_IMAGE_REUSE=false` to force a full analysis.
+    - |
+      if [ "${SMP_FORCE_RUN:-false}" != "true" ] \
+        && [ -n "${BASELINE_ADP_KEY:-}" ] \
+        && [ "${BASELINE_ADP_KEY}" != "none" ] \
+        && [ "${BASELINE_ADP_KEY}" = "${COMPARISON_ADP_KEY:-}" ] \
+        && [ -n "${BASELINE_BINARY_SIZE_TOOL_HASH:-}" ] \
+        && [ "${BASELINE_BINARY_SIZE_TOOL_HASH}" = "${COMPARISON_BINARY_SIZE_TOOL_HASH:-}" ]; then
+        echo "Skipping binary size analysis: baseline (${BASELINE_ADP_SHA}) and comparison (${COMPARISON_ADP_SHA}) resolve to identical ADP build inputs (${COMPARISON_ADP_KEY})."
+        : > size-diff.csv
+        : > size-diff.txt
+        cat <<EOF > size-report.md
+      **Baseline:** ${BASELINE_ADP_SHA} &middot; **Comparison:** ${COMPARISON_ADP_SHA} &middot; [diff](../../compare/${BASELINE_ADP_SHA}..${COMPARISON_ADP_SHA})
+      **Size Change:** +0 B (+0.00%)
+
+      ## ⏭️ Binary size analysis skipped
+
+      No Agent Data Plane build inputs changed between baseline and comparison, so both sides resolve to the same binary.
+
+      Set \`SMP_FORCE_RUN=true\` on a manual pipeline to run the analysis anyway.
+      EOF
+        cat size-report.md | /usr/local/bin/pr-commenter --for-pr="$CI_COMMIT_REF_NAME" --header="Binary Size Analysis (Agent Data Plane)"
+        exit 0
+      fi
+
     # Initialize our AWS credentials and login to ECR.
     - ./ci/tooling/configure-smp-aws-credentials.sh
     - aws ecr get-login-password --region us-west-2 --profile ${AWS_NAMED_PROFILE} | docker login --username AWS --password-stdin ${SMP_ECR_HOST}

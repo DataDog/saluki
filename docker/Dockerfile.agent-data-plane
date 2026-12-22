@@ -15,6 +15,24 @@ ARG BUILD_IMAGE=ubuntu:26.04
 ARG BUILD_BASE=build-clean
 ARG APP_IMAGE=ubuntu:26.04
 
+# Source stage: the complete set of repository inputs that this build can read.
+#
+# Every later stage reads only from `src` (never from the raw build context), so adding an input
+# without listing it here fails the build instead of silently missing the SMP content hash.
+# Cargo parses every member listed in `[workspace].members` in `Cargo.toml`, so `src` includes all
+# workspace member directories (`bin`, `lib`, `test/antithesis`, `test/architecture`).
+FROM scratch AS src
+COPY Cargo.toml Cargo.lock rust-toolchain.toml /
+COPY .cargo /.cargo
+COPY bin /bin
+COPY lib /lib
+COPY test/antithesis /test/antithesis
+COPY test/architecture /test/architecture
+COPY docker/scripts /docker/scripts
+COPY docker/entrypoint.sh /docker/entrypoint.sh
+COPY NOTICE LICENSE LICENSE-3rdparty.csv /
+COPY ci/tooling/collect-third-party-licenses.sh ci/tooling/fetch-spdx-licenses.sh /ci/tooling/
+
 # SPDX licenses stage: declare the optional prebuilt SPDX license "source" image, consumed by the
 # final-prep stage. Defaults to `scratch`; when left as the default, the license harvest fetches the
 # SPDX texts from GitHub instead of reading them from this image.
@@ -24,8 +42,8 @@ FROM ${SPDX_LICENSES_IMAGE} AS spdx-licenses-src
 FROM ${BUILD_IMAGE} AS build-clean
 ENV PATH="/root/.cargo/bin:${PATH}"
 
-RUN --mount=type=bind,source=docker/scripts,target=/scripts \
-    --mount=type=bind,source=rust-toolchain.toml,target=/tmp/rust-toolchain.toml \
+RUN --mount=type=bind,from=src,source=/docker/scripts,target=/scripts \
+    --mount=type=bind,from=src,source=/rust-toolchain.toml,target=/tmp/rust-toolchain.toml \
     sh /scripts/run-stage.sh agent-data-plane build-prep
 
 FROM ${BUILD_IMAGE} AS build-prepped
@@ -67,14 +85,14 @@ ENV USE_CARGO_AUDITABLE=${USE_CARGO_AUDITABLE}
 
 # Build Agent Data Plane.
 WORKDIR /adp
-COPY . /adp
+COPY --from=src / /adp
 
 # We mount a number of caches that should also for shared/incremental Cargo builds across separate _Docker_ builds,
 # so long as the build target/profile are the same.
 #
-# When the source (COPY . /adp) layer changes, this will invalidate this layer but it won't invalidate the caches
-# themselves, which should still allow for reusing previously cached build artifacts, if they exist.
-RUN --mount=type=bind,source=docker/scripts,target=/scripts \
+# When the source (`COPY --from=src / /adp`) layer changes, this will invalidate this layer but it won't invalidate the
+# caches themselves, which should still allow for reusing previously cached build artifacts, if they exist.
+RUN --mount=type=bind,from=src,source=/docker/scripts,target=/scripts \
     --mount=type=secret,id=aws-creds,target=/run/secrets/aws-creds.sh,required=false \
     --mount=type=cache,target=/adp/target,id=adp-target-${BUILD_TARGET}-${BUILD_PROFILE} \
     --mount=type=cache,target=/root/.cargo/registry,id=cargo-registry \
@@ -92,16 +110,16 @@ ARG SPDX_LICENSES_VERSION=3.28.0
 ENV BUILD_ROOT=/rootfs
 ENV SPDX_LICENSES_VERSION=${SPDX_LICENSES_VERSION}
 
-RUN --mount=type=bind,source=docker/scripts,target=/scripts \
-    --mount=type=bind,source=ci/tooling,target=/tooling \
-    --mount=type=bind,source=LICENSE-3rdparty.csv,target=/tmp/LICENSE-3rdparty.csv \
+RUN --mount=type=bind,from=src,source=/docker/scripts,target=/scripts \
+    --mount=type=bind,from=src,source=/ci/tooling,target=/tooling \
+    --mount=type=bind,from=src,source=/LICENSE-3rdparty.csv,target=/tmp/LICENSE-3rdparty.csv \
     --mount=type=bind,from=spdx-licenses-src,source=/,target=/mnt/spdx \
     sh /scripts/run-stage.sh agent-data-plane final-prep
 
-# Copy over a number of static outputs from either the build context or the build stage. We do these last as they're the
+# Copy over a number of static outputs from `src` or the build stage. We do these last as they're the
 # most likely to change across builds, and we want to maximize caching for all of the pre-built layers above.
-COPY NOTICE LICENSE LICENSE-3rdparty.csv /rootfs/opt/datadog/agent-data-plane/
-COPY --chmod=755 docker/entrypoint.sh /rootfs/entrypoint.sh
+COPY --from=src /NOTICE /LICENSE /LICENSE-3rdparty.csv /rootfs/opt/datadog/agent-data-plane/
+COPY --from=src --chmod=755 /docker/entrypoint.sh /rootfs/entrypoint.sh
 COPY --from=adp-builder /out/agent-data-plane /rootfs/usr/local/bin/agent-data-plane
 
 # Final stage: lay the assembled tree on top of the configured application base image.
@@ -111,7 +129,7 @@ FROM ${APP_IMAGE} AS final
 # and let 00-install-ca-certs.sh decide whether an install is actually necessary (it's a no-op when CA certificates
 # are already present, as they are in CI base images).
 USER root
-RUN --mount=type=bind,source=docker/scripts,target=/scripts \
+RUN --mount=type=bind,from=src,source=/docker/scripts,target=/scripts \
     sh /scripts/run-stage.sh agent-data-plane app
 
 # Everything else was assembled into the mirrored tree, so a single copy drops it all into place.
