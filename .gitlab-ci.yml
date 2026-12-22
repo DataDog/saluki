@@ -36,9 +36,11 @@ stages:
 workflow:
   # GitLab cancels interruptible jobs from an earlier pipeline when a new commit lands on the same ref.
   # Every job inherits `interruptible: true` from `default`. Signing, publishing, pushing, promoting,
-  # and notification jobs set `interruptible: false` so they run to completion. Scheduled pipelines
-  # and manual CI image builds opt out of auto-cancellation so a push to `main` never cancels an
-  # in-flight nightly benchmark, nightly Agent check, or CI image refresh.
+  # and notification jobs set `interruptible: false` so they run to completion. The rules below turn off
+  # auto-cancellation for `main`, release branches, scheduled pipelines, and manual CI image builds.
+  #
+  # GitLab applies the setting of the pipeline that it cancels, and a child pipeline doesn't inherit the
+  # setting of its parent. Keep ci/tooling/generate-correctness-pipeline.sh in sync with these rules.
   # https://docs.gitlab.com/ci/yaml/#workflowauto_cancelon_new_commit
   auto_cancel:
     on_new_commit: interruptible
@@ -46,9 +48,12 @@ workflow:
     # Graphite deletes temporary PR base branches after restacking.
     - if: '$CI_EXTERNAL_PULL_REQUEST_TARGET_BRANCH_NAME =~ /(^|\/)graphite-base\//'
       when: never
-    # Scheduled pipelines and manual CI image builds run workloads that ordinary pushes exclude,
-    # so a new commit on the same branch must not cancel them or their prerequisite jobs.
-    - if: ($CI_PIPELINE_SOURCE == "schedule" || $BUILD_HELPER_IMAGES == "true") && $CI_COMMIT_TAG == null
+    # A new commit doesn't cancel these pipelines:
+    # - Each commit on `main` and release branches keeps its full results, so that we can find the commit
+    #   that broke the branch.
+    # - Scheduled pipelines and manual CI image builds run workloads that ordinary pushes exclude, so no
+    #   later pipeline replaces them.
+    - if: ($CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH =~ /^releases\// || $CI_PIPELINE_SOURCE == "schedule" || $BUILD_HELPER_IMAGES == "true") && $CI_COMMIT_TAG == null
       auto_cancel:
         on_new_commit: none
       variables:
