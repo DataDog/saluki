@@ -69,9 +69,14 @@ fn trace(trace_id: u64, language: &str, large: bool) -> Trace {
     trace
 }
 
+/// The tracer languages of the tests. With one language, all the traces can share a tracer payload.
+const DISTINCT_LANGUAGES: &[&str] = &["go", "python", "java", "ruby", "dotnet", "php"];
+const SHARED_LANGUAGE: &[&str] = &["go"];
+
 /// Returns the traces of the tests: four small traces around the large one, and then `extra` more small traces.
-fn traces(extra: usize) -> Vec<Trace> {
-    let languages = ["go", "python", "java", "ruby", "dotnet", "php"];
+///
+/// The traces take their languages from `languages` in turn.
+fn traces(languages: &[&str], extra: usize) -> Vec<Trace> {
     (1..=5 + extra as u64)
         .map(|trace_id| {
             let language = languages[(trace_id as usize - 1) % languages.len()];
@@ -125,17 +130,32 @@ async fn every_trace_that_fits_in_a_request_is_sent_when_a_batch_is_split() {
     // trace makes the encoder flush the batch before it encodes that trace.
     let cases = [
         (
+            DISTINCT_LANGUAGES,
             MAX_TRACES_PER_PAYLOAD,
             0,
             vec![(vec![1, 2], "go|python"), (vec![4, 5], "dotnet|ruby")],
         ),
         (
+            DISTINCT_LANGUAGES,
             5,
             1,
             vec![(vec![1, 2], "go|python"), (vec![4, 5], "dotnet|ruby"), (vec![6], "php")],
         ),
+        (
+            SHARED_LANGUAGE,
+            MAX_TRACES_PER_PAYLOAD,
+            0,
+            vec![(vec![1, 2], "go"), (vec![4, 5], "go")],
+        ),
+        (
+            SHARED_LANGUAGE,
+            5,
+            1,
+            vec![(vec![1, 2], "go"), (vec![4, 5], "go"), (vec![6], "go")],
+        ),
     ];
-    for (max_traces_per_request, extra, expected_requests) in cases {
+    for (languages, max_traces_per_request, extra, expected_requests) in cases {
+        let ctx = format!("{languages:?}, {max_traces_per_request} traces per request");
         let recorder = TestRecorder::default();
         let _recorder_guard = metrics::set_default_local_recorder(&recorder);
         let metrics_builder = MetricsBuilder::default();
@@ -144,7 +164,7 @@ async fn every_trace_that_fits_in_a_request_is_sent_when_a_batch_is_split() {
         // output for a batch this small before the payload is finished, so the size estimate lets it join. Check that
         // with the same request builder settings.
         let mut probe = request_builder(max_traces_per_request).await;
-        for trace in traces(0) {
+        for trace in traces(languages, 0) {
             assert!(
                 probe.encode(trace).await.expect("encode should succeed").is_none(),
                 "the batch should hold the large trace and the small traces"
@@ -153,7 +173,10 @@ async fn every_trace_that_fits_in_a_request_is_sent_when_a_batch_is_split() {
 
         let (events_tx, events_rx) = mpsc::channel(1);
         let (payloads_tx, mut payloads_rx) = mpsc::channel(1);
-        events_tx.send(traces(extra)).await.expect("traces should be sent");
+        events_tx
+            .send(traces(languages, extra))
+            .await
+            .expect("traces should be sent");
         drop(events_tx);
 
         let worker = run_request_builder(
@@ -178,17 +201,14 @@ async fn every_trace_that_fits_in_a_request_is_sent_when_a_batch_is_split() {
             .into_iter()
             .map(|(trace_ids, languages)| (trace_ids, languages.to_string()))
             .collect::<Vec<_>>();
-        assert_eq!(
-            requests, expected_requests,
-            "{max_traces_per_request} traces per request"
-        );
+        assert_eq!(requests, expected_requests, "{ctx}");
         assert_eq!(
             recorder.counter((
                 "component_events_dropped_total",
                 &[("intentional", "false"), ("drop_reason", "encoder_failure")][..],
             )),
             Some(1),
-            "{max_traces_per_request} traces per request"
+            "{ctx}"
         );
     }
 }
