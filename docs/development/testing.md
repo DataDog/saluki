@@ -211,6 +211,22 @@ already running on the host. The defaults live in `DEFAULT_ENV` in
 macOS, tests run as host processes, and ports from 49152 up are handed out as source ports for outbound connections.
 macOS refuses to bind a port that another user's process holds, so a listener in that range fails intermittently.
 
+### Names of ADP's own telemetry
+
+ADP publishes the metrics that it sends of its own under approved prefixes, such as `datadog.agent.`. The list is
+`APPROVED_PREFIXES` in `bin/correctness/panoramic/src/steps/intake/approved.rs`. Each entry other than
+`datadog.agent.` has a comment that gives the reason for it. Two checks hold ADP to the list:
+
+- The `adp-self-telemetry-names` case runs ADP with no load, and fails on any name from ADP outside the approved
+  prefixes.
+- Panoramic appends an audit to every case where ADP sends to a `datadog-intake`. It fails on a name from ADP under
+  `datadog.` outside the approved prefixes and the forwarded prefixes. See
+  [The telemetry name audit](./panoramic.md#the-telemetry-name-audit).
+
+When you add a metric that ADP sends of its own, give it a name under an approved prefix. When a case fails one of
+these checks, rename the metric. Add a prefix to the list only with a reason that ADP cannot send the name under
+`datadog.agent.`, and add it to the case too: a unit test checks that the two lists are the same.
+
 CI: `.gitlab/e2e.yml`—same file as correctness, `e2e` stage. The Windows job is in `.gitlab/windows.yml`. The Linux
 and macOS jobs have an arm64 and an amd64 variant. See [Architectures in CI](#architectures-in-ci).
 
