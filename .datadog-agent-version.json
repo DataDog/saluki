@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "target": "7.88",
   "integration": {
     "kind": "nightly",
     "version": "7.88.0-devel+git.1281.224d340.pipeline.163515584",
