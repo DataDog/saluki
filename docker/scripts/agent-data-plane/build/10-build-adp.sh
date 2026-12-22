@@ -34,6 +34,10 @@ fi
 # Enable the build cache as a rustc wrapper if the build image has it. `build-ci` has it.
 if command -v buildcache >/dev/null 2>&1; then
     export RUSTC_WRAPPER=buildcache
+    # The buildcache key doesn't include the static C libraries that a crate bundles, such as jemalloc. The Cargo
+    # configuration sets the build options of jemalloc, so add it to the key. Without it, a change to these options
+    # gets the old library from the cache.
+    export BUILDCACHE_HASH_EXTRA_FILES=/adp/.cargo/config.toml
     buildcache --zero-stats
 fi
 
