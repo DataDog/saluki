@@ -54,6 +54,13 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         presence_matters: false,
     },
     ClassifierEntry {
+        yaml_path: "apm_config.peer_tags_k8s_scope.enabled",
+        support_level: SupportLevel::Incompatible(Severity::Medium),
+        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Traces]),
+        default: DefaultValue::Json("true"),
+        presence_matters: false,
+    },
+    ClassifierEntry {
         yaml_path: "apm_config.stats_writer.connection_limit",
         support_level: SupportLevel::Incompatible(Severity::Low),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Traces]),
@@ -82,6 +89,13 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         presence_matters: false,
     },
     ClassifierEntry {
+        yaml_path: "apm_config.trace_writer.flush_period_seconds",
+        support_level: SupportLevel::Incompatible(Severity::Low),
+        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Traces]),
+        default: DefaultValue::Json("0"),
+        presence_matters: false,
+    },
+    ClassifierEntry {
         yaml_path: "apm_config.trace_writer.queue_size",
         support_level: SupportLevel::Incompatible(Severity::Low),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Traces]),
@@ -94,6 +108,13 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         pipeline_affinity: PipelineAffinity::CrossCutting,
         default: DefaultValue::Json("\"\""),
         presence_matters: false,
+    },
+    ClassifierEntry {
+        yaml_path: "data_plane.forwarder.max_idle_connections_per_host",
+        support_level: SupportLevel::Incompatible(Severity::Low),
+        pipeline_affinity: PipelineAffinity::CrossCutting,
+        default: DefaultValue::Json("1"),
+        presence_matters: true,
     },
     ClassifierEntry {
         yaml_path: "data_plane.telemetry_enabled",
@@ -324,6 +345,13 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         support_level: SupportLevel::Incompatible(Severity::Low),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::DogStatsD]),
         default: DefaultValue::Json("\"\""),
+        presence_matters: false,
+    },
+    ClassifierEntry {
+        yaml_path: "experimental.metrics_endpoint_routing.dogstatsd_only",
+        support_level: SupportLevel::Incompatible(Severity::Low),
+        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Checks, Pipeline::DogStatsD, Pipeline::Otlp]),
+        default: DefaultValue::Json("false"),
         presence_matters: false,
     },
     ClassifierEntry {
@@ -582,7 +610,7 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         yaml_path: "logs_config.http_connectivity_retry_interval_max",
         support_level: SupportLevel::Incompatible(Severity::Medium),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Logs]),
-        default: DefaultValue::Json("\"1h\""),
+        default: DefaultValue::DurationNanos(3600000000000),
         presence_matters: false,
     },
     ClassifierEntry {

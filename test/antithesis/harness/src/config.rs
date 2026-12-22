@@ -78,8 +78,6 @@ pub(crate) struct DogStatsdConfig {
     dogstatsd_origin_detection: bool,
     /// Use a client-provided container ID to enrich metrics.
     dogstatsd_origin_detection_client: bool,
-    /// Let clients opt out of origin detection via cardinality `none`.
-    dogstatsd_origin_optout_enabled: bool,
     /// When an `Entity-ID` is set, skip origin-detection tag enrichment.
     dogstatsd_entity_id_precedence: bool,
     /// Enable the no-aggregation pipeline (forward timestamped metrics with
@@ -102,7 +100,6 @@ impl DogStatsdConfig {
             dogstatsd_non_local_traffic: rng.random(),
             dogstatsd_origin_detection: rng.random(),
             dogstatsd_origin_detection_client: rng.random(),
-            dogstatsd_origin_optout_enabled: rng.random(),
             dogstatsd_entity_id_precedence: rng.random(),
             dogstatsd_no_aggregation_pipeline: rng.random(),
             dogstatsd_flush_incomplete_buckets: rng.random(),

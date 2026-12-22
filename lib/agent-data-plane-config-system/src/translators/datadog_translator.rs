@@ -1312,10 +1312,6 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.dogstatsd.origin.detection_client = value;
     }
 
-    fn consume_dogstatsd_origin_optout_enabled(&mut self, value: bool) {
-        self.config.domains.dogstatsd.origin.optout_enabled = value;
-    }
-
     fn consume_dogstatsd_pipe_name(&mut self, value: String) {
         self.config.domains.dogstatsd.listeners.pipe_name = non_empty(value);
     }
@@ -2304,23 +2300,14 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.dogstatsd.telemetry.offline_reporter.enabled = value;
     }
 
-    fn consume_telemetry_offlinereporter_heartbeat_interval(&mut self, value: String) {
-        // The Agent reads this key with `GetDuration`, which reads a value it can't parse as zero. A zero interval
-        // turns the offline reporter off.
-        let interval = go_duration::parse_duration_or_nanos(&value).unwrap_or_else(|error| {
-            warn!(
-                %value,
-                %error,
-                "Invalid `telemetry.offlinereporter.heartbeat_interval`. Treating it as zero."
-            );
-            Duration::ZERO
-        });
+    fn consume_telemetry_offlinereporter_heartbeat_interval(&mut self, value: Duration) {
+        // A zero interval turns the offline reporter off.
         self.config
             .domains
             .dogstatsd
             .telemetry
             .offline_reporter
-            .heartbeat_interval = interval;
+            .heartbeat_interval = value;
     }
 
     fn consume_use_proxy_for_cloud_metadata(&mut self, value: bool) {
@@ -3153,12 +3140,11 @@ mod tests {
         assert!(errors.is_none());
         assert!(config.domains.dogstatsd.telemetry.offline_reporter.enabled);
 
-        // The interval is read like the Agent's `GetDuration`: bare nanoseconds work, and an invalid value is zero.
+        // The interval is a schema duration: a Go duration and bare nanoseconds both work.
         for (value, expected) in [
             ("2m30s", Duration::from_secs(150)),
             ("1000000000", Duration::from_secs(1)),
-            ("not a duration", Duration::ZERO),
-            ("-5s", Duration::ZERO),
+            ("0s", Duration::ZERO),
         ] {
             let (config, errors) = translate_explicit(json!({
                 "telemetry": { "offlinereporter": { "heartbeat_interval": value } },
@@ -3166,6 +3152,18 @@ mod tests {
             assert!(errors.is_none());
             let interval = config.domains.dogstatsd.telemetry.offline_reporter.heartbeat_interval;
             assert_eq!(interval, expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn offline_reporter_rejects_an_unreadable_heartbeat_interval() {
+        // The schema declares the interval as a duration, so a value that isn't one fails the load, as for every
+        // other duration setting.
+        for value in ["not a duration", "-5s"] {
+            let result = serde_json::from_value::<DatadogConfiguration>(json!({
+                "telemetry": { "offlinereporter": { "heartbeat_interval": value } },
+            }));
+            assert!(result.is_err(), "{value}");
         }
     }
 

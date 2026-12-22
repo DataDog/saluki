@@ -1048,7 +1048,6 @@ fn dogstatsd_source_configuration(
             entity_id_precedence: origin.entity_id_precedence,
             tag_cardinality: origin_tag_cardinality(origin.tag_cardinality),
             origin_detection_unified: origin.unified,
-            origin_detection_optout: origin.optout_enabled,
             origin_detection_client: origin.detection_client,
         },
         origin_telemetry_enabled: dogstatsd.telemetry.origin_breakdown,

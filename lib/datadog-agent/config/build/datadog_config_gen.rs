@@ -204,6 +204,18 @@ fn prune(
                         leaf.insert((*keyword).to_string(), value.clone());
                     }
                 }
+                // An `enum` on list items only drives the Agent's schema validation, which reports an invalid
+                // item as a Health Platform issue. The Agent's list getters still return every item as
+                // written, so the items keep their plain type here, and the consumer decides what to do with a
+                // value outside the set. See `strip_item_enum`.
+                if let Some(items) = leaf.get_mut("items") {
+                    strip_item_enum(items);
+                }
+                // A raw key keeps its value as written and its translator decodes it, so typify never needs the
+                // shape of its items. See `keep_raw`.
+                if RAW_KEYS.iter().any(|(raw, _)| *raw == path) {
+                    leaf.remove("items");
+                }
                 if let Some(platform_default) = platform_default {
                     let parsed = parse_platform_default(node, platform_default, &path);
                     // Hand typify the type's zero value so it emits a non-optional field with a bare
@@ -218,6 +230,16 @@ fn prune(
     }
 
     out
+}
+
+/// Removes the `enum` keyword from a list leaf's `items` schema.
+///
+/// With an `enum`, typify gives each item a closed Rust enum, and an item outside the set fails the whole load.
+/// The Agent reads such a list with `GetStringSlice`, which keeps every item, so the item type stays open.
+fn strip_item_enum(items: &mut Value) {
+    if let Some(items) = items.as_object_mut() {
+        items.remove("enum");
+    }
 }
 
 /// Parses a duration leaf's schema default into nanoseconds, or `0` when the schema omits one.
