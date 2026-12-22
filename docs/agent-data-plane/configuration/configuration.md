@@ -25,91 +25,91 @@ If you find an error on this page, please [open an issue].
 The following settings are not yet supported in ADP but are planned with GitHub issue links for
 tracking.
 
-| Config Key                                                      | Description                                       | Issue                                 |
-| --------------------------------------------------------------- | ------------------------------------------------- | ------------------------------------- |
-| `apm_config.peer_tags_k8s_scope.enabled`                        | Kubernetes peer tags on APM stats                 | [#tbd-k8s-peer-tags]                  |
-| `data_plane.forwarder.max_idle_connections_per_host`            | Idle intake connections kept per host             | [#tbd-forwarder-idle-connection-pool] |
-| `dogstatsd_client_drop_detection.dropped_ratio_threshold`       | Client drop ratio that marks a client unhealthy   | [#3088]                               |
-| `dogstatsd_client_drop_detection.enabled`                       | DogStatsD client drop detection                   | [#3088]                               |
-| `dogstatsd_client_drop_detection.recovery_confirmation_window`  | Time below threshold before a client recovers     | [#3088]                               |
-| `dogstatsd_client_drop_detection.unhealthy_confirmation_window` | Time above threshold before a client is unhealthy | [#3088]                               |
-| `dogstatsd_experimental_http.max_concurrent_requests`           | DogStatsD HTTP concurrent request limit           | [#1682]                               |
-| `dogstatsd_experimental_http.max_payload_size`                  | DogStatsD HTTP request body size limit            | [#1682]                               |
-| `dogstatsd_experimental_http.read_timeout`                      | DogStatsD HTTP request read timeout               | [#1682]                               |
-| `experimental.metrics_endpoint_routing.dogstatsd_only`          | Limit endpoint routing to DogStatsD metrics       | [#tbd-metrics-endpoint-routing-scope] |
-| `forwarder.dynamic_concurrency.decrease_threshold`              | Dynamic concurrency decrease threshold            | [#3089]                               |
-| `forwarder.dynamic_concurrency.eval_interval`                   | Dynamic concurrency evaluation interval           | [#3089]                               |
-| `forwarder.dynamic_concurrency.increase_cooldown`               | Dynamic concurrency increase cooldown             | [#3089]                               |
-| `forwarder.dynamic_concurrency.increase_step`                   | Dynamic concurrency increase step                 | [#3089]                               |
-| `forwarder.dynamic_concurrency.increase_threshold`              | Dynamic concurrency increase threshold            | [#3089]                               |
-| `forwarder.dynamic_concurrency.initial_limit`                   | Dynamic concurrency initial limit                 | [#3089]                               |
-| `forwarder.dynamic_concurrency.max_concurrent_requests`         | Dynamic concurrency request ceiling               | [#3089]                               |
-| `forwarder.dynamic_concurrency.min_decrease_interval`           | Dynamic concurrency minimum decrease interval     | [#3089]                               |
-| `forwarder.dynamic_concurrency.num_workers`                     | Dynamic concurrency worker count                  | [#3089]                               |
-| `forwarder_concurrency_policy`                                  | Forwarder concurrency policy                      | [#3089]                               |
-| `intake_routing.enabled`                                        | Pre-intake endpoint routing                       | [#3090]                               |
-| `intake_routing.preflight_path`                                 | Path used to check an intake routing override     | [#3090]                               |
-| `intake_routing.refresh_interval`                               | Intake routing refresh interval                   | [#3090]                               |
-| `intake_routing.startup_grace_period`                           | Intake routing startup grace period               | [#3090]                               |
-| `logs_config.additional_endpoints`                              | Extra logs intake endpoints (host, key, options)  | [#2973]                               |
-| `logs_config.api_key`                                           | API key for logs intake (falls back to `api_key`) | [#2973]                               |
-| `logs_config.batch_max_concurrent_send`                         | Concurrent HTTP sends per pipeline                | [#2973]                               |
-| `logs_config.batch_max_content_size`                            | Max bytes per HTTP payload                        | [#2973]                               |
-| `logs_config.batch_max_size`                                    | Max logs per HTTP payload                         | [#2973]                               |
-| `logs_config.batch_wait`                                        | Max seconds to wait to fill a batch               | [#2973]                               |
-| `logs_config.compression_kind`                                  | Payload compression algorithm (zstd or gzip)      | [#2973]                               |
-| `logs_config.compression_level`                                 | Gzip compression level                            | [#2973]                               |
-| `logs_config.connection_reset_interval`                         | Seconds before recycling intake connections       | [#2973]                               |
-| `logs_config.dd_port`                                           | TCP intake port override                          | [#2976]                               |
-| `logs_config.dd_url`                                            | Override logs intake URL or host                  | [#2973]                               |
-| `logs_config.dd_url_443`                                        | TCP intake host for port 443                      | [#2976]                               |
-| `logs_config.dev_mode_no_ssl`                                   | Disable TLS on the default intake (for testing)   | [#2973]                               |
-| `logs_config.dev_mode_use_proto`                                | Send TCP logs as protobuf (for testing)           | [#2976]                               |
-| `logs_config.force_use_http`                                    | Force the HTTP transport                          | [#2976]                               |
-| `logs_config.force_use_tcp`                                     | Force the TCP transport                           | [#2976]                               |
-| `logs_config.http_connectivity_retry_interval_max`              | Max retry interval for HTTP check after TCP       | [#2976]                               |
-| `logs_config.http_protocol`                                     | HTTP version negotiation (auto or http1)          | [#2973]                               |
-| `logs_config.http_timeout`                                      | HTTP request timeout in seconds                   | [#2973]                               |
-| `logs_config.logs_dd_url`                                       | Logs intake URL override (proxy or custom intake) | [#2973]                               |
-| `logs_config.logs_no_ssl`                                       | Disable TLS for logs intake                       | [#2973]                               |
-| `logs_config.sender_backoff_base`                               | Retry backoff base (seconds)                      | [#2974]                               |
-| `logs_config.sender_backoff_factor`                             | Retry backoff growth factor                       | [#2974]                               |
-| `logs_config.sender_backoff_max`                                | Retry backoff cap (seconds)                       | [#2974]                               |
-| `logs_config.sender_recovery_interval`                          | Backoff error decrease per success                | [#2974]                               |
-| `logs_config.sender_recovery_reset`                             | Reset backoff errors on success                   | [#2974]                               |
-| `logs_config.socks5_proxy_address`                              | SOCKS5 proxy address for TCP logs                 | [#2976]                               |
-| `logs_config.use_compression`                                   | Enable payload compression                        | [#2973]                               |
-| `logs_config.use_http`                                          | Force the HTTP transport                          | [#2976]                               |
-| `logs_config.use_port_443`                                      | Send TCP logs to the 443 intake                   | [#2976]                               |
-| `logs_config.use_tcp`                                           | Force the TCP transport                           | [#2976]                               |
-| `logs_config.use_v2_api`                                        | Use the v2 logs intake API                        | [#2973]                               |
-| `logs_config.zstd_compression_level`                            | Zstd compression level                            | [#2973]                               |
-| `metric_lookback.capacity`                                      | Metric lookback ring capacity                     | [#2558]                               |
-| `metric_lookback.dogstatsd.metric_names`                        | DogStatsD metric lookback selection               | [#2558]                               |
-| `metric_lookback.egress.post_recovery_window`                   | Lookback post-recovery replay window              | [#2558]                               |
-| `metric_lookback.egress.pre_trigger_window`                     | Lookback pre-trigger replay window                | [#2558]                               |
-| `metric_lookback.enabled`                                       | Enable metric lookback                            | [#2558]                               |
-| `metric_lookback.monitor.evaluation_interval`                   | Lookback monitor evaluation window                | [#2558]                               |
-| `metric_lookback.monitor.metric_name`                           | Metric watched by lookback monitor                | [#2558]                               |
-| `metric_lookback.monitor.mode`                                  | Metric lookback monitor mode                      | [#2558]                               |
-| `metric_lookback.monitor.partition_tags`                        | Lookback monitor tag partitions                   | [#2558]                               |
-| `metric_lookback.monitor.range_epsilon`                         | Lookback monitor range threshold                  | [#2558]                               |
-| `metric_lookback.shard_count`                                   | Metric lookback ring shards                       | [#2558]                               |
-| `multi_region_failover.failover_logs`                           | Activate failover to the MRF logs endpoint        | [#2973]                               |
-| `multi_region_failover.logs_service_allowlist`                  | Services whose logs fail over to MRF              | [#2973]                               |
-| `observability_pipelines_worker.logs.dual_ship`                 | Also send logs to OPW, keep Datadog primary       | [#2973]                               |
-| `observability_pipelines_worker.logs.dual_ship_reliable`        | Make the OPW dual-ship endpoint reliable          | [#2973]                               |
-| `observability_pipelines_worker.logs.enabled`                   | Route logs to Observability Pipelines Worker      | [#2973]                               |
-| `observability_pipelines_worker.logs.url`                       | Observability Pipelines Worker URL                | [#2973]                               |
-| `otlp_config.logs.batch.flush_timeout`                          | OTLP logs exporter batch flush timeout            | [#2973]                               |
-| `otlp_config.logs.batch.max_size`                               | OTLP logs exporter batch max size                 | [#2973]                               |
-| `otlp_config.logs.batch.min_size`                               | OTLP logs exporter batch min size                 | [#2973]                               |
-| `use_v3_api.distributions.enabled`                              | Send sketches using the V3 API                    | [#3091]                               |
-| `use_v3_api.distributions.endpoints`                            | Per-endpoint V3 sketches mode                     | [#3091]                               |
-| `vector.logs.dual_ship`                                         | Also send logs to OPW, keep Datadog primary       | [#2973]                               |
-| `vector.logs.dual_ship_reliable`                                | Make the OPW dual-ship endpoint reliable          | [#2973]                               |
-| `vector.logs.enabled`                                           | Route logs to Observability Pipelines Worker      | [#2973]                               |
-| `vector.logs.url`                                               | Observability Pipelines Worker URL                | [#2973]                               |
+| Config Key                                                      | Description                                       | Issue   |
+| --------------------------------------------------------------- | ------------------------------------------------- | ------- |
+| `apm_config.peer_tags_k8s_scope.enabled`                        | Kubernetes peer tags on APM stats                 | [#4081] |
+| `data_plane.forwarder.max_idle_connections_per_host`            | Idle intake connections kept per host             | [#4082] |
+| `dogstatsd_client_drop_detection.dropped_ratio_threshold`       | Client drop ratio that marks a client unhealthy   | [#3088] |
+| `dogstatsd_client_drop_detection.enabled`                       | DogStatsD client drop detection                   | [#3088] |
+| `dogstatsd_client_drop_detection.recovery_confirmation_window`  | Time below threshold before a client recovers     | [#3088] |
+| `dogstatsd_client_drop_detection.unhealthy_confirmation_window` | Time above threshold before a client is unhealthy | [#3088] |
+| `dogstatsd_experimental_http.max_concurrent_requests`           | DogStatsD HTTP concurrent request limit           | [#1682] |
+| `dogstatsd_experimental_http.max_payload_size`                  | DogStatsD HTTP request body size limit            | [#1682] |
+| `dogstatsd_experimental_http.read_timeout`                      | DogStatsD HTTP request read timeout               | [#1682] |
+| `experimental.metrics_endpoint_routing.dogstatsd_only`          | Limit endpoint routing to DogStatsD metrics       | [#4083] |
+| `forwarder.dynamic_concurrency.decrease_threshold`              | Dynamic concurrency decrease threshold            | [#3089] |
+| `forwarder.dynamic_concurrency.eval_interval`                   | Dynamic concurrency evaluation interval           | [#3089] |
+| `forwarder.dynamic_concurrency.increase_cooldown`               | Dynamic concurrency increase cooldown             | [#3089] |
+| `forwarder.dynamic_concurrency.increase_step`                   | Dynamic concurrency increase step                 | [#3089] |
+| `forwarder.dynamic_concurrency.increase_threshold`              | Dynamic concurrency increase threshold            | [#3089] |
+| `forwarder.dynamic_concurrency.initial_limit`                   | Dynamic concurrency initial limit                 | [#3089] |
+| `forwarder.dynamic_concurrency.max_concurrent_requests`         | Dynamic concurrency request ceiling               | [#3089] |
+| `forwarder.dynamic_concurrency.min_decrease_interval`           | Dynamic concurrency minimum decrease interval     | [#3089] |
+| `forwarder.dynamic_concurrency.num_workers`                     | Dynamic concurrency worker count                  | [#3089] |
+| `forwarder_concurrency_policy`                                  | Forwarder concurrency policy                      | [#3089] |
+| `intake_routing.enabled`                                        | Pre-intake endpoint routing                       | [#3090] |
+| `intake_routing.preflight_path`                                 | Path used to check an intake routing override     | [#3090] |
+| `intake_routing.refresh_interval`                               | Intake routing refresh interval                   | [#3090] |
+| `intake_routing.startup_grace_period`                           | Intake routing startup grace period               | [#3090] |
+| `logs_config.additional_endpoints`                              | Extra logs intake endpoints (host, key, options)  | [#2973] |
+| `logs_config.api_key`                                           | API key for logs intake (falls back to `api_key`) | [#2973] |
+| `logs_config.batch_max_concurrent_send`                         | Concurrent HTTP sends per pipeline                | [#2973] |
+| `logs_config.batch_max_content_size`                            | Max bytes per HTTP payload                        | [#2973] |
+| `logs_config.batch_max_size`                                    | Max logs per HTTP payload                         | [#2973] |
+| `logs_config.batch_wait`                                        | Max seconds to wait to fill a batch               | [#2973] |
+| `logs_config.compression_kind`                                  | Payload compression algorithm (zstd or gzip)      | [#2973] |
+| `logs_config.compression_level`                                 | Gzip compression level                            | [#2973] |
+| `logs_config.connection_reset_interval`                         | Seconds before recycling intake connections       | [#2973] |
+| `logs_config.dd_port`                                           | TCP intake port override                          | [#2976] |
+| `logs_config.dd_url`                                            | Override logs intake URL or host                  | [#2973] |
+| `logs_config.dd_url_443`                                        | TCP intake host for port 443                      | [#2976] |
+| `logs_config.dev_mode_no_ssl`                                   | Disable TLS on the default intake (for testing)   | [#2973] |
+| `logs_config.dev_mode_use_proto`                                | Send TCP logs as protobuf (for testing)           | [#2976] |
+| `logs_config.force_use_http`                                    | Force the HTTP transport                          | [#2976] |
+| `logs_config.force_use_tcp`                                     | Force the TCP transport                           | [#2976] |
+| `logs_config.http_connectivity_retry_interval_max`              | Max retry interval for HTTP check after TCP       | [#2976] |
+| `logs_config.http_protocol`                                     | HTTP version negotiation (auto or http1)          | [#2973] |
+| `logs_config.http_timeout`                                      | HTTP request timeout in seconds                   | [#2973] |
+| `logs_config.logs_dd_url`                                       | Logs intake URL override (proxy or custom intake) | [#2973] |
+| `logs_config.logs_no_ssl`                                       | Disable TLS for logs intake                       | [#2973] |
+| `logs_config.sender_backoff_base`                               | Retry backoff base (seconds)                      | [#2974] |
+| `logs_config.sender_backoff_factor`                             | Retry backoff growth factor                       | [#2974] |
+| `logs_config.sender_backoff_max`                                | Retry backoff cap (seconds)                       | [#2974] |
+| `logs_config.sender_recovery_interval`                          | Backoff error decrease per success                | [#2974] |
+| `logs_config.sender_recovery_reset`                             | Reset backoff errors on success                   | [#2974] |
+| `logs_config.socks5_proxy_address`                              | SOCKS5 proxy address for TCP logs                 | [#2976] |
+| `logs_config.use_compression`                                   | Enable payload compression                        | [#2973] |
+| `logs_config.use_http`                                          | Force the HTTP transport                          | [#2976] |
+| `logs_config.use_port_443`                                      | Send TCP logs to the 443 intake                   | [#2976] |
+| `logs_config.use_tcp`                                           | Force the TCP transport                           | [#2976] |
+| `logs_config.use_v2_api`                                        | Use the v2 logs intake API                        | [#2973] |
+| `logs_config.zstd_compression_level`                            | Zstd compression level                            | [#2973] |
+| `metric_lookback.capacity`                                      | Metric lookback ring capacity                     | [#2558] |
+| `metric_lookback.dogstatsd.metric_names`                        | DogStatsD metric lookback selection               | [#2558] |
+| `metric_lookback.egress.post_recovery_window`                   | Lookback post-recovery replay window              | [#2558] |
+| `metric_lookback.egress.pre_trigger_window`                     | Lookback pre-trigger replay window                | [#2558] |
+| `metric_lookback.enabled`                                       | Enable metric lookback                            | [#2558] |
+| `metric_lookback.monitor.evaluation_interval`                   | Lookback monitor evaluation window                | [#2558] |
+| `metric_lookback.monitor.metric_name`                           | Metric watched by lookback monitor                | [#2558] |
+| `metric_lookback.monitor.mode`                                  | Metric lookback monitor mode                      | [#2558] |
+| `metric_lookback.monitor.partition_tags`                        | Lookback monitor tag partitions                   | [#2558] |
+| `metric_lookback.monitor.range_epsilon`                         | Lookback monitor range threshold                  | [#2558] |
+| `metric_lookback.shard_count`                                   | Metric lookback ring shards                       | [#2558] |
+| `multi_region_failover.failover_logs`                           | Activate failover to the MRF logs endpoint        | [#2973] |
+| `multi_region_failover.logs_service_allowlist`                  | Services whose logs fail over to MRF              | [#2973] |
+| `observability_pipelines_worker.logs.dual_ship`                 | Also send logs to OPW, keep Datadog primary       | [#2973] |
+| `observability_pipelines_worker.logs.dual_ship_reliable`        | Make the OPW dual-ship endpoint reliable          | [#2973] |
+| `observability_pipelines_worker.logs.enabled`                   | Route logs to Observability Pipelines Worker      | [#2973] |
+| `observability_pipelines_worker.logs.url`                       | Observability Pipelines Worker URL                | [#2973] |
+| `otlp_config.logs.batch.flush_timeout`                          | OTLP logs exporter batch flush timeout            | [#2973] |
+| `otlp_config.logs.batch.max_size`                               | OTLP logs exporter batch max size                 | [#2973] |
+| `otlp_config.logs.batch.min_size`                               | OTLP logs exporter batch min size                 | [#2973] |
+| `use_v3_api.distributions.enabled`                              | Send sketches using the V3 API                    | [#3091] |
+| `use_v3_api.distributions.endpoints`                            | Per-endpoint V3 sketches mode                     | [#3091] |
+| `vector.logs.dual_ship`                                         | Also send logs to OPW, keep Datadog primary       | [#2973] |
+| `vector.logs.dual_ship_reliable`                                | Make the OPW dual-ship endpoint reliable          | [#2973] |
+| `vector.logs.enabled`                                           | Route logs to Observability Pipelines Worker      | [#2973] |
+| `vector.logs.url`                                               | Observability Pipelines Worker URL                | [#2973] |
 
 <!-- section:unsupported-not-planned -->
 ### Not Planned
@@ -2476,3 +2476,6 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#3091]: https://github.com/DataDog/saluki/issues/3091
 [#3092]: https://github.com/DataDog/saluki/issues/3092
 [#3860]: https://github.com/DataDog/saluki/issues/3860
+[#4081]: https://github.com/DataDog/saluki/issues/4081
+[#4082]: https://github.com/DataDog/saluki/issues/4082
+[#4083]: https://github.com/DataDog/saluki/issues/4083
