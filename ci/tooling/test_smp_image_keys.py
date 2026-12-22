@@ -220,6 +220,11 @@ class TestSmpImageKeys(unittest.TestCase):
             ("BINARY_SIZE_TOOL_PATHS", self.binary_size_tool),
         ):
             self.assertTrue(paths, f"{name} must not be empty")
+            self.assertIn(
+                ".gitlab/benchmark.yml",
+                paths,
+                f"{name} must include .gitlab/benchmark.yml so SMP version and job changes run the job",
+            )
             self.assertEqual(paths, sorted(set(paths)), f"{name} must be sorted and unique")
             for rel in paths:
                 self.assertFalse(rel.startswith("./"), f"{name} entry {rel!r} must not start with ./")
@@ -345,6 +350,12 @@ class TestSmpImageKeys(unittest.TestCase):
             git("commit", "-m", "size-tool", "--quiet")
             tool_sha = git("rev-parse", "HEAD")
 
+            (repo / ".gitlab").mkdir()
+            (repo / ".gitlab/benchmark.yml").write_text("# v1\n", encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "jobs", "--quiet")
+            jobs_sha = git("rev-parse", "HEAD")
+
             def run_tree_hash(sha: str, paths: list[str]) -> str:
                 res = call_script_function("tree_hash", sha, *paths, cwd=repo)
                 self.assertEqual(res.returncode, 0, f"tree_hash failed: {res.stderr}")
@@ -374,6 +385,8 @@ class TestSmpImageKeys(unittest.TestCase):
                 run_tree_hash(base_sha, self.binary_size_tool),
                 run_tree_hash(tool_sha, self.binary_size_tool),
             )
+            for paths in (self.bench_config, self.binary_size_tool):
+                self.assertNotEqual(run_tree_hash(tool_sha, paths), run_tree_hash(jobs_sha, paths))
 
     def test_dockerfile_inputs_hash_propagates_failures_in_command_substitution(self) -> None:
         """dockerfile_inputs_hash must fail loudly inside `$(...)` when export or hashing fails."""

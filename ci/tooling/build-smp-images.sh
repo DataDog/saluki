@@ -16,19 +16,19 @@
 #
 # - ADP key: the deterministic hash of the `src` stage exported from
 #   `docker/Dockerfile.agent-data-plane` at the ADP commit, the hash of
-#   `docker/Dockerfile.agent-data-plane`, the ADP build arguments, and the hash of this script.
+#   `docker/Dockerfile.agent-data-plane`, the ADP build arguments, and the recipe hash.
 #   Every later stage in `docker/Dockerfile.agent-data-plane` reads only from `src` (never from the
 #   raw build context), so the Dockerfile itself is the single source of truth for its inputs and
 #   drift fails the build instead of silently skipping. The build arguments include the build
 #   profile and target, the compiler cache settings, and the images that the build starts from,
 #   resolved to digests because their tags move. These images include the build image, `build-ci`,
-#   which has the toolchain. The script hash covers the rest of the build recipe. The key doesn't
-#   include the credentials for the compiler cache: they change on each run, and they don't change
-#   the output.
+#   which has the toolchain. The recipe hash covers this script and the reference to the BuildKit
+#   frontend image (`DOCKERFILE_FRONTEND_IMAGE`). The key doesn't include the credentials for the
+#   compiler cache: they change on each run, and they don't change the output.
 # - SMP key: the deterministic hash of the `src` stage exported from
 #   `docker/Dockerfile.datadog-agent` at the ADP commit, the hash of
 #   `docker/Dockerfile.datadog-agent`, the ADP image digest, the Agent image (which
-#   `.datadog-agent-version.json` pins by digest), and the hash of this script.
+#   `.datadog-agent-version.json` pins by digest), and the recipe hash.
 # - SMP content key: the same logical inputs as the SMP key, using `adp_key` instead of the pushed
 #   ADP image digest. Downstream PR jobs compare `BASELINE_SMP_CONTENT_KEY` and
 #   `COMPARISON_SMP_CONTENT_KEY` (together with `*_BENCH_CONFIG_HASH`) to short-circuit when both
@@ -36,11 +36,11 @@
 #   produced different OCI image timestamps.
 #
 # Some inputs are outside the key, for example the packages that `apt-get install` gets during the
-# build, and the BuildKit version. So the script reuses an image only while it is younger than
-# `SMP_IMAGE_REUSE_MAX_AGE_DAYS`. Set `SMP_IMAGE_REUSE=false` to always build. If the script can't
-# compute a key (for example, a baseline commit whose Dockerfile predates the `src` stage), it
-# builds under a pipeline-scoped tag. If the registry lifecycle policy deletes a keyed image, the
-# next run builds it again.
+# build, the BuildKit version, and the digest behind the frontend image tag. So the script reuses an
+# image only while it is younger than `SMP_IMAGE_REUSE_MAX_AGE_DAYS`. Set `SMP_IMAGE_REUSE=false` to
+# always build. If the script can't compute a key (for example, a baseline commit whose Dockerfile
+# predates the `src` stage), it builds under a pipeline-scoped tag. If the registry lifecycle policy
+# deletes a keyed image, the next run builds it again.
 #
 # Caveats:
 #
@@ -68,6 +68,7 @@ set -euo pipefail
 # baseline and comparison target images are identical.
 # Keep sorted; verified by `ci/tooling/test_smp_image_keys.py`.
 BENCH_CONFIG_PATHS=(
+    ".gitlab/benchmark.yml"
     "ci/tooling/build-smp-images.sh"
     "ci/tooling/build-smp-report.py"
     "ci/tooling/smp_condensed_report.md.j2"
@@ -78,6 +79,7 @@ BENCH_CONFIG_PATHS=(
 # images are identical.
 # Keep sorted; verified by `ci/tooling/test_smp_image_keys.py`.
 BINARY_SIZE_TOOL_PATHS=(
+    ".gitlab/benchmark.yml"
     "ci/tooling/analyze-binary-size.py"
 )
 
@@ -303,7 +305,8 @@ main() {
     local image_repo="${SMP_ECR_HOST}/${SMP_TEAM_ID}-saluki"
     local script_dir recipe_hash
     script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-    recipe_hash="$(sha256 < "${BASH_SOURCE[0]}")"
+    # The BuildKit frontend can change how a Dockerfile builds, so every key includes it along with this script.
+    recipe_hash="$( { cat "${BASH_SOURCE[0]}"; printf 'BUILDKIT_SYNTAX=%s\n' "${DOCKERFILE_FRONTEND_IMAGE:-}"; } | sha256)"
 
     [[ "${max_age_days}" =~ ^[0-9]+$ ]] \
         || die "SMP_IMAGE_REUSE_MAX_AGE_DAYS must be a number of days, not '${max_age_days}'."
