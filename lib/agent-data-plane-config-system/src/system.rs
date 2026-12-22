@@ -549,7 +549,7 @@ fn translate(
     datadog: &DatadogConfiguration, saluki: &SalukiOnly, sources: &SourceTree,
 ) -> (SalukiConfiguration, Option<TranslateErrors>) {
     let (mut config, errors) = DatadogTranslator::new(datadog, sources).translate();
-    saluki.seed(&mut config);
+    saluki.seed(&mut config, sources);
     (config, errors)
 }
 
@@ -981,6 +981,49 @@ mod tests {
         let system = standalone_system(json!({ "data_plane": { "standalone_mode": true } })).expect("system builds");
 
         assert!(system.config().control.standalone_mode);
+    }
+
+    #[tokio::test]
+    async fn a_defaulted_agent_idle_pool_size_falls_back_to_forwarder_num_workers() {
+        const IDLE_POOL: &str = "data_plane.forwarder.max_idle_connections_per_host";
+        let (system, agent_tx) = connected_system(json!({})).await;
+
+        // The Agent streams its schema default for the idle pool size. ADP ignores it, so
+        // `forwarder_num_workers` sizes the pool.
+        agent_tx
+            .send(ConfigUpdate::snapshot([
+                ConfigSetting::new(IDLE_POOL, json!(1), StreamProvenance::Default),
+                ConfigSetting::explicit("forwarder_num_workers", json!(4)),
+            ]))
+            .await
+            .unwrap();
+        await_config(&system, "the snapshot to take effect", |c| {
+            c.shared.endpoints.forwarder.num_workers == 4
+        })
+        .await;
+
+        let forwarder = system.config().shared.endpoints.forwarder.clone();
+        assert_eq!(forwarder.max_idle_connections_per_host, None);
+        assert_eq!(forwarder.effective_max_idle_connections_per_host(), 4);
+
+        // An explicit value of the same number sizes the pool.
+        agent_tx
+            .send(ConfigUpdate::Partial(ConfigSetting::explicit(IDLE_POOL, json!(1))))
+            .await
+            .unwrap();
+        await_config(&system, "the explicit idle pool size to take effect", |c| {
+            c.shared.endpoints.forwarder.max_idle_connections_per_host == Some(1)
+        })
+        .await;
+        assert_eq!(
+            system
+                .config()
+                .shared
+                .endpoints
+                .forwarder
+                .effective_max_idle_connections_per_host(),
+            1
+        );
     }
 
     #[tokio::test]

@@ -246,15 +246,15 @@ impl OtlpHandler for RecordingHandler {
 }
 
 /// OTLP servers that a test started, on ephemeral loopback ports.
-pub(super) struct TestServers {
-    pub(super) supervisor: TestSupervisor,
-    pub(super) http_port: u16,
-    pub(super) grpc_port: u16,
+pub(crate) struct TestServers {
+    pub(crate) supervisor: TestSupervisor,
+    pub(crate) http_port: u16,
+    pub(crate) grpc_port: u16,
 }
 
 impl TestServers {
     /// Returns a server configuration for ephemeral loopback ports.
-    pub(super) fn configuration() -> OtlpServerConfiguration {
+    pub(crate) fn configuration() -> OtlpServerConfiguration {
         OtlpServerConfiguration::new(
             Some(ListenAddress::tcp_loopback(0)),
             Some(ListenAddress::tcp_loopback(0)),
@@ -265,7 +265,7 @@ impl TestServers {
     /// Builds `configuration` with `handler`, and waits until both servers accept connections.
     ///
     /// `id` must be unique among the tests, so that each test finds the ports of its own servers.
-    pub(super) async fn start(id: &str, configuration: OtlpServerConfiguration, handler: impl OtlpHandler) -> Self {
+    pub(crate) async fn start(id: &str, configuration: OtlpServerConfiguration, handler: impl OtlpHandler) -> Self {
         let supervisor = TestSupervisor::start("otlp-test").await;
         let http_id = format!("http-{id}");
         let grpc_id = format!("grpc-{id}");
@@ -293,7 +293,7 @@ impl TestServers {
     }
 
     /// Stops the servers.
-    pub(super) async fn shutdown(self) {
+    pub(crate) async fn shutdown(self) {
         self.supervisor
             .shutdown()
             .await

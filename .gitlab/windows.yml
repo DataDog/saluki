@@ -29,7 +29,7 @@
     }
 
 .windows-amd64-test-job:
-  tags: ["windows-v2:2025"]
+  tags: ["windows-v2:2022"]
   hooks:
     pre_get_sources_script:
       - *windows-remove-stale-containers-script
@@ -37,12 +37,10 @@
     ARCH: "x64"
     # Name of the build container of this job. The after_script of the job removes the container by this name.
     WINDOWS_CI_CONTAINER: "saluki-ci-${CI_JOB_ID}"
-    # Use the Windows LTSC2022 build image pre-cached on the Windows runner image.
-    # Pin to the same Windows LTSC2022 build image tag the datadog-agent CI pipeline uses
-    # (CI_IMAGE_WIN_LTSC2022_X64 in DataDog/datadog-agent .gitlab-ci.yml). Bump in lockstep
-    # with that variable so the saluki Windows runners hit a tag that's pre-cached on the
-    # runner pool; an out-of-date tag forces a multi-GB cold pull that can time the job out.
-    WINBUILDIMAGE: registry.ddbuild.io/ci/datadog-agent-buildimages/windows_ltsc2022_x64:v116983866-e2293bec
+    # The `windows-v2:2022` runner pool pre-caches the `windows_ltsc2022_x64` build image.
+    # Match this tag to `CI_IMAGE_WIN_LTSC2022_X64` in `DataDog/datadog-agent`'s `.gitlab-ci.yml`.
+    # A mismatched tag or runner pool forces a multi-GB cold pull that can make the job time out.
+    WINBUILDIMAGE: registry.ddbuild.io/ci/datadog-agent-buildimages/windows_ltsc2022_x64:v158581991-efe6df0c
     OVERRIDE_GIT_STRATEGY: "clone"
     # protoc release used by both Windows jobs. Pin both the version and the archive checksum so a
     # tampered or upstream-deleted release fails fast instead of silently substituting binaries.
@@ -115,7 +113,9 @@ test-integration-windows-amd64:
   id_tokens:
     DD_STS_OIDC_TOKEN:
       aud: dd-sts
-  needs: []
+  needs:
+    - job: agent-archive
+      optional: true
   # Matches the retry policy on the linux/darwin integration jobs (see `.test-integration-linux-base` and
   # `.test-integration-macos-base` in .gitlab/e2e.yml). This is a last-resort net stacked under
   # the in-harness mitigations, not the primary fix: a retry re-runs the whole job, including the
@@ -146,10 +146,15 @@ test-integration-windows-amd64:
     - *windows-build-image-pull-script
     - |
       $AgentVersion = Get-Content -Raw .datadog-agent-version.json | ConvertFrom-Json
-      $WindowsAdpBaseImage = $AgentVersion.integration.windows.image
-      if (-not $WindowsAdpBaseImage) { throw ".datadog-agent-version.json has no integration.windows.image" }
-      Write-Host "Agent $($AgentVersion.integration.version): $WindowsAdpBaseImage"
-      if ($env:AGENT_NIGHTLY -eq "true") { # for nightly run, use latest Agent
+      if ($env:AGENT_NIGHTLY -ne "true") {
+        # agent-archive passes the pinned image: for a nightly, its copy in the Agent archive. Pull it first, so that a
+        # missing image fails here.
+        $WindowsAdpBaseImage = $env:AGENT_IMAGE_WINDOWS
+        if (-not $WindowsAdpBaseImage) { throw "agent-archive passed no AGENT_IMAGE_WINDOWS" }
+        Write-Host "Agent $($AgentVersion.integration.version): $WindowsAdpBaseImage"
+        docker pull $WindowsAdpBaseImage
+        if ($LASTEXITCODE -ne 0) { throw "could not pull $WindowsAdpBaseImage" }
+      } else { # for nightly run, use latest Agent
         if ($env:NIGHTLY_WINDOWS_AGENT_IMAGE) {
           $WindowsAdpBaseImage = $env:NIGHTLY_WINDOWS_AGENT_IMAGE
         } else {

@@ -72,11 +72,13 @@ use agent_data_plane_config::defaults::{
 };
 use agent_data_plane_config::domains::dogstatsd::{validate_metric_tag_value_allowlists, MetricTagValueAllowlistEntry};
 use agent_data_plane_config::domains::traces::{OttlErrorMode, OttlFilter, OttlTransform};
-use agent_data_plane_config::SalukiConfiguration;
+use agent_data_plane_config::{Provenance, SalukiConfiguration};
 use bytesize::ByteSize;
 use saluki_config::DurationString;
 use serde::de::Visitor;
 use serde::{Deserialize, Deserializer};
+
+use crate::source::SourceTree;
 
 // The environment path recorder recognizes this serde newtype marker and decodes the leaf as JSON.
 pub(crate) const JSON_SEQUENCE_MARKER: &str = "SalukiJsonSequence";
@@ -288,6 +290,8 @@ pub struct DataPlane {
     pub standalone_mode: Option<bool>,
     /// Checks pipeline settings (`data_plane.checks.*`).
     pub checks: DataPlaneChecks,
+    /// Datadog intake forwarder settings (`data_plane.forwarder.*`).
+    pub forwarder: DataPlaneForwarder,
     /// Unstable features (`data_plane.experimental.*`).
     pub experimental: DataPlaneExperimental,
 }
@@ -328,6 +332,22 @@ pub struct DataPlaneExperimentalApm {
     ///
     /// Defaults to 512.
     pub resolved_bytes_per_payload_byte: Option<usize>,
+}
+
+/// `data_plane.forwarder.*`: settings of the Datadog intake forwarders.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct DataPlaneForwarder {
+    /// Maximum number of idle HTTP connections kept open to each intake host
+    /// (`data_plane.forwarder.max_idle_connections_per_host`).
+    ///
+    /// When not set, `forwarder_num_workers` sizes the pool.
+    ///
+    /// The Datadog Agent registers this key with a schema default of `1` and streams that default.
+    /// [`SalukiOnly::seed`] ignores a value that no input set explicitly.
+    // TODO: move this to DatadogConfiguration when we update the schema
+    // with https://github.com/DataDog/datadog-agent/pull/63470
+    pub max_idle_connections_per_host: Option<usize>,
 }
 
 /// `data_plane.checks.*`.
@@ -574,7 +594,10 @@ impl SalukiOnly {
     ///
     /// Absent values leave the field at its model default. The Datadog `drive` writes a disjoint set
     /// of fields, so it does not matter whether `seed` runs before or after the drive.
-    pub(crate) fn seed(&self, config: &mut SalukiConfiguration) {
+    ///
+    /// `sources` is the merged layer that `self` was deserialized from. `seed` reads provenance from it
+    /// for the keys that the Datadog Agent also registers with a default.
+    pub(crate) fn seed(&self, config: &mut SalukiConfiguration, sources: &SourceTree) {
         // control
         if let Some(v) = self.data_plane.standalone_mode {
             config.control.standalone_mode = v;
@@ -607,6 +630,14 @@ impl SalukiOnly {
         if let Some(v) = self.serializer_max_metrics_per_payload {
             config.shared.metrics_encoding.max_metrics_per_payload = v;
         }
+        // The Agent streams its schema default for this key. A default is the same as no value, so
+        // `forwarder_num_workers` sizes the pool.
+        config.shared.endpoints.forwarder.max_idle_connections_per_host =
+            if sources.provenance("data_plane.forwarder.max_idle_connections_per_host") == Provenance::Explicit {
+                self.data_plane.forwarder.max_idle_connections_per_host
+            } else {
+                None
+            };
 
         // domains.dogstatsd
         let dsd = &mut config.domains.dogstatsd;
@@ -809,6 +840,7 @@ mod tests {
             "data_plane": {
                 "standalone_mode": true,
                 "checks": { "enabled": true, "max_message_size": 65536 },
+                "forwarder": { "max_idle_connections_per_host": 12 },
                 "experimental": {
                     "apm": {
                         "enabled": true,
@@ -852,9 +884,10 @@ mod tests {
             "ottl_transform_config": { "error_mode": "silent", "trace_statements": ["set(name, \"x\")"] },
         });
 
+        let sources = SourceTree::all_explicit(map.clone());
         let saluki_only: SalukiOnly = serde_json::from_value(map).expect("saluki-only source deserializes");
         let mut config = SalukiConfiguration::default();
-        saluki_only.seed(&mut config);
+        saluki_only.seed(&mut config, &sources);
 
         // control
         assert!(config.control.standalone_mode);
@@ -871,6 +904,10 @@ mod tests {
         assert_eq!(config.shared.metrics_level, "debug");
         assert_eq!(config.shared.metrics_encoding.flush_timeout, Duration::from_secs(7));
         assert_eq!(config.shared.metrics_encoding.max_metrics_per_payload, 999);
+        assert_eq!(
+            config.shared.endpoints.forwarder.max_idle_connections_per_host,
+            Some(12)
+        );
 
         // domains.dogstatsd
         let dsd = &config.domains.dogstatsd;
@@ -954,7 +991,7 @@ mod tests {
         ] {
             let saluki_only: SalukiOnly = serde_json::from_value(value).expect("memory_limit deserializes");
             let mut config = SalukiConfiguration::default();
-            saluki_only.seed(&mut config);
+            saluki_only.seed(&mut config, &SourceTree::empty());
             assert_eq!(config.control.memory_limit, Some(expected));
         }
     }
@@ -964,7 +1001,7 @@ mod tests {
         for (value, expected) in [(json!({}), None), (json!({ "memory_limit": 0 }), Some(0))] {
             let saluki_only: SalukiOnly = serde_json::from_value(value).expect("memory_limit deserializes");
             let mut config = SalukiConfiguration::default();
-            saluki_only.seed(&mut config);
+            saluki_only.seed(&mut config, &SourceTree::empty());
             assert_eq!(config.control.memory_limit, expected);
         }
     }
@@ -973,7 +1010,7 @@ mod tests {
     fn memory_accounting_defaults_resolve_and_explicit_values_seed() {
         let saluki_only: SalukiOnly = serde_json::from_value(json!({})).expect("empty source deserializes");
         let mut config = SalukiConfiguration::default();
-        saluki_only.seed(&mut config);
+        saluki_only.seed(&mut config, &SourceTree::empty());
         assert_eq!(config.control.memory_slop_factor, DEFAULT_MEMORY_SLOP_FACTOR);
         assert_eq!(config.control.enable_global_limiter, DEFAULT_ENABLE_GLOBAL_LIMITER);
         assert_eq!(config.control.memory_mode, MemoryMode::Disabled);
@@ -982,7 +1019,7 @@ mod tests {
             serde_json::from_value(json!({ "memory_slop_factor": 0.0, "enable_global_limiter": false }))
                 .expect("explicit memory accounting values deserialize");
         let mut config = SalukiConfiguration::default();
-        saluki_only.seed(&mut config);
+        saluki_only.seed(&mut config, &SourceTree::empty());
         assert_eq!(config.control.memory_slop_factor, 0.0);
         assert!(!config.control.enable_global_limiter);
     }
@@ -997,7 +1034,7 @@ mod tests {
             let saluki_only: SalukiOnly =
                 serde_json::from_value(json!({ "memory_mode": source })).expect("valid memory_mode deserializes");
             let mut config = SalukiConfiguration::default();
-            saluki_only.seed(&mut config);
+            saluki_only.seed(&mut config, &SourceTree::empty());
             assert_eq!(config.control.memory_mode, expected, "memory_mode={source}");
         }
 
@@ -1041,7 +1078,7 @@ mod tests {
                 serde_json::from_value(json!({ "dogstatsd_mapper_string_interner_size": value }))
                     .expect("mapper string interner size should deserialize");
             let mut config = SalukiConfiguration::default();
-            saluki_only.seed(&mut config);
+            saluki_only.seed(&mut config, &SourceTree::empty());
             assert_eq!(
                 config.domains.dogstatsd.mapper.string_interner_size_bytes.get(),
                 expected
@@ -1053,7 +1090,7 @@ mod tests {
     fn remote_agent_string_interner_size_resolves_the_default_and_rejects_zero() {
         let saluki_only: SalukiOnly = serde_json::from_value(json!({})).expect("empty source deserializes");
         let mut config = SalukiConfiguration::default();
-        saluki_only.seed(&mut config);
+        saluki_only.seed(&mut config, &SourceTree::empty());
         assert_eq!(
             config.control.ipc.remote_agent_string_interner_size_bytes,
             DEFAULT_REMOTE_AGENT_STRING_INTERNER_SIZE_BYTES
@@ -1063,7 +1100,7 @@ mod tests {
             serde_json::from_value(json!({ "remote_agent_string_interner_size_bytes": 8192 }))
                 .expect("explicit interner budget deserializes");
         let mut config = SalukiConfiguration::default();
-        saluki_only.seed(&mut config);
+        saluki_only.seed(&mut config, &SourceTree::empty());
         assert_eq!(config.control.ipc.remote_agent_string_interner_size_bytes.get(), 8192);
 
         assert!(
@@ -1094,7 +1131,7 @@ mod tests {
         let seeded = |value: serde_json::Value| {
             let saluki_only: SalukiOnly = serde_json::from_value(value).expect("an unknown key is not an error");
             let mut config = SalukiConfiguration::default();
-            saluki_only.seed(&mut config);
+            saluki_only.seed(&mut config, &SourceTree::empty());
             config
         };
 
@@ -1134,7 +1171,7 @@ mod tests {
                 serde_json::from_value(json!({ "ottl_filter_config": { "error_mode": source } }))
                     .expect("valid error_mode deserializes");
             let mut config = SalukiConfiguration::default();
-            saluki_only.seed(&mut config);
+            saluki_only.seed(&mut config, &SourceTree::empty());
             assert_eq!(
                 config.domains.traces.ottl_filter.error_mode, expected,
                 "error_mode={source}"
@@ -1144,7 +1181,7 @@ mod tests {
         let saluki_only: SalukiOnly =
             serde_json::from_value(json!({})).expect("absent ottl_filter_config deserializes");
         let mut config = SalukiConfiguration::default();
-        saluki_only.seed(&mut config);
+        saluki_only.seed(&mut config, &SourceTree::empty());
         assert_eq!(config.domains.traces.ottl_filter.error_mode, OttlErrorMode::Propagate);
     }
 
@@ -1165,7 +1202,7 @@ mod tests {
             let saluki_only: SalukiOnly =
                 serde_json::from_value(value).expect("dogstatsd interner byte size deserializes");
             let mut config = SalukiConfiguration::default();
-            saluki_only.seed(&mut config);
+            saluki_only.seed(&mut config, &SourceTree::empty());
             assert_eq!(
                 config.domains.dogstatsd.contexts.string_interner_size_bytes,
                 Some(expected)
@@ -1181,7 +1218,7 @@ mod tests {
         ] {
             let saluki_only: SalukiOnly = serde_json::from_value(value).expect("metrics level deserializes");
             let mut config = SalukiConfiguration::default();
-            saluki_only.seed(&mut config);
+            saluki_only.seed(&mut config, &SourceTree::empty());
             assert_eq!(config.shared.metrics_level, expected);
         }
     }
@@ -1193,7 +1230,7 @@ mod tests {
     fn absent_keys_leave_model_defaults() {
         let saluki_only: SalukiOnly = serde_json::from_value(json!({})).expect("empty source deserializes");
         let mut config = SalukiConfiguration::default();
-        saluki_only.seed(&mut config);
+        saluki_only.seed(&mut config, &SourceTree::empty());
 
         let agg = &config.domains.dogstatsd.aggregation;
         assert_eq!(agg.window_duration_seconds, DEFAULT_AGGREGATE_WINDOW_DURATION_SECONDS);

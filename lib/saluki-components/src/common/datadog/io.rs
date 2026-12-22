@@ -350,7 +350,7 @@ fn http_client_builder(
     endpoint_name: Arc<EndpointNameFn>,
 ) -> Result<HttpClientBuilder, GenericError> {
     Ok(intake_http_client_builder(config, min_tls_version)?
-        .with_max_idle_conns_per_host(config.endpoint_concurrency_multiplier)
+        .with_max_idle_conns_per_host(config.max_idle_connections_per_host)
         .with_endpoint_telemetry(metrics_builder, Some(move |uri: &Uri| endpoint_name(uri))))
 }
 
@@ -3099,6 +3099,96 @@ mod tests {
         assert_eq!(forwarding("gt_400", "transaction"), Some(0));
         assert_eq!(forwarding("cant_send", "transaction"), Some(0));
         assert_eq!(forwarding("connection_error", "phase"), Some(0));
+    }
+
+    /// Starts a keep-alive HTTP/1.1 server that answers every request with an empty `200 OK`.
+    ///
+    /// Returns its port and the number of connections it has accepted.
+    async fn start_keep_alive_http_server() -> (u16, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener should bind");
+        let port = listener.local_addr().expect("listener should have an address").port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted_by_server = Arc::clone(&accepted);
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                accepted_by_server.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    loop {
+                        let Ok(n) = stream.read(&mut buf).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        request.extend_from_slice(&buf[..n]);
+                        // The test requests have no body, so the header terminator ends each request.
+                        while let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                            request.drain(..end + 4);
+                            if stream
+                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        (port, accepted)
+    }
+
+    #[tokio::test]
+    async fn the_idle_connection_pool_is_sized_by_max_idle_connections_per_host() {
+        init_tls_crypto_provider();
+
+        // The concurrency multiplier differs from the pool size in each case, so a pool sized by the multiplier
+        // fails the test.
+        let cases = [
+            ("no idle connections are kept", 0usize, 4usize, 2usize),
+            ("an idle connection is reused", 1, 0, 1),
+        ];
+
+        for (name, max_idle_connections_per_host, endpoint_concurrency_multiplier, expected_connections) in cases {
+            let config = ForwarderConfiguration {
+                max_idle_connections_per_host,
+                endpoint_concurrency_multiplier,
+                ..forwarder_configuration()
+            };
+            let mut client = http_client_builder(
+                &config,
+                config.effective_min_tls_version(),
+                MetricsBuilder::default(),
+                Arc::new(|_: &Uri| None),
+            )
+            .expect("client builder")
+            .with_tls_config(|builder| builder.with_root_cert_store(RootCertStore::empty()))
+            .build()
+            .expect("client should build");
+            let (port, accepted) = start_keep_alive_http_server().await;
+
+            // Two requests, one after the other. The second reuses the first connection only if the pool keeps it.
+            for _ in 0..2 {
+                let response = client
+                    .send(validation_request(port))
+                    .await
+                    .expect("request should get a response");
+                assert_eq!(response.status(), StatusCode::OK, "{name}");
+                response.into_body().collect().await.expect("body should be read");
+                // Let the client return the connection to its pool.
+                tokio::task::yield_now().await;
+            }
+
+            assert_eq!(expected_connections, accepted.load(Ordering::SeqCst), "{name}");
+        }
     }
 
     #[tokio::test]

@@ -12,6 +12,7 @@
 //! - `wire-number-loss`: the wire format loses numeric precision.
 //! - `nil-map-element`: ADP cannot represent nil maps.
 //! - `absent-processing-rules`: ADP leaves the raw rules unset before the Agent stream arrives.
+//! - `empty-tag-filters`: null and an empty map both mean no log tag filters.
 //! - `numeric-map-representation`: ADP reads numeric map values as floats instead of integers.
 //! - `schema-enforce-unsupported`: ADP does not revert values that fail schema validation.
 //!
@@ -618,6 +619,24 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             key: "metric_tag_filterlist",
             adp: Adp::error("expected value at line 1 column 1"),
             cause: MALFORMED_JSON_STRING,
+        }),
+        intentional(Entry {
+            origin: "depth-env-empty",
+            tier: Bootstrap,
+            at: "snapshot",
+            getter: "Get",
+            key: "logs_config.tag_filters",
+            adp: Adp::value("null"),
+            cause: EMPTY_TAG_FILTERS,
+        }),
+        intentional(Entry {
+            origin: "depth-env-not-json",
+            tier: Leaf,
+            at: "snapshot",
+            getter: "Get",
+            key: "logs_config.tag_filters",
+            adp: Adp::value("{}"),
+            cause: EMPTY_TAG_FILTERS,
         }),
         known_bug(Entry {
             origin: "depth-env-not-json",
@@ -2296,6 +2315,12 @@ const COLLECTION_SHAPE_MISMATCH: Cause = Cause {
     name: "collection-shape-mismatch",
     why: "a collection key given the wrong collection (a list for a map, strings or an empty map for a list of maps); the Agent casts, ADP rejects",
     issue: Some(2756),
+};
+
+const EMPTY_TAG_FILTERS: Cause = Cause {
+    name: "empty-tag-filters",
+    why: "null and an empty map both mean no log tag filters",
+    issue: None,
 };
 
 const MALFORMED_JSON_STRING: Cause = Cause {

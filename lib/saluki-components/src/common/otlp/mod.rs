@@ -65,7 +65,7 @@ use tokio::runtime::Handle;
 use tonic::metadata::MetadataMap;
 use tonic::{Code, Request as TonicRequest, Response, Status};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
-use tracing::{error, warn};
+use tracing::{debug, error, warn};
 
 use self::bad_request::BadRequestError;
 use self::client_spans::ClientSpanCounters;
@@ -859,6 +859,22 @@ async fn http_traces_handler<H: OtlpHandler>(
     }
 }
 
+/// Logs a request of `signal` that failed for a reason other than the request itself.
+///
+/// A full logs sending queue is expected while the logs pipeline is backed up, so it is logged at the debug level only.
+/// The client retries the request.
+fn log_failure(signal: Signal, error: &GenericError) {
+    let signal_name = signal.as_str();
+    if matches!(
+        error.downcast_ref::<UnavailableError>(),
+        Some(UnavailableError::LogsSendingQueueFull)
+    ) {
+        debug!(%error, "Rejected OTLP {signal_name} request for a retry.");
+    } else {
+        error!(%error, "Failed to handle OTLP {signal_name}.");
+    }
+}
+
 /// Returns the HTTP answer for a request of `signal` that failed.
 ///
 /// The body is a `google.rpc.Status` in `encoding`, as the OpenTelemetry Collector's OTLP receiver writes it. The
@@ -874,7 +890,7 @@ fn http_failure(signal: Signal, encoding: Encoding, error: &GenericError) -> res
         return encoding.status(StatusCode::BAD_REQUEST, Code::InvalidArgument, bad_request.to_string());
     }
 
-    error!(%error, "Failed to handle OTLP {signal_name}.");
+    log_failure(signal, error);
     match error.downcast_ref::<UnavailableError>() {
         Some(unavailable) => encoding.status(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -915,7 +931,7 @@ fn grpc_traces_failure(error: &GenericError) -> Status {
 /// that isn't permanent. The client can retry it. Every other failure gets `Internal`. The message doesn't show the
 /// internal error.
 fn grpc_failure(signal: Signal, error: &GenericError) -> Status {
-    error!(%error, "Failed to handle OTLP {}.", signal.as_str());
+    log_failure(signal, error);
     match error.downcast_ref::<UnavailableError>() {
         Some(unavailable) => Status::unavailable(unavailable.to_string()),
         None => Status::internal("Internal processing error"),

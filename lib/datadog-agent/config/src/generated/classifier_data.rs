@@ -5,13 +5,6 @@ use crate::classifier::*;
 
 pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
     ClassifierEntry {
-        yaml_path: "forwarder_num_workers",
-        support_level: SupportLevel::Partial,
-        pipeline_affinity: PipelineAffinity::CrossCutting,
-        default: DefaultValue::Json("1"),
-        presence_matters: false,
-    },
-    ClassifierEntry {
         yaml_path: "min_tls_version",
         support_level: SupportLevel::Partial,
         pipeline_affinity: PipelineAffinity::CrossCutting,
@@ -286,21 +279,21 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
     },
     ClassifierEntry {
         yaml_path: "dogstatsd_stats_buffer",
-        support_level: SupportLevel::Incompatible(Severity::Medium),
+        support_level: SupportLevel::Incompatible(Severity::Low),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::DogStatsD]),
         default: DefaultValue::Json("10"),
         presence_matters: false,
     },
     ClassifierEntry {
         yaml_path: "dogstatsd_stats_enable",
-        support_level: SupportLevel::Incompatible(Severity::Medium),
+        support_level: SupportLevel::Incompatible(Severity::Low),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::DogStatsD]),
         default: DefaultValue::Json("false"),
         presence_matters: false,
     },
     ClassifierEntry {
         yaml_path: "dogstatsd_stats_port",
-        support_level: SupportLevel::Incompatible(Severity::Medium),
+        support_level: SupportLevel::Incompatible(Severity::Low),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::DogStatsD]),
         default: DefaultValue::Json("5000"),
         presence_matters: false,
@@ -856,27 +849,6 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         support_level: SupportLevel::Incompatible(Severity::Medium),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Logs]),
         default: DefaultValue::Json("\"\""),
-        presence_matters: false,
-    },
-    ClassifierEntry {
-        yaml_path: "otlp_config.logs.batch.flush_timeout",
-        support_level: SupportLevel::Incompatible(Severity::Low),
-        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Logs]),
-        default: DefaultValue::Json("\"200ms\""),
-        presence_matters: false,
-    },
-    ClassifierEntry {
-        yaml_path: "otlp_config.logs.batch.max_size",
-        support_level: SupportLevel::Incompatible(Severity::Low),
-        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Logs]),
-        default: DefaultValue::Json("0"),
-        presence_matters: false,
-    },
-    ClassifierEntry {
-        yaml_path: "otlp_config.logs.batch.min_size",
-        support_level: SupportLevel::Incompatible(Severity::Low),
-        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Logs]),
-        default: DefaultValue::Json("8192"),
         presence_matters: false,
     },
     ClassifierEntry {

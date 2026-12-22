@@ -1701,7 +1701,7 @@ mod tests {
 
     use super::*;
     use crate::runtime::{self, FnWorker, NodeKind, NodeSnapshot, NodeState, SupervisorFuture};
-    use crate::test_support::wait_until;
+    use crate::test_support::{log_capture, wait_until};
 
     /// Behavior for a mock worker during initialization.
     #[derive(Clone)]
@@ -2798,74 +2798,6 @@ mod tests {
                 ),
             ]
         );
-    }
-
-    /// Captures the tracing events emitted on the current thread, with each event's target, level,
-    /// message, and fields.
-    mod log_capture {
-        use std::collections::HashMap;
-        use std::fmt;
-        use std::sync::{Arc, Mutex};
-
-        use tracing::field::{Field, Visit};
-        use tracing::subscriber::DefaultGuard;
-        use tracing::{Event, Level, Subscriber};
-        use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
-
-        /// One captured event. Each field value is its `Display` form, or its `Debug` form when the
-        /// field has no `Display` form. The `message` field is in `message`, not in `fields`.
-        pub(super) struct CapturedEvent {
-            pub(super) target: String,
-            pub(super) level: Level,
-            pub(super) message: String,
-            pub(super) fields: HashMap<String, String>,
-        }
-
-        #[derive(Clone, Default)]
-        pub(super) struct CapturedLogs(Arc<Mutex<Vec<CapturedEvent>>>);
-
-        impl CapturedLogs {
-            /// Removes and returns the events captured so far.
-            pub(super) fn events(&self) -> Vec<CapturedEvent> {
-                std::mem::take(&mut *self.0.lock().unwrap())
-            }
-        }
-
-        impl<S: Subscriber> Layer<S> for CapturedLogs {
-            fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
-                let mut fields = FieldValues::default();
-                event.record(&mut fields);
-                let message = fields.0.remove("message").unwrap_or_default();
-                self.0.lock().unwrap().push(CapturedEvent {
-                    target: event.metadata().target().to_string(),
-                    level: *event.metadata().level(),
-                    message,
-                    fields: fields.0,
-                });
-            }
-        }
-
-        #[derive(Default)]
-        struct FieldValues(HashMap<String, String>);
-
-        impl Visit for FieldValues {
-            fn record_str(&mut self, field: &Field, value: &str) {
-                self.0.insert(field.name().to_string(), value.to_string());
-            }
-
-            fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-                self.0.insert(field.name().to_string(), format!("{value:?}"));
-            }
-        }
-
-        /// Captures events on the current thread until the returned guard is dropped. A
-        /// current-thread Tokio runtime runs its tasks on this thread, so their events are captured
-        /// too.
-        pub(super) fn set_default() -> (CapturedLogs, DefaultGuard) {
-            let logs = CapturedLogs::default();
-            let guard = tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
-            (logs, guard)
-        }
     }
 
     // -- Shutdown responsiveness tests -----------------------------------------------------

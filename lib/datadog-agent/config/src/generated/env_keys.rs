@@ -1108,6 +1108,21 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::RawString,
     },
     EnvKey {
+        env_vars: &["DD_OTLP_CONFIG_LOGS_BATCH_FLUSH_TIMEOUT"],
+        path: &["otlp_config", "logs", "batch", "flush_timeout"],
+        decode: EnvDecode::RawString,
+    },
+    EnvKey {
+        env_vars: &["DD_OTLP_CONFIG_LOGS_BATCH_MAX_SIZE"],
+        path: &["otlp_config", "logs", "batch", "max_size"],
+        decode: EnvDecode::Integer,
+    },
+    EnvKey {
+        env_vars: &["DD_OTLP_CONFIG_LOGS_BATCH_MIN_SIZE"],
+        path: &["otlp_config", "logs", "batch", "min_size"],
+        decode: EnvDecode::Integer,
+    },
+    EnvKey {
         env_vars: &["DD_OTLP_CONFIG_LOGS_ENABLED"],
         path: &["otlp_config", "logs", "enabled"],
         decode: EnvDecode::Bool,

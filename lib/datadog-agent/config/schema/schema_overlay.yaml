@@ -1587,70 +1587,84 @@ inventory:
 
   dogstatsd_stats_buffer:
     support: none
-    severity: medium
+    severity: low
     planned: false
     pipelines: [dogstatsd]
-    description: "Internal stats buffer size"
-    documentation: "ADP does not expose the core agent's packet-per-second expvar endpoint, so there is no persistent stats endpoint buffer to configure."
+    description: "Packets-per-second counter buffer size"
+    documentation: "In the core Agent, `dogstatsd_stats_buffer` sets the buffer size of the packets-per-second counter that `dogstatsd_stats_enable` turns on. ADP does not provide this counter, so the key has no effect. See `dogstatsd_stats_enable`."
     issue: "#1352"
 
   dogstatsd_stats_enable:
     support: none
-    severity: medium
+    severity: low
     planned: false
     pipelines: [dogstatsd]
-    description: "Enable internal stats endpoint"
+    description: "Enable packets-per-second counter"
     documentation: |
       ### DogStatsD statistics (`dogstatsd_stats_enable` / `dogstatsd_metrics_stats_enable`)
 
-      The core agent has two DogStatsD statistics mechanisms with different scopes.
-      `dogstatsd_stats_enable` enables packet-level throughput statistics from a ring buffer, exposed as
-      Go expvar data on `dogstatsd_stats_port` (default `5000`). Operators must configure an OpenMetrics
-      check to scrape that endpoint before the data is submitted. `dogstatsd_metrics_stats_enable`
-      enables runtime-toggleable metric-level debug statistics that track count and last-seen time per
-      unique metric and tag combination. That data powers the core agent's `dogstatsd-stats` CLI command
-      and HTTP endpoint.
+      The core Agent has two DogStatsD statistics keys with different scopes.
 
-      ADP does not mirror the packet-level statistics config path. Instead, ADP provides an on-demand
-      metric-level view through a DogStatsD statistics destination that is always wired into the
-      topology, but only receives metrics during a time-bounded request. To collect statistics, run
-      `agent-data-plane dogstatsd stats --duration-secs N` or call the privileged
-      `/dogstatsd/stats?collection_duration_secs=N` API. The handler waits for the requested collection
-      window, then returns count and last-seen time per metric context inline as JSON. The CLI uses the
-      same API and renders the result as either summary or cardinality analysis.
+      `dogstatsd_stats_enable` turns on only a packets-per-second counter. The counter counts the
+      DogStatsD messages that the core Agent receives each second. The core Agent publishes the
+      counter as two Go expvar values, `pktsec` and `dogstatsd.PacketsLastSecond`. Its expvar server listens
+      on `expvar_port`. `dogstatsd_stats_buffer` sets the buffer size of the counter.
+      `dogstatsd_stats_port` sets the expvar port of the standalone DogStatsD binary. The core Agent
+      does not read `dogstatsd_stats_port`.
 
-      ADP's per-metric statistics differ from the core agent's in these ways:
+      `dogstatsd_metrics_stats_enable` turns on per-metric statistics. These statistics track the
+      count and last-seen time of each unique metric and tag combination. They power the core Agent's
+      `agent dogstatsd-stats` command and HTTP endpoint, and its warning about a burst of metrics.
+      `dogstatsd_stats_enable` does not turn on any of these.
 
-      - ADP collects statistics on demand, for a fixed window. The core agent keeps a cumulative map
+      ADP does not provide the packets-per-second counter. The keys `dogstatsd_stats_enable`,
+      `dogstatsd_stats_buffer`, and `dogstatsd_stats_port` have no effect in ADP. See [#1352].
+
+      ADP has the same information in the `dogstatsd.processed` counter, which ADP always updates.
+      When ADP registers with the core Agent, the core Agent's `/telemetry` endpoint shows this
+      counter as `dogstatsd__processed`, with the `message_type` and `state` labels. The core Agent
+      counts its own DogStatsD traffic in the same counter. The `emitter` label tells the two apart.
+      To get messages per second, use `rate(dogstatsd__processed)` summed over all `state` values.
+      ADP's own `/metrics` endpoint has the source series:
+      `data_plane__component_events_received_total{component_id="dsd_in"}` for `state="ok"`, and
+      `data_plane__component_errors_total{component_id="dsd_in",error_type="decode"}` for
+      `state="error"`. See [Scraping internal telemetry](../telemetry.md).
+
+      Some documentation tells you to set `dogstatsd_stats_enable` to get per-metric statistics. This
+      is not correct: the core Agent key for per-metric statistics is `dogstatsd_metrics_stats_enable`.
+      In ADP, you do not need either key. ADP's per-metric statistics are always available. To collect
+      them, run `agent-data-plane dogstatsd stats --duration-secs N` or call the privileged
+      `/dogstatsd/stats?collection_duration_secs=N` API. ADP collects the statistics for the requested
+      window, then returns the count and last-seen time of each metric context as JSON. The CLI uses
+      the same API and shows the result as a summary or as a cardinality analysis.
+
+      ADP's per-metric statistics differ from the core Agent's in these ways:
+
+      - ADP collects statistics on demand, for a fixed window. The core Agent keeps a cumulative map
         for as long as `dogstatsd_metrics_stats_enable` is `true`. ADP counts only the samples that
         arrive during the requested window, and keeps nothing between requests.
       - `dogstatsd_metrics_stats_enable` does not control the ADP statistics API. The API is always
         available. In ADP, the key only controls the DogStatsD metric debug log.
-      - Use `agent-data-plane dogstatsd stats` to read ADP's statistics. The core agent's
-        `agent dogstatsd-stats` command reads the core agent's own statistics, not ADP's.
-      - ADP does not log the core agent's warning about a burst of metrics.
+      - Use `agent-data-plane dogstatsd stats` to read ADP's statistics. The core Agent's
+        `agent dogstatsd-stats` command reads the core Agent's own statistics, not ADP's.
+      - ADP does not log the core Agent's warning about a burst of metrics.
       - ADP records each metric before metric mapping (`dogstatsd_mapper_profiles`) and enrichment.
-        The core agent records each metric after them, so metric names and tags can differ between
+        The core Agent records each metric after them, so metric names and tags can differ between
         the two outputs.
 
       ADP also exposes aggregate DogStatsD counters through its internal telemetry scrape endpoint. This
       endpoint is separate from `/dogstatsd/stats`: it does not return the per-metric count and last-seen
-      map, and it is not controlled by the core agent's `dogstatsd_stats_*` keys. See
+      map, and the `dogstatsd_stats_*` keys do not control it. See
       [Scraping internal telemetry](../telemetry.md) for endpoint details and scrape examples.
-
-      ADP does not expose the core agent's packet-per-second expvar endpoint or a persistent per-metric
-      DogStatsD statistics endpoint to scrape. You do not need to set up scraper configuration for this
-      per-metric data. The config keys `dogstatsd_stats_enable`, `dogstatsd_stats_buffer`, and
-      `dogstatsd_stats_port` have no effect in ADP. See [#1352].
     issue: "#1352"
 
   dogstatsd_stats_port:
     support: none
-    severity: medium
+    severity: low
     planned: false
     pipelines: [dogstatsd]
-    description: "Internal stats endpoint port"
-    documentation: "ADP does not expose the core agent's packet-per-second expvar endpoint, so `dogstatsd_stats_port` has no effect."
+    description: "Standalone DogStatsD expvar port"
+    documentation: "Only the standalone DogStatsD binary reads `dogstatsd_stats_port`, to set the port of its expvar server. The core Agent serves its expvar data on `expvar_port`. ADP does not provide the packets-per-second counter, so the key has no effect. See `dogstatsd_stats_enable`."
     issue: "#1352"
 
   dogstatsd_stream_log_too_big:
@@ -2070,14 +2084,22 @@ inventory:
     issue: "#1363"
 
   forwarder_num_workers:
-    support: partial
+    support: full
     pipelines: [cross_cutting]
     description: "Concurrent forwarder workers"
     documentation: |
-      ADP uses `forwarder_max_concurrent_requests` to control endpoint concurrency.
-      `forwarder_num_workers` is still read for HTTP connection pool sizing but no
-      longer controls the maximum number of concurrent requests per endpoint.
-    warn: true
+      ADP creates no forwarder workers. As in the Agent, the request concurrency of
+      each endpoint is `forwarder_max_concurrent_requests` multiplied by
+      `forwarder_num_workers`.
+
+      The HTTP connection pool differs. The Agent opens at most
+      `forwarder_num_workers` connections to each intake host. ADP doesn't limit the
+      number of connections, and keeps up to `forwarder_num_workers` idle connections
+      open to each intake host.
+
+      To size the idle connection pool without changing request concurrency, set
+      `data_plane.forwarder.max_idle_connections_per_host`. When it's set, it takes
+      precedence over `forwarder_num_workers` for the pool.
     issue: "#1363"
 
   forwarder_outdated_file_in_days:
@@ -3507,61 +3529,51 @@ inventory:
       signal. Issue #3281 tracks this.
 
   otlp_config.logs.batch.flush_timeout:
-    support: none
-    severity: low
-    planned: true
-    issue: "#2973"
+    support: partial
     pipelines: [logs]
     description: "OTLP logs exporter batch flush timeout"
     documentation: |-
-      In the core Agent's OTLP logs path: passed as `sending_queue.batch.flush_timeout` of the logsagent
-      exporter: time after which a partial batch is flushed.
+      In the core Agent's OTLP logs path: passed as `sending_queue.batch.flush_timeout` of the `logsagent`
+      exporter: time after which a partial batch is flushed. The timer of a batch starts when the batch
+      starts.
 
-      ADP ignores this key: it has no pre-translation batcher for OTLP logs, and translates each request
-      as it arrives. This only matters when ADP handles OTLP logs itself: in proxy mode, the core Agent
-      processes the logs and applies this key.
+      ADP batches OTLP logs before translation the same way. Like the Agent, ADP starts no OTLP receiver
+      while `otlp_config.logs.enabled` is `true` and this key isn't a duration greater than zero, so OTLP
+      metrics and traces stop too.
 
-      The startup check warns about this key whenever ADP runs its logs pipeline, so it also warns when
-      ADP runs only checks and the core Agent handles OTLP logs. Narrowing the warning to native OTLP
-      logs is revisited with OTLP signal gating (#2969).
+      Support is partial because of a bare integer, such as `5`. ADP reads it as nanoseconds wherever it's
+      set. The Agent reads it as nanoseconds in `datadog.yaml`, but rejects it in an environment variable.
+
+      In proxy mode, the core Agent batches the logs, and ADP only checks the value.
 
   otlp_config.logs.batch.max_size:
-    support: none
-    severity: low
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "OTLP logs exporter batch max size"
     documentation: |-
-      In the core Agent's OTLP logs path: passed as `sending_queue.batch.max_size` of the logsagent
-      exporter (0 means unlimited).
+      In the core Agent's OTLP logs path: passed as `sending_queue.batch.max_size` of the `logsagent`
+      exporter (0 means unlimited). A request with more log records than fit in a batch is split across
+      batches.
 
-      ADP ignores this key: it has no pre-translation batcher for OTLP logs, and translates each request
-      as it arrives. This only matters when ADP handles OTLP logs itself: in proxy mode, the core Agent
-      processes the logs and applies this key.
+      ADP batches OTLP logs before translation the same way. Like the Agent, ADP starts no OTLP receiver
+      while `otlp_config.logs.enabled` is `true` and this key is negative, or is greater than zero but less
+      than `otlp_config.logs.batch.min_size`, so OTLP metrics and traces stop too.
 
-      The startup check warns about this key whenever ADP runs its logs pipeline, so it also warns when
-      ADP runs only checks and the core Agent handles OTLP logs. Narrowing the warning to native OTLP
-      logs is revisited with OTLP signal gating (#2969).
+      In proxy mode, the core Agent batches the logs, and ADP only checks the value.
 
   otlp_config.logs.batch.min_size:
-    support: none
-    severity: low
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "OTLP logs exporter batch min size"
     documentation: |-
-      In the core Agent's OTLP logs path: passed as `sending_queue.batch.min_size` of the logsagent
-      exporter: minimum batch size that triggers a flush.
+      In the core Agent's OTLP logs path: passed as `sending_queue.batch.min_size` of the `logsagent`
+      exporter: minimum number of log records that triggers a flush.
 
-      ADP ignores this key: it has no pre-translation batcher for OTLP logs, and translates each request
-      as it arrives. This only matters when ADP handles OTLP logs itself: in proxy mode, the core Agent
-      processes the logs and applies this key.
+      ADP batches OTLP logs before translation the same way. Like the Agent, ADP starts no OTLP receiver
+      while `otlp_config.logs.enabled` is `true` and this key is negative, so OTLP metrics and traces stop
+      too.
 
-      The startup check warns about this key whenever ADP runs its logs pipeline, so it also warns when
-      ADP runs only checks and the core Agent handles OTLP logs. Narrowing the warning to native OTLP
-      logs is revisited with OTLP signal gating (#2969).
+      In proxy mode, the core Agent batches the logs, and ADP only checks the value.
 
   otlp_config.logs.enabled:
     support: full
@@ -3881,14 +3893,11 @@ inventory:
       Setting `read_buffer_size` has no effect in ADP.
 
   otlp_config.receiver.protocols.grpc.tls.ca_file:
-    support: full
+    support: partial
     pipelines: [otlp]
     description: "gRPC TLS CA file path"
     documentation: |-
-      Path to a PEM-encoded CA certificate file for verifying client certificates on the OTLP gRPC receiver.
-      When set, the server requests client certificates and verifies them if presented, but does not require them.
-      Defaults to empty (no client certificate verification).
-      ADP starts no OTLP ingest if this key is set while any `data_plane.experimental.otlp.proxy.*` setting is `true`.
+      ADP doesn't start OTLP ingest when this key is set, matching the Agent.
 
   otlp_config.receiver.protocols.grpc.tls.ca_pem:
     support: none
@@ -3897,7 +3906,7 @@ inventory:
     pipelines: [otlp]
     description: "gRPC TLS CA PEM"
     documentation: |-
-      Not supported. Use `ca_file` to provide CA certificates for client verification on the OTLP gRPC receiver.
+      Not supported.
 
   otlp_config.receiver.protocols.grpc.tls.cert_file:
     support: full
@@ -4142,14 +4151,11 @@ inventory:
     description: "HTTP response headers"
 
   otlp_config.receiver.protocols.http.tls.ca_file:
-    support: full
+    support: partial
     pipelines: [otlp]
     description: "HTTP TLS CA file path"
     documentation: |-
-      Path to a PEM-encoded CA certificate file for verifying client certificates on the OTLP HTTP receiver.
-      When set, the server requests client certificates and verifies them if presented, but does not require them.
-      Defaults to empty (no client certificate verification).
-      ADP starts no OTLP ingest if this key is set while any `data_plane.experimental.otlp.proxy.*` setting is `true`.
+      ADP doesn't start OTLP ingest when this key is set, matching the Agent.
 
   otlp_config.receiver.protocols.http.tls.ca_pem:
     support: none
@@ -4158,7 +4164,7 @@ inventory:
     pipelines: [otlp]
     description: "HTTP TLS CA PEM"
     documentation: |-
-      Not supported. Use `ca_file` to provide CA certificates for client verification on the OTLP HTTP receiver.
+      Not supported.
 
   otlp_config.receiver.protocols.http.tls.cert_file:
     support: full

@@ -1897,6 +1897,9 @@ impl Default for OtlpConfigDebug {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct OtlpConfigLogs {
     #[serde(default)]
+    pub batch: OtlpConfigLogsBatch,
+
+    #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub enabled: bool,
 
@@ -1907,8 +1910,36 @@ pub struct OtlpConfigLogs {
 impl Default for OtlpConfigLogs {
     fn default() -> Self {
         Self {
+            batch: Default::default(),
             enabled: Default::default(),
             infra_attributes: Default::default(),
+        }
+    }
+}
+
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct OtlpConfigLogsBatch {
+    #[serde(
+        default = "defaults::datadog_configuration_otlp_config_logs_batch_flush_timeout"
+    )]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
+    pub flush_timeout: String,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub max_size: i64,
+
+    #[serde(default = "defaults::default_u64::<i64, 8192>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub min_size: i64,
+}
+
+impl Default for OtlpConfigLogsBatch {
+    fn default() -> Self {
+        Self {
+            flush_timeout: defaults::datadog_configuration_otlp_config_logs_batch_flush_timeout(),
+            max_size: Default::default(),
+            min_size: defaults::default_u64::<i64, 8192>(),
         }
     }
 }
@@ -2880,6 +2911,9 @@ pub mod defaults {
     }
     pub(super) fn datadog_configuration_otlp_config_debug_verbosity() -> String {
         "basic".to_string()
+    }
+    pub(super) fn datadog_configuration_otlp_config_logs_batch_flush_timeout() -> String {
+        "200ms".to_string()
     }
     pub(super) fn datadog_configuration_otlp_config_metrics_tag_cardinality() -> String {
         "low".to_string()

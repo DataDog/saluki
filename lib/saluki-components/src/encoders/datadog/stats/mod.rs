@@ -38,7 +38,7 @@ use tracing::{debug, error};
 
 use crate::common::datadog::{
     io::RB_BUFFER_CHUNK_SIZE,
-    request_builder::{EndpointEncoder, RequestBuilder, RequestBuilderError},
+    request_builder::{EndpointEncoder, FlushedRequest, RequestBuilder, RequestBuilderError},
     telemetry::ComponentTelemetry,
     DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
 };
@@ -377,8 +377,13 @@ impl StatsRequestSender {
         let mut size_error = None;
         for maybe_request in self.request_builder.flush().await {
             match maybe_request {
-                Ok((events, _data_points, uncompressed_len, request)) => {
-                    self.send_request(stats_counts, events, uncompressed_len, request)
+                Ok(FlushedRequest {
+                    inputs,
+                    uncompressed_len,
+                    request,
+                    ..
+                }) => {
+                    self.send_request(stats_counts, inputs, uncompressed_len, request)
                         .await?;
                 }
                 Err(e @ RequestBuilderError::PayloadTooLarge { .. }) => size_error = Some(e),
