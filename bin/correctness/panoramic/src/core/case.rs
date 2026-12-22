@@ -22,7 +22,7 @@ use super::spec::{
 };
 use super::step::{ProcedureNode, StepEntry};
 use super::template::Template;
-use crate::steps::intake::approved::{APPROVED_PREFIXES, FORWARDED_PREFIXES, RETIRED_PREFIXES};
+use crate::steps::intake::approved::{APPROVED_NAMES, APPROVED_PREFIXES, FORWARDED_PREFIXES, RETIRED_PREFIXES};
 
 /// The file in a case directory that defines the case.
 pub(crate) const CASE_FILE: &str = "config.yaml";
@@ -199,6 +199,12 @@ impl TelemetryNameAudit {
                 problems.push(format!(
                     "telemetry_name_audit: the allowed name '{}' does not start with 'datadog.', so the audit does not \
                      select it anyway",
+                    name
+                ));
+            } else if APPROVED_NAMES.contains(&name.as_str()) {
+                problems.push(format!(
+                    "telemetry_name_audit: the allowed name '{}' is an approved name, which the audit does not select \
+                     anyway",
                     name
                 ));
             } else if let Some(prefix) = APPROVED_PREFIXES
