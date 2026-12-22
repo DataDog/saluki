@@ -390,25 +390,6 @@ mod tests {
         assert_eq!(attribute(&span, "secret"), Some("hunter2"));
     }
 
-    // The raw query attributes are obfuscated along with the resource.
-    #[test]
-    fn sql_query_attributes_are_obfuscated_with_the_resource() {
-        let query = "SELECT * FROM users WHERE id = 42";
-        let span = Span::new("svc", "db.query", query, "sql", 1, 0, 0, 0, 0)
-            .with_attributes(attributes(&[("db.statement", query), ("db.query.text", query)]));
-        let span = obfuscate(ObfuscationConfig::default(), span);
-
-        assert_eq!(
-            attribute(&span, "db.statement"),
-            Some("SELECT * FROM users WHERE id = ?")
-        );
-        assert_eq!(
-            attribute(&span, "db.query.text"),
-            Some("SELECT * FROM users WHERE id = ?")
-        );
-        assert_eq!(attribute(&span, "sql.query"), None, "sql.query is not added");
-    }
-
     // Only the SQL query attributes the tracer sent are rewritten. A value equal to the raw resource gets the obfuscated
     // resource, any other value is obfuscated on its own, and an empty `sql.query` is removed.
     #[test]
@@ -444,9 +425,13 @@ mod tests {
                 "a value equal to the resource gets the obfuscated resource",
                 ObfuscationConfig::default(),
                 QUERY,
-                vec![("sql.query", QUERY), ("db.statement", QUERY)],
+                vec![("sql.query", QUERY), ("db.statement", QUERY), ("db.query.text", QUERY)],
                 OBFUSCATED,
-                vec![("sql.query", Some(OBFUSCATED)), ("db.statement", Some(OBFUSCATED))],
+                vec![
+                    ("sql.query", Some(OBFUSCATED)),
+                    ("db.statement", Some(OBFUSCATED)),
+                    ("db.query.text", Some(OBFUSCATED)),
+                ],
             ),
             (
                 "a value different from the resource is obfuscated on its own",
