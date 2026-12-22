@@ -690,6 +690,10 @@ fn is_internal_telemetry(metric: &NormalizedMetric) -> bool {
 }
 
 /// Returns `true` if `name` is the name of a metric that a side sends about itself, which `compare` does not compare.
+///
+/// The Agent and ADP send different telemetry of their own, so the comparison needs this filter. It also hides every
+/// `datadog.*` name that ADP sends. The telemetry name audit checks ADP's own names among them instead: see
+/// `steps::intake::approved` and "The telemetry name audit" in `docs/development/panoramic.md`.
 pub(crate) fn is_internal_telemetry_name(name: &str) -> bool {
     name.starts_with("datadog.")
         || name.starts_with("n_o_i_n_d_e_x")
