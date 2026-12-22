@@ -52,8 +52,9 @@ jobs:
             // Prefixes are declared as `SomeName EntityIDPrefix = "some_prefix"`.
             const PREFIX_PATTERN = /^\s*\w+\s+EntityIDPrefix\s*=\s*"([a-z0-9_]+)"\s*$/gm;
 
-            // Internal entities are declared as `var someEntityID = NewEntityID(InternalID, "some-entity-id")`.
-            const INTERNAL_ID_PATTERN = /NewEntityID\(\s*InternalID\s*,\s*"([a-z0-9_-]+)"\s*\)/g;
+            // Internal entities are declared as `var someEntityID = NewEntityID(InternalID, "some-entity-id")`. A call
+            // split across lines takes a trailing comma after the ID, so allow one.
+            const INTERNAL_ID_PATTERN = /NewEntityID\(\s*InternalID\s*,\s*"([a-z0-9_-]+)"\s*,?\s*\)/g;
 
             // Prefixes that have existed for years. If the extraction stops finding these, the source has been
             // restructured (or we fetched something that isn't the file we expect) and the result can't be trusted.
