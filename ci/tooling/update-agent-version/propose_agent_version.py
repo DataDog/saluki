@@ -14,6 +14,9 @@ branch belongs to the automation alone. A leftover branch, such as one from a cl
 base branch. Its commits stay reachable from the closed pull request. The reset applies only if the branch still points
 at the commit the tool read, so a push after that, for example to a reopened pull request, makes the run fail instead.
 
+A refresh never replaces a nightly with one from an older upstream pipeline. Discovery can return an older nightly
+than the pull request holds, for example when someone proposed a newer one by its Windows digest.
+
 If the version file on the base branch changed after discovery read it, the candidate may be stale, so the tool
 proposes nothing and the next run discovers again.
 
@@ -92,6 +95,12 @@ def foreign_changes(files, commits):
     return None
 
 
+def pipeline_id(version_file):
+    """Return the upstream pipeline of a nightly version file, or `None` for anything else."""
+    integration = (version_file or {}).get("integration") or {}
+    return integration.get("pipeline_id") if integration.get("kind") == "nightly" else None
+
+
 def commit_parents(comparison, base_sha, head_sha):
     """Return the parents for a new commit on a bot branch at `head_sha`, given GitHub's comparison of base...head.
 
@@ -158,7 +167,7 @@ def propose(api, repository, base, branch, version_text, title, body, labels, me
     """Open, refresh or hold the bot pull request.
 
     `merged` is the version file discovery compared the candidate with, or `None` when there was none. Returns
-    `opened`, `refreshed`, `unchanged`, `held` or `stale`.
+    `opened`, `refreshed`, `unchanged`, `newer`, `held` or `stale`.
     """
     owner = repository.split("/", 1)[0]
     base_sha = api.request("GET", f"/repos/{repository}/git/ref/heads/{base}")["object"]["sha"]
@@ -183,9 +192,15 @@ def propose(api, repository, base, branch, version_text, title, body, labels, me
         if problem:
             print(f"[*] Holding {pr['html_url']}: {problem}. Newer candidates wait until it merges or closes.")
             return "held"
-        if read_version_file_at(api, repository, head_sha) == json.loads(version_text):
+        pending = read_version_file_at(api, repository, head_sha)
+        candidate = json.loads(version_text)
+        if pending == candidate:
             print(f"[*] {pr['html_url']} already proposes this Agent version.")
             return "unchanged"
+        pending_pipeline, candidate_pipeline = pipeline_id(pending), pipeline_id(candidate)
+        if pending_pipeline is not None and candidate_pipeline is not None and candidate_pipeline < pending_pipeline:
+            print(f"[*] {pr['html_url']} proposes pipeline {pending_pipeline}, newer than {candidate_pipeline}.")
+            return "newer"
         comparison = api.request("GET", f"/repos/{repository}/compare/{base_sha}...{head_sha}")
         parents = commit_parents(comparison, base_sha, head_sha)
         write_commit(api, repository, branch, base_sha, parents, version_text, title, exists=True)

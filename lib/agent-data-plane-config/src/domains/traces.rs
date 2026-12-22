@@ -42,9 +42,11 @@ pub enum ApmFeature {
     /// converting them to the v1 representation.
     DisableConvertTraces,
 
-    /// `component2name`: trace normalization sets a span's operation name from its `component` tag, rather than the
-    /// tracer-provided name.
+    /// `component2name`: a span's `component` tag replaces its operation name.
     Component2Name,
+
+    /// `big_resource`: span resources are truncated at 15,000 bytes, rather than at `apm_config.max_resource_len`.
+    BigResource,
 
     /// Selects the `sqllexer` SQL obfuscator when no SQL obfuscation mode is configured.
     Sqllexer,
@@ -87,6 +89,7 @@ impl ApmFeature {
             ApmFeature::TooManyRequests => "429",
             ApmFeature::DisableConvertTraces => "disable-convert-traces",
             ApmFeature::Component2Name => "component2name",
+            ApmFeature::BigResource => "big_resource",
             ApmFeature::Sqllexer => "sqllexer",
             ApmFeature::TableNames => "table_names",
             ApmFeature::QuantizeSqlTables => "quantize_sql_tables",
@@ -111,6 +114,7 @@ impl From<&str> for ApmFeature {
             "429" => ApmFeature::TooManyRequests,
             "disable-convert-traces" => ApmFeature::DisableConvertTraces,
             "component2name" => ApmFeature::Component2Name,
+            "big_resource" => ApmFeature::BigResource,
             "sqllexer" => ApmFeature::Sqllexer,
             "table_names" => ApmFeature::TableNames,
             "quantize_sql_tables" => ApmFeature::QuantizeSqlTables,
@@ -151,6 +155,11 @@ impl ApmMode {
 /// Resolved traces configuration.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Domain {
+    /// Value of `apm_config.enabled` (`DD_APM_ENABLED`).
+    ///
+    /// Defaults to `true`. Use [`Domain::enabled`] to decide whether the traces pipeline runs.
+    pub apm_enabled: bool,
+
     /// Trace environment configured by `apm_config.env` (`DD_APM_ENV`).
     ///
     /// `None` when no input set the key. An explicit empty value is kept as `Some("")`, which is
@@ -362,6 +371,7 @@ impl Default for Domain {
     fn default() -> Self {
         Self {
             // Witnessed fields start as placeholders and are overwritten by Datadog `drive`.
+            apm_enabled: true,
             apm_env: None,
             env: None,
             compute_stats_by_span_kind: false,
@@ -400,6 +410,11 @@ impl Default for Domain {
 }
 
 impl Domain {
+    /// Returns `true` if traces are enabled: `apm_config.enabled` or Error Tracking Standalone is set.
+    pub const fn enabled(&self) -> bool {
+        self.apm_enabled || self.error_tracking_standalone_enabled
+    }
+
     /// Returns the span tags that become extra APM stats dimensions.
     ///
     /// Like the trace-agent, ADP honors `apm_config.span_derived_primary_tags` only when the process runs in the
@@ -753,6 +768,7 @@ mod tests {
             ("429", ApmFeature::TooManyRequests),
             ("disable-convert-traces", ApmFeature::DisableConvertTraces),
             ("component2name", ApmFeature::Component2Name),
+            ("big_resource", ApmFeature::BigResource),
             ("sqllexer", ApmFeature::Sqllexer),
             ("table_names", ApmFeature::TableNames),
             ("quantize_sql_tables", ApmFeature::QuantizeSqlTables),

@@ -12,6 +12,9 @@ required-checks:
   variables:
     GIT_STRATEGY: none
   needs:
+    - job: agent-archive
+      artifacts: false
+      optional: true # The floating Agent nightly does not run this job.
     - job: check-aix-cross
       artifacts: false
     - job: check-clippy
@@ -34,9 +37,9 @@ required-checks:
       artifacts: false
     - job: check-features-linux-amd64
       artifacts: false
-      optional: true
     - job: check-features-linux-arm64
       artifacts: false
+      optional: true
     - job: unit-tests-linux-amd64
       artifacts: false
       optional: true

@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    Fix DogStatsD origin detection for metrics that a client sends over the Unix stream socket
+    (``dogstatsd_stream_socket``) immediately after it connects. Some of these metrics arrived without the sender's
+    process credentials, so they had no container or pod tags. Short-lived processes, which send metrics as soon as
+    they connect, were affected the most.

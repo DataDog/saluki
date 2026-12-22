@@ -89,7 +89,9 @@ it.
 - Problems in code that the pull request didn't change, and notes that ask for no action. There is one exception: a
   reference that the pull request's own rename or move leaves stale, such as an old name in a test case. Name its file
   and line in one sentence of the review body, because you can only comment on lines in the diff.
-- Pinned links to upstream source in tests and in comments that show where a behavior comes from.
+- Pinned links to upstream source in tests and in comments that show where a behavior comes from. Also a missing or
+  removed link or Agent reference for a behavior that wouldn't surprise a reader. A parity claim in the pull request
+  still needs the evidence that "Matching the Datadog Agent" asks for.
 <!-- /review -->
 
 ## How we disagree

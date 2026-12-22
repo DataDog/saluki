@@ -4,9 +4,11 @@
 This sets up the Agent for the macOS integration tests, in CI and locally, through `make provision-macos-test-env`.
 It isn't part of the workflows that update the version file.
 
-The DMG for the host architecture is verified against its recorded SHA-256 before it is mounted, whether it was just
-downloaded or found in the cache. A marker recording the version, URL and checksum is written only after a successful
-install, and an installation is reused only when its marker matches the version file and the Agent executable exists.
+The DMG for the host architecture comes from the version file's URL, from Saluki's Agent archive with `--source
+archive`, or from a file that another job handed over with `--dmg`. It is verified against its recorded SHA-256 before
+it is mounted, whether it was just downloaded, found in the cache or handed over. A marker recording the version, URL
+and checksum is written only after a successful install, and an installation is reused only when its marker matches
+the version file and the Agent executable exists.
 """
 
 import argparse
@@ -23,6 +25,7 @@ from pathlib import Path, PurePosixPath
 from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import agent_archive  # noqa: E402
 import agent_version  # noqa: E402
 
 
@@ -58,7 +61,8 @@ def fetch_verified(url, sha256, cache_dir, fetch=download):
     """
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    path = cache_dir / PurePosixPath(urlparse(url).path).name
+    # Pre-gate DMGs of every pipeline share one file name, so the checksum names the cached file.
+    path = cache_dir / f"{sha256}-{PurePosixPath(urlparse(url).path).name}"
 
     if path.exists():
         actual = sha256_file(path)
@@ -141,17 +145,34 @@ def install(dmg, install_dir, marker, run=subprocess.run, mount_root="/tmp"):
     (install_dir / MARKER_NAME).write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8")
 
 
-def provision(version_file, arch, install_dir, cache_dir, fetch=download, run=subprocess.run, mount_root="/tmp"):
-    """Install the Agent in the version file for `arch` unless a matching install already exists."""
+def provision(version_file, arch, install_dir, cache_dir, fetch=download, run=subprocess.run, mount_root="/tmp",
+              dmg=None):
+    """Install the Agent in the version file for `arch` unless a matching install already exists.
+
+    With `dmg`, the install uses that file and downloads nothing.
+    """
     marker = expected_marker(version_file, arch)
     print(f"[*] Agent {marker['version']}: {marker['url']} (SHA-256 {marker['sha256']})")
     if is_installed(install_dir, marker):
         print(f"[*] Datadog Agent {marker['version']} is already installed in {install_dir}")
         return False
-    dmg = fetch_verified(marker["url"], marker["sha256"], cache_dir, fetch)
+    if dmg:
+        actual = sha256_file(dmg)
+        if actual != marker["sha256"]:
+            raise InstallError(f"{dmg} has SHA-256 {actual}, but the version file expects {marker['sha256']}")
+        print(f"[*] Using {dmg} (SHA-256 verified)")
+    else:
+        dmg = fetch_verified(marker["url"], marker["sha256"], cache_dir, fetch)
     print(f"[*] Installing Datadog Agent {marker['version']} into {install_dir}...")
     install(dmg, install_dir, marker, run, mount_root)
     return True
+
+
+def archive_fetch(version_file, arch):
+    """Return a `fetch` that reads the DMG from the Agent archive instead of its URL."""
+    pin = agent_archive.Pin(version_file["integration"])
+    archive = agent_archive.open_archive(agent_archive.ARCHIVE, pin.archived)
+    return lambda url, destination: agent_archive.fetch(archive, pin, f"macos/{arch}", destination, "archive")
 
 
 def main(argv=None):
@@ -159,6 +180,11 @@ def main(argv=None):
     parser.add_argument("--file", default=agent_version.VERSION_FILE)
     parser.add_argument("--install-dir", required=True)
     parser.add_argument("--cache-dir", required=True)
+    parser.add_argument(
+        "--source", choices=("pin", "archive"), default="pin",
+        help="Download the DMG from the version file's URL (the default) or from Saluki's Agent archive",
+    )
+    parser.add_argument("--dmg", help="Install this DMG, after checking its SHA-256, instead of downloading one")
     arguments = parser.parse_args(argv)
 
     arch = platform.machine()
@@ -167,8 +193,9 @@ def main(argv=None):
         return 1
     try:
         version_file = agent_version.load_version_file(arguments.file)
-        provision(version_file, arch, Path(arguments.install_dir), Path(arguments.cache_dir))
-    except (agent_version.VersionFileError, InstallError, OSError) as error:
+        fetch = archive_fetch(version_file, arch) if arguments.source == "archive" and not arguments.dmg else download
+        provision(version_file, arch, Path(arguments.install_dir), Path(arguments.cache_dir), fetch, dmg=arguments.dmg)
+    except (agent_version.VersionFileError, InstallError, agent_archive.ArchiveError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     return 0

@@ -506,6 +506,9 @@ pub struct OtlpTracesSettings {
     /// Whether the `otel.scope.*` tags are left off spans.
     pub disable_otel_scope_convention: bool,
 
+    /// Whether a span's `component` replaces its operation name.
+    pub component2name: bool,
+
     /// Environment of a payload on the V1 receive path when neither its resource nor a span sets one.
     pub agent_env: AgentEnv,
 }
@@ -525,6 +528,7 @@ pub(crate) fn traces_settings() -> OtlpTracesSettings {
         disable_receive_resource_spans_v2: false,
         disable_otlp_container_tags_v2: false,
         disable_otel_scope_convention: false,
+        component2name: false,
         agent_env: AgentEnv::resolve(None, None, &[], &[]),
     }
 }
@@ -572,6 +576,7 @@ impl OtlpTracesTranslator {
             emit_otel_scope: !config.disable_otel_scope_convention,
             keep_custom_container_tags: !config.disable_receive_resource_spans_v2
                 && config.disable_otlp_container_tags_v2,
+            component2name: config.component2name,
         };
         Self {
             config,
@@ -754,7 +759,7 @@ impl OtlpTracesTranslator {
 
                 normalize_peer_service_tags(&mut dd_span, registry, interner, string_builder, metrics);
                 normalize_http_status_code_tag(&mut dd_span, metrics);
-                entry.spans.push(dd_span);
+                entry.spans.push(conversion.finish_name_and_resource(dd_span, registry));
             }
         }
 
@@ -1245,6 +1250,261 @@ mod tests {
             peer_service().as_deref(),
             Some("checkouts"),
             "the next batch must normalize `peer.service` with the published registry"
+        );
+    }
+
+    /// Translates one span whose scope has `scope_attributes`, and returns the converted span.
+    fn translate_span_in_scope(
+        settings: OtlpTracesSettings, max_resource_len: usize, resource_attributes: Vec<KeyValue>,
+        scope_attributes: Vec<KeyValue>, span: OtlpSpan,
+    ) -> DdSpan {
+        use otlp_protos::opentelemetry::proto::common::v1::InstrumentationScope;
+
+        let mut resource_spans = build_resource_spans(resource_attributes, vec![span]);
+        resource_spans.scope_spans[0].scope = Some(InstrumentationScope {
+            attributes: scope_attributes,
+            ..Default::default()
+        });
+        let mut translator = OtlpTracesTranslator::new(
+            settings,
+            max_resource_len,
+            SemanticRegistryProvider::default(),
+            OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
+        );
+        let traces: Vec<Trace> = translator
+            .translate_spans(resource_spans, &Metrics::for_tests(), false)
+            .filter_map(Event::try_into_trace)
+            .collect();
+        traces[0].spans()[0].clone()
+    }
+
+    fn component2name_settings(receive_v1: bool, component2name: bool) -> OtlpTracesSettings {
+        OtlpTracesSettings {
+            disable_receive_resource_spans_v2: receive_v1,
+            component2name,
+            ..translator_config()
+        }
+    }
+
+    #[test]
+    fn translate_spans_names_a_span_after_its_component_with_component2name() {
+        for receive_v1 in [false, true] {
+            for component2name in [false, true] {
+                let case = format!("receive v1: {receive_v1}, component2name: {component2name}");
+                let translate = |settings: OtlpTracesSettings, attributes: Vec<KeyValue>| {
+                    translate_span_in_scope(
+                        settings,
+                        MAX_RESOURCE_LEN,
+                        vec![],
+                        vec![],
+                        span([1; 16], [1; 8], attributes),
+                    )
+                };
+
+                // The component wins over `operation.name`, and leaves the explicit resource and itself as they are.
+                let named = translate(
+                    component2name_settings(receive_v1, component2name),
+                    vec![
+                        string_kv("operation.name", "op"),
+                        string_kv("resource.name", "res"),
+                        string_kv("component", "probe-http-lib"),
+                    ],
+                );
+                let expected = if component2name { "probe_http_lib" } else { "op" };
+                assert_eq!(named.name(), expected, "{case}");
+                assert_eq!(named.resource(), "res", "{case}");
+                assert_eq!(
+                    named.attributes.get("component").and_then(AttributeValue::as_string),
+                    Some(&MetaString::from("probe-http-lib")),
+                    "{case}"
+                );
+
+                // The component wins over a remapped V1 name.
+                let remapped = translate(
+                    OtlpTracesSettings {
+                        span_name_remappings: HashMap::from([(
+                            "opentelemetry.unspecified".to_string(),
+                            "renamed".to_string(),
+                        )]),
+                        ..component2name_settings(receive_v1, component2name)
+                    },
+                    vec![string_kv("component", "probe-http-lib")],
+                );
+                let expected = if component2name { "probe_http_lib" } else { "renamed" };
+                assert_eq!(remapped.name(), expected, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn translate_spans_takes_the_component_from_the_converted_span() {
+        let int_component = int_kv("component", 5);
+        // Each case: the resource, scope, and span attributes, then the name on the V2 and the V1 receive paths.
+        let cases = [
+            (
+                vec![string_kv("component", "res-lib")],
+                vec![],
+                vec![],
+                "res_lib",
+                "res_lib",
+            ),
+            // An empty or numeric span `component` hides the one of the resource.
+            (
+                vec![string_kv("component", "res-lib")],
+                vec![],
+                vec![string_kv("component", "")],
+                "span",
+                "span",
+            ),
+            (
+                vec![string_kv("component", "res-lib")],
+                vec![],
+                vec![int_component.clone()],
+                "span",
+                "span",
+            ),
+            // V2 writes the scope attributes last, even an empty one. V1 ignores them.
+            (
+                vec![],
+                vec![string_kv("component", "scope-lib")],
+                vec![string_kv("component", "span-lib")],
+                "scope_lib",
+                "span_lib",
+            ),
+            (
+                vec![],
+                vec![string_kv("component", "")],
+                vec![string_kv("component", "span-lib")],
+                "span",
+                "span_lib",
+            ),
+            (
+                vec![],
+                vec![string_kv("component", "scope-lib")],
+                vec![int_component],
+                "scope_lib",
+                "span",
+            ),
+        ];
+        for (resource_attributes, scope_attributes, span_attributes, v2_name, v1_name) in cases {
+            for (receive_v1, expected) in [(false, v2_name), (true, v1_name)] {
+                let dd_span = translate_span_in_scope(
+                    OtlpTracesSettings {
+                        span_name_as_resource_name: true,
+                        ..component2name_settings(receive_v1, true)
+                    },
+                    MAX_RESOURCE_LEN,
+                    resource_attributes.clone(),
+                    scope_attributes.clone(),
+                    span([1; 16], [1; 8], span_attributes.clone()),
+                );
+                assert_eq!(
+                    dd_span.name(),
+                    expected,
+                    "receive v1: {receive_v1}, resource: {resource_attributes:?}, scope: {scope_attributes:?}, \
+                     span: {span_attributes:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn translate_spans_derives_an_empty_resource_from_the_final_name_before_the_resource_cap() {
+        for receive_v1 in [false, true] {
+            let translate = |component2name: bool, max_resource_len: usize, attributes: Vec<KeyValue>| {
+                // A span without a name has no derived resource.
+                let mut otlp_span = span([1; 16], [1; 8], attributes);
+                otlp_span.name = String::new();
+                translate_span_in_scope(
+                    component2name_settings(receive_v1, component2name),
+                    max_resource_len,
+                    vec![],
+                    vec![],
+                    otlp_span,
+                )
+            };
+            let component = || vec![string_kv("component", "probe-http-lib")];
+            let case = format!("receive v1: {receive_v1}");
+
+            let unnamed = translate(false, MAX_RESOURCE_LEN, component());
+            assert_eq!(unnamed.resource(), unnamed.name(), "{case}");
+            assert_ne!(unnamed.name(), "probe_http_lib", "{case}");
+            assert_eq!(
+                translate(true, MAX_RESOURCE_LEN, component()).resource(),
+                "probe_http_lib",
+                "{case}"
+            );
+
+            // The resource cap applies to a resource taken from the name, even below the 100 bytes of a name.
+            let capped = translate(true, 5, component());
+            assert_eq!(
+                (capped.name(), capped.resource()),
+                ("probe_http_lib", "probe"),
+                "{case}"
+            );
+
+            // A resource that the cap cuts to nothing stays empty.
+            let cut = translate(
+                true,
+                1,
+                vec![string_kv("resource.name", "é"), string_kv("component", "lib")],
+            );
+            assert_eq!((cut.name(), cut.resource()), ("lib", ""), "{case}");
+
+            // A long resource is cut at the default cap, or at the configured one.
+            let long_resource = || vec![string_kv("resource.name", &"r".repeat(MAX_RESOURCE_LEN + 1))];
+            assert_eq!(
+                translate(false, MAX_RESOURCE_LEN, long_resource()).resource().len(),
+                MAX_RESOURCE_LEN,
+                "{case}"
+            );
+            assert_eq!(translate(false, 100, long_resource()).resource().len(), 100, "{case}");
+        }
+    }
+
+    #[test]
+    fn translate_spans_resolves_component_with_registry_published_after_construction() {
+        let (publisher, provider) = TestRegistryPublisher::new();
+        let mut translator = OtlpTracesTranslator::new(
+            OtlpTracesSettings {
+                span_name_as_resource_name: true,
+                ..component2name_settings(false, true)
+            },
+            MAX_RESOURCE_LEN,
+            provider,
+            OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
+        );
+        let metrics = Metrics::for_tests();
+        let mut name = || {
+            let rs = build_resource_spans(
+                vec![],
+                vec![span(
+                    [1u8; 16],
+                    [1u8; 8],
+                    vec![string_kv("custom.component", "custom-lib")],
+                )],
+            );
+            let traces: Vec<Trace> = translator
+                .translate_spans(rs, &metrics, false)
+                .filter_map(Event::try_into_trace)
+                .collect();
+            traces[0].spans()[0].name().to_string()
+        };
+
+        assert_eq!(name(), "span", "the embedded registry does not map `custom.component`");
+
+        let remapped = registry_json(
+            r#"{"component": {"fallbacks": [{"name": "custom.component", "provider": "otel", "type": "string"}]}}"#,
+        );
+        publisher.accept_registry(
+            Registry::from_json(&remapped).expect("remapped registry should parse"),
+            "remapped",
+        );
+
+        assert_eq!(
+            name(),
+            "custom_lib",
+            "the next batch must name the span with the published registry"
         );
     }
 
@@ -1817,8 +2077,14 @@ mod tests {
 
     /// Returns the container tags of the only trace translated from a resource with `attributes`, sorted.
     fn container_tags(attributes: Vec<KeyValue>) -> Vec<String> {
+        container_tags_with_settings(translator_config(), attributes)
+    }
+
+    /// Returns the container tags of the only trace that `settings` translate from a resource with `attributes`,
+    /// sorted.
+    fn container_tags_with_settings(settings: OtlpTracesSettings, attributes: Vec<KeyValue>) -> Vec<String> {
         let rs = build_resource_spans(attributes, vec![span([1u8; 16], [1u8; 8], vec![])]);
-        let traces = translate(rs);
+        let traces = translate_with_settings(settings, rs);
         assert_eq!(traces.len(), 1);
         let mut tags: Vec<String> = traces[0]
             .payload
@@ -2272,6 +2538,64 @@ mod tests {
         let tags: Vec<_> = tags.into_iter().map(|tag| tag.as_str().to_string()).collect();
         assert!(tags.contains(&"kube_namespace:payments".to_string()), "got {tags:?}");
         assert!(tags.contains(&"pod_name:web-1".to_string()), "got {tags:?}");
+    }
+
+    #[test]
+    fn translate_spans_splits_ecs_cluster_arn_into_container_tags() {
+        const ARN: &str = "arn:aws:ecs:us-east-1:123456789012:cluster/prod";
+        let cluster = |value: &str| string_kv("aws.ecs.cluster.arn", value);
+        let custom_arn = || string_kv("datadog.container.tag.cluster_arn", "custom");
+        let split = vec![format!("cluster_arn:{ARN}"), "ecs_cluster_name:prod".to_string()];
+        // `disable_otlp_container_tags_v2` resolves container tags with the metrics rule, as the Agent does.
+        let legacy_container_tags = |attributes: Vec<KeyValue>| {
+            let settings = OtlpTracesSettings {
+                disable_otlp_container_tags_v2: true,
+                ..translator_config()
+            };
+            container_tags_with_settings(settings, attributes)
+        };
+
+        assert_eq!(container_tags(vec![cluster(ARN)]), split);
+        assert_eq!(legacy_container_tags(vec![cluster(ARN)]), split);
+        assert_eq!(legacy_container_tags(vec![custom_arn(), cluster(ARN)]), split);
+        assert_eq!(legacy_container_tags(vec![cluster(ARN), custom_arn()]), split);
+        // The legacy path keeps the last semantic-convention name and the last ARN, where the default path keeps
+        // the first.
+        assert_eq!(legacy_container_tags(vec![cluster("prod-bare"), cluster(ARN)]), split);
+        assert_eq!(
+            legacy_container_tags(vec![cluster(ARN), cluster("other")]),
+            vec![format!("cluster_arn:{ARN}"), "ecs_cluster_name:other".to_string()]
+        );
+        assert_eq!(container_tags(vec![custom_arn(), cluster(ARN)]), split);
+        assert_eq!(container_tags(vec![cluster(ARN), custom_arn()]), split);
+        assert_eq!(container_tags(vec![cluster("prod")]), vec!["ecs_cluster_name:prod"]);
+        // A pre-mapped `ecs_cluster_name` keeps its value.
+        assert_eq!(
+            container_tags(vec![string_kv("ecs_cluster_name", ARN)]),
+            vec![format!("ecs_cluster_name:{ARN}")]
+        );
+
+        // `cluster_arn` exists only as a container tag, while the semantic-convention attribute stays on spans.
+        let rs = build_resource_spans(vec![cluster(ARN)], vec![span([1u8; 16], [1u8; 8], vec![])]);
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(span_attr(&traces[0], "aws.ecs.cluster.arn").as_deref(), Some(ARN));
+        assert_eq!(span_attr(&traces[0], "cluster_arn"), None);
+        let mut tags = TagSet::default();
+        extract_container_tags_from_attributes_map(&traces[0].attributes, &mut tags);
+        let mut tags: Vec<_> = tags.into_iter().map(|tag| tag.as_str().to_string()).collect();
+        tags.sort();
+        assert_eq!(tags, split);
+
+        // A pre-mapped `cluster_arn` is not a container tag, so it stays on spans.
+        let rs = build_resource_spans(
+            vec![string_kv("cluster_arn", "x")],
+            vec![span([1u8; 16], [1u8; 8], vec![])],
+        );
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 1);
+        assert!(traces[0].payload.resolved_container_tags().is_empty());
+        assert_eq!(span_attr(&traces[0], "cluster_arn").as_deref(), Some("x"));
     }
 
     #[test]

@@ -1,0 +1,7 @@
+# ADP does not apply a minimum TLS version to its OTLP receiver. It classes this key as incompatible with high severity.
+otlp_config:
+  receiver:
+    protocols:
+      http:
+        tls:
+          min_version: "1.3"

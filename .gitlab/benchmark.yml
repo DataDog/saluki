@@ -34,6 +34,8 @@
   - export ADP_CHECKS_IMG_BASE="${SMP_ECR_HOST}/${SMP_TEAM_ID}-saluki:adp-checks-${CI_PIPELINE_ID}"
   - export SMP_IMG_BASE="${SMP_ECR_HOST}/${SMP_TEAM_ID}-saluki:agent-adp-${CI_PIPELINE_ID}"
 
+# SMP jobs use the pinned Agent. The floating Agent schedule skips them.
+#
 # Shared settings for the SMP baseline and comparison image builds. They build on the same build image and with the
 # same shared compiler cache as the shipped artifacts (see `.build-adp-definition`). `.build-amd64-variables` gives DinD
 # the larger loopback volume: with the default 20G volume, the final LTO link fails with "No space left on device".
@@ -48,12 +50,14 @@ build-adp-baseline-image:
   tags: ["docker-in-docker:amd64"]
   # Build on PRs (development branches) and on the nightly schedule; never on MQ branches.
   rules:
+    - if: $AGENT_NIGHTLY == "true"
+      when: never
     - if: !reference [.on_mq_branch, rules, if]
       when: never
     - if: !reference [.on_smp_nightly, rules, if]
     - if: !reference [.on_development_branch, rules, if]
   image: "${SALUKI_SMP_CI_IMAGE}"
-  needs: []
+  needs: [agent-archive]
   retry: 2
   # Fat LTO with a single codegen unit (`optimized-release`) takes roughly 15 minutes to build, when
   # the job doesn't reuse an ADP image.
@@ -80,12 +84,14 @@ build-adp-comparison-image:
   tags: ["docker-in-docker:amd64"]
   # Build on PRs (development branches) and on the nightly schedule; never on MQ branches.
   rules:
+    - if: $AGENT_NIGHTLY == "true"
+      when: never
     - if: !reference [.on_mq_branch, rules, if]
       when: never
     - if: !reference [.on_smp_nightly, rules, if]
     - if: !reference [.on_development_branch, rules, if]
   image: "${SALUKI_SMP_CI_IMAGE}"
-  needs: []
+  needs: [agent-archive]
   retry: 2
   # Fat LTO with a single codegen unit (`optimized-release`) takes roughly 15 minutes to build, when
   # the job doesn't reuse an ADP image.
@@ -112,6 +118,8 @@ run-benchmarks-adp:
   # PR gate: run only the quality-gates suite (the experiments with bounds). Runs on PRs
   # (development branches); never on MQ branches. The full suite runs nightly / on-demand below.
   rules:
+    - if: $AGENT_NIGHTLY == "true"
+      when: never
     - if: !reference [.on_mq_branch, rules, if]
       when: never
     - if: !reference [.on_development_branch, rules, if]
@@ -199,6 +207,8 @@ report-benchmarks-adp:
   # comment is posted even when SMP signals a regression (and the parent job
   # exits non-zero).
   rules:
+    - if: $AGENT_NIGHTLY == "true"
+      when: never
     - if: !reference [.on_mq_branch, rules, if]
       when: never
     - if: !reference [.on_development_branch, rules, if]
@@ -245,6 +255,8 @@ run-benchmarks-adp-full:
   # it does not run `smp job result`, so it never fails the pipeline on a regression. It builds
   # and delivers its own report inline (Slack on the nightly, PR comment on-demand).
   rules:
+    - if: $AGENT_NIGHTLY == "true"
+      when: never
     - if: !reference [.on_mq_branch, rules, if]
       when: never
     - if: !reference [.on_smp_nightly, rules, if]
@@ -315,6 +327,8 @@ binary-size-analysis:
   tags: ["docker-in-docker:amd64"]
   # Don't run binary size analysis unless it's a PR, basically.
   rules:
+    - if: $AGENT_NIGHTLY == "true"
+      when: never
     - if: !reference [.on_mq_branch, rules, if]
       when: never
     - if: !reference [.on_development_branch, rules, if]

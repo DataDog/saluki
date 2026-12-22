@@ -147,16 +147,6 @@ procedure:
       status: 200
       headers: {content-type: application/json}
       body: {text: '{"partialSuccess":{}}'}
-    known:
-      gap: gap/otlp-http-content-type
-      issue: 3480
-      reason: >-
-        ADP ignores the content type and decodes every body as protobuf, so it fails a JSON body with status 400 and a
-        protobuf status. The Agent decodes the JSON.
-      expect:
-        status: 400
-        headers: {content-type: application/x-protobuf}
-        body_contains: {text: "The request body is not valid protobuf"}
     timeout: 10s
   - step: http_request
     on: agent
@@ -184,16 +174,6 @@ procedure:
       status: 200
       headers: {content-type: application/json}
       body: {text: '{"partialSuccess":{}}'}
-    known:
-      gap: gap/otlp-http-content-type
-      issue: 3480
-      reason: >-
-        ADP ignores the content type and decodes every body as protobuf, so it fails a JSON body with status 400 and a
-        protobuf status. The Agent decodes the JSON.
-      expect:
-        status: 400
-        headers: {content-type: application/x-protobuf}
-        body_contains: {text: "The request body is not valid protobuf"}
     timeout: 10s
   - step: http_request
     on: agent
@@ -439,16 +419,6 @@ procedure:
       status: 415
       headers: {content-type: text/plain}
       body: {text: "415 unsupported media type, supported: [application/json, application/x-protobuf]"}
-    known:
-      gap: gap/otlp-http-content-type
-      issue: 3480
-      reason: >-
-        ADP ignores the content type, so it accepts the body. The Agent refuses a content type that is not JSON or
-        protobuf, with status 415.
-      expect:
-        status: 200
-        headers: {content-type: application/x-protobuf}
-        body: {base64: CgA=}
     timeout: 10s
   - step: http_request
     on: agent
@@ -475,16 +445,6 @@ procedure:
       status: 415
       headers: {content-type: text/plain}
       body: {text: "415 unsupported media type, supported: [application/json, application/x-protobuf]"}
-    known:
-      gap: gap/otlp-http-content-type
-      issue: 3480
-      reason: >-
-        ADP ignores the content type, so it accepts the body. The Agent refuses a request with no content type, with
-        status 415.
-      expect:
-        status: 200
-        headers: {content-type: application/x-protobuf}
-        body: {base64: CgA=}
     timeout: 10s
   - step: http_request
     on: agent
@@ -522,6 +482,32 @@ procedure:
     expect:
       status: 400
       headers: {content-type: application/x-protobuf}
+    timeout: 10s
+  # metrics-json-garbage: A JSON metrics request whose body is not JSON. The messages of the two receivers differ by
+  # design, so the bodies are not compared.
+  - step: http_request
+    on: adp
+    endpoint: otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/json}
+      body: {text: garbage}
+    expect:
+      status: 400
+      headers: {content-type: application/json}
+    timeout: 10s
+  - step: http_request
+    on: agent
+    endpoint: agent_otlp_http
+    request:
+      method: POST
+      path: /v1/metrics
+      headers: {Content-Type: application/json}
+      body: {text: garbage}
+    expect:
+      status: 400
+      headers: {content-type: application/json}
     timeout: 10s
   # metrics-get: A GET to the metrics path. The bodies of the two receivers differ, and that is not a gap.
   - step: http_request
@@ -592,8 +578,7 @@ procedure:
   # The metric of each metrics body has the name of the body, so each step selects one request. The exact totals show
   # that no other request delivered. Both receivers refuse the three traces requests with an identifier of the wrong
   # length, and each holds a valid trace with the service of the case. The exact count of spans of that service shows
-  # that no span of those requests reached an intake. The counts follow from the known differences of ADP: when one
-  # goes stale, its count changes first.
+  # that no span of those requests reached an intake.
   - parallel:
       # The Agent delivers the seven metrics requests that it accepts, and both traces requests.
       - step: intake_from
@@ -659,8 +644,7 @@ procedure:
         sender: trace-agent
         count: 2
         timeout: 2m
-      # ADP delivers the eight metrics requests that it accepts, and the protobuf traces request. It decodes a JSON body
-      # as protobuf, and fails it.
+      # ADP delivers the same requests.
       - step: intake_from
         on: intake-adp
         telemetry: metrics
@@ -672,6 +656,13 @@ procedure:
         on: intake-adp
         telemetry: metrics
         select: {name_prefix: "otlp.rcv.http.metrics_protobuf_charset."}
+        sender: adp
+        count: 1
+        timeout: 2m
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlp.rcv.http.metrics_json."}
         sender: adp
         count: 1
         timeout: 2m
@@ -706,30 +697,16 @@ procedure:
       - step: intake_from
         on: intake-adp
         telemetry: metrics
-        select: {name_prefix: "otlp.rcv.http.metrics_text_plain."}
-        sender: adp
-        count: 1
-        timeout: 2m
-      - step: intake_from
-        on: intake-adp
-        telemetry: metrics
-        select: {name_prefix: "otlp.rcv.http.metrics_no_content_type."}
-        sender: adp
-        count: 1
-        timeout: 2m
-      - step: intake_from
-        on: intake-adp
-        telemetry: metrics
         select: {name_prefix: "otlp.rcv.http."}
         sender: adp
-        count: 8
+        count: 7
         timeout: 2m
       - step: intake_from
         on: intake-adp
         telemetry: spans
         select: {service: otlp-rcv-http}
         sender: adp
-        count: 1
+        count: 2
         timeout: 2m
   - parallel:
       - {step: process_stable_for, on: adp, duration: 10s}

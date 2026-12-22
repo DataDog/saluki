@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use bytesize::ByteSize;
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder, UsageExpr},
-    components::{sources::*, BuildContext},
+    components::{sources::*, BuildContext, ComponentContext},
     data_model::event::EventType,
     runtime::state::{AcquireError, ResourceLease},
     topology::OutputDefinition,
@@ -31,7 +31,7 @@ use tracing::{error, warn};
 use super::{
     build_io_buffer_pool, forwarder_queue_capacity, ContextResolvers, DecoderContext, DogStatsD,
     DogStatsDCaptureControl, DogStatsDListening, DogStatsDOriginTagResolver, DogStatsDReplayControl,
-    EnablePayloadsConfiguration, OriginEnrichmentConfiguration, PacketForwarderTarget,
+    EnablePayloadsConfiguration, OriginEnrichmentConfiguration, PacketForwarder,
 };
 
 #[derive(Debug, Snafu)]
@@ -66,30 +66,6 @@ pub(super) fn default_decoder_worker_count(vcpus: usize) -> usize {
     vcpus
         .saturating_sub(DOGSTATSD_LISTENER_WORKER_COUNT + DOGSTATSD_PIPELINE_COUNT)
         .max(MIN_DOGSTATSD_WORKER_COUNT)
-}
-
-/// Which of the configured listeners the source requires.
-///
-/// This decides what happens when a listener can't be created, for example because its address is already in use.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum ListenerRequirement {
-    /// Every configured listener must be created, and at least one must be configured.
-    ///
-    /// A listener that can't be created stops the source from starting.
-    #[default]
-    All,
-
-    /// At least one listener must be created.
-    ///
-    /// A listener that can't be created is logged and skipped. The source fails to start if
-    /// no listener remains.
-    AtLeastOne,
-
-    /// No listener is required.
-    ///
-    /// A listener that can't be created is logged and skipped. If no listener remains, the source runs without
-    /// listeners until shutdown, and the rest of the server process keeps running.
-    Optional,
 }
 
 /// DogStatsD source.
@@ -180,17 +156,14 @@ pub struct DogStatsDConfiguration {
     /// Enable this when diagnosing clients that send oversized UDS stream frames.
     pub stream_log_too_big: bool,
 
-    /// Which of the configured listeners the source requires.
+    /// Whether the source requires at least one listener.
     ///
-    /// Defaults to [`ListenerRequirement::All`], where a listener that can't be created prevents the source from
-    /// starting. With [`ListenerRequirement::AtLeastOne`] or [`ListenerRequirement::Optional`], such a listener
-    /// is logged and skipped instead. If no listener remains, the source only fails to start under `AtLeastOne`;
-    /// under `Optional` the source runs without listeners until shutdown.
+    /// As in the Datadog Agent, a listener that can't be created is always logged and skipped. If no listener remains,
+    /// the source fails to start when this is `true`. When it is `false`, the source runs without listeners until
+    /// shutdown, and the rest of the server process keeps running.
     ///
-    /// Keep the default when every configured address is needed. Relax it when the server process should keep
-    /// running while some addresses are unavailable, and use `AtLeastOne` when a process supervisor should still
-    /// detect and restart a process that can receive no traffic.
-    pub listener_requirement: ListenerRequirement,
+    /// Keep it `true` when a process supervisor should detect and restart a process that can receive no traffic.
+    pub require_listener: bool,
 
     /// The Windows named pipe name to listen on.
     ///
@@ -440,7 +413,7 @@ impl DogStatsDConfiguration {
             socket_path: None,
             socket_stream_path: None,
             stream_log_too_big: false,
-            listener_requirement: ListenerRequirement::default(),
+            require_listener: true,
             pipe_name: None,
             windows_pipe_security_descriptor: "D:AI(A;;GA;;;WD)".to_string(),
             disable_verbose_logs: false,
@@ -514,26 +487,28 @@ impl DogStatsDConfiguration {
         Some((host, self.statsd_forward_port))
     }
 
-    pub(super) fn packet_forwarder_target(&self) -> Option<PacketForwarderTarget> {
+    pub(super) fn packet_forwarder(&self, component_context: &ComponentContext) -> Option<PacketForwarder> {
         let (host, port) = self.statsd_forward_target()?;
-        Some(PacketForwarderTarget::new(
+        Some(PacketForwarder::new(
             host.clone(),
             port,
             forwarder_queue_capacity(self.queue_size),
             get_adjusted_buffer_size(self.buffer_size),
+            component_context,
         ))
     }
 
     /// Returns the number of UDP stream handlers to spawn, derived from `dogstatsd_autoscale_udp_listeners` and
     /// the number of available vCPUs.
     ///
-    /// Returns `None` when autoscaling is disabled, which keeps the legacy single-socket behavior. The platform
-    /// gate for `SO_REUSEPORT` lives inside the listener—this method intentionally stays platform-agnostic.
+    /// Returns `None` when autoscaling is disabled, which keeps the legacy single-socket behavior. Also returns `None`
+    /// on platforms other than Linux, where autoscaling isn't supported.
     pub(super) fn udp_streams_to_yield(&self) -> Option<NonZeroUsize> {
         if !self.autoscale_udp_listeners {
             return None;
         }
 
+        // The repeated condition keeps the code below reachable, so the compiler doesn't warn on these platforms.
         #[cfg(not(target_os = "linux"))]
         if self.autoscale_udp_listeners {
             warn!("UDP stream handler autoscaling not supported on non-Linux platforms. Default to single stream handler.");
@@ -642,7 +617,7 @@ impl DogStatsDConfiguration {
 
     /// Handles `error`, raised because `listeners` can't be created.
     ///
-    /// The error is not propagated if the listener requirement skips failed listeners.
+    /// Only a key collision is propagated. Any other failure is logged, and the listener is skipped.
     fn handle_listener_failure(&self, error: Error, listeners: &str) -> Result<(), Error> {
         // A key registered as a different type of resource is a programming error, not a listener that couldn't be
         // created, so it's never skipped.
@@ -653,11 +628,7 @@ impl DogStatsDConfiguration {
                 ..
             }
         );
-        let fail = match self.listener_requirement {
-            ListenerRequirement::All => true,
-            ListenerRequirement::AtLeastOne | ListenerRequirement::Optional => false,
-        };
-        if is_key_collision || fail {
+        if is_key_collision {
             return Err(error);
         }
 
@@ -670,8 +641,8 @@ impl DogStatsDConfiguration {
     /// The listeners are leased, not owned: the registry keeps the bound sockets when this source is torn down, so a
     /// rebuilt source gets the same sockets back rather than racing to re-bind addresses it just released.
     ///
-    /// The listener requirement decides whether a listener that can't be created is skipped, and whether ending up with
-    /// no listener at all is an error.
+    /// A listener that can't be created is skipped. `require_listener` decides whether ending up with no listener at all
+    /// is an error.
     async fn build_listeners(&self, context: &BuildContext) -> Result<Vec<ResourceLease<Listener>>, Error> {
         let addresses = match self.resolve_bind_ip().await {
             Ok(bind_ip) => self.build_addresses(bind_ip),
@@ -709,11 +680,12 @@ impl DogStatsDConfiguration {
         }
 
         if listeners.is_empty() {
-            match self.listener_requirement {
-                ListenerRequirement::All | ListenerRequirement::AtLeastOne => return Err(Error::NoListeners),
-                // The server process keeps running. The source runs without listeners until shutdown.
-                ListenerRequirement::Optional => error!(error = %Error::NoListeners, "Could not start DogStatsD."),
+            if self.require_listener {
+                return Err(Error::NoListeners);
             }
+
+            // The server process keeps running. The source runs without listeners until shutdown.
+            error!(error = %Error::NoListeners, "Could not start DogStatsD.");
         }
         Ok(listeners)
     }
@@ -778,7 +750,7 @@ impl SourceBuilder for DogStatsDConfiguration {
             decoder_context,
             eol_required: self.eol_required(),
             workload_provider: self.workload_provider.clone(),
-            packet_forwarder_target: self.packet_forwarder_target(),
+            packet_forwarder: self.packet_forwarder(context.component_context()),
             replay_control: self.replay_control.clone(),
             listening: self.listening.clone(),
         }))

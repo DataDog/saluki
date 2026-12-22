@@ -1,12 +1,16 @@
 //! Datadog APM Stats encoder.
 
+use std::mem;
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use datadog_protos::traces::{
     ClientGroupedStats as ProtoClientGroupedStats, ClientStatsBucket as ProtoClientStatsBucket,
     ClientStatsPayload as ProtoClientStatsPayload, StatsPayload as ProtoStatsPayload, Trilean,
 };
-use http::{uri::PathAndQuery, HeaderValue, Method, Uri};
+use http::{uri::PathAndQuery, HeaderValue, Method, Request, Uri};
 use metrics::Counter;
+use saluki_common::buf::FrozenChunkedBytesBuffer;
 use saluki_core::accounting::{MemoryBounds, MemoryBoundsBuilder};
 use saluki_core::runtime;
 use saluki_core::{
@@ -34,7 +38,7 @@ use tracing::{debug, error};
 
 use crate::common::datadog::{
     io::RB_BUFFER_CHUNK_SIZE,
-    request_builder::{EndpointEncoder, RequestBuilder},
+    request_builder::{EndpointEncoder, FlushedRequest, RequestBuilder, RequestBuilderError},
     telemetry::ComponentTelemetry,
     DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
 };
@@ -273,54 +277,221 @@ impl Encoder for DatadogStats {
 /// Like the Agent, we send one `StatsPayload` per request: a reader decodes one MessagePack value from the body and
 /// ignores the rest.
 async fn run_request_builder(
-    mut stats_request_builder: RequestBuilder<StatsEndpointEncoder>, telemetry: ComponentTelemetry,
+    request_builder: RequestBuilder<StatsEndpointEncoder>, telemetry: ComponentTelemetry,
     payload_telemetry: StatsPayloadTelemetry, mut events_rx: Receiver<EventsBuffer>,
     payloads_tx: Sender<PayloadsBuffer>,
 ) -> Result<(), GenericError> {
+    let mut sender = StatsRequestSender {
+        request_builder,
+        telemetry,
+        payload_telemetry,
+        payloads_tx,
+    };
+
     while let Some(event_buffer) = events_rx.recv().await {
         for trace_stats in event_buffer.into_events::<TraceStats>() {
-            // The request builder is empty here, so it only gives the stats back if they can never fit in a request.
-            let stats_counts = StatsCounts::from_trace_stats(&trace_stats);
-            match stats_request_builder.encode(trace_stats).await {
-                Ok(None) => payload_telemetry.track_stats(stats_counts),
-                Ok(Some(_)) => {
-                    error!("Stats do not fit in a request; dropping them.");
-                    telemetry.events_dropped_encoder().increment(1);
-                    continue;
-                }
-                Err(e) => {
-                    error!(error = %e, "Failed to encode stats.");
-                    telemetry.events_dropped_encoder().increment(1);
-                    continue;
-                }
-            }
-
-            for maybe_request in stats_request_builder.flush().await {
-                match maybe_request {
-                    Ok((events, _data_points, uncompressed_len, request)) => {
-                        payload_telemetry.track_payload(uncompressed_len);
-                        let payload_meta = PayloadMetadata::from_event_count(events);
-                        let http_payload = HttpPayload::new(payload_meta, request);
-                        let payload = Payload::Http(http_payload);
-
-                        payloads_tx
-                            .send(payload)
-                            .await
-                            .map_err(|_| generic_error!("Failed to send payload to encoder."))?;
-                    }
-                    Err(e) if e.is_recoverable() => {
-                        error!(error = %e, "Stats do not fit in a request once compressed; dropping them.");
-                        telemetry.events_dropped_encoder().increment(1);
-                    }
-                    Err(e) => return Err(GenericError::from(e).context("Failed to flush request.")),
-                }
-            }
+            sender.send(trace_stats).await?;
         }
 
         debug!("Processed event buffer.");
     }
 
     Ok(())
+}
+
+/// Encodes stats into requests and sends them to the encoder task.
+///
+/// Stats that exceed a request size limit go into two pieces with half of the groups each, and each piece gets another
+/// try. A piece with one group that exceeds a limit is dropped.
+struct StatsRequestSender {
+    request_builder: RequestBuilder<StatsEndpointEncoder>,
+    telemetry: ComponentTelemetry,
+    payload_telemetry: StatsPayloadTelemetry,
+    payloads_tx: Sender<PayloadsBuffer>,
+}
+
+impl StatsRequestSender {
+    /// Sends stats in as many requests as they need.
+    async fn send(&mut self, trace_stats: TraceStats) -> Result<(), GenericError> {
+        let mut pieces = TraceStatsPieces::new(trace_stats);
+        while let Some(piece) = pieces.remaining.pop() {
+            self.send_piece(piece, &mut pieces).await?;
+        }
+
+        if let Some(e) = pieces.first_size_error {
+            error!(
+                groups_dropped = pieces.groups_dropped,
+                error = %e,
+                "Stats groups do not fit in a request on their own; dropping them."
+            );
+        }
+        // The event counts as dropped once, no matter how many of its pieces are dropped.
+        if pieces.dropped {
+            self.telemetry.events_dropped_encoder().increment(1);
+        }
+
+        Ok(())
+    }
+
+    /// Encodes a piece of stats into a request and sends it.
+    ///
+    /// A piece that exceeds a size limit goes back to `pieces` to split.
+    async fn send_piece(&mut self, piece: TraceStats, pieces: &mut TraceStatsPieces) -> Result<(), GenericError> {
+        // The request builder lets go of its reference when the piece exceeds a size limit, so we get the piece back
+        // without a copy.
+        let piece = Arc::new(piece);
+        let stats_counts = StatsCounts::from_trace_stats(&piece);
+
+        // `encode` returns `Ok(None)` when the stats were written to the current request, and `Ok(Some(stats))`,
+        // handing the stats back, when the current request has no room left for them. The request builder is empty
+        // here, so `Ok(Some(_))` means the stats cannot fit even in a request of their own.
+        match self.request_builder.encode(Arc::clone(&piece)).await {
+            Ok(None) => {
+                if let Some(size_error) = self.flush(stats_counts).await? {
+                    pieces.split_or_drop(piece, stats_counts, size_error);
+                }
+            }
+            Ok(Some(_)) => {
+                error!("Stats do not fit in a request; dropping them.");
+                pieces.dropped = true;
+            }
+            Err(e @ RequestBuilderError::InputExceedsUncompressedLimit { .. }) => {
+                pieces.split_or_drop(piece, stats_counts, e);
+            }
+            Err(e) => {
+                error!(error = %e, "Failed to encode stats.");
+                pieces.dropped = true;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Flushes the request builder and sends each request that it builds.
+    ///
+    /// `stats_counts` are the counts of the stats in the request builder. Returns the error for a request that is too
+    /// large once compressed, if any.
+    async fn flush(
+        &mut self, stats_counts: StatsCounts,
+    ) -> Result<Option<RequestBuilderError<StatsEndpointEncoder>>, GenericError> {
+        let mut size_error = None;
+        for maybe_request in self.request_builder.flush().await {
+            match maybe_request {
+                Ok(FlushedRequest {
+                    inputs,
+                    uncompressed_len,
+                    request,
+                    ..
+                }) => {
+                    self.send_request(stats_counts, inputs, uncompressed_len, request)
+                        .await?;
+                }
+                Err(e @ RequestBuilderError::PayloadTooLarge { .. }) => size_error = Some(e),
+                Err(e) => return Err(GenericError::from(e).context("Failed to flush request.")),
+            }
+        }
+
+        Ok(size_error)
+    }
+
+    /// Tracks a request that carries stats, and sends it to the encoder task.
+    async fn send_request(
+        &self, stats_counts: StatsCounts, events: usize, uncompressed_len: usize,
+        request: Request<FrozenChunkedBytesBuffer>,
+    ) -> Result<(), GenericError> {
+        self.payload_telemetry.track_stats(stats_counts);
+        self.payload_telemetry.track_payload(uncompressed_len);
+        let payload_meta = PayloadMetadata::from_event_count(events);
+        let http_payload = HttpPayload::new(payload_meta, request);
+        let payload = Payload::Http(http_payload);
+
+        self.payloads_tx
+            .send(payload)
+            .await
+            .map_err(|_| generic_error!("Failed to send payload to encoder."))
+    }
+}
+
+/// The pieces of one `TraceStats` that are left to send, and a record of the pieces that are dropped.
+struct TraceStatsPieces {
+    /// The last piece is the next to send, so the pieces go out in the order of their groups.
+    remaining: Vec<TraceStats>,
+    groups_dropped: u64,
+    first_size_error: Option<RequestBuilderError<StatsEndpointEncoder>>,
+    dropped: bool,
+}
+
+impl TraceStatsPieces {
+    fn new(trace_stats: TraceStats) -> Self {
+        Self {
+            remaining: vec![trace_stats],
+            groups_dropped: 0,
+            first_size_error: None,
+            dropped: false,
+        }
+    }
+
+    /// Splits a piece that exceeds a size limit into two pieces to send, or drops it if it has one group.
+    fn split_or_drop(
+        &mut self, piece: Arc<TraceStats>, stats_counts: StatsCounts,
+        size_error: RequestBuilderError<StatsEndpointEncoder>,
+    ) {
+        let piece = Arc::unwrap_or_clone(piece);
+        if stats_counts.entries > 1 {
+            let (first, second) = split_trace_stats(piece, (stats_counts.entries / 2) as usize);
+            self.remaining.push(second);
+            self.remaining.push(first);
+        } else {
+            self.dropped = true;
+            self.groups_dropped += stats_counts.entries;
+            self.first_size_error.get_or_insert(size_error);
+        }
+    }
+}
+
+/// Splits stats into two pieces: the first `first_groups` groups, and the rest.
+///
+/// Both pieces keep the groups in their original order, and both are marked as split. A client payload or bucket that
+/// has groups in both pieces appears in both pieces, with the same metadata.
+fn split_trace_stats(mut stats: TraceStats, first_groups: usize) -> (TraceStats, TraceStats) {
+    let mut remaining = first_groups;
+    let mut first = Vec::new();
+    let mut second = Vec::new();
+
+    for mut client in mem::take(stats.stats_mut()) {
+        let client_groups = client.stats().iter().map(|bucket| bucket.stats().len()).sum::<usize>();
+        if remaining == 0 {
+            second.push(client);
+        } else if client_groups <= remaining {
+            remaining -= client_groups;
+            first.push(client);
+        } else {
+            let mut first_buckets = Vec::new();
+            let mut second_buckets = Vec::new();
+            for mut bucket in client.take_stats() {
+                let bucket_groups = bucket.stats().len();
+                if remaining == 0 {
+                    second_buckets.push(bucket);
+                } else if bucket_groups <= remaining {
+                    remaining -= bucket_groups;
+                    first_buckets.push(bucket);
+                } else {
+                    let mut groups = bucket.take_stats();
+                    let second_groups = groups.split_off(remaining);
+                    remaining = 0;
+                    first_buckets.push(bucket.clone().with_stats(groups));
+                    second_buckets.push(bucket.with_stats(second_groups));
+                }
+            }
+            first.push(client.clone().with_stats(first_buckets));
+            second.push(client.with_stats(second_buckets));
+        }
+    }
+
+    (
+        TraceStats::new(first).with_split_payload(true),
+        TraceStats::new(second).with_split_payload(true),
+    )
 }
 
 #[derive(Debug)]
@@ -429,7 +600,7 @@ impl std::error::Error for StatsEncodeError {
 }
 
 impl EndpointEncoder for StatsEndpointEncoder {
-    type Input = TraceStats;
+    type Input = Arc<TraceStats>;
     type EncodeError = StatsEncodeError;
 
     fn encoder_name() -> &'static str {
@@ -470,12 +641,316 @@ mod tests {
     use async_compression::tokio::bufread::GzipDecoder;
     use http_body_util::BodyExt as _;
     use saluki_core::components::test_util::TestComponentDriver;
-    use saluki_core::data_model::event::Event;
+    use saluki_core::data_model::{event::Event, tags::TagSet};
     use saluki_metrics::test::TestRecorder;
     use serde::Deserialize as _;
     use tokio::io::AsyncReadExt as _;
 
     use super::*;
+
+    /// A request body that the stats encoder sends.
+    struct SentBody {
+        compressed_len: usize,
+        body: Vec<u8>,
+    }
+
+    /// Encodes stats as one MessagePack value, without compression.
+    fn encode_uncompressed(stats: &TraceStats) -> Vec<u8> {
+        let mut buf = Vec::new();
+        DatadogApmStatsEncoderConfiguration::new(AgentEnv::resolve(None, Some("prod"), &[], &[]))
+            .endpoint_encoder()
+            .encode(&Arc::new(stats.clone()), &mut buf)
+            .expect("encode should succeed");
+        buf
+    }
+
+    /// Collects and decompresses the body of a stats payload.
+    async fn decompress_body(payload: Payload) -> SentBody {
+        let (_, request) = payload
+            .try_into_http_payload()
+            .expect("stats are sent over HTTP")
+            .into_parts();
+        let compressed = request
+            .into_body()
+            .collect()
+            .await
+            .expect("body should collect")
+            .to_bytes();
+        let mut body = Vec::new();
+        GzipDecoder::new(compressed.as_ref())
+            .read_to_end(&mut body)
+            .await
+            .expect("body should decompress");
+        SentBody {
+            compressed_len: compressed.len(),
+            body,
+        }
+    }
+
+    /// Decodes a request body, and checks that it holds one `StatsPayload` and nothing after it.
+    #[track_caller]
+    fn decode_only_stats_payload(body: &[u8]) -> ProtoStatsPayload {
+        let mut remaining = body;
+        let decoded = ProtoStatsPayload::deserialize(&mut rmp_serde::Deserializer::new(&mut remaining))
+            .expect("body should hold a StatsPayload");
+        assert!(
+            remaining.is_empty(),
+            "the request holds {} bytes after its first StatsPayload",
+            remaining.len()
+        );
+        decoded
+    }
+
+    /// Lists each group of a payload with the metadata of its client payload and bucket, in order.
+    fn group_rows(
+        mut payload: ProtoStatsPayload,
+    ) -> Vec<(ProtoClientStatsPayload, ProtoClientStatsBucket, ProtoClientGroupedStats)> {
+        let mut rows = Vec::new();
+        for mut client in payload.take_stats() {
+            for mut bucket in client.take_stats() {
+                for group in bucket.take_stats() {
+                    rows.push((client.clone(), bucket.clone(), group));
+                }
+            }
+        }
+        rows
+    }
+
+    /// Sends one event buffer of stats through the request builder with the given size limits, and returns the bodies
+    /// of its requests in order.
+    async fn send_with_len_limits(
+        all_stats: Vec<TraceStats>, uncompressed_len_limit: usize, compressed_len_limit: usize,
+    ) -> Vec<SentBody> {
+        let metrics_builder = MetricsBuilder::default();
+        let config = DatadogApmStatsEncoderConfiguration::new(AgentEnv::resolve(None, Some("prod"), &[], &[]));
+        let mut request_builder = RequestBuilder::new(
+            config.endpoint_encoder(),
+            CompressionScheme::gzip_default(),
+            RB_BUFFER_CHUNK_SIZE,
+        )
+        .await
+        .expect("request builder should be created");
+        request_builder
+            .with_len_limits(uncompressed_len_limit, compressed_len_limit)
+            .expect("limits should be valid");
+        let (events_tx, events_rx) = mpsc::channel(1);
+        let (payloads_tx, mut payloads_rx) = mpsc::channel(8);
+
+        let mut events = EventsBuffer::default();
+        for stats in all_stats {
+            assert!(events.try_push(Event::TraceStats(stats)).is_none());
+        }
+        events_tx.send(events).await.expect("events should be sent");
+        drop(events_tx);
+
+        // The request builder can send more payloads than the channel holds, so drain it while the builder runs.
+        let drain_payloads = async {
+            let mut payloads = Vec::new();
+            while let Some(payload) = payloads_rx.recv().await {
+                payloads.push(payload);
+            }
+            payloads
+        };
+        let (result, payloads) = tokio::join!(
+            run_request_builder(
+                request_builder,
+                ComponentTelemetry::from_builder(&metrics_builder),
+                StatsPayloadTelemetry::from_builder(&metrics_builder),
+                events_rx,
+                payloads_tx,
+            ),
+            drain_payloads
+        );
+        result.expect("request builder should run to completion");
+
+        let mut bodies = Vec::new();
+        for payload in payloads {
+            bodies.push(decompress_body(payload).await);
+        }
+        bodies
+    }
+
+    /// Returns `len` hexadecimal digits from a fixed seed. Gzip compresses them to about half of their size.
+    fn noise(seed: u64, len: usize) -> String {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        (0..len)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                char::from_digit((state % 16) as u32, 16).expect("digit should be below 16")
+            })
+            .collect()
+    }
+
+    /// Builds stats with 12 groups in three buckets of two client payloads. Each group holds about 1,700 bytes of
+    /// peer tags, and gzip compresses them to about half of their size.
+    ///
+    /// The midpoint of the groups is inside the second bucket of the first client payload.
+    fn large_stats() -> TraceStats {
+        let mut next_group = 0;
+        let mut bucket = |start: u64, groups: usize| {
+            let stats = (0..groups)
+                .map(|_| {
+                    next_group += 1;
+                    let peer_tags = (0..8)
+                        .map(|tag| MetaString::from(format!("peer.service:{}", noise(next_group * 8 + tag, 200))))
+                        .collect();
+                    ClientGroupedStats::new("svc", "op", format!("res-{next_group}")).with_peer_tags(peer_tags)
+                })
+                .collect();
+            ClientStatsBucket::new(start, 10_000_000_000, stats).with_agent_time_shift(-(start as i64))
+        };
+        let first_buckets = vec![bucket(1000, 3), bucket(2000, 5)];
+        let second_buckets = vec![bucket(3000, 4)];
+
+        let client = |hostname: &str, sequence: u64| {
+            ClientStatsPayload::new(hostname, "env", "1.0.0")
+                .with_lang("go")
+                .with_tracer_version("v2.0.0")
+                .with_runtime_id(format!("runtime-{sequence}"))
+                .with_sequence(sequence)
+                .with_container_id("container")
+                .with_tags(TagSet::from_iter(["team:core".into()]))
+                .with_git_commit_sha("abc123")
+                .with_image_tag("v1")
+                .with_process_tags_hash(42)
+                .with_process_tags("entrypoint.name:app")
+        };
+        TraceStats::new(vec![
+            client("host-a", 7).with_stats(first_buckets),
+            client("host-b", 8).with_stats(second_buckets),
+        ])
+    }
+
+    /// Lists the groups of the bodies in order, and checks that each body is marked as split.
+    #[track_caller]
+    fn split_group_rows(
+        bodies: &[SentBody],
+    ) -> Vec<(ProtoClientStatsPayload, ProtoClientStatsBucket, ProtoClientGroupedStats)> {
+        let mut rows = Vec::new();
+        for sent in bodies {
+            let payload = decode_only_stats_payload(&sent.body);
+            assert!(payload.splitPayload(), "every piece is marked as split");
+            rows.extend(group_rows(payload));
+        }
+        rows
+    }
+
+    #[tokio::test]
+    async fn stats_too_large_once_compressed_go_in_several_requests() {
+        const COMPRESSED_LIMIT: usize = 4096;
+
+        let stats = large_stats();
+        let whole = send_with_len_limits(
+            vec![stats.clone()],
+            DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
+            DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
+        )
+        .await;
+        assert_eq!(whole.len(), 1);
+        assert!(
+            whole[0].compressed_len > COMPRESSED_LIMIT,
+            "the stats fit in one request"
+        );
+
+        let bodies = send_with_len_limits(
+            vec![stats.clone()],
+            DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
+            COMPRESSED_LIMIT,
+        )
+        .await;
+        assert!(bodies.len() > 1, "the stats go in {} request(s)", bodies.len());
+        for sent in &bodies {
+            assert!(sent.compressed_len <= COMPRESSED_LIMIT);
+        }
+        assert_eq!(
+            split_group_rows(&bodies),
+            group_rows(decode_only_stats_payload(&encode_uncompressed(&stats)))
+        );
+    }
+
+    #[tokio::test]
+    async fn stats_too_large_before_compression_go_in_several_requests() {
+        const UNCOMPRESSED_LIMIT: usize = 5000;
+
+        // The compressed limit is far above the size of all the stats, so only the uncompressed limit can split them.
+        let stats = large_stats();
+        assert!(encode_uncompressed(&stats).len() > UNCOMPRESSED_LIMIT);
+        let bodies = send_with_len_limits(
+            vec![stats.clone()],
+            UNCOMPRESSED_LIMIT,
+            DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
+        )
+        .await;
+        assert!(bodies.len() > 1, "the stats go in {} request(s)", bodies.len());
+        for sent in &bodies {
+            assert!(sent.body.len() <= UNCOMPRESSED_LIMIT);
+        }
+        assert_eq!(
+            split_group_rows(&bodies),
+            group_rows(decode_only_stats_payload(&encode_uncompressed(&stats)))
+        );
+    }
+
+    #[tokio::test]
+    async fn only_the_groups_too_large_on_their_own_are_dropped() {
+        const UNCOMPRESSED_LIMIT: usize = 1024;
+
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
+        let groups = (0..5)
+            .map(|i| match i {
+                1 | 3 => ClientGroupedStats::new("svc", "op", "x".repeat(2 * UNCOMPRESSED_LIMIT)),
+                _ => ClientGroupedStats::new("svc", "op", format!("res-{i}")),
+            })
+            .collect();
+        let oversized = TraceStats::new(vec![ClientStatsPayload::new("host", "env", "1.0.0")
+            .with_stats(vec![ClientStatsBucket::new(1000, 10_000_000_000, groups)])]);
+        let next = TraceStats::new(vec![make_client_payload(&[2])]);
+
+        let bodies = send_with_len_limits(
+            vec![oversized.clone(), next.clone()],
+            UNCOMPRESSED_LIMIT,
+            DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
+        )
+        .await;
+
+        let (next_body, oversized_bodies) = bodies.split_last().expect("the encoder sends requests");
+        assert_eq!(next_body.body, encode_uncompressed(&next));
+
+        let mut expected = group_rows(decode_only_stats_payload(&encode_uncompressed(&oversized)));
+        expected.remove(3);
+        expected.remove(1);
+        assert_eq!(split_group_rows(oversized_bodies), expected);
+
+        // The encoder drops two groups of one event, so it counts one dropped event.
+
+        assert_eq!(
+            recorder.counter((
+                "component_events_dropped_total",
+                &[("intentional", "false"), ("drop_reason", "encoder_failure")][..],
+            )),
+            Some(1)
+        );
+        assert_eq!(recorder.counter("component_stats_entries_encoded_total"), Some(5));
+    }
+
+    #[tokio::test]
+    async fn stats_that_fit_go_in_one_request_unchanged() {
+        let all_stats = [false, true]
+            .map(|is_split| TraceStats::new(vec![make_client_payload(&[2, 3])]).with_split_payload(is_split));
+        let bodies = send_with_len_limits(
+            all_stats.to_vec(),
+            DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
+            DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
+        )
+        .await;
+
+        let bodies = bodies.into_iter().map(|sent| sent.body).collect::<Vec<_>>();
+        assert_eq!(bodies, all_stats.iter().map(encode_uncompressed).collect::<Vec<_>>());
+    }
 
     #[test]
     fn stats_payload_agent_env_is_the_agent_env() {
@@ -490,7 +965,7 @@ mod tests {
             let mut buf = Vec::new();
             config
                 .endpoint_encoder()
-                .encode(&TraceStats::new(Vec::new()), &mut buf)
+                .encode(&Arc::new(TraceStats::new(Vec::new())), &mut buf)
                 .expect("encode should succeed");
 
             let payload: ProtoStatsPayload = rmp_serde::from_slice(&buf).expect("StatsPayload should decode");
@@ -505,7 +980,10 @@ mod tests {
             let mut buf = Vec::new();
             config
                 .endpoint_encoder()
-                .encode(&TraceStats::new(Vec::new()).with_split_payload(is_split), &mut buf)
+                .encode(
+                    &Arc::new(TraceStats::new(Vec::new()).with_split_payload(is_split)),
+                    &mut buf,
+                )
                 .expect("encode should succeed");
 
             let payload: ProtoStatsPayload = rmp_serde::from_slice(&buf).expect("StatsPayload should decode");
@@ -520,9 +998,9 @@ mod tests {
             .with_service_source("m")
             .with_additional_metric_tags(vec![MetaString::from("aas.site.name:a"), MetaString::from("k:v")]);
         let bucket = ClientStatsBucket::new(1000, 10_000_000_000, vec![grouped]);
-        let stats = TraceStats::new(vec![
+        let stats = Arc::new(TraceStats::new(vec![
             ClientStatsPayload::new("host", "env", "1.0.0").with_stats(vec![bucket])
-        ]);
+        ]));
         let config = DatadogApmStatsEncoderConfiguration::new(AgentEnv::resolve(None, Some("prod"), &[], &[]));
         let mut buf = Vec::new();
         config
@@ -606,30 +1084,7 @@ mod tests {
 
         let mut resources = Vec::new();
         for payload in payloads.collect().await {
-            let (_, request) = payload
-                .try_into_http_payload()
-                .expect("stats are sent over HTTP")
-                .into_parts();
-            let compressed = request
-                .into_body()
-                .collect()
-                .await
-                .expect("body should collect")
-                .to_bytes();
-            let mut body = Vec::new();
-            GzipDecoder::new(compressed.as_ref())
-                .read_to_end(&mut body)
-                .await
-                .expect("body should decompress");
-
-            let mut remaining = body.as_slice();
-            let decoded = ProtoStatsPayload::deserialize(&mut rmp_serde::Deserializer::new(&mut remaining))
-                .expect("body should hold a StatsPayload");
-            assert!(
-                remaining.is_empty(),
-                "the request holds {} bytes after its first StatsPayload",
-                remaining.len()
-            );
+            let decoded = decode_only_stats_payload(&decompress_body(payload).await.body);
             assert!(
                 decoded.splitPayload(),
                 "every payload of a split flush is marked as split"
@@ -686,39 +1141,11 @@ mod tests {
     async fn request_builder_counts_stats_too_large_once_compressed_as_dropped() {
         let recorder = TestRecorder::default();
         let _recorder_guard = metrics::set_default_local_recorder(&recorder);
-        let metrics_builder = MetricsBuilder::default();
-        let config = DatadogApmStatsEncoderConfiguration::new(AgentEnv::resolve(None, Some("prod"), &[], &[]));
 
-        let mut request_builder = RequestBuilder::new(
-            config.endpoint_encoder(),
-            CompressionScheme::gzip_default(),
-            RB_BUFFER_CHUNK_SIZE,
-        )
-        .await
-        .expect("request builder should be created");
         // No gzip output fits in one byte.
-        request_builder
-            .with_len_limits(DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT, 1)
-            .expect("limits should be valid");
-        let (events_tx, events_rx) = mpsc::channel(1);
-        let (payloads_tx, mut payloads_rx) = mpsc::channel(8);
+        let bodies = send_with_len_limits(vec![split_piece(0, 1)], DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT, 1).await;
 
-        let mut events = EventsBuffer::default();
-        assert!(events.try_push(Event::TraceStats(split_piece(0, 1))).is_none());
-        events_tx.send(events).await.expect("events should be sent");
-        drop(events_tx);
-
-        run_request_builder(
-            request_builder,
-            ComponentTelemetry::from_builder(&metrics_builder),
-            StatsPayloadTelemetry::from_builder(&metrics_builder),
-            events_rx,
-            payloads_tx,
-        )
-        .await
-        .expect("request builder should run to completion");
-
-        assert!(payloads_rx.recv().await.is_none());
+        assert!(bodies.is_empty());
         assert_eq!(
             recorder.counter((
                 "component_events_dropped_total",
@@ -743,14 +1170,7 @@ mod tests {
         // Without compression or framing, the payloads before compression add up to all stats encoded.
         let expected_uncompressed_len = all_stats
             .iter()
-            .map(|stats| {
-                let mut buf = Vec::new();
-                config
-                    .endpoint_encoder()
-                    .encode(stats, &mut buf)
-                    .expect("encode should succeed");
-                buf.len() as u64
-            })
+            .map(|stats| encode_uncompressed(stats).len() as u64)
             .sum::<u64>();
 
         let request_builder = RequestBuilder::new(

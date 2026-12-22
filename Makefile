@@ -38,9 +38,15 @@ export ADP_STANDALONE_IPC_CERT_FILE := /tmp/adp-ipc-cert.pem
 DD_AGENT_IMAGE = $(or $(shell $(PYTHON) ci/tooling/agent_version.py get integration.linux.image), \
 	$(error could not read integration.linux.image from .datadog-agent-version.json))
 
-# macOS integration-test settings. The Agent package comes from `.datadog-agent-version.json`.
+# Where the macOS and Antithesis targets get the Agent packages of `.datadog-agent-version.json`: `pin`, their public
+# URLs in the file, or `archive`, Saluki's Agent archive, which needs registry credentials.
+AGENT_ARTIFACT_SOURCE ?= pin
+
+# macOS integration-test settings. The Agent package comes from `.datadog-agent-version.json`, or from the DMG in
+# MACOS_TEST_AGENT_DMG when it's set.
 MACOS_TEST_AGENT_DMG_DIR ?= /tmp/saluki-dda-dmg-cache
 MACOS_TEST_AGENT_INSTALL_DIR ?= /tmp/saluki-dda/datadog-agent
+MACOS_TEST_AGENT_DMG ?=
 
 # General build settings used for tooling, etc.
 export GO_BUILD_IMAGE ?= golang:1.23-bullseye
@@ -531,6 +537,9 @@ check-deny: check-rust-build-tools cargo-install-cargo-deny
 check-deny: ## Check all crate dependencies for outstanding advisories or usage restrictions
 	@echo "[*] Checking for dependency advisories, license conflicts, and untrusted dependency sources..."
 	@cargo deny check --hide-inclusion-graph --show-stats
+	@echo "[*] Checking the published releases of vendored crates for advisories..."
+	@cargo deny --manifest-path "$$(./ci/tooling/vendored-crates-manifest.sh .)" --config "$$(pwd)/deny.toml" \
+		check advisories --hide-inclusion-graph
 
 .PHONY: check-deny-ci
 check-deny-ci: check-rust-build-tools cargo-install-cargo-deny
@@ -559,10 +568,7 @@ check-licenses: ## Check that the third-party license file is up to date
 .PHONY: check-features
 check-features: check-rust-build-tools cargo-install-cargo-hack
 check-features: ## Checks that all packages with feature flags can be built with different flag combinations
-	@echo "[*] Checking feature flag compatibility matrix..."
-	@cargo metadata --no-deps --format-version 1 | \
-	jq -r '.packages[] | select(.features | del(.default) | length > 0) | .name' | \
-	xargs -I {} -- cargo hack --feature-powerset --package {} check --tests --quiet
+	@./ci/tooling/check-features.sh
 
 .PHONY: check-aix-cross
 check-aix-cross: check-rust-build-tools ensure-rust-aix-nightly
@@ -587,7 +593,7 @@ check-unused-deps: ## Checks for any imported dependencies that are not used in 
 check-docs: check-lint-tools
 check-docs: ## Checks prose/code documentation against our style guide
 	@echo "[*] Checking prose/code documentation against our style guide..."
-	@vale --minAlertLevel=error --glob='!{lib/*/target/*,docs/.vitepress/*,docs/development/plans/*,*datadog_configuration*,*codereview_guideline.md}' docs lib bin
+	@vale --minAlertLevel=error --glob='!{lib/*/target/*,lib/prost/*,docs/.vitepress/*,docs/development/plans/*,*datadog_configuration*,*codereview_guideline.md}' docs lib bin
 
 .PHONY: sync-docs-config
 sync-docs-config: check-lint-tools
@@ -601,6 +607,9 @@ test: check-rust-build-tools cargo-install-cargo-nextest
 test: ## Runs all unit tests
 	@echo "[*] Running unit tests..."
 	cargo nextest run --lib --bins --tests --no-fail-fast -E 'not test(/property_test_*/)'
+	@echo "[*] Running unit tests of vendored crates..."
+	@# CI sets NEXTEST_PROFILE=ci, which only the workspace's nextest configuration defines.
+	cargo nextest run --manifest-path lib/prost/Cargo.toml --locked --lib --no-fail-fast --profile default
 
 .PHONY: test-container-daemon
 test-container-daemon: check-rust-build-tools cargo-install-cargo-nextest build-courier
@@ -762,7 +771,8 @@ provision-macos-test-env: ## Installs the macOS Datadog Agent named in .datadog-
 		echo "provision-macos-test-env only runs on macOS hosts" >&2; exit 1; \
 	fi
 	@$(PYTHON) ci/tooling/install_macos_agent.py \
-		--install-dir "$(MACOS_TEST_AGENT_INSTALL_DIR)" --cache-dir "$(MACOS_TEST_AGENT_DMG_DIR)"
+		--install-dir "$(MACOS_TEST_AGENT_INSTALL_DIR)" --cache-dir "$(MACOS_TEST_AGENT_DMG_DIR)" \
+		--source "$(AGENT_ARTIFACT_SOURCE)" $(if $(MACOS_TEST_AGENT_DMG),--dmg "$(MACOS_TEST_AGENT_DMG)")
 	@if [ ! -f $(MACOS_TEST_AGENT_INSTALL_DIR)/etc/ipc_cert.pem ] || [ ! -f $(MACOS_TEST_AGENT_INSTALL_DIR)/etc/auth_token ]; then \
 		echo "[*] Bootstrapping IPC cert + auth_token by running the Agent briefly..."; \
 		mkdir -p $(MACOS_TEST_AGENT_INSTALL_DIR)/etc $(MACOS_TEST_AGENT_INSTALL_DIR)/run; \
@@ -848,21 +858,27 @@ ifeq ($(shell command -v snouty >/dev/null || echo not-found), not-found)
 	$(error "snouty must be present to validate the Antithesis harness, see https://github.com/antithesishq/snouty")
 endif
 
-# Compose builds the scenarios for linux/amd64, so they take the amd64 debug package from .datadog-agent-version.json. Every recipe
-# that interpolates the Compose files needs these.
+# Make resolves a relative debug package directory from the repository root. Compose needs the absolute path because
+# it resolves build contexts from the scenario directory.
+AGENT_DEBUG_DEB_DIR ?= target/antithesis-agent-debug-deb
+AGENT_DEBUG_DEB_CONTEXT = $(if $(filter /%,$(firstword $(AGENT_DEBUG_DEB_DIR))),$(AGENT_DEBUG_DEB_DIR),$(CURDIR)/$(AGENT_DEBUG_DEB_DIR))
 ANTITHESIS_AGENT_DEBUG_DEB_ENV = \
-	AGENT_DEBUG_DEB_URL=$$($(PYTHON) ci/tooling/agent_version.py get integration.antithesis_debug_debs.amd64.url) && \
+	AGENT_DEBUG_DEB_DIR="$(AGENT_DEBUG_DEB_CONTEXT)" && \
 	AGENT_DEBUG_DEB_SHA256=$$($(PYTHON) ci/tooling/agent_version.py get integration.antithesis_debug_debs.amd64.sha256) && \
-	export AGENT_DEBUG_DEB_URL AGENT_DEBUG_DEB_SHA256 && \
-	echo "[*] Using the Agent debug package $$AGENT_DEBUG_DEB_URL"
+	export AGENT_DEBUG_DEB_DIR AGENT_DEBUG_DEB_SHA256
+
+.PHONY: antithesis-agent-debug-deb
+antithesis-agent-debug-deb: ## Fetches the amd64 Agent debug package of the Antithesis scenarios (AGENT_ARTIFACT_SOURCE=pin|archive)
+	@$(PYTHON) ci/tooling/agent_archive.py fetch deb/amd64 "$(AGENT_DEBUG_DEB_CONTEXT)/datadog-agent-dbg_amd64.deb" \
+		--source "$(AGENT_ARTIFACT_SOURCE)"
 
 .PHONY: antithesis-build
-antithesis-build: build-datadog-agent-image-release ## Builds the Antithesis harness container images
+antithesis-build: build-datadog-agent-image-release antithesis-agent-debug-deb ## Builds the Antithesis harness container images
 	@echo "[*] Building Antithesis harness images..."
 	@$(ANTITHESIS_AGENT_DEBUG_DEB_ENV) && docker compose -f $(ANTITHESIS_COMPOSE_FILE) build
 
 .PHONY: antithesis-build-differential
-antithesis-build-differential: build-datadog-agent-image-release ## Builds the differential Antithesis harness images
+antithesis-build-differential: build-datadog-agent-image-release antithesis-agent-debug-deb ## Builds the differential Antithesis harness images
 	@echo "[*] Building differential Antithesis harness images..."
 	@$(ANTITHESIS_AGENT_DEBUG_DEB_ENV) && docker compose -f $(ANTITHESIS_DIFFERENTIAL_COMPOSE_FILE) build
 
@@ -1050,7 +1066,8 @@ render-release-notes: ## Renders VERSION=X.Y.Z Reno notes as GitHub-flavored Mar
 .PHONY: test-agent-version
 test-agent-version: ## Runs unit tests for the Agent version tooling
 	@$(PYTHON) -m unittest ci/tooling/test_agent_version.py ci/tooling/update-agent-version/test_discover_agent_version.py \
-		ci/tooling/update-agent-version/test_propose_agent_version.py ci/tooling/test_install_macos_agent.py
+		ci/tooling/update-agent-version/test_propose_agent_version.py ci/tooling/test_install_macos_agent.py \
+		ci/tooling/test_agent_archive.py
 
 .PHONY: test-devcontainer-updates
 test-devcontainer-updates: ## Runs unit tests for the devcontainer update pull request tooling

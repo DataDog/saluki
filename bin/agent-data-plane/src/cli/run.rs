@@ -44,13 +44,13 @@ use saluki_components::{
     sources::{
         ChecksIPCConfiguration, DogStatsDCaptureAPIHandler, DogStatsDCaptureControl, DogStatsDConfiguration,
         DogStatsDListening, DogStatsDReplayAPIHandler, DogStatsDReplayControl, EnablePayloadsConfiguration,
-        ListenerRequirement, OriginEnrichmentConfiguration, OtlpConfiguration, OtlpRoute, OtlpRoutes,
+        OriginEnrichmentConfiguration, OtlpConfiguration, OtlpRoute, OtlpRoutes,
     },
     transforms::{
         aggregate_context_snapshot_channel, AggregateConfiguration, AutoscalingFailoverGatewayConfiguration,
         ChainedConfiguration, DatadogTraceNormalizerConfiguration, DogStatsDMapperConfiguration,
         HistogramConfiguration, HostEnrichmentConfiguration, LogsProcessingRulesConfiguration, ServiceRates,
-        TraceObfuscationConfiguration,
+        TraceObfuscationConfiguration, TraceTruncationConfiguration,
     },
 };
 use saluki_core::{
@@ -58,7 +58,7 @@ use saluki_core::{
     topology::{EdgeCondition, TopologyBlueprint},
 };
 use saluki_env::{
-    features::{self, Feature, FeatureDetector},
+    features::{Feature, FeatureDetector},
     EnvironmentProvider as _, HostProvider as _,
 };
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
@@ -71,11 +71,11 @@ use tracing::{debug, error, info, warn};
 use crate::{
     component_inputs::{
         apm_source_configuration, apm_stats_configuration, container_tags_buffer, datadog_metrics_configuration,
-        dogstatsd_mapper_profiles, forwarder_configuration, logs_processing_rules, logs_tag_filters, metric_mirroring,
-        metric_name_filter, mrf_configuration, obfuscation_configuration, origin_tag_cardinality,
-        otlp_context_settings, otlp_debug_verbosity, otlp_logs_settings, otlp_metrics_settings, otlp_receiver,
-        otlp_traces_settings, ottl_error_mode, resolve_static_tags, tag_filter_entries, tag_value_allowlist,
-        trace_configuration, trace_sampler_configuration, trace_tag_replacer_configuration,
+        dogstatsd_mapper_profiles, effective_max_resource_len, forwarder_configuration, logs_processing_rules,
+        logs_tag_filters, metric_mirroring, metric_name_filter, mrf_configuration, obfuscation_configuration,
+        origin_tag_cardinality, otlp_context_settings, otlp_debug_verbosity, otlp_logs_settings, otlp_metrics_settings,
+        otlp_receiver, otlp_traces_settings, ottl_error_mode, resolve_static_tags, tag_filter_entries,
+        tag_value_allowlist, trace_configuration, trace_sampler_configuration, trace_tag_replacer_configuration,
         traces_forwarder_configuration, EcsEnvironment,
     },
     components::{
@@ -163,7 +163,14 @@ async fn create_topology(
     let config_system = agent.config().system();
     let config = config_system.config();
     let mut blueprint = TopologyBlueprint::new("primary", agent.component_registry());
-    blueprint.with_shutdown_timeout(dp.stop_timeout());
+    let stop_timeout = dp.stop_timeout();
+    if stop_timeout.is_zero() {
+        warn!(
+            "`data_plane.stop_timeout` is 0, so ADP doesn't wait for its components to stop at shutdown. Telemetry that \
+            isn't flushed yet, such as open aggregation windows and pending transactions, is lost at shutdown."
+        );
+    }
+    blueprint.with_shutdown_timeout(stop_timeout);
     let shared = config.shared.clone();
 
     let RemoteConfigSubscriptions {
@@ -175,8 +182,9 @@ async fn create_topology(
     if dp.otlp_enabled_without_signals() {
         error!(
             "OTLP ingest is enabled, but OTLP metrics, logs, and traces are all disabled. ADP won't start OTLP \
-            ingest. Enable at least one of `otlp_config.metrics.enabled`, `otlp_config.traces.enabled`, or \
-            `otlp_config.logs.enabled` together with `logs_enabled`."
+            ingest. Enable at least one of `otlp_config.metrics.enabled`, `otlp_config.traces.enabled` with \
+            `apm_config.enabled` or `apm_config.error_tracking_standalone.enabled`, or `otlp_config.logs.enabled` \
+            together with `logs_enabled`."
         );
     }
 
@@ -191,6 +199,7 @@ async fn create_topology(
 
     let remote_agent_client_config = agent.client_configuration();
     let env_provider = agent.env_provider();
+    let features = env_provider.features();
 
     // Create our baseline pipelines if necessary.
     //
@@ -271,11 +280,26 @@ async fn create_topology(
             &mut blueprint,
             config_system,
             env_provider,
+            features,
             trace_sampling,
             semantic_registry.clone(),
             service_rates.clone(),
         )
         .await?;
+
+        // A standalone configuration has no updates, so the failover gate keeps its startup value.
+        let apm_failover = if agent.is_standalone() {
+            Live::new_fixed(config.domains.multi_region_failover.apm_failover)
+        } else {
+            config_system.live(|config| &config.domains.multi_region_failover.apm_failover)
+        };
+        add_mrf_traces_pipeline_to_blueprint(
+            &mut blueprint,
+            config_system,
+            &shared,
+            &config.domains.multi_region_failover,
+            &apm_failover,
+        )?;
     }
 
     let metrics_entry = metrics_entry_component(dp);
@@ -300,7 +324,7 @@ async fn create_topology(
     }
 
     let dogstatsd_api = if dp.dogstatsd_enabled() {
-        Some(add_dsd_pipeline_to_blueprint(&mut blueprint, config_system, env_provider).await?)
+        Some(add_dsd_pipeline_to_blueprint(&mut blueprint, config_system, env_provider, features).await?)
     } else {
         None
     };
@@ -310,6 +334,7 @@ async fn create_topology(
             &mut blueprint,
             config_system,
             env_provider,
+            features,
             semantic_registry.clone(),
             otlp,
         )
@@ -778,8 +803,9 @@ fn add_baseline_service_checks_pipeline_to_blueprint(
 
 async fn add_baseline_traces_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
-    env_provider: &RemoteAgentEnvironmentProvider, trace_sampling: Option<TraceSamplingSubscription>,
-    semantic_registry: SemanticRegistryProvider, service_rates: ServiceRates,
+    env_provider: &RemoteAgentEnvironmentProvider, features: &FeatureDetector,
+    trace_sampling: Option<TraceSamplingSubscription>, semantic_registry: SemanticRegistryProvider,
+    service_rates: ServiceRates,
 ) -> Result<(), GenericError> {
     let config = config_system.config();
     let agent_env = AgentEnv::resolve(
@@ -795,8 +821,7 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     let trace_sampling = trace_sampling.unwrap_or_default();
     // The Azure App Services extension adds function tags to trace payloads, and makes the span-derived primary tags
     // apply.
-    let azure_app_services_extension = FeatureDetector::for_feature(None, Feature::AzureAppServicesExtension)
-        .is_feature_available(Feature::AzureAppServicesExtension);
+    let azure_app_services_extension = features.is_feature_available(Feature::AzureAppServicesExtension);
     let mut dd_traces_config = trace_configuration(
         &config.domains.traces,
         &config.shared,
@@ -812,7 +837,7 @@ async fn add_baseline_traces_pipeline_to_blueprint(
         &config.domains.traces,
         &config.domains.apm,
         datadog_agent_config::is_containerized(),
-        features::is_kubernetes(),
+        features.is_feature_available(Feature::Kubernetes),
         config.shared.static_tags.eks_fargate,
     );
     dd_traces_config.container_tags_buffer = container_tags_buffer.clone();
@@ -832,11 +857,15 @@ async fn add_baseline_traces_pipeline_to_blueprint(
         obfuscation_configuration(&config.domains.traces),
         config.domains.traces.obfuscation.sql.dbms.clone(),
     );
+    let trace_truncation_config = TraceTruncationConfiguration {
+        max_resource_len: effective_max_resource_len(&config.domains.traces),
+    };
     let trace_tag_replacer_config = trace_tag_replacer_configuration(&config.domains.traces);
 
-    // Both trace branches, OTLP and Datadog, merge here.
+    // Both trace branches, OTLP and Datadog, merge here. Truncation follows obfuscation, as in the trace-agent.
     let traces_process_config = ChainedConfiguration::default()
         .with_transform_builder("trace_obfuscation", trace_obfuscation_config)
+        .with_transform_builder("trace_truncation", trace_truncation_config)
         .with_transform_builder("trace_tag_replacer", trace_tag_replacer_config);
     let apm_onboarding_config =
         ChainedConfiguration::default().with_transform_builder("apm_onboarding", ApmOnboardingConfiguration);
@@ -876,6 +905,60 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     Ok(())
 }
 
+/// Adds the forwarder that sends traces and APM stats to the Multi-Region Failover region.
+///
+/// The trace and stats encoders send to it only if `apm_failover` is on. Without a failover endpoint and API key at
+/// startup, the forwarder isn't added.
+fn add_mrf_traces_pipeline_to_blueprint(
+    blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem, shared: &SharedConfiguration,
+    mrf: &multi_region_failover::Domain, apm_failover: &Live<bool>,
+) -> Result<(), GenericError> {
+    let mrf_config = mrf_configuration(mrf);
+
+    let Some((mrf_dd_url, mrf_api_key)) = mrf_config.traces_endpoint_override() else {
+        if mrf_config.is_enabled() {
+            warn!(
+                "Multi-Region Failover is enabled, but multi_region_failover.api_key and one of \
+                 multi_region_failover.dd_url or multi_region_failover.site are required for trace and APM stats \
+                 forwarding. The MRF traces branch will not be wired, and primary forwarding will continue. Restart \
+                 ADP after configuring the static MRF endpoint settings."
+            );
+        }
+
+        return Ok(());
+    };
+
+    // The trace-agent sends to the failover URL as provided, with no derived intake host.
+    let mrf_forwarder_config = DatadogForwarderConfiguration::for_exact_endpoint_override(
+        traces_forwarder_configuration(shared),
+        mrf_dd_url,
+        mrf_api_key,
+        config_system.live(|config| &config.domains.multi_region_failover.api_key),
+        config_system.live(|config| &config.shared.secrets).map(Secrets::in_use),
+    );
+
+    blueprint
+        .add_forwarder("mrf_traces_out", mrf_forwarder_config)?
+        .connect_components_when(
+            "dd_traces_encode",
+            "mrf_traces_out",
+            apm_failover_condition(apm_failover),
+        )?
+        .connect_components_when(
+            "dd_stats_encode",
+            "mrf_traces_out",
+            apm_failover_condition(apm_failover),
+        )?;
+
+    Ok(())
+}
+
+/// Builds the condition of a connection that sends traces or APM stats to the failover region.
+// TODO: follow live changes to the gate instead of its startup value (#2430).
+fn apm_failover_condition(apm_failover: &Live<bool>) -> EdgeCondition {
+    EdgeCondition::fixed(**apm_failover)
+}
+
 /// Subdirectory of `run_path` that holds DogStatsD capture files when no capture path is configured.
 const DOGSTATSD_CAPTURE_DIR: &str = "dsd_capture";
 
@@ -904,7 +987,8 @@ fn dogstatsd_capture_path(capture_path: &Path, run_path: &Option<PathBuf>) -> Pa
 /// The configuration carries the capture and replay control handles, which the caller clones to serve the capture
 /// and replay APIs, and the listening signal, which the caller clones for the offline reporter.
 fn dogstatsd_source_configuration(
-    config: &SalukiConfiguration, env_provider: &RemoteAgentEnvironmentProvider, default_hostname: MetaString,
+    config: &SalukiConfiguration, env_provider: &RemoteAgentEnvironmentProvider, features: &FeatureDetector,
+    default_hostname: MetaString,
 ) -> DogStatsDConfiguration {
     let dogstatsd = &config.domains.dogstatsd;
     let listeners = &dogstatsd.listeners;
@@ -915,7 +999,7 @@ fn dogstatsd_source_configuration(
     additional_tags.extend(resolve_static_tags(
         &config.shared.static_tags,
         &config.shared.tags,
-        EcsEnvironment::detect(),
+        EcsEnvironment::from_features(features),
     ));
 
     let workload_provider = Arc::new(env_provider.workload().clone());
@@ -935,13 +1019,7 @@ fn dogstatsd_source_configuration(
         socket_path: listeners.socket.clone(),
         socket_stream_path: listeners.stream_socket.clone(),
         stream_log_too_big: listeners.stream_log_too_big,
-        // The Agent skips a listener that can't be created; `dogstatsd_require_listener` only decides whether running
-        // with none is fatal.
-        listener_requirement: if listeners.require_listener {
-            ListenerRequirement::AtLeastOne
-        } else {
-            ListenerRequirement::Optional
-        },
+        require_listener: listeners.require_listener,
         pipe_name: listeners.pipe_name.clone(),
         windows_pipe_security_descriptor: listeners.windows_pipe_security_descriptor.clone(),
         disable_verbose_logs: dogstatsd.debug_log.disable_verbose_logs,
@@ -1014,7 +1092,7 @@ fn offline_reporter_settings(config: &SalukiConfiguration) -> Option<(&Path, Dur
 
 async fn add_dsd_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
-    env_provider: &RemoteAgentEnvironmentProvider,
+    env_provider: &RemoteAgentEnvironmentProvider, features: &FeatureDetector,
 ) -> Result<DogStatsDAPIWorker, GenericError> {
     // We're creating the "front half" of the DogStatsD pipeline, which deals solely with accepting DogStatsD payloads,
     // and enriching/processing them in DSD-specific ways, relevant to how the Datadog Agent is expected to behave.
@@ -1058,7 +1136,7 @@ async fn add_dsd_pipeline_to_blueprint(
         .error_context("Failed to get default hostname for DogStatsD source.")?;
     let typed = config_system.config();
     let default_hostname = MetaString::from(default_hostname);
-    let dsd_config = dogstatsd_source_configuration(&typed, env_provider, default_hostname.clone());
+    let dsd_config = dogstatsd_source_configuration(&typed, env_provider, features, default_hostname.clone());
     let offline_reporter_config = offline_reporter_settings(&typed).map(|(run_path, heartbeat_interval)| {
         OfflineReporterConfiguration::new(
             default_hostname,
@@ -1335,7 +1413,8 @@ fn otlp_traces_enrich_configuration(traces: &TracesDomain) -> ChainedConfigurati
 
 async fn add_otlp_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
-    env_provider: &RemoteAgentEnvironmentProvider, semantic_registry: SemanticRegistryProvider, otlp_plan: &OtlpPlan,
+    env_provider: &RemoteAgentEnvironmentProvider, features: &FeatureDetector,
+    semantic_registry: SemanticRegistryProvider, otlp_plan: &OtlpPlan,
 ) -> Result<(), GenericError> {
     let config = config_system.config();
     let otlp = &config.domains.otlp;
@@ -1362,7 +1441,7 @@ async fn add_otlp_pipeline_to_blueprint(
     let static_tags = resolve_static_tags(
         &config.shared.static_tags,
         &config.shared.tags,
-        EcsEnvironment::detect(),
+        EcsEnvironment::from_features(features),
     );
     let agent_env = AgentEnv::resolve(
         config.domains.traces.apm_env.as_deref(),

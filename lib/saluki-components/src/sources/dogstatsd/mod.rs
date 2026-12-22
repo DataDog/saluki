@@ -11,7 +11,7 @@ use crate::common::datadog::dogstatsd::{
 };
 
 mod forwarder;
-use self::forwarder::{forwarder_queue_capacity, PacketForwarder, PacketForwarderTarget};
+use self::forwarder::{forwarder_queue_capacity, PacketForwarder};
 
 mod framer;
 use self::framer::{get_framer, DsdFramer, Frame};
@@ -20,7 +20,7 @@ mod filters;
 pub use self::filters::EnablePayloadsConfiguration;
 
 mod metrics;
-use self::metrics::{build_metrics, ForwarderMetrics, Metrics};
+use self::metrics::{build_metrics, Metrics};
 
 mod origin;
 pub use self::origin::OriginEnrichmentConfiguration;
@@ -33,8 +33,8 @@ mod tags;
 use self::tags::WellKnownTags;
 
 mod config;
+pub use self::config::DogStatsDConfiguration;
 use self::config::*;
-pub use self::config::{DogStatsDConfiguration, ListenerRequirement};
 
 mod decoder;
 use self::decoder::*;

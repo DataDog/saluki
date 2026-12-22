@@ -57,7 +57,8 @@
 # the key, and not the pipeline that built the image. An image under a pipeline-scoped tag also gets
 # labels for its branch, pipeline, and job.
 #
-# Expects the environment from `.setup-smp-env` and `.smp-adp-image-build` in `.gitlab/benchmark.yml`,
+# Expects `AGENT_IMAGE_LINUX_AMD64` from the dotenv report of `agent-archive`, the environment from
+# `.setup-smp-env` and `.smp-adp-image-build` in `.gitlab/benchmark.yml`,
 # AWS credentials, a Docker login to `${SMP_ECR_HOST}`, the `adp-builder` builder, and
 # `SMP_BUILD_IMAGE`, the build image.
 
@@ -317,10 +318,9 @@ main() {
 
     # Both sides run the Agent from the pipeline commit's `.datadog-agent-version.json`, so the
     # comparison measures only the ADP change. The baseline commit can predate the file, so the
-    # script reads it from the pipeline checkout. SMP runs on amd64, and a nightly comes from the
-    # copy that the Agent CI keeps in registry.ddbuild.io, not from Docker Hub.
-    local agent_image
-    agent_image="$("${script_dir}/ci-agent-image.sh" amd64)"
+    # script reads it from the pipeline checkout. SMP runs on amd64. The `agent-archive` job
+    # passes the image: for a nightly, its copy in the Agent archive.
+    local agent_image="${AGENT_IMAGE_LINUX_AMD64:?agent-archive passed no AGENT_IMAGE_LINUX_AMD64}"
 
     local build_image="${SMP_BUILD_IMAGE}"
     local spdx_image="${SPDX_LICENSES_IMAGE}"

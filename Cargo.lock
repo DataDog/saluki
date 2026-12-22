@@ -4776,9 +4776,15 @@ dependencies = [
 name = "otlp-protos"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "bytes",
+ "dhat",
+ "faster-hex 1.0.0",
+ "libtest-mimic",
  "prost",
  "prost-types",
+ "serde",
+ "serde_json",
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
@@ -4819,7 +4825,9 @@ dependencies = [
  "futures",
  "k8s-openapi",
  "kube",
+ "otlp-protos",
  "panoramic-courier",
+ "prost",
  "rand 0.10.4",
  "regex",
  "reqwest",
@@ -5235,8 +5243,6 @@ dependencies = [
 [[package]]
 name = "prost"
 version = "0.14.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3ef0b569d1d907ab3a28596aee62cf1f61dacb0529a4bedcd8e7460e2d5228b4"
 dependencies = [
  "bytes",
  "prost-derive",

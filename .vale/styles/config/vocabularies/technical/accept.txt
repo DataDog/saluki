@@ -2,6 +2,7 @@ saluki
 ulp(s?)
 codec
 protobuf
+prost
 tokio
 grpc
 vsock

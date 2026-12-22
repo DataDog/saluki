@@ -79,7 +79,7 @@ impl RemoteAgentWorkloadProvider {
     /// If there is an issue creating the underlying metadata collectors, an error is returned.
     pub async fn new(
         settings: &WorkloadSettings, client_config: &RemoteAgentClientConfiguration,
-        component_registry: &ComponentRegistry, health_registry: &HealthRegistry,
+        feature_detector: &FeatureDetector, component_registry: &ComponentRegistry, health_registry: &HealthRegistry,
     ) -> Result<(Self, Supervisor), GenericError> {
         let string_interner_size_bytes = settings.string_interner_size_bytes;
         let workload_provider_id = root_provider_id().child("workload").child("remote_agent");
@@ -104,11 +104,10 @@ impl RemoteAgentWorkloadProvider {
         let mut collector_bounds = provider_bounds.subcomponent("collectors");
         let mut collector_workers: Vec<MetadataCollectorWorker> = Vec::new();
 
+        #[cfg(unix)]
         let containerd_socket_path = settings.containerd_socket_path.clone();
         let container_proc_root = settings.proc_root.clone();
         let container_cgroup_root = settings.cgroup_root.clone();
-
-        let feature_detector = FeatureDetector::automatic(containerd_socket_path.clone());
 
         // Add the containerd collector if the feature is available.
         #[cfg(unix)]
@@ -142,7 +141,7 @@ impl RemoteAgentWorkloadProvider {
             let cgroups_config = CgroupsConfiguration::new(
                 container_proc_root.clone(),
                 container_cgroup_root.clone(),
-                &feature_detector,
+                feature_detector,
             );
             let cgroups_collector = build_collector(
                 &collectors_root,
@@ -193,7 +192,7 @@ impl RemoteAgentWorkloadProvider {
         let on_demand_pid_resolver = OnDemandPIDResolver::new(
             container_proc_root,
             container_cgroup_root,
-            &feature_detector,
+            feature_detector,
             string_interner,
         )?;
         let origin_resolver = OriginResolver::new(eds_resolver.clone());

@@ -1,6 +1,11 @@
 # Agent Data Plane has default ownership over everything.
 * @DataDog/agent-data-plane
 
+# Release notes have no code owner, so an approval from anyone with write access satisfies review. A note
+# usually ships with a code change, and that change's owners review it anyway. The reno configuration stays
+# with the default owner.
+/releasenotes/notes/
+
 # Workspaces prebuild image auto-updates
 /.devcontainer/datadog/default/ @DataDog/agent-data-plane @robot-github-sre
 

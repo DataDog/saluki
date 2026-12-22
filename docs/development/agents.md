@@ -87,6 +87,7 @@ Use the `/panoramic` skill for correctness and integration testing.
 | [Agent differences](./agent-differences.md) | Comparing ADP with the Datadog Agent, before you report or fix a difference between them |
 | [Testing patterns](./testing-patterns.md) | Writing unit tests or property tests |
 | [Configuration system](./configuration-system.md) | Working on configuration, the schema overlay, or the configuration inventory |
+| [Trace telemetry matrix](./telemetry-matrix.md) | Working on trace telemetry, or adding, renaming, or removing a `datadog.trace_agent.*` metric |
 | [Datadog Agent version](./agent-version.md) | How we manage, update, and use the right version of the Datadog Agent |
 | [Devcontainer updates](./devcontainer-updates.md) | Changing the devcontainer, the CI for its update pull requests, or the required status |
 | [CI images](./ci-images.md) | Changing or adding a CI image, adding a tool to CI, bumping a pinned tool version, or fixing a failed image pipeline |
@@ -108,6 +109,7 @@ in this guide.
 | `external-pr-ci-trigger` | Run CI for an external contributor's pull request (maintainers only) | |
 | `panoramic` | Run correctness and integration tests and read their results | [Panoramic cases](./panoramic.md) |
 | `review-gaps` | Find what AI review missed on recent pull requests, and propose guideline changes | [Close review gaps](./code-review.md#close-review-gaps) |
+| `telemetry-matrix` | Keep the trace telemetry matrix current | [Trace telemetry matrix](./telemetry-matrix.md) |
 
 ## Plans
 

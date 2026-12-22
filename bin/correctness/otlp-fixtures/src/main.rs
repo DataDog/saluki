@@ -459,6 +459,14 @@ fn main() -> ExitCode {
             || routing::traces_fixture("endpoints-mrf-adp", "http", 8),
         ),
         (
+            "test/integration/cases/otlp-traces-endpoints-mrf/millstone-metrics-adp-apm-off.yaml",
+            || routing::metrics_fixture("endpoints-mrf-adp-apm-off", "http"),
+        ),
+        (
+            "test/integration/cases/otlp-traces-endpoints-mrf/millstone-traces-adp-apm-off.yaml",
+            || routing::traces_fixture("endpoints-mrf-adp-apm-off", "http", 10),
+        ),
+        (
             "test/integration/cases/otlp-traces-endpoints-mrf/millstone-metrics-agent.yaml",
             || routing::metrics_fixture("endpoints-mrf-agent", "http"),
         ),
