@@ -27,7 +27,7 @@ use crate::common::datadog::{
     middleware::formatted_app_name,
     request_builder::{EndpointEncoder, FlushedRequest, RequestBuilder, RequestBuilderError},
     telemetry::ComponentTelemetry,
-    DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
+    DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
 };
 
 mod tag_filter;
@@ -225,17 +225,10 @@ impl IncrementalEncoderBuilder for DatadogLogsConfiguration {
             RB_BUFFER_CHUNK_SIZE,
         )
         .await?;
-        // An uncompressed payload is sent as it is, so it can be as large as the content limit allows. A compressed
-        // payload must also stay under the intake's compressed size limit.
-        let max_uncompressed_len = self.max_uncompressed_len();
-        let max_compressed_len = match self.compression {
-            LogsCompression::None => max_uncompressed_len,
-            LogsCompression::Gzip { .. } | LogsCompression::Zstd { .. } => DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
-        };
         request_builder
             .with_max_inputs_per_payload(self.max_logs_per_payload)
             .with_max_content_len_per_payload(self.max_content_size)
-            .with_len_limits(max_uncompressed_len, max_compressed_len)?;
+            .with_len_limits(self.max_uncompressed_len(), usize::MAX)?;
 
         Ok(DatadogLogs {
             request_builder,
@@ -458,7 +451,8 @@ impl EndpointEncoder for LogsEndpointEncoder {
     }
 
     fn compressed_size_limit(&self) -> usize {
-        DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT
+        // Like the Agent's batch strategy, the logs encoder doesn't limit the compressed size of a payload.
+        usize::MAX
     }
 
     fn uncompressed_size_limit(&self) -> usize {

@@ -2450,7 +2450,7 @@ inventory:
       core Agent processes OTLP logs and applies this key.
 
   logs_config.batch_max_content_size:
-    support: partial
+    support: full
     pipelines: [logs]
     description: "Max bytes per HTTP payload"
     documentation: |-
@@ -2460,13 +2460,9 @@ inventory:
       ADP limits the logs of each payload to this many bytes before compression, and counts the bytes as
       the core Agent does: the envelopes of the logs, without the brackets and commas between them. ADP
       drops a log whose envelope is larger than this, and counts it as dropped. A value of 0 or less
-      selects the default, with a warning.
-
-      Unlike the core Agent, ADP also splits a compressed payload that is larger than 3.2 MB after
-      compression. Only content that compresses poorly reaches this limit. With
-      `logs_config.use_compression: false`, ADP doesn't split payloads. This only applies to the logs ADP
-      handles itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP logs
-      and applies this key.
+      selects the default, with a warning. Like the core Agent, ADP doesn't limit the size of a payload
+      after compression. This only applies to the logs ADP handles itself: native OTLP logs and check
+      logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
 
   logs_config.batch_max_size:
     support: full
@@ -3000,9 +2996,8 @@ inventory:
       In the core Agent's OTLP logs path: when false the batch strategy uses the no-op compressor and
       payloads are sent uncompressed (no Content-Encoding).
 
-      When this is false, ADP sends logs payloads uncompressed, with no `Content-Encoding` header, and
-      sends payloads up to `logs_config.batch_max_content_size` without splitting them. This only
-      applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core
+      When this is false, ADP sends logs payloads uncompressed, with no `Content-Encoding` header. This
+      only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core
       Agent processes OTLP logs and applies this key.
 
   logs_config.use_http:

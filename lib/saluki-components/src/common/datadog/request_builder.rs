@@ -414,16 +414,6 @@ where
         let would_exceed_uncompressed_limit = uncompressed_len > self.uncompressed_len_limit;
         let would_exceed_content_limit = self.content_len + encoded_len > self.max_content_len_per_payload;
 
-        // Without compression, the payload is exactly as long as its uncompressed length, so the compressed size limit
-        // applies to that length. Checking it exactly lets a payload fill the limit, where the estimate below keeps a
-        // margin under it. Like the estimate, the check lets the first input of a payload through: `flush` handles a
-        // single input over the limit.
-        if matches!(self.compression_scheme, CompressionScheme::Noop) {
-            let would_exceed_compressed_limit =
-                self.uncompressed_len > 0 && uncompressed_len > self.compressed_len_limit;
-            return would_exceed_uncompressed_limit || would_exceed_content_limit || would_exceed_compressed_limit;
-        }
-
         // The compression estimator only knows about bytes that have actually been written to the compressor, so it has
         // to be told about all of the framing, including the payload prefix.
         let framing_len = framing.map_or(0, |framing| framing.bytes().len());
@@ -1674,31 +1664,6 @@ mod tests {
 
         // The payload holds what it held before.
         flush_and_validate_requests(request_builder, vec!["[abc]".to_string()]).await;
-    }
-
-    #[tokio::test]
-    async fn uncompressed_payload_fills_the_compressed_limit_exactly() {
-        // Without compression, the body is the uncompressed payload, so it can grow to the compressed limit exactly.
-        let encoder = TestEncoder::new(9, usize::MAX, "/submit").with_delimiters(b"[", b"]", b",");
-        let mut request_builder = create_no_compression_request_builder(encoder).await;
-
-        for input in ["aa", "bb"] {
-            assert_eq!(None, request_builder.encode(input.to_string()).await.unwrap());
-        }
-        // `[aa,bb,c]` is 9 bytes.
-        assert_eq!(None, request_builder.encode("c".to_string()).await.unwrap());
-        assert_eq!(
-            Some("d".to_string()),
-            request_builder.encode("d".to_string()).await.unwrap()
-        );
-
-        let mut requests = request_builder.flush().await;
-        assert_eq!(requests.len(), 1);
-        let FlushedRequest { request, .. } = requests.remove(0).expect("request should be created");
-        assert_eq!(
-            b"[aa,bb,c]",
-            &request.into_body().collect().await.unwrap().to_bytes()[..]
-        );
     }
 
     #[tokio::test]

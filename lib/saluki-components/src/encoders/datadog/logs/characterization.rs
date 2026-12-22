@@ -2,8 +2,8 @@
 //!
 //! These tests run the encoder the way the topology does, wrapped in `BufferedIncrementalConfiguration`, and record
 //! what it does today: the request line and headers, including the `dd-message-timestamp` of each request's last log,
-//! each compression, the limits on the log count and the content size of a request, splitting by compressed size, the
-//! handling of a single oversized log, and that no log is lost or reordered across requests.
+//! each compression, the limits on the log count and the content size of a request, the absence of a compressed size
+//! limit, the handling of a single oversized log, and that no log is lost or reordered across requests.
 //!
 //! Every test sends at most 1024 logs, so that they all go to the encoder in a single event buffer. The encoder handles
 //! a whole buffer before its flush timeout can fire, so the requests depend only on the logs, not on timing.
@@ -339,51 +339,31 @@ async fn caps_requests_at_1000_logs() {
 }
 
 #[tokio::test]
-async fn splits_requests_by_compressed_size() {
-    // About 4.9 MB of content, under the content limit, that compresses to roughly three quarters of its size, so it
-    // doesn't fit under the compressed size limit in one request.
+async fn sends_incompressible_content_under_the_content_limit_in_one_request() {
+    // About 4.9 MB of content, under the content limit, that compresses to roughly three quarters of its size. That is
+    // larger than the intake's usual compressed size limit, but like the Agent, the encoder doesn't limit the compressed
+    // size of a logs request.
     let logs = incompressible_logs(400, 12 * 1024);
-    let requests = encode(ZSTD, logs.clone()).await;
+    for compression in [ZSTD, GZIP] {
+        let requests = encode(compression, logs.clone()).await;
 
-    let counts = requests.iter().map(|request| request.event_count).collect::<Vec<_>>();
-    // The request builder starts a new request once its compressed size estimate, about the realized zstd ratio times
-    // the logs written, would pass 99% of the compressed limit. The exact split point depends on that ratio, so only
-    // check that the logs were split and that none went missing.
-    assert!(
-        counts.len() > 1,
-        "expected the logs to be split across requests, got {:?}",
-        counts
-    );
-    assert_eq!(counts.iter().sum::<usize>(), logs.len());
-    // Each request carries the timestamp of its last log.
-    let mut last_index = 0;
-    for (request, count) in requests.iter().zip(&counts) {
-        last_index += count;
-        assert_eq!(
-            request.header("dd-message-timestamp"),
-            Some(message_timestamp_ms(last_index - 1).as_str())
-        );
-    }
-    for request in &requests {
+        assert_eq!(counts(&requests), vec![400], "{compression:?}");
         assert!(
-            request.compressed_len <= DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
-            "compressed request of {} bytes is over the limit",
-            request.compressed_len
+            requests[0].compressed_len > DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
+            "{compression:?}: {} bytes",
+            requests[0].compressed_len
         );
+        assert_eq!(
+            requests[0].header("dd-message-timestamp"),
+            Some(message_timestamp_ms(399).as_str())
+        );
+        assert_eq!(all_messages(&requests), messages_of(&logs), "{compression:?}");
     }
-
-    // No request is cut off mid-log. `all_messages` parses every request as a JSON array of logs, and checks that no log
-    // is lost or reordered across the requests.
-    for request in &requests {
-        assert!(request.body.ends_with(b"}]"), "a request should end with its last log");
-    }
-    assert_eq!(all_messages(&requests), messages_of(&logs));
 }
 
 #[tokio::test]
 async fn splits_compressible_requests_by_content_size() {
-    // About 10 MB of content that compresses to almost nothing. The content limit splits it, not the compressed size
-    // limit, which all of it stays under.
+    // About 10 MB of content that compresses to almost nothing. The content limit splits it.
     let logs = compressible_logs(1000, 10_000);
     let requests = encode(ZSTD, logs.clone()).await;
 
@@ -399,36 +379,24 @@ async fn splits_compressible_requests_by_content_size() {
 }
 
 #[tokio::test]
-async fn drops_a_single_log_over_the_compressed_size_limit() {
+async fn sends_a_single_incompressible_log_under_the_content_limit() {
     let recorder = TestRecorder::default();
     let _local = metrics::set_default_local_recorder(&recorder);
 
-    let oversized = incompressible_logs(2, DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT * 3 / 2).remove(1);
+    // The log compresses to more than the intake's usual compressed size limit, but its content is under the content
+    // limit, so the encoder sends it.
+    let large = incompressible_logs(2, DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT * 3 / 2).remove(1);
     let logs = vec![
         Log::new("before").with_ingestion_timestamp(ingestion_timestamp_ns(0)),
-        oversized,
+        large,
         Log::new("after").with_ingestion_timestamp(ingestion_timestamp_ns(2)),
     ];
-    let requests = encode(ZSTD, logs).await;
+    let requests = encode(ZSTD, logs.clone()).await;
 
-    // Before the compressor has written a block, the request builder doesn't estimate the compressed size, so the
-    // oversized log joins the first request. That request is then too large and gets split in half, and the half that
-    // holds only the oversized log is dropped.
-    let messages = requests.iter().map(EncodedRequest::messages).collect::<Vec<_>>();
-    assert_eq!(messages, vec![vec!["before".to_string()], vec!["after".to_string()]]);
-
-    // The half that a split produces carries the ingestion time of its own last log.
-    assert_eq!(
-        requests[0].header("dd-message-timestamp"),
-        Some(message_timestamp_ms(0).as_str())
-    );
-    assert_eq!(
-        requests[1].header("dd-message-timestamp"),
-        Some(message_timestamp_ms(2).as_str())
-    );
-
-    // The dropped log counts toward `component_events_dropped_total`.
-    assert_eq!(encoder_failure_drops(&recorder), Some(1));
+    assert_eq!(counts(&requests), vec![3]);
+    assert!(requests[0].compressed_len > DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT);
+    assert_eq!(all_messages(&requests), messages_of(&logs));
+    assert_eq!(encoder_failure_drops(&recorder), Some(0));
 }
 
 #[tokio::test]
@@ -509,8 +477,7 @@ async fn caps_requests_at_the_configured_log_count() {
 
 #[tokio::test]
 async fn fills_a_request_with_exactly_the_content_limit() {
-    // 5 MB of envelopes, without the framing, fills one request whatever the compression. Without compression, that
-    // request is larger than the compressed size limit that applies to compressed requests.
+    // 5 MB of envelopes, without the framing, fills one request whatever the compression.
     for compression in [ZSTD, GZIP, NONE] {
         let mut logs = logs_with_content_len(500, DEFAULT_MAX_CONTENT_SIZE, compressible_log);
         logs.push(compressible_log(500, 16));
@@ -534,32 +501,20 @@ async fn one_byte_over_the_content_limit_starts_a_new_request() {
 }
 
 #[tokio::test]
-async fn sends_incompressible_content_up_to_the_content_limit_without_compression() {
-    // Without compression, the request is sent as it is, so even content that doesn't compress fills one request up to
-    // the content limit, well over the compressed size limit.
-    let logs = logs_with_content_len(400, DEFAULT_MAX_CONTENT_SIZE, incompressible_log);
-    let requests = encode(NONE, logs.clone()).await;
-
-    assert_eq!(counts(&requests), vec![400]);
-    assert_eq!(requests[0].compressed_len, DEFAULT_MAX_CONTENT_SIZE + 1 + 400);
-    assert!(requests[0].compressed_len > DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT);
-    assert_eq!(all_messages(&requests), messages_of(&logs));
-}
-
-#[tokio::test]
-async fn splits_incompressible_content_by_compressed_size() {
-    // With compression, the same content doesn't fit under the compressed size limit in one request.
-    for compression in [ZSTD, GZIP] {
+async fn sends_incompressible_content_up_to_the_content_limit_in_one_request() {
+    // Content that doesn't compress fills one request up to the content limit whatever the compression, well over the
+    // intake's usual compressed size limit.
+    for compression in [ZSTD, GZIP, NONE] {
         let logs = logs_with_content_len(400, DEFAULT_MAX_CONTENT_SIZE, incompressible_log);
         let requests = encode(compression, logs.clone()).await;
 
-        assert!(requests.len() > 1, "{compression:?}");
-        for request in &requests {
-            assert!(
-                request.compressed_len <= DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
-                "{compression:?}: {} bytes",
-                request.compressed_len
-            );
+        assert_eq!(counts(&requests), vec![400], "{compression:?}");
+        assert!(
+            requests[0].compressed_len > DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
+            "{compression:?}"
+        );
+        if matches!(compression, LogsCompression::None) {
+            assert_eq!(requests[0].compressed_len, DEFAULT_MAX_CONTENT_SIZE + 1 + 400);
         }
         assert_eq!(all_messages(&requests), messages_of(&logs), "{compression:?}");
     }

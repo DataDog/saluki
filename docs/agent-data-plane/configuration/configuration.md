@@ -651,7 +651,6 @@ default values.
 | `forwarder_high_prio_buffer_size`                               | High-priority request queue size                 |
 | `forwarder_stop_timeout`                                        | Timeout (s) for forwarder graceful stop          |
 | `log_level`                                                     | Log verbosity directives                         |
-| `logs_config.batch_max_content_size`                            | Max bytes per HTTP payload                       |
 | `logs_config.compression_kind`                                  | Payload compression algorithm (zstd or gzip)     |
 | `logs_config.processing_rules`                                  | Global logs processing rules                     |
 | `logs_config.tag_filters`                                       | Include/exclude filters on log tags              |
@@ -1159,22 +1158,6 @@ under it. ADP applies those directive strings as configured:
 ```yaml
 log_level: warn,agent_data_plane=debug,hyper=warn
 ```
-
-### `logs_config.batch_max_content_size`
-
-In the core Agent's OTLP logs path: maximum uncompressed payload content size; a single message
-larger than this is dropped by the batcher (must be > 0, else default).
-
-ADP limits the logs of each payload to this many bytes before compression, and counts the bytes as
-the core Agent does: the envelopes of the logs, without the brackets and commas between them. ADP
-drops a log whose envelope is larger than this, and counts it as dropped. A value of 0 or less
-selects the default, with a warning.
-
-Unlike the core Agent, ADP also splits a compressed payload that is larger than 3.2 MB after
-compression. Only content that compresses poorly reaches this limit. With
-`logs_config.use_compression: false`, ADP doesn't split payloads. This only applies to the logs ADP
-handles itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP logs
-and applies this key.
 
 ### `logs_config.compression_kind`
 
@@ -1782,6 +1765,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `log_payloads`                                                                             | Debug-log decoded payload contents before encoding |
 | `log_to_console`                                                                           | Write logs to the console                          |
 | `log_to_syslog`                                                                            | Write logs to syslog                               |
+| `logs_config.batch_max_content_size`                                                       | Max bytes per HTTP payload                         |
 | `logs_config.batch_max_size`                                                               | Max logs per HTTP payload                          |
 | `logs_config.batch_wait`                                                                   | Max seconds to wait to fill a batch                |
 | `logs_config.compression_level`                                                            | Gzip compression level                             |
@@ -2208,6 +2192,18 @@ empty while syslog logging is enabled, ADP uses the platform default local syslo
 `unixgram:///dev/log` on Linux and `unixgram:///var/run/syslog` on macOS. Set
 `syslog_rfc: true` when the receiving syslog daemon expects the Agent's RFC-style header.
 
+### `logs_config.batch_max_content_size`
+
+In the core Agent's OTLP logs path: maximum uncompressed payload content size; a single message
+larger than this is dropped by the batcher (must be > 0, else default).
+
+ADP limits the logs of each payload to this many bytes before compression, and counts the bytes as
+the core Agent does: the envelopes of the logs, without the brackets and commas between them. ADP
+drops a log whose envelope is larger than this, and counts it as dropped. A value of 0 or less
+selects the default, with a warning. Like the core Agent, ADP doesn't limit the size of a payload
+after compression. This only applies to the logs ADP handles itself: native OTLP logs and check
+logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+
 ### `logs_config.batch_max_size`
 
 In the core Agent's OTLP logs path: maximum number of messages in a payload before the batch is
@@ -2241,9 +2237,8 @@ check logs. In proxy mode, the core Agent processes OTLP logs and applies this k
 In the core Agent's OTLP logs path: when false the batch strategy uses the no-op compressor and
 payloads are sent uncompressed (no Content-Encoding).
 
-When this is false, ADP sends logs payloads uncompressed, with no `Content-Encoding` header, and
-sends payloads up to `logs_config.batch_max_content_size` without splitting them. This only
-applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core
+When this is false, ADP sends logs payloads uncompressed, with no `Content-Encoding` header. This
+only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core
 Agent processes OTLP logs and applies this key.
 
 ### `logs_config.zstd_compression_level`
