@@ -3109,7 +3109,7 @@
 <a href=#3109 id=3109 data-nosnippet>3109</a>            <span class="string">"dogstatsd_tcp_port"</span>: <span class="number">8126</span>,
 <a href=#3110 id=3110 data-nosnippet>3110</a>        }))
 <a href=#3111 id=3111 data-nosnippet>3111</a>        .expect(<span class="string">"saluki-only source deserializes"</span>);
-<a href=#3112 id=3112 data-nosnippet>3112</a>        saluki_only.seed(<span class="kw-2">&amp;mut </span>config);
+<a href=#3112 id=3112 data-nosnippet>3112</a>        saluki_only.seed(<span class="kw-2">&amp;mut </span>config, <span class="kw-2">&amp;</span>SourceTree::empty());
 <a href=#3113 id=3113 data-nosnippet>3113</a>        <span class="macro">assert!</span>(errors.is_none());
 <a href=#3114 id=3114 data-nosnippet>3114</a>
 <a href=#3115 id=3115 data-nosnippet>3115</a>        <span class="comment">// Driven scalar conversion: i64 -&gt; u16.
