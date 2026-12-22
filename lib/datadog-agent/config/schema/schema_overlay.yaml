@@ -3899,9 +3899,7 @@ inventory:
     pipelines: [otlp]
     description: "gRPC TLS CA file path"
     documentation: |-
-      The Agent rejects `ca_file` on an OTLP receiver without `client_ca_file`. ADP does not support
-      `client_ca_file`, so a non-empty `ca_file` stops all OTLP ingest, including the HTTP receiver.
-      Use the Agent's OTLP receivers when you need to verify client certificates.
+      ADP doesn't start OTLP ingest when this key is set, matching the Agent.
 
   otlp_config.receiver.protocols.grpc.tls.ca_pem:
     support: none
@@ -3910,7 +3908,7 @@ inventory:
     pipelines: [otlp]
     description: "gRPC TLS CA PEM"
     documentation: |-
-      Not supported. The Agent uses `client_ca_file` for client certificate verification.
+      Not supported.
 
   otlp_config.receiver.protocols.grpc.tls.cert_file:
     support: full
@@ -4159,9 +4157,7 @@ inventory:
     pipelines: [otlp]
     description: "HTTP TLS CA file path"
     documentation: |-
-      The Agent rejects `ca_file` on an OTLP receiver without `client_ca_file`. ADP does not support
-      `client_ca_file`, so a non-empty `ca_file` stops all OTLP ingest, including the gRPC receiver.
-      Use the Agent's OTLP receivers when you need to verify client certificates.
+      ADP doesn't start OTLP ingest when this key is set, matching the Agent.
 
   otlp_config.receiver.protocols.http.tls.ca_pem:
     support: none
@@ -4170,7 +4166,7 @@ inventory:
     pipelines: [otlp]
     description: "HTTP TLS CA PEM"
     documentation: |-
-      Not supported. The Agent uses `client_ca_file` for client certificate verification.
+      Not supported.
 
   otlp_config.receiver.protocols.http.tls.cert_file:
     support: full

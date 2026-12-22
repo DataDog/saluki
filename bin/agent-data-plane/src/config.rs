@@ -395,6 +395,9 @@ impl OtlpPlan {
         } else if dp.otlp_without_endpoints() {
             Some(OtlpBlock::NoEndpoints)
         } else if dp.config.control.otlp && dp.otlp_signals_enabled() {
+            // TODO: Verify that this is permanent behavior in the Agent. The collector rejects `ca_file` only while the
+            // `pkg.configtls.ValidateServerCAFile` feature gate is enabled, and the gate can be disabled:
+            // https://github.com/open-telemetry/opentelemetry-collector/blob/4dccf43b584079dac758d402948213a91d34bb04/config/configtls/configtls.go#L120-L124
             let receiver = &otlp.receiver;
             let keys: Vec<_> = [
                 (
