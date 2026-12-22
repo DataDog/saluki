@@ -1,0 +1,22 @@
+# The Agent learns of the load generator's pod from the kubelet, after the pod starts, and ADP learns of it from the
+# Agent. Each sender waits, so that both sides can resolve its pod before the first payload. A payload sent earlier has
+# no origin tags, on one side or both.
+seed: [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131]
+target: "{{ self.connections.comparison_target.url }}"
+aggregation_bucket_width_secs: 10
+start_delay_secs: 15
+volume: 1000
+corpus:
+  size: 1
+  payload:
+    # A client can send the sender's pod in the `dd.internal.entity_id` tag, when the application has `DD_ENTITY_ID`,
+    # its container ID in `|c:`, and the External Data of the Admission Controller in `|e:`. The four metrics:
+    # - `defaults.entity_id` names the pod, with a `|card:none` field.
+    # - `defaults.local_data` names the container only.
+    # - `defaults.uds` names nothing. Only the socket credentials of the sender can give its origin.
+    # - `defaults.modern_client` sends all three origin fields.
+    static: |
+      defaults.entity_id:1|c|#probe:defaults,dd.internal.entity_id:{{ self.pod_uid }}|card:none
+      defaults.local_data:1|c|#probe:defaults|c:ci-{{ self.container_id }}
+      defaults.uds:1|c|#probe:defaults
+      defaults.modern_client:1|c|#probe:defaults,dd.internal.entity_id:{{ self.pod_uid }}|c:ci-{{ self.container_id }}|e:it-false,cn-load,pu-{{ self.pod_uid }}
