@@ -202,8 +202,8 @@ mod tests {
 
     use agent_data_plane_config::{
         shared::{
-            AltMetricsIntake, AltTracesIntake, Compression, Endpoints, Forwarder, MetricsEncoding, Proxy, Tls,
-            TracesIntake, V3ApiEncoding, V3ApiSettings as ModelV3ApiSettings,
+            AltMetricsIntake, AltTracesIntake, Compression, Endpoints, Forwarder, LogsIntake, MetricsEncoding, Proxy,
+            Tls, TracesIntake, V3ApiEncoding, V3ApiSettings as ModelV3ApiSettings,
         },
         ConfigValue,
     };
@@ -292,6 +292,13 @@ mod tests {
                     },
                     skip_main_endpoint: false,
                     connection_reset_interval: Duration::from_secs(57),
+                },
+                // The shared forwarders don't read the logs intake.
+                logs: LogsIntake {
+                    logs_dd_url: "https://logs.example.com".to_string(),
+                    dd_url: "logs-host.example.com".to_string(),
+                    api_key: "logs-key".to_string(),
+                    ..LogsIntake::default()
                 },
             },
             metrics_encoding: MetricsEncoding {

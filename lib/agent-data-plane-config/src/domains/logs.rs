@@ -12,6 +12,7 @@ use crate::defaults::{
     DEFAULT_LOGS_BATCH_MAX_CONTENT_SIZE, DEFAULT_LOGS_BATCH_MAX_SIZE, DEFAULT_LOGS_BATCH_WAIT,
     DEFAULT_LOGS_GZIP_COMPRESSION_LEVEL, DEFAULT_LOGS_ZSTD_COMPRESSION_LEVEL,
 };
+use crate::shared::ForwarderHttpProtocol;
 use crate::Error;
 
 /// Resolved logs configuration.
@@ -35,6 +36,9 @@ pub struct Domain {
 
     /// How ADP compresses the payloads of the logs pipeline.
     pub compression: Compression,
+
+    /// How ADP sends logs payloads to the logs intake.
+    pub sender: Sender,
 }
 
 /// How ADP fills the payloads of the logs pipeline, as the Agent's logs batch strategy does.
@@ -162,6 +166,58 @@ pub enum EffectiveCompression {
         /// Compression level.
         level: i32,
     },
+}
+
+/// How ADP sends logs payloads to the logs intake.
+///
+/// The logs forwarder isn't the shared forwarder, so none of these follow `forwarder.*`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Sender {
+    /// Number of logs requests in flight at the same time (`logs_config.batch_max_concurrent_send`).
+    ///
+    /// Zero in the configuration means [`DEFAULT_LOGS_MAX_CONCURRENT_SENDS`][crate::defaults::DEFAULT_LOGS_MAX_CONCURRENT_SENDS].
+    pub max_concurrent_sends: usize,
+
+    /// Whether payloads go to Version 2 of the logs intake API (`logs_config.use_v2_api`).
+    ///
+    /// Version 2 is the `/api/v2/logs` path with the `DD-PROTOCOL` and `DD-EVP-ORIGIN` headers. Version 1 is the
+    /// `/v1/input` path without those headers.
+    pub use_v2_api: bool,
+
+    /// Time limit of each logs request (`logs_config.http_timeout`). [`Duration::ZERO`] means no limit.
+    pub http_timeout: Duration,
+
+    /// HTTP protocol of the connections to the logs intake (`logs_config.http_protocol`).
+    pub http_protocol: ForwarderHttpProtocol,
+
+    /// Age at which a connection to the logs intake closes (`logs_config.connection_reset_interval`).
+    ///
+    /// [`Duration::ZERO`] keeps connections open.
+    pub connection_reset_interval: Duration,
+
+    /// Backoff between the attempts of a logs request.
+    pub backoff: SenderBackoff,
+}
+
+/// Backoff settings of logs requests: the settings of the Agent's `ExpBackoffPolicy`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SenderBackoff {
+    /// Base of the exponential backoff (`logs_config.sender_backoff_base`).
+    pub base: Duration,
+
+    /// Jitter factor: a backoff is between the computed backoff divided by this factor and the computed backoff
+    /// (`logs_config.sender_backoff_factor`).
+    pub factor: f64,
+
+    /// Longest backoff (`logs_config.sender_backoff_max`).
+    pub max: Duration,
+
+    /// Number of errors that a successful request removes from the error count
+    /// (`logs_config.sender_recovery_interval`).
+    pub recovery_interval: u32,
+
+    /// Whether a successful request resets the error count (`logs_config.sender_recovery_reset`).
+    pub recovery_reset: bool,
 }
 
 impl Domain {

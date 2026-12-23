@@ -106,6 +106,12 @@ pub const DEFAULT_LOGS_GZIP_COMPRESSION_LEVEL: i32 = 6;
 /// Unlike [`DEFAULT_ZSTD_COMPRESSOR_LEVEL`], this is the Agent's default for logs.
 pub const DEFAULT_LOGS_ZSTD_COMPRESSION_LEVEL: i32 = 1;
 
+/// Default number of logs requests in flight at the same time.
+///
+/// The Agent's `logs_config.batch_max_concurrent_send` holds `0` to mean this value (`DefaultBatchMaxConcurrentSend` in
+/// `comp/logs/agent/config`), so the schema default doesn't carry it.
+pub const DEFAULT_LOGS_MAX_CONCURRENT_SENDS: usize = 10;
+
 /// Default zstd compression level for payloads ADP sends.
 ///
 /// Higher than the Agent's default of `1` because ADP compresses more efficiently and can afford
