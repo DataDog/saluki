@@ -4,8 +4,8 @@ description: >-
   `liveness-container-tags` case. `DD_DOCKER_LABELS_AS_TAGS` turns the `env` label of the container into the tag
   `custom_label` as well, and the tag has no meaning in the Datadog conventions. With the setting on, each side adds the
   tag `custom_label` to the gauge of the container. Each intake gets the exact tags of that gauge, and the two points
-  come from the expected sender. The case keeps `otlp_config.metrics.tag_cardinality: high`, so ADP also has the
-  container name and the Agent does not.
+  come from the expected sender. The case keeps `otlp_config.metrics.tag_cardinality: high`, so each side also has
+  the container name.
 timeout: 5m
 subject_os: [linux]
 
@@ -140,12 +140,9 @@ procedure:
   # Each side has the custom tag `custom_label`, because the setting gives it a `datadog.container.tag.` copy that the
   # translator keeps.
   #
-  # ADP adds the container name, a tag of high cardinality, with the setting at `high`. The Agent builds the tag
-  # processor of its OTLP pipeline with the default cardinality, which is low (`createDefaultConfig` in
-  # `comp/otelcol/otlp/components/processor/infraattributesprocessor/factory.go`), and its pipeline configuration does
-  # not set it. We suspect that this is a regression of DataDog/datadog-agent#40203. Before that change, the
-  # serializer exporter of the Agent read `otlp_config.metrics.tag_cardinality` for these tags. If a later Agent reads
-  # the setting again, the exact set of the Agent fails here because the container name arrives.
+  # Each side adds the container name, a tag of high cardinality, with the setting at `high`. The Agent passes the
+  # setting to the tag processor of its OTLP metrics pipeline (`readMetricsTagCardinality` in
+  # `comp/otelcol/otlp/config.go`).
   - parallel:
       - step: intake_has_metric
         on: intake-adp
@@ -176,6 +173,7 @@ procedure:
         tags_match: exact
         tags:
           - "container_id:{{ agent.container_id }}"
+          - "container_name:adp-liveness-fake"
           - "custom_label:liveness-fake"
           - "docker_image:example/adp-liveness:1.0"
           - "env:liveness-fake"
