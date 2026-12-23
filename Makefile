@@ -973,11 +973,6 @@ sandbox-setup: ## Prepares a Bits Code sandbox to build, check and test this rep
 
 ##@ CI
 
-.PHONY: emit-adp-build-metadata
-emit-adp-build-metadata: ## Emits ADP build metadata shell variables suitable for use during image builds
-	@echo "APP_GIT_HASH=${ADP_APP_GIT_HASH}"
-	@echo "APP_BUILD_TIME=${APP_BUILD_TIME}"
-
 .PHONY: bump-adp-version
 bump-adp-version: ## Creates a PR branch that bumps the ADP patch version
 	$(eval CURRENT_VERSION := $(shell grep -E '^version = "' bin/agent-data-plane/Cargo.toml | head -n 1 | cut -d '"' -f 2))

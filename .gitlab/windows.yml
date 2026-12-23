@@ -237,8 +237,7 @@ test-integration-windows-amd64:
 .build-release-zip-windows-definition:
   extends: .windows-amd64-test-job
   stage: build
-  needs:
-    - calculate-build-metadata
+  needs: []
   rules:
     - if: !reference [.on_official_release, rules, if]
       when: on_success

@@ -42,7 +42,7 @@ pipeline pushes the image to `registry.ddbuild.io/saluki/<image>`. CI jobs use t
 
 | Image | Definition | Parent | Platforms | Contents | Used by |
 |---|---|---|---|---|---|
-| `build-ci` | `build` | The Ubuntu 24.04 mirror, `PUBLIC_BASE_IMAGE`, pinned by digest when the image builds. It copies a few parts of the Datadog Agent Linux build image, pinned by tag (see [The build image](#the-build-image)). | amd64, arm64 | The crosstool-NG toolchain of its architecture, Go, `datadog-ci`, Vault, and the AWS CLI, from the Agent build image. The C build tools. The Rust toolchain from `rust-toolchain.toml` with `clippy`, `rustfmt`, and the musl target. The nightly toolchains that the `Makefile` pins, which `make toolchain-preinstall` installs: `RUST_NIGHTLY_VERSION` with `rustfmt`, Miri, `rust-src`, and the Miri sysroot, and `RUST_AIX_NIGHTLY_VERSION` with `rust-src` and `rustfmt`. The Cargo tools that `make cargo-preinstall` pins, which include `cargo-fuzz`. Python with `requirements.txt`, `protoc` with the well-known types, Vale, `kind`, the Docker CLI, and `dd-sts`. `buildcache`, the compiler cache of the ADP image builds, built from source with OpenSSL linked statically. | The Linux test and check jobs of `.gitlab/test.yml`, the correctness and integration test jobs, `calculate-build-metadata`, `check-release-agent-version`, and `fuzz:infra`. Every ADP image build uses it as its build stage, through `ADP_BUILD_IMAGE`: the shipped images, the SMP baseline and comparison builds, and `build-correctness-tools-image-amd64` and `-arm64`, which use it as the `build-prepped` stage of `docker/Dockerfile.correctness-tools`. |
+| `build-ci` | `build` | The Ubuntu 24.04 mirror, `PUBLIC_BASE_IMAGE`, pinned by digest when the image builds. It copies a few parts of the Datadog Agent Linux build image, pinned by tag (see [The build image](#the-build-image)). | amd64, arm64 | The crosstool-NG toolchain of its architecture, Go, `datadog-ci`, Vault, and the AWS CLI, from the Agent build image. The C build tools. The Rust toolchain from `rust-toolchain.toml` with `clippy`, `rustfmt`, and the musl target. The nightly toolchains that the `Makefile` pins, which `make toolchain-preinstall` installs: `RUST_NIGHTLY_VERSION` with `rustfmt`, Miri, `rust-src`, and the Miri sysroot, and `RUST_AIX_NIGHTLY_VERSION` with `rust-src` and `rustfmt`. The Cargo tools that `make cargo-preinstall` pins, which include `cargo-fuzz`. Python with `requirements.txt`, `protoc` with the well-known types, Vale, `kind`, the Docker CLI, and `dd-sts`. `buildcache`, the compiler cache of the ADP image builds, built from source with OpenSSL linked statically. | The Linux test and check jobs of `.gitlab/test.yml`, the correctness and integration test jobs, `check-release-agent-version`, and `fuzz:infra`. Every ADP image build uses it as its build stage, through `ADP_BUILD_IMAGE`: the shipped images, the SMP baseline and comparison builds, and `build-correctness-tools-image-amd64` and `-arm64`, which use it as the `build-prepped` stage of `docker/Dockerfile.correctness-tools`. |
 | `base-ci` | `base` | `registry.ddbuild.io/docker:29.4.0-noble` (Ubuntu 24.04), by tag | amd64, arm64 | The parent supplies the Docker CLI 29.4, the Datadog fork of `buildx`, `crane`, `ddsign`, `dd-package`, the Docker credential helpers, Git, `jq`, `curl`, and `unzip`. The image adds AWS CLI v2, at the version that `ci/images/scripts/install-awscli.sh` pins. It runs as root. | No job. It is the parent of `general-ci` and `smp-ci`. |
 | `general-ci` | `general` | `base-ci` | amd64, arm64 | The tools of `base-ci`, and nothing more. | The ADP image builds (`build-adp-image*`), `build-correctness-tools-image-amd64` and `-arm64`, and the `push-release-*` jobs |
 | `smp-ci` | `smp` | `base-ci` | amd64 | The Rust toolchain from `rust-toolchain.toml`, with `clippy` and `rustfmt`. `bloaty`, built from source, `pr-commenter`, `binutils`, and Python. The tools of `base-ci`. | The jobs of `.gitlab/benchmark.yml`: the SMP builds and runs, and `binary-size-analysis` |
@@ -50,7 +50,7 @@ pipeline pushes the image to `registry.ddbuild.io/saluki/<image>`. CI jobs use t
 
 Other jobs use images that the image pipeline doesn't build. For example, `DOCKER_BUILD_IMAGE`,
 `registry.ddbuild.io/docker:27.3.1` on Ubuntu 22.04, runs the generate and promote jobs, the freshness checks, and
-`verify-adp-app-base-layers`. It also runs `build-bundled-agent-adp-image`.
+`verify-adp-app-base-layers`. It also runs `build-bundled-agent-adp-image-amd64` and `-arm64`.
 
 ### The build image
 
@@ -246,10 +246,10 @@ To build the release on a fresh image, fix the image pipeline and run it on `mai
 these jobs in this order. Wait until each step passes before you start the next one:
 
 1. `build-adp-image-amd64`, `build-adp-image-arm64`, `build-adp-image-fips-amd64`, and `build-adp-image-fips-arm64`.
-2. `build-adp-image` and `build-adp-image-fips`.
-3. `build-bundled-agent-adp-image`.
-4. `test-integration` and `run-correctness-tests`.
-5. `check-adp-app-base-freshness`.
+2. `build-adp-image`, `build-adp-image-fips`, `build-bundled-agent-adp-image-amd64`, and
+   `build-bundled-agent-adp-image-arm64`.
+3. `test-integration` and `run-correctness-tests`.
+4. `check-adp-app-base-freshness`.
 
 Do this before you publish. Don't run a new pipeline for the tag. A new pipeline also
 builds the internal images again, and publishes them to production under the same version.
