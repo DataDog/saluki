@@ -721,6 +721,13 @@ pub struct MetricsEncoding {
     /// Per-endpoint V3 series routing overrides, keyed by endpoint URL
     /// (`use_v3_api.series.endpoints`).
     pub v3_series_endpoint_modes: HashMap<String, V3Mode>,
+
+    /// Global V3 sketches routing mode (`use_v3_api.distributions.enabled`).
+    pub v3_sketches_mode: V3Mode,
+
+    /// Per-endpoint V3 sketches routing overrides, keyed by endpoint URL
+    /// (`use_v3_api.distributions.endpoints`).
+    pub v3_sketches_endpoint_modes: HashMap<String, V3Mode>,
 }
 
 impl Default for MetricsEncoding {
@@ -741,6 +748,8 @@ impl Default for MetricsEncoding {
             v3_api: V3ApiEncoding::default(),
             v3_series_mode: V3Mode::default(),
             v3_series_endpoint_modes: HashMap::new(),
+            v3_sketches_mode: V3Mode::default(),
+            v3_sketches_endpoint_modes: HashMap::new(),
         }
     }
 }

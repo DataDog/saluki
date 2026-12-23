@@ -2634,12 +2634,40 @@ impl Default for UseV2Api {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct UseV3Api {
     #[serde(default)]
+    pub distributions: UseV3ApiDistributions,
+
+    #[serde(default)]
     pub series: UseV3ApiSeries,
 }
 
 impl Default for UseV3Api {
     fn default() -> Self {
-        Self { series: Default::default() }
+        Self {
+            distributions: Default::default(),
+            series: Default::default(),
+        }
+    }
+}
+
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct UseV3ApiDistributions {
+    #[serde(
+        default = "defaults::datadog_configuration_use_v3_api_distributions_enabled"
+    )]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
+    pub enabled: String,
+
+    #[serde(default, skip_serializing_if = ":: std :: collections :: HashMap::is_empty")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_string_map")]
+    pub endpoints: HashMap<String, String>,
+}
+
+impl Default for UseV3ApiDistributions {
+    fn default() -> Self {
+        Self {
+            enabled: defaults::datadog_configuration_use_v3_api_distributions_enabled(),
+            endpoints: Default::default(),
+        }
     }
 }
 
@@ -2958,6 +2986,9 @@ pub mod defaults {
     }
     pub(super) fn datadog_configuration_telemetry_offlinereporter_heartbeat_interval() -> String {
         "5s".to_string()
+    }
+    pub(super) fn datadog_configuration_use_v3_api_distributions_enabled() -> String {
+        "datadog_only".to_string()
     }
     pub(super) fn datadog_configuration_use_v3_api_series_enabled() -> String {
         "datadog_only".to_string()

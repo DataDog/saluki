@@ -15,7 +15,7 @@ use tracing::{debug, error};
 use url::Url;
 
 use super::api_key::ApiKeyCell;
-use super::protocol::{MetricsPayloadInfo, MetricsProtocolVersion, V3Mode, V3RoutingConfig};
+use super::protocol::{MetricsPayloadInfo, MetricsProtocolVersion, UseV3ApiConfig, V3Mode, V3RoutingConfig};
 use super::routing::RoutingTargetId;
 
 /// The official Datadog sites with no subdomain, such as `datadoghq.com`, as a regex alternation.
@@ -57,9 +57,9 @@ pub struct EndpointV3Settings {
 pub(crate) struct V3EndpointConfig<'a> {
     /// Endpoint string as it appeared in configuration for this routed endpoint.
     pub(crate) configured_endpoint: &'a str,
-    /// Agent-compatible V3 series config.
-    pub(crate) series_config: &'a V3RoutingConfig,
-    /// OPW/Vector route-specific V3 override.
+    /// Agent-compatible V3 config of series and sketches.
+    pub(crate) use_v3_api: &'a UseV3ApiConfig,
+    /// OPW/Vector route-specific V3 series override. When set, the endpoint gets V2 sketches.
     pub(crate) metrics_primary_v3_override: Option<bool>,
     /// Serializer V3 sketches endpoint list.
     pub(crate) serializer_v3_sketches_endpoints: &'a [String],
@@ -74,20 +74,21 @@ impl EndpointV3Settings {
         }
     }
 
-    /// Creates V3 settings using Agent-compatible series V3 configuration.
+    /// Creates V3 settings using Agent-compatible V3 configuration.
     pub fn from_v3_config(config: V3EndpointConfig<'_>) -> Self {
         let use_v3_series = if let Some(metrics_primary_use_v3) = config.metrics_primary_v3_override {
             metrics_primary_use_v3
-        } else if let Some(endpoint_mode) = config.series_config.endpoints.get(config.configured_endpoint) {
-            evaluate_v3_mode(*endpoint_mode, config.configured_endpoint)
         } else {
-            evaluate_v3_mode(config.series_config.enabled, config.configured_endpoint)
+            routing_uses_v3(&config.use_v3_api.series, config.configured_endpoint)
         };
 
-        let use_v3_sketches = config
-            .serializer_v3_sketches_endpoints
-            .iter()
-            .any(|e| config.configured_endpoint == e);
+        // The Agent never sends V3 sketches to OPW or Vector, whatever the other settings say.
+        let use_v3_sketches = config.metrics_primary_v3_override.is_none()
+            && (config
+                .serializer_v3_sketches_endpoints
+                .iter()
+                .any(|e| config.configured_endpoint == e)
+                || routing_uses_v3(&config.use_v3_api.sketches, config.configured_endpoint));
 
         Self {
             use_v3_series,
@@ -139,6 +140,12 @@ impl EndpointV3Settings {
 
 fn configured_endpoint_is_datadog_url(configured_endpoint: &str) -> bool {
     Url::parse(configured_endpoint.trim()).is_ok_and(|url| is_datadog_url(&url))
+}
+
+/// Returns whether an endpoint gets V3 payloads: its own mode wins over the global one.
+fn routing_uses_v3(routing: &V3RoutingConfig, configured_endpoint: &str) -> bool {
+    let mode = routing.endpoints.get(configured_endpoint).unwrap_or(&routing.enabled);
+    evaluate_v3_mode(*mode, configured_endpoint)
 }
 
 /// Resolves a V3 mode against the endpoint it applies to.
@@ -316,8 +323,8 @@ pub(crate) struct SingleDestination {
     /// API key or token presented to the destination.
     pub(crate) api_key: String,
 
-    /// Whether the destination accepts V3 series payloads.
-    pub(crate) accepts_v3_series: bool,
+    /// Whether the destination accepts V3 series and sketch payloads.
+    pub(crate) accepts_v3_metrics: bool,
 
     /// How the URL becomes the URL that requests go to.
     pub(crate) resolution: EndpointResolution,
@@ -983,7 +990,7 @@ mod tests {
         let destination = SingleDestination {
             url: "https://cluster-agent.example.com:5005".to_string(),
             api_key: "secret-token".to_string(),
-            accepts_v3_series: false,
+            accepts_v3_metrics: false,
             resolution: EndpointResolution::Datadog,
         };
         let config = EndpointConfiguration::for_single_destination(&destination);
@@ -1086,14 +1093,122 @@ mod tests {
         }
     }
 
-    fn v3_endpoint_config<'a>(
-        endpoint: &'a ResolvedEndpoint, series_config: &'a V3RoutingConfig,
-    ) -> V3EndpointConfig<'a> {
+    fn v3_endpoint_config<'a>(endpoint: &'a ResolvedEndpoint, use_v3_api: &'a UseV3ApiConfig) -> V3EndpointConfig<'a> {
         V3EndpointConfig {
             configured_endpoint: endpoint.configured_endpoint(),
-            series_config,
+            use_v3_api,
             metrics_primary_v3_override: None,
             serializer_v3_sketches_endpoints: &[],
+        }
+    }
+
+    /// Returns V3 routing with the given series settings, and V2 sketches.
+    fn series_routing(series: &V3RoutingConfig) -> UseV3ApiConfig {
+        UseV3ApiConfig {
+            series: series.clone(),
+            sketches: V3RoutingConfig::disabled(),
+        }
+    }
+
+    /// Returns V3 routing with the given sketches settings, and V2 series.
+    fn sketches_routing(enabled: V3Mode, endpoints: &[(&str, V3Mode)]) -> UseV3ApiConfig {
+        UseV3ApiConfig {
+            series: V3RoutingConfig::disabled(),
+            sketches: V3RoutingConfig {
+                enabled,
+                endpoints: endpoints.iter().map(|(url, mode)| (url.to_string(), *mode)).collect(),
+            },
+        }
+    }
+
+    #[test]
+    fn v3_sketches_follow_the_agent_decision_order() {
+        // https://github.com/DataDog/datadog-agent/blob/8c16757707054a5c6611510798a0588aba1b6723/pkg/serializer/metrics.go#L44-L68
+        const DATADOG: &str = "https://app.datadoghq.com";
+        const CUSTOM: &str = "https://custom.example.com";
+        let listed = [CUSTOM.to_string()];
+        let cases: [(&str, &str, UseV3ApiConfig, &[String], bool); 9] = [
+            (
+                "datadog_only, Datadog URL",
+                DATADOG,
+                sketches_routing(V3Mode::DatadogOnly, &[]),
+                &[],
+                true,
+            ),
+            (
+                "datadog_only, other URL",
+                CUSTOM,
+                sketches_routing(V3Mode::DatadogOnly, &[]),
+                &[],
+                false,
+            ),
+            ("enabled", CUSTOM, sketches_routing(V3Mode::Enabled, &[]), &[], true),
+            ("disabled", DATADOG, sketches_routing(V3Mode::Disabled, &[]), &[], false),
+            (
+                "the endpoint mode wins over enabled",
+                DATADOG,
+                sketches_routing(V3Mode::Enabled, &[(DATADOG, V3Mode::Disabled)]),
+                &[],
+                false,
+            ),
+            (
+                "the endpoint mode wins over disabled",
+                CUSTOM,
+                sketches_routing(V3Mode::Disabled, &[(CUSTOM, V3Mode::Enabled)]),
+                &[],
+                true,
+            ),
+            (
+                "datadog_only as an endpoint mode",
+                CUSTOM,
+                sketches_routing(V3Mode::Enabled, &[(CUSTOM, V3Mode::DatadogOnly)]),
+                &[],
+                false,
+            ),
+            (
+                "the mode of another endpoint",
+                CUSTOM,
+                sketches_routing(V3Mode::Disabled, &[(DATADOG, V3Mode::Enabled)]),
+                &[],
+                false,
+            ),
+            (
+                "the serializer list wins over the endpoint mode",
+                CUSTOM,
+                sketches_routing(V3Mode::Disabled, &[(CUSTOM, V3Mode::Disabled)]),
+                &listed,
+                true,
+            ),
+        ];
+
+        for (name, raw, use_v3_api, serializer_v3_sketches_endpoints, expected) in cases {
+            let resolved = ResolvedEndpoint::from_raw_endpoint(raw, "fake-api-key").expect("endpoint should resolve");
+            let settings = EndpointV3Settings::from_v3_config(V3EndpointConfig {
+                serializer_v3_sketches_endpoints,
+                ..v3_endpoint_config(&resolved, &use_v3_api)
+            });
+
+            assert_eq!(settings.use_v3_sketches, expected, "{name}");
+            assert!(!settings.use_v3_series, "{name}");
+        }
+    }
+
+    #[test]
+    fn opw_and_vector_never_get_v3_sketches() {
+        const OPW: &str = "https://opw.example.com";
+        let resolved = ResolvedEndpoint::from_raw_endpoint(OPW, "fake-api-key").expect("endpoint should resolve");
+        let listed = [OPW.to_string()];
+        let use_v3_api = sketches_routing(V3Mode::Enabled, &[(OPW, V3Mode::Enabled)]);
+
+        for use_v3_series in [false, true] {
+            let settings = EndpointV3Settings::from_v3_config(V3EndpointConfig {
+                metrics_primary_v3_override: Some(use_v3_series),
+                serializer_v3_sketches_endpoints: &listed,
+                ..v3_endpoint_config(&resolved, &use_v3_api)
+            });
+
+            assert_eq!(settings.use_v3_series, use_v3_series);
+            assert!(!settings.use_v3_sketches);
         }
     }
 
@@ -1103,7 +1218,8 @@ mod tests {
             .expect("endpoint should resolve");
         let series_config = agent_series_config();
 
-        let settings = EndpointV3Settings::from_v3_config(v3_endpoint_config(&resolved, &series_config));
+        let settings =
+            EndpointV3Settings::from_v3_config(v3_endpoint_config(&resolved, &series_routing(&series_config)));
         assert!(settings.use_v3_series);
     }
 
@@ -1116,7 +1232,8 @@ mod tests {
             .endpoints
             .insert(resolved.configured_endpoint().to_string(), V3Mode::Disabled);
 
-        let settings = EndpointV3Settings::from_v3_config(v3_endpoint_config(&resolved, &series_config));
+        let settings =
+            EndpointV3Settings::from_v3_config(v3_endpoint_config(&resolved, &series_routing(&series_config)));
         assert!(!settings.use_v3_series);
 
         series_config = V3RoutingConfig {
@@ -1127,7 +1244,8 @@ mod tests {
             .endpoints
             .insert(resolved.configured_endpoint().to_string(), V3Mode::Enabled);
 
-        let settings = EndpointV3Settings::from_v3_config(v3_endpoint_config(&resolved, &series_config));
+        let settings =
+            EndpointV3Settings::from_v3_config(v3_endpoint_config(&resolved, &series_routing(&series_config)));
         assert!(settings.use_v3_series);
     }
 
@@ -1145,9 +1263,12 @@ mod tests {
             endpoints: HashMap::new(),
         };
 
-        let datadog_settings = EndpointV3Settings::from_v3_config(v3_endpoint_config(&datadog, &series_config));
-        let custom_settings = EndpointV3Settings::from_v3_config(v3_endpoint_config(&custom, &series_config));
-        let intake_settings = EndpointV3Settings::from_v3_config(v3_endpoint_config(&intake, &series_config));
+        let datadog_settings =
+            EndpointV3Settings::from_v3_config(v3_endpoint_config(&datadog, &series_routing(&series_config)));
+        let custom_settings =
+            EndpointV3Settings::from_v3_config(v3_endpoint_config(&custom, &series_routing(&series_config)));
+        let intake_settings =
+            EndpointV3Settings::from_v3_config(v3_endpoint_config(&intake, &series_routing(&series_config)));
 
         assert!(datadog_settings.use_v3_series);
         assert!(!custom_settings.use_v3_series);
@@ -1174,7 +1295,7 @@ mod tests {
             let resolved = ResolvedEndpoint::from_raw_endpoint(raw, "fake-api-key").expect("endpoint should resolve");
             let settings = EndpointV3Settings::from_v3_config(V3EndpointConfig {
                 serializer_v3_sketches_endpoints: &listed,
-                ..v3_endpoint_config(&resolved, &series_config)
+                ..v3_endpoint_config(&resolved, &series_routing(&series_config))
             });
 
             assert_eq!(settings.use_v3_sketches, expected, "{raw}");
@@ -1191,7 +1312,8 @@ mod tests {
             enabled: V3Mode::Enabled,
             endpoints: HashMap::new(),
         };
-        let settings = EndpointV3Settings::from_v3_config(v3_endpoint_config(&resolved, &series_enabled));
+        let settings =
+            EndpointV3Settings::from_v3_config(v3_endpoint_config(&resolved, &series_routing(&series_enabled)));
         assert!(settings.use_v3_series);
         assert!(!settings.use_v3_sketches);
 
@@ -1201,7 +1323,7 @@ mod tests {
         };
         let settings = EndpointV3Settings::from_v3_config(V3EndpointConfig {
             serializer_v3_sketches_endpoints: &listed,
-            ..v3_endpoint_config(&resolved, &series_disabled)
+            ..v3_endpoint_config(&resolved, &series_routing(&series_disabled))
         });
         assert!(!settings.use_v3_series);
         assert!(settings.use_v3_sketches);
@@ -1242,7 +1364,8 @@ mod tests {
             .endpoints
             .insert(resolved.configured_endpoint().to_string(), V3Mode::DatadogOnly);
 
-        let settings = EndpointV3Settings::from_v3_config(v3_endpoint_config(&resolved, &series_config));
+        let settings =
+            EndpointV3Settings::from_v3_config(v3_endpoint_config(&resolved, &series_routing(&series_config)));
 
         assert!(!settings.use_v3_series);
     }
@@ -1255,13 +1378,13 @@ mod tests {
 
         let settings = EndpointV3Settings::from_v3_config(V3EndpointConfig {
             metrics_primary_v3_override: Some(false),
-            ..v3_endpoint_config(&resolved, &series_config)
+            ..v3_endpoint_config(&resolved, &series_routing(&series_config))
         });
         assert!(!settings.use_v3_series);
 
         let settings = EndpointV3Settings::from_v3_config(V3EndpointConfig {
             metrics_primary_v3_override: Some(true),
-            ..v3_endpoint_config(&resolved, &series_config)
+            ..v3_endpoint_config(&resolved, &series_routing(&series_config))
         });
         assert!(settings.use_v3_series);
     }

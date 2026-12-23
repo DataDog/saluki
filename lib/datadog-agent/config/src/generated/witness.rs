@@ -326,6 +326,8 @@ pub trait DatadogConfigWitness {
     fn consume_tls_handshake_timeout(&mut self, value: std::time::Duration);
     fn consume_use_proxy_for_cloud_metadata(&mut self, value: bool);
     fn consume_use_v2_api_series(&mut self, value: bool);
+    fn consume_use_v3_api_distributions_enabled(&mut self, value: String);
+    fn consume_use_v3_api_distributions_endpoints(&mut self, value: HashMap<String, String>);
     fn consume_use_v3_api_series_enabled(&mut self, value: String);
     fn consume_use_v3_api_series_endpoints(&mut self, value: HashMap<String, String>);
     fn consume_vector_metrics_enabled(&mut self, value: bool);
@@ -889,6 +891,8 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_tls_handshake_timeout(config.tls_handshake_timeout.clone());
     consumer.consume_use_proxy_for_cloud_metadata(config.use_proxy_for_cloud_metadata.clone());
     consumer.consume_use_v2_api_series(config.use_v2_api.series.clone());
+    consumer.consume_use_v3_api_distributions_enabled(config.use_v3_api.distributions.enabled.clone());
+    consumer.consume_use_v3_api_distributions_endpoints(config.use_v3_api.distributions.endpoints.clone());
     consumer.consume_use_v3_api_series_enabled(config.use_v3_api.series.enabled.clone());
     consumer.consume_use_v3_api_series_endpoints(config.use_v3_api.series.endpoints.clone());
     consumer.consume_vector_metrics_enabled(config.vector.metrics.enabled.clone());

@@ -1603,6 +1603,16 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_USE_V3_API_DISTRIBUTIONS_ENABLED"],
+        path: &["use_v3_api", "distributions", "enabled"],
+        decode: EnvDecode::RawString,
+    },
+    EnvKey {
+        env_vars: &["DD_USE_V3_API_DISTRIBUTIONS_ENDPOINTS"],
+        path: &["use_v3_api", "distributions", "endpoints"],
+        decode: EnvDecode::JsonValue,
+    },
+    EnvKey {
         env_vars: &["DD_USE_V3_API_SERIES_ENABLED"],
         path: &["use_v3_api", "series", "enabled"],
         decode: EnvDecode::RawString,

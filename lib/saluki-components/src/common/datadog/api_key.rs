@@ -516,7 +516,7 @@ mod tests {
         let destination = SingleDestination {
             url: "http://cluster-agent.example.com".to_string(),
             api_key: "bearer-token".to_string(),
-            accepts_v3_series: false,
+            accepts_v3_metrics: false,
             resolution: EndpointResolution::Datadog,
         };
         let endpoints = forwarder_configuration()
@@ -700,7 +700,7 @@ mod tests {
         let destination = SingleDestination {
             url: "http://failover.example.com".to_string(),
             api_key: "failover-key".to_string(),
-            accepts_v3_series: true,
+            accepts_v3_metrics: true,
             resolution: EndpointResolution::Datadog,
         };
         let endpoints = forwarder_configuration()

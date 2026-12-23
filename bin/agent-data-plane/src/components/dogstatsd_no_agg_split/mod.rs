@@ -376,6 +376,10 @@ mod tests {
                     enabled: V3Mode::DatadogOnly,
                     endpoints: HashMap::new(),
                 },
+                sketches: V3RoutingConfig {
+                    enabled: V3Mode::DatadogOnly,
+                    endpoints: HashMap::new(),
+                },
             },
             opw_metrics: OpwMetricsConfiguration::default(),
             primary_endpoint: "https://example.com".to_string(),

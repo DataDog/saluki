@@ -59,7 +59,7 @@ impl ClusterAgentForwarderConfiguration {
         let destination = SingleDestination {
             url: endpoint_url,
             api_key: auth_token,
-            accepts_v3_series: false,
+            accepts_v3_metrics: false,
             resolution: EndpointResolution::Datadog,
         };
         let mut forwarder_config = forwarder.for_single_destination(&destination);

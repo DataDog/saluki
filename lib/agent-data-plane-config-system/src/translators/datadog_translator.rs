@@ -2407,6 +2407,18 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.shared.metrics_encoding.use_v2_series_api = value;
     }
 
+    fn consume_use_v3_api_distributions_enabled(&mut self, value: String) {
+        self.config.shared.metrics_encoding.v3_sketches_mode =
+            parse_v3_mode("use_v3_api.distributions.enabled", &value);
+    }
+
+    fn consume_use_v3_api_distributions_endpoints(&mut self, value: HashMap<String, String>) {
+        self.config.shared.metrics_encoding.v3_sketches_endpoint_modes = value
+            .into_iter()
+            .map(|(endpoint, mode)| (endpoint, parse_v3_mode("use_v3_api.distributions.endpoints", &mode)))
+            .collect();
+    }
+
     fn consume_use_v3_api_series_enabled(&mut self, value: String) {
         self.config.shared.metrics_encoding.v3_series_mode = parse_v3_mode("use_v3_api.series.enabled", &value);
     }
@@ -4159,6 +4171,45 @@ mod tests {
                 .get("https://app.datadoghq.com"),
             Some(&V3Mode::Disabled)
         );
+    }
+
+    #[test]
+    fn v3_sketches_modes_translate_independently_of_the_series_modes() {
+        let (config, errors) = translate_explicit(json!({
+            "use_v3_api": {
+                "series": { "enabled": false },
+                "distributions": {
+                    "enabled": true,
+                    "endpoints": {
+                        "https://app.datadoghq.com": "datadog_only",
+                        "https://v2.example.com": false,
+                        "https://invalid.example.com": "often",
+                    },
+                }
+            }
+        }));
+
+        assert!(errors.is_none());
+        let metrics = &config.shared.metrics_encoding;
+        assert_eq!(metrics.v3_series_mode, V3Mode::Disabled);
+        assert!(metrics.v3_series_endpoint_modes.is_empty());
+        assert_eq!(metrics.v3_sketches_mode, V3Mode::Enabled);
+        assert_eq!(
+            metrics.v3_sketches_endpoint_modes,
+            HashMap::from([
+                ("https://app.datadoghq.com".to_string(), V3Mode::DatadogOnly),
+                ("https://v2.example.com".to_string(), V3Mode::Disabled),
+                ("https://invalid.example.com".to_string(), V3Mode::Disabled),
+            ])
+        );
+    }
+
+    #[test]
+    fn v3_sketches_mode_defaults_to_datadog_only() {
+        let (config, errors) = translate_explicit(json!({}));
+
+        assert!(errors.is_none());
+        assert_eq!(config.shared.metrics_encoding.v3_sketches_mode, V3Mode::DatadogOnly);
     }
 
     #[test]

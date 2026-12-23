@@ -539,7 +539,7 @@ async fn add_programmable_metrics_pipeline_to_blueprint(
     };
     if af_cfg.is_branch_requested() {
         if let Some((ca_url, ca_token)) = ca_cfg.endpoint_and_token() {
-            let af_metrics_config = datadog_metrics_configuration(shared).with_v2_series_only();
+            let af_metrics_config = datadog_metrics_configuration(shared).with_v2_only();
             let cluster_agent_forwarder_config =
                 ClusterAgentForwarderConfiguration::new(forwarder_configuration(shared), ca_url, ca_token)
                     .error_context("Failed to configure Cluster Agent forwarder.")?;
@@ -670,7 +670,7 @@ fn add_autoscaling_failover_metrics_pipeline_to_blueprint(
     }
 
     let af_gateway_config = AutoscalingFailoverGatewayConfiguration::new(af_config);
-    let af_metrics_config = datadog_metrics_configuration(shared).with_v2_series_only();
+    let af_metrics_config = datadog_metrics_configuration(shared).with_v2_only();
     let cluster_agent_forwarder_config =
         ClusterAgentForwarderConfiguration::new(forwarder_configuration(shared), ca_url, ca_token)
             .error_context("Failed to configure Cluster Agent forwarder.")?;

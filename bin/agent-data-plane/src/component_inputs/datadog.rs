@@ -1,5 +1,7 @@
 //! Inputs of the Datadog forwarders and metrics encoders.
 
+use std::collections::HashMap;
+
 use agent_data_plane_config::{
     domains::multi_region_failover,
     shared::{self, SharedConfiguration},
@@ -175,14 +177,18 @@ fn v3_api(v3_api: &shared::V3ApiEncoding) -> V3ApiConfig {
 
 fn use_v3_api(metrics: &shared::MetricsEncoding) -> UseV3ApiConfig {
     UseV3ApiConfig {
-        series: V3RoutingConfig {
-            enabled: v3_mode(metrics.v3_series_mode),
-            endpoints: metrics
-                .v3_series_endpoint_modes
-                .iter()
-                .map(|(endpoint, mode)| (endpoint.clone(), v3_mode(*mode)))
-                .collect(),
-        },
+        series: v3_routing(metrics.v3_series_mode, &metrics.v3_series_endpoint_modes),
+        sketches: v3_routing(metrics.v3_sketches_mode, &metrics.v3_sketches_endpoint_modes),
+    }
+}
+
+fn v3_routing(enabled: shared::V3Mode, endpoints: &HashMap<String, shared::V3Mode>) -> V3RoutingConfig {
+    V3RoutingConfig {
+        enabled: v3_mode(enabled),
+        endpoints: endpoints
+            .iter()
+            .map(|(endpoint, mode)| (endpoint.clone(), v3_mode(*mode)))
+            .collect(),
     }
 }
 
@@ -319,6 +325,11 @@ mod tests {
                     ("https://v2.example.com".to_string(), shared::V3Mode::Disabled),
                     ("https://datadog.example.com".to_string(), shared::V3Mode::DatadogOnly),
                 ]),
+                v3_sketches_mode: shared::V3Mode::Disabled,
+                v3_sketches_endpoint_modes: HashMap::from([(
+                    "https://v3-sketches.example.com".to_string(),
+                    shared::V3Mode::Enabled,
+                )]),
                 ..Default::default()
             },
             run_path: Some(PathBuf::from("/run")),
@@ -364,6 +375,10 @@ mod tests {
                     ("https://v2.example.com".to_string(), V3Mode::Disabled),
                     ("https://datadog.example.com".to_string(), V3Mode::DatadogOnly),
                 ]),
+            },
+            sketches: V3RoutingConfig {
+                enabled: V3Mode::Disabled,
+                endpoints: HashMap::from([("https://v3-sketches.example.com".to_string(), V3Mode::Enabled)]),
             },
         }
     }

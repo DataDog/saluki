@@ -4713,27 +4713,14 @@ inventory:
     description: "Send series via V2 protobuf endpoint"
 
   use_v3_api.distributions.enabled:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#3091"
-    pipelines: [dogstatsd]
-    description: "Send sketches using the V3 API"
-    documentation: |-
-      The Agent sends sketches to the V3 intake by default when the destination is a Datadog site
-      (`datadog_only`). ADP sends V3 sketches only to endpoints listed in
-      `serializer_experimental_use_v3_api.sketches.endpoints`, and V2 sketches everywhere else, whatever this
-      key's value.
+    support: full
+    pipelines: [checks, dogstatsd]
+    description: "Global V3 sketches mode"
 
   use_v3_api.distributions.endpoints:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#3091"
-    pipelines: [dogstatsd]
-    description: "Per-endpoint V3 sketches mode"
-    documentation: |-
-      ADP ignores the per-endpoint V3 sketches modes. See `use_v3_api.distributions.enabled`.
+    support: full
+    pipelines: [checks, dogstatsd]
+    description: "Per-endpoint V3 sketches modes"
 
   use_v3_api.series.enabled:
     support: full

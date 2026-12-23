@@ -79,10 +79,9 @@ impl MetricsPayloadInfo {
 /// V3 API settings for a specific metric type (series or sketches).
 #[derive(Clone, Debug, PartialEq)]
 pub struct V3ApiSettings {
-    /// Endpoints that should receive V3 payloads for this metric type.
+    /// Endpoints that receive V3 payloads whatever their mode in [`UseV3ApiConfig`] is.
     ///
     /// Each entry should be a configured endpoint name, such as `https://app.datadoghq.com`.
-    /// If empty, no V3 payloads are generated for this metric type.
     pub endpoints: Vec<String>,
 
     /// Maximum compressed V3 sketch payload size in bytes, capped at 2.5 MiB.
@@ -104,13 +103,6 @@ pub struct V3ApiSettings {
     pub shadow_sites: Vec<String>,
 }
 
-impl V3ApiSettings {
-    /// Returns true if V3 is enabled for any endpoint.
-    pub fn is_enabled(&self) -> bool {
-        !self.endpoints.is_empty()
-    }
-}
-
 /// V3 API configuration for per-endpoint V3 support.
 #[derive(Clone, Debug, PartialEq)]
 pub struct V3ApiConfig {
@@ -123,18 +115,24 @@ pub struct V3ApiConfig {
     pub compression_level: i32,
 }
 
-impl V3ApiConfig {
-    /// Returns true if V3 is enabled for sketch metrics.
-    pub fn use_v3_sketches(&self) -> bool {
-        self.sketches.is_enabled()
-    }
-}
-
 /// The Datadog Agent's `use_v3_api` configuration section.
 #[derive(Clone, Debug, PartialEq)]
 pub struct UseV3ApiConfig {
-    /// Agent-compatible V3 API configuration for series metrics.
+    /// V3 routing of series metrics.
     pub series: V3RoutingConfig,
+
+    /// V3 routing of sketch metrics (`use_v3_api.distributions`).
+    pub sketches: V3RoutingConfig,
+}
+
+impl UseV3ApiConfig {
+    /// Returns routing that sends every metric with the older protocol.
+    pub(crate) fn disabled() -> Self {
+        Self {
+            series: V3RoutingConfig::disabled(),
+            sketches: V3RoutingConfig::disabled(),
+        }
+    }
 }
 
 /// Agent-compatible V3 routing of one kind of metric: `use_v3_api.series` or `use_v3_api.distributions`.
@@ -145,6 +143,15 @@ pub struct V3RoutingConfig {
 
     /// Per-endpoint V3 mode overrides.
     pub endpoints: HashMap<String, V3Mode>,
+}
+
+impl V3RoutingConfig {
+    pub(crate) fn disabled() -> Self {
+        Self {
+            enabled: V3Mode::Disabled,
+            endpoints: HashMap::new(),
+        }
+    }
 }
 
 /// Whether one kind of metric, series or sketches, is routed to the V3 metrics intake.
