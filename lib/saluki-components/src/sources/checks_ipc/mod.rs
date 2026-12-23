@@ -31,7 +31,7 @@ use saluki_core::{
     },
     observability::ComponentMetricsExt,
     runtime,
-    topology::{EventsBuffer, OutputDefinition},
+    topology::OutputDefinition,
 };
 use saluki_error::{generic_error, GenericError};
 use saluki_io::net::{
@@ -263,24 +263,16 @@ impl Checks for ChecksService {
 /// Dispatches the queued check logs to the logs output.
 async fn dispatch_logs(mut logs_rx: mpsc::Receiver<Vec<Event>>, context: SourceContext) {
     while let Some(logs) = logs_rx.recv().await {
-        let mut buffers = context.dispatcher().event_buffer_manager();
-        for event in logs {
-            if let Some(buffer) = buffers.try_push(event) {
-                dispatch_logs_buffer(&context, buffer).await;
-            }
-        }
-        if let Some(buffer) = buffers.consume() {
-            dispatch_logs_buffer(&context, buffer).await;
+        let result = match context.dispatcher().buffered_named("logs") {
+            Ok(dispatcher) => dispatcher.send_all(logs).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
+            warn!(error = %e, "Failed to dispatch check logs.");
         }
     }
 
     debug!("Checks IPC logs dispatch stopped.");
-}
-
-async fn dispatch_logs_buffer(context: &SourceContext, buffer: EventsBuffer) {
-    if let Err(e) = context.dispatcher().dispatch_named("logs", buffer).await {
-        warn!(error = %e, "Failed to dispatch check logs.");
-    }
 }
 
 fn check_data_to_event(check_data: Data, default_hostname: &MetaString) -> Option<Event> {
@@ -1053,8 +1045,12 @@ mod tests {
         const REQUESTS: usize = 4;
         const LOGS_PER_REQUEST: usize = 4;
 
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
         // The logs output holds one buffer, so most logs are still queued when the source is told to stop.
         let (mut control, mut outputs) = TestComponentDriver::options()
+            .with_component_id("checks_ipc_test")
             .with_interconnect_capacity(NonZeroUsize::MIN)
             .source(ChecksIPCConfiguration::new(
                 ListenAddress::tcp_loopback(0),
@@ -1085,6 +1081,17 @@ mod tests {
             dispatched.len(),
             REQUESTS * LOGS_PER_REQUEST,
             "every queued log must be dispatched"
+        );
+
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "checks_ipc_test"),
+            ("component_type", "source"),
+            ("output", "logs"),
+        ];
+        assert_eq!(
+            recorder.counter(("component_events_sent_total", tags)),
+            Some((REQUESTS * LOGS_PER_REQUEST) as u64),
+            "each dispatched log must be counted once"
         );
     }
 
