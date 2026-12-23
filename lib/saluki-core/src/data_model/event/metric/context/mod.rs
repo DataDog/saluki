@@ -546,7 +546,7 @@ impl TagSetMutView<'_, '_> {
             .filter_map(|(i, tag)| (!removals.is_set(i)).then_some(tag));
         let name = context.inner.name();
         let host = context.host();
-        let key = hash_context_with_host_and_seen(name, host, tags.clone(), &origin, &mut self.state.hash_seen).0;
+        let key = hash_context_with_host_and_seen(name, host, tags.clone(), &origin, &mut self.state.hash_seen).context;
         let lease = context
             .inner
             .lease()

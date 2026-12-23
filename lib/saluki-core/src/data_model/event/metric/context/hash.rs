@@ -29,8 +29,7 @@ where
     I2: IntoIterator<Item = T2>,
     T2: AsRef<str>,
 {
-    let mut seen = PrehashedHashSet::default();
-    hash_context_with_host_and_seen(name, None, tags, origin_tags, &mut seen)
+    hash_context_with_host(name, None, tags, origin_tags)
 }
 
 /// Hashes a metric context with an explicit host dimension, using a provided set to track duplicate tags.
@@ -62,12 +61,14 @@ where
     T2: AsRef<str>,
 {
     let mut seen = PrehashedHashSet::default();
-    hash_context_with_host_and_seen(name, host, tags, origin_tags, &mut seen)
+    let keys = hash_context_with_host_and_seen(name, host, tags, origin_tags, &mut seen);
+    (keys.context, keys.tag_set)
 }
 
+/// Hashes a metric context into each of its keys. See [`hash_context_with_host`].
 pub(super) fn hash_context_with_host_and_seen<I, I2, T, T2>(
     name: &str, host: Option<&str>, tags: I, origin_tags: I2, seen: &mut PrehashedHashSet<u64>,
-) -> (ContextKey, TagSetKey)
+) -> ContextKeys
 where
     I: IntoIterator<Item = T>,
     T: AsRef<str>,
@@ -96,12 +97,17 @@ where
         combined_tags_hash ^= tag_hash;
     }
 
-    // Add each origin tag that isn't also a metric tag. Both sets go out as one deduplicated set, so the key covers
-    // their union, and doesn't depend on which set holds a tag.
+    // Add each origin tag that isn't also a metric tag. A series has one set of tags, so the context key covers the
+    // union of both sets, and doesn't depend on which set holds a tag.
     let mut combined_all_tags_hash = combined_tags_hash;
+
+    // The cache key also covers each set on its own. This is a sum because an XOR would cancel a repeated tag, which
+    // would give the same key as no tag.
+    let mut origin_tags_sum = 0u64;
 
     for tag in origin_tags {
         let tag_hash = hash_single_fast(tag.as_ref());
+        origin_tags_sum = origin_tags_sum.wrapping_add(tag_hash);
 
         if !seen.insert(tag_hash) {
             continue;
@@ -112,12 +118,18 @@ where
 
     hasher.write_u64(combined_all_tags_hash);
 
-    let context_key = ContextKey { hash: hasher.finish() };
-    let tagset_key = TagSetKey {
-        hash: combined_tags_hash,
-    };
+    let context = ContextKey { hash: hasher.finish() };
 
-    (context_key, tagset_key)
+    hasher.write_u64(combined_tags_hash);
+    hasher.write_u64(origin_tags_sum);
+
+    ContextKeys {
+        context,
+        cache: ContextCacheKey { hash: hasher.finish() },
+        tag_set: TagSetKey {
+            hash: combined_tags_hash,
+        },
+    }
 }
 
 /// A compact hash key that identifies a metric context.
@@ -131,6 +143,23 @@ pub struct ContextKey {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct TagSetKey {
     hash: u64,
+}
+
+/// A hash key that identifies a context in the cache of a resolver.
+///
+/// Unlike [`ContextKey`], it depends on which set holds a tag. So a caller that resolves a context gets back its own
+/// metric tags and origin tags, and not those of another caller with the same series.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) struct ContextCacheKey {
+    hash: u64,
+}
+
+/// The keys of a metric context.
+#[derive(Clone, Copy)]
+pub(super) struct ContextKeys {
+    pub(super) context: ContextKey,
+    pub(super) cache: ContextCacheKey,
+    pub(super) tag_set: TagSetKey,
 }
 
 #[cfg(test)]
@@ -171,5 +200,32 @@ mod tests {
         let expected = keys(&["env:prod"], &[]).1;
         assert_eq!(keys(&["env:prod"], &["cluster:a", "env:prod"]).1, expected);
         assert_ne!(keys(&[], &["env:prod"]).1, expected);
+    }
+
+    #[test]
+    fn cache_key_depends_on_which_set_holds_a_tag() {
+        let cache_key = |tags: &[&str], origin_tags: &[&str]| {
+            hash_context_with_host_and_seen("metric", None, tags, origin_tags, &mut PrehashedHashSet::default()).cache
+        };
+
+        let splits: [(&[&str], &[&str]); 4] = [
+            (&["cluster:a"], &[]),
+            (&[], &["cluster:a"]),
+            (&["cluster:a"], &["cluster:a"]),
+            // An XOR would cancel the repeated tag, and give the key of the first split.
+            (&["cluster:a"], &["cluster:a", "cluster:a"]),
+        ];
+        for (i, (tags, origin_tags)) in splits.iter().enumerate() {
+            for (other_tags, other_origin_tags) in &splits[i + 1..] {
+                assert_ne!(
+                    cache_key(tags, origin_tags),
+                    cache_key(other_tags, other_origin_tags),
+                    "{tags:?} {origin_tags:?} and {other_tags:?} {other_origin_tags:?}"
+                );
+            }
+        }
+
+        // The order of the tags in each set doesn't matter.
+        assert_eq!(cache_key(&["a", "b"], &["c", "d"]), cache_key(&["b", "a"], &["d", "c"]));
     }
 }
