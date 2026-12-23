@@ -1987,8 +1987,8 @@
 <a href=#1987 id=1987 data-nosnippet>1987</a>    }
 <a href=#1988 id=1988 data-nosnippet>1988</a>
 <a href=#1989 id=1989 data-nosnippet>1989</a>    <span class="kw">fn </span>consume_otlp_config_metrics_tag_cardinality(<span class="kw-2">&amp;mut </span><span class="self">self</span>, value: String) {
-<a href=#1990 id=1990 data-nosnippet>1990</a>        <span class="comment">// The Agent's OTLP ingest never rejects this key: it doesn't read the value, and always adds `low` tags. Use
-<a href=#1991 id=1991 data-nosnippet>1991</a>        // `low` for a value ADP can't read, rather than fail the whole configuration.
+<a href=#1990 id=1990 data-nosnippet>1990</a>        <span class="comment">// The Agent's OTLP ingest never rejects this key: it uses `low` for a value it can't parse. Do the same, rather
+<a href=#1991 id=1991 data-nosnippet>1991</a>        // than fail the whole configuration.
 <a href=#1992 id=1992 data-nosnippet>1992</a>        </span><span class="self">self</span>.config.domains.otlp.metrics.tag_cardinality = value.parse().unwrap_or_else(|error| {
 <a href=#1993 id=1993 data-nosnippet>1993</a>            <span class="macro">warn!</span>(
 <a href=#1994 id=1994 data-nosnippet>1994</a>                config_key = <span class="string">"otlp_config.metrics.tag_cardinality"</span>,
@@ -3624,8 +3624,8 @@
 <a href=#3624 id=3624 data-nosnippet>3624</a>        }
 <a href=#3625 id=3625 data-nosnippet>3625</a>    }
 <a href=#3626 id=3626 data-nosnippet>3626</a>
-<a href=#3627 id=3627 data-nosnippet>3627</a>    <span class="doccomment">/// The Agent warns and uses `low` for a `dogstatsd_tag_cardinality` it can't parse, and never rejects an
-<a href=#3628 id=3628 data-nosnippet>3628</a>    /// `otlp_config.metrics.tag_cardinality`. Neither fails the configuration in ADP.
+<a href=#3627 id=3627 data-nosnippet>3627</a>    <span class="doccomment">/// The Agent uses `low` for a `dogstatsd_tag_cardinality` or an `otlp_config.metrics.tag_cardinality` it can't
+<a href=#3628 id=3628 data-nosnippet>3628</a>    /// parse. Neither fails the configuration in ADP.
 <a href=#3629 id=3629 data-nosnippet>3629</a>    </span><span class="attr">#[test]
 <a href=#3630 id=3630 data-nosnippet>3630</a>    </span><span class="kw">fn </span>invalid_tag_cardinality_warns_and_reads_as_low() {
 <a href=#3631 id=3631 data-nosnippet>3631</a>        <span class="kw">for </span>key <span class="kw">in </span>[<span class="string">"dogstatsd_tag_cardinality"</span>, <span class="string">"otlp_config.metrics.tag_cardinality"</span>] {
