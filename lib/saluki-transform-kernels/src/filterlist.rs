@@ -350,6 +350,12 @@ impl PrefixFilterKernel {
         self.metric_prefix.is_empty() && self.matcher.is_empty()
     }
 
+    /// Returns `true` when filtering depends on whether a metric is a histogram (descendant prefix-rule exceptions).
+    pub fn has_histogram_exceptions(&self) -> bool {
+        !self.matcher.rule_prefixes.is_empty()
+            && (!self.matcher.except_exact.is_empty() || !self.matcher.except_prefix.is_empty())
+    }
+
     /// Applies namespace prefixing and filterlist matching to `metric`.
     ///
     /// Returns `true` if `metric` is kept, or `false` if it is dropped by the filter list. Metrics whose name does not
@@ -472,6 +478,12 @@ impl PostAggregateFilterKernel {
     /// Returns `true` when this kernel drops no metrics.
     pub fn is_noop(&self) -> bool {
         self.matcher.is_empty()
+    }
+
+    /// Returns `true` if a scalar series metric with `name` should be dropped.
+    #[inline]
+    pub fn should_filter_scalar_name(&self, name: &str) -> bool {
+        self.matcher.contains(name)
     }
 
     /// Returns `true` if `metric` should be dropped.

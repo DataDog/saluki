@@ -33,7 +33,7 @@ use saluki_error::{generic_error, GenericError};
 
 use crate::{
     effects::operator_spec,
-    engine::FusedMetricEngine,
+    engine::{EngineFlushCursor, FusedMetricEngine},
     interpreter::RuntimeBindings,
     ir::{NodeId, Op},
     telemetry::{OperatorTelemetry, RegionTelemetryDelta},
@@ -526,6 +526,100 @@ impl GenerationManager {
             epoch: self.epoch,
             generation: self.active.id,
         })
+    }
+
+    /// Admits and processes a mixed batch where `classify` maps each metric to a logical `&'static str` stream name,
+    /// falling back to `fallback_stream` when the active (post-cut) generation does not declare the classified stream.
+    ///
+    /// Streams directly into the engine without intermediate per-stream `Vec` buffering, caching the last
+    /// `(&'static str ptr, stream_idx)` pair so homogeneous buffers resolve in one pointer comparison.
+    pub fn ingest_classified_with_fallback(
+        &mut self, fallback_stream: &str, timestamp_secs: u64, metrics: impl IntoIterator<Item = Metric>,
+        mut classify: impl FnMut(&Metric) -> &'static str, mut emit: impl FnMut(&str, Metric),
+    ) -> Result<AdmissionStamp, GenericError> {
+        let effective_ts = timestamp_secs.max(self.max_observed_ts);
+        if let Some(cut_ts) = self.pending_cut_timestamp() {
+            if effective_ts >= cut_ts {
+                self.complete_cut(cut_ts, &mut emit);
+            }
+        }
+
+        let fallback_idx = self
+            .active
+            .engine
+            .stream_index(fallback_stream)
+            .ok_or_else(|| generic_error!("active generation does not declare stream `{fallback_stream}`"))?;
+
+        let stream_entries: Vec<(String, usize)> = self
+            .active
+            .plan
+            .plan()
+            .nodes
+            .iter()
+            .filter_map(|node| match &node.op {
+                Op::Source { stream } => self.active.engine.stream_index(stream).map(|idx| (stream.clone(), idx)),
+                _ => None,
+            })
+            .collect();
+
+        let mut last_name: Option<(&'static str, usize)> = None;
+        self.max_observed_ts = effective_ts;
+        self.active.engine.ingest_classified_named(
+            effective_ts,
+            metrics,
+            |metric| {
+                let stream_name = classify(metric);
+                if let Some((prev_name, prev_idx)) = last_name {
+                    if std::ptr::eq(prev_name.as_ptr(), stream_name.as_ptr()) && prev_name.len() == stream_name.len() {
+                        return prev_idx;
+                    }
+                }
+                let idx = stream_entries
+                    .iter()
+                    .find_map(|(name, idx)| (name == stream_name).then_some(*idx))
+                    .unwrap_or(fallback_idx);
+                last_name = Some((stream_name, idx));
+                idx
+            },
+            emit,
+        );
+
+        Ok(AdmissionStamp {
+            timestamp_secs: effective_ts,
+            epoch: self.epoch,
+            generation: self.active.id,
+        })
+    }
+
+    /// Begins a bounded, chunked flush pass at `current_time_secs` (completing any reached stateful cut first).
+    pub fn begin_flush(
+        &mut self, current_time_secs: u64, shutdown: bool, mut emit: impl FnMut(&str, Metric),
+    ) -> EngineFlushCursor {
+        let effective_ts = current_time_secs.max(self.max_observed_ts);
+        if let Some(cut_ts) = self.pending_cut_timestamp() {
+            if effective_ts >= cut_ts {
+                self.complete_cut(cut_ts, &mut emit);
+            } else if shutdown {
+                self.pending_cut = None;
+            }
+        }
+
+        self.max_observed_ts = effective_ts;
+        self.active.engine.begin_flush(effective_ts, shutdown)
+    }
+
+    /// Advances an in-progress chunked flush pass by up to `max_rows` retained contexts.
+    ///
+    /// Returns `true` while more flush work remains.
+    pub fn flush_chunk(
+        &mut self, cursor: &mut EngineFlushCursor, max_rows: usize, emit: impl FnMut(&str, Metric),
+    ) -> bool {
+        self.active.engine.flush_chunk_named(cursor, max_rows, emit)
+    }
+
+    /// Cancels an in-progress chunked flush pass cleanly.
+    pub fn abort_flush(&mut self, cursor: EngineFlushCursor) {
+        self.active.engine.abort_flush(cursor);
     }
 
     /// Flushes stateful operators at `current_time_secs` (or drains the active generation on `shutdown`).

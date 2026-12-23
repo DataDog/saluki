@@ -561,6 +561,22 @@ impl TagFilterKernel {
         }
     }
 
+    /// Creates a new `TagFilterKernel` from whole-tag entries and value allowlist entries with its internal context
+    /// cache disabled (used when an outer fused pipeline already memoizes context transformations).
+    pub fn new_without_cache(
+        entries: &[MetricTagFilterEntry], value_allowlists: &[MetricTagValueAllowlistEntry],
+    ) -> Self {
+        Self {
+            filters: compile_all_filters(entries, value_allowlists),
+            view_state: TagSetMutViewState::default(),
+            tag_replacements: Vec::new(),
+            origin_tag_replacements: Vec::new(),
+            context_cache: FastHashMap::default(),
+            context_cache_capacity: 0,
+            cache_stats: TagFilterCacheStats::default(),
+        }
+    }
+
     /// Returns `true` when no rules are configured.
     pub fn is_noop(&self) -> bool {
         self.filters.is_empty()

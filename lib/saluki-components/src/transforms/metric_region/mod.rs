@@ -41,6 +41,7 @@ use crate::transforms::aggregate::{
 
 const DEFAULT_OUTPUT_TARGET: &str = "primary";
 const MAX_RETAINED_DISPATCH_BUFFER_CAP: usize = 1024;
+const FLUSH_CHUNK_ROWS: usize = 512;
 
 /// Classifier mapping an incoming metric to a logical plan source stream name.
 pub type StreamClassifier = Arc<dyn Fn(&Metric) -> &'static str + Send + Sync>;
@@ -197,7 +198,6 @@ impl TransformBuilder for MetricRegionConfiguration {
             bindings,
             default_stream: self.default_stream.clone(),
             stream_classifier: self.stream_classifier.clone(),
-            stream_batches: BTreeMap::new(),
             flush_interval: self.flush_interval,
             live_plans: self.live_plans.clone(),
             live_mirroring: self.live_mirroring.clone(),
@@ -255,7 +255,6 @@ struct MetricRegion {
     bindings: RuntimeBindings,
     default_stream: String,
     stream_classifier: Option<StreamClassifier>,
-    stream_batches: BTreeMap<&'static str, Vec<Metric>>,
     flush_interval: Duration,
     live_plans: Option<Live<Result<MetricPlan, String>>>,
     live_mirroring: Option<(String, Live<MetricMirroring>)>,
@@ -312,25 +311,16 @@ impl MetricRegion {
 
     fn ingest_buffer(&mut self, events: EventsBuffer, now: u64, emitted: &mut BTreeMap<String, Vec<Metric>>) {
         if let Some(classifier) = self.stream_classifier.as_ref() {
-            for metric in events.into_events::<Metric>() {
-                let stream_name = classifier(&metric);
-                self.stream_batches.entry(stream_name).or_default().push(metric);
-            }
-            for (&stream_name, batch) in self.stream_batches.iter_mut() {
-                if batch.is_empty() {
-                    continue;
-                }
-                if let Err(e) = self.generations.ingest_with_fallback(
-                    stream_name,
-                    Some(&self.default_stream),
-                    now,
-                    batch.drain(..),
-                    |target, metric| {
-                        push_emitted(emitted, target, metric);
-                    },
-                ) {
-                    error!(stream = stream_name, error = %e, "Failed to ingest metrics into region.");
-                }
+            if let Err(e) = self.generations.ingest_classified_with_fallback(
+                &self.default_stream,
+                now,
+                events.into_events::<Metric>(),
+                |metric| classifier(metric),
+                |target, metric| {
+                    push_emitted(emitted, target, metric);
+                },
+            ) {
+                error!(error = %e, "Failed to ingest classified metrics into region.");
             }
         } else if let Err(e) = self.generations.ingest(
             &self.default_stream,
@@ -466,13 +456,28 @@ impl Transform for MetricRegion {
                 _ = next_flush_tick(&mut flush_timer) => {
                     if self.generations.has_buffered_state() || self.generations.pending_cut_timestamp().is_some() {
                         let now = get_unix_timestamp();
-                        self.generations.flush(now, final_flush, |target, metric| {
+                        let mut cursor = self.generations.begin_flush(now, final_flush, |target, metric| {
                             push_emitted(&mut emitted, target, metric);
                         });
-                        telemetry.publish(self.generations.take_telemetry(false));
                         if let Err(e) = self.dispatch_emitted(&mut emitted, context.dispatcher()).await {
-                            error!(error = %e, "Failed to dispatch flushed metrics from region.");
+                            error!(error = %e, "Failed to dispatch metrics drained at stateful cut boundary.");
                         }
+                        loop {
+                            let more = self.generations.flush_chunk(&mut cursor, FLUSH_CHUNK_ROWS, |target, metric| {
+                                push_emitted(&mut emitted, target, metric);
+                            });
+                            if let Err(e) = self.dispatch_emitted(&mut emitted, context.dispatcher()).await {
+                                error!(error = %e, "Failed to dispatch flushed metrics from region.");
+                                if !final_flush {
+                                    self.generations.abort_flush(cursor);
+                                    break;
+                                }
+                            }
+                            if !more {
+                                break;
+                            }
+                        }
+                        telemetry.publish(self.generations.take_telemetry(false));
                         cut_deadline = self.generations.pending_cut_timestamp().map(cut_deadline_instant);
                     }
 
@@ -1449,5 +1454,96 @@ mod tests {
                     }
                 )
         }));
+    }
+
+    #[tokio::test]
+    async fn multi_chunk_flush_and_classified_streams_conserve_all_metrics() {
+        use saluki_core::data_model::tags::TagSet;
+
+        let plan = MetricPlan::builder()
+            .node("dsd_in", Op::Source { stream: "dsd".into() })
+            .node("otlp_in", Op::Source { stream: "otlp".into() })
+            .node(
+                "agg",
+                Op::Aggregate {
+                    window_duration_secs: NonZeroU64::new(10).unwrap(),
+                    context_limit: 5_000,
+                    counter_expiry_secs: 0,
+                    flush_open_windows: true,
+                    histogram: HistogramConfiguration::default(),
+                },
+            )
+            .node("merge", Op::Merge)
+            .node(
+                "out",
+                Op::Emit {
+                    target: DEFAULT_OUTPUT_TARGET.into(),
+                },
+            )
+            .edge("dsd_in", "agg")
+            .edge("agg", "merge")
+            .edge("otlp_in", "merge")
+            .edge("merge", "out")
+            .build();
+
+        let validated = validate_plan(&plan).unwrap();
+        let cfg = MetricRegionConfiguration::new(validated, "dsd", Duration::from_secs(60)).with_stream_classifier(
+            Arc::new(|metric: &Metric| {
+                if metric.context().name().starts_with("otlp.") {
+                    "otlp"
+                } else {
+                    "dsd"
+                }
+            }),
+        );
+
+        let (control, mut outputs) = TestComponentDriver::options()
+            .with_component_id("multi_chunk_region")
+            .transform(cfg)
+            .await
+            .expect("build");
+
+        // Send 1,300 unique DogStatsD contexts (> 2 * FLUSH_CHUNK_ROWS = 1,024 -> >= 3 flush chunks) interleaved with
+        // 100 immediate OTLP passthrough metrics across multiple EventsBuffers.
+        let mut dsd_total = 0usize;
+        let mut otlp_total = 0usize;
+        let mut buf = EventsBuffer::default();
+        for i in 0..1_400usize {
+            let metric = if i % 14 == 0 {
+                otlp_total += 1;
+                Metric::gauge(Context::from_parts(format!("otlp.m.{i}"), TagSet::default()), i as f64)
+            } else {
+                dsd_total += 1;
+                Metric::counter(Context::from_parts(format!("dsd.c.{i}"), TagSet::default()), 1.0)
+            };
+            if let Some(rejected) = buf.try_push(Event::Metric(metric)) {
+                control.send(std::mem::take(&mut buf)).await;
+                assert!(buf.try_push(rejected).is_none());
+            }
+        }
+        if !buf.is_empty() {
+            control.send(buf).await;
+        }
+        control.shutdown().await.expect("shutdown");
+
+        let emitted: Vec<Metric> = outputs
+            .default_output()
+            .collect_events()
+            .await
+            .into_iter()
+            .filter_map(Event::try_into_metric)
+            .collect();
+
+        assert_eq!(emitted.len(), dsd_total + otlp_total);
+        let emitted_otlp = emitted
+            .iter()
+            .filter(|m| m.context().name().starts_with("otlp."))
+            .count();
+        let emitted_dsd = emitted
+            .iter()
+            .filter(|m| m.context().name().starts_with("dsd."))
+            .count();
+        assert_eq!(emitted_otlp, otlp_total);
+        assert_eq!(emitted_dsd, dsd_total);
     }
 }
