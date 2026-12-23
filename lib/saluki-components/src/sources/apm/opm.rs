@@ -112,7 +112,7 @@ async fn fetch_marker(
         .parse()
         .with_error_context(|| format!("The validate endpoint `{endpoint}` is not a valid URL."))?;
     let request = Request::get(uri)
-        .header(&DD_API_KEY_HEADER, api_key.load().as_ref())
+        .header(DD_API_KEY_HEADER, api_key.load().as_ref())
         .body(Empty::<Bytes>::new())
         .error_context("Failed to build the validate request.")?;
 
@@ -207,7 +207,7 @@ mod tests {
                 get(
                     move |State(seen): State<Arc<Mutex<Vec<String>>>>, headers: HeaderMap| async move {
                         let mut seen = seen.lock().unwrap();
-                        seen.push(headers[&DD_API_KEY_HEADER].to_str().unwrap().to_string());
+                        seen.push(headers[DD_API_KEY_HEADER].to_str().unwrap().to_string());
                         if seen.len() <= failures {
                             (StatusCode::INTERNAL_SERVER_ERROR, String::new())
                         } else {

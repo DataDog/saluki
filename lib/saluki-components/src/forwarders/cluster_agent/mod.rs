@@ -206,7 +206,7 @@ fn cluster_agent_request_mapper<B>(
             .build()
             .expect("should not fail to construct Cluster Agent URI");
         *request.uri_mut() = new_uri;
-        request.headers_mut().remove(&DD_API_KEY_HEADER);
+        request.headers_mut().remove(DD_API_KEY_HEADER);
         request.headers_mut().insert(AUTHORIZATION, auth_header_value.clone());
 
         request

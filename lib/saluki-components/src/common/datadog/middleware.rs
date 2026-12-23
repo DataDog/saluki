@@ -13,10 +13,10 @@ use super::{
     LOGS_V1_PATH, LOGS_V2_PATH,
 };
 
-static ALLOW_ARBITRARY_TAG_VALUE_HEADER: HeaderName = HeaderName::from_static("allow-arbitrary-tag-value");
-static DD_AGENT_VERSION_HEADER: HeaderName = HeaderName::from_static("dd-agent-version");
-pub(crate) static DD_API_KEY_HEADER: HeaderName = HeaderName::from_static("dd-api-key");
-pub(crate) static DD_CURRENT_TIMESTAMP_HEADER: HeaderName = HeaderName::from_static("dd-current-timestamp");
+const ALLOW_ARBITRARY_TAG_VALUE_HEADER: HeaderName = HeaderName::from_static("allow-arbitrary-tag-value");
+const DD_AGENT_VERSION_HEADER: HeaderName = HeaderName::from_static("dd-agent-version");
+pub(crate) const DD_API_KEY_HEADER: HeaderName = HeaderName::from_static("dd-api-key");
+pub(crate) const DD_CURRENT_TIMESTAMP_HEADER: HeaderName = HeaderName::from_static("dd-current-timestamp");
 
 // The logs intake paths. The logs encoder only sends to `/api/v2/logs`; `/v1/input` is the legacy logs intake path,
 // with no API key in the path, kept for parity with the Agent's HTTP logs destination.
@@ -74,9 +74,7 @@ pub fn for_resolved_endpoint<B>(endpoint: ResolvedEndpoint) -> impl Fn(Request<B
         *request.uri_mut() = new_uri;
 
         // Add the API key as a header.
-        request
-            .headers_mut()
-            .insert(DD_API_KEY_HEADER.clone(), api_key_value.clone());
+        request.headers_mut().insert(DD_API_KEY_HEADER, api_key_value.clone());
 
         request
     }
@@ -89,10 +87,9 @@ pub fn for_resolved_endpoint<B>(endpoint: ResolvedEndpoint) -> impl Fn(Request<B
 pub fn with_allow_arbitrary_tags<B>(enabled: bool) -> impl Fn(Request<B>) -> Request<B> + Clone {
     move |mut request| {
         if enabled {
-            request.headers_mut().insert(
-                ALLOW_ARBITRARY_TAG_VALUE_HEADER.clone(),
-                HeaderValue::from_static("true"),
-            );
+            request
+                .headers_mut()
+                .insert(ALLOW_ARBITRARY_TAG_VALUE_HEADER, HeaderValue::from_static("true"));
         }
 
         request
@@ -120,7 +117,7 @@ pub fn with_version_info<B>() -> impl Fn(Request<B>) -> Request<B> + Clone {
     move |mut request| {
         request
             .headers_mut()
-            .insert(DD_AGENT_VERSION_HEADER.clone(), agent_version_header_value.clone());
+            .insert(DD_AGENT_VERSION_HEADER, agent_version_header_value.clone());
         request
             .headers_mut()
             .insert(http::header::USER_AGENT, user_agent_header_value.clone());
@@ -151,7 +148,7 @@ pub(crate) fn with_logs_current_timestamp<B>(clock: UnixMillisClock) -> impl Fn(
         if LOGS_PATHS.contains(&request.uri().path()) {
             request
                 .headers_mut()
-                .insert(DD_CURRENT_TIMESTAMP_HEADER.clone(), HeaderValue::from(clock()));
+                .insert(DD_CURRENT_TIMESTAMP_HEADER, HeaderValue::from(clock()));
         }
 
         request

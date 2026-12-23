@@ -192,11 +192,11 @@ fn set_upstream_headers(
     match HeaderValue::from_str(api_key) {
         Ok(mut value) => {
             value.set_sensitive(true);
-            headers.insert(DD_API_KEY_HEADER.clone(), value);
+            headers.insert(DD_API_KEY_HEADER, value);
         }
         // `ApiKeyCell` only holds valid header values.
         Err(_) => {
-            headers.remove(&DD_API_KEY_HEADER);
+            headers.remove(DD_API_KEY_HEADER);
         }
     }
 }
