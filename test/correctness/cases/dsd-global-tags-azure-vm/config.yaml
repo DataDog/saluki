@@ -1,7 +1,7 @@
 description: >-
   ADP and the Agent each receive DogStatsD metrics on an Azure VM, with the default origin detection settings, so no
-  metric has an origin. The cloud and cluster tags are host tags there, and the Agent's global entity has none. Neither
-  side may add a tag to a metric, and their intakes must hold the same metrics.
+  metric has an origin. The cloud tags are host tags there, and the Agent's global entity has none. Neither side may
+  add a tag to a metric, and their intakes must hold the same metrics.
 timeout: 8m
 subject_os: [linux]
 participants:
