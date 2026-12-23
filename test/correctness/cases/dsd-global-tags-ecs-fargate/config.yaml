@@ -1,0 +1,145 @@
+description: >-
+  ADP and the Agent each receive DogStatsD metrics in an ECS Fargate sidecar, with the default origin detection
+  settings, so no metric has an origin. The Agent's tagger holds the ECS task and cluster tags on its global entity. A
+  sidecar has no hostname, so nothing downstream can add these tags back. Each side must add them to every metric,
+  except one that asks for the cardinality `none`, and their intakes must hold the same metrics.
+timeout: 8m
+subject_os: [linux]
+participants:
+  # The ECS task metadata endpoints. In a sidecar the Agent first reads the v2 endpoint, which has the fixed address
+  # 169.254.170.2. A container cannot take that address, so each side reaches this server as an HTTP proxy. A request to
+  # a proxy has the whole URL as its path, so the server finds the file under a directory with the name of the URL.
+  ecs-metadata:
+    image: saluki-images/datadog-agent:testing-release
+    command:
+      - /opt/datadog-agent/embedded/bin/python3
+      - -m
+      - http.server
+      - --directory
+      - /ecs-metadata
+      - "{{ self.endpoints.http.port }}"
+    files:
+      "/ecs-metadata/http:/169.254.170.2/v2/metadata": task.json
+      /ecs-metadata/task: task.json
+    endpoints:
+      http: {protocol: http, port: 8080}
+  adp:
+    type: agent-adp
+    subject: true
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+      DD_DATA_PLANE_DOGSTATSD_ENABLED: "true"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_REMOTE_AGENT_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      AWS_EXECUTION_ENV: AWS_ECS_FARGATE
+      ECS_CONTAINER_METADATA_URI_V4: "{{ self.connections.ecs_metadata.url }}"
+      HTTP_PROXY: "{{ self.connections.ecs_metadata.url }}"
+      NO_PROXY: "localhost,127.0.0.1,{{ self.connections.ecs_metadata.host }},{{ self.connections.intake.host }},{{ self.connections.intake.host }}:{{ self.connections.intake.port }}"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-adp.api, ecs_metadata: ecs-metadata.http}
+  agent:
+    type: agent
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+      AWS_EXECUTION_ENV: AWS_ECS_FARGATE
+      ECS_CONTAINER_METADATA_URI_V4: "{{ self.connections.ecs_metadata.url }}"
+      HTTP_PROXY: "{{ self.connections.ecs_metadata.url }}"
+      NO_PROXY: "localhost,127.0.0.1,{{ self.connections.ecs_metadata.host }},{{ self.connections.intake.host }},{{ self.connections.intake.host }}:{{ self.connections.intake.port }}"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-agent.api, ecs_metadata: ecs-metadata.http}
+  intake-adp: {type: datadog-intake}
+  intake-agent: {type: datadog-intake}
+procedure:
+  # Each side tags a metric with what its tagger holds when the metric arrives. So both sides must hold the task tags
+  # before the first metric. The global entity has a different name on each side.
+  - parallel:
+      - {step: port_listening, on: adp, endpoint: dogstatsd_uds, timeout: 2m}
+      - {step: port_listening, on: agent, endpoint: dogstatsd_uds, timeout: 2m}
+      - step: workload_has
+        on: adp
+        entities:
+          - id: system://global
+            tags:
+              - ecs_cluster_name:dsdecs-cluster
+              - task_family:dsdecs-service
+        timeout: 3m
+      - step: workload_has
+        on: agent
+        entities:
+          - id: internal://global-entity-id
+            tags:
+              - ecs_cluster_name:dsdecs-cluster
+              - task_family:dsdecs-service
+        timeout: 3m
+  # The first gauge has no tags of its own, so it holds only the global and configured tags. The second gauge has its
+  # own tag. The third gauge asks for the cardinality `none`, so it gets no global tags.
+  - step: send
+    on: adp
+    endpoint: dogstatsd_uds
+    payload: "dsdecs.plain:1|g\ndsdecs.tagged:1|g|#dsdecs_probe:sample\ndsdecs.none:1|g|#dd.internal.card:none"
+    timeout: 30s
+  - step: send
+    on: agent
+    endpoint: dogstatsd_uds
+    payload: "dsdecs.plain:1|g\ndsdecs.tagged:1|g|#dsdecs_probe:sample\ndsdecs.none:1|g|#dd.internal.card:none"
+    timeout: 30s
+  # Each intake holds the flush that follows its side's last aggregation bucket.
+  - parallel:
+      - {step: intake_settled, on: intake-adp, telemetry: dogstatsd, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: dogstatsd, sender: agent, timeout: 2m}
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    # Two sides that both add no global tags agree, so the exact tags show that each side adds them.
+    metrics:
+      min_series: 3
+      series:
+        - name: dsdecs.plain
+          metric_type: gauge
+          value: 1
+          tags_match: exact
+          tags:
+            - availability-zone:us-east-1a
+            - availability_zone:us-east-1a
+            - aws_account:123457279990
+            - cluster_arn:arn:aws:ecs:us-east-1:123457279990:cluster/dsdecs-cluster
+            - cluster_name:dsdecs-cluster
+            - dsdecs_team:fargate
+            - ecs_cluster_name:dsdecs-cluster
+            - ecs_service:dsdecs-service
+            - region:us-east-1
+            - service_arn:arn:aws:ecs:us-east-1:123457279990:service/dsdecs-cluster/dsdecs-service
+            - task_family:dsdecs-service
+            - task_name:dsdecs-service
+            - task_version:2
+        - name: dsdecs.tagged
+          metric_type: gauge
+          value: 1
+          tags_match: exact
+          tags:
+            - availability-zone:us-east-1a
+            - availability_zone:us-east-1a
+            - aws_account:123457279990
+            - cluster_arn:arn:aws:ecs:us-east-1:123457279990:cluster/dsdecs-cluster
+            - cluster_name:dsdecs-cluster
+            - dsdecs_probe:sample
+            - dsdecs_team:fargate
+            - ecs_cluster_name:dsdecs-cluster
+            - ecs_service:dsdecs-service
+            - region:us-east-1
+            - service_arn:arn:aws:ecs:us-east-1:123457279990:service/dsdecs-cluster/dsdecs-service
+            - task_family:dsdecs-service
+            - task_name:dsdecs-service
+            - task_version:2
+        - name: dsdecs.none
+          metric_type: gauge
+          value: 1
+          tags_match: exact
+          tags:
+            - dsdecs_team:fargate

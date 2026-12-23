@@ -1,0 +1,25 @@
+[
+  {
+    "Cluster": "arn:aws:ecs:us-east-1:123457279990:cluster/dsdecs-cluster",
+    "TaskARN": "arn:aws:ecs:us-east-1:123457279990:task/dsdecs-cluster/aaa111bbb222ccc333ddd444eee55500",
+    "Family": "dsdecs-service",
+    "Revision": "2",
+    "DesiredStatus": "RUNNING",
+    "KnownStatus": "RUNNING",
+    "LaunchType": "MANAGED_INSTANCES",
+    "ServiceName": "dsdecs-service",
+    "Group": "service:dsdecs-service",
+    "Containers": [
+      {
+        "DockerId": "aaa111bbb222ccc333ddd444eee55500-1234567890",
+        "Name": "dsdecs-service",
+        "DockerName": "dsdecs-service",
+        "Image": "dsdecs-service:latest",
+        "ImageID": "sha256:aabbcc",
+        "DesiredStatus": "RUNNING",
+        "KnownStatus": "RUNNING",
+        "Type": "NORMAL"
+      }
+    ]
+  }
+]
