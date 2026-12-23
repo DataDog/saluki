@@ -253,7 +253,8 @@ impl DogStatsDOriginTagResolver {
     /// cardinality [`OriginTagCardinality::None`] adds none, whatever the value of `origin_detection_optout`.
     ///
     /// With unified origin detection, the Datadog Agent adds none when it knows the entity of the origin, even if that
-    /// entity has no tags at the cardinality. This method adds them in that case.
+    /// entity has no tags at the cardinality. This method adds them in that case, because the workload provider gives the
+    /// same result for an entity with no tags as for an unknown entity.
     ///
     /// When `always_add_global_tags` is set, this method always adds them, with low cardinality in place of `None`.
     fn add_global_tags(&self, origin_tags: &mut SharedTagSet, tag_cardinality: OriginTagCardinality) {
