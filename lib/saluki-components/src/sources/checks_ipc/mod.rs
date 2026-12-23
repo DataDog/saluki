@@ -229,21 +229,21 @@ impl Checks for ChecksService {
         trace!("Received check payload.");
 
         let payload = request.into_inner();
-        let (logs, others): (Vec<_>, Vec<_>) = payload
-            .data
-            .into_iter()
-            .filter_map(|data| data.data)
-            .filter_map(|check_data| check_data_to_event(check_data, &self.default_hostname))
-            .partition(|event| matches!(event, Event::Log(_)));
+        let mut logs = Vec::new();
+        for check_data in payload.data.into_iter().filter_map(|data| data.data) {
+            let Some(event) = check_data_to_event(check_data, &self.default_hostname) else {
+                continue;
+            };
+
+            if matches!(event, Event::Log(_)) {
+                logs.push(event);
+            } else if let Err(e) = self.events_tx.send(event).await {
+                warn!("Failed to send check event: {:?}", e);
+            }
+        }
 
         if !logs.is_empty() {
             self.queue_logs(logs);
-        }
-
-        for event in others {
-            if let Err(e) = self.events_tx.send(event).await {
-                warn!("Failed to send check event: {:?}", e);
-            }
         }
 
         Ok(Response::new(SendCheckPayloadResponse {}))
@@ -253,12 +253,10 @@ impl Checks for ChecksService {
 /// Dispatches the queued check logs to the logs output.
 async fn dispatch_logs(mut logs_rx: mpsc::Receiver<Vec<Event>>, context: SourceContext) {
     while let Some(logs) = logs_rx.recv().await {
-        let result = match context.dispatcher().buffered_named("logs") {
-            Ok(dispatcher) => dispatcher.send_all(logs).await.map(|_| ()),
-            Err(e) => Err(e),
-        };
-        if let Err(e) = result {
-            warn!("Failed to dispatch logs events: {:?}", e);
+        for event in logs {
+            if let Err(e) = context.dispatcher().dispatch_one_named("logs", event).await {
+                warn!("Failed to dispatch logs event: {:?}", e);
+            }
         }
     }
 
@@ -1027,6 +1025,47 @@ mod tests {
         drop(logs_output);
         control.signal_shutdown();
         control.wait().await.expect("source should stop cleanly");
+    }
+
+    #[tokio::test]
+    async fn queued_logs_are_dispatched_before_the_source_stops() {
+        // Fewer logs than the logs queue holds, so none are dropped.
+        const REQUESTS: usize = 4;
+        const LOGS_PER_REQUEST: usize = 4;
+
+        // The logs output holds one buffer, so most logs are still queued when the source is told to stop.
+        let (mut control, mut outputs) = TestComponentDriver::options()
+            .with_interconnect_capacity(NonZeroUsize::MIN)
+            .source(ChecksIPCConfiguration::new(
+                ListenAddress::tcp_loopback(0),
+                "test-host",
+                NonZeroUsize::new(64 * 1024).unwrap(),
+            ))
+            .await
+            .expect("source should build");
+        let mut logs = outputs.take_named_output("logs");
+        let mut client = ChecksClient::new(connect(control.supervisor()).await);
+
+        for request in 0..REQUESTS {
+            let data = (0..LOGS_PER_REQUEST)
+                .map(|i| CheckData {
+                    data: Some(log_data(LogLevel::Info as i32, &format!("log {request}.{i}"))),
+                })
+                .collect();
+            client
+                .send_check_payload(SendCheckPayloadRequest { data })
+                .await
+                .expect("the checks server should accept the request");
+        }
+
+        control.signal_shutdown();
+        let (result, dispatched) = tokio::join!(control.wait(), logs.collect_events());
+        result.expect("source should stop cleanly");
+        assert_eq!(
+            dispatched.len(),
+            REQUESTS * LOGS_PER_REQUEST,
+            "every queued log must be dispatched"
+        );
     }
 
     #[tokio::test]
