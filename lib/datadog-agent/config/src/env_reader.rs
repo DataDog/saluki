@@ -568,6 +568,17 @@ mod tests {
     }
 
     #[test]
+    fn logs_dev_mode_no_ssl_has_no_environment_variable() {
+        // The Agent declares `logs_config.dev_mode_no_ssl` with `SetDefault`, so it has no variable either.
+        for raw in ["true", "not-a-bool"] {
+            let mut base = json!({ "logs_config": { "dev_mode_no_ssl": false } });
+            apply_datadog_env_vars(&mut base, vars(&[("DD_LOGS_CONFIG_DEV_MODE_NO_SSL", raw)]), true)
+                .unwrap_or_else(|error| panic!("`{raw}` should be ignored: {error}"));
+            assert_eq!(base, json!({ "logs_config": { "dev_mode_no_ssl": false } }), "{raw}");
+        }
+    }
+
+    #[test]
     fn span_derived_primary_tags_that_are_not_a_json_array_read_as_an_empty_list() {
         // Like the Agent's `ParseEnvJSON`, a value that isn't a JSON array is an empty list, so that a deployment that
         // ignores the setting starts with any value.

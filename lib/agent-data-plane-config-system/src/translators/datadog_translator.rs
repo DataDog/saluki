@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use agent_data_plane_config::defaults::{
     DEFAULT_LOGS_BATCH_MAX_CONTENT_SIZE, DEFAULT_LOGS_BATCH_MAX_SIZE, DEFAULT_LOGS_BATCH_WAIT,
+    DEFAULT_LOGS_MAX_CONCURRENT_SENDS,
 };
 use agent_data_plane_config::domains::dogstatsd::{
     FilterAction, MapperProfile, MetricMapping, MetricPrefixRule, MetricTagFilterEntry, OriginTagCardinality,
@@ -307,6 +308,27 @@ fn non_positive_as_zero(key: &'static str, value: i64) -> u32 {
         return 0;
     }
     u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+/// Reads integer seconds as a duration, with a negative value read as zero.
+fn non_negative_secs(value: i64) -> Duration {
+    Duration::from_secs(u64::try_from(value).unwrap_or(0))
+}
+
+/// Reads float seconds as a duration when they are more than 0, and as `default` seconds with a warning otherwise.
+///
+/// A value that is too large for a duration reads as `default` too.
+fn positive_secs(key: &'static str, value: f64, default: f64) -> Duration {
+    match Duration::try_from_secs_f64(value) {
+        Ok(duration) if value > 0.0 => duration,
+        _ => {
+            warn!(
+                config_key = key,
+                "Invalid value {value}: it should be more than 0. Using {default}."
+            );
+            Duration::from_secs_f64(default)
+        }
+    }
 }
 
 /// Reads `apm_config.bucket_size_seconds` as the duration of an APM stats bucket.
@@ -1781,6 +1803,28 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.control.logging.to_syslog = value;
     }
 
+    fn consume_logs_config_api_key(&mut self, value: String) {
+        self.config.shared.endpoints.logs.api_key = value;
+    }
+
+    fn consume_logs_config_batch_max_concurrent_send(&mut self, value: i64) {
+        // The Agent holds 0 in this key to mean `DefaultBatchMaxConcurrentSend`, and reads a negative value as 0 with a
+        // warning.
+        let value = if value < 0 {
+            warn!(
+                config_key = "logs_config.batch_max_concurrent_send",
+                "Invalid value {value}: it should be 0 or more. Using 0."
+            );
+            0
+        } else {
+            value
+        };
+        self.config.domains.logs.sender.max_concurrent_sends = match usize::try_from(value) {
+            Ok(0) | Err(_) => DEFAULT_LOGS_MAX_CONCURRENT_SENDS,
+            Ok(sends) => sends,
+        };
+    }
+
     fn consume_logs_config_batch_max_content_size(&mut self, value: i64) {
         self.config.domains.logs.batcher.max_content_size = greater_than_zero_or_default(
             "logs_config.batch_max_content_size",
@@ -1822,8 +1866,95 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.logs.compression.gzip_level = value.clamp(0, 9) as i32;
     }
 
+    fn consume_logs_config_connection_reset_interval(&mut self, value: i64) {
+        self.config.domains.logs.sender.connection_reset_interval = non_negative_secs(value);
+    }
+
+    fn consume_logs_config_dd_url(&mut self, value: String) {
+        self.config.shared.endpoints.logs.dd_url = value;
+    }
+
+    fn consume_logs_config_dev_mode_no_ssl(&mut self, value: bool) {
+        self.config.shared.endpoints.logs.dev_mode_no_ssl = value;
+    }
+
+    fn consume_logs_config_http_protocol(&mut self, value: String) {
+        self.config.domains.logs.sender.http_protocol = match value.as_str() {
+            "http1" => ForwarderHttpProtocol::Http1,
+            "auto" => ForwarderHttpProtocol::Auto,
+            _ => {
+                warn!(
+                    config_key = "logs_config.http_protocol",
+                    "Invalid HTTP protocol {value:?}. Using \"auto\"."
+                );
+                ForwarderHttpProtocol::Auto
+            }
+        };
+    }
+
+    fn consume_logs_config_http_timeout(&mut self, value: i64) {
+        // Like Go's `http.Client`, a timeout of 0 or less means no timeout.
+        self.config.domains.logs.sender.http_timeout = non_negative_secs(value);
+    }
+
+    fn consume_logs_config_logs_dd_url(&mut self, value: String) {
+        self.config.shared.endpoints.logs.logs_dd_url = value;
+    }
+
+    fn consume_logs_config_logs_no_ssl(&mut self, value: bool) {
+        self.config.shared.endpoints.logs.logs_no_ssl = value;
+    }
+
+    fn consume_logs_config_sender_backoff_base(&mut self, value: f64) {
+        let default = DatadogConfiguration::schema_defaults().logs_config.sender_backoff_base;
+        self.config.domains.logs.sender.backoff.base = positive_secs("logs_config.sender_backoff_base", value, default);
+    }
+
+    fn consume_logs_config_sender_backoff_factor(&mut self, value: f64) {
+        self.config.domains.logs.sender.backoff.factor = if value >= 2.0 {
+            value
+        } else {
+            let default = DatadogConfiguration::schema_defaults()
+                .logs_config
+                .sender_backoff_factor;
+            warn!(
+                config_key = "logs_config.sender_backoff_factor",
+                "Invalid value {value}: it should be 2 or more. Using {default}."
+            );
+            default
+        };
+    }
+
+    fn consume_logs_config_sender_backoff_max(&mut self, value: f64) {
+        let default = DatadogConfiguration::schema_defaults().logs_config.sender_backoff_max;
+        self.config.domains.logs.sender.backoff.max = positive_secs("logs_config.sender_backoff_max", value, default);
+    }
+
+    fn consume_logs_config_sender_recovery_interval(&mut self, value: i64) {
+        self.config.domains.logs.sender.backoff.recovery_interval = if value > 0 {
+            u32::try_from(value).unwrap_or(u32::MAX)
+        } else {
+            let default = DatadogConfiguration::schema_defaults()
+                .logs_config
+                .sender_recovery_interval;
+            warn!(
+                config_key = "logs_config.sender_recovery_interval",
+                "Invalid value {value}: it should be more than 0. Using {default}."
+            );
+            u32::try_from(default).unwrap_or(u32::MAX)
+        };
+    }
+
+    fn consume_logs_config_sender_recovery_reset(&mut self, value: bool) {
+        self.config.domains.logs.sender.backoff.recovery_reset = value;
+    }
+
     fn consume_logs_config_use_compression(&mut self, value: bool) {
         self.config.domains.logs.compression.enabled = value;
+    }
+
+    fn consume_logs_config_use_v2_api(&mut self, value: bool) {
+        self.config.domains.logs.sender.use_v2_api = value;
     }
 
     fn consume_logs_config_zstd_compression_level(&mut self, value: i64) {
@@ -1921,6 +2052,14 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
     fn consume_observability_pipelines_worker_metrics_enabled(&mut self, value: bool) {
         self.config.shared.endpoints.opw_intake.enabled = value;
+    }
+
+    fn consume_observability_pipelines_worker_logs_enabled(&mut self, value: bool) {
+        self.config.shared.endpoints.logs.opw_intake.enabled = value;
+    }
+
+    fn consume_observability_pipelines_worker_logs_url(&mut self, value: String) {
+        self.config.shared.endpoints.logs.opw_intake.url = value;
     }
 
     fn consume_observability_pipelines_worker_metrics_url(&mut self, value: String) {
@@ -2484,6 +2623,14 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
     fn consume_vector_metrics_enabled(&mut self, value: bool) {
         self.config.shared.endpoints.vector_intake.enabled = value;
+    }
+
+    fn consume_vector_logs_enabled(&mut self, value: bool) {
+        self.config.shared.endpoints.logs.vector_intake.enabled = value;
+    }
+
+    fn consume_vector_logs_url(&mut self, value: String) {
+        self.config.shared.endpoints.logs.vector_intake.url = value;
     }
 
     fn consume_vector_metrics_url(&mut self, value: String) {
@@ -4267,6 +4414,201 @@ mod tests {
             assert!(errors.is_none());
             assert_eq!(expected, config.shared.endpoints.traces.skip_main_endpoint, "{value}");
         }
+    }
+
+    #[test]
+    fn logs_intake_settings_are_unset_by_default() {
+        let (config, errors) = translate_explicit(json!({}));
+
+        assert!(errors.is_none());
+        assert_eq!(
+            agent_data_plane_config::shared::LogsIntake::default(),
+            config.shared.endpoints.logs
+        );
+        assert_eq!(
+            "https://agent-http-intake.logs.datadoghq.com",
+            config.shared.endpoints.logs_primary_endpoint().unwrap().base_url()
+        );
+    }
+
+    #[test]
+    fn the_logs_intake_reads_every_logs_intake_key_as_written() {
+        let (config, errors) = translate_explicit(json!({
+            "api_key": "global-key",
+            "dd_url": "https://app.example.com",
+            "logs_config": {
+                "logs_dd_url": "logs.example.com:10516",
+                "dd_url": "host.example.com",
+                "api_key": "logs-key",
+                "logs_no_ssl": true,
+                "dev_mode_no_ssl": true,
+            },
+            "observability_pipelines_worker": { "logs": { "enabled": true, "url": "http://opw.example.com:8080" } },
+            "vector": { "logs": { "enabled": true, "url": "http://vector.example.com:8080" } },
+        }));
+
+        assert!(errors.is_none());
+        let endpoints = &config.shared.endpoints;
+        assert_eq!(
+            agent_data_plane_config::shared::LogsIntake {
+                logs_dd_url: "logs.example.com:10516".to_string(),
+                dd_url: "host.example.com".to_string(),
+                api_key: "logs-key".to_string(),
+                logs_no_ssl: true,
+                dev_mode_no_ssl: true,
+                opw_intake: agent_data_plane_config::shared::AltLogsIntake {
+                    enabled: true,
+                    url: "http://opw.example.com:8080".to_string(),
+                },
+                vector_intake: agent_data_plane_config::shared::AltLogsIntake {
+                    enabled: true,
+                    url: "http://vector.example.com:8080".to_string(),
+                },
+            },
+            endpoints.logs
+        );
+        assert_eq!("logs-key", endpoints.logs_api_key());
+        // The global settings keep their own meaning.
+        assert_eq!("global-key", endpoints.api_key);
+        assert_eq!("https://app.example.com", endpoints.primary_endpoint());
+    }
+
+    #[test]
+    fn conflicting_global_and_logs_endpoints_resolve_to_the_logs_settings() {
+        // (name, configuration, expected logs intake URL, expected logs API key)
+        let cases = [
+            (
+                "the global dd_url and api_key don't apply to logs",
+                json!({ "dd_url": "https://app.example.com", "api_key": "global-key" }),
+                "https://agent-http-intake.logs.datadoghq.com",
+                "global-key",
+            ),
+            (
+                "the site applies to logs",
+                json!({ "site": "datadoghq.eu", "api_key": "global-key" }),
+                "https://agent-http-intake.logs.datadoghq.eu",
+                "global-key",
+            ),
+            (
+                "logs_config wins over the global settings",
+                json!({
+                    "dd_url": "https://app.example.com",
+                    "api_key": "global-key",
+                    "logs_config": { "logs_dd_url": "https://logs.example.com/p", "api_key": "logs-key" },
+                }),
+                "https://logs.example.com/p",
+                "logs-key",
+            ),
+            (
+                "an empty logs API key falls back to the global key",
+                json!({ "api_key": "global-key", "logs_config": { "api_key": "" } }),
+                "https://agent-http-intake.logs.datadoghq.com",
+                "global-key",
+            ),
+        ];
+
+        for (name, sources, url, api_key) in cases {
+            let (config, errors) = translate_explicit(sources);
+
+            assert!(errors.is_none(), "{name}");
+            let endpoints = &config.shared.endpoints;
+            assert_eq!(url, endpoints.logs_primary_endpoint().unwrap().base_url(), "{name}");
+            assert_eq!(api_key, endpoints.logs_api_key(), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_logs_sender_reads_every_sender_key() {
+        let (config, errors) = translate_explicit(json!({
+            "logs_config": {
+                "batch_max_concurrent_send": 4,
+                "use_v2_api": false,
+                "http_timeout": 7,
+                "http_protocol": "http1",
+                "connection_reset_interval": 300,
+                "sender_backoff_base": 0.5,
+                "sender_backoff_factor": 3.0,
+                "sender_backoff_max": 60.0,
+                "sender_recovery_interval": 3,
+                "sender_recovery_reset": true,
+            },
+        }));
+
+        assert!(errors.is_none());
+        assert_eq!(
+            agent_data_plane_config::domains::logs::Sender {
+                max_concurrent_sends: 4,
+                use_v2_api: false,
+                http_timeout: Duration::from_secs(7),
+                http_protocol: agent_data_plane_config::shared::ForwarderHttpProtocol::Http1,
+                connection_reset_interval: Duration::from_secs(300),
+                backoff: agent_data_plane_config::domains::logs::SenderBackoff {
+                    base: Duration::from_millis(500),
+                    factor: 3.0,
+                    max: Duration::from_secs(60),
+                    recovery_interval: 3,
+                    recovery_reset: true,
+                },
+            },
+            config.domains.logs.sender
+        );
+    }
+
+    /// The Agent's logs sender settings, with the values that the Agent uses when nothing sets them.
+    fn agent_default_logs_sender() -> agent_data_plane_config::domains::logs::Sender {
+        agent_data_plane_config::domains::logs::Sender {
+            max_concurrent_sends: 10,
+            use_v2_api: true,
+            http_timeout: Duration::from_secs(10),
+            http_protocol: agent_data_plane_config::shared::ForwarderHttpProtocol::Auto,
+            connection_reset_interval: Duration::ZERO,
+            backoff: agent_data_plane_config::domains::logs::SenderBackoff {
+                base: Duration::from_secs(1),
+                factor: 2.0,
+                max: Duration::from_secs(120),
+                recovery_interval: 2,
+                recovery_reset: false,
+            },
+        }
+    }
+
+    #[test]
+    fn the_logs_sender_uses_the_agent_defaults() {
+        let (config, errors) = translate_explicit(json!({}));
+
+        assert!(errors.is_none());
+        assert_eq!(agent_default_logs_sender(), config.domains.logs.sender);
+    }
+
+    #[test]
+    fn invalid_logs_sender_values_fall_back_as_in_the_agent() {
+        // Each invalid value reads as the Agent's default, except where the Agent gives a negative value a meaning of
+        // its own: a negative concurrency reads as 0, which means the default, and a negative duration means none.
+        let (config, errors) = translate_explicit(json!({
+            "logs_config": {
+                "batch_max_concurrent_send": -3,
+                "http_timeout": -5,
+                "http_protocol": "http2",
+                "connection_reset_interval": -10,
+                "sender_backoff_base": 0.0,
+                "sender_backoff_factor": 1.5,
+                "sender_backoff_max": -2.0,
+                "sender_recovery_interval": 0,
+            },
+        }));
+
+        assert!(errors.is_none());
+        assert_eq!(
+            agent_data_plane_config::domains::logs::Sender {
+                http_timeout: Duration::ZERO,
+                ..agent_default_logs_sender()
+            },
+            config.domains.logs.sender
+        );
+
+        // The Agent holds 0 for its default concurrency.
+        let (config, _) = translate_explicit(json!({ "logs_config": { "batch_max_concurrent_send": 0 } }));
+        assert_eq!(10, config.domains.logs.sender.max_concurrent_sends);
     }
 
     #[test]
