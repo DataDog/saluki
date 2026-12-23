@@ -1,7 +1,11 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
 use datadog_agent_commons::ipc::{client::RemoteAgentClient, config::RemoteAgentClientConfiguration};
-use datadog_protos::agent::{EntityId as RemoteEntityId, EventType, TagCardinality as RemoteTagCardinality};
-use futures::{StreamExt as _, TryStreamExt as _};
+use datadog_protos::agent::{
+    EntityId as RemoteEntityId, EventType, StreamTagsResponse, TagCardinality as RemoteTagCardinality,
+};
+use futures::{Stream, StreamExt as _, TryStreamExt as _};
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
     data_model::{
@@ -18,7 +22,11 @@ use stringtheory::{
     interning::{GenericMapInterner, Interner as _},
     MetaString,
 };
-use tokio::{select, sync::mpsc};
+use tokio::{
+    select,
+    sync::mpsc,
+    time::{sleep_until, Instant},
+};
 use tracing::{debug, trace, warn};
 
 /// Entity ID prefixes that we subscribe to and convert into an [`EntityId`].
@@ -85,6 +93,12 @@ const HANDLED_INTERNAL_ENTITY_IDS: &[&str] = &["global-entity-id"];
 ///   entities only to enrich telemetry such as metrics, so we must not consume it.
 const IGNORED_INTERNAL_ENTITY_IDS: &[&str] = &["infra-tags-entity-id"];
 
+/// How long the tagger stream must be quiet after a message before the initial tags count as complete.
+const INITIAL_TAGS_QUIET_PERIOD: Duration = Duration::from_millis(100);
+
+/// The longest time that the collector waits for the initial tags before it reports that it is ready.
+const INITIAL_TAGS_TIMEOUT: Duration = Duration::from_secs(5);
+
 #[static_metrics(prefix = remote_tagger_metadata_collector)]
 #[derive(Clone)]
 struct Telemetry {
@@ -95,12 +109,55 @@ struct Telemetry {
     events_deleted_total: Counter,
 }
 
+/// Decides when the collector has the tags that the Agent already knew when the stream started.
+///
+/// The Agent sends the entities that it knows as soon as the stream starts. It can split them over several messages, it
+/// doesn't mark the last one, and it sends nothing when it knows no entity. So the initial tags count as complete when
+/// the stream is quiet for [`INITIAL_TAGS_QUIET_PERIOD`] after a message, or after [`INITIAL_TAGS_TIMEOUT`].
+///
+/// The timeout starts with the first stream. A stream that fails and restarts doesn't extend it, so an Agent that keeps
+/// failing can't block startup.
+#[derive(Default)]
+struct InitialTags {
+    complete: bool,
+    deadline: Option<Instant>,
+    quiet_at: Option<Instant>,
+}
+
+impl InitialTags {
+    fn stream_started(&mut self) {
+        self.deadline
+            .get_or_insert_with(|| Instant::now() + INITIAL_TAGS_TIMEOUT);
+        self.quiet_at = None;
+    }
+
+    fn message_processed(&mut self) {
+        if !self.complete {
+            self.quiet_at = Some(Instant::now() + INITIAL_TAGS_QUIET_PERIOD);
+        }
+    }
+
+    /// Waits until the initial tags count as complete. Never resolves if they already do.
+    async fn wait_until_complete(&self) {
+        match self.quiet_at.into_iter().chain(self.deadline).min() {
+            Some(complete_at) if !self.complete => sleep_until(complete_at).await,
+            _ => std::future::pending().await,
+        }
+    }
+}
+
 /// A workload provider that uses the remote tagger API from a Datadog Agent to provide workload information.
 pub struct RemoteAgentTaggerMetadataCollector {
     client: RemoteAgentClient,
+    processor: TaggerStreamProcessor,
+}
+
+/// Converts the messages of the tagger stream into metadata operations.
+struct TaggerStreamProcessor {
     interner: GenericMapInterner,
     health: Health,
     telemetry: Telemetry,
+    initial_tags: InitialTags,
 }
 
 impl RemoteAgentTaggerMetadataCollector {
@@ -117,10 +174,19 @@ impl RemoteAgentTaggerMetadataCollector {
 
         Ok(Self {
             client,
+            processor: TaggerStreamProcessor::new(health, interner),
+        })
+    }
+}
+
+impl TaggerStreamProcessor {
+    fn new(health: Health, interner: GenericMapInterner) -> Self {
+        Self {
             interner,
             health,
             telemetry: Telemetry::new(),
-        })
+            initial_tags: InitialTags::default(),
+        }
     }
 
     fn try_intern(&self, value: &str) -> Option<MetaString> {
@@ -164,30 +230,35 @@ impl RemoteAgentTaggerMetadataCollector {
             }
         }
     }
-}
 
-#[async_trait]
-impl MetadataCollector for RemoteAgentTaggerMetadataCollector {
-    fn name(&self) -> &'static str {
-        "remote_agent_tags"
-    }
-
-    async fn watch(&mut self, operations_tx: &mut mpsc::Sender<MetadataOperation>) -> Result<(), GenericError> {
-        self.health.mark_ready();
-
-        let prefixes = HANDLED_ENTITY_ID_PREFIXES
-            .iter()
-            .map(|prefix| prefix.to_string())
-            .collect();
-        let mut entity_stream = self
-            .client
-            .get_tagger_stream(RemoteTagCardinality::High, Some(prefixes))
-            .map_err(StatusError::from);
-        debug!("Established tagger entity stream.");
+    /// Processes `entity_stream` until it ends or fails.
+    ///
+    /// The collector becomes ready when it has the initial tags. See [`InitialTags`].
+    async fn run<S>(
+        &mut self, mut entity_stream: S, operations_tx: &mut mpsc::Sender<MetadataOperation>,
+    ) -> Result<(), GenericError>
+    where
+        S: Stream<Item = Result<StreamTagsResponse, StatusError>> + Unpin,
+    {
+        if self.initial_tags.complete {
+            self.health.mark_ready();
+        } else {
+            self.initial_tags.stream_started();
+        }
 
         loop {
             select! {
                 _ = self.health.live() => {},
+                _ = self.initial_tags.wait_until_complete() => {
+                    if self.initial_tags.quiet_at.is_none() {
+                        warn!(
+                            timeout = ?INITIAL_TAGS_TIMEOUT,
+                            "Received no tags from the Datadog Agent in time. Origin tags can be missing at first."
+                        );
+                    }
+                    self.initial_tags.complete = true;
+                    self.health.mark_ready();
+                },
                 maybe_response = entity_stream.next() => match maybe_response {
                     Some(Ok(response)) => {
                         trace!("Received tagger stream event.");
@@ -258,6 +329,7 @@ impl MetadataCollector for RemoteAgentTaggerMetadataCollector {
                             }
                         }
 
+                        self.initial_tags.message_processed();
                         trace!("Processed tagger stream event.");
                     },
                     Some(Err(e)) => {
@@ -272,6 +344,27 @@ impl MetadataCollector for RemoteAgentTaggerMetadataCollector {
         self.health.mark_not_ready();
 
         Ok(())
+    }
+}
+
+#[async_trait]
+impl MetadataCollector for RemoteAgentTaggerMetadataCollector {
+    fn name(&self) -> &'static str {
+        "remote_agent_tags"
+    }
+
+    async fn watch(&mut self, operations_tx: &mut mpsc::Sender<MetadataOperation>) -> Result<(), GenericError> {
+        let prefixes = HANDLED_ENTITY_ID_PREFIXES
+            .iter()
+            .map(|prefix| prefix.to_string())
+            .collect();
+        let entity_stream = self
+            .client
+            .get_tagger_stream(RemoteTagCardinality::High, Some(prefixes))
+            .map_err(StatusError::from);
+        debug!("Established tagger entity stream.");
+
+        self.processor.run(entity_stream, operations_tx).await
     }
 }
 
@@ -322,7 +415,123 @@ fn remote_entity_id_to_entity_id(remote_entity_id: RemoteEntityId) -> Option<Ent
 
 #[cfg(test)]
 mod tests {
+    use std::num::NonZeroUsize;
+
+    use datadog_protos::agent::{Entity, StreamTagsEvent};
+    use futures::stream::{self, BoxStream};
+    use saluki_core::{health::HealthRegistry, support::SubsystemIdentifier};
+    use tokio::time::{sleep, timeout};
+    use tonic::Status;
+
     use super::*;
+
+    type TagsResult = Result<StreamTagsResponse, StatusError>;
+
+    struct ReadinessTest {
+        registry: HealthRegistry,
+        processor: TaggerStreamProcessor,
+        operations_tx: mpsc::Sender<MetadataOperation>,
+        operations_rx: mpsc::Receiver<MetadataOperation>,
+    }
+
+    impl ReadinessTest {
+        fn new() -> Self {
+            let registry = HealthRegistry::new();
+            let health = registry
+                .register_component(&SubsystemIdentifier::from_segments(["tagger"]))
+                .expect("component should not be registered yet");
+            let interner = GenericMapInterner::new(NonZeroUsize::new(4096).unwrap());
+            let (operations_tx, operations_rx) = mpsc::channel(1024);
+            Self {
+                registry,
+                processor: TaggerStreamProcessor::new(health, interner),
+                operations_tx,
+                operations_rx,
+            }
+        }
+
+        /// Runs the processor on `stream` until it ends or `duration` passes. Returns whether the collector is ready.
+        async fn ready_after(&mut self, duration: Duration, mut stream: BoxStream<'static, TagsResult>) -> bool {
+            let _ = timeout(duration, self.processor.run(&mut stream, &mut self.operations_tx)).await;
+            timeout(Duration::ZERO, self.registry.all_ready()).await.is_ok()
+        }
+    }
+
+    /// Returns a stream that sends the tags of one container after each delay, and then stays open.
+    fn tags_after_each(delays: Vec<Duration>) -> BoxStream<'static, TagsResult> {
+        stream::iter(delays)
+            .then(|delay| async move {
+                sleep(delay).await;
+                let entity = Entity {
+                    id: Some(RemoteEntityId {
+                        prefix: "container_id".to_owned(),
+                        uid: "container".to_owned(),
+                    }),
+                    low_cardinality_tags: vec!["a:b".to_owned()],
+                    ..Default::default()
+                };
+                let event = StreamTagsEvent {
+                    r#type: EventType::Added.into(),
+                    entity: Some(entity),
+                };
+                Ok(StreamTagsResponse { events: vec![event] })
+            })
+            .chain(stream::pending())
+            .boxed()
+    }
+
+    fn failed_stream() -> BoxStream<'static, TagsResult> {
+        stream::iter([Err(StatusError::from(Status::unavailable("no Agent")))]).boxed()
+    }
+
+    const fn ms(millis: u64) -> Duration {
+        Duration::from_millis(millis)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn becomes_ready_when_the_initial_tags_are_complete() {
+        // The Agent splits its entities over two messages. The collector must not be ready between them.
+        for (duration, expected_ready, expected_operations) in [(500, false, 0), (1050, false, 1), (1300, true, 2)] {
+            let mut test = ReadinessTest::new();
+            let ready = test
+                .ready_after(ms(duration), tags_after_each(vec![ms(1000), ms(80)]))
+                .await;
+            assert_eq!(ready, expected_ready, "after {duration} ms");
+            assert_eq!(test.operations_rx.len(), expected_operations, "after {duration} ms");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn becomes_ready_after_the_timeout_without_complete_initial_tags() {
+        let never_quiet = || tags_after_each(vec![ms(50); 200]);
+        for (name, stream) in [
+            ("no message", (|| tags_after_each(vec![])) as fn() -> _),
+            ("never quiet", never_quiet as fn() -> _),
+        ] {
+            assert!(!ReadinessTest::new().ready_after(ms(4900), stream()).await, "{name}");
+            assert!(ReadinessTest::new().ready_after(ms(5100), stream()).await, "{name}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn failed_streams_do_not_extend_the_timeout() {
+        let mut test = ReadinessTest::new();
+        for _ in 0..2 {
+            assert!(!test.ready_after(ms(100), failed_stream()).await);
+            sleep(ms(2000)).await;
+        }
+        assert!(!test.ready_after(ms(900), tags_after_each(vec![])).await);
+        assert!(test.ready_after(ms(200), tags_after_each(vec![])).await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn is_ready_at_once_when_a_later_stream_starts() {
+        let mut test = ReadinessTest::new();
+        assert!(test.ready_after(ms(200), tags_after_each(vec![ms(0)])).await);
+        // A stream that ends makes the collector not ready until the next one starts.
+        assert!(!test.ready_after(ms(200), stream::empty().boxed()).await);
+        assert!(test.ready_after(ms(1), tags_after_each(vec![])).await);
+    }
 
     #[test]
     fn converts_all_otlp_metric_entity_prefixes_from_the_remote_tagger() {

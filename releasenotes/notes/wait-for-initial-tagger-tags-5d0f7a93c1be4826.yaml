@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Fix missing origin tags, such as container and pod tags, on data that ADP receives just after it starts. ADP now
+    waits for the first tags from the Datadog Agent before it accepts data. If the Agent sends no tags, ADP waits for
+    at most 5 seconds.

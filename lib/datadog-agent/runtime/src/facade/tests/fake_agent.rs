@@ -1,6 +1,7 @@
 //! A fake Datadog Agent that serves just enough of the IPC API for a remote agent to start in connected mode.
 //!
-//! It accepts registrations, sends an empty configuration snapshot on each configuration stream, and holds the tagger,
+//! It accepts registrations, sends an empty configuration snapshot on each configuration stream and an
+//! empty message on each tagger stream, and holds the tagger,
 //! workloadmeta, and autodiscovery streams open. Every other method is unimplemented.
 
 use std::{
@@ -16,7 +17,7 @@ use datadog_agent_commons::ipc::{
 use datadog_protos::agent::{
     config_event,
     v1::{RegisterRemoteAgentRequest, RegisterRemoteAgentResponse},
-    ConfigEvent, ConfigSnapshot, HostnameReply,
+    ConfigEvent, ConfigSnapshot, HostnameReply, StreamTagsResponse,
 };
 use futures::{stream, StreamExt as _};
 use hyper::{body::Incoming, server::conn::http2, service::service_fn, Request, Response};
@@ -131,8 +132,11 @@ async fn handle(request: Request<Incoming>, registrations: Registrations) -> Res
             };
             stream_then_hold(request, vec![snapshot]).await
         }
-        "/datadog.api.v1.AgentSecure/TaggerStreamEntities"
-        | "/datadog.api.v1.AgentSecure/WorkloadmetaStreamEntities"
+        // The tagger collector isn't ready until it gets a message.
+        "/datadog.api.v1.AgentSecure/TaggerStreamEntities" => {
+            stream_then_hold(request, vec![StreamTagsResponse::default()]).await
+        }
+        "/datadog.api.v1.AgentSecure/WorkloadmetaStreamEntities"
         | "/datadog.api.v1.AgentSecure/AutodiscoveryStreamConfig" => stream_then_hold::<()>(request, Vec::new()).await,
         _ => Status::unimplemented("not served by the fake Datadog Agent").into_http(),
     }
