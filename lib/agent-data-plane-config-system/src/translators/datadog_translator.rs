@@ -1987,8 +1987,8 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     }
 
     fn consume_otlp_config_metrics_tag_cardinality(&mut self, value: String) {
-        // The Agent's OTLP ingest never rejects this key: it doesn't read the value, and always adds `low` tags. Use
-        // `low` for a value ADP can't read, rather than fail the whole configuration.
+        // The Agent's OTLP ingest never rejects this key: it uses `low` for a value it can't parse. Do the same, rather
+        // than fail the whole configuration.
         self.config.domains.otlp.metrics.tag_cardinality = value.parse().unwrap_or_else(|error| {
             warn!(
                 config_key = "otlp_config.metrics.tag_cardinality",
@@ -3624,8 +3624,8 @@ mod tests {
         }
     }
 
-    /// The Agent warns and uses `low` for a `dogstatsd_tag_cardinality` it can't parse, and never rejects an
-    /// `otlp_config.metrics.tag_cardinality`. Neither fails the configuration in ADP.
+    /// The Agent uses `low` for a `dogstatsd_tag_cardinality` or an `otlp_config.metrics.tag_cardinality` it can't
+    /// parse. Neither fails the configuration in ADP.
     #[test]
     fn invalid_tag_cardinality_warns_and_reads_as_low() {
         for key in ["dogstatsd_tag_cardinality", "otlp_config.metrics.tag_cardinality"] {

@@ -7,10 +7,9 @@ description: >-
   the second names nothing. The request holds no tag that the case expects. Each intake gets the exact tags of the first
   gauge, with the container ID of the sender, and the two points come from the expected sender. With
   `otlp_config.metrics.infra_attributes.as_tags` at its default `false`, neither side has the tag `custom_label`. The
-  case `otlp-metrics-container-tags-as-tags` turns the setting on. ADP has the container name, a tag of high
-  cardinality. The Agent has only the tags of low cardinality, because its OTLP pipeline does not read the setting.
-  Neither side adds a tag of the container to the second gauge. The case runs ADP at `high` only. It pins this output,
-  and it does not show that the setting causes the container name. The unit test
+  case `otlp-metrics-container-tags-as-tags` turns the setting on. Each side has the container name, a tag of high
+  cardinality. Neither side adds a tag of the container to the second gauge. The case runs each side at `high` only. It
+  pins this output, and it does not show that the setting causes the container name. For ADP, the unit test
   `tag_cardinality_selects_the_enrichment_tags` in `lib/saluki-components/src/sources/otlp/metrics/translator/mod.rs`
   covers the mapping from the setting to the tags.
 timeout: 5m
@@ -144,12 +143,9 @@ procedure:
   # Neither side has the custom tag `custom_label`: each keeps it as a resource attribute only, and the translator drops
   # it.
   #
-  # ADP adds the container name, a tag of high cardinality, with the setting at `high`. The Agent builds the tag
-  # processor of its OTLP pipeline with the default cardinality, which is low (`createDefaultConfig` in
-  # `comp/otelcol/otlp/components/processor/infraattributesprocessor/factory.go`), and its pipeline configuration does
-  # not set it. We suspect that this is a regression of DataDog/datadog-agent#40203. Before that change, the
-  # serializer exporter of the Agent read `otlp_config.metrics.tag_cardinality` for these tags. If a later Agent reads
-  # the setting again, the exact set of the Agent fails here because the container name arrives.
+  # Each side adds the container name, a tag of high cardinality, with the setting at `high`. The Agent passes the
+  # setting to the tag processor of its OTLP metrics pipeline (`readMetricsTagCardinality` in
+  # `comp/otelcol/otlp/config.go`).
   - parallel:
       - step: intake_has_metric
         on: intake-adp
@@ -179,6 +175,7 @@ procedure:
         tags_match: exact
         tags:
           - "container_id:{{ agent.container_id }}"
+          - "container_name:adp-liveness-fake"
           - "docker_image:example/adp-liveness:1.0"
           - "env:liveness-fake"
           - "host:integration-test-otlp-metrics-container-tags-agent"
