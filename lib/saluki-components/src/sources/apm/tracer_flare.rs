@@ -146,7 +146,7 @@ impl TracerFlareProxy {
             &mut parts.headers,
             peer_ip.as_deref(),
             forwarded_host.as_ref(),
-            &self.api_key.load(),
+            self.api_key.load_header_value(),
         );
 
         self.client
@@ -171,7 +171,7 @@ fn request_host(uri: &Uri, headers: &HeaderMap) -> Option<HeaderValue> {
 ///
 /// Headers set by an earlier proxy are replaced rather than added to, so the client can't pass itself off as another.
 fn set_upstream_headers(
-    headers: &mut HeaderMap, peer_ip: Option<&str>, forwarded_host: Option<&HeaderValue>, api_key: &str,
+    headers: &mut HeaderMap, peer_ip: Option<&str>, forwarded_host: Option<&HeaderValue>, api_key: HeaderValue,
 ) {
     strip_hop_by_hop_headers(headers);
     // The client sets `Host` from the upstream URI.
@@ -188,17 +188,7 @@ fn set_upstream_headers(
     }
     // The relay only serves plain HTTP.
     headers.insert(X_FORWARDED_PROTO_HEADER, HeaderValue::from_static("http"));
-
-    match HeaderValue::from_str(api_key) {
-        Ok(mut value) => {
-            value.set_sensitive(true);
-            headers.insert(DD_API_KEY_HEADER, value);
-        }
-        // `ApiKeyCell` only holds valid header values.
-        Err(_) => {
-            headers.remove(DD_API_KEY_HEADER);
-        }
-    }
+    headers.insert(DD_API_KEY_HEADER, api_key);
 }
 
 /// Returns the version label of the flare host, such as `7-50-0-flare`.

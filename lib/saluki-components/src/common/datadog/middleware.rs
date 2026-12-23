@@ -66,14 +66,12 @@ pub fn for_resolved_endpoint<B>(endpoint: ResolvedEndpoint) -> impl Fn(Request<B
             .path_and_query(path_and_query)
             .build()
             .expect("should not fail to construct new URI");
-        let api_key = endpoint.api_key();
-        let api_key_value = HeaderValue::from_str(&api_key).expect("should not fail to construct API key header value");
         *request.uri_mut() = new_uri;
 
         // Add the API key as a header.
         request
             .headers_mut()
-            .insert(DD_API_KEY_HEADER.clone(), api_key_value.clone());
+            .insert(DD_API_KEY_HEADER.clone(), endpoint.api_key_cell().load_header_value());
 
         request
     }
@@ -186,6 +184,25 @@ mod tests {
             request.headers().get("dd-api-key"),
             Some(&http::HeaderValue::from_static("secret-api-key"))
         );
+    }
+
+    #[test]
+    fn for_resolved_endpoint_sends_a_refreshed_api_key() {
+        let endpoint = ResolvedEndpoint::from_raw_endpoint("http://proxy.example.com", "first-key")
+            .expect("endpoint should resolve");
+        let api_key = endpoint.api_key_cell().clone();
+        let middleware = for_resolved_endpoint(endpoint);
+        let sent_api_key = || {
+            let request = Request::builder()
+                .uri("/api/v2/series")
+                .body(())
+                .expect("request should build");
+            middleware(request).headers()["dd-api-key"].clone()
+        };
+
+        assert_eq!(sent_api_key(), "first-key");
+        api_key.refresh("test", "rotated-key");
+        assert_eq!(sent_api_key(), "rotated-key");
     }
 
     #[test]

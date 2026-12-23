@@ -37,7 +37,8 @@ use super::endpoints::RoutableEndpoint;
 /// refresher all read and write the same key.
 #[derive(Clone, Debug)]
 pub(crate) struct ApiKeyCell {
-    current: Arc<ArcSwap<MetaString>>,
+    /// Marked as sensitive, so `Debug` output does not contain the key.
+    current: Arc<ArcSwap<HeaderValue>>,
 }
 
 impl ApiKeyCell {
@@ -47,17 +48,29 @@ impl ApiKeyCell {
     ///
     /// Returns an error if the key cannot be used as an HTTP header value.
     pub(crate) fn new(api_key: &str) -> Result<Self, InvalidHeaderValue> {
-        let api_key = api_key.trim();
-        HeaderValue::try_from(api_key)?;
-
         Ok(Self {
-            current: Arc::new(ArcSwap::from_pointee(shared(api_key))),
+            current: Arc::new(ArcSwap::from_pointee(sensitive_header_value(api_key.trim())?)),
         })
     }
 
-    /// Returns the current API key.
+    /// Returns the current API key as a string.
+    ///
+    /// This copies the key. To send the key in a request, use [`load_header_value`][Self::load_header_value].
     pub(crate) fn load(&self) -> MetaString {
-        MetaString::clone(&self.current.load())
+        let current = self.current.load();
+        MetaString::from(
+            current
+                .to_str()
+                .expect("a header value made from a string is a valid string"),
+        )
+    }
+
+    /// Returns the current API key as an HTTP header value.
+    ///
+    /// The value shares the storage of the cell, so this does not copy or check the key. The value is
+    /// marked as sensitive.
+    pub(crate) fn load_header_value(&self) -> HeaderValue {
+        HeaderValue::clone(&self.current.load())
     }
 
     /// Replaces the current API key with `api_key`, unless it is blank or not a valid header value.
@@ -84,24 +97,29 @@ impl ApiKeyCell {
             return StoreOutcome::InvalidKey;
         }
 
-        if let Err(error) = HeaderValue::try_from(api_key) {
-            error!(endpoint, reason = %error, "Ignoring an invalid API key update.");
-            return StoreOutcome::InvalidKey;
-        }
+        let api_key = match sensitive_header_value(api_key) {
+            Ok(api_key) => api_key,
+            Err(error) => {
+                error!(endpoint, reason = %error, "Ignoring an invalid API key update.");
+                return StoreOutcome::InvalidKey;
+            }
+        };
 
-        if **self.current.load() == *api_key {
+        if **self.current.load() == api_key {
             return StoreOutcome::Unchanged;
         }
 
-        self.current.store(Arc::new(shared(api_key)));
+        self.current.store(Arc::new(api_key));
         debug!(endpoint, "Refreshed endpoint API key.");
         StoreOutcome::Replaced
     }
 }
 
-/// Creates a shared `MetaString`, allocating once so subsequent clones do not allocate.
-fn shared(api_key: &str) -> MetaString {
-    MetaString::from(Arc::<str>::from(api_key))
+/// Returns `api_key` as a header value that is marked as sensitive.
+fn sensitive_header_value(api_key: &str) -> Result<HeaderValue, InvalidHeaderValue> {
+    let mut value = HeaderValue::from_str(api_key)?;
+    value.set_sensitive(true);
+    Ok(value)
 }
 
 /// What a store did to the cell.
@@ -473,6 +491,39 @@ mod tests {
     #[test]
     fn a_cell_rejects_an_initial_key_that_cannot_be_an_http_header() {
         assert!(ApiKeyCell::new("key\nvalue").is_err());
+    }
+
+    #[test]
+    fn a_header_value_follows_a_refresh() {
+        let cell = ApiKeyCell::new("  key-1  ").expect("the key should be valid");
+        let before = cell.load_header_value();
+        assert_eq!("key-1", before);
+
+        cell.refresh("endpoint", "  key-2  ");
+        assert_eq!("key-2", cell.load_header_value());
+        assert_eq!("key-1", before, "a request that is already built keeps its key");
+
+        cell.refresh("endpoint", "key\nvalue");
+        assert_eq!("key-2", cell.load_header_value());
+    }
+
+    #[test]
+    fn loading_a_header_value_does_not_copy_the_key() {
+        let cell = ApiKeyCell::new("key-1").expect("the key should be valid");
+        assert_eq!(
+            cell.load_header_value().as_bytes().as_ptr(),
+            cell.load_header_value().as_bytes().as_ptr()
+        );
+    }
+
+    #[test]
+    fn debug_output_does_not_contain_the_key() {
+        let cell = ApiKeyCell::new("key-1").expect("the key should be valid");
+        cell.refresh("endpoint", "key-2");
+
+        for output in [format!("{cell:?}"), format!("{:?}", cell.load_header_value())] {
+            assert!(!output.contains("key-"), "{output}");
+        }
     }
 
     #[test]

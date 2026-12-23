@@ -114,7 +114,7 @@ async fn fetch_marker(
         .parse()
         .with_error_context(|| format!("The validate endpoint `{endpoint}` is not a valid URL."))?;
     let request = Request::get(uri)
-        .header(DD_API_KEY_HEADER, api_key.load().as_ref())
+        .header(DD_API_KEY_HEADER, api_key.load_header_value())
         .body(Empty::<Bytes>::new())
         .error_context("Failed to build the validate request.")?;
 

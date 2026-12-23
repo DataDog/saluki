@@ -565,7 +565,7 @@ impl ResolvedEndpoint {
         self.api_key.load()
     }
 
-    /// Returns the cell holding this endpoint's API key, for a refresher to write.
+    /// Returns the cell that holds this endpoint's API key.
     pub(crate) const fn api_key_cell(&self) -> &ApiKeyCell {
         &self.api_key
     }
