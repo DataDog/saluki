@@ -1,0 +1,101 @@
+description: >-
+  ADP and the Agent each run as a sidecar on EKS Fargate with the Cluster Agent, and add the cluster ID of the
+  Agent's global tags to DogStatsD metrics that have no origin. Their intakes must hold the same metrics.
+timeout: 8m
+subject_os: [linux]
+participants:
+  adp:
+    type: agent-adp
+    subject: true
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+      DD_DATA_PLANE_DOGSTATSD_ENABLED: "true"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_REMOTE_AGENT_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_CLUSTER_AGENT_ENABLED: "true"
+      # The Agent reads the cluster ID from here before it asks the Cluster Agent, so the case needs no Cluster Agent.
+      DD_ORCHESTRATOR_CLUSTER_ID: 94e43011-177b-11ea-a4fe-42010a8401d2
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-adp.api}
+  agent:
+    type: agent
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+      DD_CLUSTER_AGENT_ENABLED: "true"
+      # The Agent reads the cluster ID from here before it asks the Cluster Agent, so the case needs no Cluster Agent.
+      DD_ORCHESTRATOR_CLUSTER_ID: 94e43011-177b-11ea-a4fe-42010a8401d2
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-agent.api}
+  intake-adp: {type: datadog-intake}
+  intake-agent: {type: datadog-intake}
+procedure:
+  # Each side tags a metric with what its tagger holds when the metric arrives. So both sides must hold the cluster ID
+  # before the first metric. The global entity has a different name on each side.
+  - parallel:
+      - {step: port_listening, on: adp, endpoint: dogstatsd_uds, timeout: 2m}
+      - {step: port_listening, on: agent, endpoint: dogstatsd_uds, timeout: 2m}
+      - step: workload_has
+        on: adp
+        entities:
+          - id: system://global
+            tags:
+              - orch_cluster_id:94e43011-177b-11ea-a4fe-42010a8401d2
+        timeout: 3m
+      - step: workload_has
+        on: agent
+        entities:
+          - id: internal://global-entity-id
+            tags:
+              - orch_cluster_id:94e43011-177b-11ea-a4fe-42010a8401d2
+        timeout: 3m
+  # The first gauge has no tags of its own, so it holds only the tags of the deployment. The second gauge has its own
+  # tag. No gauge asks for the cardinality `none`: the Agent also has the cluster ID in its static tags, which it adds at
+  # every cardinality, and ADP does not.
+  - step: send
+    on: adp
+    endpoint: dogstatsd_uds
+    payload: "dsdeks.plain:1|g\ndsdeks.tagged:1|g|#dsdeks_probe:sample"
+    timeout: 30s
+  - step: send
+    on: agent
+    endpoint: dogstatsd_uds
+    payload: "dsdeks.plain:1|g\ndsdeks.tagged:1|g|#dsdeks_probe:sample"
+    timeout: 30s
+  # Each intake holds the flush that follows its side's last aggregation bucket.
+  - parallel:
+      - {step: intake_settled, on: intake-adp, telemetry: dogstatsd, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: dogstatsd, sender: agent, timeout: 2m}
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    # Two sides that both add no global tags agree, so the exact tags show that each side adds them.
+    metrics:
+      min_series: 2
+      series:
+        - name: dsdeks.plain
+          metric_type: gauge
+          value: 1
+          tags_match: exact
+          tags:
+            - dsdeks_team:eks
+            - eks_fargate_node:dsdeks-fargate-ip-10-231-84-17
+            - kube_cluster_name:dsdeks-prod
+            - kube_distribution:eks
+            - orch_cluster_id:94e43011-177b-11ea-a4fe-42010a8401d2
+        - name: dsdeks.tagged
+          metric_type: gauge
+          value: 1
+          tags_match: exact
+          tags:
+            - dsdeks_probe:sample
+            - dsdeks_team:eks
+            - eks_fargate_node:dsdeks-fargate-ip-10-231-84-17
+            - kube_cluster_name:dsdeks-prod
+            - kube_distribution:eks
+            - orch_cluster_id:94e43011-177b-11ea-a4fe-42010a8401d2
