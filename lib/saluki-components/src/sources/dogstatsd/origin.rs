@@ -76,6 +76,13 @@ pub struct OriginEnrichmentConfiguration {
     /// When enabled, the `c:` (Local Data), `e:` (External Data), and `card:` (Cardinality) protocol fields are
     /// parsed and used for origin enrichment.
     pub origin_detection_client: bool,
+
+    /// Whether or not to add the tags of the global entity to all data.
+    ///
+    /// When set to `true`, unified origin detection and the cardinality `none` don't stop these tags. Set it on EKS
+    /// Fargate only. There, the global entity holds the static tags of the Datadog Agent, which it always adds. On
+    /// other platforms, it can also hold tags that the Datadog Agent doesn't always add, such as ECS task tags.
+    pub always_add_global_tags: bool,
 }
 
 #[cfg(test)]
@@ -90,6 +97,7 @@ impl OriginEnrichmentConfiguration {
             origin_detection_unified: false,
             origin_detection_optout: true,
             origin_detection_client: false,
+            always_add_global_tags: false,
         }
     }
 }
@@ -246,12 +254,21 @@ impl DogStatsDOriginTagResolver {
     ///
     /// With unified origin detection, the Datadog Agent adds none when it knows the entity of the origin, even if that
     /// entity has no tags at the cardinality. This method adds them in that case.
+    ///
+    /// When `always_add_global_tags` is set, this method always adds them, with low cardinality in place of `None`.
     fn add_global_tags(&self, origin_tags: &mut SharedTagSet, tag_cardinality: OriginTagCardinality) {
-        if tag_cardinality == OriginTagCardinality::None
+        let tag_cardinality = if self.config.always_add_global_tags {
+            match tag_cardinality {
+                OriginTagCardinality::None => OriginTagCardinality::Low,
+                cardinality => cardinality,
+            }
+        } else if tag_cardinality == OriginTagCardinality::None
             || (self.config.origin_detection_unified && !origin_tags.is_empty())
         {
             return;
-        }
+        } else {
+            tag_cardinality
+        };
 
         if let Some(global_tags) = self
             .workload_provider
@@ -497,6 +514,7 @@ mod tests {
                 origin_detection_unified: false,
                 origin_detection_optout: false,
                 origin_detection_client: false,
+                always_add_global_tags: false,
             };
 
             let origin_tags_resolver = build_tags_resolver_with_default_tags(tag_resolver_config);
@@ -528,6 +546,7 @@ mod tests {
             origin_detection_unified: true,
             origin_detection_optout: false,
             origin_detection_client: false,
+            always_add_global_tags: false,
         };
 
         let origin_tags_resolver = build_tags_resolver_with_default_tags(tag_resolver_config);
@@ -836,6 +855,40 @@ mod tests {
                          process_origin={process_origin:?}: {tags:?}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn always_add_global_tags_ignores_the_scheme_and_the_cardinality() {
+        let pinned = Some(ProcessOrigin::Pinned(Some(EID_LOCAL_CID.clone())));
+
+        // Each case has the cardinality of the packet, the sender, and then the tags.
+        let cases: [(_, _, &[&str]); 4] = [
+            (None, None, &[GLOBAL_TAG]),
+            (None, pinned.clone(), &["tag_source:local-cid", GLOBAL_TAG]),
+            (Some(OriginTagCardinality::None), None, &[GLOBAL_TAG]),
+            // The cardinality still stops the tags of the origin.
+            (Some(OriginTagCardinality::None), pinned, &[GLOBAL_TAG]),
+        ];
+
+        for (packet_cardinality, process_origin, expected_tags) in cases {
+            for unified in [false, true] {
+                let resolver = resolver_with_global_tags(OriginEnrichmentConfiguration {
+                    origin_detection_uds: true,
+                    origin_detection_unified: unified,
+                    always_add_global_tags: true,
+                    ..OriginEnrichmentConfiguration::for_test()
+                });
+                let mut origin = RawOrigin::default();
+                origin.set_cardinality(packet_cardinality);
+
+                let tags = resolver.resolve_origin_tags(origin, process_origin.as_ref());
+                assert_eq!(
+                    tag_strings(&tags),
+                    expected_tags,
+                    "unified={unified} packet={packet_cardinality:?} process_origin={process_origin:?}"
+                );
             }
         }
     }
