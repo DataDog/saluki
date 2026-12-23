@@ -151,20 +151,12 @@ pub(super) async fn dispatch_events(mut event_buffer: EventsBuffer, source_conte
         let eventd_events = event_buffer.take_events::<EventD>().map(Event::EventD);
         let events_output = source_context.dispatcher().buffered_named("events");
 
-        // The `events` output is always wired in the DSD topology, so a missing output is an invariant violation that
-        // crashes this component.
-        if events_output.is_err() {
-            saluki_antithesis::unreachable!("dsd 'events' output missing at dispatch");
-        }
-
         if let Err(e) = events_output
             .expect("events output should always exist")
             .send_all(eventd_events)
             .await
         {
             error!(error = %e, "Failed to dispatch eventd events.");
-
-            saluki_antithesis::unreachable!("dsd dispatch failed mid-buffer", { "stream": "events" });
         }
     }
 
@@ -173,18 +165,12 @@ pub(super) async fn dispatch_events(mut event_buffer: EventsBuffer, source_conte
         let service_check_events = event_buffer.take_events::<ServiceCheck>().map(Event::ServiceCheck);
         let service_checks_output = source_context.dispatcher().buffered_named("service_checks");
 
-        if service_checks_output.is_err() {
-            saluki_antithesis::unreachable!("dsd 'service_checks' output missing at dispatch");
-        }
-
         if let Err(e) = service_checks_output
             .expect("service checks output should always exist")
             .send_all(service_check_events)
             .await
         {
             error!(error = %e, "Failed to dispatch service check events.");
-
-            saluki_antithesis::unreachable!("dsd dispatch failed mid-buffer", { "stream": "service_checks" });
         }
     }
 
@@ -196,8 +182,6 @@ pub(super) async fn dispatch_events(mut event_buffer: EventsBuffer, source_conte
             .await
         {
             error!(error = %e, "Failed to dispatch metric events.");
-
-            saluki_antithesis::unreachable!("dsd dispatch failed mid-buffer", { "stream": "metrics" });
         }
     }
 }

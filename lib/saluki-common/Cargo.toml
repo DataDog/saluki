@@ -23,7 +23,6 @@ jiff = { workspace = true }
 papaya = { workspace = true }
 pin-project = { workspace = true }
 regex = { workspace = true, features = ["unicode-perl", "unicode-case"] }
-saluki-antithesis = { workspace = true }
 saluki-error = { workspace = true }
 saluki-metrics = { workspace = true }
 serde = { workspace = true }

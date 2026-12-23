@@ -378,13 +378,6 @@ impl<M> AggregateCore<M> {
         } else {
             let attachment = on_new_context(&context, AggregateMetricType::from(&values));
             self.contexts.insert(context, values, metadata, timestamp, attachment);
-
-            saluki_antithesis::always_le!(
-                self.contexts.len(),
-                self.context_limit,
-                "aggregate context map within context_limit",
-                { "len": self.contexts.len(), "limit": self.context_limit }
-            );
         }
 
         true
@@ -406,31 +399,8 @@ impl<M> AggregateCore<M> {
         let zero_buckets = if self.last_flush == 0 {
             0..0
         } else {
-            // The flush timer is monotonic but bucket timestamps use the wall clock. Check the span before scanning.
-            saluki_antithesis::always_ge!(
-                cutoff,
-                self.last_flush,
-                "aggregate flush wall-clock did not move backward",
-                { "current_time": cutoff, "last_flush": self.last_flush }
-            );
-            saluki_antithesis::always_le!(
-                cutoff.saturating_sub(self.last_flush) / bucket_width_secs.get(),
-                10_000,
-                "aggregate zero-value bucket span bounded across a flush",
-                {
-                    "current_time": cutoff,
-                    "last_flush": self.last_flush,
-                    "bucket_width_secs": bucket_width_secs.get()
-                }
-            );
-
             let start = align_to_bucket_start(self.last_flush, bucket_width_secs);
             let end = if flush_open_buckets { cutoff } else { open_bucket };
-            saluki_antithesis::sometimes!(
-                start < end,
-                "aggregate flush generated zero-value counter buckets",
-                { "count": end.saturating_sub(start).div_ceil(bucket_width_secs.get()) }
-            );
             start..end
         };
 
@@ -543,12 +513,6 @@ impl<M> AggregateCore<M> {
         // Keep idle counters long enough to emit zeros for sparse series without changing their last update time.
         let expire_if_empty = if slot.kind() == AggregateMetricType::Counter {
             let expiry = self.counter_expire_secs.map_or(0, NonZeroU64::get);
-            saluki_antithesis::always_le!(
-                last_seen,
-                u64::MAX - expiry,
-                "aggregate counter expiry add does not overflow",
-                { "last_seen": last_seen, "counter_expire_secs": expiry }
-            );
             let expires_at = last_seen.saturating_add(expiry);
             let zero_end = cursor.zero_buckets.end.min(expires_at);
             for bucket in (cursor.zero_buckets.start..zero_end).step_by(self.bucket_width_secs.get() as usize) {

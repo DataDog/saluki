@@ -354,7 +354,6 @@ where
                     return Poll::Ready(T::from_data(strategy, data));
                 }
                 Poll::Ready(None) => {
-                    saluki_antithesis::unreachable!("elastic object pool semaphore closed");
                     unreachable!("semaphore should never be closed")
                 }
                 Poll::Pending => {

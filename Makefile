@@ -38,7 +38,7 @@ export ADP_STANDALONE_IPC_CERT_FILE := /tmp/adp-ipc-cert.pem
 DD_AGENT_IMAGE = $(or $(shell $(PYTHON) ci/tooling/agent_version.py get integration.linux.image), \
 	$(error could not read integration.linux.image from .datadog-agent-version.json))
 
-# Where the macOS and Antithesis targets get the Agent packages of `.datadog-agent-version.json`: `pin`, their public
+# Where the macOS targets get the Agent packages of `.datadog-agent-version.json`: `pin`, their public
 # URLs in the file, or `archive`, Saluki's Agent archive, which needs registry credentials.
 AGENT_ARTIFACT_SOURCE ?= pin
 
@@ -844,58 +844,6 @@ ensure-rust-miri-toolchain: ensure-rust-nightly
 ensure-rust-miri: ensure-rust-miri-toolchain
 	@echo "[*] Ensuring Miri is set up..."
 	@cargo +$(RUST_NIGHTLY_VERSION) miri setup
-
-##@ Antithesis
-
-ANTITHESIS_CONFIG_DIR := test/antithesis/scenarios/general
-ANTITHESIS_COMPOSE_FILE := $(ANTITHESIS_CONFIG_DIR)/docker-compose.yaml
-ANTITHESIS_DIFFERENTIAL_CONFIG_DIR := test/antithesis/scenarios/differential
-ANTITHESIS_DIFFERENTIAL_COMPOSE_FILE := $(ANTITHESIS_DIFFERENTIAL_CONFIG_DIR)/docker-compose.yaml
-
-.PHONY: check-antithesis-tools
-check-antithesis-tools:
-ifeq ($(shell command -v snouty >/dev/null || echo not-found), not-found)
-	$(error "snouty must be present to validate the Antithesis harness, see https://github.com/antithesishq/snouty")
-endif
-
-# Make resolves a relative debug package directory from the repository root. Compose needs the absolute path because
-# it resolves build contexts from the scenario directory.
-AGENT_DEBUG_DEB_DIR ?= target/antithesis-agent-debug-deb
-AGENT_DEBUG_DEB_CONTEXT = $(if $(filter /%,$(firstword $(AGENT_DEBUG_DEB_DIR))),$(AGENT_DEBUG_DEB_DIR),$(CURDIR)/$(AGENT_DEBUG_DEB_DIR))
-ANTITHESIS_AGENT_DEBUG_DEB_ENV = \
-	AGENT_DEBUG_DEB_DIR="$(AGENT_DEBUG_DEB_CONTEXT)" && \
-	AGENT_DEBUG_DEB_SHA256=$$($(PYTHON) ci/tooling/agent_version.py get integration.antithesis_debug_debs.amd64.sha256) && \
-	export AGENT_DEBUG_DEB_DIR AGENT_DEBUG_DEB_SHA256
-
-.PHONY: antithesis-agent-debug-deb
-antithesis-agent-debug-deb: ## Fetches the amd64 Agent debug package of the Antithesis scenarios (AGENT_ARTIFACT_SOURCE=pin|archive)
-	@$(PYTHON) ci/tooling/agent_archive.py fetch deb/amd64 "$(AGENT_DEBUG_DEB_CONTEXT)/datadog-agent-dbg_amd64.deb" \
-		--source "$(AGENT_ARTIFACT_SOURCE)"
-
-.PHONY: antithesis-build
-antithesis-build: build-datadog-agent-image-release antithesis-agent-debug-deb ## Builds the Antithesis harness container images
-	@echo "[*] Building Antithesis harness images..."
-	@$(ANTITHESIS_AGENT_DEBUG_DEB_ENV) && docker compose -f $(ANTITHESIS_COMPOSE_FILE) build
-
-.PHONY: antithesis-build-differential
-antithesis-build-differential: build-datadog-agent-image-release antithesis-agent-debug-deb ## Builds the differential Antithesis harness images
-	@echo "[*] Building differential Antithesis harness images..."
-	@$(ANTITHESIS_AGENT_DEBUG_DEB_ENV) && docker compose -f $(ANTITHESIS_DIFFERENTIAL_COMPOSE_FILE) build
-
-.PHONY: antithesis-validate-general
-antithesis-validate-general: check-antithesis-tools antithesis-build
-antithesis-validate-general: ## Validates the general Antithesis harness: builds images, runs 'snouty validate'
-	@echo "[*] Validating general Antithesis harness with snouty..."
-	@$(ANTITHESIS_AGENT_DEBUG_DEB_ENV) && snouty validate $(ANTITHESIS_CONFIG_DIR)
-
-.PHONY: antithesis-validate-differential
-antithesis-validate-differential: check-antithesis-tools antithesis-build-differential
-antithesis-validate-differential: ## Validates the differential Antithesis harness
-	@echo "[*] Validating differential Antithesis harness with snouty..."
-	@$(ANTITHESIS_AGENT_DEBUG_DEB_ENV) && snouty validate $(ANTITHESIS_DIFFERENTIAL_CONFIG_DIR)
-
-.PHONY: antithesis-validate
-antithesis-validate: antithesis-validate-general antithesis-validate-differential ## Validates both Antithesis harnesses (general + differential)
 
 ##@ Profiling
 

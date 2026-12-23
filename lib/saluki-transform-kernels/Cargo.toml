@@ -14,7 +14,6 @@ ddsketch = { workspace = true }
 foldhash = { workspace = true }
 hashbrown = { workspace = true }
 regex = { workspace = true, features = ["std", "unicode-perl"] }
-saluki-antithesis = { workspace = true }
 saluki-common = { workspace = true }
 saluki-core = { workspace = true }
 saluki-error = { workspace = true }

@@ -185,7 +185,7 @@ def publish_linux(web, base, tag, version, revision, windows_child=None):
 
 
 def package_name(section, arch):
-    return f"dmg-{arch}" if section == "macos" else f"deb-{arch}"
+    return f"dmg-{arch}"
 
 
 def package_contents(url):
@@ -305,17 +305,17 @@ class NightlyDiscoveryTest(DiscoveryTest):
         self.assert_packages(version_file["integration"], dict.fromkeys(names, "pregate"))
         _, body = subject.describe(version_file, make_version_file(), "main")
         self.assertIn("macOS arm64 (pre-gate): https://s3.amazonaws.com/dd-agent-macostesting/ci/datadog-agent/", body)
-        self.assertIn("**Not promoted:** macOS arm64, macOS x86_64, Debug package amd64, Debug package arm64", body)
+        self.assertIn("**Not promoted:** macOS arm64, macOS x86_64 came from", body)
 
     def test_mixes_promoted_and_pregate_packages(self):
-        publish_nightly(self.web, pregate=("dmg-x86_64", "deb-arm64"))
+        publish_nightly(self.web, pregate=("dmg-x86_64",))
         list_tags(self.web, tag_entries(VERSION))
 
         version_file = self.nightly(make_version_file())
 
-        self.assert_packages(version_file["integration"], {"dmg-x86_64": "pregate", "deb-arm64": "pregate"})
+        self.assert_packages(version_file["integration"], {"dmg-x86_64": "pregate"})
         _, body = subject.describe(version_file, make_version_file(), "main")
-        self.assertIn("**Not promoted:** macOS x86_64, Debug package arm64 came from", body)
+        self.assertIn("**Not promoted:** macOS x86_64 came from", body)
 
     def test_prefers_the_promoted_package_and_downloads_only_it(self):
         publish_nightly(self.web, pregate=("both",))
@@ -330,11 +330,11 @@ class NightlyDiscoveryTest(DiscoveryTest):
         self.assertNotIn("pre-gate", body)
 
     def test_skips_a_nightly_missing_a_package_for_an_older_complete_one(self):
-        for missing in ("deb-amd64", "dmg-arm64"):
+        for missing in ("dmg-x86_64", "dmg-arm64"):
             with self.subTest(missing=missing):
                 self.web.routes.clear()
-                publish_nightly(self.web, MORNING, MORNING_REVISION, pregate=("dmg-arm64", "deb-amd64"))
-                publish_nightly(self.web, MIDDAY, MIDDAY_REVISION, pregate=("dmg-arm64", "deb-amd64"), skip=(missing,))
+                publish_nightly(self.web, MORNING, MORNING_REVISION, pregate=("dmg-arm64",))
+                publish_nightly(self.web, MIDDAY, MIDDAY_REVISION, pregate=("dmg-arm64",), skip=(missing,))
                 revisions = {MORNING: MORNING_REVISION, MIDDAY: MIDDAY_REVISION}
                 list_tags(self.web, tag_entries(MORNING, MIDDAY, revisions=revisions))
 
@@ -344,14 +344,14 @@ class NightlyDiscoveryTest(DiscoveryTest):
         # The midday pipeline publishes its Windows tag before all of its packages are uploaded.
         revisions = {MORNING: MORNING_REVISION, MIDDAY: MIDDAY_REVISION}
         publish_nightly(self.web, MORNING, MORNING_REVISION)
-        publish_nightly(self.web, MIDDAY, MIDDAY_REVISION, skip=("dmg-arm64", "deb-amd64", "deb-arm64"))
+        publish_nightly(self.web, MIDDAY, MIDDAY_REVISION, skip=("dmg-arm64", "dmg-x86_64"))
         list_tags(self.web, tag_entries(MORNING, MIDDAY, revisions=revisions))
         self.assertEqual(self.nightly(make_version_file())["integration"]["version"], MORNING)
 
-        publish_packages(self.web, "nightly", MIDDAY, skip=("deb-amd64", "deb-arm64"), pregate=("dmg-arm64",))
+        publish_packages(self.web, "nightly", MIDDAY, skip=("dmg-x86_64",), pregate=("dmg-arm64",))
         self.assertEqual(self.nightly(make_version_file())["integration"]["version"], MORNING)
 
-        publish_packages(self.web, "nightly", MIDDAY, skip=("dmg-arm64", "dmg-x86_64"), pregate=("deb-amd64",))
+        publish_packages(self.web, "nightly", MIDDAY, skip=("dmg-arm64",), pregate=("dmg-x86_64",))
         self.assertEqual(self.nightly(make_version_file())["integration"]["version"], MIDDAY)
 
     def test_finds_the_pipeline_tags_among_other_tags(self):
@@ -528,11 +528,11 @@ class NightlyDiscoveryTest(DiscoveryTest):
             self.nightly(make_version_file())
 
     def test_checks_every_package_before_it_downloads_one(self):
-        publish_nightly(self.web, skip=("deb-arm64",))
+        publish_nightly(self.web, skip=("dmg-arm64",))
         list_tags(self.web, tag_entries(VERSION))
-        with self.assertRaisesRegex(subject.Skip, "datadog-agent-dbg_.*_arm64.deb or https://apttesting.*_arm64.deb"):
+        with self.assertRaisesRegex(subject.Skip, r"nightly/datadog-agent-.*\.arm64\.dmg or https://.*-arm64/"):
             self.nightly(make_version_file())
-        self.assertFalse(any(method == "GET" and url.endswith((".dmg", ".deb")) for method, url in self.web.requests))
+        self.assertFalse(any(method == "GET" and url.endswith(".dmg") for method, url in self.web.requests))
 
     def test_fails_on_an_unexpected_package_status(self):
         publish_nightly(self.web)
@@ -571,7 +571,7 @@ class NightlyDiscoveryTest(DiscoveryTest):
     def test_fails_when_downloads_keep_failing(self):
         publish_nightly(self.web)
         list_tags(self.web, tag_entries(VERSION))
-        url = agent_version.debug_deb_url("nightly", VERSION, "amd64")
+        url = agent_version.macos_package_url("nightly", VERSION, "x86_64")
         self.web.routes[("GET", url)] = [ConnectionResetError("reset")]
         with self.assertRaisesRegex(subject.DiscoveryError, "ConnectionResetError"):
             self.nightly(make_version_file())
@@ -610,13 +610,13 @@ class NightlyDiscoveryTest(DiscoveryTest):
 
 class SuppliedWindowsDigestTest(DiscoveryTest):
     def test_accepts_a_supplied_windows_child_digest(self):
-        windows_child = publish_nightly(self.web, pregate=("deb-amd64",))
+        windows_child = publish_nightly(self.web, pregate=("dmg-arm64",))
         version_file = self.nightly(make_version_file(), windows_digest=windows_child)
         self.assertIsNone(version_file["integration"]["windows"]["source_index_digest"])
         self.assertEqual(version_file["integration"]["windows"]["image"], f"datadog/agent-dev@{windows_child}")
         self.assertEqual(
-            version_file["integration"]["antithesis_debug_debs"]["amd64"]["url"],
-            agent_version.pregate_debug_deb_url(VERSION, "amd64"),
+            version_file["integration"]["macos"]["arm64"]["url"],
+            agent_version.pregate_macos_package_url(VERSION, "arm64"),
         )
         self.assertEqual(hub_requests(self.web), [])
 
@@ -757,7 +757,7 @@ class CommandTest(unittest.TestCase):
                 mode="nightly", merged_file=str(merged), base_branch="main",
                 windows_digest=None, target=None, output_dir=output, budget_seconds=1,
             )
-            publish_nightly(web, skip=("linux", "deb-arm64"))
+            publish_nightly(web, skip=("linux", "dmg-arm64"))
             list_tags(web, tag_entries(VERSION))
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(subject.run(arguments, subject.Http(web.transport)), 0)

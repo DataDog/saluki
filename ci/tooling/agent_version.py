@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Validate and read `.datadog-agent-version.json`, the Datadog Agent that Saluki builds with and tests against.
 
-The file holds the Integration version: one Agent build's Linux, Windows, macOS and debug-package artifacts. On a
-release branch it also holds `target`, the Agent minor the ADP line supports, which must match the line's entry in
+The file holds the Integration version: one Agent build's Linux, Windows and macOS artifacts. On a release branch it
+also holds `target`, the Agent minor the ADP line supports, which must match the line's entry in
 `.datadog-agent-release-lines.jsonl`. This module only reads local files and Git objects. Discovery, which reads
 registries and hashes packages, is `update-agent-version/discover_agent_version.py`.
 """
@@ -139,20 +139,6 @@ def macos_package_url(kind, version, arch):
     return f"https://s3.amazonaws.com/dd-agent/datadog-agent-{version}-1.{arch}.dmg"
 
 
-def debug_deb_url(kind, version, arch):
-    """Return the gated Agent debug-symbol package URL for an Agent version, where packages go once they're promoted."""
-    if kind == "nightly":
-        deb_version = version.replace("+", ".").replace("-devel", "~devel")
-        host = "apt.datad0g.com"
-    elif kind == "rc":
-        deb_version = version.replace("-rc.", "~rc.")
-        host = "apt.datad0g.com"
-    else:
-        deb_version = version
-        host = "apt.datadoghq.com"
-    return f"https://{host}/pool/d/da/datadog-agent-dbg_{deb_version}-1_{arch}.deb"
-
-
 def pregate_macos_package_url(version, arch):
     """Return the pre-gate macOS DMG URL of a nightly, which its upstream pipeline uploads during the build.
 
@@ -166,19 +152,6 @@ def pregate_macos_package_url(version, arch):
     )
 
 
-def pregate_debug_deb_url(version, arch):
-    """Return the test-signed debug-symbol package URL of a nightly, which its upstream pipeline uploads early.
-
-    It holds other bytes than the promoted package of the same version, because promotion signs the package again.
-    """
-    match = NIGHTLY_VERSION_RE.fullmatch(version)
-    deb_version = version.replace("+", ".").replace("-devel", "~devel")
-    return (
-        f"https://apttesting.datad0g.com/datadog-agent/pipeline-{match.group(6)}-a{match.group(1)}/pool/d/da/"
-        f"datadog-agent-dbg_{deb_version}-1_{arch}.deb"
-    )
-
-
 def package_urls(kind, version, section, arch):
     """Return the URLs a package of an Agent version may have, gated first.
 
@@ -187,7 +160,6 @@ def package_urls(kind, version, section, arch):
     """
     gated, pregate = {
         "macos": (macos_package_url, pregate_macos_package_url),
-        "antithesis_debug_debs": (debug_deb_url, pregate_debug_deb_url),
     }[section]
     urls = [gated(kind, version, arch)]
     if kind == "nightly":
@@ -239,7 +211,7 @@ def validate_integration(integration):
     """Return errors for the `integration` section."""
     keys = (
         "kind", "version", "git_revision", "pipeline_id", "built_at",
-        "linux", "windows", "macos", "antithesis_debug_debs",
+        "linux", "windows", "macos",
     )
     errors = check_keys(integration, "integration", keys)
     if errors:
@@ -305,17 +277,14 @@ def validate_integration(integration):
             windows_errors.append("integration.windows.os_version must be an ltsc2022 version, 10.0.20348.<build>")
     errors.extend(windows_errors)
 
-    for section, architectures in (("macos", MACOS_ARCHITECTURES), ("antithesis_debug_debs", LINUX_ARCHITECTURES)):
-        packages = integration[section]
-        section_errors = check_keys(packages, f"integration.{section}", architectures)
-        if not section_errors:
-            for arch in architectures:
-                section_errors.extend(
-                    check_package(
-                        packages[arch], f"integration.{section}.{arch}", package_urls(kind, version, section, arch)
-                    )
-                )
-        errors.extend(section_errors)
+    macos = integration["macos"]
+    macos_errors = check_keys(macos, "integration.macos", MACOS_ARCHITECTURES)
+    if not macos_errors:
+        for arch in MACOS_ARCHITECTURES:
+            macos_errors.extend(
+                check_package(macos[arch], f"integration.macos.{arch}", package_urls(kind, version, "macos", arch))
+            )
+    errors.extend(macos_errors)
 
     return errors
 

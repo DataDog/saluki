@@ -17,10 +17,9 @@ use super::{DogStatsDCodecConfiguration, NomParserError};
 /// It is the callers responsibility to ensure that the predicate being used enforces the allowance of _only_ ASCII
 /// characters.
 macro_rules! unsafe_ascii_while1 {
-    ($input:expr, $pred:expr, $message:literal) => {
+    ($input:expr, $pred:expr) => {
         ::nom::Parser::parse(
             &mut ::nom::combinator::map(::nom::bytes::complete::take_while1($pred), |b: &[u8]| {
-                saluki_antithesis::always!(b.is_ascii(), $message);
                 // SAFETY: `pred` only accepts ASCII bytes, which are valid UTF-8.
                 unsafe { std::str::from_utf8_unchecked(b) }
             }),
@@ -157,11 +156,7 @@ pub fn non_empty_utf8(input: &[u8]) -> IResult<&[u8], &str> {
 #[inline]
 pub fn ascii_alphanum_and_seps(input: &[u8]) -> IResult<&[u8], &str> {
     let valid_char = |c: u8| c.is_ascii_alphanumeric() || c == b' ' || c == b'_' || c == b'-' || c == b'.';
-    unsafe_ascii_while1!(
-        input,
-        valid_char,
-        "DogStatsD name bytes are ASCII before unchecked UTF-8 conversion"
-    )
+    unsafe_ascii_while1!(input, valid_char)
 }
 
 /// Extracts as many raw tags from the input slice as possible, up to the configured limit.
@@ -226,11 +221,7 @@ pub fn local_data(input: &[u8]) -> IResult<&[u8], &str> {
     //
     // In some cases, it might contain _multiple_ of these values, separated by a comma.
     let valid_char = |c: u8| c.is_ascii_alphanumeric() || c == b'-' || c == b',';
-    unsafe_ascii_while1!(
-        input,
-        valid_char,
-        "DogStatsD local-data bytes are ASCII before unchecked UTF-8 conversion"
-    )
+    unsafe_ascii_while1!(input, valid_char)
 }
 
 /// Parses External Data from the input slice.
@@ -247,11 +238,7 @@ pub fn external_data(input: &[u8]) -> IResult<&[u8], &str> {
     // We don't go the full nine yards with enforcing the "starts with a letter and number" bit.. but we _do_ allow
     // commas since individual items in the External Data string are comma-separated.
     let valid_char = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b',';
-    unsafe_ascii_while1!(
-        input,
-        valid_char,
-        "DogStatsD external-data bytes are ASCII before unchecked UTF-8 conversion"
-    )
+    unsafe_ascii_while1!(input, valid_char)
 }
 
 /// Parses `OriginTagCardinality` from the input slice.

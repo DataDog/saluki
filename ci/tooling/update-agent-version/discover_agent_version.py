@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Discover a complete Datadog Agent artifact set for `.datadog-agent-version.json`.
 
-`nightly` looks for the newest Agent `main` nightly whose Windows, Linux, macOS and debug-package artifacts all come
-from one commit and one upstream pipeline. It takes its candidates from the per-pipeline Windows tags on Docker Hub,
-newest pipeline first, and checks each one until it finds a complete set. It doesn't wait for the upstream pipeline to
-pass: each package comes from its gated location if the pipeline has promoted it, and from its pre-gate location
-otherwise. `release` looks for the newest complete RC or stable release within a release line's target minor. Both read
-public registries and package buckets, hash every package, and compare the result with the version file on the branch
-being updated.
+`nightly` looks for the newest Agent `main` nightly whose Windows, Linux and macOS artifacts all come from one commit
+and one upstream pipeline. It takes its candidates from the per-pipeline Windows tags on Docker Hub, newest pipeline
+first, and checks each one until it finds a complete set. It doesn't wait for the upstream pipeline to pass: each
+package comes from its gated location if the pipeline has promoted it, and from its pre-gate location otherwise.
+`release` looks for the newest complete RC or stable release within a release line's target minor. Both read public
+registries and package buckets, hash every package, and compare the result with the version file on the branch being
+updated.
 
 The outcome is written to `--output-dir`:
 
@@ -70,9 +70,7 @@ CANDIDATE_LIMIT = 10
 # clock differences between the two.
 HUB_TAG_CUTOFF_MARGIN = datetime.timedelta(days=1)
 # The packages of a version file, as `(section, arch)`.
-PACKAGES = [("macos", arch) for arch in agent_version.MACOS_ARCHITECTURES] + [
-    ("antithesis_debug_debs", arch) for arch in agent_version.LINUX_ARCHITECTURES
-]
+PACKAGES = [("macos", arch) for arch in agent_version.MACOS_ARCHITECTURES]
 VERSION_LABEL = "org.opencontainers.image.version"
 REVISION_LABEL = "org.opencontainers.image.revision"
 
@@ -396,8 +394,8 @@ def locate_packages(http, kind, version):
 
 
 def hash_packages(http, located):
-    """Return the macOS and debug-package sections, after a full download of each located file."""
-    sections = {"macos": {}, "antithesis_debug_debs": {}}
+    """Return the macOS section, after a full download of each located file."""
+    sections = {"macos": {}}
     for section, arch, url in located:
         print(f"[*] Downloading and hashing {url}...")
 
@@ -786,7 +784,7 @@ def describe(version_file, merged, base_branch):
     pregate = []
     for section, arch in PACKAGES:
         url = new[section][arch]["url"]
-        name = f"macOS {arch}" if section == "macos" else f"Debug package {arch}"
+        name = f"macOS {arch}"
         if url != agent_version.package_urls(new["kind"], new["version"], section, arch)[0]:
             pregate.append(name)
             name += " (pre-gate)"

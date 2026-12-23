@@ -34,7 +34,6 @@ members = [
   "lib/protos/containerd",
   "lib/protos/datadog",
   "lib/protos/otlp",
-  "lib/saluki-antithesis",
   "lib/saluki-api",
   "lib/saluki-app",
   "lib/saluki-common",
@@ -51,10 +50,6 @@ members = [
   "lib/saluki-tls",
   "lib/saluki-transform-kernels",
   "lib/stringtheory",
-  "test/antithesis/harness",
-  "test/antithesis/intake",
-  "test/antithesis/scenarios/differential",
-  "test/antithesis/scenarios/general",
   "test/architecture",
 ]
 resolver = "2"
@@ -86,7 +81,6 @@ go-duration = { path = "lib/go-duration" }
 go-regex = { path = "lib/go-regex" }
 process-memory = { path = "lib/process-memory" }
 prometheus-exposition = { path = "lib/prometheus-exposition" }
-saluki-antithesis = { path = "lib/saluki-antithesis" }
 saluki-api = { path = "lib/saluki-api" }
 saluki-app = { path = "lib/saluki-app" }
 saluki-common = { path = "lib/saluki-common" }
@@ -314,9 +308,6 @@ num-traits = { version = "0.2", default-features = false }
 chumsky = { version = "0.14.2", default-features = false }
 logos = { version = "0.16", default-features = false }
 lru-slab = { version = "0.1.2", default-features = false }
-antithesis-instrumentation = { version = "0.1" }
-antithesis_sdk = { version = "0.4.0", default-features = false }
-mime = "0.3"
 tokio-stream = "0.1"
 
 [profile.devel]

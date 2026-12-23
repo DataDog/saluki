@@ -9,7 +9,7 @@ A bundle is one OCI image index, under the tag `nightly-<pipeline>-<key>`, with 
 
 - the pin's `linux/amd64`, `linux/arm64` and `windows/amd64` image manifests, copied byte for byte from the Agent CI's
   copy of the nightly, so they keep their digests
-- one OCI manifest whose layers are the four package files as they are, so each layer digest is the pin's SHA-256
+- one OCI manifest whose layers are the two macOS package files as they are, so each layer digest is the pin's SHA-256
 
 The key is a SHA-256 over the pin's content: the version, revision and pipeline, and the digest or SHA-256 of each
 artifact. Pins with the same bytes share a bundle, whatever package locations they record. Consumers pull by digest,
@@ -76,8 +76,6 @@ IMAGES = ("linux/amd64", "linux/arm64", "windows/amd64")
 PACKAGES = {
     "macos/arm64": ("macos", "arm64", "application/x-apple-diskimage"),
     "macos/x86_64": ("macos", "x86_64", "application/x-apple-diskimage"),
-    "deb/amd64": ("antithesis_debug_debs", "amd64", "application/vnd.debian.binary-package"),
-    "deb/arm64": ("antithesis_debug_debs", "arm64", "application/vnd.debian.binary-package"),
 }
 # The dotenv variable of each image reference that `ensure` writes.
 IMAGE_VARIABLES = {
@@ -85,10 +83,6 @@ IMAGE_VARIABLES = {
     "linux/arm64": "AGENT_IMAGE_LINUX_ARM64",
     "windows/amd64": "AGENT_IMAGE_WINDOWS",
 }
-
-# The GitLab CI egress proxy refuses these hosts, but allows s3.amazonaws.com, which serves the same objects
-# path-style from the buckets behind them.
-S3_ROUTED_HOSTS = ("apt.datad0g.com", "apttesting.datad0g.com")
 
 RETRY_STATUSES = {429, 500, 502, 503, 504}
 TRANSIENT_ERRORS = (urllib.error.URLError, http.client.HTTPException, socket.timeout, ConnectionError, TimeoutError)
@@ -168,14 +162,6 @@ class Pin:
             REVISION_ANNOTATION: self.integration["git_revision"],
             PIPELINE_ANNOTATION: str(self.integration["pipeline_id"]),
         }
-
-
-def download_url(url):
-    """Return the URL to download a package from; it serves the same object as `url`."""
-    parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme == "https" and parsed.netloc in S3_ROUTED_HOSTS:
-        return f"https://s3.amazonaws.com/{parsed.netloc}{parsed.path}"
-    return url
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -600,7 +586,7 @@ class Archive:
         }
 
     def push_packages(self, pin, work_dir):
-        """Upload the four packages and their manifest; return its index descriptor."""
+        """Upload the packages and their manifest; return its index descriptor."""
         layers, files = [], []
         for artifact, (_, _, media_type) in PACKAGES.items():
             url, sha256 = pin.package(artifact)
@@ -699,16 +685,15 @@ def transfer_package(open_stream, sha256, path, what, sleep):
 
 def download(client, url, sha256, path, artifact):
     """Download a package from its pin URL to `path`, and check its SHA-256."""
-    source = download_url(url)
-    log(f"downloading {artifact} from {source}")
+    log(f"downloading {artifact} from {url}")
 
     def open_stream():
-        status, _, stream, _ = client.request("GET", source)
+        status, _, stream, _ = client.request("GET", url)
         if status != 200:
-            raise ArchiveError(f"{artifact}: GET {redact(source)} returned HTTP {status}: {read_error(stream)}")
+            raise ArchiveError(f"{artifact}: GET {redact(url)} returned HTTP {status}: {read_error(stream)}")
         return stream
 
-    transfer_package(open_stream, sha256, path, f"{artifact} from {redact(source)}", client.sleep)
+    transfer_package(open_stream, sha256, path, f"{artifact} from {redact(url)}", client.sleep)
 
 
 def sha256_file(path):

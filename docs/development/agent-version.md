@@ -13,7 +13,7 @@ and the comparison, so it measures only the ADP change.
 
 | Term | Meaning |
 |---|---|
-| Integration version | The Agent that CI builds with and tests against: Linux and Windows images, macOS packages, and debug packages from one Agent commit. The file's `integration` section. |
+| Integration version | The Agent that CI builds with and tests against: Linux and Windows images and macOS packages from one Agent commit. The file's `integration` section. |
 | Declared version | The `DD_AGENT_VERSION` compiled into the Linux ADP build, which drives version gates. On `main` it's the Integration version. On a release branch it's the target minor's patch zero, such as `7.87.0`, whatever the Integration version is. |
 | Target minor | The Agent minor that an ADP release line supports, in the file's `target` field. Only release branches have it, and it must match the line's entry in `.datadog-agent-release-lines.jsonl`. See [Releasing ADP](../agent-data-plane/releasing.md#release-lines-and-their-target). |
 
@@ -45,7 +45,6 @@ Every version file is complete. It has:
 - the Linux multi-platform image, by index digest, with its `amd64` and `arm64` child digests
 - the Windows `ltsc2022` server core image with JMX, by child digest
 - the macOS DMGs for `arm64` and `x86_64`, with SHA-256 checksums
-- the Agent debug packages for `amd64` and `arm64`, with SHA-256 checksums
 
 All artifacts come from one Agent commit, `git_revision`. A nightly also records the upstream pipeline ID, which
 appears in the nightly version string. A nightly package URL can name the promoted copy or the exact pre-gate
@@ -81,8 +80,7 @@ GitLab CI keeps its own copy of each pinned nightly in `registry.ddbuild.io/salu
 
 - It copies the Linux and Windows platform manifests without changing their digests. It takes them from
   `registry.ddbuild.io/ci/datadog-agent/agent-nightly`, not Docker Hub.
-- It copies the two DMGs and two debug packages as raw layers of a separate OCI manifest. Each layer digest is the
-  SHA-256 in the pin.
+- It copies the two DMGs as raw layers of a separate OCI manifest. Each layer digest is the SHA-256 in the pin.
 - It pushes a tagged OCI index after it stores all the objects. The index links the platform and package manifests.
   The job verifies the index and checks that its manifests and blobs are present before it succeeds.
 
@@ -105,18 +103,14 @@ is missing. Use these Make targets, which pass the values for you:
 |---|---|
 | `make build-datadog-agent-image`, `make build-datadog-agent-image-release` | The Linux image, as the base of the bundled Agent and ADP image |
 | `make provision-macos-test-env` | The macOS DMG for the host architecture, installed into a sandbox under `/tmp` |
-| `make antithesis-build`, `make antithesis-build-differential` | The bundled image, and the `amd64` debug package for the Antithesis scenarios |
 
 Local builds use public sources by default, including Docker Hub for nightly images. The Agent's bucket expires
-pre-gate DMGs after 30 days. No `apttesting.datad0g.com` lifecycle rule matches the pre-gate debug packages under
-`datadog-agent/pipeline-`, but this does not guarantee retention. If a pinned package is no longer available upstream,
-use the archive for macOS installs and Antithesis builds. Set `AGENT_ARTIFACT_SOURCE=archive` and configure Docker
-credentials for `registry.ddbuild.io`. This option applies to `make provision-macos-test-env`, `make antithesis-build`, and
-`make antithesis-build-differential`.
+pre-gate DMGs after 30 days. If a pinned DMG is no longer available upstream, use the archive for macOS installs. Set
+`AGENT_ARTIFACT_SOURCE=archive` and configure Docker credentials for `registry.ddbuild.io`. This option applies to
+`make provision-macos-test-env`.
 
 The macOS installer records the version, URL, and checksum after a successful install. It reuses the installation
-only when its marker matches the file and the Agent executable exists. The Antithesis Make targets fetch the debug
-package on the host. Compose passes it to the build, which verifies the checksum again before extraction.
+only when its marker matches the file and the Agent executable exists.
 
 ## Updating the file
 
@@ -133,7 +127,6 @@ Discovery finds a candidate version and derives its artifact locations from the 
 | Linux image | `datadog/agent-dev:nightly-full-main-<sha8>-jmx` | `registry.datadoghq.com/agent:<version>-full` | Same as RC |
 | Windows image | The `ltsc2022` child of `datadog/agent-dev:nightly-main-<sha8>-<pipeline>-py3-jmx-win-servercore` | The `ltsc2022` child of `registry.datadoghq.com/agent:<version>-servercore-ltsc2022-jmx` | Same as RC |
 | macOS DMGs | `dd-agent-macostesting` on S3: `nightly/` or `ci/datadog-agent/pipeline-<ID>-<arch>/` | `s3.amazonaws.com/dd-agent-macostesting/beta/` | `s3.amazonaws.com/dd-agent/` |
-| Debug packages | `apt.datad0g.com` or `apttesting.datad0g.com/datadog-agent/pipeline-<ID>-a7/` | `apt.datad0g.com` | `apt.datadoghq.com` |
 
 For a nightly, the version comes from the labels of the per-pipeline Windows image. For an RC or stable release, the
 version comes from the Agent's Git tags. Discovery resolves each image tag to a digest and checks its labels. It then
@@ -149,8 +142,7 @@ package promotion and keeps no state between runs:
    a higher pipeline ID than the current nightly, newest pipeline first.
 2. It checks that the Windows image labels match the tag. It requires an Agent commit on `main` at or ahead of the
    current one, and both Linux platform images from the same commit and pipeline.
-3. It requires both DMGs and both debug packages. For each package, it uses the promoted copy if available and the
-   pre-gate copy otherwise. It downloads and hashes the packages of the first complete set and proposes that set.
+3. It requires both DMGs. For each DMG, it uses the promoted copy if available and the pre-gate copy otherwise. It downloads and hashes the packages of the first complete set and proposes that set.
 
 The pull request identifies any pre-gate packages. If packages arrive late, a later scan can find the build even if a
 newer nightly has started.

@@ -37,7 +37,6 @@ pin-project = { workspace = true }
 process-memory = { workspace = true }
 prometheus-exposition = { workspace = true }
 quick_cache = { workspace = true }
-saluki-antithesis = { workspace = true }
 saluki-api = { workspace = true }
 saluki-common = { workspace = true }
 saluki-error = { workspace = true }

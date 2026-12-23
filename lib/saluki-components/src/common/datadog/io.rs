@@ -1634,18 +1634,6 @@ where
             EndpointResponse::Success(status) => {
                 debug!(endpoint_url, %status, "Request completed.");
 
-                // Reaching a successful intake response means the whole pipeline
-                // ran. This is a useful signal for process health but also
-                // acts as a checkpoint anchor for Antithesis replay: at this point
-                // there is a nominally functional system.
-                //
-                // No-op outside the `antithesis` feature build.
-                saluki_antithesis::sometimes!(
-                    true,
-                    "ADP forwarded a payload to the intake",
-                    { "domain": domain }
-                );
-
                 self.telemetry
                     .track_successful_transaction(&metadata, body_size, domain);
             }
@@ -1773,19 +1761,6 @@ fn generate_retry_queue_id(context: ComponentContext, endpoint: &ResolvedEndpoin
 }
 
 fn track_queue_drops(telemetry: &ComponentTelemetry, domain: &str, push_result: PushResult) {
-    if push_result.had_drops() {
-        saluki_antithesis::sometimes!(
-            true,
-            "ADP dropped transactions",
-            {
-                "domain": domain,
-                "items_dropped": push_result.items_dropped,
-                "events_dropped": push_result.events_dropped,
-                "data_points_dropped": push_result.data_points_dropped
-            }
-        );
-    }
-
     telemetry.track_dropped_items(push_result.items_dropped);
     telemetry.track_dropped_events(push_result.events_dropped);
     telemetry.track_data_points_dropped(domain, push_result.data_points_dropped);

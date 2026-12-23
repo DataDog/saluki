@@ -10,7 +10,6 @@ agent-data-plane-config = { workspace = true }
 bytesize = { workspace = true }
 datadog-agent-config = { workspace = true }
 go-duration = { workspace = true }
-saluki-antithesis = { workspace = true }
 saluki-common = { workspace = true }
 saluki-config = { workspace = true }
 saluki-error = { workspace = true }

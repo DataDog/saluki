@@ -330,12 +330,6 @@ impl Source for DogStatsD {
 pub(super) fn build_io_buffer_pool(
     min_buffers: usize, max_buffers: usize, buffer_size: usize,
 ) -> (ElasticObjectPool<BytesBuffer>, impl Future<Output = ()> + Send) {
-    saluki_antithesis::always_le!(
-        buffer_size,
-        usize::MAX - 4,
-        "dogstatsd buffer size add does not overflow",
-        { "buffer_size": buffer_size }
-    );
     let adjusted_buffer_size = get_adjusted_buffer_size(buffer_size);
     ElasticObjectPool::with_builder("dsd_packet_bufs", min_buffers, max_buffers, move || {
         FixedSizeVec::with_capacity(adjusted_buffer_size)

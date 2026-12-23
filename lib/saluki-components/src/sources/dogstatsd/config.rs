@@ -459,18 +459,10 @@ impl DogStatsDConfiguration {
     pub(super) fn effective_context_string_interner_bytes(&self) -> ByteSize {
         match self.context_string_interner_size_bytes {
             Some(explicit_bytes) => explicit_bytes,
-            None => {
-                saluki_antithesis::always_le!(
-                    self.context_string_interner_entry_count,
-                    u64::MAX / INTERNER_BASELINE_BYTES_PER_ENTRY,
-                    "dogstatsd interner byte-size multiply does not overflow",
-                    { "entry_count": self.context_string_interner_entry_count }
-                );
-                ByteSize::b(
-                    self.context_string_interner_entry_count
-                        .saturating_mul(INTERNER_BASELINE_BYTES_PER_ENTRY),
-                )
-            }
+            None => ByteSize::b(
+                self.context_string_interner_entry_count
+                    .saturating_mul(INTERNER_BASELINE_BYTES_PER_ENTRY),
+            ),
         }
     }
 

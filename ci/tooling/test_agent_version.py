@@ -54,10 +54,6 @@ def make_version_file(kind="nightly", version=NIGHTLY_VERSION, target=None):
                 arch: {"url": subject.macos_package_url(kind, version, arch), "sha256": "1" * 64}
                 for arch in ("arm64", "x86_64")
             },
-            "antithesis_debug_debs": {
-                arch: {"url": subject.debug_deb_url(kind, version, arch), "sha256": "2" * 64}
-                for arch in ("amd64", "arm64")
-            },
         },
     }
     if target is not None:
@@ -72,11 +68,6 @@ class PackageUrlTest(unittest.TestCase):
             "https://s3.amazonaws.com/dd-agent-macostesting/nightly/"
             "datadog-agent-7.87.0-devel.git.42.0123456.pipeline.98765-1.arm64.dmg",
         )
-        self.assertEqual(
-            subject.debug_deb_url("nightly", NIGHTLY_VERSION, "amd64"),
-            "https://apt.datad0g.com/pool/d/da/"
-            "datadog-agent-dbg_7.87.0~devel.git.42.0123456.pipeline.98765-1_amd64.deb",
-        )
 
     def test_release_candidate_and_stable_urls(self):
         self.assertEqual(
@@ -84,16 +75,8 @@ class PackageUrlTest(unittest.TestCase):
             "https://s3.amazonaws.com/dd-agent-macostesting/beta/datadog-agent-7.87.0-rc.2-1.x86_64.dmg",
         )
         self.assertEqual(
-            subject.debug_deb_url("rc", "7.87.0-rc.10", "arm64"),
-            "https://apt.datad0g.com/pool/d/da/datadog-agent-dbg_7.87.0~rc.10-1_arm64.deb",
-        )
-        self.assertEqual(
             subject.macos_package_url("release", "7.87.1", "arm64"),
             "https://s3.amazonaws.com/dd-agent/datadog-agent-7.87.1-1.arm64.dmg",
-        )
-        self.assertEqual(
-            subject.debug_deb_url("release", "7.87.1", "amd64"),
-            "https://apt.datadoghq.com/pool/d/da/datadog-agent-dbg_7.87.1-1_amd64.deb",
         )
 
     def test_nightly_pregate_urls_use_the_pipeline_locations(self):
@@ -107,11 +90,6 @@ class PackageUrlTest(unittest.TestCase):
             "https://s3.amazonaws.com/dd-agent-macostesting/ci/datadog-agent/pipeline-98765-x64/"
             "datadog-agent-7-latest.dmg",
         )
-        self.assertEqual(
-            subject.pregate_debug_deb_url(NIGHTLY_VERSION, "arm64"),
-            "https://apttesting.datad0g.com/datadog-agent/pipeline-98765-a7/pool/d/da/"
-            "datadog-agent-dbg_7.87.0~devel.git.42.0123456.pipeline.98765-1_arm64.deb",
-        )
 
     def test_only_nightlies_have_pregate_urls(self):
         self.assertEqual(
@@ -122,8 +100,8 @@ class PackageUrlTest(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            subject.package_urls("rc", "7.87.0-rc.2", "antithesis_debug_debs", "amd64"),
-            [subject.debug_deb_url("rc", "7.87.0-rc.2", "amd64")],
+            subject.package_urls("rc", "7.87.0-rc.2", "macos", "x86_64"),
+            [subject.macos_package_url("rc", "7.87.0-rc.2", "x86_64")],
         )
 
 
@@ -231,7 +209,6 @@ class ValidateVersionFileTest(unittest.TestCase):
         cases = (
             ("linux", "platform_digests", "arm64", "integration.linux.platform_digests.arm64 is required"),
             ("macos", None, "x86_64", "integration.macos.x86_64 is required"),
-            ("antithesis_debug_debs", None, "amd64", "integration.antithesis_debug_debs.amd64 is required"),
         )
         for section, subsection, arch, message in cases:
             with self.subTest(section=section, arch=arch):
@@ -249,7 +226,7 @@ class ValidateVersionFileTest(unittest.TestCase):
             (lambda p: p["integration"]["linux"]["platform_digests"].update(amd64="sha1:00"), "platform_digests.amd64"),
             (lambda p: p["integration"]["windows"].update(source_index_digest="abc"), "source_index_digest"),
             (lambda p: p["integration"]["macos"]["arm64"].update(sha256="A" * 64), "macos.arm64.sha256"),
-            (lambda p: p["integration"]["antithesis_debug_debs"]["arm64"].update(sha256="0" * 63), "arm64.sha256"),
+            (lambda p: p["integration"]["macos"]["x86_64"].update(sha256="0" * 63), "macos.x86_64.sha256"),
         )
         for mutate, message in cases:
             with self.subTest(message=message):
@@ -261,24 +238,16 @@ class ValidateVersionFileTest(unittest.TestCase):
         version_file = make_version_file()
         integration = version_file["integration"]
         integration["macos"]["x86_64"]["url"] = subject.pregate_macos_package_url(NIGHTLY_VERSION, "x86_64")
-        integration["antithesis_debug_debs"]["arm64"]["url"] = subject.pregate_debug_deb_url(NIGHTLY_VERSION, "arm64")
         self.assertEqual(subject.validate_version_file(version_file), [])
 
     def test_rejects_pregate_packages_that_are_not_the_derived_ones(self):
         ci = "https://s3.amazonaws.com/dd-agent-macostesting/ci/datadog-agent"
-        apttesting = "https://apttesting.datad0g.com/datadog-agent"
-        insecure = "http://apttesting.datad0g.com/datadog-agent"
-        deb = "datadog-agent-dbg_7.87.0~devel.git.42.0123456.pipeline.98765-1_amd64.deb"
         cases = (
             ("macos", "arm64", f"{ci}/pipeline-98764-arm64/datadog-agent-7-latest.dmg"),
             ("macos", "arm64", f"{ci}/pipeline-98765-x64/datadog-agent-7-latest.dmg"),
             ("macos", "x86_64", f"{ci}/pipeline-98765-x86_64/datadog-agent-7-latest.dmg"),
             ("macos", "arm64", f"{ci}/pipeline-98765-arm64/datadog-agent-6-latest.dmg"),
             ("macos", "arm64", "https://s3.amazonaws.com/dd-agent-macostesting/ci/datadog-agent-7.87.0-1.arm64.dmg"),
-            ("antithesis_debug_debs", "amd64", f"{apttesting}/pipeline-98765-a6/pool/d/da/{deb}"),
-            ("antithesis_debug_debs", "amd64", f"{apttesting}/pipeline-98764-a7/pool/d/da/{deb}"),
-            ("antithesis_debug_debs", "amd64", f"{insecure}/pipeline-98765-a7/pool/d/da/{deb}"),
-            ("antithesis_debug_debs", "arm64", f"{apttesting}/pipeline-98765-a7/pool/d/da/{deb}"),
         )
         for section, arch, url in cases:
             with self.subTest(url=url):
@@ -297,9 +266,9 @@ class ValidateVersionFileTest(unittest.TestCase):
 
     def test_rejects_packages_from_another_build(self):
         version_file = make_version_file()
-        debs = version_file["integration"]["antithesis_debug_debs"]
-        debs["amd64"]["url"] = subject.debug_deb_url("release", "7.85.4", "amd64")
-        self.assert_rejected(version_file, "integration.antithesis_debug_debs.amd64.url must be")
+        packages = version_file["integration"]["macos"]
+        packages["arm64"]["url"] = subject.macos_package_url("release", "7.85.4", "arm64")
+        self.assert_rejected(version_file, "integration.macos.arm64.url must be")
 
     def test_rejects_images_from_the_wrong_repository(self):
         version_file = make_version_file("rc", "7.87.0-rc.1", target="7.87")

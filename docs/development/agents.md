@@ -45,7 +45,6 @@ Some files must stay where tooling expects to find them. They point into `docs/`
 | `.claude/CLAUDE.md` | Claude Code | Imports this page |
 | `.agents/skills/*/SKILL.md`, symlinked from `.claude/skills` | Agent skill discovery | Procedures; reference material lives in `docs/development/` |
 | `codereview_guideline.md` files | The `/dd-review` workflow | Self-contained review prompts, generated from marked sections of `docs/development/`; see [Edit the guidelines](./code-review.md#edit-the-guidelines) |
-| `test/antithesis/AGENTS.md` | Agents working in `test/antithesis/` | Antithesis workflow notes |
 
 ## Project map
 
@@ -57,7 +56,7 @@ Some files must stay where tooling expects to find them. They point into `docs/`
     such as `agent-data-plane`: registration, configuration streaming, the workload provider, the status, flare, and
     telemetry services, the control plane workers, and the `RemoteAgent` startup facade
 - `docs/`: all documentation, published as the project's docs site
-- `test/`: integration, correctness, benchmark, and Antithesis test cases
+- `test/`: integration, correctness, and benchmark test cases
 
 ## Checking your work
 
@@ -92,8 +91,6 @@ Use the `/panoramic` skill for correctness and integration testing.
 | [Devcontainer updates](./devcontainer-updates.md) | Changing the devcontainer, the CI for its update pull requests, or the required status |
 | [CI images](./ci-images.md) | Changing or adding a CI image, adding a tool to CI, bumping a pinned tool version, or fixing a failed image pipeline |
 | [Plans](#plans) | Planning work that spans several pull requests |
-
-For Antithesis work, read `test/antithesis/AGENTS.md`.
 
 ## Skills
 

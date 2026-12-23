@@ -180,10 +180,10 @@ def make_pin(fake, kind="nightly"):
         integration["windows"]["image"] = f"datadog/agent-dev@{windows}"
     for section, arch, _ in subject.PACKAGES.values():
         urls = agent_version.package_urls(kind, integration["version"], section, arch)
-        # The x86_64 DMG and the arm64 deb are pre-gate, so a nightly pin mixes locations.
-        url = urls[-1] if (section, arch) in (("macos", "x86_64"), ("antithesis_debug_debs", "arm64")) else urls[0]
+        # The x86_64 DMG is pre-gate, so a nightly pin mixes locations.
+        url = urls[-1] if (section, arch) == ("macos", "x86_64") else urls[0]
         data = f"{section} {arch} package".encode()
-        fake.packages[subject.download_url(url)] = data
+        fake.packages[url] = data
         integration[section][arch] = {"url": url, "sha256": hashlib.sha256(data).hexdigest()}
     assert agent_version.validate_version_file(version_file) == [], agent_version.validate_version_file(version_file)
     return version_file
@@ -219,8 +219,8 @@ class ArchiveTest(unittest.TestCase):
 
 class KeyTest(unittest.TestCase):
     def test_matches_the_key_of_the_proven_bundle(self):
-        # The content of pipeline 161584503's pin, which the scratch proof archived under this key with
-        # `jq -cS ... | sha256sum`.
+        # The content of pipeline 161584503's pin, without the debug packages that the scratch proof also archived.
+        # The key is `jq -cS ... | sha256sum` of this content.
         integration = {
             "version": "7.88.0-devel+git.946.4e79f22.pipeline.161584503",
             "git_revision": "4e79f22783397e1e21f11a3fd7da54420cec7131",
@@ -236,15 +236,11 @@ class KeyTest(unittest.TestCase):
                 "arm64": {"sha256": "db4dbb3483de552f75aacbd24e192e454b7aaffaf456f7c0f50bf22189c254b6"},
                 "x86_64": {"sha256": "b022f22101bd060402f5f5fdeedd8f4b99bde2da14e9a98a3d87a1c4fbb55a35"},
             },
-            "antithesis_debug_debs": {
-                "amd64": {"sha256": "f1c529a063457adb5fdca63a994f0f12f3c77b2a39a4ad00eb92bb39bedee387"},
-                "arm64": {"sha256": "9138c7df9ff3d3a53d6a6643951609fc81a0d4d83da00baf2cd5e9a76d8c0e5d"},
-            },
         }
-        for package in (*integration["macos"].values(), *integration["antithesis_debug_debs"].values()):
+        for package in integration["macos"].values():
             package["url"] = "https://example.com/unused"
         pin = subject.Pin({"kind": "nightly", **integration})
-        self.assertEqual(pin.key(), "e888517e969220f56934f5730ae9875e385163a1edf09a6b239fd74e51e6174c")
+        self.assertEqual(pin.key(), "9626dfc2ba475ce1874bfa850aa1b50fa0e0a3ac516266398f6eaca345520bd7")
 
     def test_key_is_canonical_json_of_the_content(self):
         integration = make_version_file()["integration"]
@@ -252,8 +248,6 @@ class KeyTest(unittest.TestCase):
             "git_revision": integration["git_revision"],
             "linux": integration["linux"]["platform_digests"],
             "packages": {
-                "deb/amd64": integration["antithesis_debug_debs"]["amd64"]["sha256"],
-                "deb/arm64": integration["antithesis_debug_debs"]["arm64"]["sha256"],
                 "macos/arm64": integration["macos"]["arm64"]["sha256"],
                 "macos/x86_64": integration["macos"]["x86_64"]["sha256"],
             },
@@ -278,7 +272,7 @@ class KeyTest(unittest.TestCase):
         changes = (
             lambda p: p["linux"]["platform_digests"].update(arm64="sha256:" + "9" * 64),
             lambda p: p.update(windows={**p["windows"], "image": "datadog/agent-dev@sha256:" + "9" * 64}),
-            lambda p: p["antithesis_debug_debs"]["arm64"].update(sha256="9" * 64),
+            lambda p: p["macos"]["arm64"].update(sha256="9" * 64),
             lambda p: p.update(git_revision="9" * 40),
         )
         for change in changes:
@@ -325,7 +319,7 @@ class EnsureTest(ArchiveTest):
             artifact = layer["annotations"][subject.ARTIFACT_ANNOTATION]
             url, sha256 = self.pin.package(artifact)
             self.assertEqual(layer["digest"], f"sha256:{sha256}")
-            self.assertEqual(self.fake.blobs[layer["digest"]], self.fake.packages[subject.download_url(url)])
+            self.assertEqual(self.fake.blobs[layer["digest"]], self.fake.packages[url])
             self.assertEqual(layer["annotations"][subject.TITLE_ANNOTATION], Path(url).name)
         config = json.loads(self.fake.blobs[manifest["config"]["digest"]])
         self.assertEqual([entry["url"] for entry in config["files"]],
@@ -345,14 +339,6 @@ class EnsureTest(ArchiveTest):
         self.fake.refuse_mounts = True
         self.ensure()
         self.assertEqual(self.archive().verify(self.pin)[0], [])
-
-    def test_downloads_the_debug_packages_through_s3(self):
-        self.ensure()
-        downloads = self.fake.package_downloads()
-        self.assertEqual(len(downloads), 4)
-        self.assertTrue(all(urllib.parse.urlsplit(url).netloc == "s3.amazonaws.com" for url in downloads))
-        self.assertIn("https://s3.amazonaws.com/apttesting.datad0g.com/datadog-agent/pipeline-98765-a7/", downloads[3])
-        self.assertIn("https://s3.amazonaws.com/apt.datad0g.com/pool/d/da/", downloads[2])
 
     def test_reuses_a_complete_bundle_without_writing(self):
         self.ensure()
@@ -437,15 +423,15 @@ class EnsureTest(ArchiveTest):
                 self.fake.links, self.fake.manifests, self.fake.tags = saved
 
     def test_fails_and_names_a_package_whose_source_is_gone(self):
-        url = self.pin.package("deb/arm64")[0]
-        del self.fake.packages[subject.download_url(url)]
-        with self.assertRaisesRegex(subject.ArchiveError, "deb/arm64: GET https://s3.amazonaws.com/apttesting.* 404"):
+        url = self.pin.package("macos/arm64")[0]
+        del self.fake.packages[url]
+        with self.assertRaisesRegex(subject.ArchiveError, "macos/arm64: GET https://s3.amazonaws.com/.*/nightly/.* 404"):
             self.ensure()
         self.assertNotIn(self.pin.tag(), self.fake.tags.get(ARCHIVE, {}))
 
     def test_fails_and_names_a_package_with_other_bytes(self):
         url = self.pin.package("macos/x86_64")[0]
-        self.fake.packages[subject.download_url(url)] = b"re-signed by a retried upstream job"
+        self.fake.packages[url] = b"re-signed by a retried upstream job"
         actual = hashlib.sha256(b"re-signed by a retried upstream job").hexdigest()
         expected = f"macos/x86_64 from {url} has SHA-256 {actual}"
         with self.assertRaisesRegex(subject.ArchiveError, re.escape(expected)):
@@ -511,13 +497,13 @@ class FetchTest(ArchiveTest):
         self.assertEqual(self.fake.package_downloads(), [])
 
     def test_fetches_a_package_from_the_pin_url(self):
-        subject.fetch(self.archive(), self.pin, "deb/arm64", self.dest, "pin")
-        self.assertEqual(self.fake.package_downloads(), [subject.download_url(self.pin.package("deb/arm64")[0])])
+        subject.fetch(self.archive(), self.pin, "macos/arm64", self.dest, "pin")
+        self.assertEqual(self.fake.package_downloads(), [self.pin.package("macos/arm64")[0]])
         self.assertFalse([url for _, url, _ in self.fake.requests if REGISTRY in url])
 
     def interrupt_transfer(self, archive, source, artifact, stream_attempts):
         url, sha256 = self.pin.package(artifact)
-        download_host = subject.download_url(url) if source == "pin" else f"https://{STORAGE}/sha256:{sha256}?"
+        download_host = url if source == "pin" else f"https://{STORAGE}/sha256:{sha256}?"
         original = self.fake.transport
 
         class InterruptedBody(io.BytesIO):
@@ -574,9 +560,9 @@ class FetchTest(ArchiveTest):
         self.assertEqual(list(self.dest.parent.iterdir()), [])
 
     def test_fails_when_the_archive_lacks_the_package(self):
-        self.fake.links[ARCHIVE].discard("sha256:" + self.pin.package("deb/amd64")[1])
+        self.fake.links[ARCHIVE].discard("sha256:" + self.pin.package("macos/x86_64")[1])
         with self.assertRaisesRegex(subject.ArchiveError, "reading blob .* HTTP 404"):
-            subject.fetch(self.archive(), self.pin, "deb/amd64", self.dest, "archive")
+            subject.fetch(self.archive(), self.pin, "macos/x86_64", self.dest, "archive")
 
 
 class ReleaseTest(unittest.TestCase):
@@ -638,8 +624,8 @@ class CommandTest(ArchiveTest):
 
     def test_ref_prints_archive_references(self):
         self.assertEqual(self.run_command("ref", "bundle")[1].strip(), f"{REGISTRY}/{ARCHIVE}:{self.pin.tag()}")
-        sha256 = self.pin.package("deb/amd64")[1]
-        self.assertEqual(self.run_command("ref", "deb/amd64")[1].strip(), f"{REGISTRY}/{ARCHIVE}@sha256:{sha256}")
+        sha256 = self.pin.package("macos/arm64")[1]
+        self.assertEqual(self.run_command("ref", "macos/arm64")[1].strip(), f"{REGISTRY}/{ARCHIVE}@sha256:{sha256}")
 
 
 class CredentialsTest(unittest.TestCase):
@@ -693,17 +679,6 @@ class CredentialsTest(unittest.TestCase):
 
         with self.assertRaisesRegex(subject.ArchiveError, "docker-credential-ci .* isn't installed"):
             subject.docker_credentials(REGISTRY, self.environ, missing)
-
-
-class DownloadUrlTest(unittest.TestCase):
-    def test_routes_the_apt_hosts_through_s3(self):
-        deb = "/pool/d/da/datadog-agent-dbg_7.88.0~devel.git.1-1_amd64.deb"
-        self.assertEqual(subject.download_url(f"https://apt.datad0g.com{deb}"),
-                         f"https://s3.amazonaws.com/apt.datad0g.com{deb}")
-        self.assertEqual(subject.download_url(f"https://apttesting.datad0g.com/datadog-agent/pipeline-1-a7{deb}"),
-                         f"https://s3.amazonaws.com/apttesting.datad0g.com/datadog-agent/pipeline-1-a7{deb}")
-        for url in (f"https://apt.datadoghq.com{deb}", "https://s3.amazonaws.com/dd-agent-macostesting/a.dmg"):
-            self.assertEqual(subject.download_url(url), url)
 
 
 class WireTest(unittest.TestCase):

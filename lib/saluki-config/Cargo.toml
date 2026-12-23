@@ -16,7 +16,6 @@ test-util = ["dep:tempfile"]
 [dependencies]
 figment = { workspace = true, features = ["env"] }
 go-duration = { workspace = true }
-saluki-antithesis = { workspace = true }
 saluki-error = { workspace = true }
 serde = { workspace = true }
 serde-saphyr = { workspace = true }

@@ -107,13 +107,6 @@ where
             // Track discarded events when no senders are attached to this output
             let item_count = item.item_count() as u64;
             self.metrics.events_discarded_total().increment(item_count);
-            // Anchor the legitimate zero-sender discard. A wired edge never reaches this branch, so this stays a
-            // disconnected-output signal — not a silent-loss-on-a-wired-edge violation.
-            saluki_antithesis::sometimes!(
-                true,
-                "events discarded on a zero-sender output",
-                { "items": item_count }
-            );
             return Ok(());
         }
 
@@ -147,11 +140,6 @@ where
             self.metrics
                 .events_elided_total()
                 .increment((elided_sends * item_count) as u64);
-            saluki_antithesis::sometimes!(
-                true,
-                "events elided on a connection whose condition is false",
-                { "items": item_count, "elided_sends": elided_sends }
-            );
         }
 
         if active_sends > 0 {
