@@ -177,8 +177,7 @@ impl SourceTree {
     /// describe is still reported under its full path. An object that is a setting in its own right is
     /// also reported under its own key, so it can still be looked up as the setting it is: a setting a
     /// model describes, such as the map `otlp_config.traces.span_name_remappings`, or one the
-    /// compatibility classifier has an entry for, such as an unsupported
-    /// `use_v3_api.distributions.endpoints`. Every key that comes out of one leaf carries that leaf's
+    /// compatibility classifier has an entry for, because ADP does not support it. Every key that comes out of one leaf carries that leaf's
     /// provenance, because one input supplied the whole value. A leaf holding an array or a scalar is
     /// reported as it stands.
     pub(crate) fn flattened_keys(&self) -> Vec<(String, &Value, Provenance)> {
@@ -781,11 +780,12 @@ mod tests {
     fn flattened_keys_report_a_classified_object_setting_under_its_own_key() {
         // A setting no model describes can still have a classifier entry, and then the compatibility check
         // must find it under its own key, not only under the keys inside it. This holds whether the object
-        // arrives inside an unmodeled section from a file, or as one streamed setting.
+        // arrives inside a section from a file, or as one streamed setting. No unsupported setting has an
+        // object type now, so this test gives an object to a list setting.
         let endpoints = json!({ "https://example.test": ["api-key"] });
-        let file = SourceTree::all_explicit(json!({ "use_v3_api": { "distributions": { "endpoints": endpoints } } }));
+        let file = SourceTree::all_explicit(json!({ "logs_config": { "additional_endpoints": endpoints } }));
         let streamed = SourceTree::from_settings(&[ConfigSetting::new(
-            "use_v3_api.distributions.endpoints",
+            "logs_config.additional_endpoints",
             endpoints.clone(),
             StreamProvenance::Explicit,
         )]);
@@ -794,7 +794,7 @@ mod tests {
             let keys = tree.flattened_keys();
             assert!(
                 keys.contains(&(
-                    "use_v3_api.distributions.endpoints".to_string(),
+                    "logs_config.additional_endpoints".to_string(),
                     &endpoints,
                     Provenance::Explicit
                 )),

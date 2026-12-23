@@ -1,0 +1,14 @@
+---
+upgrade:
+  - |
+    Agent Data Plane now sends distribution metrics to Datadog with the V3 metrics protocol by default, as the Datadog
+    Agent does. Other destinations still get V2. To keep V2 for every destination, set
+    ``use_v3_api.distributions.enabled`` to ``false``.
+enhancements:
+  - |
+    Agent Data Plane now supports ``use_v3_api.distributions.enabled`` and ``use_v3_api.distributions.endpoints``, which
+    select the V3 metrics protocol for distribution metrics, globally and for each endpoint.
+fixes:
+  - |
+    Agent Data Plane no longer sends distribution metrics with the V3 metrics protocol to an Observability Pipelines
+    Worker or Vector. The Datadog Agent never does.

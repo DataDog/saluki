@@ -70,8 +70,8 @@ pub(crate) const DEFAULT_PRIMARY_ENDPOINT: &str = "https://app.datadoghq.com";
 /// topology shutdown timeout.
 pub(crate) const COMPONENT_STOP_TIMEOUTS: Duration = Duration::from_secs(4);
 
-/// Returns the V3 series settings the Agent's schema defaults resolve to.
-pub(crate) fn default_series_config() -> V3RoutingConfig {
+/// Returns the V3 routing settings the Agent's schema defaults resolve to.
+pub(crate) fn default_v3_routing() -> V3RoutingConfig {
     V3RoutingConfig {
         enabled: V3Mode::DatadogOnly,
         endpoints: HashMap::new(),
@@ -136,7 +136,8 @@ pub(crate) fn forwarder_configuration() -> ForwarderConfiguration {
             compression_level: 0,
         },
         use_v3_api: UseV3ApiConfig {
-            series: default_series_config(),
+            series: default_v3_routing(),
+            sketches: default_v3_routing(),
         },
         serializer_compressor_kind: "zstd".to_string(),
         skip_ssl_validation: false,
@@ -177,7 +178,8 @@ pub(crate) fn datadog_metrics_configuration() -> DatadogMetricsConfiguration {
             compression_level: 0,
         },
         use_v3_api: UseV3ApiConfig {
-            series: default_series_config(),
+            series: default_v3_routing(),
+            sketches: default_v3_routing(),
         },
         opw_metrics: OpwMetricsConfiguration::default(),
         primary_endpoint: DEFAULT_PRIMARY_ENDPOINT.to_string(),

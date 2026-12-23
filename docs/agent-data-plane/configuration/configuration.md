@@ -77,8 +77,6 @@ tracking.
 | `multi_region_failover.logs_service_allowlist`                  | Services whose logs fail over to MRF              | [#2973] |
 | `observability_pipelines_worker.logs.dual_ship`                 | Also send logs to OPW, keep Datadog primary       | [#2973] |
 | `observability_pipelines_worker.logs.dual_ship_reliable`        | Make the OPW dual-ship endpoint reliable          | [#2973] |
-| `use_v3_api.distributions.enabled`                              | Send sketches using the V3 API                    | [#3091] |
-| `use_v3_api.distributions.endpoints`                            | Per-endpoint V3 sketches mode                     | [#3091] |
 | `vector.logs.dual_ship`                                         | Also send logs to OPW, keep Datadog primary       | [#2973] |
 | `vector.logs.dual_ship_reliable`                                | Make the OPW dual-ship endpoint reliable          | [#2973] |
 
@@ -1977,6 +1975,8 @@ The following settings work in ADP with the same behavior as the core agent.
 | `tls_handshake_timeout`                                                                    | HTTP TLS handshake timeout                         |
 | `use_proxy_for_cloud_metadata`                                                             | Proxy cloud metadata endpoints                     |
 | `use_v2_api.series`                                                                        | Send series via V2 protobuf endpoint               |
+| `use_v3_api.distributions.enabled`                                                         | Global V3 sketches mode                            |
+| `use_v3_api.distributions.endpoints`                                                       | Per-endpoint V3 sketches modes                     |
 | `use_v3_api.series.enabled`                                                                | Global V3 series mode                              |
 | `use_v3_api.series.endpoints`                                                              | Per-endpoint V3 series modes                       |
 | `vector.metrics.enabled`                                                                   | Route metrics to OPW (legacy alias)                |
@@ -2827,7 +2827,6 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#3088]: https://github.com/DataDog/saluki/issues/3088
 [#3089]: https://github.com/DataDog/saluki/issues/3089
 [#3090]: https://github.com/DataDog/saluki/issues/3090
-[#3091]: https://github.com/DataDog/saluki/issues/3091
 [#3092]: https://github.com/DataDog/saluki/issues/3092
 [#3860]: https://github.com/DataDog/saluki/issues/3860
 [#4077]: https://github.com/DataDog/saluki/issues/4077

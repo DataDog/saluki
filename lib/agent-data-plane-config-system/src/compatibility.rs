@@ -368,11 +368,12 @@ mod tests {
 
     #[test]
     fn an_unsupported_object_setting_is_classified_under_its_own_key() {
-        // `use_v3_api.distributions.endpoints` holds an object and no model describes it. The check must see
-        // it as the setting it is, whether it comes from a file or from the configuration stream.
-        let key = "use_v3_api.distributions.endpoints";
+        // No model describes an unsupported setting. When its value is an object, the check must see it as the
+        // setting it is, whether it comes from a file or from the configuration stream. No unsupported setting
+        // has an object type now, so this test gives an object to a list setting.
+        let key = "logs_config.additional_endpoints";
         let endpoints = json!({ "https://example.test": ["api-key"] });
-        let from_file = system_with(json!({ "use_v3_api": { "distributions": { "endpoints": endpoints } } }));
+        let from_file = system_with(json!({ "logs_config": { "additional_endpoints": endpoints } }));
         let from_stream = system_from_settings(&[(key, endpoints.clone(), StreamProvenance::Explicit)]);
 
         for system in [from_file, from_stream] {
@@ -383,7 +384,7 @@ mod tests {
             );
             assert_eq!(
                 classification.pipeline_affinity,
-                PipelineAffinity::Pipelines(&[Pipeline::DogStatsD])
+                PipelineAffinity::Pipelines(&[Pipeline::Logs])
             );
         }
     }
