@@ -63,12 +63,6 @@ pub(crate) const METRICS_SERIES_V1_PATH: &str = "/api/v1/series";
 /// V2 metric series intake path.
 pub(crate) const METRICS_SERIES_V2_PATH: &str = "/api/v2/series";
 
-/// Version 2 logs intake path.
-pub(crate) const LOGS_V2_PATH: &str = "/api/v2/logs";
-
-/// Version 1 logs intake path, the legacy logs intake path.
-pub(crate) const LOGS_V1_PATH: &str = "/v1/input";
-
 /// V3 metric series intake path.
 pub(crate) const METRICS_SERIES_V3_PATH: &str = "/api/intake/metrics/v3/series";
 
@@ -92,6 +86,12 @@ pub(crate) const METRIC_INTAKE_PATHS: [&str; 6] = [
     METRICS_SKETCHES_PATH,
     METRICS_SKETCHES_V3_PATH,
 ];
+
+/// V2 logs intake path.
+pub(crate) const LOGS_V2_PATH: &str = "/api/v2/logs";
+
+/// Legacy (V1) logs intake path.
+pub(crate) const LOGS_V1_PATH: &str = "/v1/input";
 
 /// Metadata tag used to store the sampling decision maker (`_dd.p.dm`).
 pub const TAG_DECISION_MAKER: &str = "_dd.p.dm";
