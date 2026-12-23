@@ -1237,8 +1237,8 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
     fn consume_dd_url(&mut self, value: String) {
         // The Agent may send its default URL even when the operator configured only `site`; retain
-        // the value and use provenance to decide whether it overrides `site`. Programmatic
-        // overrides via `EndpointConfiguration::set_dd_url` bypass this translator.
+        // the value and use provenance to decide whether it overrides `site`. Callers that pass an
+        // endpoint directly to `EndpointConfiguration::new` bypass this translator.
         let provenance = self.sources.provenance("dd_url");
         self.config.shared.endpoints.dd_url = ConfigValue::new(value, provenance);
     }
@@ -2318,7 +2318,7 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     fn consume_serializer_zstd_compressor_level(&mut self, value: i64) {
         // ADP keeps its own default of 3 unless an operator asked for the Agent's level, and only
         // provenance separates a configured 1 from the schema default of 1, because drive delivers the
-        // key either way. `Compression::zstd_compressor_level` applies the precedence.
+        // key either way. `Compression::effective_zstd_level` applies the precedence.
         let provenance = self.sources.provenance("serializer_zstd_compressor_level");
         match i32::try_from(value) {
             Ok(value) => {
