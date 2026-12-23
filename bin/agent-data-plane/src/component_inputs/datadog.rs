@@ -102,9 +102,6 @@ pub(crate) fn traces_forwarder_configuration(shared: &SharedConfiguration) -> Fo
     // The trace-agent resets its connections on `apm_config.connection_reset_interval` alone, so the shared
     // `forwarder_connection_reset_interval` doesn't apply to traces.
     config.connection_reset_interval_secs = endpoints.traces.connection_reset_interval.as_secs();
-    // Sketch shadowing validates metrics payloads, which never reach this forwarder. Its workers would only add to the
-    // forwarder's declared memory bounds.
-    config.v3_api.sketches.shadow_sample_rate = 0.0;
     config
 }
 
@@ -167,9 +164,6 @@ fn v3_api(v3_api: &shared::V3ApiEncoding) -> V3ApiConfig {
             max_compressed_payload_size: v3_api.sketches.max_compressed_payload_size,
             max_uncompressed_payload_size: v3_api.sketches.max_uncompressed_payload_size,
             max_points_per_payload: v3_api.sketches.max_points_per_payload,
-            beta_route: v3_api.sketches.beta_route.clone(),
-            shadow_sample_rate: v3_api.sketches.shadow_sample_rate,
-            shadow_sites: v3_api.sketches.shadow_sites.clone(),
         },
         compression_level: v3_api.compression_level,
     }
@@ -314,9 +308,6 @@ mod tests {
                         max_compressed_payload_size: 49,
                         max_uncompressed_payload_size: 50,
                         max_points_per_payload: 51,
-                        beta_route: "/custom/sketches".to_string(),
-                        shadow_sample_rate: 0.52,
-                        shadow_sites: vec!["us3.datadoghq.com".to_string()],
                     },
                     compression_level: 48,
                 },
@@ -359,9 +350,6 @@ mod tests {
                 max_compressed_payload_size: 49,
                 max_uncompressed_payload_size: 50,
                 max_points_per_payload: 51,
-                beta_route: "/custom/sketches".to_string(),
-                shadow_sample_rate: 0.52,
-                shadow_sites: vec!["us3.datadoghq.com".to_string()],
             },
             compression_level: 48,
         }
@@ -438,13 +426,8 @@ mod tests {
             ),
             config.endpoint
         );
-        // Alternate metrics intakes and sketch shadowing never apply to traces.
+        // Alternate metrics intakes never apply to traces.
         assert_eq!(OpwMetricsConfiguration::default(), config.opw_metrics);
-        assert_eq!(0.0, config.v3_api.sketches.shadow_sample_rate);
-        assert_eq!(
-            0.52,
-            forwarder_configuration(&shared).v3_api.sketches.shadow_sample_rate
-        );
         assert!(config.routing_targets.is_none());
 
         // Traces reset connections on their own interval, not the shared forwarder's.

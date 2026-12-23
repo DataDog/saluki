@@ -19,16 +19,15 @@ use tracing::debug;
 use crate::common::datadog::{
     api_key::{ApiKeyView, LiveApiKeys},
     config::ForwarderConfiguration,
-    endpoints::{EndpointResolution, EndpointRoute, SingleDestination},
-    io::{LiveForwarderConfiguration, TransactionForwarder, ENDPOINT_CHANNEL_CAPACITY},
+    endpoints::{EndpointResolution, SingleDestination},
+    io::{LiveForwarderConfiguration, TransactionForwarder},
     protocol::MetricsPayloadInfo,
     routing::{MetricsRoutingTargets, RoutingTargetCatalog},
-    sketch_shadow::SketchShadowMetadata,
     telemetry::ComponentTelemetry,
     transaction::{Metadata, Transaction},
     validation::ValidationReadiness,
-    DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_SERIALIZER_COMPRESSED_SIZE_LIMIT, METRICS_SERIES_V3_BETA_PATH,
-    METRICS_SERIES_V3_PATH, METRICS_SKETCHES_V3_PATH,
+    DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, METRICS_SERIES_V3_BETA_PATH, METRICS_SERIES_V3_PATH,
+    METRICS_SKETCHES_V3_PATH,
 };
 
 /// Datadog forwarder.
@@ -191,35 +190,6 @@ impl MemoryBounds for DatadogForwarderConfiguration {
                     UsageExpr::constant("maximum compressed payload size", DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT),
                 ),
             ));
-
-        // Count the same eligible workers used for dispatch, including separate additional API keys.
-        let Ok(endpoints) = self.forwarder_config.build_routable_endpoints() else {
-            return;
-        };
-        let has_metrics_primary = endpoints
-            .iter()
-            .any(|endpoint| endpoint.route() == EndpointRoute::MetricsPrimary);
-        let shadow_endpoint_count = endpoints
-            .iter()
-            .filter(|endpoint| {
-                self.forwarder_config
-                    .endpoint_supports_sketch_shadow(endpoint, has_metrics_primary)
-            })
-            .count();
-        if shadow_endpoint_count != 0 {
-            // Shadow workers run with a reduced configuration, so size them from that configuration.
-            let shadow_config = self.forwarder_config.for_sketch_shadow();
-            let request_slots = shadow_config
-                .endpoint_buffer_size
-                .saturating_add(ENDPOINT_CHANNEL_CAPACITY)
-                .saturating_add(shadow_config.effective_endpoint_concurrency());
-            let per_endpoint_bytes = (shadow_config.retry.queue_max_size_bytes as usize)
-                .saturating_add(request_slots.saturating_mul(DEFAULT_SERIALIZER_COMPRESSED_SIZE_LIMIT));
-            builder.firm().with_fixed_amount(
-                "sketch shadow queues and in-flight payloads",
-                shadow_endpoint_count.saturating_mul(per_endpoint_bytes),
-            );
-        }
     }
 }
 
@@ -279,16 +249,6 @@ impl Forwarder for Datadog {
 fn transaction_metadata_from_payload_metadata(payload_meta: &PayloadMetadata) -> Metadata {
     let mut transaction_meta =
         Metadata::from_event_and_data_point_count(payload_meta.event_count(), payload_meta.data_point_count());
-    transaction_meta.sketch_shadow = payload_meta.get::<SketchShadowMetadata>().cloned();
-    if transaction_meta
-        .sketch_shadow
-        .as_ref()
-        .is_some_and(|shadow| shadow.is_shadow)
-    {
-        // Validation copies must not count as delivered or dropped metric data.
-        transaction_meta.event_count = 0;
-        transaction_meta.data_point_count = 0;
-    }
     transaction_meta.payload_info = payload_meta.get::<MetricsPayloadInfo>().copied();
     transaction_meta.metrics_routing_targets = payload_meta.get::<Arc<MetricsRoutingTargets>>().cloned();
     transaction_meta
@@ -322,7 +282,6 @@ mod tests {
     use super::*;
     use crate::common::datadog::{
         api_key::ApiKeyRefresher,
-        sketch_shadow::SketchShadowDestination,
         test_util::{forwarder_configuration, LiveConfiguration, LiveRoot},
     };
 
@@ -388,41 +347,11 @@ mod tests {
             cloned_meta.metrics_routing_targets.as_ref().unwrap(),
             &routing_targets
         ));
-
-        for is_shadow in [false, true] {
-            let payload_meta = PayloadMetadata::from_event_and_data_point_count(2, 7).with(SketchShadowMetadata {
-                sampled_destinations: vec![SketchShadowDestination {
-                    configured_endpoint: Arc::from("https://primary.example.com"),
-                    batch_id: "batch-id".parse().unwrap(),
-                }]
-                .into(),
-                request_index: 1,
-                request_count: 3,
-                is_shadow,
-            });
-            let transaction_meta = transaction_metadata_from_payload_metadata(&payload_meta);
-            assert_eq!(
-                (transaction_meta.event_count, transaction_meta.data_point_count),
-                if is_shadow { (0, 0) } else { (2, 7) },
-            );
-            assert_eq!((payload_meta.event_count(), payload_meta.data_point_count()), (2, 7));
-            let shadow = transaction_meta.sketch_shadow.unwrap();
-            assert_eq!(
-                (shadow.is_shadow, shadow.request_index, shadow.request_count),
-                (is_shadow, 1, 3)
-            );
-            assert_eq!(shadow.batch_id("https://primary.example.com").unwrap(), "batch-id");
-        }
     }
 
     #[tokio::test]
-    async fn primary_v3_sketches_and_additional_shadow_pairs_reach_only_their_destinations() {
-        use axum::{
-            body::Bytes,
-            http::{HeaderMap, StatusCode},
-            routing::post,
-            Router,
-        };
+    async fn v2_and_v3_sketches_reach_only_their_destinations() {
+        use axum::{body::Bytes, http::StatusCode, routing::post, Router};
         use saluki_core::{
             components::test_util::TestComponentDriver,
             data_model::event::{metric::Metric, Event},
@@ -436,12 +365,11 @@ mod tests {
 
         const PRIMARY: &str = "http://app.datadoghq.com";
         const ADDITIONAL: &str = "http://app.datadoghq.eu";
-        const BETA: &str = "/api/intake/metrics/v3beta/sketches";
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let proxy = format!("http://{}", listener.local_addr().unwrap());
         let (requests_tx, mut requests_rx) = mpsc::unbounded_channel();
-        let app = Router::new().fallback(post(move |uri: Uri, headers: HeaderMap, _: Bytes| {
-            requests_tx.send((uri, headers)).unwrap();
+        let app = Router::new().fallback(post(move |uri: Uri, _: Bytes| {
+            requests_tx.send(uri).unwrap();
             async { StatusCode::OK }
         }));
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -455,11 +383,7 @@ mod tests {
         metrics.primary_endpoint = PRIMARY.into();
         metrics.additional_endpoints = live.source.load().additional_endpoints.clone();
         metrics.use_v3_api.sketches.enabled = V3Mode::Disabled;
-        let sketches = &mut metrics.v3_api.sketches;
-        sketches.endpoints = vec![PRIMARY.into()];
-        sketches.shadow_sites = vec!["datadoghq.com".into(), "datadoghq.eu".into()];
-        sketches.shadow_sample_rate = 1.0;
-        sketches.beta_route = BETA.into();
+        metrics.v3_api.sketches.endpoints = vec![PRIMARY.into()];
         let mut forwarder = forwarder_configuration();
         forwarder.endpoint =
             EndpointConfiguration::new("0".repeat(32), PRIMARY.into(), metrics.additional_endpoints.clone());
@@ -484,29 +408,20 @@ mod tests {
             forwarder.send(payload).await;
         }
         forwarder
-            .wait_until(|| requests_rx.len() >= 3, || "three sketch requests".into())
+            .wait_until(|| requests_rx.len() >= 2, || "two sketch requests".into())
             .await;
         forwarder.shutdown().await.unwrap();
         server.abort();
         let mut received: Vec<_> = std::iter::from_fn(|| requests_rx.try_recv().ok()).collect();
-        assert_eq!(received.len(), 3, "no extra requests");
-        received.sort_by(|a, b| a.0.path().cmp(b.0.path()));
+        assert_eq!(received.len(), 2, "no extra requests");
+        received.sort_by(|a, b| a.path().cmp(b.path()));
 
-        let correlation = |headers: &HeaderMap| {
-            ["X-Metrics-Request-ID", "X-Metrics-Request-Seq", "X-Metrics-Request-Len"]
-                .map(|key| headers.get(key).cloned())
-        };
-        let baseline = correlation(&received[0].1);
-        assert!(baseline.iter().all(Option::is_some));
-        // Primary gets only authoritative V3; the additional endpoint gets the correlated V2/V3beta pair.
-        for ((uri, headers), (path, site, expected)) in received.iter().zip([
-            (METRICS_SKETCHES_PATH, ".datadoghq.eu", baseline.clone()),
-            (METRICS_SKETCHES_V3_PATH, ".datadoghq.com", [None, None, None]),
-            (BETA, ".datadoghq.eu", baseline),
+        for (uri, (path, site)) in received.iter().zip([
+            (METRICS_SKETCHES_PATH, ".datadoghq.eu"),
+            (METRICS_SKETCHES_V3_PATH, ".datadoghq.com"),
         ]) {
             assert_eq!(uri.path(), path);
             assert!(uri.host().unwrap().ends_with(site));
-            assert_eq!(correlation(headers), expected);
         }
     }
 
