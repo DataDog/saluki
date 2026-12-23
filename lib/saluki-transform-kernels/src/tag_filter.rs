@@ -211,30 +211,44 @@ pub struct MatchingFilters<'a> {
 
 impl MatchingFilters<'_> {
     /// Applies the matching rules to `metric` and returns the total number of removed or replaced tags.
+    ///
+    /// A tag that is in both the metric tags and the origin tags counts once. The context is the same whichever set holds
+    /// a tag, so the count must be the same too.
     pub fn apply(&self, metric: &mut Metric, state: &mut TagSetMutViewState) -> usize {
         let mut key_buf = TagBuf::new();
         let mut tag_replacements = Vec::new();
         let mut origin_tag_replacements = Vec::new();
+        let has_origin_tags = !metric.context().origin_tags().is_empty();
+        let mut removed_metric_tags: Vec<Box<str>> = Vec::new();
+        let mut removed_from_both = 0;
         let mut tag_set_view = metric.context_mut().tags_mut_view(state);
         tag_set_view.retain_tags(|tag| {
-            filter_tag(
+            let keep = filter_tag(
                 tag,
                 self.key_filter,
                 self.value_filter,
                 &mut key_buf,
                 &mut tag_replacements,
-            )
+            );
+            if !keep && has_origin_tags {
+                removed_metric_tags.push(tag.into());
+            }
+            keep
         });
         tag_set_view.retain_origin_tags(|tag| {
-            filter_tag(
+            let keep = filter_tag(
                 tag,
                 self.key_filter,
                 self.value_filter,
                 &mut key_buf,
                 &mut origin_tag_replacements,
-            )
+            );
+            if !keep && removed_metric_tags.iter().any(|removed| &**removed == tag) {
+                removed_from_both += 1;
+            }
+            keep
         });
-        let total_removed = tag_set_view.finish();
+        let total_removed = tag_set_view.finish() - removed_from_both;
 
         if !tag_replacements.is_empty() || !origin_tag_replacements.is_empty() {
             metric.context_mut().with_tag_sets_mut(|tags, origin_tags| {
@@ -548,9 +562,37 @@ impl TagFilterKernel {
 
 #[cfg(test)]
 mod tests {
-    use saluki_core::data_model::event::metric::context::Context;
+    use saluki_core::data_model::{event::metric::context::Context, tags::TagSet};
 
     use super::*;
+
+    #[test]
+    fn a_tag_removed_from_both_tag_sets_counts_once() {
+        let entries = vec![MetricTagFilterEntry {
+            metric_name: "req.count".to_string(),
+            action: FilterAction::Exclude,
+            tags: vec!["cluster".to_string()],
+        }];
+        let mut kernel = TagFilterKernel::new(&entries, &[]);
+
+        let cluster = || [Tag::from("cluster:a")].into_iter().collect::<TagSet>();
+        for (tags, origin_tags) in [
+            (cluster(), TagSet::default()),
+            (TagSet::default(), cluster()),
+            (cluster(), cluster()),
+        ] {
+            let context = Context::from_static_name("req.count")
+                .with_tags(tags)
+                .with_origin_tags(origin_tags);
+            let mut counter = Metric::counter(context, 1.0);
+            assert_eq!(
+                kernel.apply(&mut counter),
+                FilterMetricTagsOutcome::Modified { removed_tags: 1 }
+            );
+            assert!(counter.context().tags().is_empty());
+            assert!(counter.context().origin_tags().is_empty());
+        }
+    }
 
     #[test]
     fn excludes_and_replaces_tags_on_counters_and_sketches_only() {

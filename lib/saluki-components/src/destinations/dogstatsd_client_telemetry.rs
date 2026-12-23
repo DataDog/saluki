@@ -7,7 +7,7 @@ use saluki_core::{
             metric::{Metric, MetricValues},
             EventType,
         },
-        tags::BorrowedTag,
+        tags::{BorrowedTag, Tag},
     },
 };
 use saluki_error::GenericError;
@@ -27,7 +27,10 @@ impl ClientTelemetryTags {
             client: "unknown",
             client_transport: "unknown",
         };
-        for tag in metric.context().tags() {
+        // One context can hold samples that got a tag from the client and samples that got it from their origin, so the
+        // tags of both sets count. The origin tags come first, as in the Datadog Agent.
+        let context = metric.context();
+        for tag in context.origin_tags().into_iter().map(Tag::as_str).chain(context.tags()) {
             match BorrowedTag::from(tag).name_and_value() {
                 ("client", value) => tags.client = normalize_client_library(value),
                 ("client_transport", value) => tags.client_transport = normalize_client_transport(value),
@@ -189,9 +192,29 @@ impl Destination for DogStatsDClientTelemetry {
 mod tests {
     use std::time::Duration;
 
-    use saluki_core::data_model::event::metric::{context::Context, Metric};
+    use saluki_core::data_model::{
+        event::metric::{context::Context, Metric},
+        tags::TagSet,
+    };
 
-    use super::ClientTelemetryTags;
+    use super::{ClientTelemetryTags, Tag};
+
+    #[test]
+    fn reads_the_client_tags_from_either_tag_set() {
+        let client = Tag::from("client:go");
+        let transport = Tag::from("client_transport:udp");
+        for (tags, origin_tags) in [
+            (vec![client.clone(), transport.clone()], vec![]),
+            (vec![transport.clone()], vec![client.clone()]),
+            (vec![], vec![client, transport]),
+        ] {
+            let context = Context::from_static_name("datadog.dogstatsd.client.bytes_sent")
+                .with_tags(tags.into_iter().collect::<TagSet>())
+                .with_origin_tags(origin_tags.into_iter().collect::<TagSet>());
+            let tags = ClientTelemetryTags::from_metric(&Metric::rate(context, 1.0, Duration::from_secs(1)));
+            assert_eq!((tags.client, tags.client_transport), ("go", "udp"));
+        }
+    }
 
     #[test]
     fn bare_client_tags_overwrite_recognized_values() {

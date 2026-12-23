@@ -675,13 +675,15 @@ fn swap_remove_slot<T>(
 mod tests {
     use std::{sync::Barrier, thread};
 
+    use saluki_common::collections::PrehashedHashSet;
+
     use super::*;
     use crate::data_model::event::metric::context::hash::hash_context_with_host_and_seen;
     use crate::data_model::event::metric::context::ContextResolverBuilder;
 
     /// Returns the key that the resolver uses to cache `context`.
     fn cache_key(context: &Context) -> ContextCacheKey {
-        let mut seen = saluki_common::collections::PrehashedHashSet::default();
+        let mut seen = PrehashedHashSet::default();
         hash_context_with_host_and_seen(
             context.name(),
             context.host(),
