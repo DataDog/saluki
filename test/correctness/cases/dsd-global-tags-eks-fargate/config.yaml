@@ -54,7 +54,8 @@ procedure:
               - orch_cluster_id:94e43011-177b-11ea-a4fe-42010a8401d2
         timeout: 3m
   # The first gauge has no tags of its own, so it holds only the tags of the deployment. The second gauge has its own
-  # tag. The third gauge asks for the cardinality `none`, so it gets no global tags.
+  # tag. The third gauge asks for the cardinality `none`. It still gets the global tags, because on EKS Fargate they are
+  # also the static tags of the Agent.
   - step: send
     on: adp
     endpoint: dogstatsd_uds
@@ -76,18 +77,6 @@ procedure:
     # Two sides that both add no global tags agree, so the exact tags show that each side adds them.
     metrics:
       min_series: 3
-      # The Agent also has the cluster ID in its static tags, which it adds at every cardinality.
-      known_differences:
-        - gap: gap/eks-fargate-static-orch-cluster-id
-          issue: 3976
-          names: [dsdeks.none]
-          difference: {missing: {baseline: 1}}
-          reason: the Agent sends the series with `orch_cluster_id`
-        - gap: gap/eks-fargate-static-orch-cluster-id
-          issue: 3976
-          names: [dsdeks.none]
-          difference: {extra: {comparison: 1}}
-          reason: ADP sends the series without `orch_cluster_id`
       series:
         - name: dsdeks.plain
           metric_type: gauge
@@ -105,6 +94,16 @@ procedure:
           tags_match: exact
           tags:
             - dsdeks_probe:sample
+            - dsdeks_team:eks
+            - eks_fargate_node:dsdeks-fargate-ip-10-231-84-17
+            - kube_cluster_name:dsdeks-prod
+            - kube_distribution:eks
+            - orch_cluster_id:94e43011-177b-11ea-a4fe-42010a8401d2
+        - name: dsdeks.none
+          metric_type: gauge
+          value: 1
+          tags_match: exact
+          tags:
             - dsdeks_team:eks
             - eks_fargate_node:dsdeks-fargate-ip-10-231-84-17
             - kube_cluster_name:dsdeks-prod
