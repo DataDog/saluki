@@ -59,9 +59,7 @@ impl ApiKeyCell {
     pub(crate) fn load(&self) -> MetaString {
         let current = self.current.load();
         MetaString::from(
-            current
-                .to_str()
-                .expect("a header value made from a string is a valid string"),
+            std::str::from_utf8(current.as_bytes()).expect("a header value made from a string should be valid UTF-8"),
         )
     }
 
