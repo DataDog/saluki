@@ -31,7 +31,7 @@ use saluki_core::{
     },
     observability::ComponentMetricsExt,
     runtime,
-    topology::OutputDefinition,
+    topology::{EventsBuffer, OutputDefinition},
 };
 use saluki_error::{generic_error, GenericError};
 use saluki_io::net::{
@@ -125,11 +125,15 @@ impl Source for ChecksIPC {
         // logs output that stopped accepting events never holds up metrics, events, or service checks, even those that
         // share a request with logs.
         let (logs_tx, logs_rx) = mpsc::channel(LOGS_QUEUE_CAPACITY);
-        let logs_dropped = MetricsBuilder::from_component_context(context.component_context())
-            .register_counter_with_tags(
-                "component_events_dropped_total",
-                ["intentional:false", "drop_reason:logs_queue_full"],
-            );
+        let metrics_builder = MetricsBuilder::from_component_context(context.component_context());
+        let logs_dropped_full = metrics_builder.register_counter_with_tags(
+            "component_events_dropped_total",
+            ["intentional:false", "drop_reason:logs_queue_full"],
+        );
+        let logs_dropped_closed = metrics_builder.register_counter_with_tags(
+            "component_events_dropped_total",
+            ["intentional:false", "drop_reason:logs_queue_closed"],
+        );
 
         let ListenAddress::Tcp(grpc_socket_addr) = grpc_endpoint else {
             return Err(generic_error!("Checks IPC gRPC endpoint must be a TCP address."));
@@ -142,7 +146,8 @@ impl Source for ChecksIPC {
                 ChecksServer::new(ChecksService {
                     events_tx,
                     logs_tx,
-                    logs_dropped,
+                    logs_dropped_full,
+                    logs_dropped_closed,
                     default_hostname,
                 })
                 .max_decoding_message_size(max_message_size.get()),
@@ -160,9 +165,9 @@ impl Source for ChecksIPC {
             .stops_with_owner()
             .spawn();
 
-        // The logs dispatch task ends once the logs queue closes, which happens when the server exits. That can take
-        // longer than the default timeout of a closure-based child, so the task has no timeout of its own, and is halted
-        // with the source if the component's shutdown timeout expires.
+        // The logs dispatch task ends after the server exits and the logs queue closes. This can take longer than the
+        // default timeout of a closure-based child. Thus, the task has no timeout of its own, and the component's
+        // shutdown timeout halts it with the source.
         runtime::worker("logs_dispatch", dispatch_logs(logs_rx, context.clone()))
             .with_shutdown_timeout(Duration::MAX)
             .needed()
@@ -202,7 +207,8 @@ impl Source for ChecksIPC {
 struct ChecksService {
     events_tx: mpsc::Sender<Event>,
     logs_tx: mpsc::Sender<Vec<Event>>,
-    logs_dropped: Counter,
+    logs_dropped_full: Counter,
+    logs_dropped_closed: Counter,
     default_hostname: MetaString,
 }
 
@@ -214,9 +220,12 @@ impl ChecksService {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => {
                 debug!(count, "Logs queue is full. Dropping check logs.");
-                self.logs_dropped.increment(count as u64);
+                self.logs_dropped_full.increment(count as u64);
             }
-            Err(TrySendError::Closed(_)) => warn!(count, "Logs queue is closed. Dropping check logs."),
+            Err(TrySendError::Closed(_)) => {
+                warn!(count, "Logs queue is closed. Dropping check logs.");
+                self.logs_dropped_closed.increment(count as u64);
+            }
         }
     }
 }
@@ -253,14 +262,24 @@ impl Checks for ChecksService {
 /// Dispatches the queued check logs to the logs output.
 async fn dispatch_logs(mut logs_rx: mpsc::Receiver<Vec<Event>>, context: SourceContext) {
     while let Some(logs) = logs_rx.recv().await {
+        let mut buffers = context.dispatcher().event_buffer_manager();
         for event in logs {
-            if let Err(e) = context.dispatcher().dispatch_one_named("logs", event).await {
-                warn!("Failed to dispatch logs event: {:?}", e);
+            if let Some(buffer) = buffers.try_push(event) {
+                dispatch_logs_buffer(&context, buffer).await;
             }
+        }
+        if let Some(buffer) = buffers.consume() {
+            dispatch_logs_buffer(&context, buffer).await;
         }
     }
 
     debug!("Checks IPC logs dispatch stopped.");
+}
+
+async fn dispatch_logs_buffer(context: &SourceContext, buffer: EventsBuffer) {
+    if let Err(e) = context.dispatcher().dispatch_named("logs", buffer).await {
+        warn!(error = %e, "Failed to dispatch check logs.");
+    }
 }
 
 fn check_data_to_event(check_data: Data, default_hostname: &MetaString) -> Option<Event> {
