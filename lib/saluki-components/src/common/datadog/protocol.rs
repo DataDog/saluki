@@ -134,28 +134,28 @@ impl V3ApiConfig {
 #[derive(Clone, Debug, PartialEq)]
 pub struct UseV3ApiConfig {
     /// Agent-compatible V3 API configuration for series metrics.
-    pub series: UseV3ApiSeriesConfig,
+    pub series: V3RoutingConfig,
 }
 
-/// Agent-compatible `use_v3_api.series` configuration.
+/// Agent-compatible V3 routing of one kind of metric: `use_v3_api.series` or `use_v3_api.distributions`.
 #[derive(Clone, Debug, PartialEq)]
-pub struct UseV3ApiSeriesConfig {
-    /// Global V3 series mode.
-    pub enabled: V3SeriesMode,
+pub struct V3RoutingConfig {
+    /// Global V3 mode.
+    pub enabled: V3Mode,
 
-    /// Per-endpoint V3 series mode overrides.
-    pub endpoints: HashMap<String, V3SeriesMode>,
+    /// Per-endpoint V3 mode overrides.
+    pub endpoints: HashMap<String, V3Mode>,
 }
 
-/// Whether series are routed to the V3 metrics intake.
+/// Whether one kind of metric, series or sketches, is routed to the V3 metrics intake.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum V3SeriesMode {
-    /// Route series to the V3 intake.
+pub enum V3Mode {
+    /// Route metrics to the V3 intake.
     Enabled,
 
-    /// Route series to the older intake.
+    /// Route metrics to the older intake.
     Disabled,
 
-    /// Route series to the V3 intake only for endpoints that are Datadog intake URLs.
+    /// Route metrics to the V3 intake only for endpoints that are Datadog intake URLs.
     DatadogOnly,
 }

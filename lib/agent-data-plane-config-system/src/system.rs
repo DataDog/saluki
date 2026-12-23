@@ -575,7 +575,7 @@ mod tests {
     use std::time::Duration;
 
     use agent_data_plane_config::domains::dogstatsd::{MetricFilter, MetricPrefixRule, OriginTagCardinality};
-    use agent_data_plane_config::shared::V3SeriesMode;
+    use agent_data_plane_config::shared::V3Mode;
     use agent_data_plane_config::Provenance;
     use agent_data_plane_config::SalukiConfiguration;
     use datadog_agent_config::classifier::Pipeline;
@@ -730,7 +730,7 @@ mod tests {
 
         let config = translate_strict(&sources).expect("a boolean V3 series mode should translate");
 
-        assert_eq!(config.shared.metrics_encoding.v3_series_mode, V3SeriesMode::Enabled);
+        assert_eq!(config.shared.metrics_encoding.v3_series_mode, V3Mode::Enabled);
     }
 
     #[test]
@@ -777,7 +777,7 @@ mod tests {
         assert_eq!(system.config().domains.dogstatsd.listeners.port, 9125);
         assert_eq!(
             system.config().shared.metrics_encoding.v3_series_endpoint_modes["https://app.datadoghq.com"],
-            V3SeriesMode::Enabled
+            V3Mode::Enabled
         );
 
         agent_tx
@@ -788,8 +788,7 @@ mod tests {
             .await
             .unwrap();
         await_config(&system, "the corrected endpoint mode", |config| {
-            config.shared.metrics_encoding.v3_series_endpoint_modes["https://app.datadoghq.com"]
-                == V3SeriesMode::Disabled
+            config.shared.metrics_encoding.v3_series_endpoint_modes["https://app.datadoghq.com"] == V3Mode::Disabled
         })
         .await;
     }
@@ -826,7 +825,7 @@ mod tests {
         );
         assert_eq!(
             config.shared.metrics_encoding.v3_series_endpoint_modes["https://app.datadoghq.com"],
-            V3SeriesMode::Enabled
+            V3Mode::Enabled
         );
     }
 
@@ -927,7 +926,7 @@ mod tests {
 
         assert_eq!(
             system.config().shared.metrics_encoding.v3_series_mode,
-            V3SeriesMode::DatadogOnly
+            V3Mode::DatadogOnly
         );
 
         agent_tx
@@ -952,13 +951,13 @@ mod tests {
             .unwrap();
 
         await_config(&system, "the streamed metrics V3 routing configuration", |config| {
-            config.shared.metrics_encoding.v3_series_mode == V3SeriesMode::Disabled
+            config.shared.metrics_encoding.v3_series_mode == V3Mode::Disabled
                 && config
                     .shared
                     .metrics_encoding
                     .v3_series_endpoint_modes
                     .get("https://app.datadoghq.com")
-                    == Some(&V3SeriesMode::Enabled)
+                    == Some(&V3Mode::Enabled)
         })
         .await;
 
@@ -1498,10 +1497,7 @@ mod tests {
         }))
         .expect("scalars in Agent-castable forms boot");
 
-        assert_eq!(
-            system.config().shared.metrics_encoding.v3_series_mode,
-            V3SeriesMode::Enabled
-        );
+        assert_eq!(system.config().shared.metrics_encoding.v3_series_mode, V3Mode::Enabled);
         assert_eq!(system.config().domains.dogstatsd.listeners.port, 8126);
     }
 
