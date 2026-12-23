@@ -4,6 +4,9 @@ pub use self::cluster_agent::ClusterAgentForwarderConfiguration;
 
 mod datadog;
 pub use self::datadog::DatadogForwarderConfiguration;
+
+mod datadog_logs;
+pub use self::datadog_logs::{DatadogLogsForwarderConfiguration, LogsBackoffConfiguration};
 pub use crate::common::datadog::config::{
     ForwarderConfiguration, ForwarderHttpProtocol, OpwMetricsConfiguration, OpwMetricsSettings,
 };

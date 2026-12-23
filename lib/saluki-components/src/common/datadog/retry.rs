@@ -100,6 +100,17 @@ pub(crate) struct SecretsHttpClassifier<B = ()> {
     secrets: SecretsGate,
 }
 
+impl<B: 'static> SecretsHttpClassifier<B> {
+    /// Creates a classifier that follows the standard HTTP retry rules, and retries a `403 Forbidden` while `secrets`
+    /// reports that secret resolution might replace the rejected API key.
+    pub(crate) fn new(secrets: SecretsGate) -> Self {
+        Self {
+            standard: StandardHttpClassifier::new(),
+            secrets,
+        }
+    }
+}
+
 impl<B> Clone for SecretsHttpClassifier<B> {
     fn clone(&self) -> Self {
         Self {
@@ -227,10 +238,7 @@ impl RetryConfiguration {
             Duration::from_secs_f64(self.backoff_max),
             self.backoff_factor,
         );
-        let classifier = SecretsHttpClassifier {
-            standard: StandardHttpClassifier::new(),
-            secrets,
-        };
+        let classifier = SecretsHttpClassifier::new(secrets);
 
         let recovery_error_decrease_factor = (!self.recovery_reset).then_some(self.recovery_error_decrease_factor);
         RollingExponentialBackoffRetryPolicy::new(classifier, retry_backoff)
