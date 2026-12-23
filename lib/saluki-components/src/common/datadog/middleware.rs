@@ -8,16 +8,19 @@ use http::{
     HeaderName, HeaderValue, Request, Uri,
 };
 
-use super::endpoints::{endpoint_base_path, ResolvedEndpoint};
+use super::{
+    endpoints::{endpoint_base_path, ResolvedEndpoint},
+    LOGS_V1_PATH, LOGS_V2_PATH,
+};
 
 static ALLOW_ARBITRARY_TAG_VALUE_HEADER: HeaderName = HeaderName::from_static("allow-arbitrary-tag-value");
 static DD_AGENT_VERSION_HEADER: HeaderName = HeaderName::from_static("dd-agent-version");
-static DD_API_KEY_HEADER: HeaderName = HeaderName::from_static("dd-api-key");
-static DD_CURRENT_TIMESTAMP_HEADER: HeaderName = HeaderName::from_static("dd-current-timestamp");
+pub(crate) static DD_API_KEY_HEADER: HeaderName = HeaderName::from_static("dd-api-key");
+pub(crate) static DD_CURRENT_TIMESTAMP_HEADER: HeaderName = HeaderName::from_static("dd-current-timestamp");
 
 // The logs intake paths. The logs encoder only sends to `/api/v2/logs`; `/v1/input` is the legacy logs intake path,
 // with no API key in the path, kept for parity with the Agent's HTTP logs destination.
-const LOGS_PATHS: [&str; 2] = ["/api/v2/logs", "/v1/input"];
+const LOGS_PATHS: [&str; 2] = [LOGS_V2_PATH, LOGS_V1_PATH];
 
 /// Builds a middleware function that will update the request's URI to use the resolved endpoint's URI, and add the API
 /// key as a header.
@@ -37,7 +40,7 @@ pub fn for_resolved_endpoint<B>(endpoint: ResolvedEndpoint) -> impl Fn(Request<B
 
         // Select the authority from the request path alone. A derived intake authority is used only for official
         // Datadog endpoints.
-        let intake_authority = if path_and_query.as_str().starts_with("/api/v2/logs") {
+        let intake_authority = if path_and_query.as_str().starts_with(LOGS_V2_PATH) {
             endpoint.logs_authority()
         } else if path_and_query.as_str().starts_with("/api/v0.2/traces")
             || path_and_query.as_str().starts_with("/api/v0.2/stats")

@@ -20,6 +20,7 @@ use crate::common::datadog::api_key::ApiKeyCell;
 use crate::common::datadog::config::ForwarderConfiguration;
 use crate::common::datadog::endpoints::{add_version_prefix, endpoint_with_default_scheme, is_datadog_site};
 use crate::common::datadog::io::intake_http_client_builder;
+use crate::common::datadog::middleware::DD_API_KEY_HEADER;
 use crate::common::proxy::{strip_hop_by_hop_headers, UpstreamClient};
 
 /// Path of the Datadog endpoint flares are forwarded to.
@@ -31,7 +32,6 @@ const DEFAULT_SITE: &str = "datadoghq.com";
 /// Name the API key source is logged under.
 const API_KEY_SOURCE: &str = "tracer_flare";
 
-const DD_API_KEY_HEADER: HeaderName = HeaderName::from_static("dd-api-key");
 const FORWARDED_HEADER: HeaderName = HeaderName::from_static("forwarded");
 const X_FORWARDED_FOR_HEADER: HeaderName = HeaderName::from_static("x-forwarded-for");
 const X_FORWARDED_HOST_HEADER: HeaderName = HeaderName::from_static("x-forwarded-host");
@@ -192,11 +192,11 @@ fn set_upstream_headers(
     match HeaderValue::from_str(api_key) {
         Ok(mut value) => {
             value.set_sensitive(true);
-            headers.insert(DD_API_KEY_HEADER, value);
+            headers.insert(DD_API_KEY_HEADER.clone(), value);
         }
         // `ApiKeyCell` only holds valid header values.
         Err(_) => {
-            headers.remove(DD_API_KEY_HEADER);
+            headers.remove(&DD_API_KEY_HEADER);
         }
     }
 }

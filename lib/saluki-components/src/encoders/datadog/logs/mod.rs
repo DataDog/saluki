@@ -26,7 +26,7 @@ use crate::common::datadog::{
     middleware::formatted_app_name,
     request_builder::{EndpointEncoder, FlushedRequest, RequestBuilder},
     telemetry::ComponentTelemetry,
-    DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
+    DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT, LOGS_V2_PATH,
 };
 
 mod tag_filter;
@@ -393,7 +393,7 @@ impl EndpointEncoder for LogsEndpointEncoder {
     }
 
     fn endpoint_uri(&self) -> Uri {
-        PathAndQuery::from_static("/api/v2/logs").into()
+        PathAndQuery::from_static(LOGS_V2_PATH).into()
     }
 
     fn endpoint_method(&self) -> Method {
