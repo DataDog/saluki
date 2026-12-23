@@ -47,7 +47,8 @@ use tracing::{debug, trace, warn};
 
 /// The number of requests whose logs can wait for the logs output.
 ///
-/// Each slot holds every log of one request, so this bounds the requests, not the logs.
+/// Each slot holds every log of one request, so this bounds the requests, not the logs or their size. With requests
+/// of the maximum message size, a stalled logs output can hold this many times that size in queued logs.
 const LOGS_QUEUE_CAPACITY: usize = 16;
 
 /// Checks IPC source.
@@ -1048,7 +1049,7 @@ mod tests {
 
     #[tokio::test]
     async fn queued_logs_are_dispatched_before_the_source_stops() {
-        // Fewer logs than the logs queue holds, so none are dropped.
+        // Fewer requests than the logs queue holds, so no logs are dropped.
         const REQUESTS: usize = 4;
         const LOGS_PER_REQUEST: usize = 4;
 
