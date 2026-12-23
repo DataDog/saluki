@@ -6,9 +6,7 @@ use agent_data_plane_config::{
 };
 use saluki_components::{
     config::MrfConfiguration,
-    encoders::{
-        DatadogMetricsConfiguration, UseV3ApiConfig, UseV3ApiSeriesConfig, V3ApiConfig, V3ApiSettings, V3SeriesMode,
-    },
+    encoders::{DatadogMetricsConfiguration, UseV3ApiConfig, V3ApiConfig, V3ApiSettings, V3Mode, V3RoutingConfig},
     forwarders::{
         EndpointConfiguration, ForwarderConfiguration, ForwarderHttpProtocol, OpwMetricsConfiguration,
         OpwMetricsSettings, ProxyConfiguration, RetryConfiguration,
@@ -177,22 +175,22 @@ fn v3_api(v3_api: &shared::V3ApiEncoding) -> V3ApiConfig {
 
 fn use_v3_api(metrics: &shared::MetricsEncoding) -> UseV3ApiConfig {
     UseV3ApiConfig {
-        series: UseV3ApiSeriesConfig {
-            enabled: v3_series_mode(metrics.v3_series_mode),
+        series: V3RoutingConfig {
+            enabled: v3_mode(metrics.v3_series_mode),
             endpoints: metrics
                 .v3_series_endpoint_modes
                 .iter()
-                .map(|(endpoint, mode)| (endpoint.clone(), v3_series_mode(*mode)))
+                .map(|(endpoint, mode)| (endpoint.clone(), v3_mode(*mode)))
                 .collect(),
         },
     }
 }
 
-fn v3_series_mode(mode: shared::V3SeriesMode) -> V3SeriesMode {
+fn v3_mode(mode: shared::V3Mode) -> V3Mode {
     match mode {
-        shared::V3SeriesMode::Enabled => V3SeriesMode::Enabled,
-        shared::V3SeriesMode::Disabled => V3SeriesMode::Disabled,
-        shared::V3SeriesMode::DatadogOnly => V3SeriesMode::DatadogOnly,
+        shared::V3Mode::Enabled => V3Mode::Enabled,
+        shared::V3Mode::Disabled => V3Mode::Disabled,
+        shared::V3Mode::DatadogOnly => V3Mode::DatadogOnly,
     }
 }
 
@@ -316,13 +314,10 @@ mod tests {
                     },
                     compression_level: 48,
                 },
-                v3_series_mode: shared::V3SeriesMode::Enabled,
+                v3_series_mode: shared::V3Mode::Enabled,
                 v3_series_endpoint_modes: HashMap::from([
-                    ("https://v2.example.com".to_string(), shared::V3SeriesMode::Disabled),
-                    (
-                        "https://datadog.example.com".to_string(),
-                        shared::V3SeriesMode::DatadogOnly,
-                    ),
+                    ("https://v2.example.com".to_string(), shared::V3Mode::Disabled),
+                    ("https://datadog.example.com".to_string(), shared::V3Mode::DatadogOnly),
                 ]),
                 ..Default::default()
             },
@@ -363,11 +358,11 @@ mod tests {
 
     fn expected_use_v3_api() -> UseV3ApiConfig {
         UseV3ApiConfig {
-            series: UseV3ApiSeriesConfig {
-                enabled: V3SeriesMode::Enabled,
+            series: V3RoutingConfig {
+                enabled: V3Mode::Enabled,
                 endpoints: HashMap::from([
-                    ("https://v2.example.com".to_string(), V3SeriesMode::Disabled),
-                    ("https://datadog.example.com".to_string(), V3SeriesMode::DatadogOnly),
+                    ("https://v2.example.com".to_string(), V3Mode::Disabled),
+                    ("https://datadog.example.com".to_string(), V3Mode::DatadogOnly),
                 ]),
             },
         }
@@ -546,13 +541,13 @@ mod tests {
     }
 
     #[test]
-    fn v3_series_mode_maps_every_variant() {
+    fn v3_mode_maps_every_variant() {
         for (configured, expected) in [
-            (shared::V3SeriesMode::Enabled, V3SeriesMode::Enabled),
-            (shared::V3SeriesMode::Disabled, V3SeriesMode::Disabled),
-            (shared::V3SeriesMode::DatadogOnly, V3SeriesMode::DatadogOnly),
+            (shared::V3Mode::Enabled, V3Mode::Enabled),
+            (shared::V3Mode::Disabled, V3Mode::Disabled),
+            (shared::V3Mode::DatadogOnly, V3Mode::DatadogOnly),
         ] {
-            assert_eq!(expected, v3_series_mode(configured), "{configured:?}");
+            assert_eq!(expected, v3_mode(configured), "{configured:?}");
         }
     }
 

@@ -226,7 +226,7 @@ mod tests {
 
     fn configuration() -> DatadogMetricsConfiguration {
         let mut config = datadog_metrics_configuration();
-        config.use_v3_api.series.enabled = V3SeriesMode::Enabled;
+        config.use_v3_api.series.enabled = V3Mode::Enabled;
         config.v3_api.sketches.shadow_sample_rate = 1.0;
         config.v3_api.sketches.shadow_sites = vec!["datadoghq.com".into()];
         config.v3_api.sketches.beta_route = "/custom/sketch-shadow".into();

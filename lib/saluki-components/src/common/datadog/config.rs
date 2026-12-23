@@ -6,7 +6,7 @@ use tracing::warn;
 
 use super::{
     endpoints::{EndpointConfiguration, EndpointRoute, RoutableEndpoint, SingleDestination},
-    protocol::{UseV3ApiConfig, UseV3ApiSeriesConfig, V3ApiConfig, V3SeriesMode},
+    protocol::{UseV3ApiConfig, V3ApiConfig, V3Mode, V3RoutingConfig},
     proxy::ProxyConfiguration,
     retry::RetryConfiguration,
     routing::RoutingTargetCatalog,
@@ -306,8 +306,8 @@ impl ForwarderConfiguration {
         self.routing_targets = None;
         self.v3_api.sketches.shadow_sample_rate = 0.0;
         if !destination.accepts_v3_series {
-            self.use_v3_api.series = UseV3ApiSeriesConfig {
-                enabled: V3SeriesMode::Disabled,
+            self.use_v3_api.series = V3RoutingConfig {
+                enabled: V3Mode::Disabled,
                 endpoints: HashMap::new(),
             };
         }
@@ -775,9 +775,9 @@ mod tests {
             HashMap::from([(ADDITIONAL_URL.to_string(), vec!["extra-api-key".to_string()])]),
         );
         config.opw_metrics.observability_pipelines_worker = alternate_intake(true, OPW_URL, true);
-        config.use_v3_api.series = UseV3ApiSeriesConfig {
-            enabled: V3SeriesMode::Enabled,
-            endpoints: HashMap::from([(DATADOG_URL.to_string(), V3SeriesMode::Enabled)]),
+        config.use_v3_api.series = V3RoutingConfig {
+            enabled: V3Mode::Enabled,
+            endpoints: HashMap::from([(DATADOG_URL.to_string(), V3Mode::Enabled)]),
         };
 
         let destination = SingleDestination {
@@ -796,14 +796,14 @@ mod tests {
         assert_eq!(None, config.opw_metrics_v3_series_override());
 
         // A destination that does not accept V3 series payloads gets none of the configured V3 routing.
-        assert_eq!(V3SeriesMode::Disabled, config.use_v3_api.series.enabled);
+        assert_eq!(V3Mode::Disabled, config.use_v3_api.series.enabled);
         assert!(config.use_v3_api.series.endpoints.is_empty());
     }
 
     #[test]
     fn a_single_destination_keeps_configured_v3_series_routing_when_it_accepts_v3() {
         let mut config = forwarder_configuration();
-        config.use_v3_api.series.enabled = V3SeriesMode::Enabled;
+        config.use_v3_api.series.enabled = V3Mode::Enabled;
         config.v3_api.sketches.shadow_sample_rate = 1.0;
         let destination = SingleDestination {
             url: "https://mrf.example.com".to_string(),
@@ -813,7 +813,7 @@ mod tests {
         };
         let config = config.for_single_destination(&destination);
 
-        assert_eq!(V3SeriesMode::Enabled, config.use_v3_api.series.enabled);
+        assert_eq!(V3Mode::Enabled, config.use_v3_api.series.enabled);
         assert_eq!(0.0, config.v3_api.sketches.shadow_sample_rate);
     }
 

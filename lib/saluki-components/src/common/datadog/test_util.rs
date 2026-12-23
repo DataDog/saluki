@@ -21,7 +21,7 @@ use tracing::debug;
 use super::api_key::{ApiKeyView, LiveApiKeys};
 use super::config::{ForwarderConfiguration, ForwarderHttpProtocol, OpwMetricsConfiguration};
 use super::endpoints::EndpointConfiguration;
-use super::protocol::{UseV3ApiConfig, UseV3ApiSeriesConfig, V3ApiConfig, V3ApiSettings, V3SeriesMode};
+use super::protocol::{UseV3ApiConfig, V3ApiConfig, V3ApiSettings, V3Mode, V3RoutingConfig};
 use super::proxy::ProxyConfiguration;
 use super::retry::RetryConfiguration;
 use crate::encoders::DatadogMetricsConfiguration;
@@ -71,9 +71,9 @@ pub(crate) const DEFAULT_PRIMARY_ENDPOINT: &str = "https://app.datadoghq.com";
 pub(crate) const COMPONENT_STOP_TIMEOUTS: Duration = Duration::from_secs(4);
 
 /// Returns the V3 series settings the Agent's schema defaults resolve to.
-pub(crate) fn default_series_config() -> UseV3ApiSeriesConfig {
-    UseV3ApiSeriesConfig {
-        enabled: V3SeriesMode::DatadogOnly,
+pub(crate) fn default_series_config() -> V3RoutingConfig {
+    V3RoutingConfig {
+        enabled: V3Mode::DatadogOnly,
         endpoints: HashMap::new(),
     }
 }

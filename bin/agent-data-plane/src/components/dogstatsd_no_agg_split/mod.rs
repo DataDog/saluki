@@ -331,7 +331,7 @@ mod tests {
 
     use http_body_util::BodyExt as _;
     use saluki_components::encoders::{
-        DatadogMetricsConfiguration, UseV3ApiConfig, UseV3ApiSeriesConfig, V3ApiConfig, V3ApiSettings, V3SeriesMode,
+        DatadogMetricsConfiguration, UseV3ApiConfig, V3ApiConfig, V3ApiSettings, V3Mode, V3RoutingConfig,
     };
     use saluki_components::forwarders::OpwMetricsConfiguration;
     use saluki_core::data_model::event::metric::MetricValues;
@@ -372,8 +372,8 @@ mod tests {
                 compression_level: 0,
             },
             use_v3_api: UseV3ApiConfig {
-                series: UseV3ApiSeriesConfig {
-                    enabled: V3SeriesMode::DatadogOnly,
+                series: V3RoutingConfig {
+                    enabled: V3Mode::DatadogOnly,
                     endpoints: HashMap::new(),
                 },
             },
