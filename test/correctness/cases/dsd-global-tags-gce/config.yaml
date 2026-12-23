@@ -8,7 +8,24 @@ participants:
   # The instance metadata server of the cloud, which has the fixed address 169.254.169.254. A container cannot take that
   # address, so each side reaches this server as an HTTP proxy. A request to a proxy has the whole URL as its path, so
   # the server finds the file under a directory with the name of the URL.
-  cloud-metadata:
+  # Each side has its own server, so its log shows what that side asked for.
+  cloud-metadata-adp:
+    image: saluki-images/datadog-agent:testing-release
+    command:
+      - /opt/datadog-agent/embedded/bin/python3
+      - -m
+      - http.server
+      - --directory
+      - /cloud-metadata
+      - "{{ self.endpoints.http.port }}"
+    files:
+      "/cloud-metadata/http:/169.254.169.254/computeMetadata/v1/index.html": metadata/instance.json
+      "/cloud-metadata/http:/169.254.169.254/computeMetadata/v1/instance/hostname": metadata/hostname
+      "/cloud-metadata/http:/169.254.169.254/computeMetadata/v1/instance/name": metadata/name
+      "/cloud-metadata/http:/169.254.169.254/computeMetadata/v1/project/project-id": metadata/project-id
+    endpoints:
+      http: {protocol: http, port: 8080}
+  cloud-metadata-agent:
     image: saluki-images/datadog-agent:testing-release
     command:
       - /opt/datadog-agent/embedded/bin/python3
@@ -40,7 +57,7 @@ participants:
       NO_PROXY: "localhost,127.0.0.1,{{ self.connections.intake.host }},{{ self.connections.intake.host }}:{{ self.connections.intake.port }}"
     files:
       datadog.yaml: {from: datadog.yaml, template: true}
-    connect: {intake: intake-adp.api, cloud_metadata: cloud-metadata.http}
+    connect: {intake: intake-adp.api, cloud_metadata: cloud-metadata-adp.http}
   agent:
     type: agent
     image: saluki-images/datadog-agent:testing-release
@@ -52,15 +69,23 @@ participants:
       NO_PROXY: "localhost,127.0.0.1,{{ self.connections.intake.host }},{{ self.connections.intake.host }}:{{ self.connections.intake.port }}"
     files:
       datadog.yaml: {from: datadog.yaml, template: true}
-    connect: {intake: intake-agent.api, cloud_metadata: cloud-metadata.http}
+    connect: {intake: intake-agent.api, cloud_metadata: cloud-metadata-agent.http}
   intake-adp: {type: datadog-intake}
   intake-agent: {type: datadog-intake}
 procedure:
-  # The Agent asks the metadata server about the cloud while it starts.
+  # The Agent asks the metadata server about the cloud while it starts. The tagger of ADP holds no entity on a VM, so
+  # there is nothing else to wait for.
   - parallel:
       - {step: port_listening, on: adp, endpoint: dogstatsd_uds, timeout: 2m}
       - {step: port_listening, on: agent, endpoint: dogstatsd_uds, timeout: 2m}
-      - {step: log_contains, on: cloud-metadata, pattern: "GET http://169.254.169.254/computeMetadata/v1/", timeout: 2m}
+      - step: log_contains
+        on: cloud-metadata-adp
+        pattern: "GET http://169.254.169.254/computeMetadata/v1/"
+        timeout: 2m
+      - step: log_contains
+        on: cloud-metadata-agent
+        pattern: "GET http://169.254.169.254/computeMetadata/v1/"
+        timeout: 2m
   # The first gauge has no tags of its own, so it holds only the host. The second gauge has its own tag.
   # The third gauge asks for the cardinality `none`, which gives the same result.
   - step: send
