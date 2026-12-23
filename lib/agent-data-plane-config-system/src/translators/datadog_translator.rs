@@ -1237,8 +1237,9 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
     fn consume_dd_url(&mut self, value: String) {
         // The Agent may send its default URL even when the operator configured only `site`; retain
-        // the value and use provenance to decide whether it overrides `site`. Callers that pass an
-        // endpoint directly to `EndpointConfiguration::new` bypass this translator.
+        // the value and use provenance to decide whether it overrides `site`. Callers that choose
+        // an endpoint independently of the translated configuration can pass it to
+        // `EndpointConfiguration::new` without going through this translator.
         let provenance = self.sources.provenance("dd_url");
         self.config.shared.endpoints.dd_url = ConfigValue::new(value, provenance);
     }
