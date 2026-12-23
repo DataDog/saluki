@@ -35,7 +35,8 @@ use crate::data_model::tags::{Tag, TagSet};
 /// A context never changes after construction. Each method that changes a name, host, or tag set builds a new
 /// allocation, and other holders of the old context see no change.
 ///
-/// Equality and hashing use only the 64-bit [`ContextKey`], which hashes the name, host, and both tag sets. This is a
+/// Equality and hashing use only the 64-bit [`ContextKey`], which hashes the name, host, and the union of both tag
+/// sets. So two contexts that hold the same tag in different sets are equal, as they identify one series. This is a
 /// trade-off between speed and exactness. A comparison costs one integer comparison, and never compares strings. Two
 /// different contexts with the same key compare as equal. For 1,000,000 contexts, the chance of any such collision is
 /// about 1 in 37,000,000.
