@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use saluki_core::data_model::{
-    event::metric::Metric,
+    event::metric::{context::hash_tag_str, Metric},
     tags::{SharedTagSet, Tag},
 };
 use stringtheory::MetaString;
@@ -32,12 +32,25 @@ where
 #[derive(Clone, Debug, Default)]
 pub struct HostTagsKernel {
     host_tags: Option<SharedTagSet>,
+    host_tag_hashes: Vec<u64>,
+}
+
+fn compute_tag_hashes(tags: &Option<SharedTagSet>) -> Vec<u64> {
+    match tags {
+        Some(set) => set.into_iter().map(|t| hash_tag_str(t.as_str())).collect(),
+        None => Vec::new(),
+    }
 }
 
 impl HostTagsKernel {
     /// Creates a new `HostTagsKernel` with optional initial host tags.
     pub fn new(host_tags: Option<SharedTagSet>) -> Self {
-        Self { host_tags }
+        let host_tags = host_tags.filter(|t| !t.is_empty());
+        let host_tag_hashes = compute_tag_hashes(&host_tags);
+        Self {
+            host_tags,
+            host_tag_hashes,
+        }
     }
 
     /// Creates a new `HostTagsKernel` from raw system host tag strings, stripping `infra_mode:*` tags.
@@ -47,9 +60,7 @@ impl HostTagsKernel {
         S: AsRef<str>,
     {
         let tags = filter_metric_host_tags(system_tags);
-        Self {
-            host_tags: (!tags.is_empty()).then_some(tags),
-        }
+        Self::new((!tags.is_empty()).then_some(tags))
     }
 
     /// Returns `true` when host tags are currently active.
@@ -60,11 +71,13 @@ impl HostTagsKernel {
     /// Clears the host tags so subsequent calls become no-ops.
     pub fn clear(&mut self) {
         self.host_tags = None;
+        self.host_tag_hashes.clear();
     }
 
     /// Replaces the active host tags.
     pub fn set_host_tags(&mut self, host_tags: Option<SharedTagSet>) {
-        self.host_tags = host_tags;
+        self.host_tags = host_tags.filter(|t| !t.is_empty());
+        self.host_tag_hashes = compute_tag_hashes(&self.host_tags);
     }
 
     /// Merges the active host tags into `metric`.
@@ -73,7 +86,9 @@ impl HostTagsKernel {
             return;
         };
 
-        metric.context_mut().mutate_tags(|tags| tags.merge_shared(host_tags));
+        metric
+            .context_mut()
+            .merge_shared_tags_prehashed(host_tags, &self.host_tag_hashes);
     }
 }
 

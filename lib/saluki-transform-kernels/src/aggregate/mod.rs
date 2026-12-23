@@ -188,6 +188,8 @@ pub struct AggregateCore<M = ()> {
     bucket_width_secs: NonZeroU64,
     counter_expire_secs: Option<NonZeroU64>,
     last_flush: u64,
+    cached_ts: u64,
+    cached_bucket_ts: u64,
     hist_config: Arc<HistogramConfiguration>,
     context_limit_breached: bool,
     flush_active: bool,
@@ -271,6 +273,8 @@ impl<M> AggregateCore<M> {
             bucket_width_secs,
             counter_expire_secs,
             last_flush: 0,
+            cached_ts: u64::MAX,
+            cached_bucket_ts: 0,
             hist_config: Arc::new(hist_config),
             context_limit_breached: false,
             flush_active: false,
@@ -348,8 +352,50 @@ impl<M> AggregateCore<M> {
         on_type_change: impl FnOnce(&Context, AggregateMetricType, AggregateMetricType),
     ) -> bool {
         debug_assert!(!self.flush_active);
-        let slot = self.contexts.find(metric.context());
-        self.insert_at(slot, timestamp, metric, on_new_context, on_type_change)
+
+        if self.contexts.is_empty() {
+            self.last_flush = 0;
+        }
+
+        let (context, mut values, metadata) = metric.into_parts();
+        let bucket_ts = if timestamp == self.cached_ts {
+            self.cached_bucket_ts
+        } else {
+            let aligned = align_to_bucket_start(timestamp, self.bucket_width_secs);
+            self.cached_ts = timestamp;
+            self.cached_bucket_ts = aligned;
+            aligned
+        };
+        values.collapse_non_timestamped(bucket_ts);
+
+        trace!(
+            bucket_ts,
+            kind = values.as_str(),
+            "Inserting metric into aggregation state."
+        );
+
+        let inserted = self.contexts.insert_or_update(
+            context,
+            values,
+            metadata,
+            timestamp,
+            self.context_limit,
+            on_new_context,
+            on_type_change,
+        );
+        if !inserted {
+            self.context_limit_breached = true;
+            return false;
+        }
+
+        saluki_antithesis::always_le!(
+            self.contexts.len(),
+            self.context_limit,
+            "aggregate context map within context_limit",
+            { "len": self.contexts.len(), "limit": self.context_limit }
+        );
+
+        true
     }
 
     /// Inserts a metric during a flush without changing the unvisited row set.
@@ -582,6 +628,50 @@ impl<M> AggregateCore<M> {
             return (false, Some(Metric::from_parts(context, values, metadata)));
         }
 
+        if let Some((timestamp, mut value, last_seen)) = self.contexts.single_packed_counter(slot) {
+            let expiry = self.counter_expire_secs.map_or(0, NonZeroU64::get);
+            saluki_antithesis::always_le!(
+                last_seen,
+                u64::MAX - expiry,
+                "aggregate counter expiry add does not overflow",
+                { "last_seen": last_seen, "counter_expire_secs": expiry }
+            );
+            let expires_at = last_seen.saturating_add(expiry);
+            let zero_end = cursor.zero_buckets.end.min(expires_at);
+            let no_extra_zeros = cursor.zero_buckets.start >= zero_end
+                || (cursor.zero_buckets.start == timestamp
+                    && zero_end <= timestamp.saturating_add(self.bucket_width_secs.get()));
+
+            if no_extra_zeros {
+                if timestamp > cursor.split_timestamp {
+                    if cursor.zero_buckets.start >= zero_end {
+                        cursor.retained += 1;
+                        return (true, None);
+                    }
+                } else {
+                    if cursor.zero_buckets.start < zero_end {
+                        // Preserve IEEE 754 `-0.0 + 0.0 == +0.0` matching `values.merge(counter((bucket, 0.0)))`.
+                        value += 0.0;
+                    }
+                    let closed_counter = MetricValues::counter((timestamp, value));
+                    on_closed(&closed_counter);
+                    let rate = counter_values_to_rate(closed_counter, self.bucket_width_secs);
+                    let expire_if_empty = expiry == 0 || expires_at < cursor.cutoff;
+                    return if !expire_if_empty {
+                        cursor.retained += 1;
+                        self.contexts.clear_packed_counter_values(slot);
+                        let metadata = self.contexts.metadata(slot);
+                        let context = self.contexts.header(slot).context.clone();
+                        (true, Some(Metric::from_parts(context, rate, metadata)))
+                    } else {
+                        let metadata = self.contexts.take_metadata(slot);
+                        let context = self.remove_flushed_slot(slot, on_removed);
+                        (false, Some(Metric::from_parts(context, rate, metadata)))
+                    };
+                }
+            }
+        }
+
         let mut values = self.contexts.take_values(slot);
         let last_seen = self.contexts.last_seen(slot);
         // Keep idle counters long enough to emit zeros for sparse series without changing their last update time.
@@ -648,6 +738,9 @@ pub fn expand_flushed_metric(
 
     match values {
         MetricValues::Histogram(ref mut points) => {
+            // Compute the order-oblivious tag hashes ONCE for all expanded statistics (and optional distribution copy).
+            let (tags_hash, origin_hash) = context.precompute_tag_hashes(&[]);
+
             if hist_config.copy_to_distribution() {
                 let sketch_points = points
                     .into_iter()
@@ -661,11 +754,19 @@ pub fn expand_flushed_metric(
                     .collect::<SketchPoints>();
                 let distribution_values = MetricValues::distribution(sketch_points);
                 let metric_context = if !hist_config.copy_to_distribution_prefix().is_empty() {
-                    context.with_name(format!(
-                        "{}{}",
-                        hist_config.copy_to_distribution_prefix(),
-                        context.name()
-                    ))
+                    let prefix = hist_config.copy_to_distribution_prefix();
+                    let name = context.name();
+                    let total_len = prefix.len() + name.len();
+                    let mut stack_buf = [0u8; 512];
+                    if total_len <= stack_buf.len() {
+                        stack_buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
+                        stack_buf[prefix.len()..total_len].copy_from_slice(name.as_bytes());
+                        let full = simdutf8::basic::from_utf8(&stack_buf[..total_len]).expect("valid UTF-8");
+                        context.with_name_and_precomputed_hashes(full, None, tags_hash, origin_hash)
+                    } else {
+                        let full = format!("{prefix}{name}");
+                        context.with_name_and_precomputed_hashes(&full, None, tags_hash, origin_hash)
+                    }
                 } else {
                     context.clone()
                 };
@@ -676,32 +777,84 @@ pub fn expand_flushed_metric(
                 ));
             }
 
-            let mut sorted_points = Vec::new();
-            for (ts, h) in points {
-                sorted_points.push((ts, h.summary_view()));
+            let base_name = context.name();
+            let mut name_buf = [0u8; 512];
+            let base_fits = base_name.len() + 1 < name_buf.len();
+            if base_fits {
+                name_buf[..base_name.len()].copy_from_slice(base_name.as_bytes());
+                name_buf[base_name.len()] = b'.';
             }
 
-            for statistic in hist_config.statistics() {
-                let new_points = sorted_points
-                    .iter()
-                    .map(|(ts, hs)| (*ts, statistic.value_from_histogram(hs)))
-                    .collect::<ScalarPoints>();
+            // Fast path for the common single-bucket histogram (avoids heap `Vec` for `sorted_points`).
+            if points.len() == 1 {
+                let (ts, h) = points.into_iter().next().expect("points.len() == 1");
+                let summary = h.summary_view();
+                for statistic in hist_config.statistics() {
+                    let suffix = statistic.suffix();
+                    let total_len = base_name.len() + 1 + suffix.len();
+                    let heap_name;
+                    let full: &str = if base_fits && total_len <= name_buf.len() {
+                        name_buf[base_name.len() + 1..total_len].copy_from_slice(suffix.as_bytes());
+                        simdutf8::basic::from_utf8(&name_buf[..total_len]).expect("valid UTF-8")
+                    } else {
+                        heap_name = format!("{base_name}.{suffix}");
+                        heap_name.as_str()
+                    };
 
-                let new_values = if statistic.is_rate_statistic() {
-                    MetricValues::rate(new_points, bucket_width)
-                } else {
-                    MetricValues::gauge(new_points)
-                };
+                    let val = statistic.value_from_histogram(&summary);
+                    let new_points = [(ts, val)].into_iter().collect::<ScalarPoints>();
+                    let new_values = if statistic.is_rate_statistic() {
+                        MetricValues::rate(new_points, bucket_width)
+                    } else {
+                        MetricValues::gauge(new_points)
+                    };
+                    let new_metadata = if matches!(statistic, HistogramStatistic::Count) {
+                        metadata.clone().with_unit(MetaString::empty())
+                    } else {
+                        metadata.clone()
+                    };
+                    let new_context = context.with_name_and_precomputed_hashes(full, None, tags_hash, origin_hash);
+                    emit(Metric::from_parts(new_context, new_values, new_metadata));
+                }
+            } else {
+                let mut sorted_points = Vec::with_capacity(points.len());
+                for (ts, h) in points {
+                    sorted_points.push((ts, h.summary_view()));
+                }
 
-                // Counts are dimensionless, so clear any unit inherited from the input histogram.
-                let new_metadata = if matches!(statistic, HistogramStatistic::Count) {
-                    metadata.clone().with_unit(MetaString::empty())
-                } else {
-                    metadata.clone()
-                };
+                for statistic in hist_config.statistics() {
+                    let suffix = statistic.suffix();
+                    let total_len = base_name.len() + 1 + suffix.len();
+                    let heap_name;
+                    let full: &str = if base_fits && total_len <= name_buf.len() {
+                        name_buf[base_name.len() + 1..total_len].copy_from_slice(suffix.as_bytes());
+                        simdutf8::basic::from_utf8(&name_buf[..total_len]).expect("valid UTF-8")
+                    } else {
+                        heap_name = format!("{base_name}.{suffix}");
+                        heap_name.as_str()
+                    };
 
-                let new_context = context.with_name(format!("{}.{}", context.name(), statistic.suffix()));
-                emit(Metric::from_parts(new_context, new_values, new_metadata));
+                    let new_points = sorted_points
+                        .iter()
+                        .map(|(ts, hs)| (*ts, statistic.value_from_histogram(hs)))
+                        .collect::<ScalarPoints>();
+
+                    let new_values = if statistic.is_rate_statistic() {
+                        MetricValues::rate(new_points, bucket_width)
+                    } else {
+                        MetricValues::gauge(new_points)
+                    };
+
+                    // Counts are dimensionless, so clear any unit inherited from the input histogram.
+                    let new_metadata = if matches!(statistic, HistogramStatistic::Count) {
+                        metadata.clone().with_unit(MetaString::empty())
+                    } else {
+                        metadata.clone()
+                    };
+
+                    let new_context = context.with_name_and_precomputed_hashes(full, None, tags_hash, origin_hash);
+                    emit(Metric::from_parts(new_context, new_values, new_metadata));
+                }
             }
         }
         values => {
@@ -1099,5 +1252,67 @@ mod tests {
         );
         assert_eq!(drops.get(), 2);
         assert!(core.is_empty());
+    }
+
+    #[test]
+    fn single_packed_counter_close_slot_preserves_negative_zero_open_buckets_and_expiry() {
+        let width = NonZeroU64::new(10).unwrap();
+        let mut core = AggregateCore::<()>::new(
+            width,
+            100,
+            Some(Duration::from_secs(30)),
+            HistogramConfiguration::default(),
+        );
+
+        // Window 1 [10, 20): insert `-0.0` counter (no prior `last_flush` -> no zero-fill).
+        assert!(core.insert(12, Metric::counter("neg_zero", -0.0)));
+        let mut w1 = Vec::new();
+        core.flush_into(20, false, |m| w1.push(m));
+        assert_eq!(w1.len(), 1);
+        match w1[0].values() {
+            MetricValues::Rate(pts, _) => {
+                let v = pts.single_point().unwrap().1;
+                assert!(v == 0.0 && v.is_sign_negative(), "expected -0.0 when no zero-fill ran");
+            }
+            other => panic!("expected Rate, got {other:?}"),
+        }
+
+        // Window 2 [20, 30): insert `-0.0` again while `last_flush = 20` (`zero_buckets = 20..30` overlaps bucket 20 ->
+        // merging `+0.0` must produce `+0.0` matching `values.merge(counter((20, 0.0)))`).
+        assert!(core.insert(22, Metric::counter("neg_zero", -0.0)));
+        // Also insert an open-bucket counter in [30, 40) that must stay retained at cutoff=30.
+        assert!(core.insert(32, Metric::counter("future_open", 5.0)));
+
+        let mut w2 = Vec::new();
+        core.flush_into(30, false, |m| w2.push(m));
+        let nz = w2
+            .iter()
+            .find(|m| m.context().name() == "neg_zero")
+            .expect("neg_zero flushed");
+        match nz.values() {
+            MetricValues::Rate(pts, _) => {
+                let v = pts.single_point().unwrap().1;
+                assert!(
+                    v == 0.0 && v.is_sign_positive(),
+                    "expected +0.0 after zero-fill overlap"
+                );
+            }
+            other => panic!("expected Rate, got {other:?}"),
+        }
+        // `future_open` had bucket [30, 40) open, plus zero-fill for [20, 30) since `last_flush = 20`.
+        assert!(core.contains_context(Metric::counter("future_open", 0.0).context()));
+
+        // Multi-window idle gap flush at t=70 expires `neg_zero` (`last_seen = 22 + 30 = 52 < 70`).
+        let mut w3 = Vec::new();
+        core.flush_into(70, false, |m| w3.push(m));
+        assert!(!core.contains_context(Metric::counter("neg_zero", 0.0).context()));
+        assert!(!core.contains_context(Metric::counter("future_open", 0.0).context()));
+        assert!(core.is_empty());
+
+        // `context_limit == 0` rejects admission cleanly without panicking.
+        let mut zero_limit = AggregateCore::<()>::new(width, 0, None, HistogramConfiguration::default());
+        assert!(!zero_limit.insert(10, Metric::counter("rejected", 1.0)));
+        assert!(zero_limit.context_limit_breached());
+        assert!(zero_limit.is_empty());
     }
 }

@@ -51,6 +51,11 @@ impl EffectFlags {
         (self.0 & other.0) == other.0
     }
 
+    /// Returns `true` if any flag is set in both `self` and `other`.
+    pub const fn intersects(self, other: Self) -> bool {
+        (self.0 & other.0) != 0
+    }
+
     /// Returns `true` when no flags are set.
     pub const fn is_empty(self) -> bool {
         self.0 == 0

@@ -1,5 +1,6 @@
 //! Metric name filterlist compilation, namespace prefixing, and post-aggregate histogram filtering.
 
+use saluki_common::collections::FastHashSet;
 use saluki_core::data_model::event::metric::{Metric, MetricValues};
 use serde::{Deserialize, Serialize};
 use stringtheory::MetaString;
@@ -40,10 +41,14 @@ pub struct MetricPrefixRule {
     pub except_exact: Vec<String>,
 }
 
+/// Threshold above which [`Blocklist`] uses an O(1) hash set for exact lookups instead of binary search.
+const EXACT_HASH_THRESHOLD: usize = 8;
+
 /// Compiled filter matcher for metric names that should be dropped.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Blocklist {
     exact: Vec<String>,
+    exact_set: FastHashSet<Box<[u8]>>,
     prefixes: Vec<String>,
     rule_prefixes: Vec<String>,
     except_exact: Vec<String>,
@@ -144,9 +149,12 @@ impl Blocklist {
         }
         rule_prefixes = compact_prefixes(rule_prefixes);
 
+        let exact_set = build_exact_set(&exact);
+
         (
             Self {
                 exact,
+                exact_set,
                 prefixes,
                 rule_prefixes,
                 except_exact,
@@ -194,7 +202,7 @@ impl Blocklist {
     }
 
     fn has_descendant_exception_normalized(&self, name: &[u8]) -> bool {
-        if binary_search_exact(&self.exact, name) || test_prefixes(&self.prefixes, name) {
+        if self.exact_contains(name) || test_prefixes(&self.prefixes, name) {
             return false;
         }
 
@@ -228,9 +236,11 @@ impl Blocklist {
             .filter(|entry| keep(entry.as_str()))
             .cloned()
             .collect::<Vec<_>>();
+        let exact_set = build_exact_set(&exact);
 
         Self {
             exact,
+            exact_set,
             prefixes: self.prefixes.clone(),
             rule_prefixes: self.rule_prefixes.clone(),
             except_exact: self.except_exact.clone(),
@@ -260,8 +270,19 @@ impl Blocklist {
             && self.except_prefix.is_empty()
     }
 
+    #[inline]
+    fn exact_contains(&self, name: &[u8]) -> bool {
+        if !self.exact_set.is_empty() {
+            self.exact_set.contains(name)
+        } else if !self.exact.is_empty() {
+            binary_search_exact(&self.exact, name)
+        } else {
+            false
+        }
+    }
+
     fn search(&self, name: &[u8]) -> bool {
-        if binary_search_exact(&self.exact, name) {
+        if self.exact_contains(name) {
             return true;
         }
 
@@ -339,15 +360,27 @@ impl PrefixFilterKernel {
             return !self.is_filtered(metric, original_name);
         }
 
-        let mut prefixed_metric_name = self.metric_prefix.clone();
-        prefixed_metric_name.push_str(original_name);
-        let new_metric_name = MetaString::from(prefixed_metric_name);
+        let total_len = self.metric_prefix.len() + original_name.len();
+        let mut stack_buf = [0u8; 512];
+        let mut heap_buf = String::new();
+        let prefixed: &str = if total_len <= stack_buf.len() {
+            let p_len = self.metric_prefix.len();
+            stack_buf[..p_len].copy_from_slice(self.metric_prefix.as_bytes());
+            stack_buf[p_len..total_len].copy_from_slice(original_name.as_bytes());
+            // Both `self.metric_prefix` and `original_name` are valid UTF-8 `&str` slices.
+            simdutf8::basic::from_utf8(&stack_buf[..total_len]).expect("concatenated UTF-8 slices are valid UTF-8")
+        } else {
+            heap_buf.reserve(total_len);
+            heap_buf.push_str(&self.metric_prefix);
+            heap_buf.push_str(original_name);
+            heap_buf.as_str()
+        };
 
-        if self.is_filtered(metric, &new_metric_name) {
+        if self.is_filtered(metric, prefixed) {
             return false;
         }
 
-        let new_context = metric.context().with_name(new_metric_name);
+        let new_context = metric.context().with_name_str(prefixed);
         *metric.context_mut() = new_context;
 
         true
@@ -564,6 +597,17 @@ fn compact_exact(mut exact: Vec<String>, prefixes: &[String]) -> Vec<String> {
 
     exact.retain(|name| !test_prefixes(prefixes, name.as_bytes()));
     exact
+}
+
+fn build_exact_set(exact: &[String]) -> FastHashSet<Box<[u8]>> {
+    if exact.len() <= EXACT_HASH_THRESHOLD {
+        return FastHashSet::default();
+    }
+    let mut set = FastHashSet::with_capacity_and_hasher(exact.len(), Default::default());
+    for entry in exact {
+        set.insert(entry.as_bytes().into());
+    }
+    set
 }
 
 fn binary_search_exact(entries: &[String], name: &[u8]) -> bool {
