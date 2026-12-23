@@ -155,6 +155,9 @@ where
         }
 
         if active_sends > 0 {
+            // Count each item once for every sender that received it. This is the only place that counts sent events, for
+            // both buffered and unbuffered dispatches.
+            //
             // TODO: We should consider splitting this out per-sender somehow. We would need to carry around the
             // destination component's ID, though, to properly associate it.
             self.metrics.send_latency_seconds().record(start.elapsed());
@@ -180,7 +183,6 @@ pub(super) fn make_buffer<T: Default>(factory: Option<&BufferFactory<T>>) -> T {
 /// on the logic around what items to send, without needing to worry about the details of event buffer sizing or
 /// flushing.
 pub struct BufferedDispatcher<'a, T> {
-    metrics: &'a DispatcherMetrics,
     flushed_len: usize,
     buffer: Option<T>,
     buffer_factory: Option<&'a BufferFactory<T>>,
@@ -190,7 +192,6 @@ pub struct BufferedDispatcher<'a, T> {
 impl<'a, T> BufferedDispatcher<'a, T> {
     fn new(target: &'a DispatchTarget<T>, buffer_factory: Option<&'a BufferFactory<T>>) -> Self {
         Self {
-            metrics: &target.metrics,
             flushed_len: 0,
             buffer: None,
             buffer_factory,
@@ -269,10 +270,6 @@ where
         if let Some(old_buffer) = self.buffer.take() {
             self.try_flush_buffer(old_buffer).await?;
         }
-
-        // We increment the "events sent" metric here because we want to count the number of buffered items, vs doing it in
-        // `DispatchTarget::send` where all it knows is that it sent one item.
-        self.metrics.events_sent_total().increment(self.flushed_len as u64);
 
         Ok(self.flushed_len)
     }
@@ -509,8 +506,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    // TODO: Tests asserting we emit metrics, and the right metrics.
-
     use std::ops::Deref;
 
     use metrics::{Key, Label};
@@ -1057,6 +1052,67 @@ mod tests {
             assert!(rx2.try_recv().is_err());
             assert!(is_output_connected(&dispatcher, &case.output));
             assert_eq!(take_send_counts(&snapshotter, case.metric_label), (2, 0, 0));
+        }
+    }
+
+    #[tokio::test]
+    async fn send_counts_match_across_dispatch_paths() {
+        // Sent, elided, and discarded counts are per connection: each item counts once for every attached sender that
+        // receives it or is skipped, or once as discarded when there are no senders. The buffered path must record the
+        // same counts as the unbuffered paths, including when it splits the items across several buffers.
+        const ITEMS: [usize; 6] = [1, 2, 3, 4, 5, 6];
+        let item_count = ITEMS.len() as u64;
+
+        // Active senders, inactive senders, and the expected (elided, sent, discarded) counts.
+        let sender_cases = [
+            (0, 0, (0, 0, item_count)),
+            (1, 0, (0, item_count, 0)),
+            (2, 0, (0, 2 * item_count, 0)),
+            (2, 1, (item_count, 2 * item_count, 0)),
+            (0, 2, (2 * item_count, 0, 0)),
+        ];
+
+        for case in output_cases() {
+            for (active, inactive, expected) in sender_cases {
+                let recorder = DebuggingRecorder::new();
+                let snapshotter = recorder.snapshotter();
+                let mut receivers = Vec::new();
+                let dispatcher = metrics::with_local_recorder(&recorder, || {
+                    let mut dispatcher = buffered_dispatcher::<FixedUsizeVec<4>>();
+                    dispatcher.add_output(case.output.clone()).unwrap();
+                    for is_active in [vec![true; active], vec![false; inactive]].concat() {
+                        let (tx, rx) = mpsc::channel(16);
+                        receivers.push(rx);
+                        dispatcher
+                            .attach_gated_sender_to_output(&case.output, tx, Some(EdgeGate::new(is_active)))
+                            .unwrap();
+                    }
+                    dispatcher
+                });
+                let scenario = format!("output={} active={active} inactive={inactive}", case.metric_label);
+
+                for chunk in ITEMS.chunks(4) {
+                    let mut buffer = FixedUsizeVec::<4>::default();
+                    for item in chunk {
+                        assert_eq!(None, buffer.try_push(*item));
+                    }
+                    dispatch_to(&dispatcher, &case.output, buffer).await.unwrap();
+                }
+                let counts = take_send_counts(&snapshotter, case.metric_label);
+                assert_eq!(counts, expected, "dispatch: {scenario}");
+
+                for item in ITEMS {
+                    dispatch_one_to(&dispatcher, &case.output, item).await.unwrap();
+                }
+                let counts = take_send_counts(&snapshotter, case.metric_label);
+                assert_eq!(counts, expected, "dispatch_one: {scenario}");
+
+                // The returned length is the number of input items, regardless of how many senders receive them.
+                let buffered = buffered_for(&dispatcher, &case.output).unwrap();
+                assert_eq!(buffered.send_all(ITEMS).await.unwrap(), ITEMS.len());
+                let counts = take_send_counts(&snapshotter, case.metric_label);
+                assert_eq!(counts, expected, "buffered: {scenario}");
+            }
         }
     }
 
