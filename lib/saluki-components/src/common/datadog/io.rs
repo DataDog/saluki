@@ -859,6 +859,7 @@ where
         debug!(
             endpoint_url,
             endpoint_concurrency = config.effective_endpoint_concurrency(),
+            configured_endpoint = endpoint.configured_endpoint(),
             endpoint_v3_settings = ?v3_settings,
             "Starting endpoint I/O task."
         );
