@@ -19,7 +19,7 @@ use url::Url;
 use crate::common::datadog::api_key::ApiKeyCell;
 use crate::common::datadog::config::ForwarderConfiguration;
 use crate::common::datadog::endpoints::{add_version_prefix, endpoint_with_default_scheme, is_datadog_site};
-use crate::common::datadog::io::intake_http_client_builder;
+use crate::common::datadog::io::{intake_http_client_builder, IntakeHttpClientSettings};
 use crate::common::proxy::{strip_hop_by_hop_headers, UpstreamClient};
 
 /// Path of the Datadog endpoint flares are forwarded to.
@@ -91,8 +91,10 @@ impl TracerFlareProxy {
             site => site,
         };
         let endpoint = flare_endpoint(site, &flare_version_label(agent_version::version()))?;
-        let client_builder =
-            intake_http_client_builder(&config.forwarder, config.forwarder.effective_min_tls_version())?;
+        let client_builder = intake_http_client_builder(&IntakeHttpClientSettings::from_forwarder_config(
+            &config.forwarder,
+            config.forwarder.effective_min_tls_version(),
+        ))?;
         Self::new(client_builder, endpoint, config.api_key.as_str())
     }
 

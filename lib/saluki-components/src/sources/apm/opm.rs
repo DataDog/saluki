@@ -18,7 +18,7 @@ use tracing::{debug, warn};
 
 use crate::common::datadog::api_key::ApiKeyCell;
 use crate::common::datadog::config::ForwarderConfiguration;
-use crate::common::datadog::io::intake_http_client_builder;
+use crate::common::datadog::io::{intake_http_client_builder, IntakeHttpClientSettings};
 
 /// Header the API key is sent in.
 const DD_API_KEY_HEADER: &str = "DD-API-KEY";
@@ -46,7 +46,11 @@ impl OrgPropagationMarkerFetcher {
     pub(super) fn new(
         forwarder: &ForwarderConfiguration, endpoint: String, api_key: ApiKeyCell,
     ) -> Result<Self, GenericError> {
-        let client = intake_http_client_builder(forwarder, forwarder.effective_min_tls_version())?.build()?;
+        let client = intake_http_client_builder(&IntakeHttpClientSettings::from_forwarder_config(
+            forwarder,
+            forwarder.effective_min_tls_version(),
+        ))?
+        .build()?;
         Ok(Self::with_client(
             client,
             endpoint,
