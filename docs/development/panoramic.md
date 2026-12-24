@@ -1477,9 +1477,9 @@ The `otlp-traces-stats` fixture gives each behavior it tests a distinct operatio
 find in a failure, but the name alone does not identify the group. `compare` pairs groups by their full aggregation
 key. For each pair it compares hits, errors, duration and the duration sketches after merging time buckets.
 
-For example, `otlpprobe.tstat.self_parent` names a span whose parent ID is its own span ID. The Agent counts it as a
-child; ADP counts it as a root. Because `is_trace_root` is part of the key, neither group pairs with the other.
-The case uses two `stats.groups` entries for [the same gap](https://github.com/DataDog/saluki/issues/3414):
+For example, `otlpprobe.tstat.self_parent` names a span whose parent ID is its own span ID. Suppose that the Agent
+counts it as a child and ADP counts it as a root. Because `is_trace_root` is part of the key, neither group pairs with
+the other. The case then needs two `stats.groups` entries for the same gap:
 
 - `missing`: only the Agent has the group with this name and `is_trace_root: false`.
 - `extra`: only ADP has the group with this name and `is_trace_root: true`.

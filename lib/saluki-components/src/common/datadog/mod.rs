@@ -371,6 +371,21 @@ mod tests {
         }
     }
 
+    /// A span that is its own parent finds its parent in the trace with the same service, so it is not top-level. This
+    /// matches `ComputeTopLevel` (`pkg/trace/traceutil/trace.go`).
+    #[test]
+    fn compute_top_level_skips_a_span_that_is_its_own_parent() {
+        let mut spans = vec![span(1, 1, None), span(2, 0, None)];
+        compute_top_level(&mut spans);
+
+        let is_top_level = |span: &Span| span.attributes.contains_key(TOP_LEVEL_KEY);
+        assert!(
+            !is_top_level(&spans[0]),
+            "a span that is its own parent is not top-level"
+        );
+        assert!(is_top_level(&spans[1]), "a root span is top-level");
+    }
+
     #[test]
     fn as_double_value_mirrors_go_any_value() {
         let string = |s: &str| AttributeValue::String(MetaString::from(s));

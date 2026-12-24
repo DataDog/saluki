@@ -1,0 +1,7 @@
+fixes:
+  - |
+    An OTLP span whose parent span ID equals its own span ID now keeps its parent ID, as in the Trace Agent. Such a span
+    is no longer a root, so its APM stats have ``is_trace_root`` set to false. When
+    ``otlp_config.traces.enable_otlp_compute_top_level_by_span_kind`` is disabled, the span is also no longer
+    top-level. Previously Agent Data Plane set the parent ID to 0. A span whose parent span ID also equals the low 64
+    bits of its trace ID still becomes a root.
