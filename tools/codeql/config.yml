@@ -1,0 +1,14 @@
+name: saluki-perf
+paths:
+  - bin/agent-data-plane
+  - lib
+paths-ignore:
+  - "**/target"
+  - "**/tests"
+  - "**/benches"
+  - "**/fuzz"
+  - "**/examples"
+  - "**/fixtures"
+  - "**/*_tests.rs"
+  - "**/tests.rs"
+  - "**/test_*.rs"

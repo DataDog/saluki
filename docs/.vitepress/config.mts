@@ -48,6 +48,7 @@ export default defineConfig({
                     { text: "Panoramic Cases", link: "/development/panoramic" },
                     { text: "Agent Differences", link: "/development/agent-differences" },
                     { text: "Testing Patterns", link: "/development/testing-patterns" },
+                    { text: "CodeQL Performance Queries", link: "/development/codeql" },
                     { text: "Configuration System", link: "/development/configuration-system" },
                     { text: "Datadog Agent Version", link: "/development/agent-version" },
                     { text: "CI Images", link: "/development/ci-images" },

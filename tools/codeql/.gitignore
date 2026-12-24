@@ -1,0 +1,6 @@
+.cache/
+*.qlx
+*.bqrs
+*.actual
+*.testproj/
+tests/**/Cargo.lock
