@@ -21,7 +21,7 @@ use saluki_error::GenericError;
 use stringtheory::MetaString;
 
 use super::check_data_to_event;
-use crate::encoders::{BufferedIncrementalConfiguration, DatadogLogsConfiguration};
+use crate::encoders::{BufferedIncrementalConfiguration, DatadogLogsConfiguration, LogsCompression};
 
 /// The encoder's clock in these tests.
 const NOW: &str = "2026-01-02T03:04:05.678Z";
@@ -79,7 +79,7 @@ async fn encode_check_data(data: impl IntoIterator<Item = Data>) -> Vec<WireRequ
     let converted_before_ms = Timestamp::now().expect("clock should be in range").as_unix_millis();
 
     let encoder = BufferedIncrementalConfiguration::new(
-        DatadogLogsConfiguration::new("zstd", 3)
+        DatadogLogsConfiguration::new(LogsCompression::Zstd { level: 3 }, 1000, 5_000_000)
             .with_default_hostname(DEFAULT_HOSTNAME)
             .with_origin("agent-data-plane", "1.2.3")
             .with_clock(fixed_clock),

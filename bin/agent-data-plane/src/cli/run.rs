@@ -71,12 +71,12 @@ use tracing::{debug, error, info, warn};
 use crate::{
     component_inputs::{
         apm_source_configuration, apm_stats_configuration, container_tags_buffer, datadog_metrics_configuration,
-        dogstatsd_mapper_profiles, effective_max_resource_len, forwarder_configuration, logs_processing_rules,
-        logs_tag_filters, metric_mirroring, metric_name_filter, mrf_configuration, obfuscation_configuration,
-        origin_tag_cardinality, otlp_context_settings, otlp_debug_verbosity, otlp_logs_batch_settings,
-        otlp_logs_settings, otlp_metrics_settings, otlp_receiver, otlp_traces_settings, ottl_error_mode,
-        resolve_static_tags, tag_filter_entries, tag_value_allowlist, trace_configuration, trace_sampler_configuration,
-        trace_tag_replacer_configuration, traces_forwarder_configuration, EcsEnvironment,
+        dogstatsd_mapper_profiles, effective_max_resource_len, forwarder_configuration, logs_compression,
+        logs_processing_rules, logs_tag_filters, metric_mirroring, metric_name_filter, mrf_configuration,
+        obfuscation_configuration, origin_tag_cardinality, otlp_context_settings, otlp_debug_verbosity,
+        otlp_logs_batch_settings, otlp_logs_settings, otlp_metrics_settings, otlp_receiver, otlp_traces_settings,
+        ottl_error_mode, resolve_static_tags, tag_filter_entries, tag_value_allowlist, trace_configuration,
+        trace_sampler_configuration, trace_tag_replacer_configuration, traces_forwarder_configuration, EcsEnvironment,
     },
     components::{
         apm_onboarding::ApmOnboardingConfiguration, dogstatsd_no_agg_split::DogStatsDNoAggSplitConfiguration,
@@ -261,7 +261,7 @@ async fn create_topology(
     }
 
     if dp.logs_pipeline_required(otlp) {
-        add_baseline_logs_pipeline_to_blueprint(&mut blueprint, &shared, &config.domains.logs, env_provider).await?;
+        add_baseline_logs_pipeline_to_blueprint(&mut blueprint, &config.domains.logs, env_provider).await?;
     }
 
     if dp.events_pipeline_required() {
@@ -705,8 +705,7 @@ fn logs_pipeline_input(logs: &logs::Domain) -> &'static str {
 }
 
 async fn add_baseline_logs_pipeline_to_blueprint(
-    blueprint: &mut TopologyBlueprint, shared: &SharedConfiguration, logs: &logs::Domain,
-    env_provider: &RemoteAgentEnvironmentProvider,
+    blueprint: &mut TopologyBlueprint, logs: &logs::Domain, env_provider: &RemoteAgentEnvironmentProvider,
 ) -> Result<(), GenericError> {
     // Like the Agent's logs agent, fail to start on invalid processing rules. Only the logs pipeline uses them, so the
     // other pipelines don't depend on them being valid.
@@ -725,14 +724,22 @@ async fn add_baseline_logs_pipeline_to_blueprint(
         .get_hostname()
         .await
         .error_context("Failed to get default hostname for logs.")?;
-    let compression = &shared.endpoints.compression;
-    // TODO(#3001): pass `shared.metrics_encoding.flush_timeout`; the default preserves existing behavior.
+
+    // Like the Agent's logs batch strategy, the encoder fills and compresses its payloads with the logs batching and
+    // compression settings. It sends a payload once it is full, and the logs it holds at every `logs_config.batch_wait`,
+    // on a fixed ticker: https://github.com/DataDog/datadog-agent/blob/61eda211fab8eae5e985d054def338756d631c1f/comp/logs-library/sender/batch_strategy.go#L151
+    let batcher = &logs.batcher;
     let dd_logs_config = BufferedIncrementalConfiguration::new(
-        DatadogLogsConfiguration::new(&compression.compressor_kind, compression.effective_zstd_level())
-            .with_default_hostname(default_hostname)
-            .with_tag_filters(logs_tag_filters(logs)),
-        DEFAULT_ENCODER_FLUSH_TIMEOUT,
-    );
+        DatadogLogsConfiguration::new(
+            logs_compression(&logs.compression),
+            batcher.max_size,
+            batcher.max_content_size,
+        )
+        .with_default_hostname(default_hostname)
+        .with_tag_filters(logs_tag_filters(logs)),
+        batcher.wait,
+    )
+    .with_periodic_flush();
 
     blueprint
         // Components.

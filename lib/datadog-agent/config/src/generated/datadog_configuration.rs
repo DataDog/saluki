@@ -1687,18 +1687,53 @@ impl Default for ExperimentalMetricsEndpointRouting {
 
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct LogsConfig {
+    #[serde(default = "defaults::default_u64::<i64, 5000000>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub batch_max_content_size: i64,
+
+    #[serde(default = "defaults::default_u64::<i64, 1000>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub batch_max_size: i64,
+
+    #[serde(default = "defaults::datadog_configuration_logs_config_batch_wait")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_f64")]
+    pub batch_wait: f64,
+
+    #[serde(default = "defaults::datadog_configuration_logs_config_compression_kind")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
+    pub compression_kind: String,
+
+    #[serde(default = "defaults::default_u64::<i64, 6>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub compression_level: i64,
+
     #[serde(default, skip_serializing_if = "::serde_json::Value::is_null")]
     pub processing_rules: ::serde_json::Value,
 
     #[serde(default, skip_serializing_if = "::serde_json::Value::is_null")]
     pub tag_filters: ::serde_json::Value,
+
+    #[serde(default = "defaults::default_bool::<true>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub use_compression: bool,
+
+    #[serde(default = "defaults::default_u64::<i64, 1>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub zstd_compression_level: i64,
 }
 
 impl Default for LogsConfig {
     fn default() -> Self {
         Self {
+            batch_max_content_size: defaults::default_u64::<i64, 5000000>(),
+            batch_max_size: defaults::default_u64::<i64, 1000>(),
+            batch_wait: defaults::datadog_configuration_logs_config_batch_wait(),
+            compression_kind: defaults::datadog_configuration_logs_config_compression_kind(),
+            compression_level: defaults::default_u64::<i64, 6>(),
             processing_rules: Default::default(),
             tag_filters: Default::default(),
+            use_compression: defaults::default_bool::<true>(),
+            zstd_compression_level: defaults::default_u64::<i64, 1>(),
         }
     }
 }
@@ -2908,6 +2943,12 @@ pub mod defaults {
     }
     pub(super) fn datadog_configuration_data_plane_experimental_otlp_proxy_agent_receiver_http_endpoint() -> String {
         "127.0.0.1:4320".to_string()
+    }
+    pub(super) fn datadog_configuration_logs_config_batch_wait() -> f64 {
+        5_f64
+    }
+    pub(super) fn datadog_configuration_logs_config_compression_kind() -> String {
+        "zstd".to_string()
     }
     pub(super) fn datadog_configuration_otlp_config_debug_verbosity() -> String {
         "basic".to_string()

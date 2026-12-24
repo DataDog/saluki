@@ -22,10 +22,13 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use agent_data_plane_config::defaults::{
+    DEFAULT_LOGS_BATCH_MAX_CONTENT_SIZE, DEFAULT_LOGS_BATCH_MAX_SIZE, DEFAULT_LOGS_BATCH_WAIT,
+};
 use agent_data_plane_config::domains::dogstatsd::{
     FilterAction, MapperProfile, MetricMapping, MetricPrefixRule, MetricTagFilterEntry, OriginTagCardinality,
 };
-use agent_data_plane_config::domains::logs::{ProcessingRuleEntry, ProcessingRules};
+use agent_data_plane_config::domains::logs::{CompressionKind, ProcessingRuleEntry, ProcessingRules};
 use agent_data_plane_config::domains::otlp::{
     ContainerTagPromotion, CumulativeMonotonicMode, DebugVerbosity, GrpcTransport, HistogramMode,
     InitialCumulativeMonotonicValue, InvalidLogsBatch, LogsBatch, SummaryMode, DEFAULT_GRPC_KEEPALIVE_TIME,
@@ -451,6 +454,21 @@ fn non_empty_trimmed(s: String) -> Option<String> {
         None
     } else {
         Some(trimmed.to_string())
+    }
+}
+
+/// Reads a logs batch limit as the Agent's `batchMaxSize` and `batchMaxContentSize` do: a value of 0 or less is the
+/// default, with a warning.
+fn logs_batch_limit(key: &str, value: i64, default: usize) -> usize {
+    match usize::try_from(value) {
+        Ok(limit) if limit > 0 => limit,
+        _ => {
+            warn!(
+                config_key = key,
+                value, default, "Value isn't greater than 0. Using the default."
+            );
+            default
+        }
     }
 }
 
@@ -1758,6 +1776,56 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.control.logging.to_syslog = value;
     }
 
+    fn consume_logs_config_batch_max_content_size(&mut self, value: i64) {
+        self.config.domains.logs.batcher.max_content_size = logs_batch_limit(
+            "logs_config.batch_max_content_size",
+            value,
+            DEFAULT_LOGS_BATCH_MAX_CONTENT_SIZE,
+        );
+    }
+
+    fn consume_logs_config_batch_max_size(&mut self, value: i64) {
+        self.config.domains.logs.batcher.max_size =
+            logs_batch_limit("logs_config.batch_max_size", value, DEFAULT_LOGS_BATCH_MAX_SIZE);
+    }
+
+    fn consume_logs_config_batch_wait(&mut self, value: f64) {
+        // Like the Agent's `batchWait`, read a value outside 0.1 to 10 seconds as the default.
+        self.config.domains.logs.batcher.wait = if (0.1..=10.0).contains(&value) {
+            Duration::from_secs_f64(value)
+        } else {
+            warn!(
+                config_key = "logs_config.batch_wait",
+                value,
+                default = DEFAULT_LOGS_BATCH_WAIT.as_secs_f64(),
+                "Value is outside 0.1 to 10 seconds. Using the default."
+            );
+            DEFAULT_LOGS_BATCH_WAIT
+        };
+    }
+
+    fn consume_logs_config_compression_kind(&mut self, value: String) {
+        // Like the Agent's `compressionKind`, read an unknown kind as the default.
+        self.config.domains.logs.compression.kind = value.parse().unwrap_or_else(|error| {
+            warn!(config_key = "logs_config.compression_kind", %error, "Using the default of `zstd`.");
+            CompressionKind::default()
+        });
+    }
+
+    fn consume_logs_config_compression_level(&mut self, value: i64) {
+        // The Agent's gzip compressor reads a level under 0 as 0, and a level over 9 as 9.
+        self.config.domains.logs.compression.gzip_level = value.clamp(0, 9) as i32;
+    }
+
+    fn consume_logs_config_use_compression(&mut self, value: bool) {
+        self.config.domains.logs.compression.enabled = value;
+    }
+
+    fn consume_logs_config_zstd_compression_level(&mut self, value: i64) {
+        // The zstd library clamps the level to the range it supports.
+        self.config.domains.logs.compression.zstd_level = value.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
+    }
+
     fn consume_logs_config_processing_rules(&mut self, value: serde_json::Value) {
         // The Agent only reads the rules when its logs agent runs. `control.logs_enabled` may not be set yet, since
         // `logs_enabled` is consumed after this key, so read the keys that enable the logs agent directly.
@@ -2465,7 +2533,10 @@ mod tests {
     use agent_data_plane_config::defaults::DEFAULT_ZSTD_COMPRESSOR_LEVEL;
     use agent_data_plane_config::domains::{
         dogstatsd::{MetricFilter, MetricPrefixRule, OriginTagCardinality},
-        logs::{ProcessingRuleEntry, ProcessingRules, SourceMatch},
+        logs::{
+            Batcher, Compression, CompressionKind, EffectiveCompression, ProcessingRuleEntry, ProcessingRules,
+            SourceMatch,
+        },
         otlp::{
             CumulativeMonotonicMode, DebugVerbosity, InitialCumulativeMonotonicValue, SummaryMode, DEFAULT_DELTA_TTL,
             DEFAULT_GRPC_MAX_RECV_MSG_SIZE_MIB,
@@ -3743,6 +3814,122 @@ mod tests {
             name: name.into(),
             pattern: pattern.into(),
             ..Default::default()
+        }
+    }
+
+    /// Translates `logs_config`, and returns the logs domain and the number of warnings that name a `logs_config` key.
+    fn translate_logs_config(logs_config: Value) -> (Batcher, Compression, usize) {
+        let ((config, errors), events) =
+            log_capture::capture(|| translate_explicit(json!({ "logs_config": logs_config })));
+        assert!(errors.is_none(), "{logs_config}: {errors:?}");
+        let warnings = events
+            .iter()
+            .filter(|event| {
+                event.level == tracing::Level::WARN
+                    && event
+                        .fields
+                        .get("config_key")
+                        .is_some_and(|key| key.starts_with("logs_config."))
+            })
+            .count();
+        let logs = config.domains.logs;
+        (logs.batcher, logs.compression, warnings)
+    }
+
+    #[test]
+    fn logs_batching_defaults_to_the_agent_defaults() {
+        let (batcher, compression, warnings) = translate_logs_config(json!({}));
+
+        assert_eq!(
+            batcher,
+            Batcher {
+                max_size: 1000,
+                max_content_size: 5_000_000,
+                wait: Duration::from_secs(5),
+            }
+        );
+        assert_eq!(compression.effective(), EffectiveCompression::Zstd { level: 1 });
+        assert_eq!(warnings, 0);
+    }
+
+    #[test]
+    fn logs_batching_reads_valid_values() {
+        let (batcher, _, warnings) = translate_logs_config(json!({
+            "batch_max_size": 10,
+            "batch_max_content_size": 1234,
+            "batch_wait": 0.1,
+        }));
+
+        assert_eq!(
+            batcher,
+            Batcher {
+                max_size: 10,
+                max_content_size: 1234,
+                wait: Duration::from_millis(100),
+            }
+        );
+        assert_eq!(warnings, 0);
+
+        let (batcher, _, warnings) = translate_logs_config(json!({ "batch_wait": 10 }));
+        assert_eq!(batcher.wait, Duration::from_secs(10));
+        assert_eq!(warnings, 0);
+    }
+
+    #[test]
+    fn invalid_logs_batching_values_read_as_the_default_with_a_warning() {
+        // Like the Agent, a size of 0 or less and a wait outside 0.1 to 10 seconds select the default.
+        for logs_config in [
+            json!({ "batch_max_size": 0, "batch_max_content_size": 0, "batch_wait": 0.099 }),
+            json!({ "batch_max_size": -1, "batch_max_content_size": -5, "batch_wait": 10.001 }),
+        ] {
+            let (batcher, _, warnings) = translate_logs_config(logs_config.clone());
+
+            assert_eq!(batcher, Batcher::default(), "{logs_config}");
+            assert_eq!(warnings, 3, "{logs_config}");
+        }
+    }
+
+    #[test]
+    fn logs_compression_reads_the_level_of_the_selected_kind() {
+        let levels = json!({ "compression_level": 4, "zstd_compression_level": 7 });
+        for (kind, use_compression, expected) in [
+            ("zstd", true, EffectiveCompression::Zstd { level: 7 }),
+            ("gzip", true, EffectiveCompression::Gzip { level: 4 }),
+            ("zstd", false, EffectiveCompression::None),
+            ("gzip", false, EffectiveCompression::None),
+        ] {
+            let mut logs_config = levels.clone();
+            logs_config["compression_kind"] = json!(kind);
+            logs_config["use_compression"] = json!(use_compression);
+            let (_, compression, warnings) = translate_logs_config(logs_config);
+
+            assert_eq!(compression.effective(), expected, "{kind}, {use_compression}");
+            assert_eq!(warnings, 0);
+        }
+    }
+
+    #[test]
+    fn an_unknown_logs_compression_kind_reads_as_zstd_with_a_warning() {
+        // The Agent compares the exact spelling.
+        for kind in ["GZIP", "deflate", ""] {
+            let (_, compression, warnings) = translate_logs_config(json!({ "compression_kind": kind }));
+
+            assert_eq!(compression.kind, CompressionKind::Zstd, "{kind}");
+            assert_eq!(warnings, 1, "{kind}");
+        }
+    }
+
+    #[test]
+    fn logs_gzip_compression_level_is_clamped_to_the_gzip_range() {
+        for (level, expected) in [(-3, 0), (0, 0), (9, 9), (12, 9)] {
+            let (_, compression, _) =
+                translate_logs_config(json!({ "compression_kind": "gzip", "compression_level": level }));
+
+            assert_eq!(
+                compression.effective(),
+                EffectiveCompression::Gzip { level: expected },
+                "{level}"
+            );
         }
     }
 

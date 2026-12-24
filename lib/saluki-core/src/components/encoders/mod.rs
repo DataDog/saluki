@@ -22,6 +22,12 @@ pub enum ProcessResult {
     ///
     /// The caller should flush the encoder and try again to process the event.
     FlushRequired(Event),
+
+    /// The encoder processed the event successfully, and its pending payload is now full.
+    ///
+    /// The caller should flush the encoder before it processes more events, so that the full payload goes out without
+    /// waiting for the flush timeout.
+    FlushNow,
 }
 
 /// An error that interrupted flushing an incremental encoder.
@@ -95,7 +101,9 @@ pub trait IncrementalEncoder {
     ///
     /// The encoder will process the event, attempting to add it to the current payload. If the encoder is unable to
     /// process the event without flushing first, `Ok(ProcessResult::FlushRequired(event))` is returned, containing the
-    /// event that couldn't be processed. Otherwise, `Ok(ProcessResult::Continue)` is returned.
+    /// event that couldn't be processed. If the event filled the current payload, `Ok(ProcessResult::FlushNow)` is
+    /// returned, and the caller should flush before it processes more events. Otherwise, `Ok(ProcessResult::Continue)`
+    /// is returned.
     ///
     /// # Errors
     ///

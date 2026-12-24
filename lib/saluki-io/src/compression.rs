@@ -59,6 +59,16 @@ impl CompressionScheme {
         Self::Zstd(Level::Default)
     }
 
+    /// Gzip compression at the given level, clamped to the levels gzip supports.
+    pub const fn gzip(level: i32) -> Self {
+        Self::Gzip(Level::Precise(level))
+    }
+
+    /// Zstd compression at the given level, clamped to the levels zstd supports.
+    pub const fn zstd(level: i32) -> Self {
+        Self::Zstd(Level::Precise(level))
+    }
+
     /// Create a new compression scheme from a string and level.
     ///
     /// Level is only used if the scheme is `gzip` or `zstd`.

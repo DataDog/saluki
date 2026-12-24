@@ -2450,56 +2450,47 @@ inventory:
       core Agent processes OTLP logs and applies this key.
 
   logs_config.batch_max_content_size:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "Max bytes per HTTP payload"
     documentation: |-
       In the core Agent's OTLP logs path: maximum uncompressed payload content size; a single message
       larger than this is dropped by the batcher (must be > 0, else default).
 
-      ADP ignores this key: it batches and sends logs with the settings of its shared forwarder. This
-      only matters for the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the
-      core Agent processes OTLP logs and applies this key.
+      ADP limits the logs of each payload to this many bytes before compression, and counts the bytes as
+      the core Agent does: the envelopes of the logs, without the brackets and commas between them. ADP
+      drops a log whose envelope is larger than this, and counts it as dropped. A value of 0 or less
+      selects the default, with a warning. Like the core Agent, ADP doesn't limit the size of a payload
+      after compression. This only applies to the logs ADP handles itself: native OTLP logs and check
+      logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
 
   logs_config.batch_max_size:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "Max logs per HTTP payload"
     documentation: |-
       In the core Agent's OTLP logs path: maximum number of messages in a payload before the batch is
       flushed (must be > 0, else default).
 
-      ADP ignores this key: it batches and sends logs with the settings of its shared forwarder. This
-      only matters for the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the
-      core Agent processes OTLP logs and applies this key.
+      ADP sends a logs payload when it holds this many logs. A value of 0 or less selects the default,
+      with a warning. This only applies to the logs ADP handles itself: native OTLP logs and check logs.
+      In proxy mode, the core Agent processes OTLP logs and applies this key.
 
   logs_config.batch_wait:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "Max seconds to wait to fill a batch"
     documentation: |-
       In the core Agent's OTLP logs path: batch strategy flush timeout (valid range 0.1 to 10 seconds;
       invalid falls back to the default with a warning).
 
-      ADP ignores this key: it batches and sends logs with the settings of its shared forwarder. This
-      only matters for the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the
-      core Agent processes OTLP logs and applies this key.
+      ADP sends the logs it holds at this interval, as the core Agent's batch strategy does. A value
+      outside 0.1 to 10 seconds selects the default, with a warning. This only applies to the logs ADP
+      handles itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP logs
+      and applies this key.
 
   logs_config.compression_kind:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
-    presence_matters: true
+    support: partial
     pipelines: [logs]
     description: "Payload compression algorithm (zstd or gzip)"
     documentation: |-
@@ -2507,24 +2498,23 @@ inventory:
       values warn and fall back to the default (zstd). If `additional_endpoints` are configured and this
       key is not explicitly configured, gzip is forced for compatibility.
 
-      ADP ignores this key: it sends logs through its shared forwarder, to the logs intake derived from
-      `site` or `dd_url`. This only matters for the logs ADP handles itself: native OTLP logs and check
-      logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+      ADP compresses logs payloads with this algorithm, and falls back to zstd with a warning on an
+      invalid value. ADP doesn't select gzip when `logs_config.additional_endpoints` is set and this key
+      isn't, because it doesn't send logs to `logs_config.additional_endpoints` yet. This only applies
+      to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core Agent
+      processes OTLP logs and applies this key.
 
   logs_config.compression_level:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "Gzip compression level"
     documentation: |-
       In the core Agent's OTLP logs path: level passed to the gzip compressor; only read when the
       effective compression kind is gzip.
 
-      ADP ignores this key: it sends logs through its shared forwarder, to the logs intake derived from
-      `site` or `dd_url`. This only matters for the logs ADP handles itself: native OTLP logs and check
-      logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+      ADP compresses gzip logs payloads at this level. Like the core Agent, ADP reads a level under 0 as
+      0 and a level over 9 as 9. This only applies to the logs ADP handles itself: native OTLP logs and
+      check logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
 
   logs_config.connection_reset_interval:
     support: none
@@ -2999,19 +2989,16 @@ inventory:
       unknown field, and rejects a pattern that isn't a JSON string.
 
   logs_config.use_compression:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "Enable payload compression"
     documentation: |-
       In the core Agent's OTLP logs path: when false the batch strategy uses the no-op compressor and
       payloads are sent uncompressed (no Content-Encoding).
 
-      ADP ignores this key: it sends logs through its shared forwarder, to the logs intake derived from
-      `site` or `dd_url`. This only matters for the logs ADP handles itself: native OTLP logs and check
-      logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+      When this is false, ADP sends logs payloads uncompressed, with no `Content-Encoding` header. This
+      only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core
+      Agent processes OTLP logs and applies this key.
 
   logs_config.use_http:
     support: none
@@ -3075,19 +3062,17 @@ inventory:
       logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
 
   logs_config.zstd_compression_level:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "Zstd compression level"
     documentation: |-
       In the core Agent's OTLP logs path: level passed to the zstd compressor; only read when the
       effective compression kind is zstd.
 
-      ADP ignores this key: it sends logs through its shared forwarder, to the logs intake derived from
-      `site` or `dd_url`. This only matters for the logs ADP handles itself: native OTLP logs and check
-      logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+      ADP compresses zstd logs payloads at this level. It doesn't apply
+      `data_plane.serializer_zstd_compressor_level` or `serializer_zstd_compressor_level` to logs. This
+      only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the
+      core Agent processes OTLP logs and applies this key.
 
   logs_enabled:
     support: full

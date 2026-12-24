@@ -12,7 +12,10 @@ use saluki_core::{
 };
 use saluki_error::GenericError;
 use saluki_metrics::MetricsBuilder;
-use tokio::{pin, select, time::sleep};
+use tokio::{
+    pin, select,
+    time::{interval_at, sleep, MissedTickBehavior},
+};
 use tracing::{debug, error};
 
 mod telemetry;
@@ -34,7 +37,20 @@ pub struct BufferedIncrementalConfiguration<EB> {
     /// If set to zero, a minimal timeout is used.
     flush_timeout: Duration,
 
+    /// When the encoder flushes its pending payloads.
+    flush_schedule: FlushSchedule,
+
     encoder_builder: EB,
+}
+
+/// When a buffered incremental encoder flushes its pending payloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FlushSchedule {
+    /// Once the flush timeout has elapsed since the encoder took events after its last timed flush.
+    AfterFirstEvent,
+
+    /// Every flush timeout, whether or not the encoder has taken events since the last tick.
+    Periodic,
 }
 
 impl<EB> BufferedIncrementalConfiguration<EB>
@@ -45,8 +61,19 @@ where
     pub fn new(encoder_builder: EB, flush_timeout: Duration) -> Self {
         Self {
             flush_timeout,
+            flush_schedule: FlushSchedule::AfterFirstEvent,
             encoder_builder,
         }
+    }
+
+    /// Flushes the encoder at a fixed interval of the flush timeout.
+    ///
+    /// By default, the flush timeout starts when the encoder takes events after its last timed flush, so every event
+    /// waits up to the whole flush timeout. With a fixed interval, the encoder flushes on a ticker of the flush timeout
+    /// instead, so an event waits only until the next tick.
+    pub fn with_periodic_flush(mut self) -> Self {
+        self.flush_schedule = FlushSchedule::Periodic;
+        self
     }
 }
 
@@ -81,6 +108,7 @@ where
             encoder,
             telemetry,
             flush_timeout,
+            flush_schedule: self.flush_schedule,
         }))
     }
 }
@@ -102,6 +130,7 @@ pub struct BufferedIncremental<E> {
     encoder: E,
     telemetry: ComponentTelemetry,
     flush_timeout: Duration,
+    flush_schedule: FlushSchedule,
 }
 
 #[async_trait]
@@ -114,6 +143,7 @@ where
             encoder,
             telemetry,
             flush_timeout,
+            flush_schedule,
         } = *self;
 
         // Run our encoder task on the worker pool.
@@ -147,7 +177,7 @@ where
             // here as more of an exceptional thing: an immediate stoppage of work, without throwing away _pending_
             // work.
             let _task_shutdown_handle = task_shutdown_handle;
-            run_incremental_encoder(context, encoder, telemetry, flush_timeout).await
+            run_incremental_encoder(context, encoder, telemetry, flush_timeout, flush_schedule).await
         })
         .on_runtime(worker_pool)
         .needed()
@@ -165,6 +195,7 @@ where
 
 async fn run_incremental_encoder<E>(
     mut context: EncoderContext, mut encoder: E, telemetry: ComponentTelemetry, flush_timeout: Duration,
+    flush_schedule: FlushSchedule,
 ) -> Result<(), GenericError>
 where
     E: IncrementalEncoder,
@@ -173,9 +204,16 @@ where
 
     health.mark_ready();
 
+    let periodic = flush_schedule == FlushSchedule::Periodic;
+
     let mut pending_flush = false;
     let pending_flush_timeout = sleep(flush_timeout);
     pin!(pending_flush_timeout);
+
+    // The first tick comes one flush timeout after the start, not at once. The ticker skips the ticks it misses while
+    // a flush or an event buffer takes longer than the flush timeout, so that it keeps its phase.
+    let mut flush_ticker = interval_at(tokio::time::Instant::now() + flush_timeout, flush_timeout);
+    flush_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     loop {
         select! {
@@ -191,9 +229,13 @@ where
                     // Try to process the event.
                     //
                     // If we're informed that we need to flush, we'll hold on to this event before triggering a flush and then
-                    // retry processing it after flushing.
+                    // retry processing it after flushing. If the event filled the pending payload, we flush it at once.
                     let event_to_retry = match encoder.process_event(event).await? {
                         ProcessResult::Continue => continue,
+                        ProcessResult::FlushNow => {
+                            flush_encoder(&mut encoder, context.dispatcher(), &telemetry).await?;
+                            continue;
+                        },
                         ProcessResult::FlushRequired(event) => event,
                     };
 
@@ -206,6 +248,7 @@ where
                     // flushing, and we don't want to get stuck in an infinite loop.
                     match encoder.process_event(event_to_retry).await? {
                         ProcessResult::Continue => {},
+                        ProcessResult::FlushNow => flush_encoder(&mut encoder, context.dispatcher(), &telemetry).await?,
                         ProcessResult::FlushRequired(_) => {
                             error!("Failed to process event after flushing.");
                             telemetry.events_dropped_encoder().increment(1);
@@ -215,8 +258,8 @@ where
 
                 debug!("Processed event buffer.");
 
-                // If we're not already pending a flush, we'll start the countdown.
-                if !pending_flush {
+                // If we're not already pending a flush, we'll start the countdown. The periodic ticker doesn't need it.
+                if !periodic && !pending_flush {
                     pending_flush_timeout.as_mut().reset(tokio::time::Instant::now() + flush_timeout);
                     pending_flush = true;
                 }
@@ -229,6 +272,9 @@ where
                 flush_encoder(&mut encoder, context.dispatcher(), &telemetry).await?;
 
                 debug!("All pending payloads flushed.");
+            }
+            _ = flush_ticker.tick(), if periodic => {
+                flush_encoder(&mut encoder, context.dispatcher(), &telemetry).await?;
             }
         }
     }
@@ -268,6 +314,7 @@ where
 #[cfg(test)]
 mod tests {
     use saluki_core::{
+        components::test_util::TestComponentDriver,
         data_model::event::{
             eventd::EventD,
             service_check::{CheckStatus, ServiceCheck},
@@ -321,6 +368,78 @@ mod tests {
                 ProcessResult::Continue
             ));
         }
+    }
+
+    /// The flush timeout of the fake-clock tests.
+    const FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn events_configuration() -> DatadogEventsConfiguration {
+        DatadogEventsConfiguration {
+            max_payload_size: PAYLOAD_SIZE_LIMIT,
+            max_uncompressed_payload_size: PAYLOAD_SIZE_LIMIT,
+            compressor_kind: "zstd".to_string(),
+            zstd_level: 3,
+            log_payloads: false,
+        }
+    }
+
+    /// Runs the encoder on a paused clock, and sends one event after each delay of `send_after`, in seconds.
+    ///
+    /// Each delay starts when the payload of the event before it goes out, and the first delay starts when the encoder
+    /// is ready. Returns when each payload went out, in seconds after the first payload, since the time that the
+    /// encoder takes to start isn't known.
+    async fn flush_times(
+        config: BufferedIncrementalConfiguration<DatadogEventsConfiguration>, send_after: &[u64],
+    ) -> Vec<u64> {
+        let (control, mut payloads) = TestComponentDriver::options()
+            .with_wait_timeout(Duration::from_secs(60))
+            .encoder(config)
+            .await
+            .expect("encoder should build");
+
+        let mut flushed_at = Vec::new();
+        let mut first_flush = None;
+        for (index, send_after) in send_after.iter().enumerate() {
+            tokio::time::sleep(Duration::from_secs(*send_after)).await;
+            control
+                .send_event(Event::EventD(EventD::new(format!("title {index}"), "text")))
+                .await;
+            payloads.next().await.expect("the encoder should send a payload");
+            let now = tokio::time::Instant::now();
+            let first_flush = *first_flush.get_or_insert(now);
+            flushed_at.push((now - first_flush).as_secs());
+        }
+        flushed_at
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn by_default_a_flush_comes_one_timeout_after_the_first_event() {
+        let config = BufferedIncrementalConfiguration::new(events_configuration(), FLUSH_TIMEOUT);
+
+        // Every event waits the whole timeout.
+        assert_eq!(flush_times(config, &[0, 0, 6, 12]).await, vec![0, 5, 16, 33]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn periodic_flushes_come_at_every_timeout() {
+        // The encoder flushes on a fixed ticker. An event waits only for the next tick, and ticks with nothing to send
+        // keep the phase.
+        let config = BufferedIncrementalConfiguration::new(events_configuration(), FLUSH_TIMEOUT).with_periodic_flush();
+
+        assert_eq!(flush_times(config, &[0, 0, 6, 12]).await, vec![0, 5, 15, 30]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn periodic_flushes_send_nothing_while_idle() {
+        let config = BufferedIncrementalConfiguration::new(events_configuration(), FLUSH_TIMEOUT).with_periodic_flush();
+        let (control, mut payloads) = TestComponentDriver::encoder(config)
+            .await
+            .expect("encoder should build");
+
+        tokio::time::sleep(FLUSH_TIMEOUT * 3).await;
+        assert!(payloads.try_next().is_none());
+        control.shutdown().await.expect("encoder should stop cleanly");
+        assert!(payloads.collect().await.is_empty());
     }
 
     #[tokio::test]
