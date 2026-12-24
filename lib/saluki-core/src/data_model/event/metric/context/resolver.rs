@@ -13,7 +13,7 @@ use tracing::debug;
 
 use super::{
     context_cache::ContextCache,
-    hash::{hash_context_with_host_and_seen, ContextKey, TagSetKey},
+    hash::{hash_context_with_host_and_seen, ContextKeys, TagSetKey},
     packed::{Domain, Packed, Parts, StrictLease, TagMetadata, INLINE_TAG_CAPACITY},
     Context,
 };
@@ -471,7 +471,7 @@ impl ContextResolver {
 
     fn create_context_key_with_host<N, H, I, I2, T, T2>(
         &mut self, name: N, host: Option<&H>, tags: I, origin_tags: I2,
-    ) -> (ContextKey, TagSetKey)
+    ) -> ContextKeys
     where
         N: AsRef<str>,
         H: AsRef<str>,
@@ -490,7 +490,7 @@ impl ContextResolver {
     }
 
     fn create_context<N, H, I, T>(
-        &self, keys: (ContextKey, TagSetKey), name: N, host: Option<H>, tags: I, origin: SharedTagSet,
+        &self, keys: ContextKeys, name: N, host: Option<H>, tags: I, origin: SharedTagSet,
     ) -> Option<Context>
     where
         N: AsRef<str> + CheapMetaString,
@@ -498,7 +498,11 @@ impl ContextResolver {
         I: IntoIterator<Item = T>,
         T: AsRef<str> + CheapMetaString,
     {
-        let (key, tagset_key) = keys;
+        let ContextKeys {
+            context: key,
+            tag_set: tagset_key,
+            ..
+        } = keys;
         let origin = TagSet::from(origin);
         let inner = if self.use_packed_strings {
             // Packed contexts own their tags and bypass the tag-set cache.
@@ -689,9 +693,9 @@ impl ContextResolver {
         I: IntoIterator<Item = T> + Clone,
         T: AsRef<str> + CheapMetaString,
     {
-        let (context_key, tagset_key) =
-            self.create_context_key_with_host(&name, host.as_ref(), tags.clone(), &origin_tags);
-        let create = || self.create_context((context_key, tagset_key), name, host, tags, origin_tags);
+        let keys = self.create_context_key_with_host(&name, host.as_ref(), tags.clone(), &origin_tags);
+        let context_key = keys.context;
+        let create = || self.create_context(keys, name, host, tags, origin_tags);
 
         // Fast path to avoid looking up the context in the cache if caching is disabled.
         let Some(cache) = &self.context_cache else {
@@ -701,7 +705,7 @@ impl ContextResolver {
             return Some(context);
         };
 
-        let (context, existing) = cache.get_or_insert_with(context_key, create)?;
+        let (context, existing) = cache.get_or_insert_with(keys.cache, create)?;
         if existing {
             self.telemetry.resolved_existing_context_total().increment(1);
         } else {
@@ -1586,5 +1590,24 @@ mod tests {
         assert_eq!(context_tags.len(), 2);
         assert!(context_tags.has_tag(&tags[0]));
         assert!(context_tags.has_tag(&tags[1]));
+    }
+
+    #[test]
+    fn resolved_contexts_keep_the_tags_of_their_caller() {
+        // The origin gives both callers the same tag, and only the second caller also sends it. They share one series,
+        // but each one must get back the tags that it sent.
+        let mut resolver = ContextResolverBuilder::for_tests().build();
+        let origin_tags = || TagSet::from(Tag::from_static("cluster:a"));
+        let mut resolve = |tags: &[&str]| {
+            resolver
+                .resolve_with_origin_tags("metric", tags, origin_tags())
+                .expect("should not fail to resolve")
+        };
+
+        let untagged = resolve(&[]);
+        let tagged = resolve(&["cluster:a"]);
+        assert!(untagged.tags().is_empty());
+        assert!(tagged.tags().has_tag("cluster:a"));
+        assert_eq!(untagged, tagged);
     }
 }

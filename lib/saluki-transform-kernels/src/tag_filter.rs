@@ -210,31 +210,43 @@ pub struct MatchingFilters<'a> {
 }
 
 impl MatchingFilters<'_> {
-    /// Applies the matching rules to `metric` and returns the total number of removed or replaced tags.
+    /// Applies the matching rules to `metric` and returns the number of distinct tags that it removed or replaced.
+    ///
+    /// A tag counts once, even if both the metric tags and the origin tags hold it, or if the origin tags repeat it. The
+    /// context is the same in each case, so the count must be the same too.
     pub fn apply(&self, metric: &mut Metric, state: &mut TagSetMutViewState) -> usize {
         let mut key_buf = TagBuf::new();
         let mut tag_replacements = Vec::new();
         let mut origin_tag_replacements = Vec::new();
+        let mut removed_tags = FastHashSet::<Box<str>>::default();
         let mut tag_set_view = metric.context_mut().tags_mut_view(state);
         tag_set_view.retain_tags(|tag| {
-            filter_tag(
+            let keep = filter_tag(
                 tag,
                 self.key_filter,
                 self.value_filter,
                 &mut key_buf,
                 &mut tag_replacements,
-            )
+            );
+            if !keep {
+                removed_tags.insert(tag.into());
+            }
+            keep
         });
         tag_set_view.retain_origin_tags(|tag| {
-            filter_tag(
+            let keep = filter_tag(
                 tag,
                 self.key_filter,
                 self.value_filter,
                 &mut key_buf,
                 &mut origin_tag_replacements,
-            )
+            );
+            if !keep {
+                removed_tags.insert(tag.into());
+            }
+            keep
         });
-        let total_removed = tag_set_view.finish();
+        tag_set_view.finish();
 
         if !tag_replacements.is_empty() || !origin_tag_replacements.is_empty() {
             metric.context_mut().with_tag_sets_mut(|tags, origin_tags| {
@@ -247,7 +259,7 @@ impl MatchingFilters<'_> {
             });
         }
 
-        total_removed
+        removed_tags.len()
     }
 }
 
@@ -548,9 +560,50 @@ impl TagFilterKernel {
 
 #[cfg(test)]
 mod tests {
-    use saluki_core::data_model::event::metric::context::Context;
+    use saluki_core::data_model::{
+        event::metric::context::Context,
+        tags::{SharedTagSet, TagSet},
+    };
 
     use super::*;
+
+    #[test]
+    fn a_removed_tag_counts_once_however_the_tag_sets_hold_it() {
+        let entries = vec![MetricTagFilterEntry {
+            metric_name: "req.count".to_string(),
+            action: FilterAction::Exclude,
+            tags: vec!["cluster".to_string()],
+        }];
+        let mut kernel = TagFilterKernel::new(&entries, &[]);
+
+        let shared_cluster = || [Tag::from("cluster:a")].into_iter().collect::<SharedTagSet>();
+        let cluster = || TagSet::from(shared_cluster());
+        // Two sources of origin tags, such as a container and the global entity, can give the same tag.
+        let repeated_cluster = || {
+            let mut tags = shared_cluster();
+            tags.extend_from_shared(&shared_cluster());
+            assert_eq!(tags.len(), 2);
+            TagSet::from(tags)
+        };
+        for (tags, origin_tags) in [
+            (cluster(), TagSet::default()),
+            (TagSet::default(), cluster()),
+            (cluster(), cluster()),
+            (TagSet::default(), repeated_cluster()),
+            (cluster(), repeated_cluster()),
+        ] {
+            let context = Context::from_static_name("req.count")
+                .with_tags(tags)
+                .with_origin_tags(origin_tags);
+            let mut counter = Metric::counter(context, 1.0);
+            assert_eq!(
+                kernel.apply(&mut counter),
+                FilterMetricTagsOutcome::Modified { removed_tags: 1 }
+            );
+            assert!(counter.context().tags().is_empty());
+            assert!(counter.context().origin_tags().is_empty());
+        }
+    }
 
     #[test]
     fn excludes_and_replaces_tags_on_counters_and_sketches_only() {

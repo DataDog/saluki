@@ -1,0 +1,5 @@
+fixes:
+  - |
+    Agent Data Plane no longer sends two points for one series and timestamp when a tag comes both from a client and
+    from the origin of the metric. Before, if only some clients sent the tag, their metrics went out as separate
+    series with the same name and tags.

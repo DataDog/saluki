@@ -6,7 +6,7 @@ Use `agent-data-plane dogstatsd top` to inspect which DogStatsD metric contexts 
 
 `top` snapshots the contexts currently retained by the `dsd_agg` aggregate transform. It does not measure packet or sample frequency, and it does not collect data over a time window. Use the separate `agent-data-plane dogstatsd stats` command when you need time-windowed sample counts and last-seen times.
 
-A context's full identity consists of its metric name, host, client tags, and origin tags. The report groups these contexts by metric name, so contexts that differ only by host or origin tags still increase the context count for that name. The displayed tag cardinalities include only client tags; they do not include hosts or origin tags.
+A context's full identity consists of its metric name, host, and tags. A tag counts once, whether it comes from the client, from the origin, or from both. The report groups these contexts by metric name, so contexts that differ only by host or origin tags still increase the context count for that name. The displayed tag cardinalities include only client tags; they do not include hosts or origin tags.
 
 The report reflects Saluki's normal aggregate lifecycle. Contexts disappear after their aggregation state is flushed and no longer retained. Sparse counters can remain as idle counters while the aggregate transform emits zero values, then disappear according to the configured Saluki counter expiry. Do not interpret this behavior as an Agent-identical context time to live.
 
@@ -106,6 +106,6 @@ ADP writes a zstd-compressed stream of newline-delimited JSON (NDJSON) without a
 {"Name":"request.count","Host":"node-a","Type":"Counter","TaggerTags":["pod_name:web-a"],"MetricTags":["env:prod","service:web"],"NoIndex":false,"Source":1}
 ```
 
-`TaggerTags` contains origin tags and `MetricTags` contains client tags. The Datadog Agent and ADP `dogstatsd top --path` command-line clients can each read artifacts produced by either implementation. Saluki detects zstd compression from the file's magic bytes rather than its filename, and it also accepts plain NDJSON with the same records.
+`TaggerTags` contains origin tags and `MetricTags` contains client tags. When clients send the same context with a different split of the tags, the record shows the split of the first one. The Datadog Agent and ADP `dogstatsd top --path` command-line clients can each read artifacts produced by either implementation. Saluki detects zstd compression from the file's magic bytes rather than its filename, and it also accepts plain NDJSON with the same records.
 
 This schema has no version field and serves as a diagnostic interoperability contract. It is not a supported metric ingestion API; do not send these records to a DogStatsD listener or depend on them as a general-purpose storage format.
