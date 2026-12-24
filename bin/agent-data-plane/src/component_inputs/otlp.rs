@@ -136,7 +136,10 @@ pub(crate) fn otlp_traces_settings(
     OtlpTracesSettings {
         string_interner_size: traces.string_interner_size,
         probabilistic_sampler_sampling_percentage: traces.probabilistic_sampler_sampling_percentage,
-        enable_compute_top_level_by_span_kind: traces.enable_compute_top_level_by_span_kind,
+        // An explicit key overrides the APM feature, including an explicit `false`.
+        enable_compute_top_level_by_span_kind: traces
+            .enable_compute_top_level_by_span_kind
+            .unwrap_or_else(|| features.contains(&ApmFeature::EnableOtlpComputeTopLevelBySpanKind)),
         infra_attributes_enabled: traces.infra_attributes_enabled,
         container_tag_promotion: match traces.container_tag_promotion {
             otlp::ContainerTagPromotion::Off => ContainerTagPromotion::Off,
@@ -442,7 +445,7 @@ mod tests {
             internal_port: 5003,
             probabilistic_sampler_sampling_percentage: 25.0,
             string_interner_size: NonZeroUsize::new(4096).unwrap(),
-            enable_compute_top_level_by_span_kind: false,
+            enable_compute_top_level_by_span_kind: Some(false),
             infra_attributes_enabled: false,
             container_tag_promotion: otlp::ContainerTagPromotion::Duplicate,
             span_name_as_resource_name: true,
@@ -504,6 +507,28 @@ mod tests {
             settings(&[ApmFeature::Component2Name]),
             (false, false, false, false, true)
         );
+    }
+
+    /// The marking of top-level spans by span kind follows the APM feature only when its own key is unset, and an
+    /// explicit `false` overrides the feature.
+    #[test]
+    fn otlp_traces_settings_take_top_level_by_span_kind_from_the_apm_feature_when_the_key_is_unset() {
+        let settings = |key: Option<bool>, features: &[ApmFeature]| {
+            let traces = otlp::Traces {
+                enable_compute_top_level_by_span_kind: key,
+                ..otlp::Traces::default()
+            };
+            otlp_traces_settings(&traces, features, AgentEnv::resolve(None, None, &[], &[]))
+                .enable_compute_top_level_by_span_kind
+        };
+        let feature = &[ApmFeature::EnableOtlpComputeTopLevelBySpanKind];
+
+        assert!(!settings(None, &[]));
+        assert!(!settings(None, &[ApmFeature::TableNames]));
+        assert!(settings(None, feature));
+        assert!(settings(Some(true), &[]));
+        assert!(settings(Some(true), feature));
+        assert!(!settings(Some(false), feature));
     }
 
     #[test]
