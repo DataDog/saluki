@@ -5,7 +5,9 @@ rustflags = ["--cfg", "tokio_unstable"]
 rustflags = ["--cfg", "tokio_unstable", "-C", "target-feature=+crt-static"]
 
 [env]
-JEMALLOC_SYS_WITH_MALLOC_CONF = "abort_conf:true,max_background_threads:1,narenas:1,tcache:false,thp:never,oversize_threshold:32768,dirty_decay_ms:1000,muzzy_decay_ms:0"
+# The thread cache avoids most locks of the single arena. Its limits (objects up to 4 KiB, and at most 40 objects for each
+# small size) keep the memory of each thread low, which matters most when ADP is idle.
+JEMALLOC_SYS_WITH_MALLOC_CONF = "abort_conf:true,max_background_threads:1,narenas:1,tcache:true,tcache_max:4096,tcache_nslots_small_max:40,thp:never,oversize_threshold:32768,dirty_decay_ms:1000,muzzy_decay_ms:0"
 # jemalloc has no THP support on AIX, and `abort_conf:true` makes it abort at startup on `thp:never`. Keep the rest in sync
 # with the line above.
-POWERPC64_IBM_AIX_JEMALLOC_SYS_WITH_MALLOC_CONF = "abort_conf:true,max_background_threads:1,narenas:1,tcache:false,oversize_threshold:32768,dirty_decay_ms:1000,muzzy_decay_ms:0"
+POWERPC64_IBM_AIX_JEMALLOC_SYS_WITH_MALLOC_CONF = "abort_conf:true,max_background_threads:1,narenas:1,tcache:true,tcache_max:4096,tcache_nslots_small_max:40,oversize_threshold:32768,dirty_decay_ms:1000,muzzy_decay_ms:0"

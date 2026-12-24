@@ -8,8 +8,12 @@ title: ADR 003 - Zero-copy DogStatsD framing over pooled I/O buffers
 ## Problem statement
 
 The DogStatsD source allocates memory for every packet it receives. Each frame is copied out of the pooled I/O buffer
-before the codec reads it, even though the codec only needs to borrow the bytes. Allocation is also expensive in Agent
-Data Plane (ADP): it runs jemalloc without a thread cache, so every allocation and free goes to the shared arena.
+before the codec reads it, even though the codec only needs to borrow the bytes. Allocation was also expensive in Agent
+Data Plane (ADP) at the time of this decision: it ran jemalloc without a thread cache, so every allocation and free went
+to the shared arena.
+
+ADP now runs jemalloc with a small thread cache, which makes allocation cheaper. All the measurements under ADP's
+jemalloc configuration in this record are from before that change.
 
 How do we hand frames to the codec without copying them, while keeping pooled I/O buffers and the way we read into them?
 
