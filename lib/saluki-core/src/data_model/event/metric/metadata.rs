@@ -109,14 +109,16 @@ impl fmt::Display for MetricMetadata {
 // TODO: This is not technically right.
 //
 // In practice, the Datadog Agent _does_ ship metrics with both source type name and origin metadata, although perhaps
-// luckily, that is only the case for check metrics, which we don't deal with in ADP (yet).
+// luckily, that is only the case for check metrics. When checks are enabled, ADP receives check metrics through the
+// checks IPC source, but that source sets no metric origin.
 //
 // Eventually, we likely will have to consider exposing both of these fields.
 
 /// Categorical origin of a metric.
 ///
 /// This is used to describe, in high-level terms, where a metric originated from, such as the specific software package
-/// or library that emitted. This is distinct from the `OriginEntity`, which describes the specific sender of the metric.
+/// or library that emitted. This is distinct from [`RawOrigin`](crate::data_model::origin::RawOrigin), which describes
+/// the specific sender of the metric.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MetricOrigin {
     /// Originated from a generic source.
@@ -139,7 +141,7 @@ pub enum MetricOrigin {
 }
 
 impl MetricOrigin {
-    /// Creates a `MetricsOrigin` for any metric ingested via DogStatsD.
+    /// Creates a `MetricOrigin` for any metric ingested via DogStatsD.
     pub fn dogstatsd() -> Self {
         Self::OriginMetadata {
             product: ORIGIN_PRODUCT_AGENT,
@@ -148,7 +150,7 @@ impl MetricOrigin {
         }
     }
 
-    /// Creates a `MetricsOrigin` for any metric that originated via an JXM check integration.
+    /// Creates a `MetricOrigin` for any metric that originated via a JMX check integration.
     pub fn jmx_check(check_name: &str) -> Self {
         let product_detail = jmx_check_name_to_product_detail(check_name);
 
