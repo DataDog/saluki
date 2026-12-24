@@ -222,11 +222,12 @@ mod tests {
     };
 
     use super::*;
-    use crate::common::datadog::{test_util::datadog_metrics_configuration, METRICS_SKETCHES_PATH};
+    use crate::common::datadog::{protocol::V3Mode, test_util::datadog_metrics_configuration, METRICS_SKETCHES_PATH};
 
     fn configuration() -> DatadogMetricsConfiguration {
         let mut config = datadog_metrics_configuration();
-        config.use_v3_api.series.enabled = V3SeriesMode::Enabled;
+        config.use_v3_api.series.enabled = V3Mode::Enabled;
+        config.use_v3_api.sketches.enabled = V3Mode::Disabled;
         config.v3_api.sketches.shadow_sample_rate = 1.0;
         config.v3_api.sketches.shadow_sites = vec!["datadoghq.com".into()];
         config.v3_api.sketches.beta_route = "/custom/sketch-shadow".into();
@@ -266,7 +267,7 @@ mod tests {
             false
         )
         .is_empty());
-        assert!(eligible(&configuration().with_v2_series_only(), false).is_empty());
+        assert!(eligible(&configuration().with_v2_only(), false).is_empty());
     }
 
     #[test]

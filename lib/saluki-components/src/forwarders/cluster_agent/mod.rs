@@ -59,7 +59,7 @@ impl ClusterAgentForwarderConfiguration {
         let destination = SingleDestination {
             url: endpoint_url,
             api_key: auth_token,
-            accepts_v3_series: false,
+            accepts_v3_metrics: false,
             resolution: EndpointResolution::Datadog,
         };
         let mut forwarder_config = forwarder.for_single_destination(&destination);
@@ -228,7 +228,7 @@ mod tests {
     use crate::common::datadog::{
         config::OpwMetricsSettings,
         endpoints::{EndpointConfiguration, EndpointRoute},
-        protocol::V3SeriesMode,
+        protocol::V3Mode,
         test_util::forwarder_configuration,
     };
 
@@ -317,9 +317,9 @@ mod tests {
             url: "https://opw.example.com".to_string(),
             use_v3_series: true,
         };
-        forwarder.use_v3_api.series.enabled = V3SeriesMode::Enabled;
+        forwarder.use_v3_api.series.enabled = V3Mode::Enabled;
         forwarder.use_v3_api.series.endpoints =
-            HashMap::from([("https://app.datadoghq.com".to_string(), V3SeriesMode::Enabled)]);
+            HashMap::from([("https://app.datadoghq.com".to_string(), V3Mode::Enabled)]);
         forwarder.allow_arbitrary_tags = true;
 
         let config = ClusterAgentForwarderConfiguration::new(
@@ -340,10 +340,7 @@ mod tests {
             "https://cluster-agent.example.com/"
         );
         assert_eq!(&*endpoints[0].endpoint().api_key(), "secret-token");
-        assert_eq!(
-            V3SeriesMode::Disabled,
-            config.forwarder_config.use_v3_api.series.enabled
-        );
+        assert_eq!(V3Mode::Disabled, config.forwarder_config.use_v3_api.series.enabled);
         assert!(config.forwarder_config.use_v3_api.series.endpoints.is_empty());
         assert_eq!(None, config.forwarder_config.opw_metrics_v3_series_override());
         assert!(!config.forwarder_config.allow_arbitrary_tags);

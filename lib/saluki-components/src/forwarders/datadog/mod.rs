@@ -82,7 +82,7 @@ impl DatadogForwarderConfiguration {
         let destination = SingleDestination {
             url: dd_url,
             api_key,
-            accepts_v3_series: true,
+            accepts_v3_metrics: true,
             resolution: EndpointResolution::Datadog,
         };
 
@@ -102,7 +102,7 @@ impl DatadogForwarderConfiguration {
         let destination = SingleDestination {
             url: dd_url,
             api_key,
-            accepts_v3_series: true,
+            accepts_v3_metrics: true,
             resolution: EndpointResolution::Exact,
         };
 
@@ -430,7 +430,8 @@ mod tests {
         use tokio::{net::TcpListener, sync::mpsc};
 
         use crate::common::datadog::{
-            endpoints::EndpointConfiguration, test_util::datadog_metrics_configuration, METRICS_SKETCHES_PATH,
+            endpoints::EndpointConfiguration, protocol::V3Mode, test_util::datadog_metrics_configuration,
+            METRICS_SKETCHES_PATH,
         };
 
         const PRIMARY: &str = "http://app.datadoghq.com";
@@ -453,6 +454,7 @@ mod tests {
         let mut metrics = datadog_metrics_configuration();
         metrics.primary_endpoint = PRIMARY.into();
         metrics.additional_endpoints = live.source.load().additional_endpoints.clone();
+        metrics.use_v3_api.sketches.enabled = V3Mode::Disabled;
         let sketches = &mut metrics.v3_api.sketches;
         sketches.endpoints = vec![PRIMARY.into()];
         sketches.shadow_sites = vec!["datadoghq.com".into(), "datadoghq.eu".into()];
@@ -464,6 +466,7 @@ mod tests {
         forwarder.proxy.http = proxy;
         forwarder.skip_ssl_validation = true;
         forwarder.v3_api = metrics.v3_api.clone();
+        forwarder.use_v3_api = metrics.use_v3_api.clone();
         let forwarder_config = DatadogForwarderConfiguration::new(
             forwarder,
             live.source.live(|root| &root.api_key),

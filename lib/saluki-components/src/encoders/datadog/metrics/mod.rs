@@ -49,7 +49,7 @@ use crate::{
             V3EndpointConfig,
         },
         io::RB_BUFFER_CHUNK_SIZE,
-        protocol::{MetricsPayloadInfo, UseV3ApiConfig, UseV3ApiSeriesConfig, V3ApiConfig, V3SeriesMode},
+        protocol::{MetricsPayloadInfo, UseV3ApiConfig, V3ApiConfig, V3RoutingConfig},
         request_builder::{FlushedRequest, RequestBuilder, RequestBuilderError},
         routing::{MetricsRoutingTargets, RoutingTargetCatalog, RoutingTargetKind, RoutingTargetSet},
         sketch_shadow::{sketch_shadow_eligible, SketchShadowDestination, SketchShadowMetadata},
@@ -127,7 +127,7 @@ fn metrics_primary_url_can_resolve(url: &str) -> bool {
 
 fn series_v3_can_be_enabled_for_config(
     use_v2_api_series: bool, metrics_primary_v3_override: Option<bool>, has_additional_endpoints: bool,
-    series_config: &UseV3ApiSeriesConfig,
+    series_config: &V3RoutingConfig,
 ) -> bool {
     use_v2_api_series
         && (metrics_primary_v3_override == Some(true)
@@ -207,8 +207,8 @@ pub struct DatadogMetricsConfiguration {
     /// Whether to use the V2 API for series metrics.
     ///
     /// When `true`, series metrics are sent to the V2 protobuf endpoint (`/api/v2/series`). When `false`, series
-    /// metrics are sent to the legacy V1 JSON endpoint (`/api/v1/series`). Sketch metrics always use the V2 endpoint
-    /// (`/api/beta/sketches`) regardless of this setting.
+    /// metrics are sent to the legacy V1 JSON endpoint (`/api/v1/series`). This setting doesn't affect sketch
+    /// metrics.
     pub use_v2_series_api: bool,
 
     /// Whether to log metric payload contents before encoding.
@@ -278,13 +278,13 @@ impl DatadogMetricsConfiguration {
         self
     }
 
-    /// Forces series metrics to use V2.
+    /// Forces series and sketches to use V2.
     ///
-    /// This is used for local destinations that only accept the V2 series protocol, such as the Cluster Agent.
-    pub fn with_v2_series_only(mut self) -> Self {
+    /// This is used for local destinations that only accept the V2 protocol, such as the Cluster Agent.
+    pub fn with_v2_only(mut self) -> Self {
         self.v3_api.sketches.shadow_sample_rate = 0.0;
-        self.use_v3_api.series.enabled = V3SeriesMode::Disabled;
-        self.use_v3_api.series.endpoints.clear();
+        self.v3_api.sketches.endpoints.clear();
+        self.use_v3_api = UseV3ApiConfig::disabled();
         self.opw_metrics.clear_v3_series_overrides();
         self
     }
@@ -319,7 +319,7 @@ impl DatadogMetricsConfiguration {
     ) -> EndpointV3Settings {
         EndpointV3Settings::from_v3_config(V3EndpointConfig {
             configured_endpoint,
-            series_config: &self.use_v3_api.series,
+            use_v3_api: &self.use_v3_api,
             metrics_primary_v3_override,
             serializer_v3_sketches_endpoints: &self.v3_api.sketches.endpoints,
         })
@@ -343,7 +343,7 @@ impl DatadogMetricsConfiguration {
         }
     }
 
-    fn any_series_endpoint_matches(
+    fn any_endpoint_matches(
         &self, mut predicate: impl FnMut(&EndpointV3Settings) -> bool,
     ) -> Result<bool, GenericError> {
         if let Some(routing) = &self.routing {
@@ -393,6 +393,7 @@ impl DatadogMetricsConfiguration {
             return Ok(SketchShadowConfig::default());
         }
         let mut eligible_destinations = Vec::new();
+        let primary_v3_settings = self.primary_stream_v3_settings()?;
         let primary = selected_metrics_primary_endpoint(&self.opw_metrics)
             .map(|(url, _)| url)
             .unwrap_or(&self.primary_endpoint);
@@ -401,7 +402,7 @@ impl DatadogMetricsConfiguration {
             .routing
             .as_ref()
             .is_none_or(|routing| routing.targets.targets().contains(routing.catalog.primary()));
-        if include_primary && sketch_shadow_eligible(&primary, settings) {
+        if include_primary && sketch_shadow_eligible(&primary, &primary_v3_settings, settings) {
             eligible_destinations.push(Arc::<str>::from(primary.configured_endpoint()));
         }
         for endpoint in resolve_additional_endpoints(&self.additional_endpoints)? {
@@ -414,7 +415,7 @@ impl DatadogMetricsConfiguration {
                 })
             });
             if included
-                && sketch_shadow_eligible(&endpoint, settings)
+                && sketch_shadow_eligible(&endpoint, &self.endpoint_v3_settings(configured, None), settings)
                 && !eligible_destinations
                     .iter()
                     .any(|destination| destination.as_ref() == configured)
@@ -434,7 +435,7 @@ impl DatadogMetricsConfiguration {
             return Ok(true);
         }
 
-        self.any_series_endpoint_matches(|settings| !settings.use_v3_series)
+        self.any_endpoint_matches(|settings| !settings.use_v3_series)
     }
 
     fn requires_v3_series(&self, metrics_v3_disabled_by_compressor: bool) -> Result<bool, GenericError> {
@@ -452,7 +453,23 @@ impl DatadogMetricsConfiguration {
             return Ok(false);
         }
 
-        self.any_series_endpoint_matches(|settings| settings.use_v3_series)
+        self.any_endpoint_matches(|settings| settings.use_v3_series)
+    }
+
+    fn requires_v2_sketches(&self, metrics_v3_disabled_by_compressor: bool) -> Result<bool, GenericError> {
+        if metrics_v3_disabled_by_compressor {
+            return Ok(true);
+        }
+
+        self.any_endpoint_matches(|settings| !settings.use_v3_sketches)
+    }
+
+    fn requires_v3_sketches(&self, metrics_v3_disabled_by_compressor: bool) -> Result<bool, GenericError> {
+        if metrics_v3_disabled_by_compressor {
+            return Ok(false);
+        }
+
+        self.any_endpoint_matches(|settings| settings.use_v3_sketches)
     }
 }
 
@@ -499,8 +516,8 @@ impl EncoderBuilder for DatadogMetricsConfiguration {
         let metrics_v3_disabled_by_compressor = matches!(v3_compression_scheme, CompressionScheme::Zlib(_));
         let use_v3_series = self.requires_v3_series(metrics_v3_disabled_by_compressor)?;
         let series_mode = metrics_encoder_mode_for_config(use_v3_series, metrics_v3_disabled_by_compressor);
-        let sketches_mode =
-            metrics_encoder_mode_for_config(self.v3_api.use_v3_sketches(), metrics_v3_disabled_by_compressor);
+        let use_v3_sketches = self.requires_v3_sketches(metrics_v3_disabled_by_compressor)?;
+        let sketches_mode = metrics_encoder_mode_for_config(use_v3_sketches, metrics_v3_disabled_by_compressor);
         let series_endpoint = if self.use_v2_series_api {
             MetricsEndpoint::SeriesV2
         } else {
@@ -542,11 +559,16 @@ impl EncoderBuilder for DatadogMetricsConfiguration {
         };
 
         let (sketches_uncompressed_limit, sketches_compressed_limit) = generic_payload_limits;
-        let mut v2_sketch_builder = v2::create_v2_request_builder(MetricsEndpoint::Sketches, &v2_endpoint_config)
-            .await
-            .error_context("Failed to create V2 sketches request builder.")?;
-        v2_sketch_builder.with_len_limits(sketches_uncompressed_limit, sketches_compressed_limit)?;
-        let v2_sketch_builder = Some(v2_sketch_builder);
+        let v2_sketch_builder = if self.requires_v2_sketches(metrics_v3_disabled_by_compressor)? {
+            let mut builder = v2::create_v2_request_builder(MetricsEndpoint::Sketches, &v2_endpoint_config)
+                .await
+                .error_context("Failed to create V2 sketches request builder.")?;
+            builder.with_len_limits(sketches_uncompressed_limit, sketches_compressed_limit)?;
+            Some(builder)
+        } else {
+            debug!("All metrics sketch endpoints use authoritative V3; disabling V2 sketch encoding.");
+            None
+        };
 
         let flush_timeout = if self.flush_timeout.is_zero() {
             // We always give ourselves a minimum flush timeout of 10ms to allow for some very minimal amount of
@@ -557,12 +579,7 @@ impl EncoderBuilder for DatadogMetricsConfiguration {
         };
 
         if series_mode.needs_v3() || sketches_mode.needs_v3() {
-            debug!(
-                ?series_mode,
-                ?sketches_mode,
-                v3_sketches_endpoints = ?self.v3_api.sketches.endpoints,
-                "V3 encoding support is enabled."
-            );
+            debug!(?series_mode, ?sketches_mode, "V3 encoding support is enabled.");
         }
 
         Ok(Box::new(DatadogMetrics {
@@ -2176,7 +2193,8 @@ mod tests {
     use super::*;
     use crate::common::datadog::{
         config::OpwMetricsSettings,
-        test_util::{datadog_metrics_configuration, decompressed_bodies, default_series_config, incompressible_string},
+        protocol::V3Mode,
+        test_util::{datadog_metrics_configuration, decompressed_bodies, default_v3_routing, incompressible_string},
     };
 
     #[tokio::test]
@@ -2264,7 +2282,7 @@ mod tests {
         // The primary Datadog endpoint is V3-authoritative under `datadog_only`, while the additional
         // endpoint is not a Datadog URL and stays on V2.
         let mut config = datadog_metrics_configuration();
-        config.use_v3_api.series.enabled = V3SeriesMode::DatadogOnly;
+        config.use_v3_api.series.enabled = V3Mode::DatadogOnly;
         config.additional_endpoints = HashMap::from([(
             "https://custom.example.com".to_string(),
             vec!["additional-api-key".to_string()],
@@ -2275,12 +2293,48 @@ mod tests {
     }
 
     #[test]
+    fn sketch_encoders_follow_the_protocols_of_the_endpoints() {
+        const CUSTOM: &str = "https://custom.example.com";
+        let with_additional = || {
+            let mut config = datadog_metrics_configuration();
+            config.additional_endpoints = HashMap::from([(CUSTOM.to_string(), vec!["additional-key".to_string()])]);
+            config
+        };
+
+        let default = datadog_metrics_configuration();
+        let mixed = with_additional();
+        let mut all_v3 = with_additional();
+        all_v3.use_v3_api.sketches.enabled = V3Mode::Enabled;
+        let mut opw = all_v3.clone();
+        opw.additional_endpoints.clear();
+        opw.opw_metrics.observability_pipelines_worker = OpwMetricsSettings {
+            enabled: true,
+            url: "https://opw.example.com".to_string(),
+            use_v3_series: true,
+        };
+        let v2_only = all_v3.clone().with_v2_only();
+
+        for (name, config, expects_v2, expects_v3) in [
+            ("default", default, false, true),
+            ("mixed", mixed, true, true),
+            ("all V3", all_v3, false, true),
+            ("OPW", opw, true, false),
+            ("V2 only", v2_only, true, false),
+        ] {
+            assert_eq!(config.requires_v2_sketches(false).unwrap(), expects_v2, "{name}");
+            assert_eq!(config.requires_v3_sketches(false).unwrap(), expects_v3, "{name}");
+            assert!(config.requires_v2_sketches(true).unwrap(), "{name} with zlib");
+            assert!(!config.requires_v3_sketches(true).unwrap(), "{name} with zlib");
+        }
+    }
+
+    #[test]
     fn routing_targets_limit_protocol_selection_to_payload_targets() {
         // The primary Datadog endpoint is V3-authoritative under `datadog_only`, while the custom additional endpoint
         // stays on V2. Each target set therefore proves that primary and additional endpoints can both be selected or
         // excluded.
         let mut base = datadog_metrics_configuration();
-        base.use_v3_api.series.enabled = V3SeriesMode::DatadogOnly;
+        base.use_v3_api.series.enabled = V3Mode::DatadogOnly;
         base.additional_endpoints = HashMap::from([(
             "https://custom.example.com".to_string(),
             vec!["additional-api-key".to_string()],
@@ -2298,6 +2352,8 @@ mod tests {
             let config = base.clone().with_routing(Arc::clone(&catalog), targets);
             assert_eq!(config.requires_v2_series(false).unwrap(), expects_v2);
             assert_eq!(config.requires_v3_series(false).unwrap(), expects_v3);
+            assert_eq!(config.requires_v2_sketches(false).unwrap(), expects_v2);
+            assert_eq!(config.requires_v3_sketches(false).unwrap(), expects_v3);
         }
     }
 
@@ -2308,9 +2364,9 @@ mod tests {
                 let mut base = datadog_metrics_configuration();
                 // Give ordinary endpoints the opposite protocol so using the wrong destination is observable.
                 base.use_v3_api.series.enabled = if use_v3_series {
-                    V3SeriesMode::Disabled
+                    V3Mode::Disabled
                 } else {
-                    V3SeriesMode::Enabled
+                    V3Mode::Enabled
                 };
                 let alternate = OpwMetricsSettings {
                     enabled: true,
@@ -2341,7 +2397,7 @@ mod tests {
     #[test]
     fn all_v2_endpoints_do_not_require_v3_series() {
         let mut config = datadog_metrics_configuration();
-        config.use_v3_api.series.enabled = V3SeriesMode::DatadogOnly;
+        config.use_v3_api.series.enabled = V3Mode::DatadogOnly;
         config.primary_endpoint = "http://127.0.0.1:9091".to_string();
 
         assert!(config.requires_v2_series(false).expect("endpoints should resolve"));
@@ -2351,7 +2407,7 @@ mod tests {
     #[test]
     fn enabled_v3_series_mode_requires_only_v3_series() {
         let mut config = datadog_metrics_configuration();
-        config.use_v3_api.series.enabled = V3SeriesMode::Enabled;
+        config.use_v3_api.series.enabled = V3Mode::Enabled;
 
         assert!(!config.requires_v2_series(false).expect("endpoints should resolve"));
         assert!(config.requires_v3_series(false).expect("endpoints should resolve"));
@@ -2361,7 +2417,7 @@ mod tests {
     fn v1_series_configuration_takes_precedence_over_v3() {
         let mut config = datadog_metrics_configuration();
         config.use_v2_series_api = false;
-        config.use_v3_api.series.enabled = V3SeriesMode::Enabled;
+        config.use_v3_api.series.enabled = V3Mode::Enabled;
 
         let series_v3_can_be_enabled =
             series_v3_can_be_enabled_for_config(config.use_v2_series_api, None, false, &config.use_v3_api.series);
@@ -2382,10 +2438,10 @@ mod tests {
     #[test]
     fn endpoint_override_uses_the_overridden_endpoint_protocol() {
         let mut config = datadog_metrics_configuration();
-        config.use_v3_api.series.enabled = V3SeriesMode::Disabled;
+        config.use_v3_api.series.enabled = V3Mode::Disabled;
         config.primary_endpoint = "https://primary.example.com".to_string();
         config.use_v3_api.series.endpoints =
-            HashMap::from([("https://v3-mrf.example.com".to_string(), V3SeriesMode::Enabled)]);
+            HashMap::from([("https://v3-mrf.example.com".to_string(), V3Mode::Enabled)]);
 
         let v2_mrf_config = config
             .clone()
@@ -2430,10 +2486,10 @@ mod tests {
     #[test]
     fn v2_series_only_override_requires_only_v2_series() {
         let mut config = datadog_metrics_configuration();
-        config.use_v3_api.series.enabled = V3SeriesMode::Enabled;
-        let config = config.with_v2_series_only();
+        config.use_v3_api.series.enabled = V3Mode::Enabled;
+        let config = config.with_v2_only();
 
-        assert_eq!(V3SeriesMode::Disabled, config.use_v3_api.series.enabled);
+        assert_eq!(V3Mode::Disabled, config.use_v3_api.series.enabled);
         assert!(config.use_v3_api.series.endpoints.is_empty());
         assert!(config.requires_v2_series(false).expect("endpoint should resolve"));
         assert!(!config.requires_v3_series(false).expect("endpoint should resolve"));
@@ -2441,7 +2497,7 @@ mod tests {
 
     #[test]
     fn agent_default_v3_does_not_enable_opw_only_encoder_mode() {
-        let series_config = default_series_config();
+        let series_config = default_v3_routing();
         // An alternate intake whose URL cannot resolve does not fall through to the Vector intake.
         let opw_metrics = OpwMetricsConfiguration {
             observability_pipelines_worker: OpwMetricsSettings {
@@ -3709,7 +3765,7 @@ mod tests {
 
         // Regression for Core PR #57176: a sketch that fits its own limits must survive smaller series limits.
         let mut config = datadog_metrics_configuration();
-        config.use_v3_api.series.enabled = V3SeriesMode::Enabled;
+        config.use_v3_api.series.enabled = V3Mode::Enabled;
         config.v3_api.sketches.endpoints = vec![config.primary_endpoint.clone()];
         config.max_series_payload_size = 1;
         config.max_series_uncompressed_payload_size = 1;
@@ -3748,7 +3804,7 @@ mod tests {
 
         // A lone Datadog endpoint under `datadog_only` is authoritative V3, so there's no V2 series encoder.
         let mut config = datadog_metrics_configuration();
-        config.use_v3_api.series.enabled = V3SeriesMode::DatadogOnly;
+        config.use_v3_api.series.enabled = V3Mode::DatadogOnly;
         config.max_series_points_per_payload = 3;
         config.flush_timeout = Duration::from_millis(250);
         assert!(!config.requires_v2_series(false).expect("endpoints should resolve"));

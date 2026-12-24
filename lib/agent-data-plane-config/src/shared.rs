@@ -716,11 +716,18 @@ pub struct MetricsEncoding {
     pub v3_api: V3ApiEncoding,
 
     /// Global V3 series routing mode (`use_v3_api.series.enabled`).
-    pub v3_series_mode: V3SeriesMode,
+    pub v3_series_mode: V3Mode,
 
     /// Per-endpoint V3 series routing overrides, keyed by endpoint URL
     /// (`use_v3_api.series.endpoints`).
-    pub v3_series_endpoint_modes: HashMap<String, V3SeriesMode>,
+    pub v3_series_endpoint_modes: HashMap<String, V3Mode>,
+
+    /// Global V3 sketches routing mode (`use_v3_api.distributions.enabled`).
+    pub v3_sketches_mode: V3Mode,
+
+    /// Per-endpoint V3 sketches routing overrides, keyed by endpoint URL
+    /// (`use_v3_api.distributions.endpoints`).
+    pub v3_sketches_endpoint_modes: HashMap<String, V3Mode>,
 }
 
 impl Default for MetricsEncoding {
@@ -739,8 +746,10 @@ impl Default for MetricsEncoding {
             log_payloads: false,
             histogram: HistogramEncoding::default(),
             v3_api: V3ApiEncoding::default(),
-            v3_series_mode: V3SeriesMode::default(),
+            v3_series_mode: V3Mode::default(),
             v3_series_endpoint_modes: HashMap::new(),
+            v3_sketches_mode: V3Mode::default(),
+            v3_sketches_endpoint_modes: HashMap::new(),
         }
     }
 }
@@ -792,26 +801,26 @@ pub struct V3ApiSettings {
     pub max_points_per_payload: usize,
 }
 
-/// Whether series are routed to the V3 metrics intake (`use_v3_api.series.*`).
+/// Whether one kind of metric, series or sketches, is routed to the V3 metrics intake (`use_v3_api.*`).
 ///
 /// Each variant serializes to the spelling [`FromStr`] reads, so a serialized mode round-trips.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
-pub enum V3SeriesMode {
-    /// Route series to the V3 intake.
+pub enum V3Mode {
+    /// Route metrics to the V3 intake.
     #[serde(rename = "true")]
     Enabled,
 
-    /// Route series to the older intake.
+    /// Route metrics to the older intake.
     #[serde(rename = "false")]
     Disabled,
 
-    /// Route series to the V3 intake only for endpoints that are Datadog intake URLs.
+    /// Route metrics to the V3 intake only for endpoints that are Datadog intake URLs.
     #[default]
     #[serde(rename = "datadog_only")]
     DatadogOnly,
 }
 
-impl FromStr for V3SeriesMode {
+impl FromStr for V3Mode {
     type Err = Error;
 
     // The Agent reads this setting as a string and then interprets it, accepting more spellings than
@@ -822,7 +831,7 @@ impl FromStr for V3SeriesMode {
             "false" | "0" | "f" | "no" | "off" | "" => Ok(Self::Disabled),
             "datadog_only" => Ok(Self::DatadogOnly),
             other => Err(Error::new_without_source(format!(
-                "unknown V3 series mode `{other}`; expected a boolean or `datadog_only`"
+                "unknown V3 mode `{other}`; expected a boolean or `datadog_only`"
             ))),
         }
     }
@@ -933,7 +942,7 @@ pub struct AutoscalingFailover {
 
 #[cfg(test)]
 mod tests {
-    use super::{AltTracesIntake, Compression, Endpoints, Forwarder, GlobalTags, Secrets, TracesIntake, V3SeriesMode};
+    use super::{AltTracesIntake, Compression, Endpoints, Forwarder, GlobalTags, Secrets, TracesIntake, V3Mode};
     use crate::defaults::DEFAULT_ZSTD_COMPRESSOR_LEVEL;
     use crate::ConfigValue;
 
@@ -1085,45 +1094,41 @@ mod tests {
     }
 
     #[test]
-    fn v3_series_mode_parses_every_form_the_agent_interprets() {
+    fn v3_mode_parses_every_form_the_agent_interprets() {
         for (value, expected) in [
-            ("true", V3SeriesMode::Enabled),
-            ("TRUE", V3SeriesMode::Enabled),
-            ("1", V3SeriesMode::Enabled),
-            ("t", V3SeriesMode::Enabled),
-            ("yes", V3SeriesMode::Enabled),
-            ("on", V3SeriesMode::Enabled),
-            ("false", V3SeriesMode::Disabled),
-            ("0", V3SeriesMode::Disabled),
-            ("f", V3SeriesMode::Disabled),
-            ("no", V3SeriesMode::Disabled),
-            ("off", V3SeriesMode::Disabled),
-            ("", V3SeriesMode::Disabled),
-            (" datadog_only ", V3SeriesMode::DatadogOnly),
+            ("true", V3Mode::Enabled),
+            ("TRUE", V3Mode::Enabled),
+            ("1", V3Mode::Enabled),
+            ("t", V3Mode::Enabled),
+            ("yes", V3Mode::Enabled),
+            ("on", V3Mode::Enabled),
+            ("false", V3Mode::Disabled),
+            ("0", V3Mode::Disabled),
+            ("f", V3Mode::Disabled),
+            ("no", V3Mode::Disabled),
+            ("off", V3Mode::Disabled),
+            ("", V3Mode::Disabled),
+            (" datadog_only ", V3Mode::DatadogOnly),
         ] {
-            assert_eq!(
-                value.parse::<V3SeriesMode>().expect("mode should parse"),
-                expected,
-                "{value}"
-            );
+            assert_eq!(value.parse::<V3Mode>().expect("mode should parse"), expected, "{value}");
         }
     }
 
     #[test]
-    fn v3_series_mode_rejects_an_uninterpretable_value() {
+    fn v3_mode_rejects_an_uninterpretable_value() {
         let error = "sometimes"
-            .parse::<V3SeriesMode>()
+            .parse::<V3Mode>()
             .expect_err("an uninterpretable mode should be rejected");
 
         assert_eq!(
             error.to_string(),
-            "unknown V3 series mode `sometimes`; expected a boolean or `datadog_only`"
+            "unknown V3 mode `sometimes`; expected a boolean or `datadog_only`"
         );
     }
 
     #[test]
-    fn v3_series_mode_defaults_to_datadog_only() {
-        assert_eq!(V3SeriesMode::default(), V3SeriesMode::DatadogOnly);
+    fn v3_mode_defaults_to_datadog_only() {
+        assert_eq!(V3Mode::default(), V3Mode::DatadogOnly);
     }
 
     #[test]

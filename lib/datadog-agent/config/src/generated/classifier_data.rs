@@ -1174,20 +1174,6 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         presence_matters: false,
     },
     ClassifierEntry {
-        yaml_path: "use_v3_api.distributions.enabled",
-        support_level: SupportLevel::Incompatible(Severity::Medium),
-        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::DogStatsD]),
-        default: DefaultValue::Json("\"datadog_only\""),
-        presence_matters: false,
-    },
-    ClassifierEntry {
-        yaml_path: "use_v3_api.distributions.endpoints",
-        support_level: SupportLevel::Incompatible(Severity::Medium),
-        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::DogStatsD]),
-        default: DefaultValue::Json("{}"),
-        presence_matters: false,
-    },
-    ClassifierEntry {
         yaml_path: "vector.logs.dual_ship",
         support_level: SupportLevel::Incompatible(Severity::Medium),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Logs]),

@@ -1,12 +1,14 @@
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use saluki_error::{generic_error, GenericError};
 use saluki_io::net::client::http::{HttpProtocol, TlsMinimumVersion};
 use tracing::warn;
 
 use super::{
-    endpoints::{EndpointConfiguration, EndpointRoute, RoutableEndpoint, SingleDestination},
-    protocol::{UseV3ApiConfig, UseV3ApiSeriesConfig, V3ApiConfig, V3SeriesMode},
+    endpoints::{
+        EndpointConfiguration, EndpointRoute, EndpointV3Settings, RoutableEndpoint, SingleDestination, V3EndpointConfig,
+    },
+    protocol::{UseV3ApiConfig, V3ApiConfig},
     proxy::ProxyConfiguration,
     retry::RetryConfiguration,
     routing::RoutingTargetCatalog,
@@ -299,17 +301,15 @@ impl ForwarderConfiguration {
     /// Replaces every configured endpoint with a single destination.
     ///
     /// Dual shipping, alternate metrics intakes, routing targets, and sketch shadowing do not apply, and a
-    /// destination that does not accept V3 series payloads gets none of the configured V3 series routing.
+    /// destination that does not accept V3 metrics payloads gets none of the configured V3 routing.
     pub(crate) fn for_single_destination(mut self, destination: &SingleDestination) -> Self {
         self.endpoint = EndpointConfiguration::for_single_destination(destination);
         self.opw_metrics = OpwMetricsConfiguration::default();
         self.routing_targets = None;
         self.v3_api.sketches.shadow_sample_rate = 0.0;
-        if !destination.accepts_v3_series {
-            self.use_v3_api.series = UseV3ApiSeriesConfig {
-                enabled: V3SeriesMode::Disabled,
-                endpoints: HashMap::new(),
-            };
+        if !destination.accepts_v3_metrics {
+            self.use_v3_api = UseV3ApiConfig::disabled();
+            self.v3_api.sketches.endpoints.clear();
         }
 
         self
@@ -461,7 +461,24 @@ impl ForwarderConfiguration {
         {
             return false;
         }
-        sketch_shadow_eligible(endpoint.endpoint(), &self.v3_api.sketches)
+        let v3_settings = self.endpoint_v3_settings(endpoint.endpoint().configured_endpoint(), endpoint.route());
+        sketch_shadow_eligible(endpoint.endpoint(), &v3_settings, &self.v3_api.sketches)
+    }
+
+    /// Returns the V3 settings of an endpoint on the given route.
+    pub(crate) fn endpoint_v3_settings(&self, configured_endpoint: &str, route: EndpointRoute) -> EndpointV3Settings {
+        if self.compressor_disables_metrics_v3() {
+            return EndpointV3Settings::disabled();
+        }
+
+        EndpointV3Settings::from_v3_config(V3EndpointConfig {
+            configured_endpoint,
+            use_v3_api: &self.use_v3_api,
+            metrics_primary_v3_override: (route == EndpointRoute::MetricsPrimary)
+                .then(|| self.opw_metrics_v3_series_override())
+                .flatten(),
+            serializer_v3_sketches_endpoints: &self.v3_api.sketches.endpoints,
+        })
     }
 
     /// Returns whether the configured metrics compressor is incompatible with Metrics V3.
@@ -494,6 +511,7 @@ mod tests {
     use crate::common::datadog::{
         config::OpwMetricsSettings,
         endpoints::EndpointResolution,
+        protocol::{V3Mode, V3RoutingConfig},
         test_util::{forwarder_configuration, TEST_API_KEY},
     };
 
@@ -775,15 +793,17 @@ mod tests {
             HashMap::from([(ADDITIONAL_URL.to_string(), vec!["extra-api-key".to_string()])]),
         );
         config.opw_metrics.observability_pipelines_worker = alternate_intake(true, OPW_URL, true);
-        config.use_v3_api.series = UseV3ApiSeriesConfig {
-            enabled: V3SeriesMode::Enabled,
-            endpoints: HashMap::from([(DATADOG_URL.to_string(), V3SeriesMode::Enabled)]),
+        config.use_v3_api.series = V3RoutingConfig {
+            enabled: V3Mode::Enabled,
+            endpoints: HashMap::from([(DATADOG_URL.to_string(), V3Mode::Enabled)]),
         };
+        config.use_v3_api.sketches = config.use_v3_api.series.clone();
+        config.v3_api.sketches.endpoints = vec!["https://only.example.com".to_string()];
 
         let destination = SingleDestination {
             url: "https://only.example.com".to_string(),
             api_key: "destination-api-key".to_string(),
-            accepts_v3_series: false,
+            accepts_v3_metrics: false,
             resolution: EndpointResolution::Datadog,
         };
         let config = config.for_single_destination(&destination);
@@ -795,25 +815,25 @@ mod tests {
         assert_eq!("destination-api-key", &*endpoints[0].endpoint().api_key());
         assert_eq!(None, config.opw_metrics_v3_series_override());
 
-        // A destination that does not accept V3 series payloads gets none of the configured V3 routing.
-        assert_eq!(V3SeriesMode::Disabled, config.use_v3_api.series.enabled);
-        assert!(config.use_v3_api.series.endpoints.is_empty());
+        // A destination that does not accept V3 metrics payloads gets none of the configured V3 routing.
+        assert_eq!(UseV3ApiConfig::disabled(), config.use_v3_api);
+        assert!(config.v3_api.sketches.endpoints.is_empty());
     }
 
     #[test]
     fn a_single_destination_keeps_configured_v3_series_routing_when_it_accepts_v3() {
         let mut config = forwarder_configuration();
-        config.use_v3_api.series.enabled = V3SeriesMode::Enabled;
+        config.use_v3_api.series.enabled = V3Mode::Enabled;
         config.v3_api.sketches.shadow_sample_rate = 1.0;
         let destination = SingleDestination {
             url: "https://mrf.example.com".to_string(),
             api_key: "mrf-api-key".to_string(),
-            accepts_v3_series: true,
+            accepts_v3_metrics: true,
             resolution: EndpointResolution::Datadog,
         };
         let config = config.for_single_destination(&destination);
 
-        assert_eq!(V3SeriesMode::Enabled, config.use_v3_api.series.enabled);
+        assert_eq!(V3Mode::Enabled, config.use_v3_api.series.enabled);
         assert_eq!(0.0, config.v3_api.sketches.shadow_sample_rate);
     }
 

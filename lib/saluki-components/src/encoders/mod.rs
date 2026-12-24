@@ -9,6 +9,4 @@ pub use self::datadog::{
     DatadogMetricsConfiguration, DatadogServiceChecksConfiguration, DatadogTraceConfiguration, LogsTagFilters,
     MetricsRouting, RejectedTagFilterPattern, TagFiltersReport,
 };
-pub use crate::common::datadog::protocol::{
-    UseV3ApiConfig, UseV3ApiSeriesConfig, V3ApiConfig, V3ApiSettings, V3SeriesMode,
-};
+pub use crate::common::datadog::protocol::{UseV3ApiConfig, V3ApiConfig, V3ApiSettings, V3Mode, V3RoutingConfig};

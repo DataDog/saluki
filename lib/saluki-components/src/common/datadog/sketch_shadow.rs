@@ -5,17 +5,16 @@ use std::sync::Arc;
 use http::HeaderValue;
 
 use super::{
-    endpoints::{extract_datadog_site, ResolvedEndpoint},
+    endpoints::{extract_datadog_site, EndpointV3Settings, ResolvedEndpoint},
     protocol::V3ApiSettings,
 };
 
 /// Returns whether this V2 destination can receive sampled sketch copies.
-pub(crate) fn sketch_shadow_eligible(endpoint: &ResolvedEndpoint, settings: &V3ApiSettings) -> bool {
+pub(crate) fn sketch_shadow_eligible(
+    endpoint: &ResolvedEndpoint, v3_settings: &EndpointV3Settings, settings: &V3ApiSettings,
+) -> bool {
     settings.shadow_sample_rate > 0.0
-        && !settings
-            .endpoints
-            .iter()
-            .any(|url| url == endpoint.configured_endpoint())
+        && !v3_settings.use_v3_sketches
         && extract_datadog_site(endpoint.endpoint()).is_some_and(|site| settings.shadow_sites.contains(&site))
 }
 

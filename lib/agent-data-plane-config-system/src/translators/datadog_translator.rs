@@ -32,7 +32,7 @@ use agent_data_plane_config::domains::otlp::{
     DEFAULT_GRPC_KEEPALIVE_TIMEOUT, DEFAULT_GRPC_MAX_RECV_MSG_SIZE_MIB,
 };
 use agent_data_plane_config::domains::traces::{ApmFeature, ApmMode, ReplaceRule, SqlObfuscationMode, TagFilter};
-use agent_data_plane_config::shared::{EcsDeploymentMode, ForwarderHttpProtocol, V3SeriesMode};
+use agent_data_plane_config::shared::{EcsDeploymentMode, ForwarderHttpProtocol, V3Mode};
 use agent_data_plane_config::{ConfigValue, Provenance, SalukiConfiguration};
 use bytesize::ByteSize;
 use datadog_agent_config::{
@@ -378,18 +378,18 @@ fn resolve_keepalive_timeout(value: Duration) -> Duration {
     }
 }
 
-/// Parses a V3 series mode, warning and disabling V3 for a value the Agent cannot interpret.
+/// Parses a V3 mode, warning and disabling V3 for a value the Agent cannot interpret.
 ///
 /// The Agent's evaluator defines this setting's recovery rather than leaving it to a default: it warns
-/// and routes series to the older intake. Recovering the same way keeps a typo from failing the strict
+/// and routes metrics to the older intake. Recovering the same way keeps a typo from failing the strict
 /// startup gate on a configuration the Agent runs with.
-fn parse_v3_series_mode(key: &'static str, value: &str) -> V3SeriesMode {
+fn parse_v3_mode(key: &'static str, value: &str) -> V3Mode {
     value.parse().unwrap_or_else(|_| {
         warn!(
             config_key = key,
-            value, "Invalid V3 series mode value. Expected true, false, or datadog_only; treating as false."
+            value, "Invalid V3 mode value. Expected true, false, or datadog_only; treating as false."
         );
-        V3SeriesMode::Disabled
+        V3Mode::Disabled
     })
 }
 
@@ -2407,14 +2407,26 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.shared.metrics_encoding.use_v2_series_api = value;
     }
 
+    fn consume_use_v3_api_distributions_enabled(&mut self, value: String) {
+        self.config.shared.metrics_encoding.v3_sketches_mode =
+            parse_v3_mode("use_v3_api.distributions.enabled", &value);
+    }
+
+    fn consume_use_v3_api_distributions_endpoints(&mut self, value: HashMap<String, String>) {
+        self.config.shared.metrics_encoding.v3_sketches_endpoint_modes = value
+            .into_iter()
+            .map(|(endpoint, mode)| (endpoint, parse_v3_mode("use_v3_api.distributions.endpoints", &mode)))
+            .collect();
+    }
+
     fn consume_use_v3_api_series_enabled(&mut self, value: String) {
-        self.config.shared.metrics_encoding.v3_series_mode = parse_v3_series_mode("use_v3_api.series.enabled", &value);
+        self.config.shared.metrics_encoding.v3_series_mode = parse_v3_mode("use_v3_api.series.enabled", &value);
     }
 
     fn consume_use_v3_api_series_endpoints(&mut self, value: HashMap<String, String>) {
         self.config.shared.metrics_encoding.v3_series_endpoint_modes = value
             .into_iter()
-            .map(|(endpoint, mode)| (endpoint, parse_v3_series_mode("use_v3_api.series.endpoints", &mode)))
+            .map(|(endpoint, mode)| (endpoint, parse_v3_mode("use_v3_api.series.endpoints", &mode)))
             .collect();
     }
 
@@ -2472,7 +2484,7 @@ mod tests {
         },
         traces::{ApmFeature, ApmMode, SqlObfuscationMode, TagFilter},
     };
-    use agent_data_plane_config::shared::{EcsDeploymentMode, V3SeriesMode};
+    use agent_data_plane_config::shared::{EcsDeploymentMode, V3Mode};
     use agent_data_plane_config::{ConfigValue, SalukiConfiguration};
     use datadog_agent_config::{apply_datadog_env_vars, DatadogConfiguration, TranslateErrors};
     use saluki_config::dynamic::{ConfigSetting, Provenance as StreamProvenance};
@@ -4103,14 +4115,14 @@ mod tests {
         }));
 
         assert!(errors.is_none());
-        assert_eq!(config.shared.metrics_encoding.v3_series_mode, V3SeriesMode::Enabled);
+        assert_eq!(config.shared.metrics_encoding.v3_series_mode, V3Mode::Enabled);
         assert_eq!(
             config
                 .shared
                 .metrics_encoding
                 .v3_series_endpoint_modes
                 .get("https://app.datadoghq.com"),
-            Some(&V3SeriesMode::DatadogOnly)
+            Some(&V3Mode::DatadogOnly)
         );
         assert_eq!(
             config
@@ -4118,7 +4130,7 @@ mod tests {
                 .metrics_encoding
                 .v3_series_endpoint_modes
                 .get("https://opw.example.com"),
-            Some(&V3SeriesMode::Disabled)
+            Some(&V3Mode::Disabled)
         );
         // The Agent's string cast renders `1.0` as `1`, which it reads as true, and a null as the
         // empty string, which it reads as false.
@@ -4128,7 +4140,7 @@ mod tests {
                 .metrics_encoding
                 .v3_series_endpoint_modes
                 .get("https://shadow.example.com"),
-            Some(&V3SeriesMode::Enabled)
+            Some(&V3Mode::Enabled)
         );
         assert_eq!(
             config
@@ -4136,7 +4148,7 @@ mod tests {
                 .metrics_encoding
                 .v3_series_endpoint_modes
                 .get("https://null.example.com"),
-            Some(&V3SeriesMode::Disabled)
+            Some(&V3Mode::Disabled)
         );
     }
 
@@ -4150,15 +4162,54 @@ mod tests {
         }));
 
         assert!(errors.is_none());
-        assert_eq!(config.shared.metrics_encoding.v3_series_mode, V3SeriesMode::Disabled);
+        assert_eq!(config.shared.metrics_encoding.v3_series_mode, V3Mode::Disabled);
         assert_eq!(
             config
                 .shared
                 .metrics_encoding
                 .v3_series_endpoint_modes
                 .get("https://app.datadoghq.com"),
-            Some(&V3SeriesMode::Disabled)
+            Some(&V3Mode::Disabled)
         );
+    }
+
+    #[test]
+    fn v3_sketches_modes_translate_independently_of_the_series_modes() {
+        let (config, errors) = translate_explicit(json!({
+            "use_v3_api": {
+                "series": { "enabled": false },
+                "distributions": {
+                    "enabled": true,
+                    "endpoints": {
+                        "https://app.datadoghq.com": "datadog_only",
+                        "https://v2.example.com": false,
+                        "https://invalid.example.com": "often",
+                    },
+                }
+            }
+        }));
+
+        assert!(errors.is_none());
+        let metrics = &config.shared.metrics_encoding;
+        assert_eq!(metrics.v3_series_mode, V3Mode::Disabled);
+        assert!(metrics.v3_series_endpoint_modes.is_empty());
+        assert_eq!(metrics.v3_sketches_mode, V3Mode::Enabled);
+        assert_eq!(
+            metrics.v3_sketches_endpoint_modes,
+            HashMap::from([
+                ("https://app.datadoghq.com".to_string(), V3Mode::DatadogOnly),
+                ("https://v2.example.com".to_string(), V3Mode::Disabled),
+                ("https://invalid.example.com".to_string(), V3Mode::Disabled),
+            ])
+        );
+    }
+
+    #[test]
+    fn v3_sketches_mode_defaults_to_datadog_only() {
+        let (config, errors) = translate_explicit(json!({}));
+
+        assert!(errors.is_none());
+        assert_eq!(config.shared.metrics_encoding.v3_sketches_mode, V3Mode::DatadogOnly);
     }
 
     #[test]

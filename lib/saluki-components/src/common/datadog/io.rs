@@ -89,7 +89,7 @@ use url::Url;
 use super::{
     api_key::{ApiKeyRefresher, LiveApiKeys},
     config::ForwarderConfiguration,
-    endpoints::{EndpointRoute, EndpointV3Settings, ResolvedEndpoint, RoutableEndpoint, V3EndpointConfig},
+    endpoints::{EndpointRoute, EndpointV3Settings, ResolvedEndpoint, RoutableEndpoint},
     middleware::{
         for_resolved_endpoint, system_clock, with_allow_arbitrary_tags, with_logs_current_timestamp, with_version_info,
         UnixMillisClock,
@@ -963,20 +963,7 @@ where
 
         // Match against the endpoint string from configuration, not the version-prefixed URL used for requests.
         let disables_v3 = config.compressor_disables_metrics_v3();
-        let v3_api = &config.v3_api;
-        let metrics_primary_v3_override = (route == EndpointRoute::MetricsPrimary)
-            .then(|| config.opw_metrics_v3_series_override())
-            .flatten();
-        let v3_settings = if disables_v3 {
-            EndpointV3Settings::disabled()
-        } else {
-            EndpointV3Settings::from_v3_config(V3EndpointConfig {
-                configured_endpoint: &configured_endpoint,
-                series_config: &config.use_v3_api.series,
-                metrics_primary_v3_override,
-                serializer_v3_sketches_endpoints: &v3_api.sketches.endpoints,
-            })
-        };
+        let v3_settings = config.endpoint_v3_settings(&configured_endpoint, route);
         debug!(
             endpoint_url,
             endpoint_concurrency = config.effective_endpoint_concurrency(),
@@ -5071,6 +5058,7 @@ mod tests {
                 start_recording_http_server_with_requests(vec![status, StatusCode::OK]).await;
             let (_, forwarder) = build_test_forwarder_configured(ENDPOINT, Default::default(), |config| {
                 config.proxy.http = server_url;
+                config.use_v3_api.sketches.enabled = crate::common::datadog::protocol::V3Mode::Disabled;
                 config.v3_api.sketches.shadow_sample_rate = 1.0;
                 config.retry.backoff_base = 60.0;
                 config.retry.backoff_max = 60.0;
