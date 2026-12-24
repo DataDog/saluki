@@ -37,7 +37,7 @@ pub(crate) fn trace_configuration(
 
     DatadogTraceConfiguration {
         compressor_kind: compression.compressor_kind.clone(),
-        zstd_compressor_level: compression.effective_zstd_level(),
+        zstd_compressor_level: compression.effective_trace_zstd_level(),
         flush_timeout: shared.metrics_encoding.flush_timeout,
         agent_env,
         target_traces_per_second: traces.target_traces_per_second,
@@ -347,6 +347,19 @@ mod tests {
         assert!(config.workload_provider.is_none());
         assert!(config.container_tags_buffer.is_none());
         assert_eq!(None, config.function_tags);
+    }
+
+    #[test]
+    fn traces_compress_at_their_own_default_level() {
+        let config = trace_configuration(
+            &distinct_traces(),
+            &SharedConfiguration::default(),
+            agent_env(),
+            TraceSamplingSubscription::default(),
+            false,
+        );
+
+        assert_eq!(1, config.zstd_compressor_level);
     }
 
     #[test]

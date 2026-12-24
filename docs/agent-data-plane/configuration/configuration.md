@@ -1343,7 +1343,7 @@ clamped to `0` with a warning, matching the Agent's own tolerance of the value.
 
 ### `serializer_zstd_compressor_level`
 
-The Core Agent's zstd compression level. ADP prefers `data_plane.serializer_zstd_compressor_level`; when that is unset, ADP applies this value if you set it explicitly, and otherwise uses its own default of 3. Setting this key to the Agent's default of 1 therefore compresses at level 1.
+The Core Agent's zstd compression level. ADP prefers `data_plane.serializer_zstd_compressor_level`; when that is unset, ADP applies this value if you set it explicitly, and otherwise uses its own default of 3, or 1 for trace payloads. Setting this key to the Agent's default of 1 therefore compresses at level 1.
 
 ### `serverless.enabled`
 
@@ -2050,6 +2050,9 @@ it explicitly, and otherwise uses its own default of 3. Level 3 achieves approxi
 smaller payloads (65.3 MB versus 69.3 MB) without a net CPU increase, since ADP is more
 efficient than the Agent and can afford higher compression. Configure it under `data_plane`
 or with `DD_DATA_PLANE_SERIALIZER_ZSTD_COMPRESSOR_LEVEL`.
+
+Trace payloads use a default of 1, the level that the trace-agent always uses. A level that you
+set applies to traces too.
 
 ### `data_plane.use_new_config_stream_endpoint`
 

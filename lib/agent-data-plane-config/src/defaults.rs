@@ -88,6 +88,12 @@ pub const DEFAULT_ENCODER_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 /// better compression: level 3 yields ~6% smaller payloads without a net CPU increase.
 pub const DEFAULT_ZSTD_COMPRESSOR_LEVEL: i32 = 3;
 
+/// Default zstd compression level for trace payloads.
+///
+/// Equal to the level that the trace-agent always uses. Trace payloads repeat most of their bytes, so level 3 makes them
+/// only ~4% smaller than level 1, for about twice the compression CPU.
+pub const DEFAULT_TRACE_ZSTD_COMPRESSOR_LEVEL: i32 = 1;
+
 /// Default maximum number of metrics packed into a single encoder payload.
 pub const DEFAULT_MAX_METRICS_PER_PAYLOAD: usize = 10_000;
 
