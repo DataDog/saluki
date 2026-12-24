@@ -538,23 +538,41 @@ impl<M> AggregateCore<M> {
             return (false, Some(Metric::from_parts(context, values, metadata)));
         }
 
+        let counter_has_flushed = self.contexts.counter_has_flushed(slot);
         let mut values = self.contexts.take_values(slot);
         let last_seen = self.contexts.last_seen(slot);
         // Keep idle counters long enough to emit zeros for sparse series without changing their last update time.
         let expire_if_empty = if slot.kind() == AggregateMetricType::Counter {
-            let expiry = self.counter_expire_secs.map_or(0, NonZeroU64::get);
-            saluki_antithesis::always_le!(
-                last_seen,
-                u64::MAX - expiry,
-                "aggregate counter expiry add does not overflow",
-                { "last_seen": last_seen, "counter_expire_secs": expiry }
-            );
-            let expires_at = last_seen.saturating_add(expiry);
-            let zero_end = cursor.zero_buckets.end.min(expires_at);
-            for bucket in (cursor.zero_buckets.start..zero_end).step_by(self.bucket_width_secs.get() as usize) {
-                values.merge(MetricValues::counter((bucket, 0.0)));
+            if let Some(expiry) = self.counter_expire_secs {
+                let expiry = expiry.get();
+                saluki_antithesis::always_le!(
+                    last_seen,
+                    u64::MAX - expiry,
+                    "aggregate counter expiry add does not overflow",
+                    { "last_seen": last_seen, "counter_expire_secs": expiry }
+                );
+                let expires_at = last_seen.saturating_add(expiry);
+                let zero_start = if counter_has_flushed {
+                    cursor.zero_buckets.start
+                } else {
+                    let earliest = match &values {
+                        MetricValues::Counter(points) => points
+                            .into_iter()
+                            .filter_map(|(ts, _)| ts.map(NonZeroU64::get))
+                            .min()
+                            .unwrap_or_else(|| align_to_bucket_start(last_seen, self.bucket_width_secs)),
+                        _ => align_to_bucket_start(last_seen, self.bucket_width_secs),
+                    };
+                    cursor.zero_buckets.start.max(earliest)
+                };
+                let zero_end = cursor.zero_buckets.end.min(expires_at);
+                for bucket in (zero_start..zero_end).step_by(self.bucket_width_secs.get() as usize) {
+                    values.merge(MetricValues::counter((bucket, 0.0)));
+                }
+                expires_at < cursor.cutoff
+            } else {
+                true
             }
-            expiry == 0 || expires_at < cursor.cutoff
         } else {
             true
         };
@@ -572,7 +590,11 @@ impl<M> AggregateCore<M> {
         });
         let metric = if retained {
             cursor.retained += 1;
+            let emitted_any = closed.is_some();
             self.contexts.set_values(slot, values, last_seen);
+            if slot.kind() == AggregateMetricType::Counter && (counter_has_flushed || emitted_any) {
+                self.contexts.mark_counter_flushed(slot);
+            }
             closed.map(|(values, metadata)| {
                 Metric::from_parts(self.contexts.header(slot).context.clone(), values, metadata)
             })
@@ -1055,5 +1077,44 @@ mod tests {
         );
         assert_eq!(drops.get(), 2);
         assert!(core.is_empty());
+    }
+
+    #[test]
+    fn new_counter_does_not_synthesize_zeros_before_first_seen() {
+        for expiry in [None, Some(Duration::from_secs(30))] {
+            let mut core = AggregateCore::new(
+                NonZeroU64::new(10).unwrap(),
+                100,
+                expiry,
+                HistogramConfiguration::default(),
+            );
+
+            // Seed one context and flush while its bucket is open so `last_flush` advances while contexts remain non-empty.
+            assert!(core.insert(100, Metric::counter("existing", 1.0)));
+            let mut out = Vec::new();
+            core.flush_into(105, false, |m| out.push(m));
+            assert!(out.is_empty());
+
+            // Insert a brand-new counter in a later bucket.
+            assert!(core.insert(125, Metric::counter("brand_new", 5.0)));
+
+            // Flush across buckets [100, 110), [110, 120), [120, 130).
+            let mut emitted = Vec::new();
+            core.flush_into(135, false, |m| emitted.push(m));
+
+            let brand_new = emitted
+                .iter()
+                .find(|m| m.context().name() == "brand_new")
+                .expect("brand_new should be emitted");
+            let MetricValues::Rate(points, _) = brand_new.values() else {
+                panic!("expected rate");
+            };
+            let pts: Vec<(u64, f64)> = points.into_iter().map(|(ts, v)| (ts.unwrap().get(), v)).collect();
+            assert_eq!(
+                pts,
+                vec![(120, 5.0)],
+                "expiry={expiry:?}: brand_new must not synthesize retroactive zeros before bucket 120"
+            );
+        }
     }
 }
