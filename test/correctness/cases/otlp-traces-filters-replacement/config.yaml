@@ -172,11 +172,9 @@ procedure:
         - {service: probe-obf-elasticsearch-body, name: elasticsearch.query, meta: {elasticsearch.body: '{"query": {"match": {"token": "canary-7f3a", "n": 5}}}'}}
         - {service: probe-obf-opensearch-body, name: opensearch.query, meta: {opensearch.body: '{"query": {"match": {"token": "canary-7f3a", "n": 5}}}'}}
         - {service: probe-obf-card-sixteen, name: Internal, meta: {payment.card: "4111111111111111"}}
-        # The normalize-only mode rewrites the query and keeps its literals. The Agent writes the normalized query to
-        # `db.statement` too, and ADP leaves `db.statement` as it was sent and adds `sql.query`.
+        # The normalize-only mode rewrites the query and keeps its literals, in the resource and in `db.statement`.
         - {service: checkout-sql, name: sql.normalize, resource: "SELECT * FROM users WHERE id = 1 AND ( name = 'test' OR name = 'test2' )"}
-        - {side: baseline, service: checkout-sql, name: sql.normalize, meta: {db.statement: "SELECT * FROM users WHERE id = 1 AND ( name = 'test' OR name = 'test2' )"}}
-        - {side: comparison, service: checkout-sql, name: sql.normalize, meta: {sql.query: "SELECT * FROM users WHERE id = 1 AND ( name = 'test' OR name = 'test2' )"}}
+        - {service: checkout-sql, name: sql.normalize, meta: {db.statement: "SELECT * FROM users WHERE id = 1 AND ( name = 'test' OR name = 'test2' )"}}
       # The baseline is the Agent, and the comparison is ADP. One entry for each kind of difference, so that each side's
       # part of a difference goes stale on its own.
       known_differences:
@@ -225,23 +223,3 @@ procedure:
               - probe-obf-opensearch-body
               - probe-obf-card-sixteen
           reason: The Agent adds the tags of Azure App Service to each span when `WEBSITE_STACK` is set. ADP does not read the variables.
-        # The `*` rule on the attributes of a span event.
-        - gap: gap/otlp-replace-tags-span-events
-          issue: 3571
-          paths: ["span.span_events[0].attributes.**"]
-          kinds: [value]
-          when: {name: [rpl.star]}
-          reason: The Agent applies a replacement rule to the attributes of a span event too. ADP applies it to the attributes of the span only.
-        # The SQL query attributes. ADP adds `sql.query`, and leaves `db.statement` as the tracer sent it.
-        - gap: gap/otlp-sql-query-tag
-          issue: 3388
-          paths: [span.meta.sql.query]
-          kinds: [extra]
-          when: {service: [checkout-sql]}
-          reason: ADP adds `sql.query` to a span that the tracer sent no `sql.query` for. The Agent does not.
-        - gap: gap/otlp-sql-query-attributes
-          issue: 3388
-          paths: [span.meta.db.statement]
-          kinds: [value]
-          when: {service: [checkout-sql]}
-          reason: ADP keeps `db.statement` as the tracer sent it. The Agent writes the normalized query.

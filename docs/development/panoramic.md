@@ -1268,19 +1268,24 @@ send the same spans, so only this check shows that a side read the key.
 
 #### When only one side meets an expectation
 
-The same case sends a SQL statement with a literal. The Agent scrubs the `db.statement` tag; ADP keeps the literal.
-Here the case requires the scrubbed text on the Agent's intake:
+The same case sends a SQL statement with a string that has no end. The Agent writes `Non-parsable SQL query` to the
+resource and the `db.statement` tag; ADP writes `SELECT ?`. Here the case requires each side's text on its own intake:
 
 ```yaml
 spans:
   - side: baseline
-    service: probe-obf-sql-simple
-    meta: {db.statement: "SELECT id FROM obf_simple WHERE token = ? AND n = ?"}
+    service: probe-obf-sql-unterminated
+    resource: "Non-parsable SQL query"
+    meta: {db.statement: "Non-parsable SQL query"}
+  - side: comparison
+    service: probe-obf-sql-unterminated
+    resource: "SELECT ?"
+    meta: {db.statement: "SELECT ?"}
 ```
 
 `side` belongs to the expectation. Use `baseline` for the Agent, `comparison` for ADP, or omit it to require both.
 It does not excuse a difference between the intakes. A separate [known difference](#known-differences) covers
-`span.meta.db.statement` for the affected services. If ADP starts meeting the expectation too, the step fails and
+`span.resource` and `span.meta.db.statement` for the affected service. If ADP starts meeting the expectation too, the step fails and
 tells you to remove `side`. Both intakes must then keep sending the scrubbed value.
 
 If both sides leak the same value, there is no difference for a `known_differences` entry to match. For example,

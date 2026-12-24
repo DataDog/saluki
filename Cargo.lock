@@ -2604,7 +2604,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "23347fa4a29a440eebf045d0bc21da465c0dc70434c2a4bcdfcc658f16c9e27e"
 dependencies = [
  "bstr",
- "hashbrown 0.17.2",
+ "hashbrown 0.15.5",
 ]
 
 [[package]]
@@ -4038,28 +4038,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
-name = "libdd-common"
-version = "10.0.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
-dependencies = [
- "anyhow",
- "arc-swap",
- "const_format",
- "hex",
- "http",
- "serde",
- "static_assertions",
-]
-
-[[package]]
 name = "libdd-env"
-version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
+version = "1.0.0"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=f3f5c23b3787da02f3bde2924636f5d179e74cf1#f3f5c23b3787da02f3bde2924636f5d179e74cf1"
 
 [[package]]
 name = "libdd-host-identity"
-version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
+version = "1.0.0"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=f3f5c23b3787da02f3bde2924636f5d179e74cf1#f3f5c23b3787da02f3bde2924636f5d179e74cf1"
 dependencies = [
  "http",
  "libc",
@@ -4070,16 +4056,16 @@ dependencies = [
 
 [[package]]
 name = "libdd-regex"
-version = "0.1.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
+version = "1.0.0"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=f3f5c23b3787da02f3bde2924636f5d179e74cf1#f3f5c23b3787da02f3bde2924636f5d179e74cf1"
 dependencies = [
  "regex",
 ]
 
 [[package]]
 name = "libdd-tinybytes"
-version = "1.2.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
+version = "1.3.0"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=f3f5c23b3787da02f3bde2924636f5d179e74cf1#f3f5c23b3787da02f3bde2924636f5d179e74cf1"
 dependencies = [
  "libdd-trace-model",
  "serde",
@@ -4087,13 +4073,13 @@ dependencies = [
 
 [[package]]
 name = "libdd-trace-model"
-version = "1.0.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
+version = "1.1.0"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=f3f5c23b3787da02f3bde2924636f5d179e74cf1#f3f5c23b3787da02f3bde2924636f5d179e74cf1"
 
 [[package]]
 name = "libdd-trace-normalization"
-version = "4.3.1"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
+version = "4.4.0"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=f3f5c23b3787da02f3bde2924636f5d179e74cf1#f3f5c23b3787da02f3bde2924636f5d179e74cf1"
 dependencies = [
  "anyhow",
  "libdd-trace-model",
@@ -4102,8 +4088,8 @@ dependencies = [
 
 [[package]]
 name = "libdd-trace-obfuscation"
-version = "12.0.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
+version = "13.0.0"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=f3f5c23b3787da02f3bde2924636f5d179e74cf1#f3f5c23b3787da02f3bde2924636f5d179e74cf1"
 dependencies = [
  "anyhow",
  "fluent-uri",
@@ -4121,8 +4107,8 @@ dependencies = [
 
 [[package]]
 name = "libdd-trace-protobuf"
-version = "5.1.1"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
+version = "5.2.0"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=f3f5c23b3787da02f3bde2924636f5d179e74cf1#f3f5c23b3787da02f3bde2924636f5d179e74cf1"
 dependencies = [
  "libdd-trace-model",
  "prost",
@@ -4132,12 +4118,12 @@ dependencies = [
 
 [[package]]
 name = "libdd-trace-utils"
-version = "16.0.0"
-source = "git+https://github.com/DataDog/libdatadog.git?rev=6ec614a5e089018b2c45363cfba3e2ec594aec4e#6ec614a5e089018b2c45363cfba3e2ec594aec4e"
+version = "17.0.0"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=f3f5c23b3787da02f3bde2924636f5d179e74cf1#f3f5c23b3787da02f3bde2924636f5d179e74cf1"
 dependencies = [
  "allocator-api2",
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "crossbeam-channel",
  "getrandom 0.2.17",
@@ -4148,13 +4134,13 @@ dependencies = [
  "http-body-util",
  "indexmap",
  "itoa",
- "libdd-common",
  "libdd-host-identity",
  "libdd-regex",
  "libdd-tinybytes",
  "libdd-trace-model",
  "libdd-trace-normalization",
  "libdd-trace-protobuf",
+ "libdd-types",
  "prost",
  "rand 0.8.6",
  "rmp",
@@ -4167,6 +4153,21 @@ dependencies = [
  "thin-vec",
  "thread_local",
  "tracing",
+]
+
+[[package]]
+name = "libdd-types"
+version = "1.0.0"
+source = "git+https://github.com/DataDog/libdatadog.git?rev=f3f5c23b3787da02f3bde2924636f5d179e74cf1#f3f5c23b3787da02f3bde2924636f5d179e74cf1"
+dependencies = [
+ "anyhow",
+ "arc-swap",
+ "bytes",
+ "const_format",
+ "hex",
+ "http",
+ "serde",
+ "static_assertions",
 ]
 
 [[package]]
@@ -5274,7 +5275,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.15.0",
+ "itertools 0.13.0",
  "proc-macro2",
  "quote",
  "syn 2.0.117",

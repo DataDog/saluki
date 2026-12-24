@@ -109,7 +109,7 @@ impl SynchronousTransform for TraceObfuscation {
 mod tests {
     use libdd_trace_obfuscation::{
         json::JsonObfuscator,
-        obfuscation_config::{HttpConfig, JsonObfuscatorConfig},
+        obfuscation_config::{HttpConfig, JsonObfuscatorConfig, SqlConfig, SqlObfuscationMode},
         replacer::parse_rules_from_string,
     };
     use saluki_common::collections::FastHashMap;
@@ -390,32 +390,98 @@ mod tests {
         assert_eq!(attribute(&span, "secret"), Some("hunter2"));
     }
 
+    // Only the SQL query attributes the tracer sent are rewritten. A value equal to the raw resource gets the obfuscated
+    // resource, any other value is obfuscated on its own, and an empty `sql.query` is removed.
+    #[test]
+    fn sql_query_attributes_are_obfuscated_as_sent() {
+        const QUERY: &str = "SELECT * FROM users WHERE id = 42";
+        const OBFUSCATED: &str = "SELECT * FROM users WHERE id = ?";
+        let normalize_only = ObfuscationConfig {
+            sql: SqlConfig {
+                obfuscation_mode: SqlObfuscationMode::NormalizeOnly,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        for (name, config, resource, sent, expected_resource, expected) in [
+            (
+                "absent attributes are not added",
+                ObfuscationConfig::default(),
+                "SELECT 1",
+                vec![],
+                "SELECT ?",
+                vec![("sql.query", None), ("db.statement", None), ("db.query.text", None)],
+            ),
+            (
+                "an empty sql.query is removed and an empty db.statement is kept",
+                ObfuscationConfig::default(),
+                "SELECT 1",
+                vec![("sql.query", ""), ("db.statement", "")],
+                "SELECT ?",
+                vec![("sql.query", None), ("db.statement", Some(""))],
+            ),
+            (
+                "a value equal to the resource gets the obfuscated resource",
+                ObfuscationConfig::default(),
+                QUERY,
+                vec![("sql.query", QUERY), ("db.statement", QUERY), ("db.query.text", QUERY)],
+                OBFUSCATED,
+                vec![
+                    ("sql.query", Some(OBFUSCATED)),
+                    ("db.statement", Some(OBFUSCATED)),
+                    ("db.query.text", Some(OBFUSCATED)),
+                ],
+            ),
+            (
+                "a value different from the resource is obfuscated on its own",
+                ObfuscationConfig::default(),
+                QUERY,
+                vec![
+                    ("db.statement", QUERY),
+                    ("db.query.text", "SELECT name FROM orders WHERE total > 100"),
+                ],
+                OBFUSCATED,
+                vec![
+                    ("db.statement", Some(OBFUSCATED)),
+                    ("db.query.text", Some("SELECT name FROM orders WHERE total > ?")),
+                ],
+            ),
+            (
+                "an unparsable value is replaced",
+                ObfuscationConfig::default(),
+                QUERY,
+                vec![("db.statement", "SELECT $tag$x")],
+                OBFUSCATED,
+                vec![("db.statement", Some("Non-parsable SQL query"))],
+            ),
+            (
+                "the configured mode applies to the attributes",
+                normalize_only,
+                "SELECT *  FROM users /* c */ WHERE id = 42",
+                vec![("db.statement", "SELECT *  FROM users /* c */ WHERE id = 42")],
+                QUERY,
+                vec![("db.statement", Some(QUERY))],
+            ),
+        ] {
+            let mut pairs = vec![("db.system", "postgresql")];
+            pairs.extend(sent);
+            let span = Span::new("svc", "db.query", resource, "sql", 1, 0, 0, 0, 0).with_attributes(attributes(&pairs));
+            let span = obfuscate(config, span);
+
+            assert_eq!(span.resource(), expected_resource, "{name}: resource");
+            for (key, value) in expected {
+                assert_eq!(attribute(&span, key), value, "{name}: {key}");
+            }
+        }
+    }
+
     // The following tests record expected behavior that isn't implemented yet. They assert that behavior, so they fail
     // today and are ignored. Remove the `ignore` once they pass.
 
-    // The raw query attributes are obfuscated along with the resource.
-    #[test]
-    #[ignore = "not implemented yet: db.statement and db.query.text are left unobfuscated (DataDog/libdatadog#2923)"]
-    fn sql_query_attributes_are_obfuscated_with_the_resource() {
-        let query = "SELECT * FROM users WHERE id = 42";
-        let span = Span::new("svc", "db.query", query, "sql", 1, 0, 0, 0, 0)
-            .with_attributes(attributes(&[("db.statement", query), ("db.query.text", query)]));
-        let span = obfuscate(ObfuscationConfig::default(), span);
-
-        assert_eq!(
-            attribute(&span, "db.statement"),
-            Some("SELECT * FROM users WHERE id = ?")
-        );
-        assert_eq!(
-            attribute(&span, "db.query.text"),
-            Some("SELECT * FROM users WHERE id = ?")
-        );
-        assert_eq!(attribute(&span, "sql.query"), None, "sql.query is not added");
-    }
-
     // The tables a query uses are reported in `sql.tables`.
     #[test]
-    #[ignore = "not implemented yet: table names aren't extracted (DataDog/libdatadog#2922)"]
+    #[ignore = "not implemented yet: table names aren't extracted (#3579, DataDog/libdatadog#2922)"]
     fn sql_table_names_are_reported() {
         let span = Span::new(
             "svc",
@@ -436,7 +502,7 @@ mod tests {
     // Values under `obfuscate_sql_values` keys are obfuscated as SQL. The span-level obfuscation replaces the whole value
     // with `?` instead.
     #[test]
-    #[ignore = "not implemented yet: JSON values under transform keys aren't obfuscated as SQL"]
+    #[ignore = "not implemented yet: JSON values under transform keys aren't obfuscated as SQL (#3624)"]
     fn json_values_under_transform_keys_are_obfuscated_as_sql() {
         let config = ObfuscationConfig {
             elasticsearch: JsonObfuscator::new(JsonObfuscatorConfig {

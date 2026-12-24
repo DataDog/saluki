@@ -1,0 +1,18 @@
+fixes:
+  - |
+    For SQL and Cassandra spans, Agent Data Plane now obfuscates the ``sql.query``, ``db.statement`` and
+    ``db.query.text`` tags that the tracer sent, matching the Trace Agent. It no longer adds a ``sql.query`` tag
+    to a span that had none, and it removes an empty ``sql.query``. Previously ``db.statement`` and
+    ``db.query.text`` reached the intake with their SQL literals.
+  - |
+    ``apm_config.replace_tags`` rules and ``apm_config.obfuscation.remove_stack_traces`` now apply to the
+    attributes of span events too, matching the Trace Agent.
+  - |
+    Redis and Valkey obfuscation now replaces the values of more commands with ``?``, such as ``CONFIG SET``,
+    ``EVAL``, ``XADD``, ``GEOADD`` and the commands added in Redis 8.4 to 8.12. The arguments of ``ECHO`` and
+    ``PING`` are now obfuscated as well, as are the ``LINSERT`` pivot, the ``SSCAN`` and ``ZSCAN`` ``MATCH``
+    pattern, and the values of the command inside ``COMMAND GETKEYS`` and ``COMMAND GETKEYSANDFLAGS``.
+  - |
+    In the default SQL obfuscation mode, a dollar-quoted string that has no end, a lone ``$`` or a ``$name``
+    now gives ``Non-parsable SQL query``, matching the Trace Agent. With the ``dollar_quoted_func`` feature, a
+    dollar-quoted string other than a ``$func$`` body now becomes ``?``. Previously it was sent unchanged.
