@@ -13,6 +13,7 @@ use datadog_protos::checks::{
     service_check::{ServiceCheck as ProtoServiceCheck, Status as ServiceCheckStatus},
     SendCheckPayloadRequest, SendCheckPayloadResponse,
 };
+use metrics::Counter;
 use saluki_common::time::get_unix_timestamp_nanos;
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
@@ -28,6 +29,7 @@ use saluki_core::{
         },
         tags::{Tag, TagSet},
     },
+    observability::ComponentMetricsExt,
     runtime,
     topology::OutputDefinition,
 };
@@ -36,11 +38,18 @@ use saluki_io::net::{
     server::http::{Http2Config, HttpServer},
     ListenAddress,
 };
+use saluki_metrics::MetricsBuilder;
 use stringtheory::MetaString;
 use tokio::select;
-use tokio::sync::mpsc;
+use tokio::sync::mpsc::{self, error::TrySendError};
 use tonic::{Response, Status};
 use tracing::{debug, trace, warn};
+
+/// The number of requests whose logs can wait for the logs output.
+///
+/// Each slot holds every log of one request, so this bounds the requests, not the logs or their size. With requests
+/// of the maximum message size, a stalled logs output can hold this many times that size in queued logs.
+const LOGS_QUEUE_CAPACITY: usize = 16;
 
 /// Checks IPC source.
 #[derive(Debug)]
@@ -113,6 +122,19 @@ impl Source for ChecksIPC {
         let mut health = context.take_health_handle();
 
         let (events_tx, mut events_rx) = mpsc::channel(16);
+        // Logs have a queue and a dispatch task of their own, and a request never waits for room in that queue. Thus, a
+        // logs output that stopped accepting events never holds up metrics, events, or service checks, even those that
+        // share a request with logs.
+        let (logs_tx, logs_rx) = mpsc::channel(LOGS_QUEUE_CAPACITY);
+        let metrics_builder = MetricsBuilder::from_component_context(context.component_context());
+        let logs_dropped_full = metrics_builder.register_counter_with_tags(
+            "component_events_dropped_total",
+            ["intentional:false", "drop_reason:logs_queue_full"],
+        );
+        let logs_dropped_closed = metrics_builder.register_counter_with_tags(
+            "component_events_dropped_total",
+            ["intentional:false", "drop_reason:logs_queue_closed"],
+        );
 
         let ListenAddress::Tcp(grpc_socket_addr) = grpc_endpoint else {
             return Err(generic_error!("Checks IPC gRPC endpoint must be a TCP address."));
@@ -124,6 +146,9 @@ impl Source for ChecksIPC {
             .add_grpc_service(
                 ChecksServer::new(ChecksService {
                     events_tx,
+                    logs_tx,
+                    logs_dropped_full,
+                    logs_dropped_closed,
                     default_hostname,
                 })
                 .max_decoding_message_size(max_message_size.get()),
@@ -141,6 +166,14 @@ impl Source for ChecksIPC {
             .stops_with_owner()
             .spawn();
 
+        // The logs dispatch task ends after the server exits and the logs queue closes. This can take longer than the
+        // default timeout of a closure-based child. Thus, the task has no timeout of its own, and the component's
+        // shutdown timeout halts it with the source.
+        runtime::worker("logs_dispatch", dispatch_logs(logs_rx, context.clone()))
+            .with_shutdown_timeout(Duration::MAX)
+            .needed()
+            .spawn();
+
         health.mark_ready();
         debug!("Checks IPC source started.");
 
@@ -154,7 +187,6 @@ impl Source for ChecksIPC {
 
                     let output_name = match &event {
                         Event::Metric(_) => "metrics",
-                        Event::Log(_) => "logs",
                         Event::EventD(_) => "events",
                         Event::ServiceCheck(_) => "service_checks",
                         Event::Opaque(_) => "opaque",
@@ -175,7 +207,28 @@ impl Source for ChecksIPC {
 
 struct ChecksService {
     events_tx: mpsc::Sender<Event>,
+    logs_tx: mpsc::Sender<Vec<Event>>,
+    logs_dropped_full: Counter,
+    logs_dropped_closed: Counter,
     default_hostname: MetaString,
+}
+
+impl ChecksService {
+    /// Queues the logs of one request for the logs output, or drops them all if the queue is full.
+    fn queue_logs(&self, logs: Vec<Event>) {
+        let count = logs.len();
+        match self.logs_tx.try_send(logs) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                debug!(count, "Logs queue is full. Dropping check logs.");
+                self.logs_dropped_full.increment(count as u64);
+            }
+            Err(TrySendError::Closed(_)) => {
+                warn!(count, "Logs queue is closed. Dropping check logs.");
+                self.logs_dropped_closed.increment(count as u64);
+            }
+        }
+    }
 }
 
 #[async_trait]
@@ -186,18 +239,40 @@ impl Checks for ChecksService {
         trace!("Received check payload.");
 
         let payload = request.into_inner();
+        let mut logs = Vec::new();
         for check_data in payload.data.into_iter().filter_map(|data| data.data) {
             let Some(event) = check_data_to_event(check_data, &self.default_hostname) else {
                 continue;
             };
 
-            if let Err(e) = self.events_tx.send(event).await {
+            if matches!(event, Event::Log(_)) {
+                logs.push(event);
+            } else if let Err(e) = self.events_tx.send(event).await {
                 warn!("Failed to send check event: {:?}", e);
             }
         }
 
+        if !logs.is_empty() {
+            self.queue_logs(logs);
+        }
+
         Ok(Response::new(SendCheckPayloadResponse {}))
     }
+}
+
+/// Dispatches the queued check logs to the logs output.
+async fn dispatch_logs(mut logs_rx: mpsc::Receiver<Vec<Event>>, context: SourceContext) {
+    while let Some(logs) = logs_rx.recv().await {
+        let result = match context.dispatcher().buffered_named("logs") {
+            Ok(dispatcher) => dispatcher.send_all(logs).await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = result {
+            warn!(error = %e, "Failed to dispatch check logs.");
+        }
+    }
+
+    debug!("Checks IPC logs dispatch stopped.");
 }
 
 fn check_data_to_event(check_data: Data, default_hostname: &MetaString) -> Option<Event> {
@@ -396,6 +471,7 @@ mod tests {
         test_util::TestSupervisor,
     };
     use saluki_io::net::BoundListenAddress;
+    use saluki_metrics::test::TestRecorder;
     use tonic::transport::{Channel, Endpoint};
     use tonic::Code;
 
@@ -858,6 +934,164 @@ mod tests {
             first.len() + rest.len(),
             METRICS,
             "every accepted metric must be dispatched"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stalled_logs_output_does_not_hold_up_other_signals_in_the_same_request() {
+        // More log requests than the logs output, the logs dispatch task, and the logs queue together hold.
+        const LOG_REQUESTS: usize = LOGS_QUEUE_CAPACITY + 8;
+        // More logs per request than the internal events channel holds.
+        const LOGS_PER_REQUEST: usize = 32;
+
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
+        let (mut control, mut outputs) = TestComponentDriver::options()
+            .with_component_id("checks_ipc_test")
+            .with_interconnect_capacity(NonZeroUsize::MIN)
+            .source(ChecksIPCConfiguration::new(
+                ListenAddress::tcp_loopback(0),
+                "test-host",
+                NonZeroUsize::new(64 * 1024).unwrap(),
+            ))
+            .await
+            .expect("source should build");
+        let mut metrics = outputs.take_named_output("metrics");
+        let mut events = outputs.take_named_output("events");
+        let mut service_checks = outputs.take_named_output("service_checks");
+        // Held open and never read, so the logs output stops accepting events.
+        let logs_output = outputs.take_named_output("logs");
+        let mut client = ChecksClient::new(connect(control.supervisor()).await);
+
+        let logs = |request: usize| {
+            (0..LOGS_PER_REQUEST).map(move |i| CheckData {
+                data: Some(log_data(LogLevel::Info as i32, &format!("log {request}.{i}"))),
+            })
+        };
+
+        // Every request has logs first, then a metric, an event, and a service check. The logs fill the logs output and
+        // then the logs queue, and each request must still return and deliver its other signals.
+        for request in 0..LOG_REQUESTS {
+            let data = logs(request)
+                .chain([
+                    CheckData {
+                        data: Some(metric_data(ProtoMetricType::Gauge as i32, "m", 1.0, 0, 0, &[], "")),
+                    },
+                    CheckData {
+                        data: Some(event_data("title", "text", 0, &[], "")),
+                    },
+                    CheckData {
+                        data: Some(service_check_data(
+                            ProtoServiceCheckStatus::Ok as i32,
+                            "sc",
+                            "",
+                            &[],
+                            "",
+                        )),
+                    },
+                ])
+                .collect();
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                client.send_check_payload(SendCheckPayloadRequest { data }),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("request {request} should not wait for the logs output"))
+            .expect("the checks server should accept the request");
+
+            for (name, output) in [
+                ("metrics", &mut metrics),
+                ("events", &mut events),
+                ("service_checks", &mut service_checks),
+            ] {
+                let buffer = tokio::time::timeout(Duration::from_secs(5), output.next())
+                    .await
+                    .unwrap_or_else(|_| panic!("request {request} should reach the {name} output"))
+                    .expect("the output should stay open");
+                assert_eq!(
+                    buffer.len(),
+                    1,
+                    "expected one event on the {name} output, got {buffer:?}"
+                );
+            }
+        }
+
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "checks_ipc_test"),
+            ("component_type", "source"),
+            ("drop_reason", "logs_queue_full"),
+            ("intentional", "false"),
+        ];
+        let dropped = recorder
+            .counter(("component_events_dropped_total", tags))
+            .expect("dropped logs should be counted");
+        assert!(dropped > 0, "the logs queue should have overflowed");
+        assert_eq!(
+            dropped % LOGS_PER_REQUEST as u64,
+            0,
+            "a request's logs are dropped together"
+        );
+
+        // Dropping the logs output releases the logs dispatch task, so the source can stop.
+        drop(logs_output);
+        control.signal_shutdown();
+        control.wait().await.expect("source should stop cleanly");
+    }
+
+    #[tokio::test]
+    async fn queued_logs_are_dispatched_before_the_source_stops() {
+        // Fewer requests than the logs queue holds, so no logs are dropped.
+        const REQUESTS: usize = 4;
+        const LOGS_PER_REQUEST: usize = 4;
+
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+
+        // The logs output holds one buffer, so most logs are still queued when the source is told to stop.
+        let (mut control, mut outputs) = TestComponentDriver::options()
+            .with_component_id("checks_ipc_test")
+            .with_interconnect_capacity(NonZeroUsize::MIN)
+            .source(ChecksIPCConfiguration::new(
+                ListenAddress::tcp_loopback(0),
+                "test-host",
+                NonZeroUsize::new(64 * 1024).unwrap(),
+            ))
+            .await
+            .expect("source should build");
+        let mut logs = outputs.take_named_output("logs");
+        let mut client = ChecksClient::new(connect(control.supervisor()).await);
+
+        for request in 0..REQUESTS {
+            let data = (0..LOGS_PER_REQUEST)
+                .map(|i| CheckData {
+                    data: Some(log_data(LogLevel::Info as i32, &format!("log {request}.{i}"))),
+                })
+                .collect();
+            client
+                .send_check_payload(SendCheckPayloadRequest { data })
+                .await
+                .expect("the checks server should accept the request");
+        }
+
+        control.signal_shutdown();
+        let (result, dispatched) = tokio::join!(control.wait(), logs.collect_events());
+        result.expect("source should stop cleanly");
+        assert_eq!(
+            dispatched.len(),
+            REQUESTS * LOGS_PER_REQUEST,
+            "every queued log must be dispatched"
+        );
+
+        let tags: &[(&str, &str)] = &[
+            ("component_id", "checks_ipc_test"),
+            ("component_type", "source"),
+            ("output", "logs"),
+        ];
+        assert_eq!(
+            recorder.counter(("component_events_sent_total", tags)),
+            Some((REQUESTS * LOGS_PER_REQUEST) as u64),
+            "each dispatched log must be counted once"
         );
     }
 
