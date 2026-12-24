@@ -1,0 +1,4 @@
+security:
+  - |
+    Upgrade ``tonic`` to 0.14.11 to fix GHSA-mmfq-w86w-pw4w, ``rustix`` to 1.1.7 to fix GHSA-f5c4-f93f-qm56,
+    GHSA-86qc-xh4f-cmm7, and GHSA-2q8x-hw2c-gjj5, and ``smallvec`` to 1.16.7 to fix GHSA-qh3p-ghwg-hcr4.
