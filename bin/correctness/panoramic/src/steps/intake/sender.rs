@@ -1,11 +1,13 @@
 //! `intake_from`: selected telemetry reached an intake from the expected sender, and from no other, the expected number
-//! of times. Or, with `count: 0`, no selected telemetry reached it from anyone.
+//! of times. Or, with `count: 0`, no selected telemetry reached it.
 //!
 //! The step reads the requests that a `datadog-intake` participant recorded. A record holds the path and headers of one
 //! request, and the items that the request carried. The step reads them with `GET` requests to the `api` endpoint of
 //! the intake, so the participant needs no operation for it. A `telemetry` value picks the route and the item to count:
 //!
-//! - `metrics`: `/metrics/dump_requests`. An item is a data point of a metric whose name starts with `name_prefix`.
+//! - `metrics`: `/metrics/dump_requests`. An item is a data point of a series that the metric selector in `select`
+//!   selects. See the `selector` module for its fields: `name`, `name_prefix`, `name_regex`, `tags`, `sender` and
+//!   `not`.
 //! - `spans`: `/traces/dump_span_requests`. An item is a span of the `service`.
 //! - `trace_stats`: `/traces/dump_stats_requests`. An item is a group of statistics of the `service`.
 //! - `logs`: `/logs/dump`. An item is a log of the `service`.
@@ -107,13 +109,15 @@
 //!   timeout: 2m
 //! ```
 //!
-//! With `count: 0`, the step checks that nothing arrives. It passes when no selected item reached the intake from any
-//! sender for the whole `settle`, and fails when one does. It takes no `sender` or `path`, because no item may arrive
-//! at all. It needs an explicit `settle`. The step cannot see a request that is still in flight, so `settle` is the
-//! time that a wrong delivery has to arrive.
+//! With `count: 0`, the step checks that nothing arrives. It passes when no selected item reached the intake for the
+//! whole `settle`, and fails when one does. It takes no `sender` or `path`, because no item may arrive at all. It needs
+//! an explicit `settle`. The step cannot see a request that is still in flight, so `settle` is the time that a wrong
+//! delivery has to arrive. A failed absence of metrics lists each selected name once, with the sequence number of the
+//! first request that carried it.
 //!
 //! An absence that follows no delivery proves nothing, because the payload may have gone nowhere. The plan therefore
-//! rejects the step unless an earlier procedure entry has a step that expects the same items from a sender. That step
+//! rejects an absence without a sender in `select` unless an earlier procedure entry has a step that expects the same
+//! items from a sender. That step
 //! can be at any intake. Both steps need the same `telemetry` and the same `select`. The earlier step must not use
 //! `count: 0`. A step in the same `parallel` entry does not count, because those steps run together. So a typo in
 //! `select`, or an absence in the first entry, fails the plan. With `points`, the earlier step needs the same class or
@@ -132,14 +136,34 @@
 //!   timeout: 1m
 //! ```
 //!
+//! A metric selector with `sender` selects the items of the requests from that sender only, and of the requests that
+//! have no known `User-Agent`. An absence with it checks that the sender sent none of the selected items, so another
+//! sender can send them. Its rule is different: an earlier procedure entry needs a step that expects any metrics from
+//! that sender at the same intake. That step shows that the sender delivered to the intake, so the absence is not empty
+//! by accident. The step also takes no top-level `sender`, because the selector names it:
+//!
+//! ```yaml
+//! - {step: intake_from, on: intake, telemetry: metrics, select: {sender: adp}, timeout: 2m}
+//! # In a later entry of the procedure:
+//! - step: intake_from
+//!   on: intake
+//!   telemetry: metrics
+//!   select: {sender: adp, not: {name_prefix: ["datadog.agent."]}}
+//!   count: 0
+//!   settle: 20s
+//!   timeout: 1m
+//! ```
+//!
 //! The options of the step:
 //!
 //! - `on`: the intake participant.
 //! - `telemetry`: `metrics`, `spans`, `trace_stats` or `logs`.
-//! - `select`: `{name_prefix: <prefix>}` for `metrics`, and `{service: <name>}` for the others.
+//! - `select`: a metric selector for `metrics`, such as `{name_prefix: <prefix>}`, and `{service: <name>}` for the
+//!   others.
 //! - `points`: `finite`, `non_finite`, `nan`, `positive_infinity`, `negative_infinity`, `sketch`, `zero_count_sketch` or
 //!   `non_finite_sketch`. Which points of the selected metrics count, as described above. Only for `metrics`.
-//! - `sender`: `adp`, `agent` or `trace-agent`. Required, except with `count: 0`, where it is not allowed.
+//! - `sender`: `adp`, `agent` or `trace-agent`. Required, except with `count: 0`, or when `select` names the sender.
+//!   Not allowed in those cases.
 //! - `path`: the path of the requests that carry the selected items, such as `/api/intake/metrics/v3/series`. It starts
 //!   with `/`. Without it, the path does not matter. Not allowed with `count: 0`.
 //! - `api_keys`: every value of the `DD-API-KEY` header that may deliver selected items. A list expects at least one
@@ -161,10 +185,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use serde_json::Value;
 use stele::{ClientStatisticsAggregator, IntakeRequest, LogsRequest, Metric, Span};
 use tokio::time::{sleep_until, Instant};
 
 use super::points::{first_non_finite, Points};
+use super::selector::MetricSelector;
 use crate::core::case::Timeout;
 use crate::core::handle::{Handle, HandleError};
 use crate::core::probe::{POLL_INTERVAL, PROBE_TIMEOUT};
@@ -195,6 +221,9 @@ const UNATTRIBUTABLE: &str = "unattributable";
 /// Most requests a failure message quotes. The kept file holds all of them.
 const MAX_QUOTED: usize = 10;
 
+/// Most names of selected metrics a failed absence lists. The kept file holds all of them.
+const MAX_LISTED_NAMES: usize = 50;
+
 /// Headers that carry a secret, in lower case. A failure shows [`REDACTED`] as their value.
 const SECRET_HEADERS: [&str; 3] = [DD_API_KEY, "dd-application-key", "authorization"];
 
@@ -218,7 +247,7 @@ impl StepFactory for IntakeFromFactory {
 struct Fields {
     on: String,
     telemetry: Telemetry,
-    select: Select,
+    select: Value,
     #[serde(default)]
     points: Option<Points>,
     #[serde(default)]
@@ -273,12 +302,67 @@ impl Telemetry {
     }
 }
 
-/// How the case selects the items of its fixtures.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Select {
-    NamePrefix(String),
+/// How the step selects the items that it counts.
+#[derive(Debug)]
+enum Selection {
+    /// The data points of the series of metrics that the selector selects.
+    Metrics(MetricSelector),
+    /// The spans, groups of statistics or logs of this service.
     Service(String),
+}
+
+impl Selection {
+    /// Reads the `select` of `telemetry`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `select` is not the selection of `telemetry`, or if it names an empty service.
+    fn parse(telemetry: Telemetry, select: Value) -> Result<Self, String> {
+        let Value::Object(fields) = &select else {
+            return Err(format!("'select' is a map, not {}", select));
+        };
+        if telemetry == Telemetry::Metrics {
+            if fields.contains_key("service") {
+                return Err(
+                    "metrics are selected by a metric selector, such as 'name_prefix', not by 'service'".to_string(),
+                );
+            }
+            return MetricSelector::parse(select)
+                .map(Self::Metrics)
+                .map_err(|e| format!("in 'select': {}", e));
+        }
+        if let Some(other) = fields.keys().find(|key| key.as_str() != "service") {
+            return Err(format!(
+                "{} are selected by 'service', not '{}'",
+                telemetry.name(),
+                other
+            ));
+        }
+        match fields.get("service") {
+            Some(Value::String(service)) if service.is_empty() => {
+                Err("'select' is empty, so it selects every item, not only the fixtures".to_string())
+            }
+            Some(Value::String(service)) => Ok(Self::Service(service.clone())),
+            Some(other) => Err(format!("'service' is a string, not {}", other)),
+            None => Err(format!("{} are selected by 'service'", telemetry.name())),
+        }
+    }
+
+    /// The sender that a selector of metrics names, or `None`.
+    fn sender(&self) -> Option<Sender> {
+        match self {
+            Self::Metrics(selector) => selector.sender(),
+            Self::Service(_) => None,
+        }
+    }
+
+    /// A short label of the selection for a file name.
+    fn label(&self) -> String {
+        match self {
+            Self::Metrics(selector) => selector.label(),
+            Self::Service(service) => service.clone(),
+        }
+    }
 }
 
 /// The software that sends telemetry to an intake.
@@ -420,8 +504,8 @@ enum Unreadable {
 #[derive(Debug)]
 struct Target {
     telemetry: Telemetry,
-    /// The name prefix of metrics, or the service of spans, statistics and logs, that selects the items.
-    selector: String,
+    /// The selector of metrics, or the service of spans, statistics and logs, that selects the items.
+    selection: Selection,
     /// Which points of the selected metrics count, or `None` to count every point and read finite values only.
     points: Option<Points>,
 }
@@ -431,25 +515,10 @@ impl Target {
     ///
     /// # Errors
     ///
-    /// Returns an error if `select` is not the selection of `telemetry`, or selects every item, or if `points` comes
-    /// with telemetry other than metrics.
-    fn new(telemetry: Telemetry, select: Select, points: Option<Points>) -> Result<Self, String> {
-        let selector = match (telemetry, select) {
-            (Telemetry::Metrics, Select::NamePrefix(prefix)) => prefix,
-            (Telemetry::Spans | Telemetry::TraceStats | Telemetry::Logs, Select::Service(service)) => service,
-            (Telemetry::Metrics, Select::Service(_)) => {
-                return Err("metrics are selected by 'name_prefix', not 'service'".to_string())
-            }
-            (telemetry, Select::NamePrefix(_)) => {
-                return Err(format!(
-                    "{} are selected by 'service', not 'name_prefix'",
-                    telemetry.name()
-                ))
-            }
-        };
-        if selector.is_empty() {
-            return Err("'select' is empty, so it selects every item, not only the fixtures".to_string());
-        }
+    /// Returns an error if `select` is not the selection of `telemetry`, or names an empty service, or if `points`
+    /// comes with telemetry other than metrics.
+    fn new(telemetry: Telemetry, select: Value, points: Option<Points>) -> Result<Self, String> {
+        let selection = Selection::parse(telemetry, select)?;
         if points.is_some() && telemetry != Telemetry::Metrics {
             return Err(format!(
                 "'points' is an option for metrics only: {} have no point values",
@@ -458,7 +527,7 @@ impl Target {
         }
         Ok(Self {
             telemetry,
-            selector,
+            selection,
             points,
         })
     }
@@ -469,23 +538,24 @@ impl Target {
 
     /// Describes the selection as one that counts the points of `class` only, or every point if it is `None`.
     fn describe_class(&self, class: Option<Points>) -> String {
-        let selector = &self.selector;
-        match self.telemetry {
-            Telemetry::Metrics => {
+        match (&self.selection, self.telemetry) {
+            (Selection::Metrics(selector), _) => {
                 let class = class.map_or_else(String::new, |class| format!("{} ", class.label()));
-                format!(
-                    "{}metric data points with a name that starts with '{}'",
-                    class, selector
-                )
+                format!("{}{}", class, selector.describe())
             }
-            Telemetry::Spans => format!("spans of service '{}'", selector),
-            Telemetry::TraceStats => format!("groups of trace statistics of service '{}'", selector),
-            Telemetry::Logs => format!("logs of service '{}'", selector),
+            (Selection::Service(service), Telemetry::TraceStats) => {
+                format!("groups of trace statistics of service '{}'", service)
+            }
+            (Selection::Service(service), Telemetry::Logs) => format!("logs of service '{}'", service),
+            // `Selection::parse` gives metrics a selector, so a service never selects metrics.
+            (Selection::Service(service), Telemetry::Spans | Telemetry::Metrics) => {
+                format!("spans of service '{}'", service)
+            }
         }
     }
 
     /// The claim that the selected items reach an intake. Steps compare claims by their text, so two steps share a claim
-    /// if they have the same telemetry, the same selector and the same class of points.
+    /// if they have the same telemetry, the same selection and the same class of points.
     fn reach_claim(&self) -> String {
         format!("{} reach an intake", self.describe())
     }
@@ -504,11 +574,13 @@ impl Target {
     }
 
     /// A file name that is safe on every host. Two steps share it if they have the same telemetry, expected sender,
-    /// class of points and selector, or selectors that differ only in replaced characters or after the first 60. The API
-    /// key of a step does not change the name, because the name must not show it.
+    /// class of points and selection. The label of a metric selector ends with a hash, so two metric selectors that
+    /// differ share it only if their hashes collide. Two services share it if they differ only in replaced characters or
+    /// after the first 60. The API key of a step does not change the name, because the name must not show it.
     fn file_name(&self, expected: &str) -> String {
         let selector: String = self
-            .selector
+            .selection
+            .label()
             .chars()
             .take(60)
             .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
@@ -544,41 +616,69 @@ impl Target {
             })
         }
 
-        let selector = self.selector.as_str();
-        Ok(match self.telemetry {
-            Telemetry::Metrics => {
+        let service = match &self.selection {
+            Selection::Service(service) => service.as_str(),
+            Selection::Metrics(_) => "",
+        };
+        Ok(match (&self.selection, self.telemetry) {
+            (Selection::Metrics(selector), _) => {
                 let requests: Vec<IntakeRequest<Vec<Metric>>> = decode(body)?;
                 let mut counted = Vec::with_capacity(requests.len());
                 for request in &requests {
-                    let points = match self.points {
-                        Some(points) => points.count_in(request.items(), selector).map_err(Unreadable::Point)?,
-                        None => {
-                            if let Some(non_finite) = first_non_finite(request.items()) {
-                                return Err(Unreadable::Point(non_finite.to_string()));
-                            }
-                            request
-                                .items()
-                                .iter()
-                                .filter(|metric| metric.context().name().starts_with(selector))
-                                .map(|metric| metric.values().len() as u64)
-                                .sum::<u64>()
+                    if self.points.is_none() {
+                        if let Some(non_finite) = first_non_finite(request.items()) {
+                            return Err(Unreadable::Point(non_finite.to_string()));
                         }
+                    }
+                    let sender = request.header(USER_AGENT).and_then(Sender::of);
+                    let metrics: Vec<&Metric> = if selector.selects_request(sender) {
+                        request
+                            .items()
+                            .iter()
+                            .filter(|metric| selector.selects(metric))
+                            .collect()
+                    } else {
+                        Vec::new()
                     };
-                    counted.push((request.path(), request.headers(), points));
+                    let items = match self.points {
+                        Some(points) => points.count_in(metrics.iter().copied()).map_err(Unreadable::Point)?,
+                        None => metrics.iter().map(|metric| metric.values().len() as u64).sum(),
+                    };
+                    // A name counts only if its series has a counted item, so that a failure lists no series that it
+                    // did not count.
+                    let mut names = Vec::new();
+                    for metric in &metrics {
+                        let counted = match self.points {
+                            Some(points) => points.count_in(std::iter::once(*metric)).map_err(Unreadable::Point)? > 0,
+                            None => !metric.values().is_empty(),
+                        };
+                        if counted {
+                            names.push(metric.context().name().to_string());
+                        }
+                    }
+                    names.sort();
+                    names.dedup();
+                    counted.push(Counted {
+                        seq: request.seq(),
+                        path: request.path(),
+                        headers: request.headers(),
+                        items,
+                        names,
+                    });
                 }
                 Tally::of(bounds, counted)
             }
-            Telemetry::Spans => {
+            (Selection::Service(_), Telemetry::Spans | Telemetry::Metrics) => {
                 let requests: Vec<IntakeRequest<Vec<Span>>> = decode(body)?;
                 Tally::of(
                     bounds,
                     requests.iter().map(|request| {
-                        let spans = request.items().iter().filter(|span| span.service() == selector).count();
-                        (request.path(), request.headers(), spans as u64)
+                        let spans = request.items().iter().filter(|span| span.service() == service).count();
+                        Counted::of(request.seq(), request.path(), request.headers(), spans as u64)
                     }),
                 )
             }
-            Telemetry::TraceStats => {
+            (Selection::Service(_), Telemetry::TraceStats) => {
                 let requests: Vec<IntakeRequest<ClientStatisticsAggregator>> = decode(body)?;
                 Tally::of(
                     bounds,
@@ -588,13 +688,13 @@ impl Target {
                             .groups()
                             .values()
                             .flat_map(|group| group.buckets())
-                            .filter(|(_, statistics)| statistics.service() == selector)
+                            .filter(|(_, statistics)| statistics.service() == service)
                             .count();
-                        (request.path(), request.headers(), groups as u64)
+                        Counted::of(request.seq(), request.path(), request.headers(), groups as u64)
                     }),
                 )
             }
-            Telemetry::Logs => {
+            (Selection::Service(_), Telemetry::Logs) => {
                 let requests: Vec<LogsRequest> = decode(body)?;
                 Tally::of(
                     bounds,
@@ -602,9 +702,9 @@ impl Target {
                         let logs = request
                             .logs()
                             .iter()
-                            .filter(|log| log.service().and_then(|value| value.as_str()) == Some(selector))
+                            .filter(|log| log.service().and_then(|value| value.as_str()) == Some(service))
                             .count();
-                        (request.path(), request.headers(), logs as u64)
+                        Counted::of(request.seq(), request.path(), request.headers(), logs as u64)
                     }),
                 )
             }
@@ -612,15 +712,42 @@ impl Target {
     }
 }
 
+/// What the step read of one request: its sequence number, path and headers, and the items that it selected in it.
+struct Counted<'a> {
+    seq: u64,
+    path: &'a str,
+    headers: &'a BTreeMap<String, String>,
+    items: u64,
+    /// The names of the selected metrics, sorted, or empty for other telemetry.
+    names: Vec<String>,
+}
+
+impl<'a> Counted<'a> {
+    /// A request of telemetry other than metrics, whose items have no names.
+    fn of(seq: u64, path: &'a str, headers: &'a BTreeMap<String, String>, items: u64) -> Self {
+        Self {
+            seq,
+            path,
+            headers,
+            items,
+            names: Vec::new(),
+        }
+    }
+}
+
 /// A request that carried selected items.
 #[derive(Debug)]
 struct Selected {
+    /// The sequence number that the intake gave the request.
+    seq: u64,
     path: String,
     /// Which bound of the step the key of the request falls under.
     key: KeyMatch,
     /// The headers of the request, with the value of each secret header replaced.
     headers: BTreeMap<String, String>,
     items: u64,
+    /// The names of the selected metrics that the request carried, sorted. Empty for other telemetry.
+    names: Vec<String>,
 }
 
 impl Selected {
@@ -667,30 +794,44 @@ impl Selected {
 struct Tally(Vec<Selected>);
 
 impl Tally {
-    /// Keeps the requests that carried items, from each request's path, headers, and number of selected items. It finds
-    /// the bound of `bounds` that the API key of each request falls under, and then replaces the value of each secret
-    /// header, so nothing that the step reports can show it.
-    fn of<'a>(
-        bounds: &[KeyBound], requests: impl IntoIterator<Item = (&'a str, &'a BTreeMap<String, String>, u64)>,
-    ) -> Self {
+    /// Keeps the requests that carried items. It finds the bound of `bounds` that the API key of each request falls
+    /// under, and then replaces the value of each secret header, so nothing that the step reports can show it.
+    fn of<'a>(bounds: &[KeyBound], requests: impl IntoIterator<Item = Counted<'a>>) -> Self {
         Self(
             requests
                 .into_iter()
-                .filter(|(_, _, items)| *items > 0)
-                .map(|(path, headers, items)| Selected {
-                    path: path.to_string(),
-                    key: KeyMatch::of(bounds, headers),
-                    headers: headers
+                .filter(|request| request.items > 0)
+                .map(|request| Selected {
+                    seq: request.seq,
+                    path: request.path.to_string(),
+                    key: KeyMatch::of(bounds, request.headers),
+                    headers: request
+                        .headers
                         .iter()
                         .map(|(name, value)| {
                             let secret = SECRET_HEADERS.iter().any(|secret| name.eq_ignore_ascii_case(secret));
                             (name.clone(), if secret { REDACTED } else { value.as_str() }.to_string())
                         })
                         .collect(),
-                    items,
+                    items: request.items,
+                    names: request.names,
                 })
                 .collect(),
         )
+    }
+
+    /// Each name of a selected metric, with the sequence number of the first request that carried it.
+    fn first_seen_names(&self) -> BTreeMap<&str, u64> {
+        let mut names: BTreeMap<&str, u64> = BTreeMap::new();
+        for request in &self.0 {
+            for name in &request.names {
+                names
+                    .entry(name.as_str())
+                    .and_modify(|seq| *seq = (*seq).min(request.seq))
+                    .or_insert(request.seq);
+            }
+        }
+        names
     }
 
     /// The items that requests of `sender` carried.
@@ -853,14 +994,24 @@ impl IntakeFrom {
             return Err(format!("'path' must start with '/', and '{}' does not", path));
         }
         let bounds = Self::bounds(api_keys, telemetry, count)?;
-        let expect = match (sender, count) {
+        let target = Target::new(telemetry, select, points)?;
+        let selected_sender = target.selection.sender();
+        if sender.is_some() && selected_sender.is_some() {
+            return Err(
+                "'sender' is not an option when 'select' names a sender: the selector already names it".to_string(),
+            );
+        }
+        let expect = match (sender.or(selected_sender), count) {
+            (Some(_), Some(0)) if selected_sender.is_some() => Expect::Nothing,
             (None, Some(0)) => Expect::Nothing,
             (Some(_), Some(0)) => {
                 return Err(
                     "'sender' is not an option with 'count: 0': no sender may deliver a selected item".to_string(),
                 )
             }
-            (None, _) => return Err("'sender' is required, except with 'count: 0'".to_string()),
+            (None, _) => {
+                return Err("'sender' is required, except with 'count: 0' or with a sender in 'select'".to_string())
+            }
             (Some(sender), _) => Expect::From { sender },
         };
         if expect == Expect::Nothing && path.is_some() {
@@ -878,7 +1029,7 @@ impl IntakeFrom {
         };
         Ok(Self {
             on,
-            target: Target::new(telemetry, select, points)?,
+            target,
             expect,
             path,
             bounds,
@@ -1103,11 +1254,42 @@ impl IntakeFrom {
         if self.is_keyed() {
             let _ = write!(message, "\nItems by API key: {}.", tally.key_counts());
         }
+        // A failed absence lists the names that it selected. Another failure lists the requests only.
+        let names = if self.expect == Expect::Nothing {
+            tally.first_seen_names()
+        } else {
+            BTreeMap::new()
+        };
+        if !names.is_empty() {
+            let _ = write!(
+                message,
+                "\n{} selected metric name(s), each with the sequence number of the first request that carried it:",
+                names.len()
+            );
+            for (name, seq) in names.iter().take(MAX_LISTED_NAMES) {
+                let _ = write!(message, "\n  {} (request {})", name, seq);
+            }
+            if names.len() > MAX_LISTED_NAMES {
+                let _ = write!(
+                    message,
+                    "\n  and {} more, in the kept file",
+                    names.len() - MAX_LISTED_NAMES
+                );
+            }
+        }
         let lines: Vec<String> = tally.0.iter().map(Selected::line).collect();
         if !lines.is_empty() {
             let file = self.target.file_name(self.expect.sender_name());
-            cx.keep(&self.on, &file, lines.join("\n").as_bytes(), Keep::Always)
-                .await;
+            let mut kept = lines.join("\n");
+            if !names.is_empty() {
+                kept.push_str(
+                    "\n\nSelected metric names, each with the sequence number of the first request that carried it:",
+                );
+                for (name, seq) in &names {
+                    let _ = write!(kept, "\n  {} (request {})", name, seq);
+                }
+            }
+            cx.keep(&self.on, &file, kept.as_bytes(), Keep::Always).await;
             let _ = write!(
                 message,
                 "\n{} request(s) carried selected items, {} quoted, all kept as {} of '{}':",
@@ -1124,6 +1306,16 @@ impl IntakeFrom {
             status: StepStatus::Failed,
             message,
         }
+    }
+
+    /// The claim that items of the telemetry of the step reach its intake from `sender`.
+    fn sender_claim(&self, sender: Sender) -> String {
+        format!(
+            "{} from {} reach '{}'",
+            self.target.telemetry.name(),
+            sender.name(),
+            self.on
+        )
     }
 
     /// Whether the step names the API keys that may deliver.
@@ -1241,17 +1433,29 @@ impl Step for IntakeFrom {
     }
 
     /// That the selected items reach an intake, if the step saw them arrive from a sender.
+    /// Also that the telemetry of the sender reaches this intake.
     fn establishes(&self) -> Vec<String> {
         match self.expect {
-            Expect::From { .. } => self.target.reach_claims(),
+            Expect::From { sender } => {
+                let mut claims = self.target.reach_claims();
+                claims.push(self.sender_claim(sender));
+                claims
+            }
             Expect::Nothing => Vec::new(),
         }
     }
 
-    /// That the selected items reach an intake, if the step expects them at none. Without it, the absence holds when the
-    /// items went nowhere.
+    /// If the step expects the selected items at no intake: that they reach an intake. Without it, the absence holds
+    /// when the items went nowhere. If the selector names a sender: that the telemetry of that sender reaches this
+    /// intake. Without it, the absence holds when the sender sent nothing to this intake.
     fn presumes(&self) -> Option<String> {
-        (self.expect == Expect::Nothing).then(|| self.target.reach_claim())
+        if self.expect != Expect::Nothing {
+            return None;
+        }
+        Some(match self.target.selection.sender() {
+            Some(sender) => self.sender_claim(sender),
+            None => self.target.reach_claim(),
+        })
     }
 
     async fn run(&self, cx: &StepContext<'_>) -> StepReport {
@@ -2716,7 +2920,37 @@ mod tests {
             ),
             (
                 format!("on: i, telemetry: metrics, {}", select),
-                "metrics are selected by 'name_prefix', not 'service'",
+                "metrics are selected by a metric selector, such as 'name_prefix', not by 'service'",
+            ),
+            (
+                "on: i, telemetry: metrics, select: {sender: adp}, sender: adp, timeout: 1m".to_string(),
+                "'sender' is not an option when 'select' names a sender",
+            ),
+            (
+                "on: i, telemetry: metrics, select: {sender: adp}, sender: adp, count: 0, settle: 1s, timeout: 1m"
+                    .to_string(),
+                "'sender' is not an option when 'select' names a sender",
+            ),
+            (
+                "on: i, telemetry: metrics, select: {name_regex: '('}, sender: adp, timeout: 1m".to_string(),
+                "in 'select': 'name_regex' does not compile",
+            ),
+            (
+                "on: i, telemetry: metrics, select: {not: {sender: agent}}, sender: adp, timeout: 1m".to_string(),
+                "in 'select': in 'not': 'sender' is an option of the outer selector only",
+            ),
+            (
+                "on: i, telemetry: metrics, select: {sender: adp}, path: /a, count: 0, settle: 1s, timeout: 1m"
+                    .to_string(),
+                "'path' is not an option with 'count: 0'",
+            ),
+            (
+                "on: i, telemetry: logs, select: fx, sender: adp, timeout: 1m".to_string(),
+                "'select' is a map, not \"fx\"",
+            ),
+            (
+                "on: i, telemetry: logs, select: {}, sender: adp, timeout: 1m".to_string(),
+                "logs are selected by 'service'",
             ),
             (
                 "on: i, telemetry: spans, select: {name_prefix: fx}, sender: adp, timeout: 1m".to_string(),
@@ -2728,7 +2962,7 @@ mod tests {
             ),
             (
                 "on: i, telemetry: logs, select: {service: fx, name_prefix: fx}, sender: adp, timeout: 1m".to_string(),
-                "expected map with a single key",
+                "logs are selected by 'service', not 'name_prefix'",
             ),
             (
                 "on: i, telemetry: logs, select: {service: fx}, sender: adp".to_string(),
@@ -3237,5 +3471,247 @@ procedure:
         ] {
             assert!(plan_case(&presumption_case(&procedure)).is_err(), "{}", procedure);
         }
+    }
+
+    /// A recorded metrics request from `user_agent`, with the sequence number `seq` and a series of one point for each
+    /// of `names`.
+    fn named_request(seq: u64, user_agent: Option<&str>, names: &[&str]) -> Value {
+        let mut request = request(Telemetry::Metrics, user_agent, 0, 0);
+        request["seq"] = json!(seq);
+        request["items"] = json!(names
+            .iter()
+            .map(|name| json!({"context": {"name": name, "tags": ["env:test"]}, "values": [[0, {"mtype": "Count", "value": 1.0}]]}))
+            .collect::<Vec<_>>());
+        request
+    }
+
+    /// The step that expects no metric of ADP outside the approved prefix.
+    fn strict_step() -> IntakeFrom {
+        step(
+            "{on: intake, telemetry: metrics, select: {sender: adp, not: {name_prefix: ['datadog.agent.']}}, count: 0, \
+             settle: 2s, timeout: 10s}",
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_selector_with_a_sender_ignores_the_items_of_other_senders() {
+        let presence = step("{on: intake, telemetry: metrics, select: {sender: adp}, settle: 2s, timeout: 10s}");
+        let answer = records(vec![
+            named_request(1, Some(ADP), &["datadog.agent.data_plane.running"]),
+            named_request(2, Some(AGENT), &["datadog.agent.running", "system.load.1"]),
+            named_request(3, Some(TRACE_AGENT), &["datadog.trace_agent.heartbeat"]),
+        ]);
+        let outcome = watch(&presence, vec![answer]).await;
+        assert_status(&outcome, StepStatus::Passed);
+        assert_mentions(&outcome, &["1 selected item(s) reached 'intake' from adp"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_selector_with_a_sender_selects_the_items_of_a_request_with_no_known_sender() {
+        let presence = step("{on: intake, telemetry: metrics, select: {sender: adp}, settle: 2s, timeout: 10s}");
+        let answer = records(vec![
+            named_request(1, Some(ADP), &["datadog.agent.data_plane.running"]),
+            named_request(2, Some("Go-http-client/1.1"), &["app.count"]),
+        ]);
+        let outcome = watch(&presence, vec![answer]).await;
+        assert_status(&outcome, StepStatus::Failed);
+        assert_mentions(
+            &outcome,
+            &[
+                "from a sender other than adp",
+                "Items by sender: adp 1, unattributable 1.",
+            ],
+        );
+        // The strict absence cannot rule the request out either.
+        let answer = records(vec![named_request(2, None, &["app.count"])]);
+        assert_status(&watch(&strict_step(), vec![answer]).await, StepStatus::Failed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sender_scoped_absence_passes_when_the_sender_sends_only_names_that_it_does_not_select() {
+        let answer = records(vec![
+            named_request(
+                1,
+                Some(ADP),
+                &["datadog.agent.data_plane.running", "datadog.agent.otlp.metrics"],
+            ),
+            // Another sender may send any name.
+            named_request(2, Some(AGENT), &["datadog.agent_data_plane.running", "app.count"]),
+        ]);
+        let outcome = watch(&strict_step(), vec![answer]).await;
+        assert_status(&outcome, StepStatus::Passed);
+        assert_eq!(outcome.elapsed, Duration::from_secs(2));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_absence_lists_each_selected_name_once_with_its_first_request() {
+        let quiet = records(vec![named_request(1, Some(ADP), &["datadog.agent.data_plane.running"])]);
+        let leaked = records(vec![
+            named_request(1, Some(ADP), &["datadog.agent.data_plane.running"]),
+            named_request(
+                4,
+                Some(ADP),
+                &["datadog.agent_data_plane.running", "datadog.agent.data_plane.running"],
+            ),
+            named_request(7, Some(ADP), &["datadog.agent_data_plane.running", "app.count"]),
+        ]);
+        let outcome = watch(&strict_step(), vec![quiet, leaked]).await;
+        assert_status(&outcome, StepStatus::Failed);
+        assert_mentions(
+            &outcome,
+            &[
+                "3 selected item(s) reached 'intake', and the step expects none.",
+                "after the result first held",
+                "Selection: metric data points from adp or from a request with no known sender and except those with \
+                 a name that starts with 'datadog.agent.'.",
+                "2 selected metric name(s), each with the sequence number of the first request that carried it:\n  \
+                 app.count (request 7)\n  datadog.agent_data_plane.running (request 4)\n",
+                "2 request(s) carried selected items",
+            ],
+        );
+        assert!(!outcome.report.message.contains("datadog.agent.data_plane.running ("));
+        let (file, kept) = &outcome.kept[0];
+        assert!(file.starts_with("intake_from-metrics-none-adp-not-"), "{}", file);
+        assert!(
+            kept.contains("  datadog.agent_data_plane.running (request 4)"),
+            "{}",
+            kept
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_absence_of_a_class_lists_only_the_names_with_points_of_the_class() {
+        let absent = step(
+            "{on: intake, telemetry: metrics, select: {name_prefix: 'fx.'}, points: non_finite, count: 0, \
+             settle: 2s, timeout: 10s}",
+        );
+        let answer = records(vec![series_request(
+            ADP,
+            vec![gauge_series("fx.a", &[f64::NAN]), gauge_series("fx.b", &[1.0])],
+        )]);
+        let outcome = watch(&absent, vec![answer]).await;
+        assert_status(&outcome, StepStatus::Failed);
+        assert_mentions(&outcome, &["1 selected metric name(s)", "  fx.a (request "]);
+        assert!(!outcome.report.message.contains("fx.b ("), "{}", outcome.report.message);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_absence_lists_a_limited_number_of_names_and_keeps_them_all() {
+        let names: Vec<String> = (0..MAX_LISTED_NAMES + 3)
+            .map(|index| format!("app.m{:03}", index))
+            .collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let outcome = watch(&strict_step(), vec![records(vec![named_request(9, Some(ADP), &names)])]).await;
+        assert_status(&outcome, StepStatus::Failed);
+        assert_mentions(&outcome, &["and 3 more, in the kept file"]);
+        assert_eq!(outcome.report.message.matches(" (request 9)").count(), MAX_LISTED_NAMES);
+        assert_eq!(outcome.kept[0].1.matches(" (request 9)").count(), MAX_LISTED_NAMES + 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_selector_counts_the_points_of_the_series_that_match_every_field() {
+        let counted = step(
+            r"{on: intake, telemetry: metrics, select: {sender: adp, name_regex: '^app\.(count|rate)$', tags: ['env:test']}, count: 3, settle: 2s, timeout: 10s}",
+        );
+        let mut tagged = named_request(1, Some(ADP), &["app.count", "app.rate", "app.count_extra"]);
+        let mut untagged = named_request(2, Some(ADP), &["app.count"]);
+        untagged["items"][0]["context"]["tags"] = json!(["env:prod"]);
+        let mut again = named_request(3, Some(ADP), &["app.rate"]);
+        again["items"][0]["context"]["tags"] = json!(["env:test", "host:x"]);
+        tagged["path"] = json!(V2_SERIES);
+        let outcome = watch(&counted, vec![records(vec![tagged, untagged, again])]).await;
+        assert_status(&outcome, StepStatus::Passed);
+        assert_mentions(&outcome, &["3 selected item(s) reached 'intake' from adp"]);
+    }
+
+    /// A step at `on` that selects the metrics of `select` and expects none of them.
+    fn selected_absence(on: &str, select: &str) -> String {
+        format!(
+            "{{step: intake_from, on: {}, telemetry: metrics, select: {}, count: 0, settle: 1ms, timeout: 1ms}}",
+            on, select
+        )
+    }
+
+    const STRICT: &str = "{sender: adp, not: {name_prefix: ['datadog.agent.']}}";
+
+    #[test]
+    fn a_sender_scoped_absence_plans_after_any_delivery_of_metrics_from_the_sender_at_the_same_intake() {
+        let deliveries = [
+            delivery("here", Telemetry::Metrics),
+            "{step: intake_from, on: here, telemetry: metrics, select: {sender: adp}, settle: 1ms, timeout: 1ms}"
+                .to_string(),
+            class_delivery("here", "finite"),
+        ];
+        for delivered in deliveries {
+            let procedure = format!("  - {}\n  - {}\n", delivered, selected_absence("here", STRICT));
+            if let Err(errors) = plan_case(&presumption_case(&procedure)) {
+                panic!("{}: {}", delivered, errors.join("\n"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_sender_scoped_absence_does_not_plan_without_a_delivery_from_the_sender_at_the_same_intake() {
+        let absent = selected_absence("here", STRICT);
+        let claim = "the step presumes that metrics from adp reach 'here', and no step in an earlier procedure entry \
+                     shows it";
+        let procedures = [
+            // At another intake.
+            format!("  - {}\n  - {}\n", delivery("there", Telemetry::Metrics), absent),
+            // From another sender.
+            format!(
+                "  - {}\n  - {}\n",
+                delivery("here", Telemetry::Metrics).replace("sender: adp", "sender: agent"),
+                absent
+            ),
+            // Of other telemetry.
+            format!("  - {}\n  - {}\n", delivery("here", Telemetry::Spans), absent),
+            // In the same entry.
+            format!(
+                "  - parallel:\n      - {}\n      - {}\n",
+                delivery("here", Telemetry::Metrics),
+                absent
+            ),
+            // An absence with the same selector shows no delivery.
+            format!("  - {}\n  - {}\n", selected_absence("here", STRICT), absent),
+        ];
+        for procedure in procedures {
+            let errors = plan_case(&presumption_case(&procedure)).unwrap_err();
+            assert!(
+                errors.iter().any(|error| error.contains(claim)),
+                "'{}' is not in:\n{}\nfor:\n{}",
+                claim,
+                errors.join("\n"),
+                procedure
+            );
+        }
+    }
+
+    #[test]
+    fn an_absence_without_a_sender_keeps_the_rule_of_the_same_select() {
+        let select = "{name_prefix: datadog., not: {name: [datadog.dogstatsd.client.metrics]}}";
+        let same = format!(
+            "{{step: intake_from, on: here, telemetry: metrics, select: {}, sender: adp, settle: 1ms, timeout: 1ms}}",
+            select
+        );
+        let procedure = format!("  - {}\n  - {}\n", same, selected_absence("there", select));
+        if let Err(errors) = plan_case(&presumption_case(&procedure)) {
+            panic!("{}", errors.join("\n"));
+        }
+        // A delivery from the sender at the same intake does not show the items of another select.
+        let procedure = format!(
+            "  - {}\n  - {}\n",
+            delivery("there", Telemetry::Metrics),
+            selected_absence("there", select)
+        );
+        let errors = plan_case(&presumption_case(&procedure)).unwrap_err();
+        assert!(
+            errors.iter().any(|error| error.contains(
+                "the step presumes that metric data points with a name that starts with 'datadog.' and except those \
+                 named 'datadog.dogstatsd.client.metrics' reach an intake"
+            )),
+            "{}",
+            errors.join("\n")
+        );
     }
 }

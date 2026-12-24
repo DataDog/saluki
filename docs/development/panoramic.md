@@ -603,7 +603,8 @@ case from `test/integration/cases` that uses the same steps.
   `settle` cover the time that a wrong delivery needs to arrive. The plan rejects the step unless an earlier entry of
   the procedure has a step that expects the same items from a sender, at any intake. Both steps need the same
   `telemetry` and `select`, so an absence cannot pass because the payload went nowhere, or because of a typo in
-  `select`. A step in the same `parallel` entry does not count.
+  `select`. A step in the same `parallel` entry does not count. An absence with a `sender` in its selector has another
+  rule. See [Selecting metrics](#selecting-metrics).
 - List only the OSes in `subject_os` where the case passes. On macOS and Windows, write a destination for each file
   that the participant type doesn't name. See [Files](#files).
 
@@ -632,6 +633,73 @@ it runs, so a tag can hold a value that exists only then, such as a container ID
 it plans the case. A reference in another field of the step is an error. The report shows the tags with the values in.
 
 :::
+
+### Selecting metrics
+
+The `select` of an `intake_from` step on `metrics` is a selector. Each field that it holds must hold for a series, so a
+selector with no field selects every series:
+
+| Field | Selects |
+|---|---|
+| `name` | The series with this exact name, or with one of the names of a list. |
+| `name_prefix` | The series whose name starts with the prefix, or with one of the prefixes of a list. |
+| `name_regex` | The series whose name matches the regular expression anywhere. Write `^` and `$` to anchor it. |
+| `tags` | The series that hold each of these tags. Other tags are allowed, as with `tags_match: subset`. |
+| `sender` | The series of the requests from this sender, and of the requests that have no known `User-Agent`. |
+| `not` | The series that the selector in it does not select. With a list of selectors, the series that none of them selects. |
+
+A request with no known `User-Agent` cannot be ruled out, so a selector with `sender` selects its series too. Only the
+outer selector takes `sender`. A step whose selector names a sender takes no top-level `sender`.
+
+Write an exception for one name with `name`, not `name_prefix`. As a prefix, `datadog.dogstatsd.client.metrics` also
+exempts `datadog.dogstatsd.client.metrics_extra`. The fields of one selector must all hold, so an exception for names
+and an exception for prefixes are two selectors in the list of `not`.
+
+An absence with `sender` in its selector checks that this sender sent none of the selected series. Other senders can
+send them. The plan rejects it unless an earlier entry of the procedure has a step that expects metrics from that
+sender at the same intake, with any `select`. That step shows that the sender delivered to the intake, so the absence
+is not empty by accident. When an absence fails, its message lists each selected name once, with the sequence number
+of the first request that carried it:
+
+```yaml
+# Presence: ADP sent at least one metric to this intake.
+- {step: intake_from, on: intake, telemetry: metrics, select: {sender: adp}, timeout: 2m}
+# In a later entry of the procedure. Absence: ADP sent no name outside the approved prefixes.
+- step: intake_from
+  on: intake
+  telemetry: metrics
+  select: {sender: adp, not: {name_prefix: ["datadog.agent."]}}
+  count: 0
+  settle: 20s
+  timeout: 1m
+# Absence: ADP sent no name under `datadog.` outside the approved prefixes, except a name that the fixture sends.
+- step: intake_from
+  on: intake
+  telemetry: metrics
+  select:
+    sender: adp
+    name_prefix: "datadog."
+    not:
+      - {name_prefix: ["datadog.agent."]}
+      - {name: ["datadog.dogstatsd.client.metrics"]}
+  count: 0
+  settle: 20s
+  timeout: 1m
+# Count: exactly 3 points of the series that match a pattern and hold a tag.
+- step: intake_from
+  on: intake
+  telemetry: metrics
+  select: {sender: adp, name_regex: '^app\.(count|rate)$', tags: ["env:test"]}
+  count: 3
+  timeout: 2m
+```
+
+An absence watches the selected series only. Other series, such as the liveness gauge of ADP, do not restart
+`settle`.
+
+The name prefixes under which ADP may send its own telemetry are in
+`bin/correctness/panoramic/src/steps/intake/approved.rs`. ADP publishes its own telemetry under `datadog.agent.`. Each
+other entry needs a comment that gives the reason that ADP does not send the name under `datadog.agent.`.
 
 ### Checking metrics with a value that is not a number
 
