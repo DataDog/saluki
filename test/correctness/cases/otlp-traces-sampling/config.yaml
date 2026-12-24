@@ -55,7 +55,7 @@ procedure:
         telemetry: spans
         select: {service: probe-sampling}
         sender: adp
-        count: 23
+        count: 24
         timeout: 1m
       - step: intake_from
         on: intake-adp
@@ -68,16 +68,16 @@ procedure:
     telemetry: traces
     comparison: intake-adp
     baseline: intake-agent
-    # The fixture holds 27 traces and 38 spans. The Agent drops 8 traces and 13 spans: the traces of 002.drop (2),
+    # The fixture holds 28 traces and 39 spans. The Agent drops 8 traces and 13 spans: the traces of 002.drop (2),
     # 035.drop, 013.not_rescued, 021.exception, 037.string, 040.client, and the drop-range trace of 045.mixed, and
-    # the roots of 035.sss, 037.int and 038.metric. Both sides drop the same ones and hold the other 19 traces and
-    # 25 spans. The limits are the counts of each side, so a sampler that keeps every trace fails, even when the
+    # the roots of 035.sss, 037.int and 038.metric. Both sides drop the same ones and hold the other 20 traces and
+    # 26 spans. The limits are the counts of each side, so a sampler that keeps every trace fails, even when the
     # other side does the same.
     traces:
-      min_traces: 19
-      max_traces: 19
-      min_spans: 25
-      max_spans: 25
+      min_traces: 20
+      max_traces: 20
+      min_spans: 26
+      max_spans: 26
       spans:
         # The receiver keeps the traces in its keep range, with its decision maker and rate.
         - service: probe-sampling
@@ -86,10 +86,34 @@ procedure:
           dropped_trace: false
           meta: {_dd.p.dm: "-9"}
           chunk_tags: {_dd.otlp_sr: "0.50"}
-        # The last priority of a trace wins, and a user keep beats the drop of the receiver.
-        - {service: probe-sampling, name: otlpprobe.tsamp.004.last, priority: 2, dropped_trace: false}
-        - {service: probe-sampling, name: otlpprobe.tsamp.004.last_child, priority: 2, dropped_trace: false}
-        - {service: probe-sampling, name: otlpprobe.tsamp.005.user, priority: 1, dropped_trace: false}
+        # The last priority of a trace wins, and a user keep beats the drop of the receiver. The receiver gives a
+        # user keep the manual decision maker, on the first span and on the chunk.
+        - service: probe-sampling
+          name: otlpprobe.tsamp.004.last
+          priority: 2
+          dropped_trace: false
+          meta: {_dd.p.dm: "-4"}
+          chunk_tags: {_dd.p.dm: "-4"}
+        - service: probe-sampling
+          name: otlpprobe.tsamp.004.last_child
+          priority: 2
+          dropped_trace: false
+          meta: {_dd.p.dm: {absent: true}}
+          chunk_tags: {_dd.p.dm: "-4"}
+        - service: probe-sampling
+          name: otlpprobe.tsamp.005.user
+          priority: 1
+          dropped_trace: false
+          meta: {_dd.p.dm: "-4"}
+          chunk_tags: {_dd.p.dm: "-4"}
+        # A user keep takes the decision maker that a tracer set upstream, and the real decision of the tracestate
+        # beats the startup fallback `-0` of the span tag.
+        - service: probe-sampling
+          name: otlpprobe.tsamp.003.upstream
+          priority: 2
+          dropped_trace: false
+          meta: {_dd.p.dm: "-5"}
+          chunk_tags: {_dd.p.dm: "-5"}
         # Both sides keep a trace with the priority -128 as a trace without a priority, and leave the priority on it.
         - {service: probe-sampling, name: otlpprobe.tsamp.006.none, priority: -128, dropped_trace: false}
         # The error sampler keeps an error trace that another sampler dropped, and leaves its priority 0.
@@ -97,7 +121,12 @@ procedure:
         - {service: probe-sampling, name: otlpprobe.tsamp.011.rescue_child_root, priority: 0, dropped_trace: false}
         - {service: probe-sampling, name: otlpprobe.tsamp.011.rescue_child, priority: 0, dropped_trace: false}
         - {service: probe-sampling, name: otlpprobe.tsamp.012.user_zero, priority: 0, dropped_trace: false}
-        - {service: probe-sampling, name: otlpprobe.tsamp.013.rescued, priority: 0, dropped_trace: false}
+        # The root keeps the rate at which the client sampled the trace.
+        - service: probe-sampling
+          name: otlpprobe.tsamp.013.rescued
+          priority: 0
+          dropped_trace: false
+          metrics: {_dd1.sr.rcusr: 0.1}
         - {service: probe-sampling, name: otlpprobe.tsamp.028.prob_sr, priority: 1, dropped_trace: false}
         - {service: probe-sampling, name: otlpprobe.tsamp.028.prob_sr_rescue, priority: 0, dropped_trace: false}
         # Single span sampling keeps the span that asks for it, with the priority 2.
@@ -110,12 +139,32 @@ procedure:
         - {service: probe-sampling, name: otlpprobe.tsamp.039.kept_root, priority: 1, dropped_trace: false}
         - {service: probe-sampling, name: otlpprobe.tsamp.039.kept_event, priority: 1, dropped_trace: false}
         # The kept traces of the probes of the decision maker, of the stats of one name, and of a trace with two
-        # roots.
-        - {service: probe-sampling, name: otlpprobe.tsamp.003.child_first, priority: 1, dropped_trace: false}
-        - {service: probe-sampling, name: otlpprobe.tsamp.003.child_first_child, priority: 1, dropped_trace: false}
+        # roots. The receiver writes its decision maker to the first span of a trace, not to its root. The last root
+        # is the root of a trace with two roots, and it keeps the rate at which the client sampled the trace.
+        - service: probe-sampling
+          name: otlpprobe.tsamp.003.child_first
+          priority: 1
+          dropped_trace: false
+          meta: {_dd.p.dm: {absent: true}}
+        - service: probe-sampling
+          name: otlpprobe.tsamp.003.child_first_child
+          priority: 1
+          dropped_trace: false
+          meta: {_dd.p.dm: "-9"}
+          chunk_tags: {_dd.p.dm: "-9"}
         - {service: probe-sampling, name: otlpprobe.tsamp.045.mixed, priority: 1, dropped_trace: false}
-        - {service: probe-sampling, name: otlpprobe.tsamp.tstat009.first, priority: 1, dropped_trace: false}
-        - {service: probe-sampling, name: otlpprobe.tsamp.tstat009.second, priority: 1, dropped_trace: false}
+        - service: probe-sampling
+          name: otlpprobe.tsamp.tstat009.first
+          priority: 1
+          dropped_trace: false
+          meta: {_dd.p.dm: "-9"}
+          chunk_tags: {_dd.p.dm: "-9"}
+        - service: probe-sampling
+          name: otlpprobe.tsamp.tstat009.second
+          priority: 1
+          dropped_trace: false
+          meta: {_dd.p.dm: {absent: true}}
+          metrics: {_dd1.sr.rcusr: 0.5}
       absent:
         - {service: probe-sampling, name: otlpprobe.tsamp.002.drop}
         - {service: probe-sampling, name: otlpprobe.tsamp.035.drop}
@@ -134,41 +183,11 @@ procedure:
       # the traces in a random order, and a trace of single span sampling keeps a child without its root, so a run
       # can leave a side with no tagged span.
       require_ssi: false
-      # The Agent computes stats before it samples, so it holds 25 groups. ADP computes them from the traces that
-      # it keeps, so it holds 16.
-      min_stats_groups: 16
+      # The Agent computes stats before it samples, so it holds 26 groups. ADP computes them from the traces that
+      # it keeps, so it holds 17.
+      min_stats_groups: 17
       # The baseline is the Agent, and the comparison is ADP.
       known_differences:
-        - gap: gap/otlp-sampling-span-tags
-          issue: 3419
-          paths: [span.metrics._dd1.sr.rcusr]
-          kinds: [missing]
-          when: {name: [otlpprobe.tsamp.013.rescued, otlpprobe.tsamp.tstat009.second]}
-          reason: The Agent writes the client sample rate of the root span. ADP does not.
-        - gap: gap/otlp-sampling-span-tags
-          issue: 3419
-          paths: [span.meta._dd.p.dm]
-          kinds: [missing]
-          when: {name: [otlpprobe.tsamp.003.child_first_child, otlpprobe.tsamp.tstat009.first]}
-          reason: The Agent writes the decision maker on the first span of the trace. ADP writes it on the root.
-        - gap: gap/otlp-sampling-span-tags
-          issue: 3419
-          paths: [span.meta._dd.p.dm]
-          kinds: [extra]
-          when: {name: [otlpprobe.tsamp.003.child_first, otlpprobe.tsamp.tstat009.second]}
-          reason: ADP writes the decision maker on the root. The Agent writes it on the first span of the trace.
-        - gap: gap/otlp-manual-decision-maker
-          issue: 3461
-          paths: [span.meta._dd.p.dm]
-          kinds: [missing]
-          when: {name: [otlpprobe.tsamp.004.last, otlpprobe.tsamp.005.user]}
-          reason: The Agent writes the decision maker `-4` for a user sampling priority. ADP writes none.
-        - gap: gap/otlp-manual-decision-maker
-          issue: 3461
-          paths: [span.trace_chunk_metadata.tags._dd.p.dm]
-          kinds: [missing]
-          when: {name: [otlpprobe.tsamp.004.last, otlpprobe.tsamp.004.last_child, otlpprobe.tsamp.005.user]}
-          reason: The Agent writes the decision maker `-4` of a user priority as a chunk tag. ADP writes none.
         - gap: gap/otlp-stats-after-sampling
           issue: 2592
           paths: [stats.groups]
