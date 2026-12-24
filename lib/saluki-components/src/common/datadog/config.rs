@@ -12,25 +12,7 @@ use super::{
     proxy::ProxyConfiguration,
     retry::RetryConfiguration,
     routing::RoutingTargetCatalog,
-    sketch_shadow::sketch_shadow_eligible,
-    DEFAULT_SERIALIZER_COMPRESSED_SIZE_LIMIT,
 };
-
-/// Maximum number of pending requests for a sketch shadow worker.
-///
-/// Shadow traffic is a small sample, so a few slots are sufficient. When these slots are full, the worker moves new
-/// shadow payloads to the retry queue, which drops its oldest entries when it is full.
-const SKETCH_SHADOW_ENDPOINT_BUFFER_SIZE: usize = 4;
-
-/// Maximum in-memory retry queue size for a sketch shadow worker, in bytes.
-///
-/// The queue holds four payloads of the default maximum compressed size.
-const SKETCH_SHADOW_RETRY_QUEUE_MAX_SIZE_BYTES: u64 = 4 * DEFAULT_SERIALIZER_COMPRESSED_SIZE_LIMIT as u64;
-
-/// Maximum number of concurrent requests for a sketch shadow worker.
-///
-/// Shadow validation is best-effort. This cap bounds its concurrency independently of authoritative worker settings.
-const SKETCH_SHADOW_ENDPOINT_CONCURRENCY: usize = 2;
 
 const fn default_api_key_validation_interval_mins() -> i64 {
     60
@@ -300,43 +282,18 @@ pub struct ForwarderConfiguration {
 impl ForwarderConfiguration {
     /// Replaces every configured endpoint with a single destination.
     ///
-    /// Dual shipping, alternate metrics intakes, routing targets, and sketch shadowing do not apply, and a
+    /// Dual shipping, alternate metrics intakes, and routing targets do not apply, and a
     /// destination that does not accept V3 metrics payloads gets none of the configured V3 routing.
     pub(crate) fn for_single_destination(mut self, destination: &SingleDestination) -> Self {
         self.endpoint = EndpointConfiguration::for_single_destination(destination);
         self.opw_metrics = OpwMetricsConfiguration::default();
         self.routing_targets = None;
-        self.v3_api.sketches.shadow_sample_rate = 0.0;
         if !destination.accepts_v3_metrics {
             self.use_v3_api = UseV3ApiConfig::disabled();
             self.v3_api.sketches.endpoints.clear();
         }
 
         self
-    }
-
-    /// Returns the configuration for a sketch shadow worker.
-    ///
-    /// Shadow validation is best-effort. It must not use authoritative disk capacity, delay shutdown, or reserve as much
-    /// memory as an authoritative worker. This configuration caps the pending queue, the
-    /// in-memory retry queue, and the request concurrency of the shadow worker. The forwarder calculates the memory
-    /// bounds of its shadow workers from this configuration.
-    pub(crate) fn for_sketch_shadow(&self) -> Self {
-        let mut config = self.clone();
-        config.endpoint_concurrency = self
-            .effective_endpoint_concurrency()
-            .min(SKETCH_SHADOW_ENDPOINT_CONCURRENCY);
-        config.endpoint_concurrency_multiplier = 1;
-        config.max_idle_connections_per_host = 1;
-        config.endpoint_buffer_size = config.endpoint_buffer_size.min(SKETCH_SHADOW_ENDPOINT_BUFFER_SIZE);
-        config.retry.queue_max_size_bytes = config
-            .retry
-            .queue_max_size_bytes
-            .min(SKETCH_SHADOW_RETRY_QUEUE_MAX_SIZE_BYTES);
-        config.retry.storage_max_size_bytes = 0;
-        config.stop_wait_for_inflight = false;
-        config.stop_timeout = Duration::ZERO;
-        config
     }
 
     /// Returns the maximum number of concurrent requests for an individual endpoint, after clamping each factor.
@@ -450,19 +407,6 @@ impl ForwarderConfiguration {
         self.opw_metrics
             .selected_endpoint()
             .map(|selected| selected.use_v3_series)
-    }
-
-    /// Returns whether this metrics destination needs a sketch shadow worker.
-    pub(crate) fn endpoint_supports_sketch_shadow(
-        &self, endpoint: &RoutableEndpoint, has_metrics_primary: bool,
-    ) -> bool {
-        // An alternate metrics intake replaces the normal primary for all metric traffic.
-        if self.compressor_disables_metrics_v3() || (has_metrics_primary && endpoint.route() == EndpointRoute::Primary)
-        {
-            return false;
-        }
-        let v3_settings = self.endpoint_v3_settings(endpoint.endpoint().configured_endpoint(), endpoint.route());
-        sketch_shadow_eligible(endpoint.endpoint(), &v3_settings, &self.v3_api.sketches)
     }
 
     /// Returns the V3 settings of an endpoint on the given route.
@@ -824,7 +768,6 @@ mod tests {
     fn a_single_destination_keeps_configured_v3_series_routing_when_it_accepts_v3() {
         let mut config = forwarder_configuration();
         config.use_v3_api.series.enabled = V3Mode::Enabled;
-        config.v3_api.sketches.shadow_sample_rate = 1.0;
         let destination = SingleDestination {
             url: "https://mrf.example.com".to_string(),
             api_key: "mrf-api-key".to_string(),
@@ -834,44 +777,5 @@ mod tests {
         let config = config.for_single_destination(&destination);
 
         assert_eq!(V3Mode::Enabled, config.use_v3_api.series.enabled);
-        assert_eq!(0.0, config.v3_api.sketches.shadow_sample_rate);
-    }
-
-    #[test]
-    fn sketch_shadow_caps_resources_and_disables_persistence() {
-        let mut config = forwarder_configuration();
-        config.endpoint_concurrency = 10;
-        config.endpoint_concurrency_multiplier = 3;
-        config.max_idle_connections_per_host = 7;
-        config.endpoint_buffer_size = 100;
-        config.retry.queue_max_size_bytes = 15 * 1024 * 1024;
-        config.retry.storage_max_size_bytes = 1024;
-        config.stop_wait_for_inflight = true;
-        config.stop_timeout = Duration::from_secs(5);
-
-        let shadow = config.for_sketch_shadow();
-        assert_eq!(
-            SKETCH_SHADOW_ENDPOINT_CONCURRENCY,
-            shadow.effective_endpoint_concurrency()
-        );
-        assert_eq!(1, shadow.max_idle_connections_per_host);
-        assert_eq!(SKETCH_SHADOW_ENDPOINT_BUFFER_SIZE, shadow.endpoint_buffer_size);
-        assert_eq!(
-            SKETCH_SHADOW_RETRY_QUEUE_MAX_SIZE_BYTES,
-            shadow.retry.queue_max_size_bytes
-        );
-        assert_eq!(0, shadow.retry.storage_max_size_bytes);
-        assert!(!shadow.stop_wait_for_inflight);
-        assert_eq!(Duration::ZERO, shadow.stop_timeout);
-
-        // Smaller configured limits are kept.
-        config.endpoint_concurrency = 0;
-        config.endpoint_concurrency_multiplier = 0;
-        config.endpoint_buffer_size = 1;
-        config.retry.queue_max_size_bytes = 1024;
-        let shadow = config.for_sketch_shadow();
-        assert_eq!(1, shadow.effective_endpoint_concurrency());
-        assert_eq!(1, shadow.endpoint_buffer_size);
-        assert_eq!(1024, shadow.retry.queue_max_size_bytes);
     }
 }
