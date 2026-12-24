@@ -1,0 +1,9 @@
+fixes:
+  - |
+    Agent Data Plane now adds the Datadog Agent's global tags to DogStatsD metrics, events, and service checks, as the
+    Datadog Agent does. With the default (legacy) origin detection, all of this data gets the global tags, with or
+    without a detected origin. With unified origin detection, only data without origin tags gets them. The impact is
+    largest on Amazon ECS, where the global tags include ``ecs_cluster_name`` and ``cluster_arn``, and on ECS Fargate
+    also ``task_family``, ``task_version`` and ``ecs_service``. On EKS Fargate with the Datadog Cluster Agent,
+    ``orch_cluster_id`` was missing. A cardinality of ``none`` adds no global tags, except on EKS Fargate, where the
+    Datadog Agent always adds them.

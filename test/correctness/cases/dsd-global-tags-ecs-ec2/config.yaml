@@ -1,0 +1,118 @@
+description: >-
+  ADP and the Agent each receive DogStatsD metrics as a daemon on ECS on EC2, with the default origin detection
+  settings, so no metric has an origin. The Agent's tagger holds the ECS cluster tag on its global entity. Each side
+  must add that tag to every metric, except one that asks for the cardinality `none`, and their intakes must hold the
+  same metrics.
+timeout: 8m
+subject_os: [linux]
+participants:
+  # The introspection API of the ECS container agent. The Agent finds it through `ecs_agent_url`. `index.html` answers
+  # the probe that the Agent sends to `/`. The version is too old for the v4 metadata endpoint, which each container has
+  # its own address for, so the Agent reads the tasks from this API only.
+  ecs-metadata:
+    image: saluki-images/datadog-agent:testing-release
+    command:
+      - /opt/datadog-agent/embedded/bin/python3
+      - -m
+      - http.server
+      - --directory
+      - /ecs-metadata
+      - "{{ self.endpoints.http.port }}"
+    files:
+      /ecs-metadata/index.html: commands.json
+      /ecs-metadata/v1/metadata: instance.json
+      /ecs-metadata/v1/tasks: tasks.json
+    endpoints:
+      http: {protocol: http, port: 8080}
+  adp:
+    type: agent-adp
+    subject: true
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+      DD_DATA_PLANE_DOGSTATSD_ENABLED: "true"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_REMOTE_AGENT_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      AWS_EXECUTION_ENV: AWS_ECS_EC2
+      DD_ECS_AGENT_URL: "{{ self.connections.ecs_metadata.url }}"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-adp.api, ecs_metadata: ecs-metadata.http}
+  agent:
+    type: agent
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+      AWS_EXECUTION_ENV: AWS_ECS_EC2
+      DD_ECS_AGENT_URL: "{{ self.connections.ecs_metadata.url }}"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-agent.api, ecs_metadata: ecs-metadata.http}
+  intake-adp: {type: datadog-intake}
+  intake-agent: {type: datadog-intake}
+procedure:
+  # Each side tags a metric with what its tagger holds when the metric arrives. So both sides must hold the cluster tag
+  # before the first metric. The global entity has a different name on each side.
+  - parallel:
+      - {step: port_listening, on: adp, endpoint: dogstatsd_uds, timeout: 2m}
+      - {step: port_listening, on: agent, endpoint: dogstatsd_uds, timeout: 2m}
+      - step: workload_has
+        on: adp
+        entities:
+          - id: system://global
+            tags:
+              - ecs_cluster_name:dsdecs-cluster
+        timeout: 3m
+      - step: workload_has
+        on: agent
+        entities:
+          - id: internal://global-entity-id
+            tags:
+              - ecs_cluster_name:dsdecs-cluster
+        timeout: 3m
+  # The first gauge has no tags of its own, so it holds only the global tags. The second gauge has its own tag.
+  # The third gauge asks for the cardinality `none`, so it gets no global tags.
+  - step: send
+    on: adp
+    endpoint: dogstatsd_uds
+    payload: "dsdecs.plain:1|g\ndsdecs.tagged:1|g|#dsdecs_probe:sample\ndsdecs.none:1|g|#dd.internal.card:none"
+    timeout: 30s
+  - step: send
+    on: agent
+    endpoint: dogstatsd_uds
+    payload: "dsdecs.plain:1|g\ndsdecs.tagged:1|g|#dsdecs_probe:sample\ndsdecs.none:1|g|#dd.internal.card:none"
+    timeout: 30s
+  # Each intake holds the flush that follows its side's last aggregation bucket.
+  - parallel:
+      - {step: intake_settled, on: intake-adp, telemetry: dogstatsd, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: dogstatsd, sender: agent, timeout: 2m}
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    # Two sides that both add no global tags agree, so the exact tags show that each side adds them.
+    metrics:
+      min_series: 3
+      series:
+        - name: dsdecs.plain
+          metric_type: gauge
+          value: 1
+          tags_match: exact
+          tags:
+            - ecs_cluster_name:dsdecs-cluster
+            - host:correctness-testing
+        - name: dsdecs.tagged
+          metric_type: gauge
+          value: 1
+          tags_match: exact
+          tags:
+            - dsdecs_probe:sample
+            - ecs_cluster_name:dsdecs-cluster
+            - host:correctness-testing
+        - name: dsdecs.none
+          metric_type: gauge
+          value: 1
+          tags_match: exact
+          tags:
+            - host:correctness-testing
