@@ -109,8 +109,8 @@ impl fmt::Display for MetricMetadata {
 // TODO: This is not technically right.
 //
 // In practice, the Datadog Agent _does_ ship metrics with both source type name and origin metadata, although perhaps
-// luckily, that is only the case for check metrics. When checks are enabled, ADP receives check metrics through the
-// checks IPC source, but that source sets no metric origin.
+// luckily, that is only the case for check metrics. The checks IPC source receives check metrics, but it sets no metric
+// origin.
 //
 // Eventually, we likely will have to consider exposing both of these fields.
 
