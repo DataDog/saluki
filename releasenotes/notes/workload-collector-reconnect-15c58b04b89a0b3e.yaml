@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    Agent Data Plane now backs off and reconnects the remote tagger and workloadmeta streams when the Core Agent is
+    temporarily unavailable or closes the stream, instead of exhausting the workload supervisor's restart budget.
