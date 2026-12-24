@@ -78,7 +78,7 @@ if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
 }
 Invoke-Native docker version
 
-Write-Host "[*] Building Panoramic and Agent Data Plane for Windows..."
+Write-Host "[*] Building Windows integration test binaries (profile=$env:BUILD_PROFILE)..."
 # Windows PowerShell 5.1 doesn't have Get-Date's -AsUTC switch (added in PS 7.1).
 $env:APP_BUILD_TIME = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 if (-not $env:APP_GIT_HASH) {
@@ -88,18 +88,22 @@ if (-not $env:APP_GIT_HASH) {
         try { (git rev-parse --short HEAD) } catch { "not-in-git" }
     }
 }
-# panoramic is the test harness, not the system under test, so it stays on the release profile
-# regardless of $env:BUILD_PROFILE. ADP tracks $env:BUILD_PROFILE so a tagged release pipeline
-# (BUILD_PROFILE=optimized-release in .gitlab-ci.yml) tests the same binary it ships, mirroring
-# the linux/darwin flows.
-Invoke-Native cargo build --release --package panoramic --package panoramic-courier
+$FastReleaseArgs = @("--config", "ci/tooling/cargo-fast-release.toml")
+# ADP uses the fast release settings only with the `release` profile. Tagged releases use `optimized-release`, and must
+# test the binary that they ship.
+$AdpArgs = @()
+if ($env:BUILD_PROFILE -eq "release") { $AdpArgs = $FastReleaseArgs }
+$BuildTimer = [System.Diagnostics.Stopwatch]::StartNew()
+Invoke-Native cargo build --profile release @FastReleaseArgs --package panoramic --package panoramic-courier --package datadog-intake --package millstone
+Invoke-Native cargo build --profile $env:BUILD_PROFILE @AdpArgs --package agent-data-plane
+Write-Host ("[*] Windows integration cargo build: {0:N1}s" -f $BuildTimer.Elapsed.TotalSeconds)
+
 # The Windows container backend copies the courier into every container, from where panoramic looks for it.
 $Courier = Join-Path $env:CARGO_TARGET_DIR "release\courier.exe"
 Assert-NoDynamicVCRuntimeImports -BinaryPath $Courier
 $CourierDir = Join-Path $RepoRoot "target\x86_64-pc-windows-msvc\release"
 New-Item -ItemType Directory -Force $CourierDir | Out-Null
 Copy-Item -Force $Courier $CourierDir
-Invoke-Native cargo build --profile $env:BUILD_PROFILE --package agent-data-plane
 
 # Both images share this base, so the tools image shares layers with the ADP image.
 $BaseImage = if ($env:WINDOWS_ADP_BASE_IMAGE) { $env:WINDOWS_ADP_BASE_IMAGE } else { "mcr.microsoft.com/windows/servercore:ltsc2022" }
@@ -108,11 +112,8 @@ Build-WindowsAdpImage -ImageTag $ImageTag -BaseImage $BaseImage
 
 # The tools image has the tag the participant types name, so no --set is needed.
 $ToolsTimer = [System.Diagnostics.Stopwatch]::StartNew()
-Invoke-Native cargo build --release --bin datadog-intake --bin millstone
-$ToolsBuildTime = $ToolsTimer.Elapsed
-$ToolsTimer.Restart()
 Build-WindowsToolsImage -ImageTag "saluki-images/correctness-tools:testing-windows" -BaseImage $BaseImage
-Write-Host ("[*] Windows tools image: cargo build {0:N1}s, docker build {1:N1}s" -f $ToolsBuildTime.TotalSeconds, $ToolsTimer.Elapsed.TotalSeconds)
+Write-Host ("[*] Windows tools image: docker build {0:N1}s" -f $ToolsTimer.Elapsed.TotalSeconds)
 
 if (-not $env:PANORAMIC_LOG_DIR) {
     $env:PANORAMIC_LOG_DIR = "integration-logs"
