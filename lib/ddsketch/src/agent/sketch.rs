@@ -428,6 +428,9 @@ impl DDSketch {
     pub fn insert_n(&mut self, v: f64, n: u64) {
         // TODO: This should return a result that makes sure we have enough room to actually add N more samples without
         // hitting `self.config.max_count()`.
+        if n == 0 {
+            return;
+        }
         if n == 1 {
             self.insert(v);
         } else {
@@ -572,23 +575,50 @@ impl DDSketch {
         let mut estimated = None;
         let wanted_rank = rank(self.count, q);
 
-        for (i, bin) in self.bins.iter().enumerate() {
-            n += f64::from(bin.n);
+        let mut i = 0;
+        while i < self.bins.len() {
+            let key = self.bins[i].k;
+            let first_idx = i;
+            let mut group_n = 0.0;
+            while i < self.bins.len() && self.bins[i].k == key {
+                group_n += f64::from(self.bins[i].n);
+                i += 1;
+            }
+            n += group_n;
             if n <= wanted_rank {
                 continue;
             }
 
-            let weight = (n - wanted_rank) / f64::from(bin.n);
-            let mut v_low = SKETCH_CONFIG.bin_lower_bound(bin.k);
-            let mut v_high = v_low * SKETCH_CONFIG.gamma_v;
+            let weight = (n - wanted_rank) / group_n;
+            // Unlike the Datadog Agent's `pkg/quantile/sparse.go` `Sketch.Quantile` (which computes `vHigh = vLow *
+            // gamma` even for negative keys, has a dead `i == len(bins)` last-bin arm, and restarts interpolation on
+            // each split duplicate-key bin), order `(v_low, v_high)` properly for negative keys, clamp both endpoints
+            // when a group is first/last, and group consecutive same-key bins so quantile estimates remain monotonic.
+            let bound = SKETCH_CONFIG.bin_lower_bound(key);
+            let (mut v_low, mut v_high) = if key < 0 {
+                (bound * SKETCH_CONFIG.gamma_v, bound)
+            } else {
+                (bound, bound * SKETCH_CONFIG.gamma_v)
+            };
 
-            if i == self.bins.len() {
-                v_high = self.max;
-            } else if i == 0 {
+            if first_idx == 0 {
                 v_low = self.min;
             }
+            if i == self.bins.len() {
+                v_high = self.max;
+            }
 
-            estimated = Some(v_low * weight + v_high * (1.0 - weight));
+            let v_low = v_low.clamp(self.min, self.max);
+            let v_high = v_high.clamp(self.min, self.max);
+            let t = 1.0 - weight;
+            let span = v_high - v_low;
+            let interp = if span.is_finite() {
+                v_low + span * t
+            } else {
+                // Fallback when `v_high - v_low` overflows `f64` (e.g. sketches spanning extreme finite bounds).
+                v_low * weight + v_high * t
+            };
+            estimated = Some(interp);
             break;
         }
 
@@ -1477,5 +1507,53 @@ mod public_api_tests {
     fn remap_mapping_uses_the_agent_gamma() {
         let mapping = DDSketch::remap_mapping();
         assert!(crate::common::float_eq(mapping.gamma(), DDSKETCH_CONF_GAMMA_V));
+    }
+
+    #[test]
+    fn insert_n_zero_is_noop() {
+        let mut sketch = DDSketch::default();
+        sketch.insert_n(-100.0, 0);
+        assert!(sketch.is_empty());
+        assert!(sketch.bins().is_empty());
+
+        sketch.insert(10.0);
+        sketch.insert_n(-50.0, 0);
+        assert_eq!(sketch.count(), 1);
+        assert_eq!(sketch.min(), Some(10.0));
+        assert_eq!(sketch.max(), Some(10.0));
+        assert_eq!(sketch.avg(), Some(10.0));
+        assert!(sketch.bins().iter().all(|b| b.count() > 0));
+    }
+
+    #[test]
+    fn quantile_is_monotonic_on_negative_values() {
+        let mut sketch = DDSketch::default();
+        sketch.insert_many(&[-100.0, -10.0, -1.0, -1.0, -1.0]);
+
+        let qs = [0.0, 0.01, 0.25, 0.5, 0.75, 0.99, 1.0];
+        let mut prev = f64::NEG_INFINITY;
+        for q in qs {
+            let val = sketch.quantile(q).expect("non-empty sketch must produce quantile");
+            assert!(val >= prev, "quantile({q})={val} < previous {prev}");
+            prev = val;
+        }
+    }
+
+    #[test]
+    fn quantile_is_monotonic_across_split_same_key_bins_and_single_group() {
+        // A single key exceeding `MAX_BIN_WIDTH` splits into multiple consecutive bins with the same key, and also
+        // exercises the single-group case where both `first_idx == 0` and `i == self.bins.len()`.
+        let mut sketch = DDSketch::default();
+        sketch.insert_n(-368_120.5, u64::from(u32::MAX) + 5);
+        sketch.insert(-368_110.0);
+        assert!(sketch.bin_count() >= 2);
+
+        let qs = [0.0, 0.25, 0.5, 0.75, 0.99, 1.0];
+        let mut prev = f64::NEG_INFINITY;
+        for q in qs {
+            let val = sketch.quantile(q).expect("non-empty sketch must produce quantile");
+            assert!(val >= prev, "quantile({q})={val} < previous {prev}");
+            prev = val;
+        }
     }
 }
