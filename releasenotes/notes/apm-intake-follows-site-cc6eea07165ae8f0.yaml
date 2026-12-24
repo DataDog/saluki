@@ -1,0 +1,10 @@
+upgrade:
+  - |
+    When no APM intake setting applies, Agent Data Plane now sends traces and APM stats to
+    ``https://trace.agent.<site>``, as the Trace Agent does. Metrics, logs, and events still go to ``dd_url``.
+    This changes where traces go only if ``dd_url`` is set to a host that is not the official Datadog host of
+    ``site``, such as a proxy or another region, or if ``site`` is not an official Datadog site. Previously,
+    traces and APM stats followed ``dd_url`` in these cases. If you only set an official ``site``, traces already
+    went to ``trace.agent.<site>`` and you don't need to act. To keep sending traces and APM stats to a destination
+    that ``dd_url`` selected, set ``apm_config.apm_dd_url`` (``DD_APM_DD_URL``) to it. To send them to another
+    Datadog region, set ``site``.
