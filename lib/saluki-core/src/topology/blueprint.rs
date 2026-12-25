@@ -551,7 +551,7 @@ impl TopologyBuildState {
             .minimum()
             .with_array::<EventsBuffer>("events", total_interconnect_capacity);
 
-        // TODO: Add a minimum subitem for payloads when we have payload interconnects.
+        // TODO: Add a minimum subitem for payload interconnects.
 
         // Adjust the bounds related to event buffers themselves.
         //
@@ -560,7 +560,7 @@ impl TopologyBuildState {
         // components can only allocate one more event buffer before being blocked on sending, which is then the effective upper bound.
         //
         // TODO: Somewhat fragile. Need to revisit this.
-        // TODO: Add a firm subitem for payloads when we have payload interconnects.
+        // TODO: Add a firm subitem for payloads.
         let event_buffer_producers = self.sources.len() + live_decoders + live_transforms;
         let max_in_flight_event_buffers =
             ((live_transforms + live_destinations) * interconnect_capacity) + event_buffer_producers;
