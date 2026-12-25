@@ -141,7 +141,6 @@ pub trait DatadogConfigWitness {
     fn consume_dogstatsd_non_local_traffic(&mut self, value: bool);
     fn consume_dogstatsd_origin_detection(&mut self, value: bool);
     fn consume_dogstatsd_origin_detection_client(&mut self, value: bool);
-    fn consume_dogstatsd_origin_optout_enabled(&mut self, value: bool);
     fn consume_dogstatsd_pipe_name(&mut self, value: String);
     fn consume_dogstatsd_port(&mut self, value: i64);
     fn consume_dogstatsd_queue_size(&mut self, value: i64);
@@ -322,7 +321,7 @@ pub trait DatadogConfigWitness {
     fn consume_tags(&mut self, value: Vec<String>);
     fn consume_telemetry_dogstatsd_origin(&mut self, value: bool);
     fn consume_telemetry_offlinereporter_enabled(&mut self, value: bool);
-    fn consume_telemetry_offlinereporter_heartbeat_interval(&mut self, value: String);
+    fn consume_telemetry_offlinereporter_heartbeat_interval(&mut self, value: std::time::Duration);
     fn consume_tls_handshake_timeout(&mut self, value: std::time::Duration);
     fn consume_use_proxy_for_cloud_metadata(&mut self, value: bool);
     fn consume_use_v2_api_series(&mut self, value: bool);
@@ -537,7 +536,6 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_dogstatsd_non_local_traffic(config.dogstatsd_non_local_traffic.clone());
     consumer.consume_dogstatsd_origin_detection(config.dogstatsd_origin_detection.clone());
     consumer.consume_dogstatsd_origin_detection_client(config.dogstatsd_origin_detection_client.clone());
-    consumer.consume_dogstatsd_origin_optout_enabled(config.dogstatsd_origin_optout_enabled.clone());
     consumer.consume_dogstatsd_pipe_name(config.dogstatsd_pipe_name.clone());
     consumer.consume_dogstatsd_port(config.dogstatsd_port.clone());
     consumer.consume_dogstatsd_queue_size(config.dogstatsd_queue_size.clone());

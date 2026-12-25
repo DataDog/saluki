@@ -27,6 +27,8 @@ tracking.
 
 | Config Key                                                      | Description                                       | Issue   |
 | --------------------------------------------------------------- | ------------------------------------------------- | ------- |
+| `apm_config.peer_tags_k8s_scope.enabled`                        | Kubernetes peer tags on APM stats                 | [#4081] |
+| `data_plane.forwarder.max_idle_connections_per_host`            | Idle intake connections kept per host             | [#4082] |
 | `dogstatsd_client_drop_detection.dropped_ratio_threshold`       | Client drop ratio that marks a client unhealthy   | [#3088] |
 | `dogstatsd_client_drop_detection.enabled`                       | DogStatsD client drop detection                   | [#3088] |
 | `dogstatsd_client_drop_detection.recovery_confirmation_window`  | Time below threshold before a client recovers     | [#3088] |
@@ -34,6 +36,7 @@ tracking.
 | `dogstatsd_experimental_http.max_concurrent_requests`           | DogStatsD HTTP concurrent request limit           | [#1682] |
 | `dogstatsd_experimental_http.max_payload_size`                  | DogStatsD HTTP request body size limit            | [#1682] |
 | `dogstatsd_experimental_http.read_timeout`                      | DogStatsD HTTP request read timeout               | [#1682] |
+| `experimental.metrics_endpoint_routing.dogstatsd_only`          | Limit endpoint routing to DogStatsD metrics       | [#4083] |
 | `forwarder.dynamic_concurrency.decrease_threshold`              | Dynamic concurrency decrease threshold            | [#3089] |
 | `forwarder.dynamic_concurrency.eval_interval`                   | Dynamic concurrency evaluation interval           | [#3089] |
 | `forwarder.dynamic_concurrency.increase_cooldown`               | Dynamic concurrency increase cooldown             | [#3089] |
@@ -122,6 +125,7 @@ architecture is fundamentally different or the feature is platform-specific.
 | `apm_config.stats_writer.queue_size`                                                     | Pending stats payloads                             | ADP sends traces and APM stats from one forwarder with a byte-bounded retry queue, so a writer can't have its own queue size. Nothing uses this key in practice, so ADP doesn't implement it.                                                                                 |
 | `apm_config.sync_flushing`                                                               | Flush payloads on request, not on a timer          | See below                                                                                                                                                                                                                                                                     |
 | `apm_config.trace_writer.connection_limit`                                               | Concurrent trace requests                          | ADP sends traces and APM stats from one forwarder, so a writer can't have its own connection limit. Nothing uses this key in practice, so ADP doesn't implement it.                                                                                                           |
+| `apm_config.trace_writer.flush_period_seconds`                                           | Trace writer flush period                          | See below                                                                                                                                                                                                                                                                     |
 | `apm_config.trace_writer.queue_size`                                                     | Pending trace payloads                             | See below                                                                                                                                                                                                                                                                     |
 | `config_id`                                                                              | Fleet Automation config ID tag                     | Core Agent uses this only on Agent HA telemetry metrics.                                                                                                                                                                                                                      |
 | `data_plane.telemetry_enabled`                                                           | ADP telemetry toggle                               | See below                                                                                                                                                                                                                                                                     |
@@ -270,6 +274,12 @@ retries with backoff, up to `forwarder_backoff_max`, until the byte-bounded retr
 
 The trace-agent flushes its writers only when the host asks, which serverless deployments use. ADP's encoders flush on
 timers and ADP has no host flush, so ADP doesn't support this mode. Nothing uses this key in practice, so ADP doesn't implement it.
+
+### `apm_config.trace_writer.flush_period_seconds`
+
+The trace-agent flushes buffered traces every `apm_config.trace_writer.flush_period_seconds`, or every
+5 seconds when the key is `0`, its default. ADP ignores the key: it flushes a partly filled traces
+payload after the encoder flush timeout it shares with metrics, 2 seconds by default.
 
 ### `apm_config.trace_writer.queue_size`
 
@@ -1190,6 +1200,9 @@ follow Go's `regexp` syntax and expansion rules. ADP differs in these ways:
 - For OTLP logs, the Agent matches the rules against content that its JSON encoding escapes:
   `<` and `>`, for example, become `\u003c` and `\u003e`. ADP matches against the content as it
   is, so a pattern that relies on those escapes doesn't match in ADP.
+- The Agent accepts an OTTL expression in `ottl` instead of a regular expression in `pattern` for
+  `exclude_at_match`, `include_at_match`, and `mask_sequences`. ADP doesn't support OTTL rules: it
+  reports a rule without a `pattern` as invalid, so its logs pipeline doesn't start.
 
 ### `logs_config.tag_filters`
 
@@ -1704,7 +1717,6 @@ The following settings work in ADP with the same behavior as the core agent.
 | `dogstatsd_non_local_traffic`                                                              | Accept non-localhost UDP/TCP                       |
 | `dogstatsd_origin_detection`                                                               | Enable UDS origin detection                        |
 | `dogstatsd_origin_detection_client`                                                        | Honor client origin proto fields                   |
-| `dogstatsd_origin_optout_enabled`                                                          | Allow clients to opt out origin                    |
 | `dogstatsd_pipe_name`                                                                      | Windows named pipe path                            |
 | `dogstatsd_port`                                                                           | UDP listen port                                    |
 | `dogstatsd_require_listener`                                                               | Require an active DogStatsD listener               |
@@ -2451,8 +2463,10 @@ When neither `apm_config.env` nor `env` is set, the first `env:` entry in `tags`
 
 ### `telemetry.offlinereporter.heartbeat_interval`
 
-ADP reads a Go duration, such as `5s`, or a bare integer count of nanoseconds, as the core Agent does. A
-value that can't be read counts as zero. A zero interval turns the offline reporter off, with a warning.
+ADP reads a Go duration, such as `5s`, or a bare integer count of nanoseconds, as the core Agent does. A zero
+interval turns the offline reporter off, with a warning. As for other duration settings, a value that ADP can't
+read as a non-negative duration stops it from loading the configuration, where the core Agent reads it as
+zero.
 
 ### `tls_handshake_timeout`
 
@@ -2503,10 +2517,13 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#2558]: https://github.com/DataDog/saluki/issues/2558
 [#2973]: https://github.com/DataDog/saluki/issues/2973
 [#2974]: https://github.com/DataDog/saluki/issues/2974
-[#2975]: https://github.com/DataDog/saluki/issues/2975
 [#2976]: https://github.com/DataDog/saluki/issues/2976
 [#3088]: https://github.com/DataDog/saluki/issues/3088
 [#3089]: https://github.com/DataDog/saluki/issues/3089
 [#3090]: https://github.com/DataDog/saluki/issues/3090
 [#3091]: https://github.com/DataDog/saluki/issues/3091
 [#3092]: https://github.com/DataDog/saluki/issues/3092
+[#3860]: https://github.com/DataDog/saluki/issues/3860
+[#4081]: https://github.com/DataDog/saluki/issues/4081
+[#4082]: https://github.com/DataDog/saluki/issues/4082
+[#4083]: https://github.com/DataDog/saluki/issues/4083
