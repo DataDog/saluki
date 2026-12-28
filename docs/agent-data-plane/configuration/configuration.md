@@ -50,7 +50,6 @@ tracking.
 | `intake_routing.preflight_path`                                 | Path used to check an intake routing override     | [#3090] |
 | `intake_routing.refresh_interval`                               | Intake routing refresh interval                   | [#3090] |
 | `intake_routing.startup_grace_period`                           | Intake routing startup grace period               | [#3090] |
-| `logs_config.additional_endpoints`                              | Extra logs intake endpoints (host, key, options)  | [#2973] |
 | `logs_config.dd_port`                                           | TCP intake port override                          | [#2976] |
 | `logs_config.dd_url_443`                                        | TCP intake host for port 443                      | [#2976] |
 | `logs_config.dev_mode_use_proto`                                | Send TCP logs as protobuf (for testing)           | [#2976] |
@@ -75,12 +74,8 @@ tracking.
 | `metric_lookback.shard_count`                                   | Metric lookback ring shards                       | [#2558] |
 | `multi_region_failover.failover_logs`                           | Activate failover to the MRF logs endpoint        | [#2973] |
 | `multi_region_failover.logs_service_allowlist`                  | Services whose logs fail over to MRF              | [#2973] |
-| `observability_pipelines_worker.logs.dual_ship`                 | Also send logs to OPW, keep Datadog primary       | [#2973] |
-| `observability_pipelines_worker.logs.dual_ship_reliable`        | Make the OPW dual-ship endpoint reliable          | [#2973] |
 | `use_v3_api.distributions.enabled`                              | Send sketches using the V3 API                    | [#3091] |
 | `use_v3_api.distributions.endpoints`                            | Per-endpoint V3 sketches mode                     | [#3091] |
-| `vector.logs.dual_ship`                                         | Also send logs to OPW, keep Datadog primary       | [#2973] |
-| `vector.logs.dual_ship_reliable`                                | Make the OPW dual-ship endpoint reliable          | [#2973] |
 
 <!-- section:unsupported-not-planned -->
 ### Not Planned
@@ -631,6 +626,7 @@ default values.
 | `forwarder_high_prio_buffer_size`                               | High-priority request queue size                  |
 | `forwarder_stop_timeout`                                        | Timeout (s) for forwarder graceful stop           |
 | `log_level`                                                     | Log verbosity directives                          |
+| `logs_config.additional_endpoints`                              | Extra logs intake endpoints (host, key, options)  |
 | `logs_config.batch_max_concurrent_send`                         | Concurrent HTTP sends per pipeline                |
 | `logs_config.compression_kind`                                  | Payload compression algorithm (zstd or gzip)      |
 | `logs_config.logs_dd_url`                                       | Logs intake URL override (proxy or custom intake) |
@@ -1131,6 +1127,34 @@ under it. ADP applies those directive strings as configured:
 log_level: warn,agent_data_plane=debug,hyper=warn
 ```
 
+### `logs_config.additional_endpoints`
+
+In the core Agent's OTLP logs path: each entry becomes an additional destination that receives
+every payload (reliable unless `is_reliable`:false, which makes it best effort). Its presence also
+selects TCP over HTTP unless `force_use_http` or an http(s) `logs_dd_url` is set, and makes
+compression default to gzip unless `compression_kind` is configured. Entries may hold DELA[...]
+delegated-auth keys (HTTP only; skipped over TCP).
+
+ADP sends every logs payload to each entry too. A reliable entry holds up logs only while no
+reliable destination accepts them, and loses the payloads that don't fit in its queue during an
+outage. An entry with `is_reliable` set to `false` gets each payload once, without retries. ADP
+reads `host`, `Port`, `api_key`, `use_ssl`, `path_prefix`, `is_reliable`, and
+`connection_reset_interval` from each entry. A change to an `api_key` at runtime reaches the next
+request, as long as nothing else in the list changes. The other changes need a restart.
+
+ADP differs from the core Agent in these ways:
+
+- ADP always sends logs over HTTP, so an entry with the host and port of a TCP intake doesn't
+  work.
+- ADP skips an entry with a DELA[...] key, with a warning.
+- ADP skips an entry that it can't read, with a warning, where the core Agent keeps the fields
+  that it can read.
+- ADP sends every entry with the API version of `logs_config.use_v2_api`.
+- ADP doesn't change the compression of logs when there are entries.
+
+This only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy
+mode, the core Agent processes OTLP logs and applies this key.
+
 ### `logs_config.batch_max_concurrent_send`
 
 In the core Agent's OTLP logs path: when different from the default (0), the sender concurrency is
@@ -1150,9 +1174,8 @@ key is not explicitly configured, gzip is forced for compatibility.
 
 ADP compresses logs payloads with this algorithm, and falls back to zstd with a warning on an
 invalid value. ADP doesn't select gzip when `logs_config.additional_endpoints` is set and this key
-isn't, because it doesn't send logs to `logs_config.additional_endpoints` yet. This only applies
-to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core Agent
-processes OTLP logs and applies this key.
+isn't. This only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy
+mode, the core Agent processes OTLP logs and applies this key.
 
 ### `logs_config.logs_dd_url`
 
@@ -1345,11 +1368,10 @@ main endpoint (or is dual-shipped), forces the HTTP transport and parses the URL
 `http://host[:port]`, `https://host[:port]` or `host:port`.
 
 With a non-empty URL, ADP sends logs to the Observability Pipelines Worker instead of the
-Datadog logs intake. `vector.logs.enabled` has the same effect. ADP doesn't read
-`observability_pipelines_worker.logs.dual_ship` yet, so it sends logs only to the
-Observability Pipelines Worker, even when dual shipping is on. This only applies to the logs
-ADP handles itself: native OTLP logs and check logs. In proxy mode, the core Agent processes
-OTLP logs and applies this key.
+Datadog logs intake, or in addition to it when `observability_pipelines_worker.logs.dual_ship`
+is `true`. `vector.logs.enabled` has the same effect. This only applies to the logs ADP handles
+itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP logs and
+applies this key.
 
 ### `observability_pipelines_worker.logs.url`
 
@@ -1512,10 +1534,10 @@ Datadog main endpoint (or is dual-shipped), forces the HTTP transport and parses
 `http://host[:port]`, `https://host[:port]` or `host:port`.
 
 With a non-empty URL, ADP sends logs to the Observability Pipelines Worker instead of the
-Datadog logs intake, as for `observability_pipelines_worker.logs.enabled`. ADP doesn't read
-`vector.logs.dual_ship` yet, so it sends logs only to the Observability Pipelines Worker, even
-when dual shipping is on. This only applies to the logs ADP handles itself: native OTLP logs
-and check logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+Datadog logs intake, or in addition to it when `vector.logs.dual_ship` is `true`, as for
+`observability_pipelines_worker.logs.enabled`. This only applies to the logs ADP handles
+itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP logs and
+applies this key.
 
 ### `vector.logs.url`
 
@@ -1901,6 +1923,8 @@ The following settings work in ADP with the same behavior as the core agent.
 | `multi_region_failover.metric_allowlist`                                                   | Metric name allowlist for MRF forwarding           |
 | `multi_region_failover.site`                                                               | Datadog site for the failover region               |
 | `no_proxy_nonexact_match`                                                                  | Domain/CIDR `no_proxy` matching                    |
+| `observability_pipelines_worker.logs.dual_ship`                                            | Also send logs to OPW, keep Datadog primary        |
+| `observability_pipelines_worker.logs.dual_ship_reliable`                                   | Make the OPW dual-ship endpoint reliable           |
 | `observability_pipelines_worker.metrics.enabled`                                           | Route metrics to OPW instance                      |
 | `observability_pipelines_worker.metrics.url`                                               | OPW metrics intake URL                             |
 | `observability_pipelines_worker.metrics.use_v3_api.series`                                 | Use V3 series for OPW                              |
@@ -1985,6 +2009,8 @@ The following settings work in ADP with the same behavior as the core agent.
 | `use_v2_api.series`                                                                        | Send series via V2 protobuf endpoint               |
 | `use_v3_api.series.enabled`                                                                | Global V3 series mode                              |
 | `use_v3_api.series.endpoints`                                                              | Per-endpoint V3 series modes                       |
+| `vector.logs.dual_ship`                                                                    | Also send logs to OPW, keep Datadog primary        |
+| `vector.logs.dual_ship_reliable`                                                           | Make the OPW dual-ship endpoint reliable           |
 | `vector.metrics.enabled`                                                                   | Route metrics to OPW (legacy alias)                |
 | `vector.metrics.url`                                                                       | OPW metrics intake URL (legacy alias)              |
 | `vector.metrics.use_v3_api.series`                                                         | Use V3 series for Vector                           |
@@ -2572,6 +2598,27 @@ configuration that the core Agent reads.
 
 In standalone mode, ADP reads this key only at startup.
 
+### `observability_pipelines_worker.logs.dual_ship`
+
+In the core Agent's OTLP logs path: with OPW enabled and a url set, Datadog stays the main
+endpoint and OPW is appended as an additional (best-effort unless `dual_ship_reliable`) endpoint
+inheriting main's v2 API and compression settings.
+
+ADP does the same. `observability_pipelines_worker.logs.dual_ship` and `vector.logs.dual_ship`
+have the same effect. This only applies to the logs ADP handles itself: native OTLP logs and
+check logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+
+### `observability_pipelines_worker.logs.dual_ship_reliable`
+
+In the core Agent's OTLP logs path: marks the OPW dual-ship endpoint reliable so a failing OPW
+applies backpressure to the pipeline; warns and has no effect unless `dual_ship` is true.
+
+ADP does the same: the Observability Pipelines Worker then gets retries, and holds up logs while
+no reliable destination accepts them. `observability_pipelines_worker.logs.dual_ship_reliable`
+and `vector.logs.dual_ship_reliable` have the same effect. This only applies to the logs ADP
+handles itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP
+logs and applies this key.
+
 ### `otlp_config.logs.batch.max_size`
 
 In the core Agent's OTLP logs path: passed as `sending_queue.batch.max_size` of the `logsagent`
@@ -2789,6 +2836,27 @@ ADP applies `tls_handshake_timeout` to the TLS handshake step of outbound Datado
 independent of `forwarder_timeout`, which bounds the full request. ADP owns the TLS layer directly rather than
 delegating the handshake to an opaque connect-and-handshake future, so it can time out the handshake without
 also aborting an in-progress TCP connect.
+
+### `vector.logs.dual_ship`
+
+In the core Agent's OTLP logs path: with OPW enabled and a url set, Datadog stays the main
+endpoint and OPW is appended as an additional (best-effort unless `dual_ship_reliable`) endpoint
+inheriting main's v2 API and compression settings.
+
+ADP does the same. `observability_pipelines_worker.logs.dual_ship` and `vector.logs.dual_ship`
+have the same effect. This only applies to the logs ADP handles itself: native OTLP logs and
+check logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+
+### `vector.logs.dual_ship_reliable`
+
+In the core Agent's OTLP logs path: marks the OPW dual-ship endpoint reliable so a failing OPW
+applies backpressure to the pipeline; warns and has no effect unless `dual_ship` is true.
+
+ADP does the same: the Observability Pipelines Worker then gets retries, and holds up logs while
+no reliable destination accepts them. `observability_pipelines_worker.logs.dual_ship_reliable`
+and `vector.logs.dual_ship_reliable` have the same effect. This only applies to the logs ADP
+handles itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP
+logs and applies this key.
 
 
 ### Proxy environment variables

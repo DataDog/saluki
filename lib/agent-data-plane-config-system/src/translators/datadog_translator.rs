@@ -36,7 +36,7 @@ use agent_data_plane_config::domains::otlp::{
     DEFAULT_GRPC_KEEPALIVE_TIMEOUT, DEFAULT_GRPC_MAX_RECV_MSG_SIZE_MIB,
 };
 use agent_data_plane_config::domains::traces::{ApmFeature, ApmMode, ReplaceRule, SqlObfuscationMode, TagFilter};
-use agent_data_plane_config::shared::{EcsDeploymentMode, ForwarderHttpProtocol, V3SeriesMode};
+use agent_data_plane_config::shared::{AdditionalLogsEndpoint, EcsDeploymentMode, ForwarderHttpProtocol, V3SeriesMode};
 use agent_data_plane_config::{ConfigValue, Provenance, SalukiConfiguration};
 use bytesize::ByteSize;
 use datadog_agent_config::{
@@ -1803,6 +1803,20 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.control.logging.to_syslog = value;
     }
 
+    fn consume_logs_config_additional_endpoints(&mut self, value: serde_json::Value) {
+        // Like the Agent, warn about an entry that doesn't decode, and keep the other ones. The errors leave out the
+        // values, which can hold API keys.
+        let (endpoints, errors) = AdditionalLogsEndpoint::decode_list(&value);
+        for error in errors {
+            warn!(
+                config_key = "logs_config.additional_endpoints",
+                %error,
+                "Could not read an additional logs endpoint. It gets no logs."
+            );
+        }
+        self.config.shared.endpoints.logs.additional_endpoints = endpoints;
+    }
+
     fn consume_logs_config_api_key(&mut self, value: String) {
         self.config.shared.endpoints.logs.api_key = value;
     }
@@ -2045,6 +2059,14 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
     fn consume_observability_pipelines_worker_metrics_enabled(&mut self, value: bool) {
         self.config.shared.endpoints.opw_intake.enabled = value;
+    }
+
+    fn consume_observability_pipelines_worker_logs_dual_ship(&mut self, value: bool) {
+        self.config.shared.endpoints.logs.opw_intake.dual_ship = value;
+    }
+
+    fn consume_observability_pipelines_worker_logs_dual_ship_reliable(&mut self, value: bool) {
+        self.config.shared.endpoints.logs.opw_intake.dual_ship_reliable = value;
     }
 
     fn consume_observability_pipelines_worker_logs_enabled(&mut self, value: bool) {
@@ -2616,6 +2638,14 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
     fn consume_vector_metrics_enabled(&mut self, value: bool) {
         self.config.shared.endpoints.vector_intake.enabled = value;
+    }
+
+    fn consume_vector_logs_dual_ship(&mut self, value: bool) {
+        self.config.shared.endpoints.logs.vector_intake.dual_ship = value;
+    }
+
+    fn consume_vector_logs_dual_ship_reliable(&mut self, value: bool) {
+        self.config.shared.endpoints.logs.vector_intake.dual_ship_reliable = value;
     }
 
     fn consume_vector_logs_enabled(&mut self, value: bool) {
@@ -4435,9 +4465,14 @@ mod tests {
                 "api_key": "logs-key",
                 "logs_no_ssl": true,
                 "dev_mode_no_ssl": true,
+                "additional_endpoints": [{ "host": "extra.example.com", "Port": 8443, "api_key": "extra-key" }],
             },
-            "observability_pipelines_worker": { "logs": { "enabled": true, "url": "http://opw.example.com:8080" } },
-            "vector": { "logs": { "enabled": true, "url": "http://vector.example.com:8080" } },
+            "observability_pipelines_worker": {
+                "logs": { "enabled": true, "url": "http://opw.example.com:8080", "dual_ship": true },
+            },
+            "vector": {
+                "logs": { "enabled": true, "url": "http://vector.example.com:8080", "dual_ship_reliable": true },
+            },
         }));
 
         assert!(errors.is_none());
@@ -4452,14 +4487,24 @@ mod tests {
                 opw_intake: agent_data_plane_config::shared::AltLogsIntake {
                     enabled: true,
                     url: "http://opw.example.com:8080".to_string(),
-                    ..Default::default()
+                    dual_ship: true,
+                    dual_ship_reliable: false,
                 },
                 vector_intake: agent_data_plane_config::shared::AltLogsIntake {
                     enabled: true,
                     url: "http://vector.example.com:8080".to_string(),
-                    ..Default::default()
+                    dual_ship: false,
+                    dual_ship_reliable: true,
                 },
-                additional_endpoints: Vec::new(),
+                additional_endpoints: vec![agent_data_plane_config::shared::AdditionalLogsEndpoint {
+                    host: "extra.example.com".to_string(),
+                    port: 8443,
+                    api_key: "extra-key".to_string(),
+                    path_prefix: String::new(),
+                    use_ssl: None,
+                    is_reliable: true,
+                    connection_reset_interval: None,
+                }],
             },
             endpoints.logs
         );
@@ -4510,6 +4555,133 @@ mod tests {
             let endpoints = &config.shared.endpoints;
             assert_eq!(url, endpoints.logs_primary_endpoint().unwrap().base_url(), "{name}");
             assert_eq!(api_key, endpoints.logs_api_key(), "{name}");
+        }
+    }
+
+    #[test]
+    fn dual_shipping_and_additional_endpoints_give_additional_logs_destinations() {
+        const PRIMARY: &str = "https://agent-http-intake.logs.datadoghq.com";
+        const OPW: &str = "http://opw.example.com:8080";
+        const VECTOR: &str = "http://vector.example.com:8080";
+
+        // (name, configuration, primary logs intake URL, (URL, API key, reliable) of each additional destination)
+        type Destination = (&'static str, &'static str, bool);
+        let cases: Vec<(&str, serde_json::Value, &str, Vec<Destination>)> = vec![
+            ("nothing configured", json!({}), PRIMARY, vec![]),
+            (
+                "the Observability Pipelines Worker replaces the logs intake without dual shipping",
+                json!({ "observability_pipelines_worker": { "logs": { "enabled": true, "url": OPW } } }),
+                OPW,
+                vec![],
+            ),
+            (
+                "dual shipping to the Observability Pipelines Worker is best effort",
+                json!({ "observability_pipelines_worker": { "logs": { "enabled": true, "url": OPW, "dual_ship": true } } }),
+                PRIMARY,
+                vec![(OPW, "global-key", false)],
+            ),
+            (
+                "dual shipping to the Observability Pipelines Worker can be reliable",
+                json!({
+                    "observability_pipelines_worker": {
+                        "logs": { "enabled": true, "url": OPW, "dual_ship": true, "dual_ship_reliable": true },
+                    },
+                }),
+                PRIMARY,
+                vec![(OPW, "global-key", true)],
+            ),
+            (
+                "dual shipping to Vector",
+                json!({ "vector": { "logs": { "enabled": true, "url": VECTOR, "dual_ship": true } } }),
+                PRIMARY,
+                vec![(VECTOR, "global-key", false)],
+            ),
+            (
+                "dual shipping without an enabled intake",
+                json!({ "vector": { "logs": { "url": VECTOR, "dual_ship": true } } }),
+                PRIMARY,
+                vec![],
+            ),
+            (
+                "additional endpoints follow dual shipping, in order",
+                json!({
+                    "observability_pipelines_worker": { "logs": { "enabled": true, "url": OPW, "dual_ship": true } },
+                    "logs_config": {
+                        "additional_endpoints": [
+                            { "host": "first.example.com", "api_key": "first-key" },
+                            {
+                                "host": "second.example.com",
+                                "Port": 8080,
+                                "api_key": "second-key",
+                                "use_ssl": false,
+                                "path_prefix": "/prefix",
+                                "is_reliable": false,
+                            },
+                        ],
+                    },
+                }),
+                PRIMARY,
+                vec![
+                    (OPW, "global-key", false),
+                    ("https://first.example.com", "first-key", true),
+                    ("http://second.example.com:8080/prefix", "second-key", false),
+                ],
+            ),
+            (
+                "additional endpoints in a string, as the environment gives them",
+                json!({
+                    "logs_config": {
+                        "additional_endpoints": "[{\"host\": \"first.example.com\", \"api_key\": \"first-key\"}]",
+                    },
+                }),
+                PRIMARY,
+                vec![("https://first.example.com", "first-key", true)],
+            ),
+            (
+                "an entry that doesn't decode is left out",
+                json!({
+                    "logs_config": {
+                        "additional_endpoints": [
+                            { "host": ["first.example.com"], "api_key": "first-key" },
+                            { "host": "second.example.com", "api_key": "second-key" },
+                        ],
+                    },
+                }),
+                PRIMARY,
+                vec![("https://second.example.com", "second-key", true)],
+            ),
+            (
+                "a value that doesn't decode gives no destinations",
+                json!({ "logs_config": { "additional_endpoints": "not JSON" } }),
+                PRIMARY,
+                vec![],
+            ),
+        ];
+
+        for (name, mut sources, primary_url, expected) in cases {
+            sources["api_key"] = json!("global-key");
+            let (config, errors) = translate_explicit(sources);
+
+            assert!(errors.is_none(), "{name}");
+            let endpoints = &config.shared.endpoints;
+            let primary = endpoints.logs_primary_endpoint().unwrap();
+            assert_eq!(primary_url, primary.base_url(), "{name}");
+            let (destinations, _) = endpoints.logs_additional_destinations(&primary).unwrap();
+            let destinations = destinations
+                .iter()
+                .map(|destination| {
+                    (
+                        destination.endpoint.base_url(),
+                        endpoints.logs_destination_api_key(&destination.api_key).to_string(),
+                        destination.is_reliable,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let expected = expected
+                .into_iter()
+                .map(|(url, api_key, is_reliable)| (url.to_string(), api_key.to_string(), is_reliable))
+                .collect::<Vec<_>>();
+            assert_eq!(expected, destinations, "{name}");
         }
     }
 
