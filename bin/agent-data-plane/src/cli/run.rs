@@ -274,7 +274,7 @@ async fn create_topology(
         debug!(endpoint = %endpoint.base_url(), source = endpoint.source, "Sending logs to the logs intake.");
         let dd_logs_forwarder_config = logs_forwarder_configuration(
             &shared,
-            &config.domains.logs.sender,
+            &config.domains.logs,
             &endpoint,
             config_system
                 .live(|config| &config.shared.endpoints)

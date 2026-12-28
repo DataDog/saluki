@@ -150,9 +150,14 @@ impl DatadogLogsConfiguration {
     /// That is the content size, plus the framing that the content size leaves out: the brackets around the logs and
     /// the commas between them.
     fn max_uncompressed_len(&self) -> usize {
-        self.max_content_size
-            .saturating_add(self.max_logs_per_payload)
-            .saturating_add(1)
+        Self::max_payload_size(self.max_logs_per_payload, self.max_content_size)
+    }
+
+    /// Returns the greatest size, in bytes, of a payload before compression, for the given payload limits.
+    ///
+    /// Compression doesn't make a payload meaningfully larger, so this also bounds the size of a compressed payload.
+    pub fn max_payload_size(max_logs_per_payload: usize, max_content_size: usize) -> usize {
+        max_content_size.saturating_add(max_logs_per_payload).saturating_add(1)
     }
 
     /// Sets the values of the `DD-EVP-ORIGIN` and `DD-EVP-ORIGIN-VERSION` headers, so tests can pin them.

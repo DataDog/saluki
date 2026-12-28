@@ -6,7 +6,7 @@ use agent_data_plane_config::{
 };
 use saluki_common::sync::live::Live;
 use saluki_components::{
-    encoders::{LogsCompression, LogsTagFilters},
+    encoders::{DatadogLogsConfiguration, LogsCompression, LogsTagFilters},
     forwarders::{DatadogLogsForwarderConfiguration, ForwarderHttpProtocol, LogsBackoffConfiguration},
     transforms::LogsProcessingRule,
 };
@@ -19,9 +19,10 @@ use super::forwarder_configuration;
 /// The TLS and proxy settings come from the shared forwarder settings, and everything else from the logs sender
 /// settings.
 pub(crate) fn logs_forwarder_configuration(
-    shared: &SharedConfiguration, sender: &logs::Sender, endpoint: &LogsEndpoint, api_key: Live<String>,
+    shared: &SharedConfiguration, logs: &logs::Domain, endpoint: &LogsEndpoint, api_key: Live<String>,
     secrets_in_use: Live<bool>,
 ) -> DatadogLogsForwarderConfiguration {
+    let sender = &logs.sender;
     let backoff = &sender.backoff;
     DatadogLogsForwarderConfiguration {
         forwarder: forwarder_configuration(shared),
@@ -43,6 +44,10 @@ pub(crate) fn logs_forwarder_configuration(
             recovery_interval: backoff.recovery_interval,
             recovery_reset: backoff.recovery_reset,
         },
+        max_payload_size: DatadogLogsConfiguration::max_payload_size(
+            logs.batcher.max_size,
+            logs.batcher.max_content_size,
+        ),
     }
 }
 
@@ -117,7 +122,7 @@ pub(crate) fn logs_tag_filters(logs: &logs::Domain) -> LogsTagFilters {
 mod tests {
     use std::time::Duration;
 
-    use agent_data_plane_config::domains::logs::{SenderBackoff, SourceMatch};
+    use agent_data_plane_config::domains::logs::{Batcher, SenderBackoff, SourceMatch};
 
     use super::*;
 
@@ -137,6 +142,15 @@ mod tests {
                 recovery_reset: true,
             },
         };
+        let logs = logs::Domain {
+            sender,
+            batcher: Batcher {
+                max_size: 10,
+                max_content_size: 1000,
+                ..Batcher::default()
+            },
+            ..logs::Domain::default()
+        };
         let endpoint = LogsEndpoint {
             use_ssl: false,
             authority: "logs.example.com:8080".to_string(),
@@ -147,7 +161,7 @@ mod tests {
 
         let config = logs_forwarder_configuration(
             &SharedConfiguration::default(),
-            &sender,
+            &logs,
             &endpoint,
             Live::new_fixed("logs-key".to_string()),
             Live::new_fixed(true),
@@ -171,6 +185,8 @@ mod tests {
             },
             config.backoff
         );
+        // The content size, plus a comma between each pair of logs and the brackets around them.
+        assert_eq!(1011, config.max_payload_size);
     }
 
     #[test]
