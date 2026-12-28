@@ -3,7 +3,7 @@
 <p>The <code>DD-EVP-ORIGIN</code> and <code>DD-EVP-ORIGIN-VERSION</code> headers name the application, from its registered details.</p>
 </div></details><details class="toggle method-toggle" open><summary><section id="method.with_default_hostname" class="method"><a class="src rightside" href="../../src/saluki_components/encoders/datadog/logs/mod.rs.html#114-117">Source</a><h4 class="code-header">pub fn <a href="#method.with_default_hostname" class="fn">with_default_hostname</a>(
     self,
-    default_hostname: impl <a class="trait" href="https://doc.rust-lang.org/nightly/core/convert/trait.Into.html" title="trait core::convert::Into">Into</a>&lt;MetaString&gt;,
+    default_hostname: impl <a class="trait" href="https://doc.rust-lang.org/nightly/core/convert/trait.Into.html" title="trait core::convert::Into">Into</a>&lt;<a class="struct" href="../../stringtheory/struct.MetaString.html" title="struct stringtheory::MetaString">MetaString</a>&gt;,
 ) -&gt; Self</h4></section></summary><div class="docblock"><p>Sets the hostname for the envelope of a log that has none.</p>
 <p>Only the envelope uses it: a log’s rendered content is left as it is. Defaults to an empty hostname.</p>
 </div></details><details class="toggle method-toggle" open><summary><section id="method.with_tag_filters" class="method"><a class="src rightside" href="../../src/saluki_components/encoders/datadog/logs/mod.rs.html#123-126">Source</a><h4 class="code-header">pub fn <a href="#method.with_tag_filters" class="fn">with_tag_filters</a>(self, tag_filters: <a class="struct" href="struct.LogsTagFilters.html" title="struct saluki_components::encoders::LogsTagFilters">LogsTagFilters</a>) -&gt; Self</h4></section></summary><div class="docblock"><p>Sets the filters on the envelope tags.</p>

@@ -678,7 +678,7 @@
 <a href=#678 id=678 data-nosnippet>678</a>        }
 <a href=#679 id=679 data-nosnippet>679</a>        otlp.traces.string_interner_size = <span class="self">self</span>.otlp_config.traces.string_interner_size;
 <a href=#680 id=680 data-nosnippet>680</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(v) = <span class="self">self</span>.otlp_config.traces.enable_otlp_compute_top_level_by_span_kind {
-<a href=#681 id=681 data-nosnippet>681</a>            otlp.traces.enable_compute_top_level_by_span_kind = v;
+<a href=#681 id=681 data-nosnippet>681</a>            otlp.traces.enable_compute_top_level_by_span_kind = <span class="prelude-val">Some</span>(v);
 <a href=#682 id=682 data-nosnippet>682</a>        }
 <a href=#683 id=683 data-nosnippet>683</a>
 <a href=#684 id=684 data-nosnippet>684</a>        <span class="comment">// domains.traces
@@ -905,7 +905,7 @@
 <a href=#905 id=905 data-nosnippet>905</a>        <span class="macro">assert_eq!</span>(otlp.contexts.string_interner_size, <span class="number">333</span>);
 <a href=#906 id=906 data-nosnippet>906</a>        <span class="macro">assert_eq!</span>(otlp.receiver.http.transport, <span class="string">"tcp"</span>);
 <a href=#907 id=907 data-nosnippet>907</a>        <span class="macro">assert_eq!</span>(otlp.traces.string_interner_size.get(), <span class="number">777</span>);
-<a href=#908 id=908 data-nosnippet>908</a>        <span class="macro">assert!</span>(otlp.traces.enable_compute_top_level_by_span_kind);
+<a href=#908 id=908 data-nosnippet>908</a>        <span class="macro">assert_eq!</span>(otlp.traces.enable_compute_top_level_by_span_kind, <span class="prelude-val">Some</span>(<span class="bool-val">true</span>));
 <a href=#909 id=909 data-nosnippet>909</a>
 <a href=#910 id=910 data-nosnippet>910</a>        <span class="comment">// domains.traces
 <a href=#911 id=911 data-nosnippet>911</a>        </span><span class="kw">let </span>traces = <span class="kw-2">&amp;</span>config.domains.traces;

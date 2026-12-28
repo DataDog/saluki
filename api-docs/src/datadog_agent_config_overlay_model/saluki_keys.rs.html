@@ -219,170 +219,177 @@
 <a href=#219 id=219 data-nosnippet>219</a>        yaml_path: <span class="string">"otlp_config.traces.enable_otlp_compute_top_level_by_span_kind"</span>,
 <a href=#220 id=220 data-nosnippet>220</a>        description: <span class="string">"Enable OTLP top-level-by-span-kind"</span>,
 <a href=#221 id=221 data-nosnippet>221</a>        default: <span class="string">""</span>,
-<a href=#222 id=222 data-nosnippet>222</a>        documentation: <span class="prelude-val">None</span>,
-<a href=#223 id=223 data-nosnippet>223</a>    },
-<a href=#224 id=224 data-nosnippet>224</a>    SalukiKey {
-<a href=#225 id=225 data-nosnippet>225</a>        yaml_path: <span class="string">"otlp_config.traces.string_interner_size"</span>,
-<a href=#226 id=226 data-nosnippet>226</a>        description: <span class="string">"OTLP trace string interner capacity"</span>,
-<a href=#227 id=227 data-nosnippet>227</a>        default: <span class="string">""</span>,
-<a href=#228 id=228 data-nosnippet>228</a>        documentation: <span class="prelude-val">None</span>,
-<a href=#229 id=229 data-nosnippet>229</a>    },
-<a href=#230 id=230 data-nosnippet>230</a>    SalukiKey {
-<a href=#231 id=231 data-nosnippet>231</a>        yaml_path: <span class="string">"otlp_config.receiver.protocols.http.transport"</span>,
-<a href=#232 id=232 data-nosnippet>232</a>        description: <span class="string">"OTLP HTTP receiver transport"</span>,
-<a href=#233 id=233 data-nosnippet>233</a>        default: <span class="string">""</span>,
-<a href=#234 id=234 data-nosnippet>234</a>        documentation: <span class="prelude-val">None</span>,
-<a href=#235 id=235 data-nosnippet>235</a>    },
-<a href=#236 id=236 data-nosnippet>236</a>    SalukiKey {
-<a href=#237 id=237 data-nosnippet>237</a>        yaml_path: <span class="string">"otlp_allow_context_heap_allocs"</span>,
-<a href=#238 id=238 data-nosnippet>238</a>        description: <span class="string">"Allow heap allocations for OTLP contexts"</span>,
-<a href=#239 id=239 data-nosnippet>239</a>        default: <span class="string">""</span>,
-<a href=#240 id=240 data-nosnippet>240</a>        documentation: <span class="prelude-val">None</span>,
-<a href=#241 id=241 data-nosnippet>241</a>    },
-<a href=#242 id=242 data-nosnippet>242</a>    SalukiKey {
-<a href=#243 id=243 data-nosnippet>243</a>        yaml_path: <span class="string">"otlp_cached_contexts_limit"</span>,
-<a href=#244 id=244 data-nosnippet>244</a>        description: <span class="string">"Max cached OTLP metric contexts"</span>,
-<a href=#245 id=245 data-nosnippet>245</a>        default: <span class="string">""</span>,
-<a href=#246 id=246 data-nosnippet>246</a>        documentation: <span class="prelude-val">None</span>,
-<a href=#247 id=247 data-nosnippet>247</a>    },
-<a href=#248 id=248 data-nosnippet>248</a>    SalukiKey {
-<a href=#249 id=249 data-nosnippet>249</a>        yaml_path: <span class="string">"otlp_cached_tagsets_limit"</span>,
-<a href=#250 id=250 data-nosnippet>250</a>        description: <span class="string">"Max cached OTLP tagsets"</span>,
-<a href=#251 id=251 data-nosnippet>251</a>        default: <span class="string">""</span>,
-<a href=#252 id=252 data-nosnippet>252</a>        documentation: <span class="prelude-val">None</span>,
-<a href=#253 id=253 data-nosnippet>253</a>    },
-<a href=#254 id=254 data-nosnippet>254</a>    SalukiKey {
-<a href=#255 id=255 data-nosnippet>255</a>        yaml_path: <span class="string">"otlp_string_interner_size"</span>,
-<a href=#256 id=256 data-nosnippet>256</a>        description: <span class="string">"OTLP context interner capacity"</span>,
-<a href=#257 id=257 data-nosnippet>257</a>        default: <span class="string">""</span>,
-<a href=#258 id=258 data-nosnippet>258</a>        documentation: <span class="prelude-val">None</span>,
-<a href=#259 id=259 data-nosnippet>259</a>    },
-<a href=#260 id=260 data-nosnippet>260</a>    SalukiKey {
-<a href=#261 id=261 data-nosnippet>261</a>        yaml_path: <span class="string">"aggregate_window_duration_seconds"</span>,
-<a href=#262 id=262 data-nosnippet>262</a>        description: <span class="string">"Aggregation window size"</span>,
-<a href=#263 id=263 data-nosnippet>263</a>        default: <span class="string">""</span>,
-<a href=#264 id=264 data-nosnippet>264</a>        documentation: <span class="prelude-val">None</span>,
-<a href=#265 id=265 data-nosnippet>265</a>    },
-<a href=#266 id=266 data-nosnippet>266</a>    SalukiKey {
-<a href=#267 id=267 data-nosnippet>267</a>        yaml_path: <span class="string">"aggregate_flush_interval"</span>,
-<a href=#268 id=268 data-nosnippet>268</a>        description: <span class="string">"Aggregator flush period"</span>,
-<a href=#269 id=269 data-nosnippet>269</a>        default: <span class="string">""</span>,
-<a href=#270 id=270 data-nosnippet>270</a>        documentation: <span class="prelude-val">None</span>,
-<a href=#271 id=271 data-nosnippet>271</a>    },
-<a href=#272 id=272 data-nosnippet>272</a>    SalukiKey {
-<a href=#273 id=273 data-nosnippet>273</a>        yaml_path: <span class="string">"aggregate_context_limit"</span>,
-<a href=#274 id=274 data-nosnippet>274</a>        description: <span class="string">"Max contexts per aggregation window"</span>,
-<a href=#275 id=275 data-nosnippet>275</a>        default: <span class="string">""</span>,
-<a href=#276 id=276 data-nosnippet>276</a>        documentation: <span class="prelude-val">None</span>,
-<a href=#277 id=277 data-nosnippet>277</a>    },
-<a href=#278 id=278 data-nosnippet>278</a>    SalukiKey {
-<a href=#279 id=279 data-nosnippet>279</a>        yaml_path: <span class="string">"aggregate_passthrough_idle_flush_timeout"</span>,
-<a href=#280 id=280 data-nosnippet>280</a>        description: <span class="string">"Passthrough buffer flush delay"</span>,
-<a href=#281 id=281 data-nosnippet>281</a>        default: <span class="string">""</span>,
-<a href=#282 id=282 data-nosnippet>282</a>        documentation: <span class="prelude-val">None</span>,
-<a href=#283 id=283 data-nosnippet>283</a>    },
-<a href=#284 id=284 data-nosnippet>284</a>    SalukiKey {
-<a href=#285 id=285 data-nosnippet>285</a>        yaml_path: <span class="string">"apm_config.obfuscation.sql.dbms"</span>,
-<a href=#286 id=286 data-nosnippet>286</a>        description: <span class="string">"SQL obfuscation DBMS dialect"</span>,
-<a href=#287 id=287 data-nosnippet>287</a>        default: <span class="string">""</span>,
-<a href=#288 id=288 data-nosnippet>288</a>        documentation: <span class="prelude-val">Some</span>(
-<a href=#289 id=289 data-nosnippet>289</a>            <span class="string">"SQL dialect to use when a span has neither `db.type` nor `db.system`. Per-span hints take precedence."</span>,
-<a href=#290 id=290 data-nosnippet>290</a>        ),
-<a href=#291 id=291 data-nosnippet>291</a>    },
-<a href=#292 id=292 data-nosnippet>292</a>    SalukiKey {
-<a href=#293 id=293 data-nosnippet>293</a>        yaml_path: <span class="string">"apm_config.obfuscation.sql.dollar_quoted_func"</span>,
-<a href=#294 id=294 data-nosnippet>294</a>        description: <span class="string">"Preserve dollar-quoted SQL functions"</span>,
-<a href=#295 id=295 data-nosnippet>295</a>        default: <span class="string">""</span>,
-<a href=#296 id=296 data-nosnippet>296</a>        documentation: <span class="prelude-val">None</span>,
-<a href=#297 id=297 data-nosnippet>297</a>    },
-<a href=#298 id=298 data-nosnippet>298</a>    SalukiKey {
-<a href=#299 id=299 data-nosnippet>299</a>        yaml_path: <span class="string">"apm_config.obfuscation.sql.keep_sql_alias"</span>,
-<a href=#300 id=300 data-nosnippet>300</a>        description: <span class="string">"Preserve SQL aliases in obfuscation"</span>,
-<a href=#301 id=301 data-nosnippet>301</a>        default: <span class="string">""</span>,
-<a href=#302 id=302 data-nosnippet>302</a>        documentation: <span class="prelude-val">None</span>,
-<a href=#303 id=303 data-nosnippet>303</a>    },
-<a href=#304 id=304 data-nosnippet>304</a>    SalukiKey {
-<a href=#305 id=305 data-nosnippet>305</a>        yaml_path: <span class="string">"apm_config.obfuscation.sql.replace_digits"</span>,
-<a href=#306 id=306 data-nosnippet>306</a>        description: <span class="string">"Replace digits in SQL obfuscation"</span>,
-<a href=#307 id=307 data-nosnippet>307</a>        default: <span class="string">""</span>,
-<a href=#308 id=308 data-nosnippet>308</a>        documentation: <span class="prelude-val">None</span>,
-<a href=#309 id=309 data-nosnippet>309</a>    },
-<a href=#310 id=310 data-nosnippet>310</a>    SalukiKey {
-<a href=#311 id=311 data-nosnippet>311</a>        yaml_path: <span class="string">"apm_config.obfuscation.sql.table_names"</span>,
-<a href=#312 id=312 data-nosnippet>312</a>        description: <span class="string">"Collect table names during obfuscation"</span>,
-<a href=#313 id=313 data-nosnippet>313</a>        default: <span class="string">""</span>,
-<a href=#314 id=314 data-nosnippet>314</a>        documentation: <span class="prelude-val">Some</span>(
-<a href=#315 id=315 data-nosnippet>315</a>            <span class="string">"ADP ignores this key, and the `table_names` entry of `apm_config.features`, and logs a warning when \
-<a href=#316 id=316 data-nosnippet>316</a>             either is set. The SQL obfuscator can't collect table names yet, so ADP doesn't set the `sql.tables` \
-<a href=#317 id=317 data-nosnippet>317</a>             tag."</span>,
-<a href=#318 id=318 data-nosnippet>318</a>        ),
-<a href=#319 id=319 data-nosnippet>319</a>    },
-<a href=#320 id=320 data-nosnippet>320</a>    SalukiKey {
-<a href=#321 id=321 data-nosnippet>321</a>        yaml_path: <span class="string">"flush_timeout_secs"</span>,
-<a href=#322 id=322 data-nosnippet>322</a>        description: <span class="string">"Encoder flush timeout (secs)"</span>,
-<a href=#323 id=323 data-nosnippet>323</a>        default: <span class="string">""</span>,
-<a href=#324 id=324 data-nosnippet>324</a>        documentation: <span class="prelude-val">None</span>,
-<a href=#325 id=325 data-nosnippet>325</a>    },
-<a href=#326 id=326 data-nosnippet>326</a>    SalukiKey {
-<a href=#327 id=327 data-nosnippet>327</a>        yaml_path: <span class="string">"serializer_max_metrics_per_payload"</span>,
-<a href=#328 id=328 data-nosnippet>328</a>        description: <span class="string">"Max metrics per payload"</span>,
-<a href=#329 id=329 data-nosnippet>329</a>        default: <span class="string">""</span>,
-<a href=#330 id=330 data-nosnippet>330</a>        documentation: <span class="prelude-val">None</span>,
-<a href=#331 id=331 data-nosnippet>331</a>    },
-<a href=#332 id=332 data-nosnippet>332</a>    SalukiKey {
-<a href=#333 id=333 data-nosnippet>333</a>        yaml_path: <span class="string">"dogstatsd_mapper_string_interner_size"</span>,
-<a href=#334 id=334 data-nosnippet>334</a>        description: <span class="string">"Mapper string interner byte capacity"</span>,
-<a href=#335 id=335 data-nosnippet>335</a>        default: <span class="string">"64KiB"</span>,
-<a href=#336 id=336 data-nosnippet>336</a>        documentation: <span class="prelude-val">Some</span>(
-<a href=#337 id=337 data-nosnippet>337</a>            <span class="string">"Controls the pre-allocated byte capacity for interning mapped metric names and tags. The default is \
-<a href=#338 id=338 data-nosnippet>338</a>             `64KiB`. Set this to a nonzero byte count; you can use a bare number of bytes or a human-readable \
-<a href=#339 id=339 data-nosnippet>339</a>             byte-size string such as `64KiB`. Larger values increase memory usage."</span>,
-<a href=#340 id=340 data-nosnippet>340</a>        ),
-<a href=#341 id=341 data-nosnippet>341</a>    },
-<a href=#342 id=342 data-nosnippet>342</a>    SalukiKey {
-<a href=#343 id=343 data-nosnippet>343</a>        yaml_path: <span class="string">"memory_limit"</span>,
-<a href=#344 id=344 data-nosnippet>344</a>        description: <span class="string">"Process memory limit"</span>,
-<a href=#345 id=345 data-nosnippet>345</a>        default: <span class="string">""</span>,
-<a href=#346 id=346 data-nosnippet>346</a>        documentation: <span class="prelude-val">Some</span>(
-<a href=#347 id=347 data-nosnippet>347</a>            <span class="string">"### `memory_limit` / `memory_slop_factor`
-<a href=#348 id=348 data-nosnippet>348</a>
-<a href=#349 id=349 data-nosnippet>349</a>\
-<a href=#350 id=350 data-nosnippet>350</a>             ADP uses an explicit process memory limit (`memory_limit`) rather than relying on \
-<a href=#351 id=351 data-nosnippet>351</a>             Go's garbage collector. The `memory_slop_factor` reserves a fraction of the limit \
-<a href=#352 id=352 data-nosnippet>352</a>             to account for allocations not tracked by ADP's internal accounting. When memory \
-<a href=#353 id=353 data-nosnippet>353</a>             usage approaches `memory_limit`, ADP's global limiter begins exerting backpressure \
-<a href=#354 id=354 data-nosnippet>354</a>             (see `enable_global_limiter`)."</span>,
-<a href=#355 id=355 data-nosnippet>355</a>        ),
-<a href=#356 id=356 data-nosnippet>356</a>    },
-<a href=#357 id=357 data-nosnippet>357</a>    SalukiKey {
-<a href=#358 id=358 data-nosnippet>358</a>        yaml_path: <span class="string">"memory_slop_factor"</span>,
-<a href=#359 id=359 data-nosnippet>359</a>        description: <span class="string">"Memory accounting slop fraction"</span>,
-<a href=#360 id=360 data-nosnippet>360</a>        default: <span class="string">"0.25"</span>,
-<a href=#361 id=361 data-nosnippet>361</a>        documentation: <span class="prelude-val">Some</span>(<span class="string">"See `memory_limit` above."</span>),
-<a href=#362 id=362 data-nosnippet>362</a>    },
-<a href=#363 id=363 data-nosnippet>363</a>    SalukiKey {
-<a href=#364 id=364 data-nosnippet>364</a>        yaml_path: <span class="string">"enable_global_limiter"</span>,
-<a href=#365 id=365 data-nosnippet>365</a>        description: <span class="string">"Global memory limiter toggle"</span>,
-<a href=#366 id=366 data-nosnippet>366</a>        default: <span class="string">"true"</span>,
-<a href=#367 id=367 data-nosnippet>367</a>        documentation: <span class="prelude-val">Some</span>(
-<a href=#368 id=368 data-nosnippet>368</a>            <span class="string">"Controls whether the global memory limiter exerts backpressure as memory usage \
-<a href=#369 id=369 data-nosnippet>369</a>             approaches `memory_limit`. The default is `true`. When set to `false`, the limiter \
-<a href=#370 id=370 data-nosnippet>370</a>             becomes a no-op and only the memory bounds of the running components influence \
-<a href=#371 id=371 data-nosnippet>371</a>             memory usage."</span>,
-<a href=#372 id=372 data-nosnippet>372</a>        ),
-<a href=#373 id=373 data-nosnippet>373</a>    },
-<a href=#374 id=374 data-nosnippet>374</a>    SalukiKey {
-<a href=#375 id=375 data-nosnippet>375</a>        yaml_path: <span class="string">"memory_mode"</span>,
-<a href=#376 id=376 data-nosnippet>376</a>        description: <span class="string">"Memory bounds validation mode"</span>,
-<a href=#377 id=377 data-nosnippet>377</a>        default: <span class="string">"disabled"</span>,
-<a href=#378 id=378 data-nosnippet>378</a>        documentation: <span class="prelude-val">Some</span>(
-<a href=#379 id=379 data-nosnippet>379</a>            <span class="string">"Controls how the calculated memory bounds are reconciled against `memory_limit`. The \
-<a href=#380 id=380 data-nosnippet>380</a>             default is `disabled`. Accepted values: `disabled` skips bounds validation and applies \
-<a href=#381 id=381 data-nosnippet>381</a>             no memory limiting; `permissive` logs a warning when the bounds do not fit within the \
-<a href=#382 id=382 data-nosnippet>382</a>             limit and starts anyway; `strict` refuses to start. Under `permissive` and `strict`, \
-<a href=#383 id=383 data-nosnippet>383</a>             the global memory limiter is active only when a limit is in effect (configured or \
-<a href=#384 id=384 data-nosnippet>384</a>             detected from cgroups) and `enable_global_limiter` is `true`."</span>,
-<a href=#385 id=385 data-nosnippet>385</a>        ),
-<a href=#386 id=386 data-nosnippet>386</a>    },
-<a href=#387 id=387 data-nosnippet>387</a>];
+<a href=#222 id=222 data-nosnippet>222</a>        documentation: <span class="prelude-val">Some</span>(
+<a href=#223 id=223 data-nosnippet>223</a>            <span class="string">"This key selects how ADP marks top-level spans on OTLP traces. With `true`, a root, `SERVER`, or \
+<a href=#224 id=224 data-nosnippet>224</a>             `CONSUMER` span is top-level, and a `CLIENT` or `PRODUCER` span is measured. With `false`, a span is \
+<a href=#225 id=225 data-nosnippet>225</a>             top-level when it is a root, when its parent isn't in the trace, or when its parent is in a different \
+<a href=#226 id=226 data-nosnippet>226</a>             service. When the key isn't set, ADP uses `true` if `apm_config.features` contains \
+<a href=#227 id=227 data-nosnippet>227</a>             `enable_otlp_compute_top_level_by_span_kind`, as the Agent's OTLP ingest does, and `false` otherwise. \
+<a href=#228 id=228 data-nosnippet>228</a>             The marks change which spans have APM stats, and their stats groups. Restart ADP to apply a change."</span>,
+<a href=#229 id=229 data-nosnippet>229</a>        ),
+<a href=#230 id=230 data-nosnippet>230</a>    },
+<a href=#231 id=231 data-nosnippet>231</a>    SalukiKey {
+<a href=#232 id=232 data-nosnippet>232</a>        yaml_path: <span class="string">"otlp_config.traces.string_interner_size"</span>,
+<a href=#233 id=233 data-nosnippet>233</a>        description: <span class="string">"OTLP trace string interner capacity"</span>,
+<a href=#234 id=234 data-nosnippet>234</a>        default: <span class="string">""</span>,
+<a href=#235 id=235 data-nosnippet>235</a>        documentation: <span class="prelude-val">None</span>,
+<a href=#236 id=236 data-nosnippet>236</a>    },
+<a href=#237 id=237 data-nosnippet>237</a>    SalukiKey {
+<a href=#238 id=238 data-nosnippet>238</a>        yaml_path: <span class="string">"otlp_config.receiver.protocols.http.transport"</span>,
+<a href=#239 id=239 data-nosnippet>239</a>        description: <span class="string">"OTLP HTTP receiver transport"</span>,
+<a href=#240 id=240 data-nosnippet>240</a>        default: <span class="string">""</span>,
+<a href=#241 id=241 data-nosnippet>241</a>        documentation: <span class="prelude-val">None</span>,
+<a href=#242 id=242 data-nosnippet>242</a>    },
+<a href=#243 id=243 data-nosnippet>243</a>    SalukiKey {
+<a href=#244 id=244 data-nosnippet>244</a>        yaml_path: <span class="string">"otlp_allow_context_heap_allocs"</span>,
+<a href=#245 id=245 data-nosnippet>245</a>        description: <span class="string">"Allow heap allocations for OTLP contexts"</span>,
+<a href=#246 id=246 data-nosnippet>246</a>        default: <span class="string">""</span>,
+<a href=#247 id=247 data-nosnippet>247</a>        documentation: <span class="prelude-val">None</span>,
+<a href=#248 id=248 data-nosnippet>248</a>    },
+<a href=#249 id=249 data-nosnippet>249</a>    SalukiKey {
+<a href=#250 id=250 data-nosnippet>250</a>        yaml_path: <span class="string">"otlp_cached_contexts_limit"</span>,
+<a href=#251 id=251 data-nosnippet>251</a>        description: <span class="string">"Max cached OTLP metric contexts"</span>,
+<a href=#252 id=252 data-nosnippet>252</a>        default: <span class="string">""</span>,
+<a href=#253 id=253 data-nosnippet>253</a>        documentation: <span class="prelude-val">None</span>,
+<a href=#254 id=254 data-nosnippet>254</a>    },
+<a href=#255 id=255 data-nosnippet>255</a>    SalukiKey {
+<a href=#256 id=256 data-nosnippet>256</a>        yaml_path: <span class="string">"otlp_cached_tagsets_limit"</span>,
+<a href=#257 id=257 data-nosnippet>257</a>        description: <span class="string">"Max cached OTLP tagsets"</span>,
+<a href=#258 id=258 data-nosnippet>258</a>        default: <span class="string">""</span>,
+<a href=#259 id=259 data-nosnippet>259</a>        documentation: <span class="prelude-val">None</span>,
+<a href=#260 id=260 data-nosnippet>260</a>    },
+<a href=#261 id=261 data-nosnippet>261</a>    SalukiKey {
+<a href=#262 id=262 data-nosnippet>262</a>        yaml_path: <span class="string">"otlp_string_interner_size"</span>,
+<a href=#263 id=263 data-nosnippet>263</a>        description: <span class="string">"OTLP context interner capacity"</span>,
+<a href=#264 id=264 data-nosnippet>264</a>        default: <span class="string">""</span>,
+<a href=#265 id=265 data-nosnippet>265</a>        documentation: <span class="prelude-val">None</span>,
+<a href=#266 id=266 data-nosnippet>266</a>    },
+<a href=#267 id=267 data-nosnippet>267</a>    SalukiKey {
+<a href=#268 id=268 data-nosnippet>268</a>        yaml_path: <span class="string">"aggregate_window_duration_seconds"</span>,
+<a href=#269 id=269 data-nosnippet>269</a>        description: <span class="string">"Aggregation window size"</span>,
+<a href=#270 id=270 data-nosnippet>270</a>        default: <span class="string">""</span>,
+<a href=#271 id=271 data-nosnippet>271</a>        documentation: <span class="prelude-val">None</span>,
+<a href=#272 id=272 data-nosnippet>272</a>    },
+<a href=#273 id=273 data-nosnippet>273</a>    SalukiKey {
+<a href=#274 id=274 data-nosnippet>274</a>        yaml_path: <span class="string">"aggregate_flush_interval"</span>,
+<a href=#275 id=275 data-nosnippet>275</a>        description: <span class="string">"Aggregator flush period"</span>,
+<a href=#276 id=276 data-nosnippet>276</a>        default: <span class="string">""</span>,
+<a href=#277 id=277 data-nosnippet>277</a>        documentation: <span class="prelude-val">None</span>,
+<a href=#278 id=278 data-nosnippet>278</a>    },
+<a href=#279 id=279 data-nosnippet>279</a>    SalukiKey {
+<a href=#280 id=280 data-nosnippet>280</a>        yaml_path: <span class="string">"aggregate_context_limit"</span>,
+<a href=#281 id=281 data-nosnippet>281</a>        description: <span class="string">"Max contexts per aggregation window"</span>,
+<a href=#282 id=282 data-nosnippet>282</a>        default: <span class="string">""</span>,
+<a href=#283 id=283 data-nosnippet>283</a>        documentation: <span class="prelude-val">None</span>,
+<a href=#284 id=284 data-nosnippet>284</a>    },
+<a href=#285 id=285 data-nosnippet>285</a>    SalukiKey {
+<a href=#286 id=286 data-nosnippet>286</a>        yaml_path: <span class="string">"aggregate_passthrough_idle_flush_timeout"</span>,
+<a href=#287 id=287 data-nosnippet>287</a>        description: <span class="string">"Passthrough buffer flush delay"</span>,
+<a href=#288 id=288 data-nosnippet>288</a>        default: <span class="string">""</span>,
+<a href=#289 id=289 data-nosnippet>289</a>        documentation: <span class="prelude-val">None</span>,
+<a href=#290 id=290 data-nosnippet>290</a>    },
+<a href=#291 id=291 data-nosnippet>291</a>    SalukiKey {
+<a href=#292 id=292 data-nosnippet>292</a>        yaml_path: <span class="string">"apm_config.obfuscation.sql.dbms"</span>,
+<a href=#293 id=293 data-nosnippet>293</a>        description: <span class="string">"SQL obfuscation DBMS dialect"</span>,
+<a href=#294 id=294 data-nosnippet>294</a>        default: <span class="string">""</span>,
+<a href=#295 id=295 data-nosnippet>295</a>        documentation: <span class="prelude-val">Some</span>(
+<a href=#296 id=296 data-nosnippet>296</a>            <span class="string">"SQL dialect to use when a span has neither `db.type` nor `db.system`. Per-span hints take precedence."</span>,
+<a href=#297 id=297 data-nosnippet>297</a>        ),
+<a href=#298 id=298 data-nosnippet>298</a>    },
+<a href=#299 id=299 data-nosnippet>299</a>    SalukiKey {
+<a href=#300 id=300 data-nosnippet>300</a>        yaml_path: <span class="string">"apm_config.obfuscation.sql.dollar_quoted_func"</span>,
+<a href=#301 id=301 data-nosnippet>301</a>        description: <span class="string">"Preserve dollar-quoted SQL functions"</span>,
+<a href=#302 id=302 data-nosnippet>302</a>        default: <span class="string">""</span>,
+<a href=#303 id=303 data-nosnippet>303</a>        documentation: <span class="prelude-val">None</span>,
+<a href=#304 id=304 data-nosnippet>304</a>    },
+<a href=#305 id=305 data-nosnippet>305</a>    SalukiKey {
+<a href=#306 id=306 data-nosnippet>306</a>        yaml_path: <span class="string">"apm_config.obfuscation.sql.keep_sql_alias"</span>,
+<a href=#307 id=307 data-nosnippet>307</a>        description: <span class="string">"Preserve SQL aliases in obfuscation"</span>,
+<a href=#308 id=308 data-nosnippet>308</a>        default: <span class="string">""</span>,
+<a href=#309 id=309 data-nosnippet>309</a>        documentation: <span class="prelude-val">None</span>,
+<a href=#310 id=310 data-nosnippet>310</a>    },
+<a href=#311 id=311 data-nosnippet>311</a>    SalukiKey {
+<a href=#312 id=312 data-nosnippet>312</a>        yaml_path: <span class="string">"apm_config.obfuscation.sql.replace_digits"</span>,
+<a href=#313 id=313 data-nosnippet>313</a>        description: <span class="string">"Replace digits in SQL obfuscation"</span>,
+<a href=#314 id=314 data-nosnippet>314</a>        default: <span class="string">""</span>,
+<a href=#315 id=315 data-nosnippet>315</a>        documentation: <span class="prelude-val">None</span>,
+<a href=#316 id=316 data-nosnippet>316</a>    },
+<a href=#317 id=317 data-nosnippet>317</a>    SalukiKey {
+<a href=#318 id=318 data-nosnippet>318</a>        yaml_path: <span class="string">"apm_config.obfuscation.sql.table_names"</span>,
+<a href=#319 id=319 data-nosnippet>319</a>        description: <span class="string">"Collect table names during obfuscation"</span>,
+<a href=#320 id=320 data-nosnippet>320</a>        default: <span class="string">""</span>,
+<a href=#321 id=321 data-nosnippet>321</a>        documentation: <span class="prelude-val">Some</span>(
+<a href=#322 id=322 data-nosnippet>322</a>            <span class="string">"ADP ignores this key, and the `table_names` entry of `apm_config.features`, and logs a warning when \
+<a href=#323 id=323 data-nosnippet>323</a>             either is set. The SQL obfuscator can't collect table names yet, so ADP doesn't set the `sql.tables` \
+<a href=#324 id=324 data-nosnippet>324</a>             tag."</span>,
+<a href=#325 id=325 data-nosnippet>325</a>        ),
+<a href=#326 id=326 data-nosnippet>326</a>    },
+<a href=#327 id=327 data-nosnippet>327</a>    SalukiKey {
+<a href=#328 id=328 data-nosnippet>328</a>        yaml_path: <span class="string">"flush_timeout_secs"</span>,
+<a href=#329 id=329 data-nosnippet>329</a>        description: <span class="string">"Encoder flush timeout (secs)"</span>,
+<a href=#330 id=330 data-nosnippet>330</a>        default: <span class="string">""</span>,
+<a href=#331 id=331 data-nosnippet>331</a>        documentation: <span class="prelude-val">None</span>,
+<a href=#332 id=332 data-nosnippet>332</a>    },
+<a href=#333 id=333 data-nosnippet>333</a>    SalukiKey {
+<a href=#334 id=334 data-nosnippet>334</a>        yaml_path: <span class="string">"serializer_max_metrics_per_payload"</span>,
+<a href=#335 id=335 data-nosnippet>335</a>        description: <span class="string">"Max metrics per payload"</span>,
+<a href=#336 id=336 data-nosnippet>336</a>        default: <span class="string">""</span>,
+<a href=#337 id=337 data-nosnippet>337</a>        documentation: <span class="prelude-val">None</span>,
+<a href=#338 id=338 data-nosnippet>338</a>    },
+<a href=#339 id=339 data-nosnippet>339</a>    SalukiKey {
+<a href=#340 id=340 data-nosnippet>340</a>        yaml_path: <span class="string">"dogstatsd_mapper_string_interner_size"</span>,
+<a href=#341 id=341 data-nosnippet>341</a>        description: <span class="string">"Mapper string interner byte capacity"</span>,
+<a href=#342 id=342 data-nosnippet>342</a>        default: <span class="string">"64KiB"</span>,
+<a href=#343 id=343 data-nosnippet>343</a>        documentation: <span class="prelude-val">Some</span>(
+<a href=#344 id=344 data-nosnippet>344</a>            <span class="string">"Controls the pre-allocated byte capacity for interning mapped metric names and tags. The default is \
+<a href=#345 id=345 data-nosnippet>345</a>             `64KiB`. Set this to a nonzero byte count; you can use a bare number of bytes or a human-readable \
+<a href=#346 id=346 data-nosnippet>346</a>             byte-size string such as `64KiB`. Larger values increase memory usage."</span>,
+<a href=#347 id=347 data-nosnippet>347</a>        ),
+<a href=#348 id=348 data-nosnippet>348</a>    },
+<a href=#349 id=349 data-nosnippet>349</a>    SalukiKey {
+<a href=#350 id=350 data-nosnippet>350</a>        yaml_path: <span class="string">"memory_limit"</span>,
+<a href=#351 id=351 data-nosnippet>351</a>        description: <span class="string">"Process memory limit"</span>,
+<a href=#352 id=352 data-nosnippet>352</a>        default: <span class="string">""</span>,
+<a href=#353 id=353 data-nosnippet>353</a>        documentation: <span class="prelude-val">Some</span>(
+<a href=#354 id=354 data-nosnippet>354</a>            <span class="string">"### `memory_limit` / `memory_slop_factor`
+<a href=#355 id=355 data-nosnippet>355</a>
+<a href=#356 id=356 data-nosnippet>356</a>\
+<a href=#357 id=357 data-nosnippet>357</a>             ADP uses an explicit process memory limit (`memory_limit`) rather than relying on \
+<a href=#358 id=358 data-nosnippet>358</a>             Go's garbage collector. The `memory_slop_factor` reserves a fraction of the limit \
+<a href=#359 id=359 data-nosnippet>359</a>             to account for allocations not tracked by ADP's internal accounting. When memory \
+<a href=#360 id=360 data-nosnippet>360</a>             usage approaches `memory_limit`, ADP's global limiter begins exerting backpressure \
+<a href=#361 id=361 data-nosnippet>361</a>             (see `enable_global_limiter`)."</span>,
+<a href=#362 id=362 data-nosnippet>362</a>        ),
+<a href=#363 id=363 data-nosnippet>363</a>    },
+<a href=#364 id=364 data-nosnippet>364</a>    SalukiKey {
+<a href=#365 id=365 data-nosnippet>365</a>        yaml_path: <span class="string">"memory_slop_factor"</span>,
+<a href=#366 id=366 data-nosnippet>366</a>        description: <span class="string">"Memory accounting slop fraction"</span>,
+<a href=#367 id=367 data-nosnippet>367</a>        default: <span class="string">"0.25"</span>,
+<a href=#368 id=368 data-nosnippet>368</a>        documentation: <span class="prelude-val">Some</span>(<span class="string">"See `memory_limit` above."</span>),
+<a href=#369 id=369 data-nosnippet>369</a>    },
+<a href=#370 id=370 data-nosnippet>370</a>    SalukiKey {
+<a href=#371 id=371 data-nosnippet>371</a>        yaml_path: <span class="string">"enable_global_limiter"</span>,
+<a href=#372 id=372 data-nosnippet>372</a>        description: <span class="string">"Global memory limiter toggle"</span>,
+<a href=#373 id=373 data-nosnippet>373</a>        default: <span class="string">"true"</span>,
+<a href=#374 id=374 data-nosnippet>374</a>        documentation: <span class="prelude-val">Some</span>(
+<a href=#375 id=375 data-nosnippet>375</a>            <span class="string">"Controls whether the global memory limiter exerts backpressure as memory usage \
+<a href=#376 id=376 data-nosnippet>376</a>             approaches `memory_limit`. The default is `true`. When set to `false`, the limiter \
+<a href=#377 id=377 data-nosnippet>377</a>             becomes a no-op and only the memory bounds of the running components influence \
+<a href=#378 id=378 data-nosnippet>378</a>             memory usage."</span>,
+<a href=#379 id=379 data-nosnippet>379</a>        ),
+<a href=#380 id=380 data-nosnippet>380</a>    },
+<a href=#381 id=381 data-nosnippet>381</a>    SalukiKey {
+<a href=#382 id=382 data-nosnippet>382</a>        yaml_path: <span class="string">"memory_mode"</span>,
+<a href=#383 id=383 data-nosnippet>383</a>        description: <span class="string">"Memory bounds validation mode"</span>,
+<a href=#384 id=384 data-nosnippet>384</a>        default: <span class="string">"disabled"</span>,
+<a href=#385 id=385 data-nosnippet>385</a>        documentation: <span class="prelude-val">Some</span>(
+<a href=#386 id=386 data-nosnippet>386</a>            <span class="string">"Controls how the calculated memory bounds are reconciled against `memory_limit`. The \
+<a href=#387 id=387 data-nosnippet>387</a>             default is `disabled`. Accepted values: `disabled` skips bounds validation and applies \
+<a href=#388 id=388 data-nosnippet>388</a>             no memory limiting; `permissive` logs a warning when the bounds do not fit within the \
+<a href=#389 id=389 data-nosnippet>389</a>             limit and starts anyway; `strict` refuses to start. Under `permissive` and `strict`, \
+<a href=#390 id=390 data-nosnippet>390</a>             the global memory limiter is active only when a limit is in effect (configured or \
+<a href=#391 id=391 data-nosnippet>391</a>             detected from cgroups) and `enable_global_limiter` is `true`."</span>,
+<a href=#392 id=392 data-nosnippet>392</a>        ),
+<a href=#393 id=393 data-nosnippet>393</a>    },
+<a href=#394 id=394 data-nosnippet>394</a>];
 </code></pre></div></section></main></body></html>
