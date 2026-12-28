@@ -164,7 +164,9 @@ impl ForwarderBuilder for DatadogLogsForwarderConfiguration {
         let client = intake_http_client_builder(&self.http_client_settings())?
             .build()
             .error_context("Failed to build the logs HTTP client.")?;
-        let api_key_cell = ApiKeyCell::new(self.api_key.as_str()).error_context("Invalid logs intake API key.")?;
+        // A view only refreshes its snapshot when it waits for a change, so read the current key through a new view.
+        let api_key_cell =
+            ApiKeyCell::new(self.api_key.project(|key| key).as_str()).error_context("Invalid logs intake API key.")?;
         let uri = self.intake_uri()?;
         let emitter = DiagnosticsEmitter::from_current(context.identity())
             .error_context("Failed to create the diagnostics emitter of the logs forwarder.")?;
@@ -225,7 +227,8 @@ impl Forwarder for DatadogLogsForwarder {
 
         // Both refreshers are supervised children of this component, and stop when it returns.
         spawn_api_key_refresher(api_key, api_key_cell.clone());
-        let secrets_refresher = SecretsGateRefresher::new(secrets_in_use);
+        // Start the gate from the current setting, not from the snapshot of the view.
+        let secrets_refresher = SecretsGateRefresher::new(secrets_in_use.project(|in_use| in_use));
         let classifier = SecretsHttpClassifier::new(secrets_refresher.gate.clone());
         secrets_refresher.spawn();
 
