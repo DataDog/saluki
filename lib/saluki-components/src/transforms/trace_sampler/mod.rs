@@ -29,6 +29,7 @@ use tracing::{debug, warn};
 
 mod catalog;
 mod core_sampler;
+mod decision_maker;
 mod errors;
 mod event_processor;
 mod priority_sampler;
@@ -39,9 +40,10 @@ mod score_sampler;
 mod signature;
 mod telemetry;
 
-use self::event_processor::EventProcessor;
+use self::event_processor::{set_client_rate, EventProcessor};
 use self::priority_telemetry::PriorityWindow;
 use self::probabilistic::PROB_RATE_KEY;
+use self::score_sampler::get_global_rate;
 use self::telemetry::{DecisionWindow, WINDOW};
 use crate::common::datadog::{
     compute_top_level, get_root_span_index, get_trace_env, sample_by_rate, update_tracer_top_level,
@@ -293,8 +295,12 @@ struct SamplerOutcome {
     keep: bool,
     /// The final sampling priority.
     priority: i32,
-    /// The decision maker tag value for the deciding sampler, if any.
-    decision_maker: &'static str,
+    /// The decision maker that the trace gets, if any.
+    ///
+    /// For an OTLP trace with the APM probabilistic sampler off, it is the decision maker of the OTLP receiver. The
+    /// receiver of the Agent writes it before the samplers run, so the trace keeps it whichever sampler decides the
+    /// trace. Otherwise, it is the decision maker of the APM probabilistic sampler when that sampler keeps the trace.
+    decision_maker: Option<MetaString>,
     /// The index of the root span the samplers evaluated against, when one was found.
     root_span_idx: Option<usize>,
     /// The sampler that decided the trace.
@@ -304,17 +310,35 @@ struct SamplerOutcome {
 }
 
 impl SamplerOutcome {
+    /// Creates an outcome without a decision maker.
     const fn new(
-        keep: bool, priority: i32, decision_maker: &'static str, root_span_idx: Option<usize>,
-        sampler: telemetry::SamplerName, extract_events: bool,
+        keep: bool, priority: i32, root_span_idx: Option<usize>, sampler: telemetry::SamplerName, extract_events: bool,
     ) -> Self {
         Self {
             keep,
             priority,
-            decision_maker,
+            decision_maker: None,
             root_span_idx,
             sampler,
             extract_events,
+        }
+    }
+}
+
+/// The priority and the decision maker that the OTLP receiver of the Agent gives a trace before its samplers run.
+struct ReceiverDecision {
+    priority: i32,
+    /// The decision maker that the receiver writes, only for the priorities 1 and 2.
+    decision_maker: Option<MetaString>,
+}
+
+impl ReceiverDecision {
+    /// Creates a decision with the given priority, and with a decision maker if the priority keeps the trace.
+    fn new(priority: i32, decision_maker: impl FnOnce() -> MetaString) -> Self {
+        let keep = priority == PRIORITY_AUTO_KEEP || priority == PRIORITY_USER_KEEP;
+        Self {
+            priority,
+            decision_maker: keep.then(decision_maker),
         }
     }
 }
@@ -423,31 +447,42 @@ impl TraceSampler {
         false
     }
 
-    /// Computes the OTLP pre-sampling priority and decision maker for a trace, mirroring
-    /// `OTLPReceiver.createChunks` in DDA which runs before `runSamplersV1`.
+    /// Computes the priority and the decision maker that the OTLP receiver of the Agent gives a trace before its
+    /// samplers run.
     ///
-    /// Returns `Some((priority, dm))` for OTLP traces when the probabilistic sampler is disabled,
-    /// or `None` if pre-sampling doesn't apply.
+    /// The receiver keeps `user_priority`, the priority that the client set. It gives a trace without one the priority
+    /// 1 or 0 from the receiver rate. It writes a decision maker only for the priorities 1 and 2:
     ///
-    /// See: https://github.com/DataDog/datadog-agent/blob/be33ac1490c4a34602cbc65a211406b73ad6d00b/pkg/trace/api/otlp.go#L561-L585
-    fn otlp_pre_sample(&self, trace: &Trace, root_span_idx: usize) -> Option<(i32, &'static str)> {
+    /// - for a client priority, the decision maker that a tracer set upstream, or `-4` if there is none
+    /// - for a keep of the receiver rate, `-9`
+    ///
+    /// Returns `None` for a Datadog trace, and when the APM probabilistic sampler is on. With that sampler on, the
+    /// receiver leaves the decision to the samplers.
+    ///
+    /// See `OTLPReceiver.createChunks`:
+    /// <https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/api/otlp.go#L593-L641>
+    fn otlp_pre_sample(&self, trace: &Trace, user_priority: Option<i32>) -> Option<ReceiverDecision> {
         let TraceIngestInfo::Otlp { receiver_sampling_rate } = trace.ingest_info() else {
             return None;
         };
         if self.probabilistic_sampler_enabled {
             return None;
         }
-        let (priority, dm) = if let Some(user_priority) = self.get_user_priority(trace, root_span_idx) {
-            (user_priority, DECISION_MAKER_MANUAL)
-        } else {
-            let root_trace_id = trace.trace_id_low;
-            if sample_by_rate(root_trace_id, receiver_sampling_rate) {
-                (PRIORITY_AUTO_KEEP, DECISION_MAKER_PROBABILISTIC)
-            } else {
-                (PRIORITY_AUTO_DROP, DECISION_MAKER_PROBABILISTIC)
+        let decision = match user_priority {
+            Some(priority) => ReceiverDecision::new(priority, || {
+                decision_maker::from_upstream(trace.spans())
+                    .unwrap_or_else(|| MetaString::from_static(DECISION_MAKER_MANUAL))
+            }),
+            None => {
+                let priority = if sample_by_rate(trace.trace_id_low, receiver_sampling_rate) {
+                    PRIORITY_AUTO_KEEP
+                } else {
+                    PRIORITY_AUTO_DROP
+                };
+                ReceiverDecision::new(priority, || MetaString::from_static(DECISION_MAKER_PROBABILISTIC))
             }
         };
-        Some((priority, dm))
+        Some(decision)
     }
 
     /// Retains only the spans that the event processor chose in a dropped trace, and forwards it as events.
@@ -549,11 +584,11 @@ impl TraceSampler {
         // logic taken from: https://github.com/DataDog/datadog-agent/blob/main/pkg/trace/agent/agent.go#L1066
         // Empty trace check
         if trace.spans().is_empty() {
-            return SamplerOutcome::new(false, PRIORITY_AUTO_DROP, "", None, sampler_name, false);
+            return SamplerOutcome::new(false, PRIORITY_AUTO_DROP, None, sampler_name, false);
         }
 
         let Some(root_span_idx) = get_root_span_index(trace.spans()) else {
-            return SamplerOutcome::new(false, PRIORITY_AUTO_DROP, "", None, sampler_name, false);
+            return SamplerOutcome::new(false, PRIORITY_AUTO_DROP, None, sampler_name, false);
         };
 
         // The two modes below decide without counting the priority. The trace-agent still reports a zero
@@ -567,15 +602,20 @@ impl TraceSampler {
         if self.error_tracking_standalone {
             sampler_name = telemetry::SamplerName::Error;
             // The Agent does not change the priority of a chunk in this mode, whether it keeps the trace or not.
-            let (priority, dm) = self
-                .otlp_pre_sample(trace, root_span_idx)
-                .unwrap_or_else(|| (self.incoming_priority(trace, root_span_idx), ""));
-            if self.trace_contains_error(trace, true) {
-                let now = std::time::SystemTime::now();
-                let keep = self.error_sampler.sample_error(now, trace, root_span_idx);
-                return SamplerOutcome::new(keep, priority, dm, Some(root_span_idx), sampler_name, false);
-            }
-            return SamplerOutcome::new(false, priority, dm, Some(root_span_idx), sampler_name, false);
+            let user_priority = self.get_user_priority(trace, root_span_idx);
+            let receiver = self.otlp_pre_sample(trace, user_priority);
+            let priority = match &receiver {
+                Some(receiver) => receiver.priority,
+                None => self.incoming_priority(trace, root_span_idx),
+            };
+            let keep = self.trace_contains_error(trace, true)
+                && self
+                    .error_sampler
+                    .sample_error(std::time::SystemTime::now(), trace, root_span_idx);
+            return SamplerOutcome {
+                decision_maker: receiver.and_then(|receiver| receiver.decision_maker),
+                ..SamplerOutcome::new(keep, priority, Some(root_span_idx), sampler_name, false)
+            };
         }
 
         // Run the rare sampler early, before all other samplers. This mirrors the Go agent behavior
@@ -587,7 +627,7 @@ impl TraceSampler {
         if self.probabilistic_sampler_enabled {
             sampler_name = telemetry::SamplerName::Probabilistic;
             let mut prob_keep = false;
-            let mut decision_maker = "";
+            let mut decision_maker = None;
 
             if rare {
                 // Rare sampler wins over probabilistic sampling.
@@ -595,7 +635,7 @@ impl TraceSampler {
                 prob_keep = true;
             } else {
                 if self.sample_probabilistic(trace.trace_id_high, trace.trace_id_low) {
-                    decision_maker = DECISION_MAKER_PROBABILISTIC;
+                    decision_maker = Some(MetaString::from_static(DECISION_MAKER_PROBABILISTIC));
                     prob_keep = true;
 
                     if let Some(root_span) = trace.spans_mut().get_mut(root_span_idx) {
@@ -617,33 +657,40 @@ impl TraceSampler {
                 PRIORITY_AUTO_DROP
             };
 
-            return SamplerOutcome::new(
-                prob_keep,
-                priority,
+            return SamplerOutcome {
                 decision_maker,
-                Some(root_span_idx),
-                sampler_name,
-                true,
-            );
+                ..SamplerOutcome::new(prob_keep, priority, Some(root_span_idx), sampler_name, true)
+            };
         }
 
-        // Read once here, where the samplers below consume it; every path above returns without
-        // needing it.
-        let now = std::time::SystemTime::now();
         let user_priority = self.get_user_priority(trace, root_span_idx);
         // The trace-agent counts the priority of each trace that reaches this point, -128 as no priority.
         self.priority_telemetry.record(
             &trace.payload,
             user_priority.filter(|priority| *priority != PRIORITY_NONE),
         );
-        // The receiver of the Agent decides before any sampler runs, for an OTLP trace without a priority. It gives
-        // the trace the priority 1 and a decision maker if its rate keeps the trace, and the priority 0 and no
-        // decision maker if its rate drops it.
-        let receiver_decision = if user_priority.is_none() {
-            self.otlp_pre_sample(trace, root_span_idx)
-        } else {
-            None
-        };
+        // The OTLP receiver of the Agent decides before any sampler runs. It keeps the priority of the client, and
+        // gives a trace without one the priority of its rate. Its decision maker stays on the trace, whichever
+        // sampler decides it.
+        let receiver = self.otlp_pre_sample(trace, user_priority);
+        let receiver_priority = receiver.as_ref().map(|receiver| receiver.priority);
+        SamplerOutcome {
+            decision_maker: receiver.and_then(|receiver| receiver.decision_maker),
+            ..self.run_priority_samplers(trace, root_span_idx, rare, user_priority, receiver_priority)
+        }
+    }
+
+    /// Runs the samplers that decide a trace by its sampling priority, which apply when error tracking standalone mode
+    /// and the APM probabilistic sampler are off.
+    ///
+    /// `rare` is the verdict of the rare sampler, and `receiver_priority` is the priority that the OTLP receiver gave
+    /// the trace, if any.
+    fn run_priority_samplers(
+        &mut self, trace: &mut Trace, root_span_idx: usize, rare: bool, user_priority: Option<i32>,
+        receiver_priority: Option<i32>,
+    ) -> SamplerOutcome {
+        let now = std::time::SystemTime::now();
+        let mut sampler_name;
         // The Agent does not change the priority of a chunk in this mode. Whichever sampler keeps or drops the trace,
         // it leaves the priority that the trace arrived with. A trace without a priority holds -128.
         let mut chunk_priority = user_priority.unwrap_or(PRIORITY_NONE);
@@ -658,12 +705,12 @@ impl TraceSampler {
             }
             if priority < PRIORITY_AUTO_DROP {
                 // Manual drop: short-circuit and skip other samplers.
-                return SamplerOutcome::new(false, priority, "", Some(root_span_idx), sampler_name, false);
+                return SamplerOutcome::new(false, priority, Some(root_span_idx), sampler_name, false);
             }
 
             if rare {
                 sampler_name = telemetry::SamplerName::Rare;
-                return SamplerOutcome::new(true, priority, "", Some(root_span_idx), sampler_name, true);
+                return SamplerOutcome::new(true, priority, Some(root_span_idx), sampler_name, true);
             }
 
             let client_dropped_p0s_weight = trace.payload.receiver().client_dropped_p0s_weight;
@@ -671,28 +718,19 @@ impl TraceSampler {
                 .priority_sampler
                 .sample(now, trace, root_span_idx, priority, client_dropped_p0s_weight)
             {
-                return SamplerOutcome::new(true, priority, "", Some(root_span_idx), sampler_name, true);
+                return SamplerOutcome::new(true, priority, Some(root_span_idx), sampler_name, true);
             }
-        } else if let Some((receiver_priority, receiver_decision_maker)) = receiver_decision {
+        } else if let Some(receiver_priority) = receiver_priority.filter(|_| user_priority.is_none()) {
             // Only an OTLP trace without any priority gets the receiver rate. The Agent does not apply that rate to a
             // trace with a client priority of -128, because it has found a priority for it.
             // The rare sampler keeps the trace with the priority and the decision maker that the receiver gave it.
-            // some sampling happens upstream in the otlp receiver in the agent: https://github.com/DataDog/datadog-agent/blob/main/pkg/trace/api/otlp.go#L572
             let receiver_keeps = receiver_priority == PRIORITY_AUTO_KEEP;
-            let receiver_decision_maker = if receiver_keeps { receiver_decision_maker } else { "" };
             chunk_priority = receiver_priority;
 
             // Rare check mirrors agent behavior: https://github.com/DataDog/datadog-agent/blob/main/pkg/trace/agent/agent.go#L1129-L1140
             if rare {
                 sampler_name = telemetry::SamplerName::Rare;
-                return SamplerOutcome::new(
-                    true,
-                    chunk_priority,
-                    receiver_decision_maker,
-                    Some(root_span_idx),
-                    sampler_name,
-                    true,
-                );
+                return SamplerOutcome::new(true, chunk_priority, Some(root_span_idx), sampler_name, true);
             }
 
             // The receiver's decision is the chunk's priority, so the priority sampler counts the trace, and publishes
@@ -709,23 +747,16 @@ impl TraceSampler {
                 .priority_sampler
                 .sample(now, trace, root_span_idx, chunk_priority, client_dropped_p0s_weight)
             {
-                return SamplerOutcome::new(
-                    true,
-                    chunk_priority,
-                    receiver_decision_maker,
-                    Some(root_span_idx),
-                    sampler_name,
-                    true,
-                );
+                return SamplerOutcome::new(true, chunk_priority, Some(root_span_idx), sampler_name, true);
             }
         } else {
             sampler_name = telemetry::SamplerName::NoPriority;
             if rare {
                 sampler_name = telemetry::SamplerName::Rare;
-                return SamplerOutcome::new(true, chunk_priority, "", Some(root_span_idx), sampler_name, true);
+                return SamplerOutcome::new(true, chunk_priority, Some(root_span_idx), sampler_name, true);
             }
             if self.no_priority_sampler.sample(now, trace, root_span_idx) {
-                return SamplerOutcome::new(true, chunk_priority, "", Some(root_span_idx), sampler_name, true);
+                return SamplerOutcome::new(true, chunk_priority, Some(root_span_idx), sampler_name, true);
             }
         }
 
@@ -733,12 +764,12 @@ impl TraceSampler {
             sampler_name = telemetry::SamplerName::Error;
             let keep = self.error_sampler.sample_error(now, trace, root_span_idx);
             if keep {
-                return SamplerOutcome::new(true, chunk_priority, "", Some(root_span_idx), sampler_name, true);
+                return SamplerOutcome::new(true, chunk_priority, Some(root_span_idx), sampler_name, true);
             }
         }
 
         // Default: drop the trace
-        SamplerOutcome::new(false, chunk_priority, "", Some(root_span_idx), sampler_name, true)
+        SamplerOutcome::new(false, chunk_priority, Some(root_span_idx), sampler_name, true)
     }
 
     /// Returns whether the trace was already sampled probabilistically upstream.
@@ -804,57 +835,39 @@ impl TraceSampler {
         }
     }
 
-    /// Apply sampling metadata to the trace in-place.
+    /// Writes the decision maker of the sampling to the trace chunk, and to the span where the Agent writes it.
     ///
-    /// The `root_span_id` parameter identifies which span should receive the sampling metadata.
-    /// This avoids recalculating the root span since it was already found in `run_samplers`.
-    fn apply_sampling_metadata(
-        &self, trace: &mut Trace, keep: bool, priority: i32, decision_maker: &'static str, root_span_idx: usize,
-    ) {
-        let is_otlp = matches!(trace.ingest_info(), TraceIngestInfo::Otlp { .. });
-        // Chunk-level decision maker: the sampler's value when it decided, otherwise the first
-        // carrier promoted during backfill (falling back to the root's own tag).
-        let promoted_decision_maker = if decision_maker.is_empty() {
-            trace.decision_maker.clone()
-        } else {
-            None
+    /// The OTLP receiver of the Agent writes its decision maker to the first span of the trace, over the value that the
+    /// span holds. The APM probabilistic sampler writes its decision maker to the root span of a Datadog trace, and to
+    /// no span of an OTLP trace. The other spans keep their own decision makers, because downstream systems rely on
+    /// them.
+    ///
+    /// This runs before the sampler prunes the spans, so the first span is the first one that the sampler received.
+    fn apply_decision_maker(&self, trace: &mut Trace, decision_maker: MetaString, root_span_idx: usize) {
+        let span_idx = match trace.ingest_info() {
+            TraceIngestInfo::Otlp { .. } if self.probabilistic_sampler_enabled => None,
+            TraceIngestInfo::Otlp { .. } => Some(0),
+            TraceIngestInfo::Datadog => Some(root_span_idx),
         };
-        let root_span_value = match trace.spans_mut().get_mut(root_span_idx) {
-            Some(span) => span,
-            None => return,
-        };
-
-        let decision_maker_meta = if decision_maker.is_empty() {
-            promoted_decision_maker.or_else(|| {
-                root_span_value
-                    .attributes
-                    .get(TAG_DECISION_MAKER)
-                    .and_then(AttributeValue::as_string)
-                    .cloned()
-            })
-        } else {
-            Some(MetaString::from_static(decision_maker))
-        };
-
-        // The span-level decision maker is stamped only when a sampler made the call: promotion
-        // targets trace chunk metadata, and each span's own tag is left in place because
-        // downstream systems rely on the span keeping its original value.
-        //
-        // With the APM-level probabilistic sampler on OTLP traces, `_dd.p.dm` is written to
-        // trace chunk tags only (not span meta); on the legacy sampling path it is written to
-        // both. The span meta write is skipped only when both conditions hold; the DM value
-        // still flows through trace fields to the encoder.
-        if priority > 0 && !decision_maker.is_empty() && !(is_otlp && self.probabilistic_sampler_enabled) {
-            root_span_value.attributes.insert(
+        if let Some(span) = span_idx.and_then(|idx| trace.spans_mut().get_mut(idx)) {
+            span.attributes.insert(
                 MetaString::from_static(TAG_DECISION_MAKER),
-                AttributeValue::String(MetaString::from_static(decision_maker)),
+                AttributeValue::String(decision_maker.clone()),
             );
         }
+        trace.decision_maker = Some(decision_maker);
+    }
 
-        // Now set sampling metadata directly on the trace.
+    /// Writes the sampling decision of a trace that the sampler keeps, or forwards as dropped, to its chunk.
+    ///
+    /// The chunk keeps the decision maker of the trace only for a priority above 0. That decision maker comes from the
+    /// sampling, or else from the spans of the trace.
+    fn apply_sampling_metadata(&self, trace: &mut Trace, keep: bool, priority: i32) {
         trace.dropped_trace = !keep;
         trace.priority = Some(priority);
-        trace.decision_maker = if priority > 0 { decision_maker_meta } else { None };
+        if priority <= 0 {
+            trace.decision_maker = None;
+        }
     }
 
     fn process_trace(&mut self, trace: &mut Trace) -> bool {
@@ -874,11 +887,24 @@ impl TraceSampler {
             ..
         } = self.run_samplers(trace);
 
-        // Backfill trace-derived metadata before any forwarding path (keep, ETS, or
-        // single-span/analytics sampling), so every forwarded trace carries metadata derived
-        // from its final span population.
+        // Set the trace metadata before a forwarding path (keep, ETS, or single-span/analytics sampling) prunes the
+        // spans, so every forwarded trace carries it. The spans are the ones that reach the sampler, after any span
+        // filters.
         if let Some(root_idx) = root_span_idx {
+            // The Agent sets the client rate of the root span from its `_sample_rate` before it samples the trace. No
+            // sampler reads the client rate or writes `_sample_rate`, so setting it after them gives the same result.
+            // TODO: set the client rate of Datadog traces too, as the Agent does.
+            let ingest_info = trace.ingest_info();
+            if matches!(ingest_info, TraceIngestInfo::Otlp { .. }) {
+                if let Some(root) = trace.spans_mut().get_mut(root_idx) {
+                    let rate = get_global_rate(root);
+                    set_client_rate(root, rate, ingest_info);
+                }
+            }
             self.backfill_trace_metadata(trace, root_idx);
+            if let Some(decision_maker) = decision_maker {
+                self.apply_decision_maker(trace, decision_maker, root_idx);
+            }
         }
 
         // Extract events from every trace the samplers did not short-circuit; surviving spans
@@ -893,8 +919,8 @@ impl TraceSampler {
         // Apply sampling metadata and forward if kept, or if ETS (dropped non-error traces are
         // forwarded with DroppedTrace=true, suppressing SSS/analytics).
         if keep || self.error_tracking_standalone {
-            if let Some(root_idx) = root_span_idx {
-                self.apply_sampling_metadata(trace, keep, priority, decision_maker, root_idx);
+            if root_span_idx.is_some() {
+                self.apply_sampling_metadata(trace, keep, priority);
             }
             return true;
         }
@@ -1018,8 +1044,10 @@ mod tests {
         Event,
     };
 
+    use super::event_processor::KEY_CLIENT_RATE;
     use super::*;
     use crate::common::datadog::OTEL_TRACE_ID_META_KEY;
+    use crate::common::otlp::traces::transform::W3C_TRACESTATE_META_KEY;
 
     const PRIORITY_USER_DROP: i32 = -1;
 
@@ -1129,53 +1157,64 @@ mod tests {
     }
 
     #[test]
-    fn apply_sampling_metadata_preserves_backfilled_decision_maker() {
-        let sampler = create_test_sampler();
-        let root = create_test_span(1, 0);
-        let mut trace = create_test_trace(vec![root]);
-        trace.decision_maker = Some(MetaString::from("-8"));
+    fn priority_keep_backfills_the_chunk_decision_maker_and_keeps_the_span_tags() {
+        let mut sampler = TraceSampler {
+            probabilistic_sampler_enabled: false,
+            ..create_test_sampler()
+        };
+        let child = create_span_with_parent_and_service(2, 1, "svc", &[(TAG_DECISION_MAKER, "-8")]);
+        let root = create_span_with_parent_and_service(1, 0, "svc", &[(TAG_DECISION_MAKER, "-3")]);
+        let mut trace = create_test_trace(vec![child, root]);
+        trace.priority = Some(PRIORITY_USER_KEEP);
 
-        sampler.apply_sampling_metadata(&mut trace, true, PRIORITY_AUTO_KEEP, "", 0);
-
+        assert!(sampler.process_trace(&mut trace));
         assert_eq!(
             trace.decision_maker.as_deref(),
             Some("-8"),
-            "the chunk-level decision maker keeps the promoted value"
+            "the chunk gets the decision maker of the first span that carries one"
         );
-        assert!(
-            !trace.spans()[0].attributes.contains_key(TAG_DECISION_MAKER),
-            "a promoted decision maker is never stamped onto the root span; span-level _dd.p.dm is written only when a sampler decides"
+        let span_decision_makers: Vec<_> = trace
+            .spans()
+            .iter()
+            .map(|span| {
+                span.attributes
+                    .get(TAG_DECISION_MAKER)
+                    .and_then(AttributeValue::as_string)
+            })
+            .collect();
+        assert_eq!(
+            span_decision_makers,
+            [Some(&MetaString::from("-8")), Some(&MetaString::from("-3"))],
+            "the spans keep their own decision makers"
         );
     }
 
     #[test]
-    fn apply_sampling_metadata_keeps_root_decision_maker_without_sampler_decision() {
-        let sampler = create_test_sampler();
-        let mut attrs = saluki_common::collections::FastHashMap::default();
-        attrs.insert(
+    fn keep_with_priority_zero_clears_the_chunk_decision_maker() {
+        let mut sampler = TraceSampler {
+            probabilistic_sampler_enabled: false,
+            ..create_test_sampler()
+        };
+        // The error sampler keeps the error trace, and leaves the priority 0 on it.
+        let mut root = create_test_span(1, 1);
+        root.attributes.insert(
             MetaString::from(TAG_DECISION_MAKER),
-            AttributeValue::String(MetaString::from("-9")),
+            AttributeValue::String(MetaString::from("-8")),
         );
-        let root = create_test_span(1, 0).with_attributes(attrs);
         let mut trace = create_test_trace(vec![root]);
-        // Promoted from an earlier child span during backfill.
-        trace.decision_maker = Some(MetaString::from("-8"));
+        trace.priority = Some(PRIORITY_AUTO_DROP);
 
-        sampler.apply_sampling_metadata(&mut trace, true, PRIORITY_AUTO_KEEP, "", 0);
-
-        assert_eq!(
-            trace.decision_maker.as_deref(),
-            Some("-8"),
-            "the chunk-level decision maker keeps the promoted value"
-        );
+        assert!(sampler.process_trace(&mut trace));
+        assert_eq!(trace.priority, Some(PRIORITY_AUTO_DROP));
+        assert_eq!(trace.decision_maker, None);
         assert_eq!(
             trace.spans()[0]
                 .attributes
                 .get(TAG_DECISION_MAKER)
                 .and_then(AttributeValue::as_string)
                 .map(|s| s.as_ref()),
-            Some("-9"),
-            "the root span's own decision maker is never overwritten by a promoted value"
+            Some("-8"),
+            "the span keeps its own decision maker"
         );
     }
 
@@ -1584,13 +1623,13 @@ mod tests {
     }
 
     #[test]
-    fn apply_sampling_metadata_sampler_decision_overrides_backfill() {
+    fn sampler_decision_maker_overrides_backfill() {
         let sampler = create_test_sampler();
         let root = create_test_span(1, 0);
         let mut trace = create_test_trace(vec![root]);
         trace.decision_maker = Some(MetaString::from("-8"));
 
-        sampler.apply_sampling_metadata(&mut trace, true, PRIORITY_AUTO_KEEP, DECISION_MAKER_PROBABILISTIC, 0);
+        sampler.apply_decision_maker(&mut trace, MetaString::from_static(DECISION_MAKER_PROBABILISTIC), 0);
 
         assert_eq!(trace.decision_maker.as_deref(), Some(DECISION_MAKER_PROBABILISTIC));
         assert_eq!(
@@ -1686,7 +1725,7 @@ mod tests {
         } = sampler.run_samplers(&mut trace);
         assert!(keep);
         assert_eq!(priority, PRIORITY_USER_KEEP);
-        assert_eq!(decision_maker, "");
+        assert_eq!(decision_maker, None);
 
         // Test manual drop (priority = -1) via trace-level priority
         let span = create_test_span(1, 0);
@@ -1710,7 +1749,7 @@ mod tests {
         } = sampler.run_samplers(&mut trace);
         assert!(keep);
         assert_eq!(priority, PRIORITY_AUTO_KEEP);
-        assert_eq!(decision_maker, "");
+        assert_eq!(decision_maker, None);
     }
 
     #[test]
@@ -1975,7 +2014,7 @@ mod tests {
         } = sampler.run_samplers(&mut trace);
         assert!(keep);
         assert_eq!(priority, PRIORITY_AUTO_KEEP);
-        assert_eq!(decision_maker, ""); // Error sampler doesn't set decision_maker
+        assert_eq!(decision_maker, None); // Error sampler doesn't set decision_maker
 
         // Test legacy path: user priority is respected
         let mut sampler = create_test_sampler();
@@ -1994,7 +2033,7 @@ mod tests {
         } = sampler.run_samplers(&mut trace);
         assert!(keep);
         assert_eq!(priority, 2); // UserKeep
-        assert_eq!(decision_maker, "");
+        assert_eq!(decision_maker, None);
     }
 
     #[test]
@@ -2130,10 +2169,10 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut trace);
 
-        if keep && decision_maker == DECISION_MAKER_PROBABILISTIC {
+        if keep && decision_maker.as_deref() == Some(DECISION_MAKER_PROBABILISTIC) {
             // If sampled probabilistically, check that probRateKey was already added
             assert_eq!(priority, PRIORITY_AUTO_KEEP);
-            assert_eq!(decision_maker, DECISION_MAKER_PROBABILISTIC); // probabilistic sampling marker
+            assert_eq!(decision_maker.as_deref(), Some(DECISION_MAKER_PROBABILISTIC)); // probabilistic sampling marker
 
             // Check that the root span already has the probRateKey (it should have been added in run_samplers)
             let root_idx = root_span_idx.unwrap_or(0);
@@ -2147,9 +2186,9 @@ mod tests {
                 Some(0.75)
             );
 
-            // Test that apply_sampling_metadata still works correctly for other metadata
+            // Test that the decision maker still reaches the root span of the native trace
             let mut trace_with_metadata = trace.clone();
-            sampler.apply_sampling_metadata(&mut trace_with_metadata, keep, priority, decision_maker, root_idx);
+            sampler.apply_decision_maker(&mut trace_with_metadata, decision_maker.unwrap(), root_idx);
 
             // Check that decision maker tag was added
             let modified_root = &trace_with_metadata.spans()[root_idx];
@@ -2214,7 +2253,7 @@ mod tests {
         } = sampler.run_samplers(&mut trace);
         assert!(keep, "rare sampler should catch first occurrence");
         assert_eq!(priority, PRIORITY_AUTO_KEEP);
-        assert_eq!(decision_maker, "", "rare sampler does not set _dd.p.dm");
+        assert_eq!(decision_maker, None, "rare sampler does not set _dd.p.dm");
     }
 
     /// Adapted from Go "rare-sampler-catch-sampled" (first trace):
@@ -2315,7 +2354,7 @@ mod tests {
         } = sampler.run_samplers(&mut trace);
         assert!(keep, "rare sampler should catch PriorityAutoDrop on first occurrence");
         assert_eq!(priority, PRIORITY_AUTO_DROP, "tracer-set priority should be preserved");
-        assert_eq!(decision_maker, "");
+        assert_eq!(decision_maker, None);
     }
 
     /// Rare + non-probabilistic path (priority path): UserKeep priority is preserved, not
@@ -2357,7 +2396,7 @@ mod tests {
         } = sampler.run_samplers(&mut trace);
         assert!(keep);
         assert_eq!(priority, PRIORITY_AUTO_KEEP);
-        assert_eq!(decision_maker, DECISION_MAKER_PROBABILISTIC);
+        assert_eq!(decision_maker.as_deref(), Some(DECISION_MAKER_PROBABILISTIC));
     }
 
     /// Probabilistic path with 0% rate and rare disabled: drop.
@@ -2429,7 +2468,7 @@ mod tests {
         // The receiver dropped the trace and gave it the priority 0. The Agent leaves it there when the rare sampler
         // keeps the trace.
         assert_eq!(priority, PRIORITY_AUTO_DROP);
-        assert_eq!(decision_maker, "");
+        assert_eq!(decision_maker, None);
         assert_eq!(
             trace.spans()[root_idx.unwrap()]
                 .attributes
@@ -2502,7 +2541,7 @@ mod tests {
             keep, decision_maker, ..
         } = sampler.run_samplers(&mut trace);
         assert!(keep, "the receiver rate should not drop a trace with the priority -128");
-        assert_eq!(decision_maker, "");
+        assert_eq!(decision_maker, None);
 
         let decisions = sampler.telemetry.snapshot_decisions();
         let (key, _) = decisions.iter().next().unwrap();
@@ -2541,7 +2580,7 @@ mod tests {
         } = sampler.run_samplers(&mut trace);
         assert!(keep);
         assert_eq!(priority, PRIORITY_AUTO_KEEP);
-        assert_eq!(decision_maker, DECISION_MAKER_PROBABILISTIC);
+        assert_eq!(decision_maker.as_deref(), Some(DECISION_MAKER_PROBABILISTIC));
     }
 
     /// The Agent does not change the priority of a chunk in error tracking standalone mode, so a native trace keeps the
@@ -2564,7 +2603,7 @@ mod tests {
                 ..
             } = sampler.run_samplers(&mut trace);
             assert_eq!(held, priority, "priority {priority} should stay");
-            assert_eq!(decision_maker, "");
+            assert_eq!(decision_maker, None);
         }
     }
 
@@ -2604,7 +2643,7 @@ mod tests {
         } = sampler.run_samplers(&mut trace);
         assert!(keep);
         assert_eq!(priority, PRIORITY_AUTO_KEEP);
-        assert_eq!(decision_maker, "", "rare takes precedence—_dd.p.dm must not be set");
+        assert_eq!(decision_maker, None, "rare takes precedence—_dd.p.dm must not be set");
     }
 
     /// Adapted from Go "error-sampled-prio-unsampled":
@@ -2630,7 +2669,7 @@ mod tests {
         assert!(keep, "rare should catch the trace before the error sampler");
         // A trace without a priority keeps holding none, as the Agent leaves the chunk alone.
         assert_eq!(priority, PRIORITY_NONE);
-        assert_eq!(decision_maker, "");
+        assert_eq!(decision_maker, None);
     }
 
     // `error_sampling_enabled` (`apm_config.error_sampling_enabled`) is an ADP-only key. It defaults to `true`, which
@@ -2777,7 +2816,7 @@ mod tests {
         assert!(keep, "ETS should keep traces with errors");
         // The Agent does not change the priority of a chunk in this mode.
         assert_eq!(priority, PRIORITY_NONE);
-        assert_eq!(decision_maker, "", "ETS does not set a decision maker");
+        assert_eq!(decision_maker, None, "ETS does not set a decision maker");
     }
 
     /// ETS enabled + trace without error → dropped; rare/probabilistic/priority not consulted.
@@ -2845,7 +2884,7 @@ mod tests {
             keep, decision_maker, ..
         } = sampler.run_samplers(&mut trace);
         assert!(keep, "normal probabilistic sampling should keep the trace");
-        assert_eq!(decision_maker, DECISION_MAKER_PROBABILISTIC);
+        assert_eq!(decision_maker.as_deref(), Some(DECISION_MAKER_PROBABILISTIC));
     }
 
     // ── ETS + OTLP pre-sampling tests ────────────────────────────────────────────
@@ -2885,7 +2924,11 @@ mod tests {
             priority, PRIORITY_AUTO_KEEP,
             "OTLP pre-sampling sets priority=AutoKeep even for ETS-dropped traces"
         );
-        assert_eq!(dm, DECISION_MAKER_PROBABILISTIC, "OTLP pre-sampling sets dm=-9");
+        assert_eq!(
+            dm.as_deref(),
+            Some(DECISION_MAKER_PROBABILISTIC),
+            "OTLP pre-sampling sets dm=-9"
+        );
     }
 
     /// ETS + OTLP error trace (legacy sampler path): pre-sampling sets priority=AutoKeep and dm=-9.
@@ -2904,7 +2947,11 @@ mod tests {
         } = sampler.run_samplers(&mut trace);
         assert!(keep, "ETS should keep error OTLP traces");
         assert_eq!(priority, PRIORITY_AUTO_KEEP, "OTLP pre-sampling sets priority=AutoKeep");
-        assert_eq!(dm, DECISION_MAKER_PROBABILISTIC, "OTLP pre-sampling sets dm=-9");
+        assert_eq!(
+            dm.as_deref(),
+            Some(DECISION_MAKER_PROBABILISTIC),
+            "OTLP pre-sampling sets dm=-9"
+        );
     }
 
     /// ETS + OTLP trace dropped by the receiver rate (legacy sampler path): a drop is not stamped with a decision maker.
@@ -2947,7 +2994,7 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut trace);
         assert!(keep, "the receiver rate should keep the trace");
-        assert_eq!(decision_maker, DECISION_MAKER_PROBABILISTIC);
+        assert_eq!(decision_maker.as_deref(), Some(DECISION_MAKER_PROBABILISTIC));
         assert_eq!(
             trace.spans()[root_span_idx.unwrap()]
                 .attributes
@@ -3010,7 +3057,7 @@ mod tests {
             priority, PRIORITY_NONE,
             "no pre-sampling when probabilistic path active"
         );
-        assert_eq!(dm, "", "no dm when probabilistic path active");
+        assert_eq!(dm, None, "no dm when probabilistic path active");
     }
 
     /// ETS + non-OTLP trace (legacy sampler path): behavior unchanged—no pre-sampling.
@@ -3032,7 +3079,7 @@ mod tests {
             priority, PRIORITY_NONE,
             "non-OTLP traces keep the priority of the chunk"
         );
-        assert_eq!(dm, "", "non-OTLP traces get no dm");
+        assert_eq!(dm, None, "non-OTLP traces get no dm");
     }
 
     /// ETS + OTLP trace with user-set priority: dm="-4" (manual sampling), matching DDA.
@@ -3055,7 +3102,295 @@ mod tests {
         } = sampler.run_samplers(&mut trace);
         assert!(!keep, "ETS drops non-error traces regardless of user priority");
         assert_eq!(priority, PRIORITY_USER_KEEP, "user priority is preserved");
-        assert_eq!(dm, DECISION_MAKER_MANUAL, "user-set priority gets dm=-4");
+        assert_eq!(
+            dm.as_deref(),
+            Some(DECISION_MAKER_MANUAL),
+            "user-set priority gets dm=-4"
+        );
+    }
+
+    // ── OTLP receiver sampling tags ─────────────────────────────────────────────
+    // The OTLP receiver of the Agent writes its decision maker to the first span of a trace that it keeps, and the
+    // Agent sets the client rate of the root span from its `_sample_rate`. Both happen before the samplers run:
+    // https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/api/otlp.go#L593-L641
+    // https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/agent/agent.go#L444-L448
+
+    fn decision_maker_of(span: &DdSpan) -> Option<&str> {
+        span.attributes
+            .get(TAG_DECISION_MAKER)
+            .and_then(AttributeValue::as_string)
+            .map(|decision_maker| decision_maker.as_ref())
+    }
+
+    fn with_attribute(mut span: DdSpan, key: &str, value: AttributeValue) -> DdSpan {
+        span.attributes.insert(MetaString::from(key), value);
+        span
+    }
+
+    fn string_value(value: &str) -> AttributeValue {
+        AttributeValue::String(MetaString::from(value))
+    }
+
+    fn receiver_sampler() -> TraceSampler {
+        TraceSampler {
+            probabilistic_sampler_enabled: false,
+            ..create_test_sampler()
+        }
+    }
+
+    /// Builds an OTLP trace whose child comes before its root.
+    fn child_first_otlp_trace(trace_id: u64, child: DdSpan, root: DdSpan) -> Trace {
+        create_otlp_test_trace(
+            vec![child.with_parent_id(1), root.with_span_id(1).with_parent_id(0)],
+            OTLP_TEST_RECEIVER_SAMPLING_RATE,
+            trace_id,
+        )
+    }
+
+    #[test]
+    fn receiver_keep_writes_its_decision_maker_to_the_first_span() {
+        let mut sampler = receiver_sampler();
+        let mut trace = child_first_otlp_trace(
+            OTLP_RECEIVER_KEPT_TRACE_ID,
+            create_test_span(2, 0),
+            create_test_span(1, 0),
+        );
+
+        assert!(sampler.process_trace(&mut trace));
+        assert_eq!(trace.priority, Some(PRIORITY_AUTO_KEEP));
+        assert_eq!(decision_maker_of(&trace.spans()[0]), Some(DECISION_MAKER_PROBABILISTIC));
+        assert_eq!(
+            decision_maker_of(&trace.spans()[1]),
+            None,
+            "the root gets no decision maker"
+        );
+        assert_eq!(trace.decision_maker.as_deref(), Some(DECISION_MAKER_PROBABILISTIC));
+    }
+
+    #[test]
+    fn client_keep_gets_the_upstream_or_the_manual_decision_maker() {
+        // The receiver rate drops these traces, so only the client priority keeps them.
+        let cases = [
+            ("auto keep", PRIORITY_AUTO_KEEP, vec![], vec![], "-4"),
+            ("user keep", PRIORITY_USER_KEEP, vec![], vec![], "-4"),
+            (
+                "an upstream tag on another span",
+                PRIORITY_USER_KEEP,
+                vec![],
+                vec![(TAG_DECISION_MAKER, string_value("-3"))],
+                "-3",
+            ),
+            (
+                "a tracestate over a tag of mechanism 0 on the first span",
+                PRIORITY_USER_KEEP,
+                vec![(TAG_DECISION_MAKER, string_value("-0"))],
+                vec![(W3C_TRACESTATE_META_KEY, string_value("dd=s:2;t.dm:-5"))],
+                "-5",
+            ),
+            (
+                "an invalid upstream tag",
+                PRIORITY_AUTO_KEEP,
+                vec![(TAG_DECISION_MAKER, string_value("5"))],
+                vec![],
+                "-4",
+            ),
+        ];
+        for (name, priority, child_attributes, root_attributes, expected) in cases {
+            let mut child = create_test_span(2, 0);
+            child
+                .attributes
+                .extend(child_attributes.into_iter().map(|(k, v)| (MetaString::from(k), v)));
+            let mut root = create_test_span(1, 0);
+            root.attributes
+                .extend(root_attributes.iter().cloned().map(|(k, v)| (MetaString::from(k), v)));
+            let mut trace = child_first_otlp_trace(OTLP_RECEIVER_DROPPED_TRACE_ID, child, root);
+            trace.priority = Some(priority);
+
+            let mut sampler = receiver_sampler();
+            assert!(sampler.process_trace(&mut trace), "{name}");
+            assert_eq!(trace.priority, Some(priority), "{name}");
+            assert_eq!(decision_maker_of(&trace.spans()[0]), Some(expected), "{name}");
+            assert_eq!(trace.decision_maker.as_deref(), Some(expected), "{name}");
+            // The other spans keep their own tags.
+            let root_decision_maker = root_attributes
+                .iter()
+                .find(|(key, _)| *key == TAG_DECISION_MAKER)
+                .and_then(|(_, value)| value.as_string())
+                .map(|value| value.as_ref());
+            assert_eq!(decision_maker_of(&trace.spans()[1]), root_decision_maker, "{name}");
+        }
+    }
+
+    #[test]
+    fn ets_writes_the_receiver_decision_maker_only_for_a_keep_priority() {
+        let cases = [
+            (PRIORITY_AUTO_KEEP, Some(DECISION_MAKER_MANUAL)),
+            (PRIORITY_USER_KEEP, Some(DECISION_MAKER_MANUAL)),
+            (PRIORITY_AUTO_DROP, None),
+            (PRIORITY_USER_DROP, None),
+            (3, None),
+            (PRIORITY_NONE, None),
+        ];
+        for (priority, expected) in cases {
+            let mut sampler = create_sampler_with_ets_legacy();
+            let mut trace = child_first_otlp_trace(
+                OTLP_RECEIVER_KEPT_TRACE_ID,
+                create_test_span(2, 0),
+                create_test_span(1, 0),
+            );
+            trace.priority = Some(priority);
+
+            assert!(sampler.process_trace(&mut trace), "ETS forwards every trace");
+            assert!(trace.dropped_trace);
+            assert_eq!(trace.priority, Some(priority));
+            assert_eq!(decision_maker_of(&trace.spans()[0]), expected, "priority {priority}");
+            assert_eq!(decision_maker_of(&trace.spans()[1]), None, "priority {priority}");
+            assert_eq!(trace.decision_maker.as_deref(), expected, "priority {priority}");
+        }
+    }
+
+    #[test]
+    fn otlp_root_gets_the_client_rate_of_its_sample_rate() {
+        let cases = [
+            (
+                "a rate below 1",
+                Some(AttributeValue::Float(0.25)),
+                None,
+                Some(AttributeValue::Float(0.25)),
+            ),
+            (
+                "an integer rate of 0",
+                Some(AttributeValue::Int(0)),
+                None,
+                Some(AttributeValue::Float(0.0)),
+            ),
+            (
+                "a negative rate",
+                Some(AttributeValue::Float(-0.5)),
+                None,
+                Some(AttributeValue::Float(-0.5)),
+            ),
+            ("no rate", None, Some(AttributeValue::Float(0.3)), None),
+            (
+                "a rate of 1",
+                Some(AttributeValue::Float(1.0)),
+                Some(AttributeValue::Float(0.3)),
+                None,
+            ),
+            (
+                "a rate above 1",
+                Some(AttributeValue::Float(1.5)),
+                Some(AttributeValue::Float(0.3)),
+                None,
+            ),
+            (
+                "a NaN rate",
+                Some(AttributeValue::Float(f64::NAN)),
+                Some(AttributeValue::Float(0.3)),
+                None,
+            ),
+            (
+                "a string rate",
+                Some(string_value("0.5")),
+                Some(AttributeValue::Float(0.3)),
+                None,
+            ),
+            (
+                "a string client rate",
+                None,
+                Some(string_value("0.3")),
+                Some(string_value("0.3")),
+            ),
+            (
+                "a rate below 1 and a string client rate",
+                Some(AttributeValue::Float(0.25)),
+                Some(string_value("0.3")),
+                Some(AttributeValue::Float(0.25)),
+            ),
+        ];
+        for (name, sample_rate, client_rate, expected) in cases {
+            let mut root = create_test_span(1, 0);
+            if let Some(sample_rate) = sample_rate {
+                root = with_attribute(root, "_sample_rate", sample_rate);
+            }
+            if let Some(client_rate) = client_rate {
+                root = with_attribute(root, KEY_CLIENT_RATE, client_rate);
+            }
+            let mut trace = child_first_otlp_trace(OTLP_RECEIVER_KEPT_TRACE_ID, create_test_span(2, 0), root);
+
+            let mut sampler = receiver_sampler();
+            assert!(sampler.process_trace(&mut trace), "{name}");
+            assert_eq!(
+                trace.spans()[1].attributes.get(KEY_CLIENT_RATE),
+                expected.as_ref(),
+                "{name}"
+            );
+            assert_eq!(trace.spans()[0].attributes.get(KEY_CLIENT_RATE), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn otlp_root_gets_the_client_rate_in_every_sampling_mode() {
+        let modes = [
+            ("receiver", receiver_sampler()),
+            ("error tracking standalone", create_sampler_with_ets_legacy()),
+            ("APM probabilistic sampler", create_test_sampler()),
+        ];
+        for (name, mut sampler) in modes {
+            // The receiver and the APM probabilistic sampler keep the trace, and error tracking standalone mode
+            // forwards it as dropped.
+            let root = with_attribute(create_test_span(1, 0), "_sample_rate", AttributeValue::Float(0.25));
+            let mut trace = child_first_otlp_trace(OTLP_RECEIVER_KEPT_TRACE_ID, create_test_span(2, 0), root);
+
+            assert!(sampler.process_trace(&mut trace), "{name}");
+            assert_eq!(
+                trace.spans()[1].attributes.get(KEY_CLIENT_RATE),
+                Some(&AttributeValue::Float(0.25)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn datadog_root_keeps_its_client_rate() {
+        let root = with_attribute(create_top_level_span(1), "_sample_rate", AttributeValue::Float(0.25));
+        let mut trace = create_test_trace(vec![root]);
+        let mut sampler = create_test_sampler();
+
+        assert!(sampler.process_trace(&mut trace));
+        assert_eq!(trace.spans()[0].attributes.get(KEY_CLIENT_RATE), None);
+
+        let root = with_attribute(create_top_level_span(1), KEY_CLIENT_RATE, AttributeValue::Float(0.3));
+        let mut trace = create_test_trace(vec![root]);
+        assert!(sampler.process_trace(&mut trace));
+        assert_eq!(
+            trace.spans()[0].attributes.get(KEY_CLIENT_RATE),
+            Some(&AttributeValue::Float(0.3))
+        );
+    }
+
+    #[test]
+    fn events_of_a_dropped_otlp_trace_copy_the_client_rate_of_the_root() {
+        let mut sampler = TraceSampler {
+            error_sampling_enabled: false,
+            ..receiver_sampler()
+        };
+        let child = with_attribute(create_test_span(2, 0), "_dd1.sr.eausr", AttributeValue::Float(1.0));
+        let root = with_attribute(create_test_span(1, 0), "_sample_rate", AttributeValue::Float(0.25));
+        let mut trace = child_first_otlp_trace(OTLP_RECEIVER_DROPPED_TRACE_ID, child, root);
+
+        assert!(sampler.process_trace(&mut trace));
+        assert!(trace.dropped_trace);
+        assert_eq!(trace.spans().len(), 1);
+        assert_eq!(trace.spans()[0].span_id(), 2);
+        assert_eq!(
+            trace.spans()[0].attributes.get(KEY_CLIENT_RATE),
+            Some(&AttributeValue::Float(0.25))
+        );
+        assert_eq!(
+            trace.decision_maker, None,
+            "the receiver writes no decision maker for a drop"
+        );
     }
 
     // ── Ingest information tests ────────────────────────────────────────────────
@@ -3084,9 +3419,9 @@ mod tests {
                 OTLP_RECEIVER_KEPT_TRACE_ID,
                 true,
                 PRIORITY_AUTO_KEEP,
-                DECISION_MAKER_PROBABILISTIC,
+                Some(DECISION_MAKER_PROBABILISTIC),
             ),
-            (OTLP_RECEIVER_DROPPED_TRACE_ID, false, PRIORITY_AUTO_DROP, ""),
+            (OTLP_RECEIVER_DROPPED_TRACE_ID, false, PRIORITY_AUTO_DROP, None),
         ];
         for (name, spans) in &span_sets {
             for (trace_id, want_keep, want_priority, want_dm) in cases {
@@ -3100,7 +3435,7 @@ mod tests {
                 } = sampler.run_samplers(&mut trace);
                 assert_eq!(keep, want_keep, "{name}, trace ID {trace_id}");
                 assert_eq!(priority, want_priority, "{name}, trace ID {trace_id}");
-                assert_eq!(decision_maker, want_dm, "{name}, trace ID {trace_id}");
+                assert_eq!(decision_maker.as_deref(), want_dm, "{name}, trace ID {trace_id}");
             }
         }
     }
@@ -3122,7 +3457,7 @@ mod tests {
         let mut sampler = create_test_sampler();
         sampler.probabilistic_sampler_enabled = false;
         let SamplerOutcome { decision_maker, .. } = sampler.run_samplers(&mut spoofed_trace());
-        assert_eq!(decision_maker, "");
+        assert_eq!(decision_maker, None);
         let decisions = sampler.telemetry.snapshot_decisions();
         let (key, _) = decisions.iter().next().unwrap();
         assert_eq!(key.sampler, telemetry::SamplerName::NoPriority);
@@ -3137,7 +3472,7 @@ mod tests {
         } = sampler.run_samplers(&mut spoofed_trace());
         assert!(!keep);
         assert_eq!(priority, PRIORITY_NONE);
-        assert_eq!(decision_maker, "");
+        assert_eq!(decision_maker, None);
     }
 
     #[test]
@@ -3154,6 +3489,11 @@ mod tests {
         let mut native = create_test_trace(vec![create_test_span(1, 0)]);
         assert!(sampler.process_trace(&mut native));
         assert_eq!(native.decision_maker.as_deref(), Some(DECISION_MAKER_PROBABILISTIC));
+        assert_eq!(
+            decision_maker_of(&native.spans()[0]),
+            Some(DECISION_MAKER_PROBABILISTIC),
+            "the root span of a Datadog trace gets the decision maker"
+        );
     }
 
     #[test]
