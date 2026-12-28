@@ -1159,6 +1159,28 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_tag_in_both_tag_sets_gives_one_series() {
+        // One client sends the tag, and the other one doesn't. Both get it from their origin.
+        let origin_tags = || TagSet::from(Tag::from_static("cluster:a"));
+        let untagged = Context::from_static_parts("metric", &[]).with_origin_tags(origin_tags());
+        let tagged = Context::from_static_parts("metric", &["cluster:a"]).with_origin_tags(origin_tags());
+
+        let mut state = AggregationState::new(
+            BUCKET_WIDTH_SECS,
+            10,
+            COUNTER_EXPIRE,
+            HistogramConfiguration::default(),
+            Telemetry::noop(),
+        );
+        assert!(state.insert(insert_ts(1), Metric::gauge(tagged, 9.0)));
+        assert!(state.insert(insert_ts(1), Metric::gauge(untagged, 1.0)));
+
+        let metrics = get_flushed_metrics(flush_ts(1), &mut state).await;
+        assert_eq!(metrics.len(), 1);
+        assert_eq!(metrics[0].values(), &MetricValues::gauge((bucket_ts(1), 1.0)));
+    }
+
     #[test]
     fn snapshot_contexts_preserves_full_context_shape() {
         let mut state = AggregationState::new(

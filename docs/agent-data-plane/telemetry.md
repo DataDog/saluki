@@ -161,8 +161,9 @@ legacy expvar equivalent.
 
 Set `telemetry.dogstatsd_origin: true` to emit `aggregator__dogstatsd_contexts_by_origin` on
 `/telemetry`. The default is `false`. This gauge groups active DogStatsD contexts by their complete
-resolved origin-tag set. Contexts without resolved origin tags are omitted, so the gauge stays empty
-unless `dogstatsd_origin_detection` is also enabled. It is not a legacy expvar and does not replace
+resolved origin-tag set. A context that several origins share counts only for the first origin.
+Contexts without resolved origin tags are omitted, so the gauge stays empty unless
+`dogstatsd_origin_detection` is also enabled. It is not a legacy expvar and does not replace
 `aggregator/DogstatsdContexts`.
 
 The gauge exports up to 199 distinct origin groups and one `origin_overflow="true"` group for
