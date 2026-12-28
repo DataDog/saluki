@@ -33,6 +33,16 @@ The reviewer can read the files of the PR, but it treats them as untrusted input
 them. That includes this page. So each guideline file **MUST** stay self-contained, rather than pointing to other
 pages.
 
+#### Run a review locally
+
+From the repository root, run `ci/tooling/dd-review-local` to review committed changes in `HEAD` against `origin/main`.
+The script runs Claude and Codex by default. Pass `claude` or `codex` to run one reviewer. For example, run
+`ci/tooling/dd-review-local codex --pr 1234` to review a pull request with Codex.
+
+You need `uv`, Node.js, an authenticated `gh` CLI with access to `DataDog/code-review-action`, and a local login for each
+reviewer you run. The script uses the workflow pinned on `origin/main` and prints the review locally. It also writes the
+review and logs to the directory shown in its output. Use `--help` to see the available options.
+
 ### Edit the guidelines
 
 The guideline files are generated: don't edit them by hand. Their text lives in the pages under `docs/development/`,

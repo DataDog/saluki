@@ -1,0 +1,561 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["PyYAML>=6"]
+# ///
+"""Run the `/dd-review` AI code review locally, on any pair of commits.
+
+The script reproduces the jobs of the `DataDog/code-review-action` workflow that `.github/workflows/code-review.yml`
+pins. It downloads that workflow at the pinned commit, and runs its own step scripts and prompts in local copies of the
+CI workspaces:
+
+- `prepare`: makes the diff, sanitizes the PR description, and aggregates the `codereview_guideline.md` files from the
+  default branch.
+- `review_claude` and `review_codex`: run the provider CLI with the same prompt, tools, and sandbox as CI, then extract
+  and scan the review.
+- `post`: validates and scans the review a second time. The script prints the review instead of posting it.
+
+The script runs each provider with your local login, and doesn't load your user-level settings, plugins, hooks, or MCP
+servers, because CI has none of them. The model is the CLI default, as in CI, unless you set one.
+
+Run it from a checkout of the repository to review.
+
+Usage:
+    dd-review-local                      # Review HEAD against origin/main with Claude and Codex
+    dd-review-local codex                # Review with Codex only
+    dd-review-local --pr 1234            # Review a PR, with its description
+    dd-review-local --pr 1234 --head SHA # Review an older version of a PR
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+try:
+    import yaml
+except ImportError:
+    sys.exit("error: PyYAML is missing. Run this script with `uv run --script`.")
+
+
+CALLER_WORKFLOW = ".github/workflows/code-review.yml"
+ACTION_REPO = "DataDog/code-review-action"
+ACTION_WORKFLOW = ".github/workflows/code-review.yml"
+USES_RE = re.compile(
+    r"^\s*uses:\s*DataDog/code-review-action/\.github/workflows/code-review\.yml@([0-9a-f]{40})\b", re.MULTILINE
+)
+EXPR_RE = re.compile(r"\$\{\{\s*(.*?)\s*\}\}")
+PROVIDERS = ("claude", "codex")
+PROVIDER_LABELS = {"claude": "Claude", "codex": "Codex (OpenAI)"}
+
+# The step names of the action's workflow that this script runs. A rename upstream makes the script fail loudly, rather
+# than silently skip a step.
+PREPARE_STEPS = (
+    "Generate PR diff and changed file list via local git",
+    "Stage shared scripts for cross-job use",
+    "Sanitize PR description",
+    "Aggregate guidelines",
+)
+FAILURE_NOTICE_STEP = "Write failure notice if review missing"
+POST_SCAN_STEP = "Validate, re-scan, and sanitize review (second pass)"
+CLAUDE_RUN_STEP = "Run Claude (read-only agent mode)"
+CLAUDE_EXTRACT_STEP = "Extract, validate, and scan Claude output"
+CODEX_STRIP_STEP = "Strip AI instruction files"
+CODEX_PROMPT_STEP = "Build Codex prompt"
+CODEX_SCHEMA_STEP = "Write Codex output schema"
+CODEX_RUN_STEP = "Run Codex"
+CODEX_SCAN_STEP = "Scan Codex output"
+
+# Runs the body of an `actions/github-script` step. The body is an async function that gets `require`, `core`,
+# `context`, and `github`. Steps that this script runs never call the GitHub API, so `github` throws when used.
+GITHUB_SCRIPT_RUNNER = r"""
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const { createRequire } = require('node:module');
+
+const [scriptFile, resultFile, contextJson] = process.argv.slice(2);
+const outputs = {};
+let failed = null;
+const core = {
+  debug:     () => {},
+  info:      (m) => console.error(`    ${m}`),
+  notice:    (m) => console.error(`    notice: ${m}`),
+  warning:   (m) => console.error(`    warning: ${m}`),
+  error:     (m) => console.error(`    error: ${m}`),
+  setFailed: (m) => { failed = String(m); console.error(`    failed: ${m}`); },
+  setOutput: (k, v) => { outputs[k] = typeof v === 'string' ? v : JSON.stringify(v); },
+};
+const github = new Proxy({}, { get() { throw new Error('the GitHub API is not available in a local review'); } });
+const context = JSON.parse(contextJson);
+const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+const body = fs.readFileSync(scriptFile, 'utf8');
+const fn = new AsyncFunction('require', 'core', 'context', 'github', body);
+const finish = () => fs.writeFileSync(resultFile, JSON.stringify({ outputs, failed }));
+fn(createRequire(path.join(process.cwd(), 'index.js')), core, context, github).then(finish, (e) => {
+  failed = `script threw: ${e && e.stack || e}`;
+  console.error(`    failed: ${failed}`);
+  finish();
+});
+"""
+
+
+class ReviewError(Exception):
+    pass
+
+
+def log(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
+
+
+def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
+    kwargs.setdefault("check", True)
+    return subprocess.run(cmd, **kwargs)
+
+
+def git(*args: str, cwd: Path | None = None, capture: bool = True) -> str:
+    result = run(["git", *args], cwd=cwd, capture_output=capture, text=True)
+    return result.stdout.strip() if capture else ""
+
+
+def resolve_commit(repo: Path, ref: str) -> str:
+    try:
+        return git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", cwd=repo)
+    except subprocess.CalledProcessError:
+        raise ReviewError(f"can't resolve '{ref}' to a commit; fetch it first") from None
+
+
+def cache_dir() -> Path:
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return Path(base) / "saluki-dd-review-local"
+
+
+def fetch_action(sha: str) -> Path:
+    """Download the action repository at `sha`, once, and return its directory."""
+    dest = cache_dir() / f"code-review-action-{sha}"
+    if (dest / ACTION_WORKFLOW).is_file():
+        return dest
+    log(f"[*] Downloading {ACTION_REPO}@{sha[:12]}...")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+        tarball = Path(tmp) / "action.tar.gz"
+        with tarball.open("wb") as f:
+            run(["gh", "api", f"repos/{ACTION_REPO}/tarball/{sha}"], stdout=f)
+        extract = Path(tmp) / "src"
+        with tarfile.open(tarball) as tar:
+            members = []
+            for m in tar.getmembers():
+                # Drop the top-level `<owner>-<repo>-<sha>/` directory.
+                parts = m.name.split("/", 1)
+                if len(parts) < 2 or not parts[1]:
+                    continue
+                m.name = parts[1]
+                members.append(m)
+            tar.extractall(extract, members=members, filter="data")
+        if dest.exists():
+            shutil.rmtree(dest)
+        extract.rename(dest)
+    return dest
+
+
+class Workflow:
+    """The action's reusable workflow, and the values that its `${{ }}` expressions resolve to."""
+
+    def __init__(self, path: Path, values: dict[str, str]):
+        self.doc = yaml.safe_load(path.read_text())
+        self.values = values
+
+    def input_defaults(self) -> dict[str, str]:
+        # PyYAML parses the `on` key as the boolean True.
+        on = self.doc.get("on") or self.doc.get(True)
+        inputs = on["workflow_call"]["inputs"]
+        return {name: spec.get("default", "") for name, spec in inputs.items()}
+
+    def step(self, job: str, name: str) -> dict:
+        for step in self.doc["jobs"][job]["steps"]:
+            if step.get("name") == name:
+                return step
+        raise ReviewError(f"the pinned workflow has no step '{name}' in job '{job}'; update this script")
+
+    def expand(self, text: str) -> str:
+        def sub(m: re.Match) -> str:
+            expr = m.group(1)
+            if expr not in self.values:
+                raise ReviewError(f"this script can't evaluate the workflow expression '${{{{ {expr} }}}}'")
+            return self.values[expr]
+
+        return EXPR_RE.sub(sub, str(text))
+
+    def step_env(self, step: dict) -> dict[str, str]:
+        return {k: self.expand(v) for k, v in (step.get("env") or {}).items()}
+
+    def run_step(self, job: str, name: str, cwd: Path, env: dict[str, str], extra_env: dict[str, str] | None = None):
+        """Run a `run:` or `actions/github-script` step in `cwd`, and return its outputs."""
+        step = self.step(job, name)
+        log(f"[{job}] {name}")
+        step_env = {**env, **self.step_env(step), **(extra_env or {})}
+        if "run" in step:
+            # GitHub's default shell for Linux runners.
+            script = self.expand(step["run"])
+            run(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+                cwd=cwd,
+                env=step_env,
+                stdout=sys.stderr,
+            )
+            return {}
+        if step.get("uses", "").startswith("actions/github-script@"):
+            return run_github_script(step["with"]["script"], cwd, step_env, self.values["github.repository"])
+        raise ReviewError(f"step '{name}' is neither a `run` step nor a github-script step")
+
+
+def run_github_script(script: str, cwd: Path, env: dict[str, str], repository: str) -> dict[str, str]:
+    owner, _, repo = repository.partition("/")
+    context = {"eventName": "issue_comment", "repo": {"owner": owner, "repo": repo}, "payload": {}}
+    with tempfile.TemporaryDirectory() as tmp:
+        script_file = Path(tmp) / "script.js"
+        runner_file = Path(tmp) / "runner.js"
+        result_file = Path(tmp) / "result.json"
+        script_file.write_text(script)
+        runner_file.write_text(GITHUB_SCRIPT_RUNNER)
+        run(["node", str(runner_file), str(script_file), str(result_file), json.dumps(context)], cwd=cwd, env=env)
+        result = json.loads(result_file.read_text())
+    if result["failed"]:
+        raise ReviewError(result["failed"])
+    return result["outputs"]
+
+
+def clone(repo: Path, dest: Path, commit: str, sparse: list[str] | None = None) -> None:
+    """Check out `commit` into `dest`, sharing the object store of `repo`."""
+    git("clone", "--quiet", "--shared", "--no-checkout", str(repo), str(dest))
+    if sparse is not None:
+        git("sparse-checkout", "set", "--no-cone", *sparse, cwd=dest)
+    git("-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", commit, cwd=dest)
+
+
+def pr_description(args, repo: Path, base: str, head: str) -> tuple[str, str]:
+    """Return the PR title and body, as the gate job reads them."""
+    if args.description_file:
+        text = Path(args.description_file).read_text()
+        title, _, body = text.partition("\n")
+        return title.strip(), body.strip()
+    if args.pr_info:
+        return args.pr_info["title"], args.pr_info["body"]
+    # Without a PR, use what GitHub fills a new PR with: the message of the only commit, if there is one.
+    commits = git("rev-list", f"{base}..{head}", cwd=repo).splitlines()
+    if len(commits) == 1:
+        return git("log", "-1", "--format=%s", head, cwd=repo), git("log", "-1", "--format=%b", head, cwd=repo)
+    return "", ""
+
+
+def run_logged(cmd: list[str], cwd: Path, env: dict[str, str], stdin: str, stdout: Path, stderr: Path) -> int:
+    with stdout.open("w") as out, stderr.open("w") as err:
+        proc = subprocess.run(cmd, cwd=cwd, env=env, input=stdin, stdout=out, stderr=err, text=True, check=False)
+    return proc.returncode
+
+
+def review_claude(wf: Workflow, ctx: dict) -> Path:
+    job = "review_claude"
+    root = ctx["out"] / "claude"
+    ws = root / "workspace"
+    # CI checks out only `.github/workflows` of the default branch at the workspace root, and the PR head under
+    # `__untrusted/`.
+    clone(ctx["repo"], ws, ctx["trusted_sha"], sparse=[".github/workflows"])
+    clone(ctx["repo"], ws / "__untrusted", ctx["head_sha"])
+    shutil.copytree(ctx["prepare"] / "_prepare", ws / "_prepare")
+
+    step = wf.step(job, CLAUDE_RUN_STEP)
+    prompt = wf.expand(step["with"]["prompt"])
+    claude_args = shlex.split(step["with"].get("claude_args", ""))
+    cmd = ["claude", "--print", "--output-format", "stream-json", "--verbose", *claude_args]
+    # CI starts from an empty home directory. Don't load the user's settings, plugins, hooks, or MCP servers, and
+    # don't keep the session.
+    cmd += ["--setting-sources", "project,local", "--strict-mcp-config", "--no-session-persistence"]
+    if ctx["claude_model"]:
+        cmd += ["--model", ctx["claude_model"]]
+    env = {**ctx["env"], **(wf.step_env(step))}
+    env.update(
+        {
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+            "CLAUDE_CODE_ENTRYPOINT": "claude-code-github-action",
+        }
+    )
+    # A nested session refuses to start, and the managed settings of a Datadog workspace add session context when
+    # IN_WORKSPACE is set.
+    for name in ("CLAUDECODE", "IN_WORKSPACE"):
+        env.pop(name, None)
+    (root / "prompt.md").write_text(prompt)
+
+    log(f"[{job}] {CLAUDE_RUN_STEP}")
+    start = time.monotonic()
+    stream = root / "claude-stream.jsonl"
+    status = run_logged(cmd, ws, env, prompt, stream, root / "claude-stderr.log")
+    log(f"[{job}] claude exited with status {status} after {time.monotonic() - start:.0f}s")
+
+    # The action writes its execution file as a JSON array of the SDK messages. The CLI streams the same messages,
+    # one per line.
+    messages = []
+    for line in stream.read_text().splitlines():
+        try:
+            messages.append(json.loads(line))
+        except json.JSONDecodeError:
+            pass
+    execution_file = root / "claude-execution-output.json"
+    execution_file.write_text(json.dumps(messages, indent=2))
+    for m in messages:
+        if m.get("type") == "result":
+            cost = m.get("total_cost_usd")
+            log(f"[{job}] {m.get('num_turns')} turns" + (f", ${cost:.2f}" if cost is not None else ""))
+
+    wf.values["steps.claude.outputs.execution_file"] = str(execution_file)
+    if status == 0:
+        wf.run_step(job, CLAUDE_EXTRACT_STEP, ws, ctx["env"])
+    wf.run_step(job, FAILURE_NOTICE_STEP, ws, ctx["env"])
+    return ws / "_review" / "review.json"
+
+
+def review_codex(wf: Workflow, ctx: dict) -> Path:
+    job = "review_codex"
+    root = ctx["out"] / "codex"
+    ws = root / "workspace"
+    clone(ctx["repo"], ws, ctx["head_sha"])
+    wf.run_step(job, CODEX_STRIP_STEP, ws, ctx["env"])
+    shutil.copytree(ctx["prepare"] / "_prepare", ws / "_prepare")
+    wf.run_step(job, CODEX_PROMPT_STEP, ws, ctx["env"])
+    wf.run_step(job, CODEX_SCHEMA_STEP, ws, ctx["env"])
+
+    step = wf.step(job, CODEX_RUN_STEP)
+    inputs = {k: wf.expand(v) for k, v in step["with"].items()}
+    output_file = ws / inputs["output-file"]
+    # These are the arguments that `openai/codex-action` passes. CI's CODEX_HOME holds only the configuration of the
+    # API proxy, so skip the user's configuration, plugins, hooks, and MCP servers.
+    cmd = ["codex", "exec", "--skip-git-repo-check", "--cd", str(ws), "--output-last-message", str(output_file)]
+    cmd += ["--output-schema", str(ws / inputs["output-schema-file"])]
+    model = ctx["codex_model"] or inputs.get("model")
+    if model:
+        cmd += ["--model", model]
+    if inputs.get("effort"):
+        cmd += ["--config", f'model_reasoning_effort="{inputs["effort"]}"']
+    cmd += ["--sandbox", inputs.get("sandbox") or "workspace-write"]
+    cmd += ["--ignore-user-config", "--ephemeral", "-"]
+    prompt = (ws / inputs["prompt-file"]).read_text()
+
+    # `--ignore-user-config` still loads `$CODEX_HOME/AGENTS.md`, so run with an empty CODEX_HOME that has only the
+    # login. Link the login rather than copy it: a token refresh rotates the refresh token, and a refreshed copy would
+    # leave the real login stale.
+    user_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    user_auth = user_home / "auth.json"
+    codex_home = root / "codex-home"
+    codex_home.mkdir()
+    if user_auth.exists():
+        (codex_home / "auth.json").symlink_to(user_auth.resolve())
+    env = {**ctx["env"], "CODEX_HOME": str(codex_home)}
+
+    log(f"[{job}] {CODEX_RUN_STEP}")
+    start = time.monotonic()
+    try:
+        status = run_logged(cmd, ws, env, prompt, root / "codex-stdout.log", root / "codex-stderr.log")
+    finally:
+        # If Codex replaced the link with a new file, that file holds the current tokens.
+        auth = codex_home / "auth.json"
+        if user_auth.exists() and auth.is_file() and not auth.is_symlink():
+            log(f"[{job}] codex refreshed its login; saving it to {user_auth}")
+            shutil.move(str(auth), str(user_auth.resolve()))
+    log(f"[{job}] codex exited with status {status} after {time.monotonic() - start:.0f}s")
+
+    if status == 0:
+        wf.run_step(job, CODEX_SCAN_STEP, ws, ctx["env"])
+    wf.run_step(job, FAILURE_NOTICE_STEP, ws, ctx["env"])
+    return ws / "_review" / "review.json"
+
+
+def post(wf: Workflow, ctx: dict, provider: str, review_file: Path) -> dict:
+    """Run the second-pass scan of the `post` job, and return the review it would post."""
+    post_dir = ctx["out"] / provider / "post"
+    post_dir.mkdir()
+    shutil.copy(review_file, post_dir / "review.json")
+    shutil.copytree(ctx["prepare"] / "_prepare", post_dir / "_prepare")
+    wf.run_step("post", POST_SCAN_STEP, post_dir, ctx["env"])
+    review = json.loads((post_dir / "review.json").read_text())
+    if ctx["review_event"] != "ALL":
+        review["event"] = "COMMENT"
+    return review
+
+
+def render(provider: str, review: dict) -> str:
+    lines = [f"*AI review by {PROVIDER_LABELS[provider]} - local run*", "", review.get("body") or ""]
+    comments = review.get("comments") or []
+    for c in comments:
+        c = {k: v for k, v in c.items() if v is not None}
+        where = f"{c['path']}:{c['start_line']}-{c['line']}" if c.get("start_line") else f"{c['path']}:{c['line']}"
+        lines += ["", "---", f"`{where}`", "", c["body"]]
+    return "\n".join(lines) + "\n"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument(
+        "providers", nargs="*", metavar="PROVIDER", help="claude or codex, as in `/dd-review codex` (default: both)"
+    )
+    parser.add_argument("--pr", type=int, help="review this PR: use its base, head, and description")
+    parser.add_argument("--base", help="base commit; the diff is `BASE...HEAD` (default: origin/main, or the PR base)")
+    parser.add_argument("--head", help="head commit to review (default: HEAD, or the PR head)")
+    parser.add_argument(
+        "--guidelines-ref", default="origin/main",
+        help="the default branch, which CI reads the guidelines and workflow from (default: origin/main)",
+    )  # fmt: skip
+    parser.add_argument("--description-file", help="PR description to use: the first line is the title")
+    parser.add_argument("--claude-model", help="Claude model (default: the CLI default, as in CI)")
+    parser.add_argument("--codex-model", help="Codex model (default: the CLI default, as in CI)")
+    parser.add_argument("--out", type=Path, help="directory for the workspaces and logs (default: a new temporary one)")
+    args = parser.parse_args()
+    providers = list(dict.fromkeys(args.providers)) or list(PROVIDERS)
+    for p in providers:
+        if p not in PROVIDERS:
+            parser.error(f"unknown provider '{p}': use one of {', '.join(PROVIDERS)}")
+
+    repo = Path(git("rev-parse", "--show-toplevel"))
+    args.pr_info = None
+    if args.pr:
+        gh = ["gh", "pr", "view", str(args.pr), "--json", "title,body,baseRefOid,headRefOid"]
+        info = json.loads(run(gh, cwd=repo, capture_output=True, text=True).stdout)
+        args.pr_info = info
+        missing = [
+            sha for sha in (info["baseRefOid"], info["headRefOid"])
+            if run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], cwd=repo, check=False, capture_output=True).returncode
+        ]  # fmt: skip
+        if missing:
+            log(f"[*] Fetching PR #{args.pr} commits...")
+            git("fetch", "--quiet", "origin", *missing, cwd=repo, capture=False)
+
+    base_sha = resolve_commit(repo, args.base or (args.pr_info or {}).get("baseRefOid") or "origin/main")
+    head_sha = resolve_commit(repo, args.head or (args.pr_info or {}).get("headRefOid") or "HEAD")
+    trusted_sha = resolve_commit(repo, args.guidelines_ref)
+
+    caller_text = git("show", f"{trusted_sha}:{CALLER_WORKFLOW}", cwd=repo)
+    m = USES_RE.search(caller_text)
+    if not m:
+        raise ReviewError(f"can't find the pinned {ACTION_REPO} workflow in {CALLER_WORKFLOW}")
+    action_sha = m.group(1)
+    action_dir = fetch_action(action_sha)
+
+    caller_with = yaml.safe_load(caller_text)["jobs"]["review"]["with"]
+    remote = git("remote", "get-url", "origin", cwd=repo)
+    m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$", remote)
+    repository = m.group(1) if m else "DataDog/saluki"
+
+    title, body = pr_description(args, repo, base_sha, head_sha)
+    description = f"## Title\n\n{title}\n\n## Body\n\n{body}"
+
+    wf = Workflow(action_dir / ACTION_WORKFLOW, {})
+    inputs = wf.input_defaults()
+    for k, v in caller_with.items():
+        if "${{" not in str(v):
+            inputs[k] = v
+    inputs["trigger_mode"] = "on_demand"
+    values = {f"inputs.{k}": str(v) for k, v in inputs.items()}
+    values.update(
+        {
+            "github.repository": repository,
+            "needs.gate.outputs.pr_number": str(args.pr) if args.pr else "local",
+            "needs.gate.outputs.base_sha": base_sha,
+            "needs.gate.outputs.head_sha": head_sha,
+            "needs.gate.outputs.pr_description_b64": base64.b64encode(description.encode()).decode(),
+            "secrets.GITHUB_TOKEN": "",
+            "secrets.anthropic_api_key": "",
+            "secrets.openai_api_key": "",
+        }
+    )
+    wf.values = values
+
+    out = args.out or Path(tempfile.mkdtemp(prefix="dd-review-local-"))
+    out.mkdir(parents=True, exist_ok=True)
+    if any(out.iterdir()):
+        raise ReviewError(f"output directory {out} isn't empty")
+    out = out.resolve()
+
+    log(f"[*] Reviewing {base_sha[:12]}...{head_sha[:12]} with {', '.join(providers)}")
+    log(f"[*] Guidelines and workflow from {args.guidelines_ref} ({trusted_sha[:12]}), action {action_sha[:12]}")
+    log(f"[*] Workspaces and logs in {out}")
+
+    env = dict(os.environ)
+    env.update(
+        {
+            "GITHUB_SERVER_URL": "https://github.com",
+            "GITHUB_REPOSITORY": repository,
+            "GITHUB_RUN_ID": "local",
+        }
+    )
+
+    # The prepare job: the calling repository at the default branch, with the guideline files under `__trusted/` and
+    # the action under `_action/`.
+    prepare = out / "prepare"
+    git("clone", "--quiet", "--shared", "--no-checkout", str(repo), str(prepare))
+    pattern = inputs.get("prompt_file") or inputs.get("prompt_file_pattern")
+    if pattern:
+        clone(repo, prepare / "__trusted", trusted_sha, sparse=str(pattern).split())
+    shutil.copytree(action_dir, prepare / "_action")
+    for name in PREPARE_STEPS:
+        wf.run_step("prepare", name, prepare, {**env, "GITHUB_WORKSPACE": str(prepare)})
+
+    ctx = {
+        "repo": repo,
+        "out": out,
+        "prepare": prepare,
+        "trusted_sha": trusted_sha,
+        "head_sha": head_sha,
+        "claude_model": args.claude_model,
+        "codex_model": args.codex_model,
+        "review_event": inputs.get("review_event", "COMMENT_ONLY"),
+        "env": env,
+    }
+
+    results: dict[str, str] = {}
+    errors: dict[str, str] = {}
+
+    def worker(provider: str) -> None:
+        try:
+            (out / provider).mkdir()
+            # Each provider job expands `${{ }}` with its own step outputs.
+            pwf = Workflow.__new__(Workflow)
+            pwf.doc, pwf.values = wf.doc, dict(wf.values)
+            pctx = {**ctx, "env": {**env, "GITHUB_WORKSPACE": str(out / provider / "workspace")}}
+            review_file = (review_claude if provider == "claude" else review_codex)(pwf, pctx)
+            pctx["env"]["GITHUB_WORKSPACE"] = str(out / provider / "post")
+            review = post(pwf, pctx, provider, review_file)
+            text = render(provider, review)
+            (out / f"review-{provider}.md").write_text(text)
+            results[provider] = text
+        except (ReviewError, subprocess.CalledProcessError, OSError) as e:
+            errors[provider] = str(e)
+
+    threads = [threading.Thread(target=worker, args=(p,)) for p in providers]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    for provider in providers:
+        print(f"\n{'=' * 30} {PROVIDER_LABELS[provider]} {'=' * 30}\n")
+        print(results.get(provider) or f"error: {errors.get(provider)}")
+    log(f"\n[*] Reviews, workspaces, and logs are in {out}")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except ReviewError as e:
+        sys.exit(f"error: {e}")
