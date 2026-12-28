@@ -426,6 +426,9 @@ def main() -> int:
             parser.error(f"unknown provider '{p}': use one of {', '.join(PROVIDERS)}")
 
     repo = Path(git("rev-parse", "--show-toplevel"))
+    # Keep repository overrides from a Git hook or wrapper out of the scratch checkouts.
+    for name in git("rev-parse", "--local-env-vars").splitlines():
+        os.environ.pop(name, None)
     base_sha = resolve_commit(repo, args.base)
     head_sha = resolve_commit(repo, args.head)
     trusted_sha = resolve_commit(repo, args.guidelines_ref)
