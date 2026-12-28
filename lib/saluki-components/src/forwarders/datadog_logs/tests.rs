@@ -575,19 +575,17 @@ fn memory_bounds_count_the_payloads_that_the_forwarder_holds() {
 }
 
 #[test]
-fn a_held_payload_takes_whole_buffer_chunks() {
+fn a_held_payload_takes_whole_buffer_chunks_and_one_more() {
     let config = |max_payload_size| DatadogLogsForwarderConfiguration {
         max_payload_size,
         ..logs_configuration("https://logs.example.com".to_string())
     };
+    let chunks = |max_payload_size| config(max_payload_size).held_payload_size() / RB_BUFFER_CHUNK_SIZE;
 
-    assert_eq!(RB_BUFFER_CHUNK_SIZE, config(0).held_payload_size());
-    assert_eq!(RB_BUFFER_CHUNK_SIZE, config(1011).held_payload_size());
-    assert_eq!(RB_BUFFER_CHUNK_SIZE, config(RB_BUFFER_CHUNK_SIZE).held_payload_size());
-    assert_eq!(
-        2 * RB_BUFFER_CHUNK_SIZE,
-        config(RB_BUFFER_CHUNK_SIZE + 1).held_payload_size()
-    );
+    assert_eq!(1, chunks(0));
+    assert_eq!(2, chunks(1011));
+    assert_eq!(2, chunks(RB_BUFFER_CHUNK_SIZE));
+    assert_eq!(3, chunks(RB_BUFFER_CHUNK_SIZE + 1));
 }
 
 #[test]

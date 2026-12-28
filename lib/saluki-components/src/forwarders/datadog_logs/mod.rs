@@ -92,7 +92,8 @@ pub struct DatadogLogsForwarderConfiguration {
 
     /// Largest payload, in bytes, that the encoder in front of the forwarder sends.
     ///
-    /// The memory bounds hold this much for each payload that the forwarder holds, rounded up to whole buffer chunks.
+    /// The memory bounds hold this much for each payload that the forwarder holds, rounded up to whole buffer chunks,
+    /// with one more chunk for the bytes that compression can add.
     pub max_payload_size: usize,
 }
 
@@ -112,11 +113,12 @@ impl DatadogLogsForwarderConfiguration {
 
     /// Returns the memory that a held payload can take.
     ///
-    /// The encoder writes a payload body into buffer chunks, so a payload takes whole chunks, and at least one.
+    /// The encoder writes a payload body into buffer chunks, so a payload takes whole chunks. One more chunk leaves room
+    /// for the bytes that compression can add to a payload that doesn't compress.
     pub(crate) fn held_payload_size(&self) -> usize {
         self.max_payload_size
-            .max(1)
             .div_ceil(RB_BUFFER_CHUNK_SIZE)
+            .saturating_add(1)
             .saturating_mul(RB_BUFFER_CHUNK_SIZE)
     }
 
@@ -279,7 +281,7 @@ impl Forwarder for DatadogLogsForwarder {
                     if *is_retrying.borrow_and_update() {
                         warn!("The logs intake is failing. Logs requests are retrying with a backoff.");
                     } else {
-                        info!("A logs request succeeded. The logs destination no longer reports that it retries.");
+                        info!("The logs destination no longer reports that it retries.");
                     }
                 }
                 // When the input closes, the destination delivers the payloads that it holds, then returns.

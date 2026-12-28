@@ -306,7 +306,12 @@ async fn read_body(response: Response<Incoming>, deadline: Option<Instant>, max_
         while let Some(Ok(frame)) = body.frame().await {
             if let Ok(data) = frame.into_data() {
                 let room = max_kept - kept.len();
-                kept.extend_from_slice(&data[..data.len().min(room)]);
+                let data = &data[..data.len().min(room)];
+                // Allocate the whole limit at once, so the buffer doesn't grow past the limit as it fills.
+                if kept.is_empty() && !data.is_empty() {
+                    kept = BytesMut::with_capacity(max_kept);
+                }
+                kept.extend_from_slice(data);
             }
         }
     };
