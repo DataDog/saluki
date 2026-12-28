@@ -4831,8 +4831,8 @@ mod tests {
 
         // The listener accepts connections in its backlog, and never answers.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let request = http::Request::get(format!("http://{}/api/v1/validate", listener.local_addr().unwrap()))
-            .body(http_body_util::Empty::<Bytes>::new())
+        let request = Request::get(format!("http://{}/api/v1/validate", listener.local_addr().unwrap()))
+            .body(Empty::<Bytes>::new())
             .unwrap();
         let result = timeout(Duration::from_secs(11), client.send(request))
             .await

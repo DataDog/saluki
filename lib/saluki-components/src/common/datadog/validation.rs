@@ -28,15 +28,16 @@ const FAKE_API_KEY: &str = "00000000000000000000000000000000";
 static DATADOG_API_DOMAIN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"([a-z]{2,}\d{1,2}\.)?(datadoghq\.[a-z]+|ddog-gov\.com)\.?$").unwrap());
 
-/// Time limit of a whole validation pass, as in the Core Agent.
+/// Time limit of a whole validation pass, as in the Core Agent's `forwarderHealth`.
 const VALIDATION_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Returns the time limit of each validation request for `endpoints`.
 ///
-/// The requests of a pass run one after the other, so they share the time limit of the pass equally.
+/// The requests of a pass run one after the other, so they share the time limit of the pass equally. As in the Core
+/// Agent, each endpoint has a share, even if it has the same key as another one. Thus, the limit of the pass stays
+/// correct when a key rotation changes which keys are duplicates.
 pub(super) fn validation_request_timeout(endpoints: &[RoutableEndpoint]) -> Duration {
-    let requests = collect_validation_targets(endpoints).len().max(1);
-    VALIDATION_TIMEOUT / u32::try_from(requests).unwrap_or(u32::MAX)
+    VALIDATION_TIMEOUT / u32::try_from(endpoints.len().max(1)).unwrap_or(u32::MAX)
 }
 
 /// Readiness decision produced by API key validation.
@@ -436,6 +437,8 @@ mod tests {
 
         assert_eq!(timeout_with(&[]), Duration::from_secs(10));
         assert_eq!(timeout_with(&["a", "b", "c"]), Duration::from_millis(2500));
+        // A rotation can make this key differ from the primary one, so it has its own share.
+        assert_eq!(timeout_with(&["primary-key"]), Duration::from_secs(5));
         assert_eq!(validation_request_timeout(&[]), Duration::from_secs(10));
     }
 

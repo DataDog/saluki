@@ -182,6 +182,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::common::datadog::test_util::forwarder_configuration;
 
     #[test]
     fn the_marker_matches_the_trace_agent() {
@@ -264,6 +265,31 @@ mod tests {
 
         assert_eq!(marker, None);
         assert_eq!(*attempts.lock().unwrap(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_attempt_has_ten_seconds_whatever_the_forwarder_timeout_is() {
+        crate::common::datadog::test_util::init_tls();
+        // The listener accepts connections in its backlog, and never answers.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/api/v2/validate", listener.local_addr().unwrap());
+
+        for request_timeout_secs in [1, 60] {
+            let forwarder = ForwarderConfiguration {
+                request_timeout_secs,
+                skip_ssl_validation: true,
+                ..forwarder_configuration()
+            };
+            let fetcher =
+                OrgPropagationMarkerFetcher::new(&forwarder, endpoint.clone(), ApiKeyCell::new("key").unwrap())
+                    .unwrap();
+
+            let start = tokio::time::Instant::now();
+            assert_eq!(fetcher.fetch_with_retries(Duration::from_millis(1)).await, None);
+
+            // Four attempts, and less than a second of retry delays.
+            assert_eq!(start.elapsed().as_secs(), 40, "{request_timeout_secs}");
+        }
     }
 
     #[tokio::test]
