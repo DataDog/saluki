@@ -338,6 +338,11 @@ const PATH_ESCAPES: &AsciiSet = &NON_ALPHANUMERIC
 
 /// Parses a URL with the `http` or `https` scheme as the Agent's `parseURL` does.
 fn parse_url(key: &'static str, address: &str, warnings: &mut Vec<LogsEndpointWarning>) -> Result<Address, String> {
+    // The URL parser takes the first path segment as the host when the authority is empty, as in `https:///host`.
+    let after_scheme = &address[address.find("://").map_or(0, |index| index + 3)..];
+    if after_scheme.starts_with(['/', '\\']) {
+        return Err("the URL has no host".to_string());
+    }
     let url = Url::parse(address).map_err(|error| error.to_string())?;
     let host = url.host_str().ok_or_else(|| "the URL has no host".to_string())?;
     // The Agent leaves a port of zero out of the URL.
@@ -348,11 +353,21 @@ fn parse_url(key: &'static str, address: &str, warnings: &mut Vec<LogsEndpointWa
 
     // The parsed URL always has a path, so read the path as written: everything from the first `/` after the
     // authority, up to the query or the fragment.
-    let after_scheme = &address[address.find("://").map_or(0, |index| index + 3)..];
     let path_prefix = match after_scheme.find(['/', '?', '#']) {
         Some(start) if after_scheme[start..].starts_with('/') => {
             let path = &after_scheme[start..];
             let path = &path[..path.find(['?', '#']).unwrap_or(path.len())];
+            // Like Go's URL parser, reject a `%` that two hexadecimal digits don't follow.
+            let bytes = path.as_bytes();
+            let invalid_escape = bytes.iter().enumerate().any(|(index, &byte)| {
+                byte == b'%'
+                    && !bytes
+                        .get(index + 1..index + 3)
+                        .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
+            });
+            if invalid_escape {
+                return Err("invalid escape in the URL path".to_string());
+            }
             utf8_percent_encode(path, PATH_ESCAPES).to_string()
         }
         _ => String::new(),
@@ -729,6 +744,22 @@ mod tests {
                 "logs_dd_url with a non-numeric port",
                 LogsIntake {
                     logs_dd_url: "logs.example.com:https".to_string(),
+                    ..LogsIntake::default()
+                },
+                "logs_config.logs_dd_url",
+            ),
+            (
+                "logs_dd_url with an empty host",
+                LogsIntake {
+                    logs_dd_url: "https:///logs.example.com/prefix".to_string(),
+                    ..LogsIntake::default()
+                },
+                "logs_config.logs_dd_url",
+            ),
+            (
+                "logs_dd_url with an invalid escape in its path",
+                LogsIntake {
+                    logs_dd_url: "https://logs.example.com/tenant%ZZ".to_string(),
                     ..LogsIntake::default()
                 },
                 "logs_config.logs_dd_url",
