@@ -1,5 +1,7 @@
 fixes:
   - |
-    Invalid Datadog boolean strings, such as ``logs_enabled: "yes"``, now produce a warning
-    and read as ``false``, matching the Datadog Agent. They no longer block startup or reject
-    configuration updates.
+    Agent Data Plane no longer fails to start when a Datadog boolean setting holds a string that isn't
+    a valid boolean, such as ``yes`` or ``no`` in an environment variable (``DD_LOGS_ENABLED=no``) or
+    in quotes in ``datadog.yaml`` (``logs_enabled: "yes"``). It now logs a warning and reads any such
+    value, including ``yes``, as ``false``, as the Datadog Agent does. Unquoted ``yes`` and ``no`` in
+    ``datadog.yaml`` are valid booleans and work as before.
