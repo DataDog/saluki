@@ -65,12 +65,6 @@ pub struct OriginEnrichmentConfiguration {
     /// `false`.
     pub origin_detection_unified: bool,
 
-    /// Whether or not to opt out of origin detection for DogStatsD metrics.
-    ///
-    /// When set to `true`, and the metric explicitly denotes a cardinality of `"none"`, origin enrichment will be
-    /// skipped. This is only applicable to DogStatsD metrics when unified origin detection behavior isn't enabled.
-    pub origin_detection_optout: bool,
-
     /// Whether or not to parse client-provided origin fields from DogStatsD payloads.
     ///
     /// When enabled, the `c:` (Local Data), `e:` (External Data), and `card:` (Cardinality) protocol fields are
@@ -95,7 +89,6 @@ impl OriginEnrichmentConfiguration {
             entity_id_precedence: false,
             tag_cardinality: OriginTagCardinality::Low,
             origin_detection_unified: false,
-            origin_detection_optout: true,
             origin_detection_client: false,
             always_add_global_tags: false,
         }
@@ -147,7 +140,7 @@ impl DogStatsDOriginTagResolver {
         let tag_cardinality = origin.cardinality().unwrap_or(self.config.tag_cardinality);
 
         if !self.config.origin_detection_unified {
-            if self.config.origin_detection_optout && tag_cardinality == OriginTagCardinality::None {
+            if tag_cardinality == OriginTagCardinality::None {
                 trace!("Skipping origin enrichment for DogStatsD metric with cardinality 'none'.");
                 return collected_tags;
             }
@@ -250,7 +243,7 @@ impl DogStatsDOriginTagResolver {
     /// Adds the tags of the global entity to the resolved `origin_tags` of a packet.
     ///
     /// Legacy origin detection always adds them. Unified origin detection adds them only when no origin gave tags. The
-    /// cardinality [`OriginTagCardinality::None`] adds none, whatever the value of `origin_detection_optout`.
+    /// cardinality [`OriginTagCardinality::None`] adds none.
     ///
     /// With unified origin detection, the Datadog Agent adds none when it knows the entity of the origin, even if that
     /// entity has no tags at the cardinality. This method adds them in that case, because the workload provider gives the
@@ -513,7 +506,6 @@ mod tests {
                 entity_id_precedence,
                 tag_cardinality: OriginTagCardinality::High,
                 origin_detection_unified: false,
-                origin_detection_optout: false,
                 origin_detection_client: false,
                 always_add_global_tags: false,
             };
@@ -545,7 +537,6 @@ mod tests {
             entity_id_precedence: false,
             tag_cardinality: OriginTagCardinality::High,
             origin_detection_unified: true,
-            origin_detection_optout: false,
             origin_detection_client: false,
             always_add_global_tags: false,
         };
@@ -837,11 +828,10 @@ mod tests {
         ];
 
         for (packet_cardinality, tag_cardinality) in cases {
-            for (unified, optout) in [(false, false), (false, true), (true, false), (true, true)] {
+            for unified in [false, true] {
                 let resolver = resolver_with_global_tags(OriginEnrichmentConfiguration {
                     origin_detection_uds: true,
                     origin_detection_unified: unified,
-                    origin_detection_optout: optout,
                     tag_cardinality,
                     ..OriginEnrichmentConfiguration::for_test()
                 });
@@ -852,7 +842,7 @@ mod tests {
                     let tags = resolver.resolve_origin_tags(origin.clone(), process_origin.as_ref());
                     assert!(
                         tags.is_empty(),
-                        "unified={unified} optout={optout} packet={packet_cardinality:?} \
+                        "unified={unified} packet={packet_cardinality:?} \
                          process_origin={process_origin:?}: {tags:?}"
                     );
                 }

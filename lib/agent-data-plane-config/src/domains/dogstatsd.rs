@@ -193,9 +193,6 @@ pub struct OriginDetection {
     /// Whether the unified origin-detection scheme is used.
     pub unified: bool,
 
-    /// Whether a client may opt out of origin detection per metric.
-    pub optout_enabled: bool,
-
     /// Whether a client-supplied entity ID takes precedence over the detected origin.
     pub entity_id_precedence: bool,
 
