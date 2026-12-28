@@ -315,6 +315,8 @@ async fn forward_payloads(
 ///
 /// Panics if called outside of a supervision tree.
 fn spawn_api_key_refresher(api_key: Live<String>, cell: ApiKeyCell) {
+    // A view only refreshes its snapshot when it waits for a change, so read the current key through a new view.
+    let api_key = api_key.project(|key| key);
     cell.refresh(LOGS_ENDPOINT_SOURCE, api_key.as_str());
     runtime::worker("logs_api_key_refresher", follow_api_key(api_key, cell))
         .with_shutdown_strategy(ShutdownStrategy::Brutal)

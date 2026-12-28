@@ -269,10 +269,7 @@ impl HttpSender {
 
         let body = read_body(response, deadline, MAX_RESPONSE_BODY_BYTES).await;
 
-        Err(AttemptFailure::Status {
-            status,
-            body: String::from_utf8_lossy(&body).into_owned(),
-        })
+        Err(AttemptFailure::Status { status, body })
     }
 
     /// Builds the request of one attempt.
@@ -325,7 +322,7 @@ async fn read_body(response: Response<Incoming>, deadline: Option<Instant>, max_
 /// A failed attempt.
 enum AttemptFailure {
     /// The intake answered with a status of `400` or more.
-    Status { status: StatusCode, body: String },
+    Status { status: StatusCode, body: Bytes },
 
     /// The request got no answer.
     Transport(GenericError),
@@ -356,7 +353,9 @@ impl AttemptFailure {
 impl fmt::Display for AttemptFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Status { status, body } => write!(f, "the intake answered {status}: {body:?}"),
+            Self::Status { status, body } => {
+                write!(f, "the intake answered {status}: {:?}", String::from_utf8_lossy(body))
+            }
             Self::Transport(error) => write!(f, "the request failed: {error}"),
         }
     }
