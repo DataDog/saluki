@@ -551,7 +551,7 @@
 <a href=#551 id=551 data-nosnippet>551</a>            .minimum()
 <a href=#552 id=552 data-nosnippet>552</a>            .with_array::&lt;EventsBuffer&gt;(<span class="string">"events"</span>, total_interconnect_capacity);
 <a href=#553 id=553 data-nosnippet>553</a>
-<a href=#554 id=554 data-nosnippet>554</a>        <span class="comment">// TODO: Add a minimum subitem for payloads when we have payload interconnects.
+<a href=#554 id=554 data-nosnippet>554</a>        <span class="comment">// TODO: Add a minimum subitem for payload interconnects.
 <a href=#555 id=555 data-nosnippet>555</a>
 <a href=#556 id=556 data-nosnippet>556</a>        // Adjust the bounds related to event buffers themselves.
 <a href=#557 id=557 data-nosnippet>557</a>        //
@@ -560,7 +560,7 @@
 <a href=#560 id=560 data-nosnippet>560</a>        // components can only allocate one more event buffer before being blocked on sending, which is then the effective upper bound.
 <a href=#561 id=561 data-nosnippet>561</a>        //
 <a href=#562 id=562 data-nosnippet>562</a>        // TODO: Somewhat fragile. Need to revisit this.
-<a href=#563 id=563 data-nosnippet>563</a>        // TODO: Add a firm subitem for payloads when we have payload interconnects.
+<a href=#563 id=563 data-nosnippet>563</a>        // TODO: Add a firm subitem for payloads.
 <a href=#564 id=564 data-nosnippet>564</a>        </span><span class="kw">let </span>event_buffer_producers = <span class="self">self</span>.sources.len() + live_decoders + live_transforms;
 <a href=#565 id=565 data-nosnippet>565</a>        <span class="kw">let </span>max_in_flight_event_buffers =
 <a href=#566 id=566 data-nosnippet>566</a>            ((live_transforms + live_destinations) * interconnect_capacity) + event_buffer_producers;
