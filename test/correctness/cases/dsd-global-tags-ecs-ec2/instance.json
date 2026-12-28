@@ -1,0 +1,5 @@
+{
+  "Cluster": "dsdecs-cluster",
+  "ContainerInstanceArn": "arn:aws:ecs:us-east-1:123457279990:container-instance/dsdecs-cluster/0123456789abcdef0123456789abcdef",
+  "Version": "Amazon ECS Agent - v1.30.0 (02ff320c)"
+}
