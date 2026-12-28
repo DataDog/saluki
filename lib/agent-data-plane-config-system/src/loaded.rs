@@ -476,6 +476,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn yaml_invalid_boolean_loads_as_false_and_standalone_logs_its_key() {
+        let loaded = load_from_file("invalid_bool", "api_key: test\nlogs_enabled: \"yes\"\n").await;
+        assert!(!loaded.local().control.logs_enabled);
+        assert!(loaded.yaml_fallback_error.is_none());
+
+        let (result, events) = log_capture::capture(|| futures::FutureExt::now_or_never(loaded.standalone()));
+
+        let system = result
+            .expect("standalone mode completes without waiting")
+            .expect("the configuration passes validation");
+        assert!(!system.config().control.logs_enabled);
+        assert_eq!(system.sources().to_value().get("logs_enabled"), Some(&json!("yes")));
+        let keys: Vec<_> = events
+            .iter()
+            .filter(|event| event.level == tracing::Level::WARN)
+            .map(|event| event.fields.get("config_key").map(String::as_str))
+            .collect();
+        assert_eq!(keys, [Some("logs_enabled")]);
+    }
+
+    #[tokio::test]
     async fn load_rejects_translation_invalid_local_sources() {
         let path = std::env::temp_dir().join(format!("adp_local_bad_{}.yaml", std::process::id()));
         // The file parses, but typed translation rejects the value.
@@ -1962,7 +1983,7 @@ mod tests {
         let cases = [
             "Log_Level: [a]\n",
             "DATA_PLANE: {standalone_mode: maybe}\n",
-            "data_plane.otlp.enabled: maybe\n",
+            "data_plane.otlp.enabled: [true]\n",
             "Dogstatsd_Log_File_Max_Size: bogus\n",
             "DogStatsD_Port: abc\nLog_Level: debug\n",
         ];
