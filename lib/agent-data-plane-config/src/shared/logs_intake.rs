@@ -335,7 +335,7 @@ const PATH_ESCAPES: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'@');
 
 /// Returns whether Go's URL parser keeps `path` as written: whether it has only unreserved characters, escapes, and
-/// the characters that Go accepts unescaped in a path (`validEncoded`).
+/// the characters that Go accepts without an escape in a path (`validEncoded`).
 fn is_valid_escaped_path(path: &str) -> bool {
     path.bytes()
         .all(|byte| byte.is_ascii_alphanumeric() || b"-._~/$&+,:;=@%!'()*[]".contains(&byte))
