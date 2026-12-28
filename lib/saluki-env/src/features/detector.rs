@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use tracing::info;
 
 use super::{
-    has_azure_app_services_extension, has_host_mapped_cgroupfs, has_host_mapped_procfs, has_legacy_cgroupfs_root,
-    ContainerdDetector, Feature,
+    has_azure_app_services_extension, has_ecs_fargate, has_ecs_managed_instances, has_host_mapped_cgroupfs,
+    has_host_mapped_procfs, has_kubernetes, has_legacy_cgroupfs_root, ContainerdDetector, Feature,
 };
 
 /// Detects workload features.
@@ -77,18 +77,33 @@ impl FeatureDetector {
             detected_features |= Feature::AzureAppServicesExtension;
         }
 
+        if feature_mask.contains(Feature::EcsFargate) && has_ecs_fargate() {
+            info!("Detected presence of Amazon ECS Fargate.");
+            detected_features |= Feature::EcsFargate;
+        }
+
+        if feature_mask.contains(Feature::EcsManagedInstances) && has_ecs_managed_instances() {
+            info!("Detected presence of Amazon ECS Managed Instances.");
+            detected_features |= Feature::EcsManagedInstances;
+        }
+
+        if feature_mask.contains(Feature::Kubernetes) && has_kubernetes() {
+            info!("Detected presence of Kubernetes.");
+            detected_features |= Feature::Kubernetes;
+        }
+
         detected_features
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(any(test, feature = "test-util"))]
 impl FeatureDetector {
     /// Creates a `FeatureDetector` that reports exactly the given features.
     ///
     /// Detection probes the real filesystem, so tests that need a specific set of features -- the host-mapped ones in
     /// particular, which depend on running inside a container -- can't reach them through the normal constructors
     /// without becoming dependent on the environment the tests run in.
-    pub(crate) fn from_detected_features(detected_features: Feature) -> Self {
+    pub fn from_detected_features(detected_features: Feature) -> Self {
         Self { detected_features }
     }
 }

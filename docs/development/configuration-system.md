@@ -180,11 +180,42 @@ An integer that doesn't fit in an `i64` is an error. For a key whose translator 
 set `saturate_integer: true` on its overlay entry. The key then reads such a value as `i64::MAX` or `i64::MIN`, in the
 file and in the environment. The build rejects the option on a key that isn't an `integer`.
 
+### Invalid boolean strings
+
+A Datadog boolean setting that holds a string outside Go's `strconv.ParseBool` grammar reads as `false`, with a warning,
+as in the Agent. `yes`, `no`, `on`, and `off` are outside that grammar, but they are only strings in some sources:
+
+| Source | Value | Result |
+|---|---|---|
+| YAML, unquoted | `logs_enabled: yes` | `true`: YAML 1.1 types the plain word as a boolean |
+| YAML, quoted | `logs_enabled: "yes"` | `false`, with a warning |
+| Environment | `DD_LOGS_ENABLED=yes` | `false`, with a warning: an environment value is always a string |
+
+The fallback is `false` even when the setting's schema default is `true`. It applies to Datadog settings only: a
+Saluki-only boolean setting rejects an invalid string, in the file and in the environment.
+
+The environment reader and the retained sources keep the original string, and the typed deserializer reads it as `false`.
+Translation logs the warning, which names the setting but omits its value. See
+[Warnings during translation](#warnings-during-translation).
+
 ## Documented enum settings
 
 A `string` setting whose schema documentation names a closed set of values becomes an enum in `agent-data-plane-config`
 with `#[default]` and `FromStr`. Match the Agent's behavior: warn and fall back, or record a `TranslateError`. Serialize
 using the `FromStr` spelling.
+
+## Warnings during translation
+
+ADP reads and translates the local file and environment before it initializes logging. `LoadedConfiguration::load`
+keeps the warnings and errors that these steps emit, and logs them again later with their original target and fields:
+
+- `LoadedConfiguration::standalone` logs the warnings from reading and from translating the local sources.
+- `LoadedConfiguration::run` logs only the warnings from reading the local sources, such as for an environment variable
+  that can't be decoded. The merged sources reuse what was read, so nothing reads it again. Translating the merged
+  sources runs after logging starts and logs its own warnings, so the kept translation warnings are dropped.
+
+Don't warn about a value that an input didn't set explicitly, such as a schema default: in standalone mode, the warning
+appears at every startup.
 
 ## Saluki-only values
 

@@ -68,6 +68,8 @@ pub struct ReceiverMetadata {
     pub client_computed_stats: bool,
     /// Whether the client already marked top-level spans, so the agent must not compute them.
     pub client_computed_top_level: bool,
+    /// Whether the OTLP receiver extracts trace wire tags without consuming resource attributes.
+    pub uses_legacy_otlp_container_tags: bool,
     /// Comma-separated container tags (`_dd.tags.container`) resolved for the payload's container ID.
     ///
     /// Only Datadog traces use this field. OTLP traces carry theirs in [`PayloadFields::container_tags`] and the
@@ -78,8 +80,18 @@ pub struct ReceiverMetadata {
     /// Whether the SDK exports its telemetry through OTLP (`_dd.sdk.otlp_export`), hoisted from the payload or its
     /// first span. Empty when the tracer didn't send it.
     pub sdk_otlp_export: MetaString,
-    /// Tracer language from the `Datadog-Meta-Lang` header, which names the fallback service of spans without one.
+    /// Tracer language, from the `Datadog-Meta-Lang` header, reported in receiver telemetry.
+    ///
+    /// The reference receiver keys its telemetry and the normalizer's `unnamed-<lang>-service` fallback on the
+    /// header, so this can differ from [`PayloadFields::language_name`], which a v1.0 payload carries in its body.
     pub lang: MetaString,
+    /// Tracer language version, from the `Datadog-Meta-Lang-Version` header, reported in receiver telemetry.
+    pub lang_version: MetaString,
+    /// Tracer library version, from the `Datadog-Meta-Tracer-Version` header, reported in receiver telemetry.
+    pub tracer_version: MetaString,
+    /// Service of the payload's first span, truncated as the normalizer truncates services, reported in receiver
+    /// telemetry.
+    pub service: MetaString,
     /// Tracer language interpreter, reported in receiver telemetry.
     pub interpreter: MetaString,
     /// Tracer language interpreter vendor, reported in receiver telemetry.
@@ -104,10 +116,14 @@ impl ReceiverMetadata {
             client_dropped_p0s_weight: 0.0,
             client_computed_stats: false,
             client_computed_top_level: false,
+            uses_legacy_otlp_container_tags: false,
             container_tags: MetaString::empty(),
             process_tags: MetaString::empty(),
             sdk_otlp_export: MetaString::empty(),
             lang: MetaString::empty(),
+            lang_version: MetaString::empty(),
+            tracer_version: MetaString::empty(),
+            service: MetaString::empty(),
             interpreter: MetaString::empty(),
             lang_vendor: MetaString::empty(),
             endpoint_version: MetaString::empty(),
@@ -149,6 +165,11 @@ pub struct Trace {
     pub trace_id_low: u64,
     /// Trace origin string (for example, `"lambda"`, `"rum"`).
     pub origin: MetaString,
+    /// The root span from before the sampler pruned the spans of this trace, or `None` when it pruned nothing.
+    ///
+    /// The stats run after the sampler and read this copy instead of the local root that survived. It is boxed and
+    /// optional because it is set only on the rare pruning paths, which keeps every event small.
+    pub original_root: Option<Box<Span>>,
     /// Payload-level metadata (promoted from the tracer payload or OTLP resource).
     pub payload: PayloadFields,
     /// Trace chunk-level or resource-level attributes.
@@ -176,6 +197,7 @@ impl Trace {
             trace_id_high: 0,
             trace_id_low: 0,
             origin: MetaString::empty(),
+            original_root: None,
             payload: PayloadFields::default(),
             attributes: Arc::new(FastHashMap::default()),
             priority: None,
@@ -419,9 +441,19 @@ impl Span {
         &self.name
     }
 
+    /// Returns the operation name as a [`MetaString`], so a copy can share its storage.
+    pub fn name_meta_string(&self) -> &MetaString {
+        &self.name
+    }
+
     /// Returns the resource name.
     pub fn resource(&self) -> &str {
         &self.resource
+    }
+
+    /// Returns a mutable reference to the resource name.
+    pub fn resource_mut(&mut self) -> &mut MetaString {
+        &mut self.resource
     }
 
     /// Sets the resource name.

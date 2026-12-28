@@ -62,6 +62,9 @@ files:
       - region: conventions.md#telemetry
         level: 3
         heading: Internal telemetry
+      - region: telemetry-matrix.md#telemetry-matrix
+        level: 3
+        heading: Trace telemetry matrix
       - region: conventions.md#numbers
         level: 3
         heading: Numbers and identity

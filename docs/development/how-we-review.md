@@ -89,7 +89,9 @@ it.
 - Problems in code that the pull request didn't change, and notes that ask for no action. There is one exception: a
   reference that the pull request's own rename or move leaves stale, such as an old name in a test case. Name its file
   and line in one sentence of the review body, because you can only comment on lines in the diff.
-- Pinned links to upstream source in tests and in comments that show where a behavior comes from.
+- Pinned links to upstream source in tests and in comments that show where a behavior comes from. Also a missing or
+  removed link or Agent reference for a behavior that wouldn't surprise a reader. A parity claim in the pull request
+  still needs the evidence that "Matching the Datadog Agent" asks for.
 <!-- /review -->
 
 ## How we disagree
@@ -106,6 +108,10 @@ it.
 An AI finding is input, like any other review comment. We agree with it, or we dismiss it with a reason: we don't apply
 nits by reflex, and we don't resolve threads in silence. [Contributing](./contributing.md#responding-to-ai-review)
 covers the author's side.
+
+When you catch a problem that the AI reviewers missed, or dismiss an AI finding as a matter of policy, start your comment
+with `Review improvement note:`. [Close review gaps](./code-review.md#close-review-gaps) describes how these notes
+become changes to the guidelines.
 
 We also watch for the marks that coding agents leave: comments that narrate a change, banner comments, Markdown design
 notes, and tests of test helpers. Eliminating these marks is not in service of hampering AI-assisted development, but

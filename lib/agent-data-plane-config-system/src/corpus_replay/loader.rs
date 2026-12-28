@@ -208,10 +208,11 @@ mod tests {
         }
     }
 
-    /// The test-only inverse of [`json_to_prost_value`], kept separate from the crate's
-    /// `proto_value_to_serde_value` (which collapses an absent value into `Value::Null` for
-    /// `ConfigSetting`'s purposes): here `None` and `Some(Value::Null)` must stay distinguishable,
-    /// since the corpus itself distinguishes "the proto `value` field is unset" from "it is null."
+    /// The test-only inverse of [`json_to_prost_value`], kept separate from
+    /// `datadog_agent_runtime::agent_stream::proto_value_to_serde_value` (which collapses an absent
+    /// value into `Value::Null` for `ConfigSetting`'s purposes): here `None` and `Some(Value::Null)`
+    /// must stay distinguishable, since the corpus itself distinguishes "the proto `value` field is
+    /// unset" from "it is null."
     fn prost_value_to_json(value: &ProstValue) -> JsonValue {
         match value.kind.as_ref().expect("value always has a kind in these tests") {
             Kind::NullValue(_) => JsonValue::Null,
@@ -623,8 +624,9 @@ mod tests {
         assert_eq!(update.sequence_id, 105);
     }
 
-    /// Feeding a loader-built snapshot and update through the moved conversions mirrors what
-    /// `remote_agent.rs` does with the real Agent stream: both events through `config_event_to_update`.
+    /// Feeding a loader-built snapshot and update through the shared `agent_stream` conversions mirrors
+    /// what `datadog_agent_runtime::remote_agent` does with the real Agent stream: both events go
+    /// through `config_event_to_update`.
     #[test]
     fn moved_conversions_turn_loader_events_into_the_expected_config_update_shapes() {
         let lines = r#"{"case":"z-shapes","group":"behavior","inputs":{"updates":[{"key":"a","source":"remote-config","value":9}]},"origin":"datadog.yaml","type":"case","updates":[{"seq_delta":1}],"why":["w"]}

@@ -1,5 +1,6 @@
 notify-nightly-failure:
   extends: .slack-notifier-channel.on-failure
+  interruptible: false
   rules:
     - if: $AGENT_NIGHTLY == "true"
       when: on_failure
@@ -8,6 +9,7 @@ notify-nightly-failure:
 
 notify-nightly-success:
   extends: .slack-notifier-channel.on-success
+  interruptible: false
   rules:
     - if: $AGENT_NIGHTLY == "true"
       when: on_success

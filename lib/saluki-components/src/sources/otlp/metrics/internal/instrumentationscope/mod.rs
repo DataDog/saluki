@@ -1,8 +1,8 @@
 //! OTLP `instrumentation_scope` metadata.
 
 use otlp_protos::opentelemetry::proto::common::v1 as otlp_common;
-use otlp_protos::opentelemetry::proto::common::v1::any_value::Value;
 
+use crate::common::otlp::value::otlp_value_as_string;
 use crate::sources::otlp::metrics::internal::utils;
 
 const SCOPE_NAME_TAG: &str = "instrumentation_scope";
@@ -14,9 +14,8 @@ pub fn tags_from_instrumentation_scope_metadata(scope: &otlp_common::Instrumenta
     tags.push(utils::format_key_value_tag(SCOPE_NAME_TAG, &scope.name));
     tags.push(utils::format_key_value_tag(SCOPE_VERSION_TAG, &scope.version));
     for kv in &scope.attributes {
-        if let Some(Value::StringValue(v)) = kv.value.as_ref().and_then(|av| av.value.as_ref()) {
-            tags.push(utils::format_key_value_tag(&kv.key, v));
-        }
+        let value = kv.value.as_ref().and_then(|av| av.value.as_ref());
+        tags.push(utils::format_key_value_tag(&kv.key, &otlp_value_as_string(value)));
     }
     tags
 }
@@ -32,7 +31,7 @@ pub fn tags_from_empty_instrumentation_scope() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use otlp_protos::opentelemetry::proto::common::v1::{AnyValue, InstrumentationScope, KeyValue};
+    use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value, AnyValue, InstrumentationScope, KeyValue};
 
     use super::*;
 
@@ -55,12 +54,10 @@ mod tests {
     }
 
     #[test]
-    fn populated_scope_emits_name_version_and_string_attributes() {
+    fn populated_scope_emits_name_version_and_every_attribute() {
         let scope = InstrumentationScope {
             name: "my.instrumentation".to_string(),
             version: "1.2.3".to_string(),
-            // The int attribute is deliberately included to confirm non-string attributes are skipped,
-            // matching the Go implementation which only converts string-valued scope attributes to tags.
             attributes: vec![string_kv("build.id", "abc"), int_kv("workers", 4)],
             ..Default::default()
         };
@@ -72,8 +69,33 @@ mod tests {
                 "instrumentation_scope:my.instrumentation".to_string(),
                 "instrumentation_scope_version:1.2.3".to_string(),
                 "build.id:abc".to_string(),
+                "workers:4".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn scope_attributes_are_written_as_the_agent_writes_them() {
+        let cases = [
+            (Some(Value::DoubleValue(1e-7)), "x:1e-7"),
+            (Some(Value::BytesValue(vec![1, 2, 3])), "x:AQID"),
+            (None, "x:n/a"),
+        ];
+
+        for (value, expected) in cases {
+            let scope = InstrumentationScope {
+                name: "scope".to_string(),
+                version: "1.0.0".to_string(),
+                attributes: vec![KeyValue {
+                    key: "x".to_string(),
+                    value: Some(AnyValue { value }),
+                }],
+                ..Default::default()
+            };
+
+            let tags = tags_from_instrumentation_scope_metadata(&scope);
+            assert_eq!(tags.last().map(String::as_str), Some(expected));
+        }
     }
 
     #[test]

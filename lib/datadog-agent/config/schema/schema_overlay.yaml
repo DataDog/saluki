@@ -140,13 +140,13 @@ inventory:
       is enabled, the same timeout also bounds draining in-flight DogStatsD time sampler batches before
       that final flush.
 
-      ADP uses `aggregator_stop_timeout` together with `forwarder_stop_timeout` to configure its
-      topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
-      `data_plane.stop_timeout` to override the combined timeout directly.
+      When `data_plane.stop_timeout` is not set explicitly, ADP uses the sum of
+      `aggregator_stop_timeout` and `forwarder_stop_timeout` as its topology-wide shutdown timeout,
+      but never less than 10 seconds. See `data_plane.stop_timeout`.
 
-      Support is partial because ADP does not apply this timeout only to an aggregator component.
-      Shutdown is coordinated by the Saluki topology: sources stop first, downstream inputs close,
-      and the aggregate transform performs its final flush when its input stream ends. Whether open
+      Support is partial because ADP does not apply this timeout to its aggregator. Shutdown is
+      coordinated by the Saluki topology: sources stop first, downstream inputs close, and the
+      aggregate transform performs its final flush when its input stream ends. Whether open
       aggregation windows are included is controlled by `dogstatsd_flush_incomplete_buckets`.
     issue: "#1681"
 
@@ -229,9 +229,9 @@ inventory:
     documentation: |-
       With the experimental native trace intake
       (`data_plane.experimental.apm.native_trace_intake`), ADP applies the timeout to the trace
-      endpoints it serves, `/v1.0/traces`, as the trace-agent does: a payload that waits longer for
-      a free decoder is read, dropped, and answered with `200 OK`, or with `429 Too Many Requests`
-      when `apm_config.features` contains `429` or the tracer sends `Datadog-Send-Real-Http-Status`.
+      payloads it serves, as the trace-agent does: a payload that waits longer for a free decoder is
+      read, dropped, and answered with `200 OK`, or with `429 Too Many Requests` when
+      `apm_config.features` contains `429` or the tracer sends `Datadog-Send-Real-Http-Status`.
       The trace-agent behind the APM relay applies the timeout to the trace endpoints ADP forwards
       to it.
 
@@ -241,11 +241,11 @@ inventory:
     description: "Number of concurrent trace decoders"
     documentation: |-
       With the experimental native trace intake
-      (`data_plane.experimental.apm.native_trace_intake`), ADP decodes at most this many payloads
-      at once on the trace endpoints it serves, `/v1.0/traces`. The trace-agent behind the APM
-      relay applies the limit to the trace endpoints ADP forwards to it. As in the trace-agent, `0`
-      means half the available parallelism, and at least one. ADP reads a negative value as `0`,
-      with a warning, where the trace-agent fails to start.
+      (`data_plane.experimental.apm.native_trace_intake`), ADP decodes at most this many of the
+      trace payloads it serves at once. The trace-agent behind the APM relay applies the limit to
+      the trace endpoints ADP forwards to it. As in the trace-agent, `0` means half the available
+      parallelism, and at least one. ADP reads a negative value as `0`, with a warning, where the
+      trace-agent fails to start.
 
   apm_config.disable_rare_sampler:
     support: none
@@ -288,6 +288,17 @@ inventory:
     pipelines: [traces]
     description: "Enable the APM rare-span sampler"
 
+  apm_config.enabled:
+    support: full
+    pipelines: [traces]
+    description: "Build the traces pipeline"
+    documentation: |-
+      When this key and `apm_config.error_tracking_standalone.enabled` are both false, ADP builds no
+      traces pipeline: it accepts no OTLP traces, serves no native trace intake, and sends no traces. With
+      `data_plane.experimental.apm.enabled`, it also doesn't start the APM source: it binds no receiver port
+      and subscribes to no APM Remote Configuration products. Its other pipelines are unaffected. Either key
+      set to true builds the pipeline.
+
   apm_config.env:
     support: full
     pipelines: [traces]
@@ -325,20 +336,33 @@ inventory:
         with the Agent's V1 logic.
       - `disable_receive_resource_spans_v2` converts OTLP spans the way the Agent's V1 receive path
         does.
+      - `disable_otlp_container_tags_v2` keeps container-tag attributes on OTLP spans and uses
+        `k8s.pod.uid` when `container.id` is absent or empty. It affects only the V2 receive path.
       - `disable_otel_scope_convention` stops emitting the `otel.scope.*` tags on OTLP spans.
+      - `enable_otlp_compute_top_level_by_span_kind` marks top-level spans on OTLP traces by span
+        kind. ADP reads it only when `otlp_config.traces.enable_otlp_compute_top_level_by_span_kind`
+        isn't set.
       - `429`: with the experimental native trace intake
         (`data_plane.experimental.apm.native_trace_intake`), a payload that waits longer than
         `apm_config.decoder_timeout` for a free decoder is answered with `429 Too Many Requests`
         instead of `200 OK`. A tracer can ask for the same on a single request with the
         `Datadog-Send-Real-Http-Status` header.
-      - `component2name`: with the experimental native trace intake, trace normalization replaces
-        the operation name of a span that has a `component` tag with that tag. Unlike the
-        trace-agent, ADP doesn't apply it to OTLP traces.
+      - `component2name` replaces the operation name of a span that has a `component` tag with
+        that tag. ADP applies it to traces.
+      - `disable-convert-traces` makes the trace-agent decode trace payloads into its legacy span
+        model. The native trace intake has no such model, so ADP ignores the feature for the traces
+        it serves, with a warning at startup, and processes them as the trace-agent does by default.
+      - `big_resource` raises the span resource limit from `apm_config.max_resource_len` to 15,000
+        bytes, as in the trace-agent. It doesn't change the resource limit of the OTLP translation.
       - `sqllexer` selects the `sqllexer` SQL obfuscator when `apm_config.sql_obfuscation_mode` isn't set.
       - `quantize_sql_tables` and `replace_sql_digits` replace digits in SQL table names and
         identifiers.
       - `keep_sql_alias` keeps SQL aliases instead of removing them.
       - `dollar_quoted_func` treats `$func$` dollar-quoted strings specially in PostgreSQL queries.
+      - `disable_cid_stats` leaves the container ID out of APM stats, so traces from different containers
+        share stats, and the stats carry no container tags.
+      - `disable_process_stats` leaves the process tags and their hash out of APM stats, so traces from
+        different processes share stats, and the stats carry no process tags.
       - `table_names` is ignored with a warning: ADP can't collect SQL table names, so it doesn't set
         the `sql.tables` tag.
 
@@ -428,10 +452,9 @@ inventory:
     documentation: |-
       ADP reads this key to describe the trace-agent's configuration to tracers in the APM relay's
       `/info` response. With the experimental native trace intake
-      (`data_plane.experimental.apm.native_trace_intake`), ADP also rejects a payload on the trace
-      endpoints it serves, `/v1.0/traces`, with `413 Payload Too Large` once it reaches the limit,
-      as the trace-agent does. The trace-agent behind the relay enforces the limit on the requests
-      ADP forwards to it.
+      (`data_plane.experimental.apm.native_trace_intake`), ADP also rejects a trace payload it
+      serves with `413 Payload Too Large` once it reaches the limit, as the trace-agent does. The
+      trace-agent behind the relay enforces the limit on the requests ADP forwards to it.
 
   apm_config.max_sender_retries:
     support: none
@@ -586,6 +609,19 @@ inventory:
     pipelines: [traces]
     description: "Aggregate APM stats by peer tags"
 
+  apm_config.peer_tags_k8s_scope.enabled:
+    support: none
+    severity: medium
+    planned: true
+    issue: "#4081"
+    pipelines: [traces]
+    description: "Kubernetes peer tags on APM stats"
+    documentation: |-
+      When the trace-agent runs in Kubernetes, knows the cluster ID, and `apm_config.peer_tags_aggregation`
+      is enabled, it adds `peer.k8s.cluster.uid` and `peer.k8s.namespace` to the stats of calls whose peer
+      hostname names a Kubernetes service. The key is on by default. ADP doesn't add these tags, so the APM
+      stats it computes in Kubernetes lack them whatever the value of this key.
+
   apm_config.probabilistic_sampler.enabled:
     support: full
     pipelines: [traces]
@@ -624,8 +660,8 @@ inventory:
       ADP reads this key to describe the trace-agent's configuration to tracers in the APM relay's
       `/info` response. With the experimental native trace intake
       (`data_plane.experimental.apm.native_trace_intake`), ADP applies the timeout to the trace
-      endpoints it serves, `/v1.0/traces`, as the trace-agent does: a request still waiting for a
-      decoder is answered with `429 Too Many Requests`, and a body not read in time with
+      payloads it serves, as the trace-agent does: a request still waiting for a decoder is
+      answered with `429 Too Many Requests`, and a body not read in time with
       `408 Request Timeout`. The trace-agent behind the relay applies it to the requests ADP
       forwards to it.
 
@@ -713,6 +749,17 @@ inventory:
     description: "Concurrent trace requests"
     documentation: |-
       ADP sends traces and APM stats from one forwarder, so a writer can't have its own connection limit. Nothing uses this key in practice, so ADP doesn't implement it.
+
+  apm_config.trace_writer.flush_period_seconds:
+    support: none
+    severity: low
+    planned: false
+    pipelines: [traces]
+    description: "Trace writer flush period"
+    documentation: |-
+      The trace-agent flushes buffered traces every `apm_config.trace_writer.flush_period_seconds`, or every
+      5 seconds when the key is `0`, its default. ADP ignores the key: it flushes a partly filled traces
+      payload after the encoder flush timeout it shares with metrics, 2 seconds by default.
 
   apm_config.trace_writer.queue_size:
     support: none
@@ -984,6 +1031,19 @@ inventory:
       This key is transitional and is planned for removal: ADP proxies to the Agent only until its own OTLP
       support is complete.
 
+  data_plane.forwarder.max_idle_connections_per_host:
+    support: full
+    pipelines: [cross_cutting]
+    description: "Maximum idle HTTP connections per intake host"
+    documentation: |-
+      The Datadog intake forwarders keep up to this many idle HTTP connections open to each intake host,
+      so that later requests can reuse them. `0` disables idle connection retention. This setting
+      doesn't limit request concurrency or the total number of connections.
+      `forwarder_max_concurrent_requests` multiplied by `forwarder_num_workers` limits request concurrency.
+
+      ADP ignores the Agent's schema default of `1`. When this setting isn't set explicitly,
+      `forwarder_num_workers` sizes the pool. Restart ADP to apply a change.
+
   data_plane.log_file:
     support: full
     pipelines: [cross_cutting]
@@ -1050,12 +1110,26 @@ inventory:
       or with `DD_DATA_PLANE_SERIALIZER_ZSTD_COMPRESSOR_LEVEL`.
 
   data_plane.stop_timeout:
-    support: full
+    support: partial
     pipelines: [cross_cutting]
     description: "ADP graceful shutdown timeout"
     documentation: |-
-      ADP uses an explicitly configured value as its topology-wide graceful shutdown timeout. When
-      unset, it derives the timeout from `aggregator_stop_timeout + forwarder_stop_timeout`.
+      ADP uses this value as written as its topology-wide shutdown timeout. The timeout starts when
+      shutdown starts, and ADP halts each component that is still running when it elapses.
+      Components stop as soon as they finish. When this key is not set explicitly, ADP uses
+      `aggregator_stop_timeout + forwarder_stop_timeout`, but never less than 10 seconds.
+
+      The forwarder stop grace starts later, when the input of the forwarder closes after the final
+      flush of the aggregator. ADP doesn't bound that flush with `aggregator_stop_timeout`. If the
+      flush is slow, this timeout can halt the forwarder before it persists its retry queue to disk.
+
+      A value of `0` makes ADP halt its components as soon as shutdown starts. ADP then loses
+      telemetry that it didn't flush yet, such as open aggregation windows and pending payloads.
+      ADP logs a warning at startup when the value is `0`.
+
+      Support is partial because the core Agent derives this key from that sum when it is not set,
+      and uses the value as written, as its own budget for ADP to stop. ADP ignores the derived
+      value, and applies the 10-second floor instead.
 
   data_plane.telemetry_enabled:
     support: none
@@ -1095,6 +1169,9 @@ inventory:
       sends logs to the matching logs intake host; with any other `dd_url`, it sends logs to that host.
       Only the logs ADP handles itself are affected: native OTLP logs, when it doesn't relay them to the
       core Agent, and check logs.
+
+      `dd_url` doesn't apply to traces and APM stats. Without a traces intake
+      setting, such as `apm_config.apm_dd_url`, they go to `https://trace.agent.<site>`.
     issue: "#2973"
 
   disable_file_logging:
@@ -1255,11 +1332,14 @@ inventory:
 
       When `dogstatsd_logging_enabled` is `true`, ADP connects an extra DogStatsD destination to the
       decoded metric stream. The destination writes one line per metric sample with the metric
-      name, tags, count, and last-seen time while `dogstatsd_metrics_stats_enable` is `true`. When
-      `dogstatsd_metrics_stats_enable` is `false`, the destination drains decoded metrics and drops
-      them. This lets runtime configuration changes start and stop the debug log without rebuilding
-      the topology. This feature is for support and troubleshooting. It does not change normal
-      metric forwarding, and it does not replace the on-demand `/dogstatsd/stats` API.
+      name, tags, count, and last-seen time while `dogstatsd_metrics_stats_enable` is `true`. In
+      connected mode, ADP builds the destination even if `dogstatsd_metrics_stats_enable` is
+      `false`, and sends metrics to it only while the value is `true`. This lets runtime
+      configuration changes start and stop the debug log without rebuilding the topology. In
+      standalone mode, ADP reads `dogstatsd_metrics_stats_enable` only at startup, and builds the
+      destination only if the value is `true`. This feature is for support and troubleshooting.
+      It does not change normal metric forwarding, and it does not replace the on-demand
+      `/dogstatsd/stats` API.
 
       The destination records each metric before metric mapping (`dogstatsd_mapper_profiles`) and
       enrichment. The core agent records each metric after them, so metric names and tags in the
@@ -1475,11 +1555,6 @@ inventory:
     pipelines: [dogstatsd]
     description: "Honor client origin proto fields"
 
-  dogstatsd_origin_optout_enabled:
-    support: full
-    pipelines: [dogstatsd]
-    description: "Allow clients to opt out origin"
-
   dogstatsd_packet_buffer_flush_timeout:
     support: none
     severity: low
@@ -1553,70 +1628,84 @@ inventory:
 
   dogstatsd_stats_buffer:
     support: none
-    severity: medium
+    severity: low
     planned: false
     pipelines: [dogstatsd]
-    description: "Internal stats buffer size"
-    documentation: "ADP does not expose the core agent's packet-per-second expvar endpoint, so there is no persistent stats endpoint buffer to configure."
+    description: "Packets-per-second counter buffer size"
+    documentation: "In the core Agent, `dogstatsd_stats_buffer` sets the buffer size of the packets-per-second counter that `dogstatsd_stats_enable` turns on. ADP does not provide this counter, so the key has no effect. See `dogstatsd_stats_enable`."
     issue: "#1352"
 
   dogstatsd_stats_enable:
     support: none
-    severity: medium
+    severity: low
     planned: false
     pipelines: [dogstatsd]
-    description: "Enable internal stats endpoint"
+    description: "Enable packets-per-second counter"
     documentation: |
       ### DogStatsD statistics (`dogstatsd_stats_enable` / `dogstatsd_metrics_stats_enable`)
 
-      The core agent has two DogStatsD statistics mechanisms with different scopes.
-      `dogstatsd_stats_enable` enables packet-level throughput statistics from a ring buffer, exposed as
-      Go expvar data on `dogstatsd_stats_port` (default `5000`). Operators must configure an OpenMetrics
-      check to scrape that endpoint before the data is submitted. `dogstatsd_metrics_stats_enable`
-      enables runtime-toggleable metric-level debug statistics that track count and last-seen time per
-      unique metric and tag combination. That data powers the core agent's `dogstatsd-stats` CLI command
-      and HTTP endpoint.
+      The core Agent has two DogStatsD statistics keys with different scopes.
 
-      ADP does not mirror the packet-level statistics config path. Instead, ADP provides an on-demand
-      metric-level view through a DogStatsD statistics destination that is always wired into the
-      topology, but only receives metrics during a time-bounded request. To collect statistics, run
-      `agent-data-plane dogstatsd stats --duration-secs N` or call the privileged
-      `/dogstatsd/stats?collection_duration_secs=N` API. The handler waits for the requested collection
-      window, then returns count and last-seen time per metric context inline as JSON. The CLI uses the
-      same API and renders the result as either summary or cardinality analysis.
+      `dogstatsd_stats_enable` turns on only a packets-per-second counter. The counter counts the
+      DogStatsD messages that the core Agent receives each second. The core Agent publishes the
+      counter as two Go expvar values, `pktsec` and `dogstatsd.PacketsLastSecond`. Its expvar server listens
+      on `expvar_port`. `dogstatsd_stats_buffer` sets the buffer size of the counter.
+      `dogstatsd_stats_port` sets the expvar port of the standalone DogStatsD binary. The core Agent
+      does not read `dogstatsd_stats_port`.
 
-      ADP's per-metric statistics differ from the core agent's in these ways:
+      `dogstatsd_metrics_stats_enable` turns on per-metric statistics. These statistics track the
+      count and last-seen time of each unique metric and tag combination. They power the core Agent's
+      `agent dogstatsd-stats` command and HTTP endpoint, and its warning about a burst of metrics.
+      `dogstatsd_stats_enable` does not turn on any of these.
 
-      - ADP collects statistics on demand, for a fixed window. The core agent keeps a cumulative map
+      ADP does not provide the packets-per-second counter. The keys `dogstatsd_stats_enable`,
+      `dogstatsd_stats_buffer`, and `dogstatsd_stats_port` have no effect in ADP. See [#1352].
+
+      ADP has the same information in the `dogstatsd.processed` counter, which ADP always updates.
+      When ADP registers with the core Agent, the core Agent's `/telemetry` endpoint shows this
+      counter as `dogstatsd__processed`, with the `message_type` and `state` labels. The core Agent
+      counts its own DogStatsD traffic in the same counter. The `emitter` label tells the two apart.
+      To get messages per second, use `rate(dogstatsd__processed)` summed over all `state` values.
+      ADP's own `/metrics` endpoint has the source series:
+      `data_plane__component_events_received_total{component_id="dsd_in"}` for `state="ok"`, and
+      `data_plane__component_errors_total{component_id="dsd_in",error_type="decode"}` for
+      `state="error"`. See [Scraping internal telemetry](../telemetry.md).
+
+      Some documentation tells you to set `dogstatsd_stats_enable` to get per-metric statistics. This
+      is not correct: the core Agent key for per-metric statistics is `dogstatsd_metrics_stats_enable`.
+      In ADP, you do not need either key. ADP's per-metric statistics are always available. To collect
+      them, run `agent-data-plane dogstatsd stats --duration-secs N` or call the privileged
+      `/dogstatsd/stats?collection_duration_secs=N` API. ADP collects the statistics for the requested
+      window, then returns the count and last-seen time of each metric context as JSON. The CLI uses
+      the same API and shows the result as a summary or as a cardinality analysis.
+
+      ADP's per-metric statistics differ from the core Agent's in these ways:
+
+      - ADP collects statistics on demand, for a fixed window. The core Agent keeps a cumulative map
         for as long as `dogstatsd_metrics_stats_enable` is `true`. ADP counts only the samples that
         arrive during the requested window, and keeps nothing between requests.
       - `dogstatsd_metrics_stats_enable` does not control the ADP statistics API. The API is always
         available. In ADP, the key only controls the DogStatsD metric debug log.
-      - Use `agent-data-plane dogstatsd stats` to read ADP's statistics. The core agent's
-        `agent dogstatsd-stats` command reads the core agent's own statistics, not ADP's.
-      - ADP does not log the core agent's warning about a burst of metrics.
+      - Use `agent-data-plane dogstatsd stats` to read ADP's statistics. The core Agent's
+        `agent dogstatsd-stats` command reads the core Agent's own statistics, not ADP's.
+      - ADP does not log the core Agent's warning about a burst of metrics.
       - ADP records each metric before metric mapping (`dogstatsd_mapper_profiles`) and enrichment.
-        The core agent records each metric after them, so metric names and tags can differ between
+        The core Agent records each metric after them, so metric names and tags can differ between
         the two outputs.
 
       ADP also exposes aggregate DogStatsD counters through its internal telemetry scrape endpoint. This
       endpoint is separate from `/dogstatsd/stats`: it does not return the per-metric count and last-seen
-      map, and it is not controlled by the core agent's `dogstatsd_stats_*` keys. See
+      map, and the `dogstatsd_stats_*` keys do not control it. See
       [Scraping internal telemetry](../telemetry.md) for endpoint details and scrape examples.
-
-      ADP does not expose the core agent's packet-per-second expvar endpoint or a persistent per-metric
-      DogStatsD statistics endpoint to scrape. You do not need to set up scraper configuration for this
-      per-metric data. The config keys `dogstatsd_stats_enable`, `dogstatsd_stats_buffer`, and
-      `dogstatsd_stats_port` have no effect in ADP. See [#1352].
     issue: "#1352"
 
   dogstatsd_stats_port:
     support: none
-    severity: medium
+    severity: low
     planned: false
     pipelines: [dogstatsd]
-    description: "Internal stats endpoint port"
-    documentation: "ADP does not expose the core agent's packet-per-second expvar endpoint, so `dogstatsd_stats_port` has no effect."
+    description: "Standalone DogStatsD expvar port"
+    documentation: "Only the standalone DogStatsD binary reads `dogstatsd_stats_port`, to set the port of its expvar server. The core Agent serves its expvar data on `expvar_port`. ADP does not provide the packets-per-second counter, so the key has no effect. See `dogstatsd_stats_enable`."
     issue: "#1352"
 
   dogstatsd_stream_log_too_big:
@@ -1742,6 +1831,19 @@ inventory:
     support: full
     pipelines: [cross_cutting]
     description: "How long startup host tags are attached"
+
+  experimental.metrics_endpoint_routing.dogstatsd_only:
+    support: none
+    severity: low
+    planned: true
+    issue: "#4083"
+    pipelines: [checks, dogstatsd, otlp]
+    description: "Limit endpoint routing to DogStatsD metrics"
+    documentation: |-
+      When this key is `true`, the core Agent applies the endpoint allow lists of
+      `experimental.metrics_endpoint_routing` only to DogStatsD and JMXFetch metrics, and sends other metrics
+      to every endpoint unfiltered. ADP ignores the key and applies the allow lists to every metric it sends,
+      including check and OTLP metrics. With the default, `false`, both filter every metric.
 
   experimental.metrics_endpoint_routing.metric_allowlist:
     support: partial
@@ -2036,14 +2138,22 @@ inventory:
     issue: "#1363"
 
   forwarder_num_workers:
-    support: partial
+    support: full
     pipelines: [cross_cutting]
     description: "Concurrent forwarder workers"
     documentation: |
-      ADP uses `forwarder_max_concurrent_requests` to control endpoint concurrency.
-      `forwarder_num_workers` is still read for HTTP connection pool sizing but no
-      longer controls the maximum number of concurrent requests per endpoint.
-    warn: true
+      ADP creates no forwarder workers. As in the Agent, the request concurrency of
+      each endpoint is `forwarder_max_concurrent_requests` multiplied by
+      `forwarder_num_workers`.
+
+      The HTTP connection pool differs. The Agent opens at most
+      `forwarder_num_workers` connections to each intake host. ADP doesn't limit the
+      number of connections, and keeps up to `forwarder_num_workers` idle connections
+      open to each intake host.
+
+      To size the idle connection pool without changing request concurrency, set
+      `data_plane.forwarder.max_idle_connections_per_host`. When it's set, it takes
+      precedence over `forwarder_num_workers` for the pool.
     issue: "#1363"
 
   forwarder_outdated_file_in_days:
@@ -2100,18 +2210,35 @@ inventory:
     documentation: |-
       The core Agent uses `forwarder_stop_timeout` as the shutdown grace period for the forwarder.
 
-      ADP uses `forwarder_stop_timeout` together with `aggregator_stop_timeout` to configure its
-      topology-wide graceful shutdown timeout. The default is `2 + 2 = 4` seconds. Set
-      `data_plane.stop_timeout` to override the combined timeout directly.
+      ADP uses `forwarder_stop_timeout` as the delivery grace of each endpoint of its Datadog
+      forwarders. It starts when the endpoint's input closes. During the grace, the endpoint sends
+      only payloads that wait for a first attempt, such as the final metrics flush. It does not retry
+      failed payloads, and it does not wait for a backoff. When the grace elapses, the endpoint
+      cancels its requests in flight and keeps their payloads in its retry queue. The retry queue is
+      then persisted to disk if disk storage is enabled, unless the topology-wide timeout halts the
+      forwarder first. A value of `0` gives no grace.
 
-      Support is partial because ADP does not apply this timeout only to a forwarder component. It
-      bounds graceful shutdown for the full Saluki topology.
+      When `data_plane.stop_timeout` is not set explicitly, ADP also uses the sum of
+      `aggregator_stop_timeout` and `forwarder_stop_timeout` as its topology-wide shutdown timeout,
+      but never less than 10 seconds. See `data_plane.stop_timeout`.
+
+      Support is partial because the core Agent applies this timeout to the whole forwarder, while
+      ADP applies it to each endpoint.
     issue: "#1754"
 
   forwarder_stop_wait_for_inflight:
     support: full
     pipelines: [cross_cutting]
     description: "Wait for in-flight forwarder requests"
+    documentation: |-
+      When `true`, requests in flight when the forwarder's input closes can finish within the
+      `forwarder_stop_timeout` delivery grace. When `false`, ADP cancels them at once and keeps their
+      payloads in the retry queue. With a `forwarder_stop_timeout` of `0`, ADP cancels them at once
+      in both cases.
+
+      Unless this key is set, ADP uses `true`, while the core Agent default is `false`. With
+      `false`, the shutdown cancels a final flush that is already in flight. The core Agent
+      proposes the same default change in datadog-agent #59666.
 
   forwarder_storage_max_disk_ratio:
     support: full
@@ -2135,42 +2262,34 @@ inventory:
 
   heroku_dyno:
     support: none
-    severity: high
+    severity: low
     planned: false
     pipelines: [cross_cutting]
     description: "Heroku dyno telemetry mode"
-    documentation: |
-      The `heroku_dyno` setting affects the core Agent's self-telemetry heartbeat. It changes the Agent
-      flavor used by the core Agent aggregator so the running heartbeat is emitted as
-      `datadog.heroku_agent.running`.
-
-      ADP does not run in the supported Heroku Agent package path: the Heroku Agent package excludes the
-      `agent-data-plane` dependency, and the Heroku Datadog launch script starts the core Agent, trace Agent, and
-      optionally process Agent without launching an `agent-data-plane` process. ADP also does not emit the
-      core Agent's `datadog.<agentName>.running` series.
-
-      Because the affected heartbeat is core-Agent-owned and ADP is not part of the supported Heroku
-      deployment path, ADP does not implement `heroku_dyno`. See [#1753].
-    issue: "#1753"
+    documentation: |-
+      In the core Agent, this setting changes only the names of the Agent's own heartbeat and
+      service check to `datadog.heroku_agent.running` and `datadog.heroku_agent.up`. It has no
+      effect on ADP. ADP's own heartbeat and service check keep their fixed names,
+      `datadog.agent_data_plane.running` and `datadog.agent_data_plane.up`.
 
   histogram_aggregates:
     support: full
-    pipelines: [dogstatsd, checks]
+    pipelines: [dogstatsd, checks, traces]
     description: "Histogram aggregate statistics"
 
   histogram_copy_to_distribution:
     support: full
-    pipelines: [dogstatsd, checks]
+    pipelines: [dogstatsd, checks, traces]
     description: "Copy histograms to distributions"
 
   histogram_copy_to_distribution_prefix:
     support: full
-    pipelines: [dogstatsd, checks]
+    pipelines: [dogstatsd, checks, traces]
     description: "Prefix for hist-to-dist copies"
 
   histogram_percentiles:
     support: full
-    pipelines: [checks, dogstatsd]
+    pipelines: [checks, dogstatsd, traces]
     description: "Histogram percentile aggregates"
 
   hostname:
@@ -2291,7 +2410,6 @@ inventory:
       log_level: warn,agent_data_plane=debug,hyper=warn
       ```
 
-
   log_payloads:
     support: full
     pipelines: [checks, dogstatsd, traces]
@@ -2386,56 +2504,47 @@ inventory:
       core Agent processes OTLP logs and applies this key.
 
   logs_config.batch_max_content_size:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "Max bytes per HTTP payload"
     documentation: |-
       In the core Agent's OTLP logs path: maximum uncompressed payload content size; a single message
       larger than this is dropped by the batcher (must be > 0, else default).
 
-      ADP ignores this key: it batches and sends logs with the settings of its shared forwarder. This
-      only matters for the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the
-      core Agent processes OTLP logs and applies this key.
+      ADP limits the logs of each payload to this many bytes before compression, and counts the bytes as
+      the core Agent does: the envelopes of the logs, without the brackets and commas between them. ADP
+      drops a log whose envelope is larger than this, and counts it as dropped. A value of 0 or less
+      selects the default, with a warning. Like the core Agent, ADP doesn't limit the size of a payload
+      after compression. This only applies to the logs ADP handles itself: native OTLP logs and check
+      logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
 
   logs_config.batch_max_size:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "Max logs per HTTP payload"
     documentation: |-
       In the core Agent's OTLP logs path: maximum number of messages in a payload before the batch is
       flushed (must be > 0, else default).
 
-      ADP ignores this key: it batches and sends logs with the settings of its shared forwarder. This
-      only matters for the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the
-      core Agent processes OTLP logs and applies this key.
+      ADP sends a logs payload when it holds this many logs. A value of 0 or less selects the default,
+      with a warning. This only applies to the logs ADP handles itself: native OTLP logs and check logs.
+      In proxy mode, the core Agent processes OTLP logs and applies this key.
 
   logs_config.batch_wait:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "Max seconds to wait to fill a batch"
     documentation: |-
       In the core Agent's OTLP logs path: batch strategy flush timeout (valid range 0.1 to 10 seconds;
       invalid falls back to the default with a warning).
 
-      ADP ignores this key: it batches and sends logs with the settings of its shared forwarder. This
-      only matters for the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the
-      core Agent processes OTLP logs and applies this key.
+      ADP sends the logs it holds at this interval, as the core Agent's batch strategy does. A value
+      outside 0.1 to 10 seconds selects the default, with a warning. This only applies to the logs ADP
+      handles itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP logs
+      and applies this key.
 
   logs_config.compression_kind:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
-    presence_matters: true
+    support: partial
     pipelines: [logs]
     description: "Payload compression algorithm (zstd or gzip)"
     documentation: |-
@@ -2443,24 +2552,23 @@ inventory:
       values warn and fall back to the default (zstd). If `additional_endpoints` are configured and this
       key is not explicitly configured, gzip is forced for compatibility.
 
-      ADP ignores this key: it sends logs through its shared forwarder, to the logs intake derived from
-      `site` or `dd_url`. This only matters for the logs ADP handles itself: native OTLP logs and check
-      logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+      ADP compresses logs payloads with this algorithm, and falls back to zstd with a warning on an
+      invalid value. ADP doesn't select gzip when `logs_config.additional_endpoints` is set and this key
+      isn't, because it doesn't send logs to `logs_config.additional_endpoints` yet. This only applies
+      to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core Agent
+      processes OTLP logs and applies this key.
 
   logs_config.compression_level:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "Gzip compression level"
     documentation: |-
       In the core Agent's OTLP logs path: level passed to the gzip compressor; only read when the
       effective compression kind is gzip.
 
-      ADP ignores this key: it sends logs through its shared forwarder, to the logs intake derived from
-      `site` or `dd_url`. This only matters for the logs ADP handles itself: native OTLP logs and check
-      logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+      ADP compresses gzip logs payloads at this level. Like the core Agent, ADP reads a level under 0 as
+      0 and a level over 9 as 9. This only applies to the logs ADP handles itself: native OTLP logs and
+      check logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
 
   logs_config.connection_reset_interval:
     support: none
@@ -2794,23 +2902,25 @@ inventory:
       does nothing with them.
 
       Like the Agent, ADP only reads the rules when `logs_enabled` (or its deprecated spelling
-      `log_enabled`) is `true`, and doesn't start when they're invalid. The rules can also be a
-      string that holds a JSON array of rules, and an empty string means no rules. ADP differs in
-      these ways:
+      `log_enabled`) is `true`. When ADP builds its logs pipeline, invalid rules stop startup; an
+      OTLP proxy-only topology doesn't build a logs pipeline. The rules can also be a string that
+      holds a JSON array of rules, and an empty string means no rules. Patterns and placeholders
+      follow Go's `regexp` syntax and expansion rules. ADP differs in these ways:
 
-      - Patterns use the Rust `regex` crate rather than Go's `regexp` package. Their dialects
-        differ: for example, `\w`, `\d`, `\s`, and `\b` match Unicode characters in ADP, and only
-        ASCII characters in the Agent. A pattern that only Go accepts stops ADP from starting.
       - ADP doesn't check the patterns of `multi_line` rules, since it doesn't apply them. The Agent
         doesn't start when one of them is invalid.
-      - Placeholders follow the `regex` crate's expansion rules, which differ from Go's for
-        unusual group references: `$01` and `${01}` refer to group 1 rather than expanding to
-        nothing, `${}` and `${ 1}` expand to nothing rather than being kept as they are, and `$é` is
-        kept as it is rather than expanding to nothing.
+      - Unicode property and case-folding tables come from the Rust `regex` crate rather than Go's
+        standard library.
+      - ADP limits the size of a pattern: its length to 1 MiB, its nesting depth to 250, where Go
+        allows 1000, and its compiled size to 10 MiB. A pattern that Go accepts can exceed these
+        limits, and then ADP doesn't start.
       - For OTLP logs, the Agent matches the rules against content that its JSON encoding escapes:
         `<` and `>`, for example, become `\u003c` and `\u003e`. ADP matches against the content as it
         is, so a pattern that relies on those escapes doesn't match in ADP.
-    issue: "#2975"
+      - The Agent accepts an OTTL expression in `ottl` instead of a regular expression in `pattern` for
+        `exclude_at_match`, `include_at_match`, and `mask_sequences`. ADP doesn't support OTTL rules: it
+        reports a rule without a `pattern` as invalid, so its logs pipeline doesn't start.
+    issue: "#3860"
 
   logs_config.sender_backoff_base:
     support: none
@@ -2936,19 +3046,16 @@ inventory:
       unknown field, and rejects a pattern that isn't a JSON string.
 
   logs_config.use_compression:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "Enable payload compression"
     documentation: |-
       In the core Agent's OTLP logs path: when false the batch strategy uses the no-op compressor and
       payloads are sent uncompressed (no Content-Encoding).
 
-      ADP ignores this key: it sends logs through its shared forwarder, to the logs intake derived from
-      `site` or `dd_url`. This only matters for the logs ADP handles itself: native OTLP logs and check
-      logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+      When this is false, ADP sends logs payloads uncompressed, with no `Content-Encoding` header. This
+      only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core
+      Agent processes OTLP logs and applies this key.
 
   logs_config.use_http:
     support: none
@@ -3012,19 +3119,17 @@ inventory:
       logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
 
   logs_config.zstd_compression_level:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "Zstd compression level"
     documentation: |-
       In the core Agent's OTLP logs path: level passed to the zstd compressor; only read when the
       effective compression kind is zstd.
 
-      ADP ignores this key: it sends logs through its shared forwarder, to the logs intake derived from
-      `site` or `dd_url`. This only matters for the logs ADP handles itself: native OTLP logs and check
-      logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+      ADP compresses zstd logs payloads at this level. It doesn't apply
+      `data_plane.serializer_zstd_compressor_level` or `serializer_zstd_compressor_level` to logs. This
+      only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the
+      core Agent processes OTLP logs and applies this key.
 
   logs_enabled:
     support: full
@@ -3243,31 +3348,68 @@ inventory:
     pipelines: [cross_cutting]
     description: "Enable multi-region failover mode"
     documentation: |
-      ADP supports multi-region failover for metrics. When `multi_region_failover.enabled` and
-      `multi_region_failover.failover_metrics` are both `true`, ADP forwards metrics to the
-      primary Datadog endpoint and to a second MRF endpoint.
+      ADP supports multi-region failover (MRF) for metrics, traces, and APM stats. When MRF is
+      enabled, ADP forwards each signal to the primary Datadog endpoint, and also to an MRF
+      endpoint while the failover setting of that signal is `true`.
 
-      To enable the MRF metrics branch at startup, set `multi_region_failover.enabled` to `true`, and
+      To enable the MRF branches at startup, set `multi_region_failover.enabled` to `true`, and
       configure `multi_region_failover.api_key` and one of `multi_region_failover.site` or
       `multi_region_failover.dd_url`. If MRF is disabled or the MRF endpoint configuration is
-      incomplete, ADP skips the MRF branch and continues forwarding to the primary endpoint. While
-      the MRF branch is enabled, ADP only sends metrics to it while
-      `multi_region_failover.failover_metrics` is `true`.
+      incomplete, ADP skips the MRF branches and continues forwarding to the primary endpoints.
 
       ADP does not fall back to the primary `api_key`, `site`, or `dd_url` for MRF traffic.
-      `multi_region_failover.enabled` and endpoint selection are resolved at startup.
-      `multi_region_failover.failover_metrics`, `multi_region_failover.metric_allowlist`, and
-      `multi_region_failover.api_key` can refresh from live configuration after the MRF branch
-      is enabled.
+      `multi_region_failover.enabled` and endpoint selection are resolved at startup. ADP builds
+      an MRF branch only if its API key is set at startup. In connected mode, after that,
+      `multi_region_failover.failover_metrics`, `multi_region_failover.failover_apm`,
+      `multi_region_failover.metric_allowlist`, and `multi_region_failover.api_key` can refresh
+      from live configuration. In standalone mode, ADP reads these keys only at startup, and
+      doesn't build the MRF branch of a signal whose failover setting is `false` at startup.
 
-      | Config Key                               | Behavior                                                                   | Default |
-      | ---------------------------------------- | -------------------------------------------------------------------------- | ------- |
-      | `multi_region_failover.enabled`          | Enables multi-region failover mode.                                        | `false` |
-      | `multi_region_failover.failover_metrics` | Enables metrics forwarding to the failover region when MRF is enabled.     | `false` |
-      | `multi_region_failover.metric_allowlist` | Exact metric names to forward to MRF. Empty or unset forwards all metrics. | `[]`    |
-      | `multi_region_failover.api_key`          | API key for the failover-region endpoint.                                  | unset   |
-      | `multi_region_failover.site`             | Datadog site for the failover region, used as `https://app.mrf.<site>`.    | unset   |
-      | `multi_region_failover.dd_url`           | Explicit failover intake URL. Takes precedence over `site` when set.       | unset   |
+      | Config Key                               | Behavior                                                                    | Default |
+      | ---------------------------------------- | --------------------------------------------------------------------------- | ------- |
+      | `multi_region_failover.enabled`          | Enables multi-region failover mode.                                         | `false` |
+      | `multi_region_failover.failover_metrics` | Enables metrics forwarding to the failover region when MRF is enabled.      | `false` |
+      | `multi_region_failover.metric_allowlist` | Exact metric names to forward to MRF. Empty or unset forwards all metrics.  | `[]`    |
+      | `multi_region_failover.failover_apm`     | Enables trace and APM stats forwarding to the failover region.              | `false` |
+      | `multi_region_failover.api_key`          | API key for the failover-region endpoints.                                  | unset   |
+      | `multi_region_failover.site`             | Datadog site for the failover region. See the URLs below.                   | unset   |
+      | `multi_region_failover.dd_url`           | Explicit failover intake URL for all signals. Takes precedence over `site`. | unset   |
+
+      With only `multi_region_failover.site`, ADP sends metrics to `https://app.mrf.<site>`, and
+      traces and APM stats to `https://trace.agent.mrf.<site>`. ADP sends traces and APM stats to
+      `multi_region_failover.dd_url` as provided, as the trace-agent does.
+
+  multi_region_failover.failover_apm:
+    support: full
+    pipelines: [traces]
+    description: "Enable APM forwarding to failover region"
+    documentation: |-
+      When `multi_region_failover.enabled` and `multi_region_failover.failover_apm` are both `true`,
+      ADP sends traces and APM stats to the primary trace intake and to the failover region. See
+      `multi_region_failover.enabled` for the endpoint and API key that the failover region needs.
+
+      In connected mode, ADP follows the value that the core Agent streams. ADP starts and stops
+      sending traces and APM stats to the failover region while it runs, with no restart. This
+      includes a Remote Config failover: when Remote Config withdraws it, ADP goes back to the
+      configured value. Delivery to the primary trace intake doesn't change. When the value
+      changes to `false`, payloads already queued for the failover region can still go out. ADP
+      never sends the payloads that it skipped while the value was `false`.
+
+      In connected mode, ADP builds the failover traces forwarder at startup if the failover
+      region is configured. It builds the forwarder even if the value is `false`, so that sending
+      can start later. This forwarder adds to the memory bounds that ADP declares, and it validates the failover API
+      key against the failover region at intervals. With `memory_mode: strict` and a memory
+      limit, make sure that the limit covers this forwarder, or ADP doesn't start.
+
+      The core Agent streams a change only if it changes the core Agent's value. Suppose that the
+      ADP configuration sets `true`, and the core Agent's configuration leaves the key unset. Then
+      a Remote Config `false` doesn't change the core Agent's value, so it doesn't stop ADP. Also,
+      the core Agent gets Remote Config failover decisions only if its own `multi_region_failover.enabled`
+      is `true`. If only the ADP configuration enables MRF, ADP gets no Remote Config failover
+      decisions. To prevent both problems, set the `multi_region_failover.*` keys in the
+      configuration that the core Agent reads.
+
+      In standalone mode, ADP reads this key only at startup.
 
   multi_region_failover.failover_logs:
     support: none
@@ -3432,67 +3574,62 @@ inventory:
       The output stays off unless you set the key, and values are matched ignoring case. An unrecognized value
       leaves the output off and logs a warning. A configured `otlp_config.debug` section with no `verbosity`
       doesn't turn it on in ADP. ADP writes the output to its log at the `info` level, so a higher log level hides it.
-      The format of the lines is ADP's own. `detailed` prints trace and span IDs as lists of numbers. Support is
-      partial because of this format, and because ADP doesn't read the section's other settings, such as log sampling.
+
+      In `normal` and `detailed`, ADP logs the summary and body as separate events. A body that exceeds the
+      syslog datagram size limit can still be lost. ADP buffers the entire body and doesn't sample the output.
+
+      The format of the lines is ADP's own. `detailed` prints trace and span IDs as hex, and prints a byte value as
+      hex, or as its size when it's longer than 64 bytes. Support is partial because of this format, and because ADP
+      doesn't read the section's other settings, such as log sampling.
       ADP doesn't honor this key for an OTLP signal that it proxies to the core Agent, because it doesn't decode that
       signal. Issue #3281 tracks this.
 
   otlp_config.logs.batch.flush_timeout:
-    support: none
-    severity: low
-    planned: true
-    issue: "#2973"
+    support: partial
     pipelines: [logs]
     description: "OTLP logs exporter batch flush timeout"
     documentation: |-
-      In the core Agent's OTLP logs path: passed as `sending_queue.batch.flush_timeout` of the logsagent
-      exporter: time after which a partial batch is flushed.
+      In the core Agent's OTLP logs path: passed as `sending_queue.batch.flush_timeout` of the `logsagent`
+      exporter: time after which a partial batch is flushed. The timer of a batch starts when the batch
+      starts.
 
-      ADP ignores this key: it has no pre-translation batcher for OTLP logs, and translates each request
-      as it arrives. This only matters when ADP handles OTLP logs itself: in proxy mode, the core Agent
-      processes the logs and applies this key.
+      ADP batches OTLP logs before translation the same way. Like the Agent, ADP starts no OTLP receiver
+      while `otlp_config.logs.enabled` is `true` and this key isn't a duration greater than zero, so OTLP
+      metrics and traces stop too.
 
-      The startup check warns about this key whenever ADP runs its logs pipeline, so it also warns when
-      ADP runs only checks and the core Agent handles OTLP logs. Narrowing the warning to native OTLP
-      logs is revisited with OTLP signal gating (#2969).
+      Support is partial because of a bare integer, such as `5`. ADP reads it as nanoseconds wherever it's
+      set. The Agent reads it as nanoseconds in `datadog.yaml`, but rejects it in an environment variable.
+
+      In proxy mode, the core Agent batches the logs, and ADP only checks the value.
 
   otlp_config.logs.batch.max_size:
-    support: none
-    severity: low
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "OTLP logs exporter batch max size"
     documentation: |-
-      In the core Agent's OTLP logs path: passed as `sending_queue.batch.max_size` of the logsagent
-      exporter (0 means unlimited).
+      In the core Agent's OTLP logs path: passed as `sending_queue.batch.max_size` of the `logsagent`
+      exporter (0 means unlimited). A request with more log records than fit in a batch is split across
+      batches.
 
-      ADP ignores this key: it has no pre-translation batcher for OTLP logs, and translates each request
-      as it arrives. This only matters when ADP handles OTLP logs itself: in proxy mode, the core Agent
-      processes the logs and applies this key.
+      ADP batches OTLP logs before translation the same way. Like the Agent, ADP starts no OTLP receiver
+      while `otlp_config.logs.enabled` is `true` and this key is negative, or is greater than zero but less
+      than `otlp_config.logs.batch.min_size`, so OTLP metrics and traces stop too.
 
-      The startup check warns about this key whenever ADP runs its logs pipeline, so it also warns when
-      ADP runs only checks and the core Agent handles OTLP logs. Narrowing the warning to native OTLP
-      logs is revisited with OTLP signal gating (#2969).
+      In proxy mode, the core Agent batches the logs, and ADP only checks the value.
 
   otlp_config.logs.batch.min_size:
-    support: none
-    severity: low
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "OTLP logs exporter batch min size"
     documentation: |-
-      In the core Agent's OTLP logs path: passed as `sending_queue.batch.min_size` of the logsagent
-      exporter: minimum batch size that triggers a flush.
+      In the core Agent's OTLP logs path: passed as `sending_queue.batch.min_size` of the `logsagent`
+      exporter: minimum number of log records that triggers a flush.
 
-      ADP ignores this key: it has no pre-translation batcher for OTLP logs, and translates each request
-      as it arrives. This only matters when ADP handles OTLP logs itself: in proxy mode, the core Agent
-      processes the logs and applies this key.
+      ADP batches OTLP logs before translation the same way. Like the Agent, ADP starts no OTLP receiver
+      while `otlp_config.logs.enabled` is `true` and this key is negative, so OTLP metrics and traces stop
+      too.
 
-      The startup check warns about this key whenever ADP runs its logs pipeline, so it also warns when
-      ADP runs only checks and the core Agent handles OTLP logs. Narrowing the warning to native OTLP
-      logs is revisited with OTLP signal gating (#2969).
+      In proxy mode, the core Agent batches the logs, and ADP only checks the value.
 
   otlp_config.logs.enabled:
     support: full
@@ -3812,14 +3949,11 @@ inventory:
       Setting `read_buffer_size` has no effect in ADP.
 
   otlp_config.receiver.protocols.grpc.tls.ca_file:
-    support: full
+    support: partial
     pipelines: [otlp]
     description: "gRPC TLS CA file path"
     documentation: |-
-      Path to a PEM-encoded CA certificate file for verifying client certificates on the OTLP gRPC receiver.
-      When set, the server requests client certificates and verifies them if presented, but does not require them.
-      Defaults to empty (no client certificate verification).
-      ADP starts no OTLP ingest if this key is set while any `data_plane.experimental.otlp.proxy.*` setting is `true`.
+      ADP doesn't start OTLP ingest when this key is set, matching the Agent.
 
   otlp_config.receiver.protocols.grpc.tls.ca_pem:
     support: none
@@ -3828,7 +3962,7 @@ inventory:
     pipelines: [otlp]
     description: "gRPC TLS CA PEM"
     documentation: |-
-      Not supported. Use `ca_file` to provide CA certificates for client verification on the OTLP gRPC receiver.
+      Not supported.
 
   otlp_config.receiver.protocols.grpc.tls.cert_file:
     support: full
@@ -4073,14 +4207,11 @@ inventory:
     description: "HTTP response headers"
 
   otlp_config.receiver.protocols.http.tls.ca_file:
-    support: full
+    support: partial
     pipelines: [otlp]
     description: "HTTP TLS CA file path"
     documentation: |-
-      Path to a PEM-encoded CA certificate file for verifying client certificates on the OTLP HTTP receiver.
-      When set, the server requests client certificates and verifies them if presented, but does not require them.
-      Defaults to empty (no client certificate verification).
-      ADP starts no OTLP ingest if this key is set while any `data_plane.experimental.otlp.proxy.*` setting is `true`.
+      ADP doesn't start OTLP ingest when this key is set, matching the Agent.
 
   otlp_config.receiver.protocols.http.tls.ca_pem:
     support: none
@@ -4089,7 +4220,7 @@ inventory:
     pipelines: [otlp]
     description: "HTTP TLS CA PEM"
     documentation: |-
-      Not supported. Use `ca_file` to provide CA certificates for client verification on the OTLP HTTP receiver.
+      Not supported.
 
   otlp_config.receiver.protocols.http.tls.cert_file:
     support: full
@@ -4578,6 +4709,38 @@ inventory:
       reports 0 briefly before its series is removed. This limit is separate from the DogStatsD source's
       per-origin processed-counter limit.
 
+  telemetry.offlinereporter.enabled:
+    support: partial
+    pipelines: [dogstatsd]
+    description: "Report DogStatsD offline time after a restart"
+    documentation: |-
+      When `telemetry.offlinereporter.enabled` is `true`, ADP reads the Unix time in
+      `<run_path>/agent_data_plane_heartbeat` at startup. When its DogStatsD listeners accept traffic, ADP sends
+      the time since that value, in seconds, as the gauge
+      `datadog.agent.data_plane.dogstatsd.offline_duration_seconds` with ADP's hostname. ADP then writes the
+      current time to the file, and again every `telemetry.offlinereporter.heartbeat_interval`. On the first run,
+      when no previous value exists, ADP sends nothing.
+
+      The core Agent writes its heartbeat from startup. ADP writes it only while DogStatsD accepts traffic, so a
+      restart that fails before the listeners start doesn't shorten the next report.
+
+      The core Agent does the same with `<run_path>/agent_heartbeat` and the gauge
+      `datadog.agent.dogstatsd.offline_duration_seconds`. ADP uses its own file and metric name, so the two
+      processes don't overwrite each other's heartbeat when they share `run_path`.
+
+      ADP reports nothing when `run_path` is unset, when DogStatsD is disabled, or when the previous value is
+      later than the current time.
+
+  telemetry.offlinereporter.heartbeat_interval:
+    support: full
+    pipelines: [dogstatsd]
+    description: "Heartbeat write interval for the offline reporter"
+    documentation: |-
+      ADP reads a Go duration, such as `5s`, or a bare integer count of nanoseconds, as the core Agent does. A zero
+      interval turns the offline reporter off, with a warning. As for other duration settings, a value that ADP can't
+      read as a non-negative duration stops it from loading the configuration, where the core Agent reads it as
+      zero.
+
   tls_handshake_timeout:
     support: full
     pipelines: [cross_cutting]
@@ -4778,6 +4941,7 @@ excluded:
   admission_controller.auto_instrumentation.default_dd_registries: "ignored in initial audit 2026-04-23"
   admission_controller.auto_instrumentation.enabled: "ignored in initial audit 2026-04-23"
   admission_controller.auto_instrumentation.endpoint: "ignored in initial audit 2026-04-23"
+  admission_controller.auto_instrumentation.excluded_containers: "2026-12-22: ADP does not currently support admission controller auto-instrumentation."
   admission_controller.auto_instrumentation.gradual_rollout.cache_ttl: "ignored in initial audit 2026-04-23"
   admission_controller.auto_instrumentation.gradual_rollout.enabled: "ignored in initial audit 2026-04-23"
   admission_controller.auto_instrumentation.iast.enabled: "ignored in initial audit 2026-04-23"
@@ -4893,6 +5057,22 @@ excluded:
   anomaly_detection.anomaly_scorer.output.max_anomalies: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
   anomaly_detection.anomaly_scorer.output.max_reported_items: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
   anomaly_detection.anomaly_scorer.saturation_k: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
+  anomaly_detection.anomaly_scorer.scoped.enabled: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.anomaly_scorer.scoped.host_scoring.enabled: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.anomaly_scorer.scoped.host_scoring.high_threshold: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.anomaly_scorer.scoped.host_scoring.low_threshold: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.anomaly_scorer.scoped.host_scoring.margin_pct: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.anomaly_scorer.scoped.host_scoring.max_severity: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.anomaly_scorer.scoped.host_scoring.saturation_k: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.anomaly_scorer.scoped.idle_eviction_ttl: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.anomaly_scorer.scoped.max_scopes: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.anomaly_scorer.scoped.per_service_telemetry: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.anomaly_scorer.scoped.workload_scoring.enabled: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.anomaly_scorer.scoped.workload_scoring.high_threshold: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.anomaly_scorer.scoped.workload_scoring.low_threshold: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.anomaly_scorer.scoped.workload_scoring.margin_pct: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.anomaly_scorer.scoped.workload_scoring.saturation_k: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.anomaly_scorer.scoring_algorithm: "2026-12-22: ADP does not currently support Observer anomaly detection."
   anomaly_detection.anomaly_scorer.window: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
   anomaly_detection.baseline_analysis.duration: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
   anomaly_detection.baseline_analysis.enabled: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
@@ -4925,6 +5105,10 @@ excluded:
   anomaly_detection.detectors.tukey_biweight.enabled: "2026-06-10 Standalone Agent anomaly-detection subsystem (comp/anomalydetection); ADP has no anomaly-detection role."
   anomaly_detection.detectors.tukey_biweight.min_points: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
   anomaly_detection.detectors.tukey_biweight.window_size: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
+  anomaly_detection.ingest.allowed_services: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.ingest.blocked_services: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.ingest.default_service_policy: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.ingest.untagged_policy: "2026-12-22: ADP does not currently support Observer anomaly detection."
   anomaly_detection.logs.containers.enabled: "2026-06-10 Standalone Agent anomaly-detection subsystem (comp/anomalydetection); ADP has no anomaly-detection role."
   anomaly_detection.logs.containers.max_rate_high_priority: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
   anomaly_detection.logs.containers.max_rate_low_priority: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
@@ -4948,6 +5132,13 @@ excluded:
   anomaly_detection.logs.time_buckets.retention: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
   anomaly_detection.metric_pipeline.anomaly_cutoff: "2026-11-13: ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
   anomaly_detection.metric_pipeline.enabled: "2026-11-13: ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
+  anomaly_detection.metric_pipeline.linear.enabled: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.metric_pipeline.linear.holt_residual.residual_window: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.metric_pipeline.linear.holt_residual.warmup_points: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.metric_pipeline.linear.min_relative_change: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.metric_pipeline.linear.scanmw.max_points: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.metric_pipeline.linear.scanmw.min_points: "2026-12-22: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.metric_pipeline.linear.scanmw.min_segment: "2026-12-22: ADP does not currently support Observer anomaly detection."
   anomaly_detection.metric_pipeline.stable.bocpd.max_run_length: "2026-12-02: ADP does not currently support Observer anomaly detection."
   anomaly_detection.metric_pipeline.stable.bocpd.warmup_points: "2026-12-02: ADP does not currently support Observer anomaly detection."
   anomaly_detection.metric_pipeline.stable.min_relative_change: "2026-12-02: ADP does not currently support Observer anomaly detection."
@@ -4985,7 +5176,6 @@ excluded:
   apm_config.debugger_diagnostics_api_key: "ignored in initial audit 2026-04-23"
   apm_config.debugger_diagnostics_dd_url: "ignored in initial audit 2026-04-23"
   apm_config.debugger_logs_enabled_override: "2026-06-10 APM trace/profiling pipeline feature (comp/trace); ADP does not run the trace agent."
-  apm_config.enabled: "ignored in initial audit 2026-04-23"
   apm_config.install_id: "ignored in initial audit 2026-04-23"
   apm_config.install_time: "ignored in initial audit 2026-04-23"
   apm_config.install_type: "ignored in initial audit 2026-04-23"
@@ -5145,6 +5335,8 @@ excluded:
   cluster_agent.isolation_segments_tags: "ignored in initial audit 2026-04-23"
   cluster_agent.kai_scheduler.enabled: "2026-11-05: ADP is not currently responsible for collecting KAI Scheduler metadata."
   cluster_agent.kai_scheduler.events.enabled: "2026-12-02: ADP does not currently support Cluster Agent job scheduler event checks."
+  cluster_agent.kai_scheduler.goodput.enabled: "2026-12-22: ADP does not currently support Cluster Agent job scheduler goodput collection."
+  cluster_agent.kai_scheduler.goodput.scheduler_name: "2026-12-22: ADP does not currently support Cluster Agent job scheduler goodput collection."
   cluster_agent.kube_metadata_collection.enabled: "ignored in initial audit 2026-04-23"
   cluster_agent.kube_metadata_collection.resource_annotations_exclude: "ignored in initial audit 2026-04-23"
   cluster_agent.kube_metadata_collection.resources: "ignored in initial audit 2026-04-23"
@@ -5152,6 +5344,7 @@ excluded:
   cluster_agent.kubernetes_resources_collection.pod_annotations_exclude: "ignored in initial audit 2026-04-23"
   cluster_agent.kueue.enabled: "2026-09-08 ADP is not currently responsible for collecting Kubernetes Kueue metadata."
   cluster_agent.kueue.events.enabled: "2026-12-02: ADP does not currently support Cluster Agent job scheduler event checks."
+  cluster_agent.kueue.goodput.enabled: "2026-12-22: ADP does not currently support Cluster Agent job scheduler goodput collection."
   cluster_agent.kueue.pod_template_tags: "2026-11-05: ADP is not currently responsible for collecting Kubernetes Kueue metadata."
   cluster_agent.language_detection.cleanup.language_ttl: "ignored in initial audit 2026-04-23"
   cluster_agent.language_detection.cleanup.period: "ignored in initial audit 2026-04-23"
@@ -5241,31 +5434,6 @@ excluded:
   compliance_config.xccdf.enabled: "ignored in initial audit 2026-04-23"
   conf_path: "ignored in initial audit 2026-04-23"
   confd_path: "ignored in initial audit 2026-04-23"
-  config_files_discovery.enabled: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.additional_endpoints: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.batch_max_concurrent_send: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.batch_max_content_size: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.batch_max_size: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.batch_wait: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.compression_kind: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.compression_level: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.connection_reset_interval: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.dd_url: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.dev_mode_no_ssl: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.input_chan_size: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.logs_dd_url: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.logs_no_ssl: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.sender_backoff_base: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.sender_backoff_factor: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.sender_backoff_max: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.sender_recovery_interval: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.sender_recovery_reset: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.use_compression: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.use_v2_api: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.forwarder.zstd_compression_level: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.heartbeat_interval: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.heartbeat_jitter: "2026-09-08 ADP does not currently discover or report application configuration files."
-  config_files_discovery.startup_jitter: "2026-09-08 ADP does not currently discover or report application configuration files."
   config_providers: "ignored in initial audit 2026-04-23"
   container_env_as_tags: "ignored in initial audit 2026-04-23"
   container_exclude: "ignored in initial audit 2026-04-23"
@@ -5455,11 +5623,13 @@ excluded:
   database_monitoring.samples.zstd_compression_level: "ignored in initial audit 2026-04-23"
   default_integration_http_timeout: "ignored in initial audit 2026-04-23"
   delegated_auth.aws.region: "ignored in initial audit 2026-04-23"
+  delegated_auth.oidc.token_file: "2026-12-22: ADP does not currently support delegated authentication."
   delegated_auth.org_uuid: "ignored in initial audit 2026-04-23"
   delegated_auth.provider: "ignored in initial audit 2026-04-23"
   delegated_auth.refresh_interval_mins: "ignored in initial audit 2026-04-23"
   delegated_auth.startup_timeout_secs: "2026-11-05: ADP does not currently support delegated authentication."
   disable_cluster_name_tag_key: "ignored in initial audit 2026-04-23"
+  disable_jmx_serial_filter: "2026-12-22: ADP does not currently support JMXFetch."
   disable_py3_validation: "ignored in initial audit 2026-04-23"
   disable_unsafe_yaml: "ignored in initial audit 2026-04-23"
   disk_check.use_core_loader: "ignored in initial audit 2026-04-23"
@@ -5633,6 +5803,10 @@ excluded:
   gpu.unschedulable_nodes.refresh_interval: "2026-11-05: ADP does not currently collect GPU telemetry."
   gpu.use_sp_process_metrics: "ignored in initial audit 2026-04-23"
   gpu.workload_tag_cache_size: "ignored in initial audit 2026-04-23"
+  gpu_topology.assumed_tolerations: "2026-12-22: ADP does not currently support GPU topology collection."
+  gpu_topology.enabled: "2026-12-22: ADP does not currently support GPU topology collection."
+  gpu_topology.kai.node_pool_label: "2026-12-22: ADP does not currently support GPU topology collection."
+  gpu_topology.max_domains_per_level: "2026-12-22: ADP does not currently support GPU topology collection."
   ha_agent.enabled: "ignored in initial audit 2026-04-23"
   ha_agent.group: "ignored in initial audit 2026-04-23"
   health_platform.enabled: "ignored in initial audit 2026-04-23"
@@ -5642,6 +5816,7 @@ excluded:
   health_platform.invalidsysprobeconfig_check.enabled: "2026-09-08 ADP does not currently run the Health Platform invalid system-probe configuration check."
   health_platform.persist_on_kubernetes: "ignored in initial audit 2026-04-23"
   health_platform.persist_remotely_on_kubernetes: "2026-11-05: ADP does not currently support the Health Platform."
+  health_platform.remote_poll_interval: "2026-12-22: ADP does not currently support the Health Platform."
   health_port: "ignored in initial audit 2026-04-23"
   host_aliases: "ignored in initial audit 2026-04-23"
   hostname_drift_initial_delay: "ignored in initial audit 2026-04-23"
@@ -5831,6 +6006,7 @@ excluded:
   logs_config.add_logsource_tag: "2026-11-13: ADP does not currently support container log collection."
   logs_config.aggregation_timeout: "2026-11-13: ADP does not currently support multi-line log aggregation."
   logs_config.atomic_registry_write: "2026-11-13: ADP does not currently support the logs auditor and registry."
+  logs_config.auditor_flush_interval: "2026-12-22: ADP does not currently support the logs auditor registry."
   logs_config.auditor_ttl: "2026-11-13: ADP does not currently support the logs auditor and registry."
   logs_config.auto_multi_line.enable_datetime_detection: "2026-11-13: ADP does not currently support multi-line log aggregation."
   logs_config.auto_multi_line.enable_json_aggregation: "2026-11-13: ADP does not currently support multi-line log aggregation."
@@ -5867,6 +6043,8 @@ excluded:
   logs_config.experimental_adaptive_sampling.max_patterns: "2026-11-13: ADP does not currently support log adaptive sampling."
   logs_config.experimental_adaptive_sampling.protect_important_logs: "2026-06-10 Experimental log adaptive sampling; Go Agent log decoder feature, ADP has no log decoder."
   logs_config.experimental_adaptive_sampling.rate_limit: "2026-11-13: ADP does not currently support log adaptive sampling."
+  logs_config.experimental_adaptive_sampling.smart_severity_profiles.allow_services: "2026-12-22: ADP does not currently support log adaptive sampling."
+  logs_config.experimental_adaptive_sampling.smart_severity_profiles.block_services: "2026-12-22: ADP does not currently support log adaptive sampling."
   logs_config.experimental_adaptive_sampling.smart_severity_profiles.cooldown: "2026-09-08 ADP does not currently support logs processing"
   logs_config.experimental_adaptive_sampling.smart_severity_profiles.enabled: "2026-09-08 ADP does not currently support logs processing"
   logs_config.experimental_adaptive_sampling.smart_severity_profiles.high.burst_size: "2026-09-08 ADP does not currently support logs processing"
@@ -5875,6 +6053,7 @@ excluded:
   logs_config.experimental_adaptive_sampling.smart_severity_profiles.medium.burst_size: "2026-09-08 ADP does not currently support logs processing"
   logs_config.experimental_adaptive_sampling.smart_severity_profiles.medium.pass_through: "2026-09-08 ADP does not currently support logs processing"
   logs_config.experimental_adaptive_sampling.smart_severity_profiles.medium.rate_limit: "2026-09-08 ADP does not currently support logs processing"
+  logs_config.experimental_adaptive_sampling.smart_severity_profiles.opt_in_only: "2026-12-22: ADP does not currently support log adaptive sampling."
   logs_config.experimental_adaptive_sampling.tag_pattern_hash: "2026-06-10 Experimental log adaptive sampling; Go Agent log decoder feature, ADP has no log decoder."
   logs_config.experimental_adaptive_sampling.tokenizer_max_input_bytes: "2026-11-13: ADP does not currently support log adaptive sampling."
   logs_config.experimental_auto_multi_line_detection: "2026-06-10 Experimental log multi-line detection; Go Agent log decoder feature, ADP has no log decoder."
@@ -5919,7 +6098,6 @@ excluded:
   metric_lookback.enabled_checks: "2026-09-08 ADP does not currently support checks."
   metric_tag_filterlist_adp_only: "2026-11-05: Gate controlling whether the core Agent applies `metric_tag_filterlist` only when ADP is enabled; ADP always applies the filter."
   metrics_port: "ignored in initial audit 2026-04-23"
-  multi_region_failover.failover_apm: "ignored in initial audit 2026-04-23"
   multi_region_failover.remote_configuration.clients.cache_bypass_limit: "ignored in initial audit 2026-04-23"
   multi_region_failover.remote_configuration.clients.ttl_seconds: "ignored in initial audit 2026-04-23"
   multi_region_failover.remote_configuration.config_root: "ignored in initial audit 2026-04-23"
@@ -5985,9 +6163,7 @@ excluded:
   network_devices.default_scan.flush_every_n_oids: "2026-09-08 ADP does not currently scan SNMP devices."
   network_devices.default_scan.flush_interval: "2026-09-08 ADP does not currently scan SNMP devices."
   network_devices.discovery.default_interval_sec: "2026-11-13: ADP does not currently support Network Devices Autodiscovery."
-  network_devices.discovery.default_namespace: "2026-11-13: ADP does not currently support Network Devices Autodiscovery."
   network_devices.discovery.enabled: "2026-11-13: ADP does not currently support Network Devices Autodiscovery."
-  network_devices.discovery.max_range_addresses: "2026-11-13: ADP does not currently support Network Devices Autodiscovery."
   network_devices.discovery.workers: "2026-11-13: ADP does not currently support Network Devices Autodiscovery."
   network_devices.metadata.additional_endpoints: "ignored in initial audit 2026-04-23"
   network_devices.metadata.batch_max_concurrent_send: "ignored in initial audit 2026-04-23"
@@ -6165,6 +6341,7 @@ excluded:
   ol_proxy_config.enabled: "ignored in initial audit 2026-04-23"
   orchestrator_explorer.collector_discovery.enabled: "ignored in initial audit 2026-04-23"
   orchestrator_explorer.container_scrubbing.enabled: "ignored in initial audit 2026-04-23"
+  orchestrator_explorer.custom_resources.bypass_hard_limit: "2026-12-22: ADP does not currently support the orchestrator explorer."
   orchestrator_explorer.custom_resources.max_count: "ignored in initial audit 2026-04-23"
   orchestrator_explorer.custom_resources.ootb.enabled: "ignored in initial audit 2026-04-23"
   orchestrator_explorer.custom_resources.ootb.gateway_api: "ignored in initial audit 2026-04-23"
@@ -6175,9 +6352,12 @@ excluded:
   orchestrator_explorer.enabled: "ignored in initial audit 2026-04-23"
   orchestrator_explorer.extra_tags: "ignored in initial audit 2026-04-23"
   orchestrator_explorer.helm_releases.configmaps.enabled: "2026-11-05: ADP does not currently run the Orchestrator Explorer collectors."
+  orchestrator_explorer.helm_releases.configmaps.max_message_bytes: "2026-12-22: ADP does not currently support the orchestrator explorer."
   orchestrator_explorer.kubelet_config_check.enabled: "ignored in initial audit 2026-04-23"
   orchestrator_explorer.manifest_collection.buffer_flush_interval: "ignored in initial audit 2026-04-23"
   orchestrator_explorer.manifest_collection.buffer_manifest: "ignored in initial audit 2026-04-23"
+  orchestrator_explorer.manifest_collection.dedicated_pipeline.enabled: "2026-12-22: ADP does not currently support the orchestrator explorer."
+  orchestrator_explorer.manifest_collection.dedicated_pipeline.manifests_only: "2026-12-22: ADP does not currently support the orchestrator explorer."
   orchestrator_explorer.manifest_collection.enabled: "ignored in initial audit 2026-04-23"
   orchestrator_explorer.max_message_bytes: "ignored in initial audit 2026-04-23"
   orchestrator_explorer.max_per_message: "ignored in initial audit 2026-04-23"
@@ -6225,6 +6405,8 @@ excluded:
   private_action_runner.kubernetes_allowed_custom_resources: "2026-11-05: ADP does not currently run or configure the Private Action Runner."
   private_action_runner.kubernetes_remediations_enabled: "2026-12-02: ADP does not currently support the Private Action Runner."
   private_action_runner.log_file: "ignored in second bulk edit 2026-05-06"
+  private_action_runner.managed_scripts.max_cache_size_mib: "2026-12-22: ADP does not currently support the private action runner."
+  private_action_runner.max_task_timeout_seconds: "2026-12-22: ADP does not currently support the private action runner."
   private_action_runner.opms_extra_headers: "2026-06-10 Private Action Runner is a standalone Go Agent component; no ADP integration."
   private_action_runner.par_dd_url: "2026-11-05: ADP does not currently run or configure the Private Action Runner."
   private_action_runner.private_key: "ignored in second bulk edit 2026-05-06"
@@ -6317,6 +6499,8 @@ excluded:
   remote_configuration.org_status_refresh_interval: "ignored in initial audit 2026-04-23"
   remote_configuration.rc_dd_url: "ignored in initial audit 2026-04-23"
   remote_configuration.refresh_interval: "ignored in initial audit 2026-04-23"
+  remote_configuration.x509.debug_ping_enabled: "2026-12-22: ADP does not currently support the x509 Remote Configuration client."
+  remote_configuration.x509.enabled: "2026-12-22: ADP does not currently support the x509 Remote Configuration client."
   remote_flags.enabled: "2026-06-10 RC feature-flag delivery component; ADP has no remote feature-flag infrastructure."
   remote_policies: "ignored in initial audit 2026-04-23"
   remote_tagger.max_concurrent_sync: "ignored in initial audit 2026-04-23"
@@ -6542,6 +6726,7 @@ excluded:
   snmp_listener.timeout: "ignored in initial audit 2026-04-23"
   snmp_listener.use_device_id_as_hostname: "ignored in initial audit 2026-04-23"
   snmp_listener.workers: "ignored in initial audit 2026-04-23"
+  software_inventory.additional_paths: "2026-12-22: ADP does not currently support software inventory collection."
   software_inventory.enabled: "ignored in initial audit 2026-04-23"
   software_inventory.forwarder.additional_endpoints: "ignored in initial audit 2026-04-23"
   software_inventory.forwarder.batch_max_concurrent_send: "ignored in initial audit 2026-04-23"
@@ -6594,10 +6779,11 @@ excluded:
   system_tray.log_file: "ignored in initial audit 2026-04-23"
   tag_value_split_separator: "ignored in initial audit 2026-04-23"
   telemetry.checks: "ignored in initial audit 2026-04-23"
+  telemetry.checks_instance_id: "2026-12-22: ADP does not currently support check execution telemetry."
   telemetry.enabled: "ignored in second bulk edit 2026-05-06"
-  telemetry.offlinereporter.enabled: "2026-06-10 Agent lifecycle heartbeat/gap reporter (comp/offlinereporter); no ADP equivalent."
-  telemetry.offlinereporter.heartbeat_interval: "2026-06-10 Heartbeat write interval for offline reporter; same excluded subsystem."
   telemetry.python_memory: "ignored in initial audit 2026-04-23"
+  temporary_disable_ipc_mtls_process_agent: "2026-12-22: ADP does not currently support the process-agent API server."
+  temporary_disable_ipc_mtls_security_agent: "2026-12-22: ADP does not currently support the security-agent API server."
   trace_agent_host_socket_path: "ignored in initial audit 2026-04-23"
   tracemalloc_blacklist: "ignored in initial audit 2026-04-23"
   tracemalloc_debug: "ignored in initial audit 2026-04-23"
@@ -6607,6 +6793,7 @@ excluded:
   use_diskv2_check: "ignored in initial audit 2026-04-23"
   use_improved_cgroup_parser: "ignored in initial audit 2026-04-23"
   use_networkv2_check: "ignored in initial audit 2026-04-23"
+  vdi.enabled: "2026-12-22: ADP does not currently support the system-probe VDI module."
   win_skip_com_init: "ignored in initial audit 2026-04-23"
   windows_counter_init_failure_limit: "ignored in initial audit 2026-04-23"
   windows_counter_refresh_interval: "ignored in initial audit 2026-04-23"

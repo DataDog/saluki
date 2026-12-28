@@ -1,0 +1,17 @@
+upgrade:
+  - |
+    When ``data_plane.stop_timeout`` is not set, the topology-wide shutdown
+    timeout of Agent Data Plane is now ``aggregator_stop_timeout +
+    forwarder_stop_timeout``, but never less than 10 seconds. Before, it was
+    the sum alone, 4 seconds by default. The timeout starts when shutdown
+    starts, and halts each component that is still running when it elapses.
+    Components still stop as soon as they finish. An explicit
+    ``data_plane.stop_timeout`` is used as written. The forwarder stop grace
+    starts only when the input of the forwarder closes, so a slow final flush
+    of the aggregator can make the timeout halt the forwarder before it
+    persists its retry queue.
+  - |
+    Agent Data Plane now logs a warning at startup when
+    ``data_plane.stop_timeout`` is ``0``. With a zero timeout, Agent Data Plane
+    halts its components as soon as shutdown starts, and loses telemetry that
+    it didn't flush yet.

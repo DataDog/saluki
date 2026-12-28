@@ -10,3 +10,7 @@
 
 # `webpki` has a custom license that is "ISC-style".
 "webpki-0.22.4" = { license = "ISC" }
+
+# `lib/prost` is a patched copy of prost. It's a local package, which the tool skips unless told otherwise, but we
+# still ship its code.
+prost = { include = true }

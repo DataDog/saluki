@@ -167,6 +167,7 @@ impl Driver {
                 payload_kind: self.config.corpus.payload.name(),
                 target_kind: self.config.target_kind(),
                 send_delay_us: self.config.send_delay_us,
+                reconnect_after_payloads: self.config.reconnect_after_payloads.map(std::num::NonZeroUsize::get),
                 volume: max_payloads,
                 payloads_sent,
                 wire_bytes: payload_bytes_sent,

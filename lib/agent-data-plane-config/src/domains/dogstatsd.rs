@@ -193,9 +193,6 @@ pub struct OriginDetection {
     /// Whether the unified origin-detection scheme is used.
     pub unified: bool,
 
-    /// Whether a client may opt out of origin detection per metric.
-    pub optout_enabled: bool,
-
     /// Whether a client-supplied entity ID takes precedence over the detected origin.
     pub entity_id_precedence: bool,
 
@@ -237,6 +234,24 @@ pub struct Telemetry {
     /// Whether the source's processed-metric telemetry and the aggregator's active context counts are broken down by
     /// detected origin. Has no effect unless origin detection is enabled.
     pub origin_breakdown: bool,
+
+    /// Report of how long DogStatsD was offline across a restart.
+    pub offline_reporter: OfflineReporter,
+}
+
+/// Report of how long DogStatsD was offline across a restart.
+///
+/// While DogStatsD accepts traffic, ADP writes a heartbeat file under `run_path`. After a restart, ADP sends the time
+/// since the last heartbeat once its DogStatsD listeners accept traffic.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct OfflineReporter {
+    /// Whether the offline reporter runs (`telemetry.offlinereporter.enabled`).
+    pub enabled: bool,
+
+    /// Time between two heartbeat writes (`telemetry.offlinereporter.heartbeat_interval`).
+    ///
+    /// A value that can't be read is zero. A zero interval turns the reporter off.
+    pub heartbeat_interval: Duration,
 }
 
 /// Context cache sizing and sample-rate floor.

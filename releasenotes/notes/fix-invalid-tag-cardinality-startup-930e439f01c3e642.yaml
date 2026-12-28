@@ -1,0 +1,6 @@
+fixes:
+  - |
+    Agent Data Plane no longer fails to start when ``dogstatsd_tag_cardinality`` or
+    ``otlp_config.metrics.tag_cardinality`` has a value that isn't a known cardinality, such as ``"true"``. As in the
+    Datadog Agent, Agent Data Plane now logs a warning and uses ``low``. Previously, it stopped before logging started,
+    and wrote the error only to standard error.

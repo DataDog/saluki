@@ -1,0 +1,8 @@
+hostname: "correctness-testing"
+api_key: dummy-api-key-correctness-testing
+health_port: 5555
+
+# Turn off UDP and listen on a UDS socket instead. This file sets no origin detection setting, so no metric has an
+# origin.
+dogstatsd_port: 0
+dogstatsd_socket: "{{ self.endpoints.dogstatsd_uds.path }}"

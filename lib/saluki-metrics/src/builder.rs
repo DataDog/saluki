@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use metrics::{counter, gauge, histogram, Counter, Gauge, Histogram, Label, Level, SharedString};
+use metrics::{counter, gauge, histogram, Counter, Gauge, Histogram, Key, Label, Level, SharedString};
 
 mod private {
     use metrics::SharedString;
@@ -241,6 +241,25 @@ impl MetricsBuilder {
         tags.extend(additional_tags.into_iter().map(MetricTag::into_label));
 
         counter!(level: Level::INFO, metric_name, tags)
+    }
+
+    /// Registers a counter at info verbosity with additional tags, and returns it with its key.
+    ///
+    /// The key matches the registered counter, so it can address the counter later, for example to delete it.
+    ///
+    /// See [`register_counter_with_tags`](MetricsBuilder::register_counter_with_tags) for the tags.
+    pub fn register_counter_and_key_with_tags<I, T>(
+        &self, metric_name: &'static str, additional_tags: I,
+    ) -> (Counter, Key)
+    where
+        I: IntoIterator<Item = T>,
+        T: MetricTag,
+    {
+        let mut tags = (*self.default_tags).clone();
+        tags.extend(additional_tags.into_iter().map(MetricTag::into_label));
+
+        let counter = counter!(level: Level::INFO, metric_name, tags.clone());
+        (counter, Key::from_parts(metric_name, tags))
     }
 
     /// Registers a gauge at info verbosity.

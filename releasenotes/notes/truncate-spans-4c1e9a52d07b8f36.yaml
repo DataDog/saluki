@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    Truncate span resources, attribute keys and values, and the env, component, and version of
+    spans to the Datadog Agent's limits, including the ``big_resource`` APM feature.

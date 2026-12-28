@@ -14,12 +14,16 @@ use serde_json::{json, Value};
 
 use self::dogstatsd::{Capture, Replay, Stats};
 use super::datadog_agent::{
-    self, ListenAt, Listener, With, DATADOG_YAML, DATADOG_YAML_PATH, DOGSTATSD_FORWARD, EVERY_OS, IMAGE, INTAKE,
-    NOT_WINDOWS, SHARED_ENV_INTAKE,
+    self, ListenAt, Listener, With, ADP_SOCKETS_FILE, DATADOG_YAML, DATADOG_YAML_HOST_PATH, DATADOG_YAML_PATH,
+    DOGSTATSD_FORWARD, EVERY_OS, IMAGE, INTAKE, NOT_WINDOWS, SHARED_ENV_INTAKE,
 };
+use super::datadog_agent::{program_command, AGENT_COMMAND};
+use super::workload::{AdpWorkloadExternalData, AdpWorkloadTags};
 use crate::core::handle::{Handle, HandleError};
 use crate::core::participant::{Enclosure, Os, ParticipantType, SpecContext};
-use crate::core::spec::{CommandSpec, Evidence, FileSource, FileSpec, ParticipantSpec, Program, Protocol, Wiring};
+use crate::core::spec::{
+    CollectFile, CommandSpec, Evidence, FileSource, FileSpec, Keep, ParticipantSpec, Program, Protocol, Wiring,
+};
 use crate::core::step::{Operation, Uses};
 use crate::core::template::Template;
 
@@ -126,9 +130,8 @@ const LISTENERS: &[Listener] = &[
 /// ADP's line once its DogStatsD UDP listener is bound, whatever interface it binds.
 const DOGSTATSD_UDP_STARTED: &str = r#":{{ self.endpoints.dogstatsd_udp.port }}" | DogStatsD listener started."#;
 
-/// The command lines of ADP and the Agent, the same in a container and in a pod.
+/// The command line of ADP, the same in a container and in a pod.
 const ADP_COMMAND: &str = "/opt/datadog-agent/embedded/bin/agent-data-plane";
-const AGENT_COMMAND: &str = "/opt/datadog-agent/bin/agent/agent";
 
 /// ADP as `make build-adp-host` builds it. A run replaces it with `--set`.
 const ADP_PROGRAM: &str = "target/release/agent-data-plane";
@@ -143,7 +146,15 @@ const EMPTY_DATADOG_YAML: FileSource = FileSource::Bytes {
 };
 
 /// What every realization of `agent-adp` offers.
-const OPERATIONS: [&dyn Operation; 5] = [&ConfigDump, &ConfigSet, &Capture, &Replay, &Stats];
+const OPERATIONS: [&dyn Operation; 7] = [
+    &ConfigDump,
+    &ConfigSet,
+    &Capture,
+    &Replay,
+    &Stats,
+    &AdpWorkloadTags,
+    &AdpWorkloadExternalData,
+];
 
 /// The most of a command's output an error quotes: the last bytes of its standard output and error.
 const MAX_QUOTED_OUTPUT_BYTES: usize = 1024;
@@ -170,6 +181,12 @@ impl ParticipantType for AgentAdp {
             Enclosure::WindowsContainer => return windows::spec(cx),
             Enclosure::LinuxContainer | Enclosure::KubernetesPod => {}
         }
+        let log_dir = cx
+            .realization
+            .enclosure
+            .facts()
+            .log_dir(cx.name)
+            .ok_or_else(|| format!("{} has no log directory for {}", cx.realization.enclosure, cx.name))?;
         let processes = vec![
             datadog_agent::supervised_process("adp", "data-plane", "adp.log")?,
             datadog_agent::supervised_process("agent", "agent", "agent.log")?,
@@ -182,6 +199,11 @@ impl ParticipantType for AgentAdp {
             image: Some(IMAGE.to_string()),
             // No command: the image's own entrypoint starts s6.
             files: datadog_agent::s6_overlay(&["data-plane", "agent"]),
+            collect: Some(vec![CollectFile {
+                path: format!("{log_dir}/{ADP_SOCKETS_FILE}"),
+                name: ADP_SOCKETS_FILE.to_string(),
+                keep: Keep::OnFailure,
+            }]),
             ready: BTreeMap::from([("dogstatsd_udp".to_string(), ready)]),
             processes: Some(processes),
             aliases: BTreeMap::from([(DATADOG_YAML, DATADOG_YAML_PATH)]),
@@ -195,6 +217,9 @@ impl ParticipantType for AgentAdp {
         };
         let with: With = cx.with()?;
         spec.files.extend(own_ip::files(cx, with.own_ip.as_ref())?);
+        if !with.trace_agent {
+            spec.files.insert(TRACE_SERVICE_DOWN.to_string(), trace_service_down());
+        }
         add_endpoints(cx, &mut spec)?;
         datadog_agent::set_defaults(cx, true, &mut spec)?;
         let enabled = |key| cx.case.env.get(key).is_some_and(|value| value.text() == "true");
@@ -214,6 +239,21 @@ impl ParticipantType for AgentAdp {
             }
         }
         Ok(spec)
+    }
+}
+
+/// The marker that keeps s6 from starting the image's trace service. The service pre-binds the APM port when APM is
+/// enabled.
+const TRACE_SERVICE_DOWN: &str = "/etc/services.d/trace/down";
+
+fn trace_service_down() -> FileSpec {
+    FileSpec {
+        source: FileSource::Bytes {
+            label: "s6 trace down",
+            bytes: b"",
+        },
+        mode: None,
+        supervises: false,
     }
 }
 
@@ -286,13 +326,14 @@ fn host_processes(cx: &SpecContext<'_>) -> Result<ParticipantSpec, String> {
             Template::parse("{{ self.dir }}/auth_token")?,
         )]),
         files: BTreeMap::from([(
-            "./datadog.yaml".to_string(),
+            DATADOG_YAML_HOST_PATH.to_string(),
             FileSpec {
                 source: EMPTY_DATADOG_YAML,
                 mode: None,
                 supervises: false,
             },
         )]),
+        aliases: BTreeMap::from([(DATADOG_YAML, DATADOG_YAML_HOST_PATH)]),
         ready: BTreeMap::from([("dogstatsd_udp".to_string(), ready)]),
         consumes: BTreeMap::from([("intake", SHARED_ENV_INTAKE)]),
         commands: BTreeMap::from([
@@ -319,15 +360,6 @@ fn host_processes(cx: &SpecContext<'_>) -> Result<ParticipantSpec, String> {
     add_endpoints(cx, &mut spec)?;
     datadog_agent::set_defaults(cx, true, &mut spec)?;
     Ok(spec)
-}
-
-/// A command that runs the program at `path` in the participant, with no arguments of its own.
-fn program_command(path: &str) -> Result<CommandSpec, String> {
-    Ok(CommandSpec {
-        program: None,
-        argv: vec![Template::parse(path)?],
-        env: BTreeMap::new(),
-    })
 }
 
 /// Rejects each `ADP_DD_` key the case's `env` sets, where `place` ("On macOS") has no image that gives the key to ADP
@@ -430,5 +462,116 @@ impl Operation for ConfigSet {
             )));
         }
         Ok(json!({}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use crate::core::case::CASE_FILE;
+
+    /// Plans a case of one participant of `participant_type` with `extra` as more of its fields, and returns the
+    /// destinations of the files it places on each OS in `subject_os`.
+    fn files_by_os(
+        subject_os: &str, participant_type: &str, extra: &str,
+    ) -> Result<BTreeMap<Os, Vec<String>>, Vec<String>> {
+        let config = format!(
+            "timeout: 1m\nsubject_os: {subject_os}\nparticipants:\n  adp:\n    type: {participant_type}\n    \
+             subject: true\n{extra}procedure: []\n"
+        );
+        let suite = tempfile::tempdir().unwrap();
+        let dir = suite.path().join("case");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(CASE_FILE), config).unwrap();
+        let plans = crate::load_and_plan(&dir, &BTreeMap::new())
+            .map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>())?;
+        Ok(plans
+            .into_iter()
+            .map(|(os, plan)| {
+                let files = plan.participants["adp"].files.iter().map(|f| f.destination.clone());
+                (os, files.collect())
+            })
+            .collect())
+    }
+
+    #[test]
+    fn the_trace_service_stays_up_unless_the_case_takes_it_down() {
+        let cases = [
+            ("default", "", false),
+            ("trace_agent true", "    with: {trace_agent: true}\n", false),
+            ("trace_agent false", "    with: {trace_agent: false}\n", true),
+        ];
+        for (name, extra, down) in cases {
+            let files = &files_by_os("[linux]", "agent-adp", extra).unwrap()[&Os::Linux];
+            let trace_files: Vec<_> = files
+                .iter()
+                .filter(|f| f.starts_with("/etc/services.d/trace/"))
+                .collect();
+            let expected: &[&str] = if down { &[TRACE_SERVICE_DOWN] } else { &[] };
+            assert_eq!(trace_files, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn trace_agent_false_changes_only_the_linux_plan_of_a_mixed_os_case() {
+        let files = files_by_os(
+            "[linux, macos, windows]",
+            "agent-adp",
+            "    with: {trace_agent: false}\n",
+        )
+        .unwrap();
+        for (os, placed) in files {
+            assert_eq!(
+                placed.iter().any(|f| f == TRACE_SERVICE_DOWN),
+                os == Os::Linux,
+                "{os:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_baseline_agent_rejects_trace_agent_false() {
+        let errors = files_by_os("[linux]", "agent", "    with: {trace_agent: false}\n").unwrap_err();
+        assert!(
+            errors.iter().any(|e| e.contains("with.trace_agent is agent-adp's")),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn a_linux_agent_adp_collects_its_socket_record_on_failure() {
+        for enclosure in [Enclosure::LinuxContainer, Enclosure::KubernetesPod] {
+            let config = format!(
+                r#"
+timeout: 1m
+subject_os: [linux]
+participants:
+  dut:
+    type: agent-adp
+    subject: true
+    realization: {{enclosure: {enclosure}}}
+    env: {{DD_API_KEY: "test-key"}}
+procedure: []
+"#
+            );
+            let suite = tempfile::tempdir().unwrap();
+            let dir = suite.path().join("case");
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join(CASE_FILE), config).unwrap();
+            let plans = crate::load_and_plan(&dir, &BTreeMap::new()).unwrap_or_else(|errors| {
+                panic!(
+                    "the case should plan on {enclosure}: {:?}",
+                    errors.iter().map(ToString::to_string).collect::<Vec<_>>()
+                )
+            });
+            let [record] = plans[&Os::Linux].participants["dut"].collect.as_slice() else {
+                panic!("dut should collect exactly one file on {enclosure}");
+            };
+            assert_eq!(record.path, "/airlock/dut/log/adp-sockets.txt");
+            assert_eq!(record.name, "adp-sockets.txt");
+            assert!(matches!(record.keep, Keep::OnFailure));
+        }
     }
 }

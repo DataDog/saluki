@@ -38,4 +38,16 @@ procedure:
   - parallel:
       - {step: intake_settled, on: intake-adp, telemetry: dogstatsd, sender: adp, timeout: 2m}
       - {step: intake_settled, on: intake-agent, telemetry: dogstatsd, sender: agent, timeout: 2m}
-  - {step: compare, telemetry: metrics, comparison: intake-adp, baseline: intake-agent}
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    metrics:
+      # A sample rate of 0 counts each sample once: 1000 samples give a rate of 100 over the 10-second interval.
+      # The Agent rejects the timestamp 0, and sends no timestamped histogram, so the `timestamp.` lines give no series.
+      series:
+        - {name: rate.control, tags: ["env:prod"], metric_type: sketch}
+        - {name: rate.zero_distribution, tags: ["env:prod"], metric_type: sketch}
+        - {name: rate.zero_histogram.count, tags: ["env:prod"], metric_type: rate, value: 100}
+      absent:
+        - {name_prefix: timestamp.}

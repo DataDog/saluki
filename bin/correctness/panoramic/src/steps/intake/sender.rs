@@ -88,12 +88,12 @@
 //!   timeout: 2m
 //! ```
 //!
-//! The other two classes read sketches, which a histogram sends next to its scalar series. `sketch` counts the sketch
+//! The other classes read sketches, which a histogram sends next to its scalar series. `sketch` counts the sketch
 //! points of the selected items, and `zero_count_sketch` counts the sketches that have a count of zero and a bin with an
-//! observation. A scalar point of a selected item, such as the `.count` series of the sketch, is not a sketch and does
-//! not count, so a step selects the sketch by its full name and ignores the series that share its prefix. These classes
-//! look at the count and the bins of each sketch, and not at its summary, whose average is NaN when the Agent sends a
-//! sketch with a count of zero:
+//! observation. `non_finite_sketch` counts the sketches whose minimum, maximum, sum or average is NaN or an infinity. A
+//! scalar point of a selected item, such as the `.count` series of the sketch, is not a sketch and does not count, so a
+//! step selects the sketch by its full name and ignores the series that share its prefix. A non-finite summary does not
+//! make a step without `points` error, because the average is NaN when the Agent sends a sketch with a count of zero:
 //!
 //! ```yaml
 //! - step: intake_from
@@ -116,11 +116,11 @@
 //! rejects the step unless an earlier procedure entry has a step that expects the same items from a sender. That step
 //! can be at any intake. Both steps need the same `telemetry` and the same `select`. The earlier step must not use
 //! `count: 0`. A step in the same `parallel` entry does not count, because those steps run together. So a typo in
-//! `select`, or an absence in the first entry, fails the plan. With `points`, the earlier step needs the same class or a
-//! class that it holds, because an absence of non-finite points follows only a delivery of them. A delivery of NaN
-//! points satisfies an absence of `non_finite` points, and a delivery of zero-count sketches satisfies an absence of
-//! sketches. A delivery of `non_finite` points does not satisfy an absence of `nan` points. An absence without `points`
-//! counts every point, so a delivery of any class shows that the payload went somewhere:
+//! `select`, or an absence in the first entry, fails the plan. With `points`, the earlier step needs the same class or
+//! a class that it holds, because an absence of non-finite points follows only a delivery of them. A delivery of NaN
+//! points satisfies an absence of `non_finite` points, and a delivery of zero-count sketches or of non-finite sketches
+//! satisfies an absence of sketches. A delivery of `non_finite` points does not satisfy an absence of `nan` points. An
+//! absence without `points` counts every point, so a delivery of any class shows that the payload went somewhere:
 //!
 //! ```yaml
 //! - step: intake_from
@@ -137,8 +137,8 @@
 //! - `on`: the intake participant.
 //! - `telemetry`: `metrics`, `spans`, `trace_stats` or `logs`.
 //! - `select`: `{name_prefix: <prefix>}` for `metrics`, and `{service: <name>}` for the others.
-//! - `points`: `finite`, `non_finite`, `nan`, `positive_infinity`, `negative_infinity`, `sketch` or
-//!   `zero_count_sketch`. Which points of the selected metrics count, as described above. Only for `metrics`.
+//! - `points`: `finite`, `non_finite`, `nan`, `positive_infinity`, `negative_infinity`, `sketch`, `zero_count_sketch` or
+//!   `non_finite_sketch`. Which points of the selected metrics count, as described above. Only for `metrics`.
 //! - `sender`: `adp`, `agent` or `trace-agent`. Required, except with `count: 0`, where it is not allowed.
 //! - `path`: the path of the requests that carry the selected items, such as `/api/intake/metrics/v3/series`. It starts
 //!   with `/`. Without it, the path does not matter. Not allowed with `count: 0`.
@@ -1290,7 +1290,7 @@ mod tests {
     use crate::core::observe::{Kept, Observation};
     use crate::core::participant::Os;
     use crate::core::reference::Values;
-    use crate::steps::intake::fixtures::{gauge, metric_json, sketch, sketch_of};
+    use crate::steps::intake::fixtures::{gauge, metric_json, sketch, sketch_of, sketch_with_summary};
 
     const ADP: &str = "agent-data-plane/1.9.0";
     const AGENT: &str = "datadog-agent/7.87.0";
@@ -2179,6 +2179,43 @@ mod tests {
                 ],
             );
         }
+    }
+
+    /// An answer of the Agent with a sketch whose minimum is +Inf, a sketch whose sum and average are +Inf, a finite
+    /// sketch, and a zero-count sketch whose average is NaN.
+    fn non_finite_sketch_answer() -> Result<Vec<u8>, HandleError> {
+        let inf = f64::INFINITY;
+        records(vec![series_request(
+            AGENT,
+            vec![
+                metric_json("fx.a.min", &[], &[sketch_with_summary(inf, 1.0, 1.0, 1.0)]),
+                metric_json("fx.a.sum", &[], &[sketch_with_summary(1.0, 1.0, inf, inf)]),
+                metric_json("fx.a.finite", &[], &[sketch_with_summary(1.0, 1.0, 1.0, 1.0)]),
+                sketch_series("fx.a.zero", 0, &[(1, 2)]),
+            ],
+        )])
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_non_finite_sketch_class_counts_the_sketches_with_a_non_finite_summary() {
+        for (points, count) in [("sketch", 4), ("non_finite_sketch", 3)] {
+            let outcome = watch(&agent_class_step(points, count), vec![non_finite_sketch_answer()]).await;
+            assert_status(&outcome, StepStatus::Passed);
+        }
+
+        let outcome = watch(
+            &agent_class_step("non_finite_sketch", 2),
+            vec![non_finite_sketch_answer()],
+        )
+        .await;
+        assert_status(&outcome, StepStatus::Failed);
+        assert_mentions(
+            &outcome,
+            &[
+                "3 selected item(s) reached 'intake' from agent",
+                "the step expects exactly 2.",
+            ],
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -3132,8 +3169,8 @@ procedure:
     }
 
     #[test]
-    fn an_absence_of_sketches_plans_after_a_delivery_of_sketches_or_of_zero_count_sketches_and_after_no_scalar() {
-        for delivered in ["sketch", "zero_count_sketch"] {
+    fn an_absence_of_sketches_plans_after_a_delivery_of_any_sketch_class_and_after_no_scalar() {
+        for delivered in ["sketch", "zero_count_sketch", "non_finite_sketch"] {
             let procedure = format!(
                 "  - {}\n  - {}\n",
                 class_delivery("here", delivered),
@@ -3146,6 +3183,11 @@ procedure:
         for (delivered, absent, claim) in [
             ("finite", "sketch", "sketch metric data points"),
             ("sketch", "zero_count_sketch", "zero-count sketch metric data points"),
+            (
+                "zero_count_sketch",
+                "non_finite_sketch",
+                "non-finite sketch metric data points",
+            ),
         ] {
             let procedure = format!(
                 "  - {}\n  - {}\n",

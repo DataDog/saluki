@@ -1,0 +1,88 @@
+description: >-
+  ADP receives one OTLP request with four small traces and then a trace that is too large for one request by itself.
+  The trace encoder puts all five traces in one batch, which is too large for one request. ADP must send each small
+  trace, in more than one request, drop the large trace, and count that one drop. `oversized_batch.py` builds the
+  request and checks how the small traces reached the intake.
+timeout: 4m
+subject_os: [linux]
+
+participants:
+  adp:
+    type: agent-adp
+    subject: true
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-traces-oversized-batch"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      # ADP and the Agent read this. The endpoint is the harness's, not the default one. ADP handles OTLP traces itself,
+      # because it proxies none of them to the Agent by default.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    files:
+      /otlp-traces-oversized-batch/oversized_batch.py: oversized_batch.py
+    connect: {intake: intake.api}
+  intake: {type: datadog-intake}
+
+procedure:
+  # ADP listens, and its Agent leaves OTLP to ADP.
+  - parallel:
+      - step: log_contains
+        on: adp
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp.endpoints.otlp_http.port }}",tls_enabled:false | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: adp
+        process: agent
+        pattern: "Not starting the OTLP ingest pipeline because the data plane handles OTLP ingest"
+        timeout: 60s
+  # The script builds the request when it runs, and requires the answer 200.
+  - step: exec
+    on: adp
+    command:
+      - "/opt/datadog-agent/embedded/bin/python3"
+      - "/otlp-traces-oversized-batch/oversized_batch.py"
+      - "--port"
+      - "{{ adp.endpoints.otlp_http.port }}"
+    timeout: 2m
+  # Each small trace has one span, and the large trace has 301. The exact count, held for the settle time, shows that
+  # every small trace arrived and that no span of the large trace did.
+  - step: intake_from
+    on: intake
+    telemetry: spans
+    select: {service: otlp-traces-oversized-batch}
+    sender: adp
+    count: 4
+    settle: 20s
+    timeout: 2m
+  # The large trace is the one drop, and the trace encoder drops it when it splits the batch.
+  - parallel:
+      - step: http_check
+        on: adp
+        endpoint: api
+        path: /metrics
+        status: {equal: 200}
+        body: {contains: "data_plane__component_events_dropped_total{component_id=\"dd_traces_encode\",component_type=\"encoder\",drop_reason=\"encoder_failure\",intentional=\"false\"} 1\n"}
+        timeout: 30s
+      - step: log_contains
+        on: adp
+        process: adp
+        pattern: "Traces did not fit in a request by themselves; dropping them."
+        timeout: 30s
+  # Four small traces fit in one request, so more than one request shows that ADP split the batch.
+  - step: exec
+    on: adp
+    command:
+      - "/opt/datadog-agent/embedded/bin/python3"
+      - "/otlp-traces-oversized-batch/oversized_batch.py"
+      - "--check"
+      - "--intake-url"
+      - "http://intake:{{ intake.endpoints.api.port }}"
+    output_contains: "PASS"
+    timeout: 30s
+  - parallel:
+      - {step: process_stable_for, on: adp, duration: 10s}
+      - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      # An intake that fails to decode a payload logs it, and tells that failure apart from a drop of ADP.
+      - {step: log_not_contains, on: intake, pattern: "Failed to (parse|merge)", regex: true, during: 10s}

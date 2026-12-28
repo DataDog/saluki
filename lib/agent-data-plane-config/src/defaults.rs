@@ -82,6 +82,30 @@ pub const DEFAULT_DOGSTATSD_MINIMUM_SAMPLE_RATE: f64 = 0.000000003845;
 /// Default timeout before a partially filled encoder payload is flushed.
 pub const DEFAULT_ENCODER_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Default number of logs that one logs payload holds (`logs_config.batch_max_size`).
+///
+/// ADP uses this value when the key is 0 or less, as the core Agent does (`DefaultBatchMaxSize`).
+pub const DEFAULT_LOGS_BATCH_MAX_SIZE: usize = 1000;
+
+/// Default size, in bytes, of the logs that one logs payload holds before compression
+/// (`logs_config.batch_max_content_size`).
+///
+/// ADP uses this value when the key is 0 or less, as the core Agent does (`DefaultBatchMaxContentSize`).
+pub const DEFAULT_LOGS_BATCH_MAX_CONTENT_SIZE: usize = 5_000_000;
+
+/// Default interval at which the logs pipeline sends the logs it holds (`logs_config.batch_wait`).
+///
+/// ADP uses this value when the key is outside 0.1 to 10 seconds, as the core Agent does (`DefaultBatchWait`).
+pub const DEFAULT_LOGS_BATCH_WAIT: Duration = Duration::from_secs(5);
+
+/// Default gzip compression level for logs payloads (`logs_config.compression_level`).
+pub const DEFAULT_LOGS_GZIP_COMPRESSION_LEVEL: i32 = 6;
+
+/// Default zstd compression level for logs payloads (`logs_config.zstd_compression_level`).
+///
+/// Unlike [`DEFAULT_ZSTD_COMPRESSOR_LEVEL`], this is the Agent's default for logs.
+pub const DEFAULT_LOGS_ZSTD_COMPRESSION_LEVEL: i32 = 1;
+
 /// Default zstd compression level for payloads ADP sends.
 ///
 /// Higher than the Agent's default of `1` because ADP compresses more efficiently and can afford
@@ -120,3 +144,10 @@ pub const DEFAULT_APM_PROXY_DESTINATION: &str = "http://127.0.0.1:8127";
 
 /// Default for serving the trace intake endpoints natively: off, so the APM relay proxies them to the trace-agent.
 pub const DEFAULT_APM_NATIVE_TRACE_INTAKE: bool = false;
+
+/// Default bytes the string references of a v0.5 or v1.0 trace payload may resolve to, per byte of the payload.
+///
+/// A typical span has a ratio near 4. A batch of database spans that share a 5 KB query as resource and tag has a
+/// ratio near 200. With this default and the 25 MiB maximum request size, a hostile payload resolves to at most about
+/// 13 GB of strings.
+pub const DEFAULT_APM_RESOLVED_BYTES_PER_PAYLOAD_BYTE: usize = 512;

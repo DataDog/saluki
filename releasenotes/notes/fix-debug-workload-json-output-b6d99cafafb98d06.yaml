@@ -1,0 +1,10 @@
+fixes:
+  - |
+    ``agent-data-plane debug workload tags --json`` and ``agent-data-plane debug workload external-data --json`` now
+    write only JSON to standard output, and ``agent-data-plane debug runtime show-processes`` with ``--json`` or
+    ``--format dot`` writes only its JSON or Graphviz output. Before, console log lines could appear in the output and
+    make it invalid.
+  - |
+    ``agent-data-plane config --json``, ``agent-data-plane debug explain-metric-plan --json``, and the ``debug
+    workload`` and ``debug runtime show-processes`` commands above now write their errors to standard error. Before,
+    these commands could fail with no message.

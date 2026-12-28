@@ -1,6 +1,6 @@
 description: >-
   ADP's OTLP receiver and the Agent's each receive the same fixed OTLP traces over gRPC, with top-level marking left at
-  its defaults on both sides. The intakes must hold the same spans and APM stats, apart from the marks that differ.
+  its defaults on both sides. The intakes must hold the same spans, top-level marks and APM stats.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -33,14 +33,9 @@ participants:
       millstone.yaml: {from: millstone.yaml, template: true}
     connect: {comparison_target: adp.otlp_grpc, baseline_target: agent.agent_otlp_grpc}
 procedure:
-  # ADP marks top-level spans by span kind unless the case turns it off. The Agent does so only with the
-  # `enable_otlp_compute_top_level_by_span_kind` feature, which the case leaves out.
-  - step: config_key_equals
-    on: adp
-    view: runtime
-    key: domains.otlp.traces.enable_compute_top_level_by_span_kind
-    value: true
-    timeout: 60s
+  # Neither side marks top-level spans by span kind: ADP reads the `enable_otlp_compute_top_level_by_span_kind`
+  # feature when its own key isn't set, as the Agent does, and the case leaves out both. The trace checks below show
+  # the marks.
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   # Both intakes hold everything: the spans once their side has sent none for a while, and the statistics once the last
@@ -67,36 +62,18 @@ procedure:
     telemetry: traces
     comparison: intake-adp
     baseline: intake-agent
-    # The fixture holds 3 traces and 5 spans. Both rules mark `tl.root` and `ssi.root` top-level, and both sides
-    # compute stats for the `tl.client` span by its kind.
+    # The fixture holds 3 traces and 5 spans. Both sides mark top-level spans by service boundary: the two roots, the
+    # orphan, and the span below the service boundary. Each of them has a stats group, and so does the `CLIENT` span, by
+    # its kind. A side that marked top-level spans by span kind would hold 3 groups.
     traces:
       min_traces: 3
       min_spans: 5
       spans:
-        - {service: probe-tl-a, resource: tl.root}
-        - {service: probe-tl-a, resource: tl.client}
-        - {service: probe-tl-a, resource: tl.orphan}
-        - {service: probe-tl-b, resource: tl.b.internal}
-        - {service: probe-ssi, resource: ssi.root}
-      min_stats_groups: 3
-      # ADP marks spans by span kind, and the Agent by service boundary.
-      known_differences:
-        # One entry per span, so that each one goes stale on its own.
-        - gap: gap/otlp-top-level-by-span-kind-default
-          issue: 3407
-          paths: [span.metrics._top_level, stats.groups]
-          kinds: [missing]
-          when: {resource: [tl.b.internal]}
-          reason: The Agent marks a span below a service boundary top-level, and computes its stats. ADP does not.
-        - gap: gap/otlp-top-level-by-span-kind-default
-          issue: 3407
-          paths: [span.metrics._top_level, stats.groups]
-          kinds: [missing]
-          when: {resource: [tl.orphan]}
-          reason: The Agent marks an orphan span top-level, and computes its stats. ADP does not.
-        - gap: gap/otlp-top-level-by-span-kind-default
-          issue: 3407
-          paths: [span.metrics._dd.measured]
-          kinds: [extra]
-          when: {resource: [tl.client]}
-          reason: ADP marks a CLIENT span measured, and the Agent does not.
+        - {service: probe-tl-a, resource: tl.root, metrics: {_top_level: 1}}
+        # A `CLIENT` span in the service of its parent is neither top-level nor measured.
+        - {service: probe-tl-a, resource: tl.client, metrics: {_top_level: {absent: true}, _dd.measured: {absent: true}}}
+        - {service: probe-tl-a, resource: tl.orphan, metrics: {_top_level: 1}}
+        - {service: probe-tl-b, resource: tl.b.internal, metrics: {_top_level: 1}}
+        - {service: probe-ssi, resource: ssi.root, metrics: {_top_level: 1}}
+      min_stats_groups: 5
+      max_stats_groups: 5

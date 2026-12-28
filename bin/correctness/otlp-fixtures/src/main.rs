@@ -203,8 +203,40 @@ fn main() -> ExitCode {
             metrics::first_value::ttl_resend_fixture,
         ),
         (
+            "test/correctness/cases/otlp-metrics-cumulative-key/millstone-first-adp.yaml",
+            metrics::cumulative_key::first_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-cumulative-key/millstone-first-agent.yaml",
+            metrics::cumulative_key::first_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-cumulative-key/millstone-second-adp.yaml",
+            metrics::cumulative_key::second_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-cumulative-key/millstone-second-agent.yaml",
+            metrics::cumulative_key::second_fixture,
+        ),
+        (
             "test/correctness/cases/otlp-metrics-first-value-drop/millstone.yaml",
             metrics::first_value::drop_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-histogram-malformed/millstone-paired-adp.yaml",
+            metrics::malformed_histograms::paired_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-histogram-malformed/millstone-paired-agent.yaml",
+            metrics::malformed_histograms::paired_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-histogram-malformed/millstone-length-adp.yaml",
+            metrics::malformed_histograms::length_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-histogram-malformed/millstone-length-agent.yaml",
+            metrics::malformed_histograms::length_fixture,
         ),
         (
             "test/correctness/cases/otlp-metrics-nonfinite/millstone-paired-adp.yaml",
@@ -220,6 +252,22 @@ fn main() -> ExitCode {
         ),
         (
             "test/correctness/cases/otlp-metrics-nonfinite/millstone-control-agent.yaml",
+            metrics::nonfinite::control_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-nonfinite-sketch/millstone-paired-adp.yaml",
+            metrics::nonfinite::paired_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-nonfinite-sketch/millstone-paired-agent.yaml",
+            metrics::nonfinite::paired_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-nonfinite-sketch/millstone-control-adp.yaml",
+            metrics::nonfinite::control_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-nonfinite-sketch/millstone-control-agent.yaml",
             metrics::nonfinite::control_fixture,
         ),
         (
@@ -403,12 +451,28 @@ fn main() -> ExitCode {
             || routing::traces_fixture("endpoints-opw", "http", 7),
         ),
         (
+            "test/integration/cases/otlp-traces-endpoints/millstone-metrics-site.yaml",
+            || routing::metrics_fixture("endpoints-site", "http"),
+        ),
+        (
+            "test/integration/cases/otlp-traces-endpoints/millstone-traces-site.yaml",
+            || routing::traces_fixture("endpoints-site", "http", 10),
+        ),
+        (
             "test/integration/cases/otlp-traces-endpoints-mrf/millstone-metrics-adp.yaml",
             || routing::metrics_fixture("endpoints-mrf-adp", "http"),
         ),
         (
             "test/integration/cases/otlp-traces-endpoints-mrf/millstone-traces-adp.yaml",
             || routing::traces_fixture("endpoints-mrf-adp", "http", 8),
+        ),
+        (
+            "test/integration/cases/otlp-traces-endpoints-mrf/millstone-metrics-adp-apm-off.yaml",
+            || routing::metrics_fixture("endpoints-mrf-adp-apm-off", "http"),
+        ),
+        (
+            "test/integration/cases/otlp-traces-endpoints-mrf/millstone-traces-adp-apm-off.yaml",
+            || routing::traces_fixture("endpoints-mrf-adp-apm-off", "http", 10),
         ),
         (
             "test/integration/cases/otlp-traces-endpoints-mrf/millstone-metrics-agent.yaml",

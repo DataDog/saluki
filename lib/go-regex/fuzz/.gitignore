@@ -1,0 +1,14 @@
+# Fuzz artifacts, corpus, and coverage
+artifacts/
+corpus/
+coverage/
+
+# Build outputs
+target/
+Cargo.lock
+
+# Generated Go cgo oracle artifacts
+go_oracle/*.a
+go_oracle/*.dylib
+go_oracle/*.so
+go_oracle/*.h

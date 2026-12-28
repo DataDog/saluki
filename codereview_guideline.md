@@ -79,7 +79,9 @@ it.
 - Problems in code that the pull request didn't change, and notes that ask for no action. There is one exception: a
   reference that the pull request's own rename or move leaves stale, such as an old name in a test case. Name its file
   and line in one sentence of the review body, because you can only comment on lines in the diff.
-- Pinned links to upstream source in tests and in comments that show where a behavior comes from.
+- Pinned links to upstream source in tests and in comments that show where a behavior comes from. Also a missing or
+  removed link or Agent reference for a behavior that wouldn't surprise a reader. A parity claim in the pull request
+  still needs the evidence that "Matching the Datadog Agent" asks for.
 
 ## Project-specific review checklist
 
@@ -109,7 +111,8 @@ and list the other sites. This replaces the usual rule for repeated issues, so d
 
 Logic that only the Datadog Agent needs belongs in `bin/agent-data-plane`, `lib/datadog-agent/`, or
 `lib/agent-data-plane-config*`. Flag an option, a special case, or a workaround that a `lib/saluki-*` crate adds for
-one caller. Report it in a comment of its own.
+one caller. Report it in a comment of its own. Detection of the environment that the process runs in is an exception: it
+belongs in `lib/saluki-env` as a `Feature` variant or a provider, even when only one binary uses it.
 
 ### Generated and vendored files
 
@@ -128,22 +131,19 @@ don't fit Tokio, unless the pull request says why. An example is a rendezvous ch
 - When a change fixes one path, check its sibling paths. Sibling paths include aggregated and timestamped metrics;
   series and sketches; each encoder version; each transport, including Windows named pipes; and each signal. Flag a
   sibling that has the same defect and stays unfixed, or that inherits behavior meant for another path.
-- When the Agent logs a bad value and continues, ADP continues too. Flag a new startup error for such a value, and a
-  startup step that a short outage can make fatal. A startup error becomes a crash loop.
+- A startup error becomes a crash loop. ADP matches the Agent for input that the Agent documents as valid, such as a
+  scalar that a documented conversion turns into a list. It also matches bad input that the Agent logs and skips on
+  purpose. Flag a new startup error for such input when the docs, pinned Agent source, or a test shows the behavior,
+  and otherwise ask. Input that the Agent accepts only as a side effect, against its docs, doesn't need to match. Also
+  flag a startup step that a short outage can make fatal.
 
 ### Reuse what exists
 
-Flag a new type, handle, or task that does the work of an existing mechanism, and ask what it adds. These come up
-most often:
-
-- Event batching and dispatch use `BufferedDispatcher` from `lib/saluki-core`.
-- Retries and backoff use `ExponentialBackoff` and the retry policies in `lib/saluki-io/src/net/util/retry/`.
-- Datadog sites, endpoints, and request building live in `lib/saluki-components/src/common/datadog/`.
-- Process memory monitoring and limiting use `MemoryLimiter` in `lib/saluki-core/src/accounting/limiter.rs` and its
-  single checker thread.
-- A pooled object goes back to its pool when it drops, so it doesn't need a hand-written return path.
-- Flag logic that the standard library or a workspace crate already provides, and a constant that two crates each
-  define.
+Flag new code, such as a function, type, or task, that does the work of an existing mechanism, and ask what it adds.
+The "Standard mechanisms" table in `docs/development/conventions.md` lists the shared mechanisms for common needs.
+Read it when a pull request adds a helper, a type, a dependency, or I/O code, and flag code that matches a row's
+"Looks like" column. Also flag logic that the standard library or a workspace crate already provides, and a constant
+that two crates each define.
 
 ### API routes and control plane workers
 
@@ -236,13 +236,32 @@ In tests and harness code, flag only an ignored error that lets a test pass when
 ### Internal telemetry
 
 - `agent-data-plane` adds the `data_plane.` prefix to internal metric names at bootstrap, through
-  `AppBootstrapper::with_metrics_prefix`. Flag a metric that code registers with the prefix in its name. Remap rules
-  match the prefixed name, which is correct.
+  `AppBootstrapper::with_metrics_prefix`. Flag a metric that code registers with the prefix in its name. Code that
+  finds a metric in the registry, such as a remap rule or a status section, uses the prefixed name, which is correct.
+  It makes the name with the `internal_metric_name!` macro. Flag a hand-written `data_plane.` name.
+- Metrics and service checks that `agent-data-plane` puts directly into its data pipelines, such as the liveness
+  signals, don't get a prefix. Their names start with `datadog.agent.data_plane.`, and code makes them with the
+  `data_plane_telemetry_name!` macro. Flag a hand-written full name, in tests too, and flag the retired `adp.` and
+  `datadog.agent_data_plane.` prefixes. The tests in `telemetry_names.rs` pin what the macros expand to.
 - A metric measures what its name says, in that unit, and its type fits. A counter of events doesn't count payloads.
 - Components emit the standard `component_*_total` metrics with a tag for the cause, such as
   `component_events_dropped_total` with `drop_reason`. Flag a component-specific name for the same thing.
 - Each path that drops or changes input increments a counter. Count an outcome after it happens, such as bytes sent
   after a successful response.
+
+### Trace telemetry matrix
+
+Ensure that `lib/datadog-agent/telemetry/telemetry_matrix.yaml` is updated accordingly when a PR takes any of these
+actions:
+
+- adds, renames, or removes a `datadog.trace_agent.*` metric
+- changes what a `datadog.trace_agent.*` metric measures
+- adds an ADP-only trace series
+- changes who emits a metric, such as when ADP takes over an endpoint that it only forwarded before
+
+Flag a pull request that does one of these and leaves the matrix unchanged, because the matrix records which trace
+metrics ADP covers. Flag an entry that breaks the field rules: `planned` needs `issue`, `ignored` and
+`not_planned` need `reason`, and `mapped` needs `adp_name`.
 
 ### Numbers and identity
 
@@ -357,7 +376,7 @@ blocking:":
   states its default.
 - Docs that give implementation details that callers don't need.
 
-Also check the wording of new and changed text against these rules:
+Also check the wording of new and changed text outside tests and test cases against these rules:
 
 - A sentence has 25 words or fewer, and a paragraph has six sentences or fewer.
 - The active voice names who or what acts. Passive voice is a problem only when the reader can't tell who acts.

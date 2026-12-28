@@ -47,3 +47,5 @@ procedure:
     comparison: intake-adp
     baseline: intake-agent
     require_dogstatsd_forwarded_packets: true
+    # Each of the load's 10 contexts gives at least one series.
+    metrics: {min_series: 10}

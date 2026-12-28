@@ -9,6 +9,7 @@ mod datadog_intake;
 mod millstone;
 mod millstone_sender;
 mod tools;
+mod workload;
 
 /// Registers every participant type.
 pub(crate) fn register(registry: &mut Registry) {

@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Agent Data Plane no longer sends a distribution point whose minimum, maximum, sum or average is NaN or an infinity.
+    It drops the point at egress, as it drops a non-finite point of a series. An OTLP histogram with a non-finite
+    minimum or maximum, or a sum that overflows, can produce such a point.

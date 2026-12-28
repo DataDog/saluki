@@ -25,6 +25,7 @@ pub(crate) fn forwarder_configuration(shared: &SharedConfiguration) -> Forwarder
     ForwarderConfiguration {
         endpoint_concurrency: forwarder.max_concurrent_requests,
         endpoint_concurrency_multiplier: forwarder.num_workers,
+        max_idle_connections_per_host: forwarder.effective_max_idle_connections_per_host(),
         request_timeout_secs: forwarder.timeout,
         endpoint_buffer_size: forwarder.high_prio_buffer_size,
         endpoint: EndpointConfiguration::new(
@@ -61,6 +62,7 @@ pub(crate) fn forwarder_configuration(shared: &SharedConfiguration) -> Forwarder
         },
         connection_reset_interval_secs: forwarder.connection_reset_interval,
         stop_wait_for_inflight: forwarder.stop_wait_for_inflight,
+        stop_timeout: forwarder.stop_timeout,
         v3_api: v3_api(&shared.metrics_encoding.v3_api),
         use_v3_api: use_v3_api(&shared.metrics_encoding),
         serializer_compressor_kind: endpoints.compression.compressor_kind.clone(),
@@ -135,7 +137,12 @@ pub(crate) fn datadog_metrics_configuration(shared: &SharedConfiguration) -> Dat
 
 /// Builds the Multi-Region Failover settings.
 pub(crate) fn mrf_configuration(mrf: &multi_region_failover::Domain) -> MrfConfiguration {
-    MrfConfiguration::new(mrf.enabled, mrf.api_key.clone(), mrf.metrics_endpoint_url())
+    MrfConfiguration::new(
+        mrf.enabled,
+        mrf.api_key.clone(),
+        mrf.metrics_endpoint_url(),
+        mrf.traces_endpoint_url(),
+    )
 }
 
 fn opw_metrics(endpoints: &shared::Endpoints) -> OpwMetricsConfiguration {
@@ -244,6 +251,7 @@ mod tests {
                     high_prio_buffer_size: 24,
                     http_protocol: shared::ForwarderHttpProtocol::Http1,
                     max_concurrent_requests: 25,
+                    max_idle_connections_per_host: Some(71),
                     num_workers: 26,
                     outdated_file_in_days: 27,
                     recovery_interval: 28,
@@ -371,6 +379,7 @@ mod tests {
 
         assert_eq!(25, config.endpoint_concurrency);
         assert_eq!(26, config.endpoint_concurrency_multiplier);
+        assert_eq!(71, config.max_idle_connections_per_host);
         assert_eq!(34, config.request_timeout_secs);
         assert_eq!(24, config.endpoint_buffer_size);
         // The primary endpoint comes from the explicit site, because `dd_url` is only at its default.
@@ -389,6 +398,7 @@ mod tests {
         assert_eq!(ForwarderHttpProtocol::Http1, config.http_protocol);
         assert_eq!(23, config.connection_reset_interval_secs);
         assert!(config.stop_wait_for_inflight);
+        assert_eq!(Duration::from_secs(32), config.stop_timeout);
         assert_eq!(expected_v3_api(), config.v3_api);
         assert_eq!(expected_use_v3_api(), config.use_v3_api);
         assert_eq!("gzip", config.serializer_compressor_kind);
@@ -457,6 +467,17 @@ mod tests {
         assert_eq!(endpoint, traces_forwarder_configuration(&shared).endpoint);
         // The shared forwarder keeps sending to its primary endpoint.
         assert!(forwarder_configuration(&shared).endpoint != endpoint);
+    }
+
+    #[test]
+    fn the_idle_connection_pool_falls_back_to_forwarder_num_workers() {
+        let mut shared = distinct_shared_configuration();
+        shared.endpoints.forwarder.max_idle_connections_per_host = None;
+
+        let config = forwarder_configuration(&shared);
+
+        assert_eq!(26, config.max_idle_connections_per_host);
+        assert_eq!(26, config.endpoint_concurrency_multiplier);
     }
 
     #[test]
@@ -579,5 +600,12 @@ mod tests {
         assert!(config.is_enabled());
         assert_eq!(Some("mrf-api-key"), config.api_key());
         assert_eq!(Some("https://app.mrf.datadoghq.eu"), config.metrics_endpoint_url());
+        assert_eq!(
+            Some((
+                "https://trace.agent.mrf.datadoghq.eu".to_string(),
+                "mrf-api-key".to_string()
+            )),
+            config.traces_endpoint_override()
+        );
     }
 }

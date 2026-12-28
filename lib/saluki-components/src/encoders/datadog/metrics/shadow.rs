@@ -89,6 +89,11 @@ impl<'a> SketchShadowState<'a> {
                 }
                 Ok(true)
             }
+            Err(RequestBuilderError::InvalidInput { input }) => {
+                debug!(metric_name = %input.context().name(), "Dropping metric with no emittable values.");
+                context.telemetry.events_dropped_encoder().increment(1);
+                Ok(false)
+            }
             result => {
                 error!(?result, "Failed to encode sketch metric.");
                 context.telemetry.events_dropped_encoder().increment(1);
@@ -136,14 +141,23 @@ impl<'a> SketchShadowState<'a> {
                 }
             }
         }
-        // Splitting can discard a V2 subrequest without returning an error.
-        baseline_failed |= requests.iter().map(|(events, _, _, _)| *events).sum::<usize>() != metrics.len();
+        // The baseline is complete only if its requests hold every metric.
+        baseline_failed |= requests.iter().map(|flushed| flushed.inputs).sum::<usize>() != metrics.len();
         let request_count = requests.len();
-        for (request_index, (events, points, _uncompressed_len, request)) in requests.into_iter().enumerate() {
+        for (
+            request_index,
+            FlushedRequest {
+                inputs,
+                data_points,
+                request,
+                ..
+            },
+        ) in requests.into_iter().enumerate()
+        {
             enqueue_sketch_request(
                 request,
-                events,
-                points,
+                inputs,
+                data_points,
                 tx,
                 SketchShadowMetadata {
                     sampled_destinations: Arc::clone(&sampled_destinations),
@@ -327,6 +341,40 @@ mod tests {
         }
     }
 
+    // A sketch metric with no emittable values is dropped from the baseline and kept out of its shadow.
+    #[tokio::test]
+    async fn sketch_with_no_emittable_values_is_dropped_from_baseline_and_shadow() {
+        let config = configuration();
+        let shadow_config = config.build_sketch_shadow_config(false).unwrap();
+        let mut state = SketchShadowState::new(&shadow_config);
+        let endpoint_config = EndpointConfiguration::new(CompressionScheme::noop(), 10, usize::MAX, None);
+        let mut builder = v2::create_v2_request_builder(MetricsEndpoint::Sketches, &endpoint_config)
+            .await
+            .unwrap();
+        let telemetry = ComponentTelemetry::from_builder(&MetricsBuilder::default());
+        let serializer_telemetry = V3SerializerTelemetry::from_builder(&MetricsBuilder::default());
+        let context = V3FlushContext {
+            endpoint_config: &endpoint_config,
+            payload_limits: config.v3_sketch_payload_limits(),
+            series_endpoint_uri: METRICS_SERIES_V3_PATH,
+            serializer_telemetry: &serializer_telemetry,
+            telemetry: &telemetry,
+            is_shadow: false,
+        };
+        let (mut tx, _rx) = mpsc::channel(8);
+        let mut sketch = DDSketch::default();
+        sketch.insert(1.0);
+        sketch.set_sum(f64::INFINITY);
+        let metric = Metric::from_parts(
+            Context::from_static_parts("shadow.non.finite", &[]),
+            MetricValues::distribution(sketch),
+            Default::default(),
+        );
+
+        assert!(!state.encode(&mut builder, metric, context, &mut tx).await.unwrap());
+        assert!(state.metrics.is_empty());
+    }
+
     #[tokio::test]
     async fn incomplete_v2_baseline_skips_shadow() {
         let config = configuration();
@@ -347,11 +395,16 @@ mod tests {
             is_shadow: false,
         };
         let (mut tx, mut rx) = mpsc::channel(8);
-        for name in ["a".repeat(256), "b".repeat(256), "small.one".into(), "small.two".into()] {
+        for name in [
+            "a".repeat(1024),
+            "b".repeat(1024),
+            "small.one".into(),
+            "small.two".into(),
+        ] {
             let metric = Metric::distribution(Context::from_parts(name, TagSet::default()), [(123, 1.0)]);
             state.encode(&mut builder, metric, context, &mut tx).await.unwrap();
         }
-        // Force a split: each large metric fits alone, but their half is silently discarded during re-encoding.
+        // Force a split in which each large metric is too large for a request by itself, so the split drops them.
         builder.with_len_limits(512, 512).unwrap();
         state.flush(&mut builder, context, &mut tx).await.unwrap();
         drop(tx);

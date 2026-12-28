@@ -181,9 +181,13 @@ pub struct ForwarderConfiguration {
 
     /// Multiplier for endpoint request concurrency.
     ///
-    /// This value also sizes the HTTP idle connection pool. If set to 0, idle connection retention is
-    /// disabled and the concurrency multiplier is treated as 1. This setting does not create worker tasks.
+    /// If set to 0, the multiplier is treated as 1. This setting does not create worker tasks.
     pub endpoint_concurrency_multiplier: usize,
+
+    /// Maximum number of idle HTTP connections kept open to each host.
+    ///
+    /// If set to 0, idle connection retention is disabled.
+    pub max_idle_connections_per_host: usize,
 
     /// Request timeout, in seconds.
     pub request_timeout_secs: u64,
@@ -211,11 +215,18 @@ pub struct ForwarderConfiguration {
     /// Connection reset interval, in seconds.
     pub connection_reset_interval_secs: u64,
 
-    /// Whether in-flight requests are allowed to finish when the forwarder shuts down.
+    /// Whether requests in flight when an endpoint's input closes share its delivery grace.
     ///
-    /// When `false`, in-flight requests are aborted when shutdown begins and their transactions are requeued, so that
-    /// they are persisted along with the other pending transactions.
+    /// When `false`, those requests are cancelled at once and their transactions are requeued. When `true`, they can
+    /// finish within [`stop_timeout`][Self::stop_timeout].
     pub stop_wait_for_inflight: bool,
+
+    /// Delivery grace of each endpoint, from when its input closes.
+    ///
+    /// During the grace, an endpoint sends only transactions that wait in its high-priority queue for a first attempt.
+    /// It does not retry, and it does not wait for a backoff. When the grace elapses, the endpoint cancels and requeues every request in flight, then
+    /// flushes its retry queue. Zero means no grace.
+    pub stop_timeout: Duration,
 
     /// V3 API configuration for per-endpoint V3 support.
     ///
@@ -306,8 +317,8 @@ impl ForwarderConfiguration {
 
     /// Returns the configuration for a sketch shadow worker.
     ///
-    /// Shadow validation is best-effort. It must not use authoritative disk capacity, delay shutdown for in-flight
-    /// shadows, or reserve as much memory as an authoritative worker. This configuration caps the pending queue, the
+    /// Shadow validation is best-effort. It must not use authoritative disk capacity, delay shutdown, or reserve as much
+    /// memory as an authoritative worker. This configuration caps the pending queue, the
     /// in-memory retry queue, and the request concurrency of the shadow worker. The forwarder calculates the memory
     /// bounds of its shadow workers from this configuration.
     pub(crate) fn for_sketch_shadow(&self) -> Self {
@@ -316,6 +327,7 @@ impl ForwarderConfiguration {
             .effective_endpoint_concurrency()
             .min(SKETCH_SHADOW_ENDPOINT_CONCURRENCY);
         config.endpoint_concurrency_multiplier = 1;
+        config.max_idle_connections_per_host = 1;
         config.endpoint_buffer_size = config.endpoint_buffer_size.min(SKETCH_SHADOW_ENDPOINT_BUFFER_SIZE);
         config.retry.queue_max_size_bytes = config
             .retry
@@ -323,6 +335,7 @@ impl ForwarderConfiguration {
             .min(SKETCH_SHADOW_RETRY_QUEUE_MAX_SIZE_BYTES);
         config.retry.storage_max_size_bytes = 0;
         config.stop_wait_for_inflight = false;
+        config.stop_timeout = Duration::ZERO;
         config
     }
 
@@ -480,6 +493,7 @@ mod tests {
     use super::*;
     use crate::common::datadog::{
         config::OpwMetricsSettings,
+        endpoints::EndpointResolution,
         test_util::{forwarder_configuration, TEST_API_KEY},
     };
 
@@ -770,6 +784,7 @@ mod tests {
             url: "https://only.example.com".to_string(),
             api_key: "destination-api-key".to_string(),
             accepts_v3_series: false,
+            resolution: EndpointResolution::Datadog,
         };
         let config = config.for_single_destination(&destination);
 
@@ -794,6 +809,7 @@ mod tests {
             url: "https://mrf.example.com".to_string(),
             api_key: "mrf-api-key".to_string(),
             accepts_v3_series: true,
+            resolution: EndpointResolution::Datadog,
         };
         let config = config.for_single_destination(&destination);
 
@@ -806,16 +822,19 @@ mod tests {
         let mut config = forwarder_configuration();
         config.endpoint_concurrency = 10;
         config.endpoint_concurrency_multiplier = 3;
+        config.max_idle_connections_per_host = 7;
         config.endpoint_buffer_size = 100;
         config.retry.queue_max_size_bytes = 15 * 1024 * 1024;
         config.retry.storage_max_size_bytes = 1024;
         config.stop_wait_for_inflight = true;
+        config.stop_timeout = Duration::from_secs(5);
 
         let shadow = config.for_sketch_shadow();
         assert_eq!(
             SKETCH_SHADOW_ENDPOINT_CONCURRENCY,
             shadow.effective_endpoint_concurrency()
         );
+        assert_eq!(1, shadow.max_idle_connections_per_host);
         assert_eq!(SKETCH_SHADOW_ENDPOINT_BUFFER_SIZE, shadow.endpoint_buffer_size);
         assert_eq!(
             SKETCH_SHADOW_RETRY_QUEUE_MAX_SIZE_BYTES,
@@ -823,6 +842,7 @@ mod tests {
         );
         assert_eq!(0, shadow.retry.storage_max_size_bytes);
         assert!(!shadow.stop_wait_for_inflight);
+        assert_eq!(Duration::ZERO, shadow.stop_timeout);
 
         // Smaller configured limits are kept.
         config.endpoint_concurrency = 0;

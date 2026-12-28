@@ -370,7 +370,7 @@ mod tests {
     use super::*;
     use crate::common::datadog::{
         config::ForwarderConfiguration,
-        endpoints::{EndpointConfiguration, ResolvedEndpoint, SingleDestination},
+        endpoints::{EndpointConfiguration, EndpointResolution, ResolvedEndpoint, SingleDestination},
         test_util::{forwarder_configuration, LiveConfiguration, LiveRoot},
     };
 
@@ -517,6 +517,7 @@ mod tests {
             url: "http://cluster-agent.example.com".to_string(),
             api_key: "bearer-token".to_string(),
             accepts_v3_series: false,
+            resolution: EndpointResolution::Datadog,
         };
         let endpoints = forwarder_configuration()
             .for_single_destination(&destination)
@@ -700,6 +701,7 @@ mod tests {
             url: "http://failover.example.com".to_string(),
             api_key: "failover-key".to_string(),
             accepts_v3_series: true,
+            resolution: EndpointResolution::Datadog,
         };
         let endpoints = forwarder_configuration()
             .for_single_destination(&destination)

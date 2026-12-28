@@ -1,8 +1,8 @@
 //! A sharded cache of resolved contexts with inline idle expiry and live-context reuse.
 //!
 //! [`ContextResolver`](super::ContextResolver) uses this cache to return one shared [`Context`] for each
-//! [`ContextKey`]. The cache bounds the number of resident contexts, expires idle contexts, and keeps weak entries for
-//! evicted contexts that another owner still holds.
+//! [`ContextCacheKey`]. The cache bounds the number of resident contexts, expires idle contexts, and keeps weak entries
+//! for evicted contexts that another owner still holds.
 //!
 //! # Design
 //!
@@ -116,7 +116,7 @@ use hashbrown::HashTable;
 use saluki_common::{hash::NoopU64BuildHasher, sync::shutdown::ShutdownHandle, time::get_coarse_monotonic_seconds};
 use tokio::{pin, select, task::consume_budget, time::sleep};
 
-use super::{packed::WeakPacked, Context, ContextKey};
+use super::{hash::ContextCacheKey, packed::WeakPacked, Context};
 use crate::{
     cache::Telemetry,
     runtime::{self, ScopeGuard},
@@ -247,7 +247,7 @@ impl ContextCache {
     ///
     /// Returns `None` if `create` returns `None`, or if the shard has `SHARD_ENTRY_LIMIT` index entries.
     pub(super) fn get_or_insert_with(
-        &self, key: ContextKey, create: impl FnOnce() -> Option<Context>,
+        &self, key: ContextCacheKey, create: impl FnOnce() -> Option<Context>,
     ) -> Option<(Context, bool)> {
         let state = &self.state;
         let hash = index_hash(key);
@@ -400,7 +400,7 @@ fn expiration_cutoff(now_epoch: u32, idle: Duration) -> Option<u32> {
 /// Returns the hash that the hash table of a shard uses for `key`.
 ///
 /// See the module documentation for the bit split between the shard and the table.
-fn index_hash(key: ContextKey) -> u64 {
+fn index_hash(key: ContextCacheKey) -> u64 {
     // Keep the shard bits out of the table's bucket and control-byte selection.
     NoopU64BuildHasher.hash_one(key).rotate_right(16)
 }
@@ -417,7 +417,7 @@ struct AlignedShard(RwLock<Shard>);
 /// A slot is 24 bytes on 64-bit targets.
 struct ResidentSlot {
     /// The key of the context. The shard compares keys and rebuilds index hashes from this field.
-    key: ContextKey,
+    key: ContextCacheKey,
 
     /// The strong reference that keeps the context resident.
     context: Context,
@@ -447,7 +447,7 @@ impl ResidentSlot {
 /// context. A lookup upgrades it, and `Shard::reap_leaving` removes it once its context drops.
 struct LeavingSlot {
     /// The key of the context.
-    key: ContextKey,
+    key: ContextCacheKey,
 
     /// The weak reference to the context allocation.
     context: WeakPacked,
@@ -489,7 +489,7 @@ impl Shard {
     }
 
     /// Returns the index entry for `key`, which can point into `resident` or `leaving`.
-    fn position(&self, key: ContextKey, hash: u64) -> Option<u32> {
+    fn position(&self, key: ContextCacheKey, hash: u64) -> Option<u32> {
         self.index
             .find(hash, |&i| slot_key(&self.resident, &self.leaving, i) == key)
             .copied()
@@ -499,7 +499,7 @@ impl Shard {
     ///
     /// Returns `None` if `key` is absent or has only a leaving entry. A leaving entry has `LEAVING_BIT` set, so its
     /// position is out of range for `resident`.
-    fn get(&self, key: ContextKey, hash: u64) -> Option<&ResidentSlot> {
+    fn get(&self, key: ContextCacheKey, hash: u64) -> Option<&ResidentSlot> {
         let position = self.position(key, hash)?;
         self.resident.get(position as usize)
     }
@@ -518,7 +518,7 @@ impl Shard {
     }
 
     /// Inserts a resident context, and returns `true` if the shard evicted another slot to make room.
-    fn insert(&mut self, key: ContextKey, hash: u64, context: Context, now: u32) -> bool {
+    fn insert(&mut self, key: ContextCacheKey, hash: u64, context: Context, now: u32) -> bool {
         let evicted = self.resident.len() == self.limit;
         if evicted {
             let victim = self.select_victim();
@@ -642,7 +642,7 @@ impl Shard {
 }
 
 /// Returns the key of the slot that the index entry `position` points to.
-fn slot_key(resident: &[ResidentSlot], leaving: &[LeavingSlot], position: u32) -> ContextKey {
+fn slot_key(resident: &[ResidentSlot], leaving: &[LeavingSlot], position: u32) -> ContextCacheKey {
     if position & LEAVING_BIT == 0 {
         resident[position as usize].key
     } else {
@@ -660,7 +660,7 @@ fn slot_key(resident: &[ResidentSlot], leaving: &[LeavingSlot], position: u32) -
 /// Panics if the index has no entry for the moved slot. The caller removes or redirects the index entry at `position`
 /// before it calls this function. Otherwise, the lookup for the moved slot can find the stale entry.
 fn swap_remove_slot<T>(
-    slots: &mut Vec<T>, index: &mut HashTable<u32>, position: u32, key: impl FnOnce(&T) -> ContextKey,
+    slots: &mut Vec<T>, index: &mut HashTable<u32>, position: u32, key: impl FnOnce(&T) -> ContextCacheKey,
 ) -> T {
     let offset = (position & !LEAVING_BIT) as usize;
     let slot = slots.swap_remove(offset);
@@ -675,19 +675,33 @@ fn swap_remove_slot<T>(
 mod tests {
     use std::{sync::Barrier, thread};
 
+    use saluki_common::collections::PrehashedHashSet;
+
     use super::*;
+    use crate::data_model::event::metric::context::hash::hash_context_with_host_and_seen;
     use crate::data_model::event::metric::context::ContextResolverBuilder;
+
+    /// Returns the key that the resolver uses to cache `context`.
+    fn cache_key(context: &Context) -> ContextCacheKey {
+        let mut seen = PrehashedHashSet::default();
+        hash_context_with_host_and_seen(
+            context.name(),
+            context.host(),
+            context.tags(),
+            context.origin_tags(),
+            &mut seen,
+        )
+        .cache
+    }
 
     fn insert(shard: &mut Shard, name: &str, now: u32) -> bool {
         let context = Context::from_parts(name, crate::data_model::tags::TagSet::default());
-        let key = context.inner.key();
+        let key = cache_key(&context);
         shard.insert(key, index_hash(key), context, now)
     }
 
     fn get<'a>(shard: &'a Shard, name: &str) -> Option<&'a ResidentSlot> {
-        let key = Context::from_parts(name, crate::data_model::tags::TagSet::default())
-            .inner
-            .key();
+        let key = cache_key(&Context::from_parts(name, crate::data_model::tags::TagSet::default()));
         shard.get(key, index_hash(key))
     }
 
@@ -773,7 +787,7 @@ mod tests {
         resolver.resolve("metric.b", ["env:prod"], None).unwrap();
 
         let cache = resolver.context_cache.as_ref().unwrap();
-        let key = held.inner.key();
+        let key = cache_key(&held);
         assert!(cache.state.shards[0]
             .0
             .read()

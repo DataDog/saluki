@@ -1,18 +1,20 @@
 //! Allocation test for sketch insertion.
 //!
-//! Note: this is in an integration test so that it will run in its own process
-//! and avoid interference from other tests. See notes at:
-//! https://docs.rs/dhat/latest/dhat/#heap-usage-testing.
+//! `libtest-mimic` runs the test on the main thread, so no harness thread allocates while dhat profiles.
 
-use crate::common::{insert_many_and_serialize, make_points};
+use libtest_mimic::Failed;
 
 mod common;
+use self::common::{insert_many_and_serialize, make_points, run_allocation_test};
 
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-#[test]
-fn test_ten_batched_points_ddsketch() {
+fn main() {
+    run_allocation_test("test_ten_batched_points_ddsketch", test_ten_batched_points_ddsketch);
+}
+
+fn test_ten_batched_points_ddsketch() -> Result<(), Failed> {
     let points = make_points(10);
 
     let _profiler = dhat::Profiler::builder()
@@ -29,4 +31,5 @@ fn test_ten_batched_points_ddsketch() {
     dhat::assert_eq!(stats.max_bytes, 256);
     dhat::assert_eq!(stats.curr_blocks, 0);
     dhat::assert_eq!(stats.curr_bytes, 0);
+    Ok(())
 }

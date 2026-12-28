@@ -2,8 +2,18 @@
 
 use datadog_protos::metrics::Dogsketch;
 use ddsketch::DDSketch;
+use libtest_mimic::{Arguments, Failed, Trial};
 use rand::SeedableRng;
 use rand_distr::{Distribution, Pareto};
+
+/// Runs `test` as the only test of the binary, on the main thread.
+///
+/// With one test thread, `libtest-mimic` starts no worker thread, and it prints the result after the test returns.
+pub fn run_allocation_test(name: &'static str, test: fn() -> Result<(), Failed>) -> ! {
+    let mut args = Arguments::from_args();
+    args.test_threads = Some(1);
+    libtest_mimic::run(&args, vec![Trial::test(name, test)]).exit()
+}
 
 pub fn insert_single_and_serialize(ns: &[f64]) {
     let mut sketch = DDSketch::default();

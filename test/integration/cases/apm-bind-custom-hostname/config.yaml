@@ -17,9 +17,12 @@ participants:
       DD_BIND_HOST: "foo.local"
       DD_DATA_PLANE_EXPERIMENTAL_APM_ENABLED: "true"
       DD_APM_NON_LOCAL_TRAFFIC: "false"
-      # Avoid port collision by disabling the go trace-agent
-      DD_APM_ENABLED: "false"
+      DD_APM_ENABLED: "true"
+      # Turns off the Core Agent's own APM receiver wherever the Agent runs one itself.
+      DD_APM_RECEIVER_ENABLED: "false"
+    # The image's trace service pre-binds the APM port when APM is enabled, so keep it down.
     with:
+      trace_agent: false
       own_ip: {hosts: [foo.local]}
 
 procedure:

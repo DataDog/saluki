@@ -6,6 +6,7 @@ pub mod dogstatsd_prefix_filter;
 pub mod host_tags;
 pub mod liveness;
 pub mod metric_filter;
+pub mod offline_reporter;
 pub mod ottl;
 pub mod ottl_filter_processor;
 pub mod ottl_transform_processor;

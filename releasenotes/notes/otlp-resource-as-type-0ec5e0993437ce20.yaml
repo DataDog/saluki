@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    With ``otlp_config.metrics.resource_attributes_as_tags`` enabled, a ``datadog.metric.as_type`` resource
+    attribute now applies to the OTLP number metrics of its resource and takes precedence over the same attribute
+    on a data point, matching the Datadog Agent. A resource-level ``rate`` now turns delta sums into rates.

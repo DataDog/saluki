@@ -1,0 +1,11 @@
+---
+fixes:
+  - |
+    ``component_events_received_total`` with ``message_type:otlp_metrics`` now counts each OTLP metric data point
+    that ADP receives once. Before, it counted each translated series twice. It now counts points before
+    translation, including points that are later dropped, and not the copies that metric remapping adds. Its values
+    drop, by an amount that depends on the metric type.
+  - |
+    With ``otlp_allow_context_heap_allocs`` set to ``false``, ADP drops an OTLP metric point whose context does not
+    fit in the full context interner. It now counts each drop in ``component_events_dropped_total`` with the reason
+    ``context_resolve``, and rate-limits the warning that it logs.

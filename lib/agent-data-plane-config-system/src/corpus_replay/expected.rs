@@ -12,6 +12,7 @@
 //! - `wire-number-loss`: the wire format loses numeric precision.
 //! - `nil-map-element`: ADP cannot represent nil maps.
 //! - `absent-processing-rules`: ADP leaves the raw rules unset before the Agent stream arrives.
+//! - `empty-tag-filters`: null and an empty map both mean no log tag filters.
 //! - `numeric-map-representation`: ADP reads numeric map values as floats instead of integers.
 //! - `schema-enforce-unsupported`: ADP does not revert values that fail schema validation.
 //!
@@ -21,7 +22,7 @@
 //! When the schema and recording justify a platform-specific default, `platform_defaults.rs` computes
 //! its expectation. Otherwise, this table still applies.
 
-use super::expectations::Tier::{Bootstrap, Derived, Deserialize, Leaf, Translate};
+use super::expectations::Tier::{Bootstrap, Deserialize, Leaf, Translate};
 use super::expectations::{intentional, known_bug, Adp, Cause, Entry, Expectation};
 
 /// Returns the table of expectations.
@@ -153,17 +154,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             tier: Translate,
             at: "snapshot",
             getter: "-",
-            key: "dogstatsd_tag_cardinality",
-            adp: Adp::error(
-                "error translating config key `dogstatsd_tag_cardinality`: unknown tag cardinality `cr-a`; expected low, orch, orchestrator, high, or none",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
-        }),
-        intentional(Entry {
-            origin: "breadth-env",
-            tier: Translate,
-            at: "snapshot",
-            getter: "-",
             key: "log_file_max_size",
             adp: Adp::error(
                 "error translating config key `log_file_max_size`, couldn't parse \"cr-a\" into a ByteSize, cannot parse float from empty string",
@@ -219,17 +209,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             tier: Translate,
             at: "snapshot",
             getter: "-",
-            key: "otlp_config.metrics.tag_cardinality",
-            adp: Adp::error(
-                "error translating config key `otlp_config.metrics.tag_cardinality`: unknown tag cardinality `cr-a`; expected low, orch, orchestrator, high, or none",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
-        }),
-        intentional(Entry {
-            origin: "breadth-env",
-            tier: Translate,
-            at: "snapshot",
-            getter: "-",
             key: "otlp_config.receiver.protocols.grpc.transport",
             adp: Adp::error(
                 "error translating config key `otlp_config.receiver.protocols.grpc.transport`: unknown gRPC transport `cr-a`; expected `tcp` or `unix`",
@@ -264,17 +243,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             key: "dogstatsd_log_file_max_size",
             adp: Adp::error(
                 "error translating config key `dogstatsd_log_file_max_size`, couldn't parse \"cr-a\" into a ByteSize, cannot parse float from empty string",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
-        }),
-        intentional(Entry {
-            origin: "breadth-yaml",
-            tier: Translate,
-            at: "snapshot",
-            getter: "-",
-            key: "dogstatsd_tag_cardinality",
-            adp: Adp::error(
-                "error translating config key `dogstatsd_tag_cardinality`: unknown tag cardinality `cr-a`; expected low, orch, orchestrator, high, or none",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -349,17 +317,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             tier: Translate,
             at: "snapshot",
             getter: "-",
-            key: "otlp_config.metrics.tag_cardinality",
-            adp: Adp::error(
-                "error translating config key `otlp_config.metrics.tag_cardinality`: unknown tag cardinality `cr-a`; expected low, orch, orchestrator, high, or none",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
-        }),
-        intentional(Entry {
-            origin: "breadth-yaml",
-            tier: Translate,
-            at: "snapshot",
-            getter: "-",
             key: "otlp_config.receiver.protocols.grpc.transport",
             adp: Adp::error(
                 "error translating config key `otlp_config.receiver.protocols.grpc.transport`: unknown gRPC transport `cr-a`; expected `tcp` or `unix`",
@@ -385,17 +342,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             key: "dogstatsd_log_file_max_size",
             adp: Adp::error(
                 "error translating config key `dogstatsd_log_file_max_size`, couldn't parse \"cr-b\" into a ByteSize, cannot parse float from empty string",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
-        }),
-        intentional(Entry {
-            origin: "breadth-yaml",
-            tier: Translate,
-            at: "update dogstatsd_tag_cardinality #1",
-            getter: "-",
-            key: "dogstatsd_tag_cardinality",
-            adp: Adp::error(
-                "error translating config key `dogstatsd_tag_cardinality`: unknown tag cardinality `cr-b`; expected low, orch, orchestrator, high, or none",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -468,17 +414,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
         intentional(Entry {
             origin: "breadth-yaml",
             tier: Translate,
-            at: "update otlp_config.metrics.tag_cardinality #1",
-            getter: "-",
-            key: "otlp_config.metrics.tag_cardinality",
-            adp: Adp::error(
-                "error translating config key `otlp_config.metrics.tag_cardinality`: unknown tag cardinality `cr-b`; expected low, orch, orchestrator, high, or none",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
-        }),
-        intentional(Entry {
-            origin: "breadth-yaml",
-            tier: Translate,
             at: "update otlp_config.receiver.protocols.grpc.transport #1",
             getter: "-",
             key: "otlp_config.receiver.protocols.grpc.transport",
@@ -497,15 +432,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
                 "error translating config key `otlp_config.traces.infra_attributes.container_tag_promotion`: unknown container tag promotion mode `cr-b`; expected `off`, `duplicate`, or `rename`",
             ),
             cause: AGENT_CONSUMER_REJECTS_VALUE,
-        }),
-        known_bug(Entry {
-            origin: "cli-stop-timeout-not-recomputed",
-            tier: Derived,
-            at: "snapshot",
-            getter: "GetInt",
-            key: "data_plane.stop_timeout",
-            adp: Adp::value("8"),
-            cause: STOP_TIMEOUT_RECOMPUTED,
         }),
         intentional(Entry {
             origin: "core-agent-disabled-payloads",
@@ -542,37 +468,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             key: "enable_payloads.sketches",
             adp: Adp::value("true"),
             cause: AGENT_LOAD_WRITE,
-        }),
-        known_bug(Entry {
-            origin: "depth-env-bool-words",
-            tier: Leaf,
-            at: "snapshot",
-            getter: "GetBool",
-            key: "allow_arbitrary_tags",
-            adp: Adp::error("invalid value: string \"on\", expected a boolean, a boolean string, or a number"),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
-            origin: "depth-env-bool-words",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "-",
-            key: "<boot>",
-            adp: Adp::error(
-                "failed to build the configuration base: environment variable `DD_ALLOW_ARBITRARY_TAGS` (allow_arbitrary_tags): invalid boolean `on`",
-            ),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
-            origin: "depth-env-bool-words",
-            tier: Deserialize,
-            at: "snapshot",
-            getter: "-",
-            key: "allow_arbitrary_tags",
-            adp: Adp::error(
-                "invalid value: string \"on\", expected a boolean, a boolean string, or a number",
-            ),
-            cause: UNPARSEABLE_SCALAR_STRING,
         }),
         known_bug(Entry {
             origin: "depth-env-float",
@@ -694,6 +589,33 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             adp: Adp::error("expected value at line 1 column 1"),
             cause: MALFORMED_JSON_STRING,
         }),
+        intentional(Entry {
+            origin: "depth-env-empty",
+            tier: Bootstrap,
+            at: "snapshot",
+            getter: "Get",
+            key: "logs_config.processing_rules",
+            adp: Adp::value("null"),
+            cause: ABSENT_PROCESSING_RULES,
+        }),
+        intentional(Entry {
+            origin: "depth-env-empty",
+            tier: Bootstrap,
+            at: "snapshot",
+            getter: "Get",
+            key: "logs_config.tag_filters",
+            adp: Adp::value("null"),
+            cause: EMPTY_TAG_FILTERS,
+        }),
+        intentional(Entry {
+            origin: "depth-env-not-json",
+            tier: Leaf,
+            at: "snapshot",
+            getter: "Get",
+            key: "logs_config.tag_filters",
+            adp: Adp::value("{}"),
+            cause: EMPTY_TAG_FILTERS,
+        }),
         known_bug(Entry {
             origin: "depth-env-not-json",
             tier: Leaf,
@@ -762,37 +684,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
                 "invalid JSON-encoded map: expected value at line 1 column 1",
             ),
             cause: MALFORMED_JSON_STRING,
-        }),
-        intentional(Entry {
-            origin: "depth-env-secondary-name",
-            tier: Translate,
-            at: "snapshot",
-            getter: "-",
-            key: "otlp_config.metrics.tag_cardinality",
-            adp: Adp::error(
-                "error translating config key `otlp_config.metrics.tag_cardinality`: unknown tag cardinality `cr-a`; expected low, orch, orchestrator, high, or none",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
-        }),
-        known_bug(Entry {
-            origin: "depth-set-bool-words",
-            tier: Leaf,
-            at: "final",
-            getter: "GetBool",
-            key: "allow_arbitrary_tags",
-            adp: Adp::error("invalid value: string \"on\", expected a boolean, a boolean string, or a number"),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
-            origin: "depth-set-bool-words",
-            tier: Deserialize,
-            at: "update allow_arbitrary_tags #1",
-            getter: "-",
-            key: "allow_arbitrary_tags",
-            adp: Adp::error(
-                "invalid value: string \"on\", expected a boolean, a boolean string, or a number",
-            ),
-            cause: UNPARSEABLE_SCALAR_STRING,
         }),
         known_bug(Entry {
             origin: "depth-set-empty-list",
@@ -874,15 +765,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             origin: "depth-set-empty-string",
             tier: Leaf,
             at: "final",
-            getter: "GetBool",
-            key: "allow_arbitrary_tags",
-            adp: Adp::error("invalid value: string \"\", expected a boolean, a boolean string, or a number"),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
-            origin: "depth-set-empty-string",
-            tier: Leaf,
-            at: "final",
             getter: "GetFloat64",
             key: "apm_config.errors_per_second",
             adp: Adp::error("invalid value: string \"\", expected a number, a numeric string, or a boolean"),
@@ -905,17 +787,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             key: "agent_ipc.grpc_max_message_size",
             adp: Adp::error(
                 "invalid value: string \"\", expected an integer, a numeric string, or a boolean",
-            ),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
-            origin: "depth-set-empty-string",
-            tier: Deserialize,
-            at: "update allow_arbitrary_tags #1",
-            getter: "-",
-            key: "allow_arbitrary_tags",
-            adp: Adp::error(
-                "invalid value: string \"\", expected a boolean, a boolean string, or a number",
             ),
             cause: UNPARSEABLE_SCALAR_STRING,
         }),
@@ -2076,15 +1947,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             ),
             cause: COLLECTION_SHAPE_MISMATCH,
         }),
-        known_bug(Entry {
-            origin: "derived-stop-timeout-default-source",
-            tier: Derived,
-            at: "final",
-            getter: "GetInt",
-            key: "data_plane.stop_timeout",
-            adp: Adp::value("16"),
-            cause: STOP_TIMEOUT_RECOMPUTED,
-        }),
         intentional(Entry {
             origin: "derived-stop-timeout-default-source",
             tier: Bootstrap,
@@ -2111,37 +1973,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             key: "container_proc_root",
             adp: Adp::value("\"/host/proc\""),
             cause: UNRESOLVED_AGENT_DEFAULT,
-        }),
-        known_bug(Entry {
-            origin: "env-bool-unparseable-kept-raw",
-            tier: Leaf,
-            at: "snapshot",
-            getter: "GetBool",
-            key: "dogstatsd_origin_detection",
-            adp: Adp::error("invalid value: string \"yes\", expected a boolean, a boolean string, or a number"),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
-            origin: "env-bool-unparseable-kept-raw",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "-",
-            key: "<boot>",
-            adp: Adp::error(
-                "failed to build the configuration base: environment variable `DD_DOGSTATSD_ORIGIN_DETECTION` (dogstatsd_origin_detection): invalid boolean `yes`",
-            ),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
-            origin: "env-bool-unparseable-kept-raw",
-            tier: Deserialize,
-            at: "snapshot",
-            getter: "-",
-            key: "dogstatsd_origin_detection",
-            adp: Adp::error(
-                "invalid value: string \"yes\", expected a boolean, a boolean string, or a number",
-            ),
-            cause: UNPARSEABLE_SCALAR_STRING,
         }),
         known_bug(Entry {
             origin: "env-map-bad-json",
@@ -2200,33 +2031,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             key: "apm_config.apm_non_local_traffic",
             adp: Adp::value("false"),
             cause: UNRESOLVED_AGENT_DEFAULT,
-        }),
-        known_bug(Entry {
-            origin: "logs-enabled-yes-yaml",
-            tier: Leaf,
-            at: "snapshot",
-            getter: "GetBool",
-            key: "logs_enabled",
-            adp: Adp::error("invalid value: string \"yes\", expected a boolean, a boolean string, or a number"),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
-            origin: "logs-enabled-yes-yaml",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "GetBool",
-            key: "logs_enabled",
-            adp: Adp::error("invalid value: string \"yes\", expected a boolean, a boolean string, or a number"),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
-            origin: "logs-enabled-yes-yaml",
-            tier: Deserialize,
-            at: "snapshot",
-            getter: "-",
-            key: "logs_enabled",
-            adp: Adp::error("invalid value: string \"yes\", expected a boolean, a boolean string, or a number"),
-            cause: UNPARSEABLE_SCALAR_STRING,
         }),
         intentional(Entry {
             origin: "proxy-env-bare-lowercase",
@@ -2290,17 +2094,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             key: "log_file_max_rolls",
             adp: Adp::value("2000"),
             cause: SCHEMA_ENFORCE_UNSUPPORTED,
-        }),
-        intentional(Entry {
-            origin: "valid-stream-updates",
-            tier: Translate,
-            at: "update dogstatsd_tag_cardinality #2",
-            getter: "-",
-            key: "dogstatsd_tag_cardinality",
-            adp: Adp::error(
-                "error translating config key `dogstatsd_tag_cardinality`: unknown tag cardinality `bogus`; expected low, orch, orchestrator, high, or none",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
         }),
         known_bug(Entry {
             origin: "yaml-duplicate-key",
@@ -2404,6 +2197,12 @@ const COLLECTION_SHAPE_MISMATCH: Cause = Cause {
     issue: Some(2756),
 };
 
+const EMPTY_TAG_FILTERS: Cause = Cause {
+    name: "empty-tag-filters",
+    why: "null and an empty map both mean no log tag filters",
+    issue: None,
+};
+
 const MALFORMED_JSON_STRING: Cause = Cause {
     name: "malformed-json-string",
     why: "a non-JSON string for a map or JSON-list key; the Agent's getter returns empty with a warning, ADP rejects. \
@@ -2430,12 +2229,6 @@ const SCALAR_GIVEN_COLLECTION: Cause = Cause {
     issue: Some(2755),
 };
 
-const STOP_TIMEOUT_RECOMPUTED: Cause = Cause {
-    name: "stop-timeout-recomputed",
-    why: "the Agent computes data_plane.stop_timeout once at load; ADP recomputes it from later inputs",
-    issue: Some(2757),
-};
-
 const TRANSLATOR_REJECTS_VALUE: Cause = Cause {
     name: "translator-rejects-value",
     why: "the translator rejects a string that is not a valid enum or size value, and with it the whole update; the Agent's getter passes it through",
@@ -2453,7 +2246,7 @@ duplicate or rename",
 
 const UNPARSEABLE_SCALAR_STRING: Cause = Cause {
     name: "unparseable-scalar-string",
-    why: "a string that does not parse as the key's bool or number (on, yes, empty, 2.5); the Agent's getter reads zero, ADP rejects",
+    why: "a string that does not parse as the key's number (empty, 2.5); the Agent's getter reads zero, ADP rejects",
     issue: Some(2755),
 };
 

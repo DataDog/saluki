@@ -224,8 +224,8 @@ mod tests {
             "no remapped runtime metric should be emitted"
         );
 
-        assert_eq!(languages.len(), 1);
-        assert!(languages.contains("go"));
+        // As in the Agent, no language is detected while runtime metrics are not remapped (#3677).
+        assert!(languages.is_empty(), "{languages:?}");
     }
 
     #[test]
@@ -265,8 +265,8 @@ mod tests {
             "no remapped runtime metrics should be emitted"
         );
 
-        assert_eq!(languages.len(), 1);
-        assert!(languages.contains("jvm"));
+        // As in the Agent, no language is detected while runtime metrics are not remapped (#3677).
+        assert!(languages.is_empty(), "{languages:?}");
     }
 
     #[test]

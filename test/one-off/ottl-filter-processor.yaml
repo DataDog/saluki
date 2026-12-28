@@ -12,6 +12,10 @@ data_plane:
 # Local placeholder; no real intake needed for topology to start.
 dd_url: "http://127.0.0.1:9999"
 
+# Traces go to the trace intake of the site, not to `dd_url`, so they need their own placeholder.
+apm_config:
+  apm_dd_url: "http://127.0.0.1:9999"
+
 log_level: agent_data_plane::components::ottl_filter_processor=debug,agent_data_plane::components::ottl_transform_processor=debug,info
 
 ottl_filter_config:

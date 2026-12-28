@@ -1,7 +1,10 @@
 //! Inputs of the logs pipeline.
 
-use agent_data_plane_config::domains::logs::{self, ProcessingRule};
-use saluki_components::{encoders::LogsTagFilters, transforms::LogsProcessingRule};
+use agent_data_plane_config::domains::logs::{self, EffectiveCompression, ProcessingRule};
+use saluki_components::{
+    encoders::{LogsCompression, LogsTagFilters},
+    transforms::LogsProcessingRule,
+};
 use tracing::warn;
 
 /// Builds the validated logs processing rules that apply to check and OTLP logs, in their configured order.
@@ -33,6 +36,15 @@ pub(crate) fn logs_processing_rules(rules: &[ProcessingRule]) -> Vec<LogsProcess
             | ProcessingRule::MultiLine { .. } => None,
         })
         .collect()
+}
+
+/// Returns the compression of logs payloads.
+pub(crate) fn logs_compression(compression: &logs::Compression) -> LogsCompression {
+    match compression.effective() {
+        EffectiveCompression::None => LogsCompression::None,
+        EffectiveCompression::Gzip { level } => LogsCompression::Gzip { level },
+        EffectiveCompression::Zstd { level } => LogsCompression::Zstd { level },
+    }
 }
 
 /// Builds the filters on the tags of check and OTLP logs, as the Agent's `configureTagFilters` does
@@ -147,5 +159,28 @@ mod tests {
 
         assert!(filters.is_empty());
         assert!(filters.retains("env:dev"));
+    }
+
+    #[test]
+    fn logs_compression_uses_the_level_of_the_effective_kind() {
+        let compression = |enabled, kind| logs::Compression {
+            enabled,
+            kind,
+            gzip_level: 4,
+            zstd_level: 7,
+        };
+
+        assert_eq!(
+            logs_compression(&compression(true, logs::CompressionKind::Gzip)),
+            LogsCompression::Gzip { level: 4 }
+        );
+        assert_eq!(
+            logs_compression(&compression(true, logs::CompressionKind::Zstd)),
+            LogsCompression::Zstd { level: 7 }
+        );
+        assert_eq!(
+            logs_compression(&compression(false, logs::CompressionKind::Zstd)),
+            LogsCompression::None
+        );
     }
 }

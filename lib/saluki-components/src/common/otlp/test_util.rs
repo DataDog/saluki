@@ -29,6 +29,8 @@ use saluki_io::net::{BoundListenAddress, ListenAddress};
 use saluki_metrics::MetricsBuilder;
 use tokio::net::TcpListener;
 
+use super::encoding::Encoding;
+use super::handler_error::OtlpHandlerError;
 use super::proxy::{OtlpProxy, OtlpProxyDestinations};
 use super::{Metrics, OtlpHandler, OtlpServerConfiguration, Signal};
 use crate::common::datadog::test_util::init_crypto_provider;
@@ -186,10 +188,10 @@ pub(super) fn proxy_to(grpc: &FakeUpstream, http: &FakeUpstream) -> OtlpProxy {
     OtlpProxy::new(&destinations, MetricsBuilder::default()).expect("proxy should build")
 }
 
-/// An OTLP handler that records the signal and the body of each request that it handled.
+/// An OTLP handler that records the signal, the body and the encoding of each request that it handled.
 #[derive(Clone, Default)]
 pub(super) struct RecordingHandler {
-    handled: Arc<Mutex<Vec<(Signal, Bytes)>>>,
+    handled: Arc<Mutex<Vec<(Signal, Bytes, Encoding)>>>,
 }
 
 impl RecordingHandler {
@@ -203,45 +205,57 @@ impl RecordingHandler {
         let handled = self.handled.lock().expect("lock should not be poisoned");
         handled
             .iter()
-            .filter(|(handled, _)| *handled == signal)
-            .map(|(_, body)| body.clone())
+            .filter(|(handled, _, _)| *handled == signal)
+            .map(|(_, body, _)| body.clone())
             .collect()
     }
 
-    fn record(&self, signal: Signal, body: Bytes) -> Result<(), GenericError> {
+    /// Returns the encodings of the requests of `signal` that the handler handled, in order.
+    pub(super) fn encodings(&self, signal: Signal) -> Vec<Encoding> {
+        let handled = self.handled.lock().expect("lock should not be poisoned");
+        handled
+            .iter()
+            .filter(|(handled, _, _)| *handled == signal)
+            .map(|(_, _, encoding)| *encoding)
+            .collect()
+    }
+
+    fn record(&self, signal: Signal, body: Bytes, encoding: Encoding) -> Result<(), OtlpHandlerError> {
         self.handled
             .lock()
             .expect("lock should not be poisoned")
-            .push((signal, body));
+            .push((signal, body, encoding));
         Ok(())
     }
 }
 
 #[async_trait]
 impl OtlpHandler for RecordingHandler {
-    async fn handle_metrics(&self, body: Bytes) -> Result<(), GenericError> {
-        self.record(Signal::Metrics, body)
+    async fn handle_metrics(&self, body: Bytes, encoding: Encoding) -> Result<(), OtlpHandlerError> {
+        self.record(Signal::Metrics, body, encoding)
     }
 
-    async fn handle_logs(&self, body: Bytes) -> Result<(), GenericError> {
-        self.record(Signal::Logs, body)
+    async fn handle_logs(&self, body: Bytes, encoding: Encoding) -> Result<(), OtlpHandlerError> {
+        self.record(Signal::Logs, body, encoding)
     }
 
-    async fn handle_traces(&self, body: Bytes) -> Result<(), GenericError> {
-        self.record(Signal::Traces, body)
+    async fn handle_traces(
+        &self, body: Bytes, encoding: Encoding, _client_computed_stats: bool,
+    ) -> Result<(), OtlpHandlerError> {
+        self.record(Signal::Traces, body, encoding)
     }
 }
 
 /// OTLP servers that a test started, on ephemeral loopback ports.
-pub(super) struct TestServers {
-    pub(super) supervisor: TestSupervisor,
-    pub(super) http_port: u16,
-    pub(super) grpc_port: u16,
+pub(crate) struct TestServers {
+    pub(crate) supervisor: TestSupervisor,
+    pub(crate) http_port: u16,
+    pub(crate) grpc_port: u16,
 }
 
 impl TestServers {
     /// Returns a server configuration for ephemeral loopback ports.
-    pub(super) fn configuration() -> OtlpServerConfiguration {
+    pub(crate) fn configuration() -> OtlpServerConfiguration {
         OtlpServerConfiguration::new(
             Some(ListenAddress::tcp_loopback(0)),
             Some(ListenAddress::tcp_loopback(0)),
@@ -252,7 +266,7 @@ impl TestServers {
     /// Builds `configuration` with `handler`, and waits until both servers accept connections.
     ///
     /// `id` must be unique among the tests, so that each test finds the ports of its own servers.
-    pub(super) async fn start(id: &str, configuration: OtlpServerConfiguration, handler: impl OtlpHandler) -> Self {
+    pub(crate) async fn start(id: &str, configuration: OtlpServerConfiguration, handler: impl OtlpHandler) -> Self {
         let supervisor = TestSupervisor::start("otlp-test").await;
         let http_id = format!("http-{id}");
         let grpc_id = format!("grpc-{id}");
@@ -280,7 +294,7 @@ impl TestServers {
     }
 
     /// Stops the servers.
-    pub(super) async fn shutdown(self) {
+    pub(crate) async fn shutdown(self) {
         self.supervisor
             .shutdown()
             .await
@@ -318,8 +332,8 @@ pub(super) async fn wait_for_port(port: u16) {
 
 /// A response that a test client received, with its body and trailers read in full.
 #[derive(Debug)]
-pub(super) struct Received {
-    pub(super) status: StatusCode,
+pub(crate) struct Received {
+    pub(crate) status: StatusCode,
     pub(super) version: Version,
     pub(super) headers: HeaderMap,
     pub(super) body: Bytes,
@@ -329,12 +343,12 @@ pub(super) struct Received {
 /// A client for plaintext test servers.
 ///
 /// With [`HttpProtocol::Http2`] it speaks HTTP/2 with prior knowledge, as gRPC clients do.
-pub(super) struct TestClient {
+pub(crate) struct TestClient {
     client: HttpClient,
 }
 
 impl TestClient {
-    pub(super) fn new(protocol: HttpProtocol) -> Self {
+    pub(crate) fn new(protocol: HttpProtocol) -> Self {
         // A FIPS build refuses to build a client without the crypto provider, so install it before the client builds.
         init_crypto_provider();
         let client = HttpClient::builder()
@@ -365,7 +379,7 @@ impl TestClient {
     /// # Errors
     ///
     /// If the server doesn't answer, or the response body fails, an error is returned.
-    pub(super) async fn send(
+    pub(crate) async fn send(
         &mut self, method: &str, uri: &str, headers: &[(&'static str, &str)], body: impl Into<Bytes>,
     ) -> Result<Received, GenericError> {
         let mut request = http::Request::builder()

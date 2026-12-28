@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use saluki_core::data_model::{
-    origin::{OriginTagCardinality, OriginTagsResolver, RawOrigin},
+    origin::{OriginTagCardinality, RawOrigin},
     tags::SharedTagSet,
 };
 use saluki_env::{
@@ -11,11 +11,11 @@ use saluki_env::{
     },
     WorkloadProvider,
 };
+use saluki_io::deser::codec::dogstatsd::ClientOrigin;
 use tracing::trace;
 
-use super::{replay::CapturedTaggerHandle, tags::WellKnownTags};
-
-const REPLAY_PROCESS_ID_MARKER: u32 = 1u32 << 31;
+use super::tags::WellKnownTags;
+use crate::common::datadog::dogstatsd::CapturedTaggerHandle;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum ProcessOrigin {
@@ -29,18 +29,6 @@ impl ProcessOrigin {
             Self::Pinned(entity_id) => entity_id.as_ref(),
             Self::Replay(_) => None,
         }
-    }
-}
-
-pub(super) fn mark_replay_process_id(process_id: u32) -> u32 {
-    process_id | REPLAY_PROCESS_ID_MARKER
-}
-
-fn captured_process_id_from_replay(process_id: u32) -> Option<u32> {
-    if process_id & REPLAY_PROCESS_ID_MARKER != 0 {
-        Some(process_id & !REPLAY_PROCESS_ID_MARKER)
-    } else {
-        None
     }
 }
 
@@ -77,17 +65,18 @@ pub struct OriginEnrichmentConfiguration {
     /// `false`.
     pub origin_detection_unified: bool,
 
-    /// Whether or not to opt out of origin detection for DogStatsD metrics.
-    ///
-    /// When set to `true`, and the metric explicitly denotes a cardinality of `"none"`, origin enrichment will be
-    /// skipped. This is only applicable to DogStatsD metrics when unified origin detection behavior isn't enabled.
-    pub origin_detection_optout: bool,
-
     /// Whether or not to parse client-provided origin fields from DogStatsD payloads.
     ///
     /// When enabled, the `c:` (Local Data), `e:` (External Data), and `card:` (Cardinality) protocol fields are
     /// parsed and used for origin enrichment.
     pub origin_detection_client: bool,
+
+    /// Whether or not to add the tags of the global entity to all data.
+    ///
+    /// When set to `true`, unified origin detection and the cardinality `none` don't stop these tags. Set it on EKS
+    /// Fargate only. There, the global entity holds the static tags of the Datadog Agent, which it always adds. On
+    /// other platforms, it can also hold tags that the Datadog Agent doesn't always add, such as ECS task tags.
+    pub always_add_global_tags: bool,
 }
 
 #[cfg(test)]
@@ -100,8 +89,8 @@ impl OriginEnrichmentConfiguration {
             entity_id_precedence: false,
             tag_cardinality: OriginTagCardinality::Low,
             origin_detection_unified: false,
-            origin_detection_optout: true,
             origin_detection_client: false,
+            always_add_global_tags: false,
         }
     }
 }
@@ -151,7 +140,7 @@ impl DogStatsDOriginTagResolver {
         let tag_cardinality = origin.cardinality().unwrap_or(self.config.tag_cardinality);
 
         if !self.config.origin_detection_unified {
-            if self.config.origin_detection_optout && tag_cardinality == OriginTagCardinality::None {
+            if tag_cardinality == OriginTagCardinality::None {
                 trace!("Skipping origin enrichment for DogStatsD metric with cardinality 'none'.");
                 return collected_tags;
             }
@@ -226,14 +215,17 @@ impl DogStatsDOriginTagResolver {
         self.collect_origin_tags_with_process_entity(origin, origin.process_id())
     }
 
-    pub(super) fn resolve_origin_tags_with_process_origin(
-        &self, mut origin: RawOrigin<'_>, process_origin: Option<&ProcessOrigin>,
+    /// Resolves the origin tags of a packet, using the sender identity pinned when the packet was received.
+    ///
+    /// The tags of the global entity follow the tags of the origin, as in `EnrichTags` in the Datadog Agent tagger.
+    /// <https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/comp/core/tagger/impl/tagger.go#L426>
+    pub(super) fn resolve_origin_tags(
+        &self, origin: RawOrigin<'_>, process_origin: Option<&ProcessOrigin>,
     ) -> SharedTagSet {
-        match process_origin {
-            Some(ProcessOrigin::Replay(process_id)) => {
-                origin.set_process_id(mark_replay_process_id(*process_id));
-                self.resolve_origin_tags(origin)
-            }
+        let tag_cardinality = origin.cardinality().unwrap_or(self.config.tag_cardinality);
+
+        let mut tags = match process_origin {
+            Some(ProcessOrigin::Replay(process_id)) => self.resolve_replay_origin_tags(*process_id, &origin),
             Some(ProcessOrigin::Pinned(process_entity_id)) => {
                 let resolved_origin = self
                     .workload_provider
@@ -241,27 +233,60 @@ impl DogStatsDOriginTagResolver {
                     .unwrap_or_else(|| ResolvedOrigin::from_parts(origin.cardinality(), None, None, None, None));
                 self.collect_origin_tags_with_process_entity(&resolved_origin, process_entity_id.as_ref())
             }
-            None => self.resolve_origin_tags(origin),
+            None => self.resolve_live_origin_tags(origin),
+        };
+
+        self.add_global_tags(&mut tags, tag_cardinality);
+        tags
+    }
+
+    /// Adds the tags of the global entity to the resolved `origin_tags` of a packet.
+    ///
+    /// Legacy origin detection always adds them. Unified origin detection adds them only when no origin gave tags. The
+    /// cardinality [`OriginTagCardinality::None`] adds none.
+    ///
+    /// With unified origin detection, the Datadog Agent adds none when it knows the entity of the origin, even if that
+    /// entity has no tags at the cardinality. This method adds them in that case, because the workload provider gives the
+    /// same result for an entity with no tags as for an unknown entity.
+    ///
+    /// When `always_add_global_tags` is set, this method always adds them, with low cardinality in place of `None`.
+    fn add_global_tags(&self, origin_tags: &mut SharedTagSet, tag_cardinality: OriginTagCardinality) {
+        let tag_cardinality = if self.config.always_add_global_tags {
+            match tag_cardinality {
+                OriginTagCardinality::None => OriginTagCardinality::Low,
+                cardinality => cardinality,
+            }
+        } else if tag_cardinality == OriginTagCardinality::None
+            || (self.config.origin_detection_unified && !origin_tags.is_empty())
+        {
+            return;
+        } else {
+            tag_cardinality
+        };
+
+        if let Some(global_tags) = self
+            .workload_provider
+            .get_tags_for_entity(&EntityId::Global, tag_cardinality)
+        {
+            origin_tags.extend_from_shared(&global_tags);
         }
     }
-}
 
-impl OriginTagsResolver for DogStatsDOriginTagResolver {
-    fn resolve_origin_tags(&self, origin: RawOrigin<'_>) -> SharedTagSet {
-        // Replay traffic is tagged by setting the marker bit on the origin process ID. It bypasses the live enrichment
-        // pipeline entirely: the captured `TaggerState` already contains fully-resolved tags per entity, so the
-        // resolver's entity-ID-walking logic has nothing to add.
-        if let Some(captured_process_id) = origin.process_id().and_then(captured_process_id_from_replay) {
-            if let Some(store) = self.captured_tagger.current() {
-                let cardinality = origin.cardinality().unwrap_or(self.config.tag_cardinality);
-                return store
-                    .lookup(captured_process_id as i32, cardinality)
-                    .unwrap_or_default();
-            }
-            trace!(?origin, "Replay-flagged origin but no captured tagger available.");
+    /// Resolves the origin tags of replayed traffic from the captured tagger state.
+    ///
+    /// The captured state already holds fully resolved tags per entity, so this never looks up a live origin.
+    fn resolve_replay_origin_tags(&self, captured_process_id: u32, origin: &RawOrigin<'_>) -> SharedTagSet {
+        let Some(store) = self.captured_tagger.current() else {
+            trace!(?origin, "Replayed origin but no captured tagger available.");
             return SharedTagSet::default();
-        }
+        };
+        let cardinality = origin.cardinality().unwrap_or(self.config.tag_cardinality);
+        store
+            .lookup(captured_process_id as i32, cardinality)
+            .unwrap_or_default()
+    }
 
+    fn resolve_live_origin_tags(&self, origin: RawOrigin<'_>) -> SharedTagSet {
         match self.workload_provider.get_resolved_origin(origin.clone()) {
             Some(resolved_origin) => self.collect_origin_tags(&resolved_origin),
             None => {
@@ -272,20 +297,13 @@ impl OriginTagsResolver for DogStatsDOriginTagResolver {
     }
 }
 
-/// Builds a `RawOrigin` from the origin fields of a DogStatsD packet and its well-known tags.
-///
-/// Metric, event, and service check packets all carry the same origin fields.
-pub fn origin_from_packet<'a>(
-    local_data: Option<&'a str>, external_data: Option<&'a str>, cardinality: Option<OriginTagCardinality>,
-    well_known_tags: &WellKnownTags<'a>,
-) -> RawOrigin<'a> {
-    let cardinality = cardinality.or(well_known_tags.cardinality);
-
+/// Builds a `RawOrigin` from the client-provided origin of a DogStatsD packet and its well-known tags.
+pub fn origin_from_packet<'a>(client_origin: &ClientOrigin<'a>, well_known_tags: &WellKnownTags<'a>) -> RawOrigin<'a> {
     let mut origin = RawOrigin::default();
     origin.set_pod_uid(well_known_tags.pod_uid);
-    origin.set_local_data(local_data);
-    origin.set_external_data(external_data);
-    origin.set_cardinality(cardinality);
+    origin.set_local_data(client_origin.local_data);
+    origin.set_external_data(client_origin.external_data);
+    origin.set_cardinality(client_origin.cardinality.or(well_known_tags.cardinality));
     origin
 }
 
@@ -317,6 +335,8 @@ mod tests {
         (&EID_LOCAL_POD, "tag_source:local-pod"),
         (&EID_EXTERNAL_POD, "tag_source:external-pod"),
     ];
+
+    static GLOBAL_TAG: &str = "tag_source:global";
 
     fn single_tag(tag: &str) -> SharedTagSet {
         let mut tag_set = TagSet::default();
@@ -354,7 +374,7 @@ mod tests {
             workload_provider.add_entity_shared_tags(entity_id.clone(), single_tag(tag));
         }
 
-        DogStatsDOriginTagResolver::new(config, Arc::new(workload_provider), CapturedTaggerHandle::new())
+        DogStatsDOriginTagResolver::new(config, Arc::new(workload_provider), CapturedTaggerHandle::default())
     }
 
     /// Builds a resolver with UDS origin detection enabled at `tag_cardinality`.
@@ -399,12 +419,19 @@ mod tests {
             assert_ne!(packet_cardinality, tag_cardinality, "{tag}");
 
             assert_eq!(
-                origin_from_packet(None, None, Some(packet_cardinality), &well_known_tags).cardinality(),
+                origin_from_packet(
+                    &ClientOrigin {
+                        cardinality: Some(packet_cardinality),
+                        ..Default::default()
+                    },
+                    &well_known_tags
+                )
+                .cardinality(),
                 Some(packet_cardinality),
                 "{tag} with packet cardinality"
             );
             assert_eq!(
-                origin_from_packet(None, None, None, &well_known_tags).cardinality(),
+                origin_from_packet(&ClientOrigin::default(), &well_known_tags).cardinality(),
                 Some(tag_cardinality),
                 "{tag} without packet cardinality"
             );
@@ -479,8 +506,8 @@ mod tests {
                 entity_id_precedence,
                 tag_cardinality: OriginTagCardinality::High,
                 origin_detection_unified: false,
-                origin_detection_optout: false,
                 origin_detection_client: false,
+                always_add_global_tags: false,
             };
 
             let origin_tags_resolver = build_tags_resolver_with_default_tags(tag_resolver_config);
@@ -510,8 +537,8 @@ mod tests {
             entity_id_precedence: false,
             tag_cardinality: OriginTagCardinality::High,
             origin_detection_unified: true,
-            origin_detection_optout: false,
             origin_detection_client: false,
+            always_add_global_tags: false,
         };
 
         let origin_tags_resolver = build_tags_resolver_with_default_tags(tag_resolver_config);
@@ -637,7 +664,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_origin_tags_dispatches_to_captured_store_when_replay_flag_set() {
+    fn replayed_origin_tags_come_from_the_captured_store() {
         use datadog_protos::agent::{Entity as ProtoEntity, TaggerState};
 
         // Build a captured store with a single entity keyed by PID 7777.
@@ -656,39 +683,34 @@ mod tests {
             pid_map,
             duration: 0,
         };
-        let captured_tagger = CapturedTaggerHandle::new();
-        captured_tagger.set_current(Some(super::super::replay::CapturedTaggerStore::from_tagger_state(
-            state,
-        )));
+        let captured_tagger = CapturedTaggerHandle::default();
+        captured_tagger.set_current(Some(
+            crate::common::datadog::dogstatsd::CapturedTaggerStore::from_tagger_state(state),
+        ));
 
         // Build a resolver whose live workload provider is empty; if the replay path is wired wrong, we'd get
         // no tags. If it's wired right, we get the captured tags.
         let resolver = enabled_resolver(OriginTagCardinality::Low, TestWorkloadProvider::new(), captured_tagger);
 
         let mut origin = RawOrigin::default();
-        origin.set_process_id(mark_replay_process_id(7777));
         origin.set_cardinality(OriginTagCardinality::Low);
 
-        let tags = resolver.resolve_origin_tags(origin);
+        let tags = resolver.resolve_origin_tags(origin, Some(&ProcessOrigin::Replay(7777)));
         let tag_strs: Vec<String> = tags.into_iter().map(|t| t.as_str().to_string()).collect();
         assert!(tag_strs.contains(&"env:captured".to_string()));
         assert!(tag_strs.contains(&"service:replayed".to_string()));
     }
 
     #[test]
-    fn resolve_origin_tags_returns_empty_when_replay_flag_set_but_no_captured_store() {
-        // If the replay flag is set but no captured store is current, the resolver returns an empty tag set
-        // (no fallback to the live tagger). This guards against accidentally serving live tags for replay packets.
+    fn replayed_origin_tags_are_empty_without_a_captured_store() {
+        // With no captured store current, replayed traffic gets no origin tags rather than the live tags of its origin.
         let resolver = enabled_resolver(
             OriginTagCardinality::Low,
             TestWorkloadProvider::new(),
-            CapturedTaggerHandle::new(),
+            CapturedTaggerHandle::default(),
         );
 
-        let mut origin = RawOrigin::default();
-        origin.set_process_id(mark_replay_process_id(7777));
-
-        let tags = resolver.resolve_origin_tags(origin);
+        let tags = resolver.resolve_origin_tags(RawOrigin::default(), Some(&ProcessOrigin::Replay(7777)));
         assert!(
             tags.is_empty(),
             "replay path with no captured store must return empty tags"
@@ -697,23 +719,21 @@ mod tests {
 
     #[test]
     fn resolve_origin_tags_live_path_resolves_tags_via_workload_provider() {
-        // Exercises the real, non-replay production entry point: `resolve_origin_tags` asks the workload provider to
-        // resolve the raw origin, then walks the resolved entity IDs to collect tags. Every other test either drives
-        // the internal `collect_origin_tags` directly or takes the replay bypass, so this is the only coverage of the
-        // live `get_resolved_origin` -> `collect_origin_tags` path through the trait method.
+        // The live path asks the workload provider to resolve the raw origin, then walks the resolved entity IDs to
+        // collect tags.
         let mut workload_provider = TestWorkloadProvider::new();
         workload_provider.add_entity_shared_tags(EntityId::ContainerPid(4242), single_tag("tag_source:live-pid"));
         let resolver = enabled_resolver(
             OriginTagCardinality::High,
             workload_provider,
-            CapturedTaggerHandle::new(),
+            CapturedTaggerHandle::default(),
         );
 
-        // A plain process ID (no replay marker bit) resolves to `EntityId::ContainerPid(4242)` via the live path.
+        // A process ID in the raw origin resolves to `EntityId::ContainerPid(4242)` via the live path.
         let mut origin = RawOrigin::default();
         origin.set_process_id(4242);
 
-        let tags = resolver.resolve_origin_tags(origin);
+        let tags = resolver.resolve_origin_tags(origin, None);
         assert_eq!(tags, single_tag("tag_source:live-pid"));
     }
 
@@ -725,11 +745,11 @@ mod tests {
         let resolver = enabled_resolver(
             OriginTagCardinality::High,
             workload_provider,
-            CapturedTaggerHandle::new(),
+            CapturedTaggerHandle::default(),
         );
         let process_origin = ProcessOrigin::Pinned(Some(pinned_entity));
 
-        let tags = resolver.resolve_origin_tags_with_process_origin(RawOrigin::default(), Some(&process_origin));
+        let tags = resolver.resolve_origin_tags(RawOrigin::default(), Some(&process_origin));
 
         assert_eq!(tags, single_tag("tag_source:pinned-container"));
     }
@@ -741,10 +761,153 @@ mod tests {
         let resolver = enabled_resolver(
             OriginTagCardinality::High,
             TestWorkloadProvider::new(),
-            CapturedTaggerHandle::new(),
+            CapturedTaggerHandle::default(),
         );
 
-        let tags = resolver.resolve_origin_tags(RawOrigin::default());
+        let tags = resolver.resolve_origin_tags(RawOrigin::default(), None);
         assert!(tags.is_empty(), "unresolved origin must produce no tags");
+    }
+
+    /// Builds a resolver whose provider holds `GLOBAL_TAG` on the global entity and the default tag of each entity.
+    fn resolver_with_global_tags(config: OriginEnrichmentConfiguration) -> DogStatsDOriginTagResolver {
+        let mut workload_provider = TestWorkloadProvider::new();
+        workload_provider.add_entity(EntityId::Global, &[GLOBAL_TAG]);
+        for (entity_id, tag) in ENTITY_TAGS {
+            workload_provider.add_entity_shared_tags(entity_id.clone(), single_tag(tag));
+        }
+        DogStatsDOriginTagResolver::new(config, Arc::new(workload_provider), CapturedTaggerHandle::default())
+    }
+
+    fn tag_strings(tags: &SharedTagSet) -> Vec<&str> {
+        tags.into_iter().map(|tag| tag.as_str()).collect()
+    }
+
+    #[test]
+    fn global_tags_follow_the_origin_detection_scheme() {
+        let unknown = EntityId::Container(MetaString::from_static("unknown-cid"));
+        let pinned = |entity_id: &EntityId| Some(ProcessOrigin::Pinned(Some(entity_id.clone())));
+
+        // Each case has the sender, and then the tags with legacy and with unified origin detection.
+        let cases: [(_, &[&str], &[&str]); 4] = [
+            // No origin, from a transport without socket credentials and from one with them.
+            (None, &[GLOBAL_TAG], &[GLOBAL_TAG]),
+            (Some(ProcessOrigin::Pinned(None)), &[GLOBAL_TAG], &[GLOBAL_TAG]),
+            // An origin without tags is the same as no origin.
+            (pinned(&unknown), &[GLOBAL_TAG], &[GLOBAL_TAG]),
+            // An origin with tags stops the global tags only with unified origin detection.
+            (
+                pinned(&EID_LOCAL_CID),
+                &["tag_source:local-cid", GLOBAL_TAG],
+                &["tag_source:local-cid"],
+            ),
+        ];
+
+        for (process_origin, legacy_tags, unified_tags) in cases {
+            for (unified, expected_tags) in [(false, legacy_tags), (true, unified_tags)] {
+                let resolver = resolver_with_global_tags(OriginEnrichmentConfiguration {
+                    origin_detection_uds: true,
+                    origin_detection_unified: unified,
+                    ..OriginEnrichmentConfiguration::for_test()
+                });
+                let tags = resolver.resolve_origin_tags(RawOrigin::default(), process_origin.as_ref());
+                assert_eq!(
+                    tag_strings(&tags),
+                    expected_tags,
+                    "unified={unified} process_origin={process_origin:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cardinality_none_adds_no_global_tags() {
+        // The cardinality comes from the packet, or from the configuration when the packet has none.
+        let cases = [
+            (Some(OriginTagCardinality::None), OriginTagCardinality::Low),
+            (None, OriginTagCardinality::None),
+        ];
+
+        for (packet_cardinality, tag_cardinality) in cases {
+            for unified in [false, true] {
+                let resolver = resolver_with_global_tags(OriginEnrichmentConfiguration {
+                    origin_detection_uds: true,
+                    origin_detection_unified: unified,
+                    tag_cardinality,
+                    ..OriginEnrichmentConfiguration::for_test()
+                });
+                let mut origin = RawOrigin::default();
+                origin.set_cardinality(packet_cardinality);
+
+                for process_origin in [None, Some(ProcessOrigin::Pinned(Some(EID_LOCAL_CID.clone())))] {
+                    let tags = resolver.resolve_origin_tags(origin.clone(), process_origin.as_ref());
+                    assert!(
+                        tags.is_empty(),
+                        "unified={unified} packet={packet_cardinality:?} \
+                         process_origin={process_origin:?}: {tags:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn always_add_global_tags_ignores_the_scheme_and_the_cardinality() {
+        let pinned = Some(ProcessOrigin::Pinned(Some(EID_LOCAL_CID.clone())));
+
+        // Each case has the cardinality of the packet, the sender, and then the tags.
+        let cases: [(_, _, &[&str]); 4] = [
+            (None, None, &[GLOBAL_TAG]),
+            (None, pinned.clone(), &["tag_source:local-cid", GLOBAL_TAG]),
+            (Some(OriginTagCardinality::None), None, &[GLOBAL_TAG]),
+            // The cardinality still stops the tags of the origin.
+            (Some(OriginTagCardinality::None), pinned, &[GLOBAL_TAG]),
+        ];
+
+        for (packet_cardinality, process_origin, expected_tags) in cases {
+            for unified in [false, true] {
+                let resolver = resolver_with_global_tags(OriginEnrichmentConfiguration {
+                    origin_detection_uds: true,
+                    origin_detection_unified: unified,
+                    always_add_global_tags: true,
+                    ..OriginEnrichmentConfiguration::for_test()
+                });
+                let mut origin = RawOrigin::default();
+                origin.set_cardinality(packet_cardinality);
+
+                let tags = resolver.resolve_origin_tags(origin, process_origin.as_ref());
+                assert_eq!(
+                    tag_strings(&tags),
+                    expected_tags,
+                    "unified={unified} packet={packet_cardinality:?} process_origin={process_origin:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn global_tags_use_the_cardinality_of_the_packet() {
+        let provider = TestWorkloadProvider::with_entity_cardinalities(
+            EntityId::Global,
+            &["ecs_cluster_name:c"],
+            &["task_arn:t"],
+            &[],
+        );
+        let resolver = enabled_resolver(OriginTagCardinality::Low, provider, CapturedTaggerHandle::default());
+
+        let tags = resolver.resolve_origin_tags(RawOrigin::default(), None);
+        assert_eq!(tag_strings(&tags), ["ecs_cluster_name:c"]);
+
+        let mut origin = RawOrigin::default();
+        origin.set_cardinality(OriginTagCardinality::Orchestrator);
+        let tags = resolver.resolve_origin_tags(origin, None);
+        assert_eq!(tag_strings(&tags), ["ecs_cluster_name:c", "task_arn:t"]);
+    }
+
+    #[test]
+    fn replayed_traffic_gets_the_live_global_tags() {
+        // The Agent merges the captured state into its live tagger, so replayed traffic also gets the global tags.
+        let resolver = resolver_with_global_tags(OriginEnrichmentConfiguration::for_test());
+        let tags = resolver.resolve_origin_tags(RawOrigin::default(), Some(&ProcessOrigin::Replay(7777)));
+        assert_eq!(tag_strings(&tags), [GLOBAL_TAG]);
     }
 }

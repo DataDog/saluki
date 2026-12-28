@@ -24,7 +24,7 @@ use tracing::{debug, error, warn};
 use crate::common::datadog::{
     clamp_payload_limits,
     io::RB_BUFFER_CHUNK_SIZE,
-    request_builder::{EndpointEncoder, RequestBuilder},
+    request_builder::{EndpointEncoder, FlushedRequest, RequestBuilder},
     telemetry::ComponentTelemetry,
     DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
 };
@@ -173,8 +173,8 @@ impl IncrementalEncoder for DatadogEvents {
         let maybe_requests = self.request_builder.flush().await;
         for maybe_request in maybe_requests {
             match maybe_request {
-                Ok((events, _data_points, _uncompressed_len, request)) => {
-                    let payload_meta = PayloadMetadata::from_event_count(events);
+                Ok(FlushedRequest { inputs, request, .. }) => {
+                    let payload_meta = PayloadMetadata::from_event_count(inputs);
                     let http_payload = HttpPayload::new(payload_meta, request);
                     let payload = Payload::Http(http_payload);
 
@@ -182,7 +182,7 @@ impl IncrementalEncoder for DatadogEvents {
                         .dispatch(payload)
                         .await
                         .map_err(|source| FlushError::new(dispatched_events, source))?;
-                    dispatched_events += events;
+                    dispatched_events += inputs;
                 }
                 Err(e) => error!(error = %e, "Failed to build Datadog events payload. Continuing..."),
             }
@@ -313,7 +313,7 @@ mod tests {
     use super::EventsEndpointEncoder;
     use crate::common::datadog::{
         io::RB_BUFFER_CHUNK_SIZE,
-        request_builder::{EndpointEncoder as _, RequestBuilder},
+        request_builder::{EndpointEncoder as _, FlushedRequest, RequestBuilder},
         DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT,
     };
 
@@ -523,7 +523,11 @@ mod tests {
         let requests = request_builder.flush().await;
         assert_eq!(2, requests.len(), "the payload should be split in two");
         for request in requests {
-            let (event_count, _, _, request) = request.expect("request should be built");
+            let FlushedRequest {
+                inputs: event_count,
+                request,
+                ..
+            } = request.expect("request should be built");
             let body = request.into_body().into_bytes();
             let payload = proto::EventsPayload::parse_from_bytes(&body).expect("payload should decode");
             assert_eq!(event_count, payload.events.len());

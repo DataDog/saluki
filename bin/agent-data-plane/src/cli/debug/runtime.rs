@@ -8,7 +8,7 @@ use saluki_core::runtime::TreeSnapshot;
 use saluki_error::{ErrorContext as _, GenericError};
 
 use super::runtime_render::{render_dot, render_tree};
-use crate::cli::utils::DataPlaneAPIClient;
+use crate::cli::utils::{exit_with_error, DataPlaneAPIClient};
 
 /// Inspect the runtime.
 #[derive(FromArgs, Debug)]
@@ -22,6 +22,18 @@ pub struct RuntimeCommand {
 #[argh(subcommand)]
 enum RuntimeSubcommand {
     ShowProcesses(ShowProcessesCommand),
+}
+
+impl RuntimeCommand {
+    /// Returns `true` when this subcommand writes structured output to stdout and must suppress bootstrap console logs.
+    pub fn suppresses_console_logs(&self) -> bool {
+        match &self.subcommand {
+            RuntimeSubcommand::ShowProcesses(cmd) => match cmd.output_format() {
+                OutputFormat::Tree => false,
+                OutputFormat::Json | OutputFormat::Dot => true,
+            },
+        }
+    }
 }
 
 /// Show the supervision tree of processes in the running data plane.
@@ -90,15 +102,14 @@ impl SupervisionTreeRequester for DataPlaneAPIClient {
 }
 
 /// Entrypoint for the `debug runtime` commands.
-pub async fn handle_runtime_command(api_client: &mut DataPlaneAPIClient, cmd: RuntimeCommand) {
+pub async fn handle_runtime_command(api_client: &mut DataPlaneAPIClient, cmd: RuntimeCommand, console_logs_off: bool) {
     let mut stdout = std::io::stdout();
     let result = match cmd.subcommand {
         RuntimeSubcommand::ShowProcesses(cmd) => handle_show_processes(api_client, cmd, &mut stdout).await,
     };
 
     if let Err(e) = result {
-        tracing::error!("Failed to show processes: {:#}", e);
-        std::process::exit(1);
+        exit_with_error(console_logs_off, format_args!("Failed to show processes: {:#}", e));
     }
 }
 

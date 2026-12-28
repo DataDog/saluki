@@ -18,6 +18,9 @@ use crate::{ConfigValue, Error};
 /// configuration yields the same byte budget in ADP and the Agent.
 pub const MAX_PAYLOAD_SIZE_BYTES: u64 = 2 * 1024 * 1024;
 
+/// The Datadog site used when `site` is empty.
+pub const DEFAULT_SITE: &str = "datadoghq.com";
+
 /// Cross-cutting configuration shared across domains.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct SharedConfiguration {
@@ -234,7 +237,11 @@ pub struct Endpoints {
     /// `Explicit` only when the value was explicitly configured.
     pub site: ConfigValue<String>,
 
-    /// Full primary intake URL, which overrides [`site`](Self::site) when set explicitly.
+    /// Full primary intake URL, which overrides [`site`](Self::site) when set explicitly to a
+    /// non-empty value.
+    ///
+    /// Traces and APM stats ignore this value. See
+    /// [`traces_primary_endpoint`](Self::traces_primary_endpoint).
     ///
     /// The Core Agent supplies this key at its schema default even when not set by the user or
     /// operator. Provenance is preserved so that we know when this was explicitly set and should
@@ -273,15 +280,30 @@ pub struct Endpoints {
 impl Endpoints {
     /// Returns the primary intake endpoint, as configured and without normalization.
     ///
-    /// An explicitly configured [`dd_url`](Self::dd_url) overrides [`site`](Self::site), even when
-    /// its value equals the schema default: the operator asked for that URL. Otherwise the endpoint
-    /// is derived from `site`. An empty `site` cannot produce an endpoint, so the effective `dd_url`
-    /// value is used instead; it already carries the source schema's default URL.
+    /// An explicit, non-empty [`dd_url`](Self::dd_url) is used verbatim, even when its value equals
+    /// the schema default. An explicit empty `dd_url` counts as unset, because configuration
+    /// management tools often write `dd_url: ""`. A `dd_url` of only whitespace is not empty, so it
+    /// is used verbatim.
+    ///
+    /// Otherwise, the endpoint is `https://app.<site>`. An empty [`site`](Self::site) means
+    /// [`DEFAULT_SITE`]. Any other `site` is used with surrounding whitespace trimmed, so a `site` of
+    /// only whitespace gives `https://app.`, as it does in the Agent.
+    ///
+    /// See [`GetMainEndpoint`](https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/config/utils/endpoints.go#L372-L380).
     pub fn primary_endpoint(&self) -> String {
-        if self.dd_url.is_explicit() || self.site.value.is_empty() {
+        if self.dd_url.is_explicit() && !self.dd_url.value.is_empty() {
             self.dd_url.value.clone()
         } else {
-            format!("https://app.{}", self.site.value)
+            format!("https://app.{}", self.effective_site())
+        }
+    }
+
+    // The site that intake URLs are built from, as `primary_endpoint` documents.
+    fn effective_site(&self) -> &str {
+        if self.site.value.is_empty() {
+            DEFAULT_SITE
+        } else {
+            self.site.value.trim()
         }
     }
 }
@@ -291,9 +313,13 @@ impl Endpoints {
     /// normalization.
     ///
     /// An enabled Observability Pipelines Worker intake wins, then an enabled Vector intake, and then
-    /// [`apm_dd_url`](TracesIntake::apm_dd_url). Without any of them traces follow
-    /// [`primary_endpoint`](Self::primary_endpoint). The first enabled alternate intake shadows the later ones even
-    /// without a URL, in which case traces go to `apm_dd_url`, or else to the default.
+    /// [`apm_dd_url`](TracesIntake::apm_dd_url). Without any of them, traces go to the trace intake of the site,
+    /// `https://trace.agent.<site>`, where the site follows the same rule as in
+    /// [`primary_endpoint`](Self::primary_endpoint). [`dd_url`](Self::dd_url) does not apply to traces. The first
+    /// enabled alternate intake takes precedence even without a URL. In that case, traces use `apm_dd_url` or the
+    /// site's trace intake.
+    ///
+    /// See [`setup.go`](https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/comp/trace/config/impl/setup.go#L257).
     pub fn traces_primary_endpoint(&self) -> String {
         let traces = &self.traces;
         let alternate = [&traces.opw_intake, &traces.vector_intake]
@@ -302,7 +328,7 @@ impl Endpoints {
         match alternate {
             Some(intake) if !intake.url.is_empty() => intake.url.clone(),
             _ if !traces.apm_dd_url.is_empty() => traces.apm_dd_url.clone(),
-            _ => self.primary_endpoint(),
+            _ => format!("https://trace.agent.{}", self.effective_site()),
         }
     }
 }
@@ -312,7 +338,7 @@ impl Endpoints {
 /// Traces are routed on their own, so none of this affects metrics, logs, or events.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct TracesIntake {
-    /// Intake URL that replaces the primary endpoint for traces and APM stats
+    /// Intake URL for traces and APM stats that replaces the trace intake of the site
     /// (`apm_config.apm_dd_url`).
     ///
     /// Empty when unset.
@@ -507,10 +533,22 @@ pub struct Forwarder {
     /// HTTP protocol the forwarder negotiates with the intake.
     pub http_protocol: ForwarderHttpProtocol,
 
-    /// Maximum number of in-flight requests to the intake.
+    /// Maximum number of idle HTTP connections kept open to each intake host.
+    ///
+    /// `None` when nothing sets it.
+    /// [`effective_max_idle_connections_per_host`](Self::effective_max_idle_connections_per_host) then
+    /// uses [`num_workers`](Self::num_workers).
+    pub max_idle_connections_per_host: Option<usize>,
+
+    /// Maximum number of in-flight requests to the intake, per forwarder worker.
     pub max_concurrent_requests: usize,
 
-    /// Number of forwarder worker tasks.
+    /// Number of forwarder workers per endpoint, as the Datadog Agent configures them.
+    ///
+    /// ADP creates no worker tasks. It multiplies
+    /// [`max_concurrent_requests`](Self::max_concurrent_requests) by this value to get the request concurrency of an
+    /// endpoint. It also sizes the idle connection pool when
+    /// [`max_idle_connections_per_host`](Self::max_idle_connections_per_host) is not set.
     pub num_workers: usize,
 
     /// Age, in days, after which payloads queued on disk are discarded.
@@ -541,15 +579,18 @@ pub struct Forwarder {
     /// [`retry_queue_max_size`](Self::retry_queue_max_size) when set explicitly.
     pub retry_queue_payloads_max_size: ConfigValue<u64>,
 
-    /// Grace period the forwarder is given to drain before shutdown.
+    /// Delivery grace of each forwarder endpoint at shutdown, from when its input closes.
+    ///
+    /// During the grace, an endpoint sends only transactions that wait for a first attempt. When the grace elapses, it
+    /// cancels and requeues every request in flight, then persists its retry queue if disk storage is enabled. Zero
+    /// means no grace. The Datadog schema supplies 2 seconds when nothing sets this key.
     pub stop_timeout: Duration,
 
-    /// Whether the forwarder waits for in-flight requests to finish when it shuts down.
+    /// Whether requests in flight when a forwarder endpoint's input closes share its delivery grace.
     ///
-    /// When `false`, in-flight requests are aborted as soon as shutdown begins and their transactions are requeued
-    /// with the other pending transactions, which are then persisted to disk if disk storage is enabled. When `true`,
-    /// in-flight requests are allowed to finish first, bounded by the topology-wide shutdown timeout; if that timeout
-    /// elapses first, nothing pending is persisted. The Datadog schema supplies `false` when nothing sets this key.
+    /// When `false`, those requests are cancelled at once and their transactions are requeued with the other pending
+    /// transactions. When `true`, they can finish within [`stop_timeout`](Self::stop_timeout). ADP uses `true` when
+    /// nothing sets this key, although the Datadog schema default is `false`.
     pub stop_wait_for_inflight: bool,
 
     /// Fraction of available disk the on-disk retry store may use.
@@ -566,6 +607,14 @@ pub struct Forwarder {
 }
 
 impl Forwarder {
+    /// Returns the maximum number of idle HTTP connections kept open to each intake host.
+    ///
+    /// An explicit [`max_idle_connections_per_host`](Self::max_idle_connections_per_host) wins. Otherwise,
+    /// [`num_workers`](Self::num_workers) sizes the pool.
+    pub fn effective_max_idle_connections_per_host(&self) -> usize {
+        self.max_idle_connections_per_host.unwrap_or(self.num_workers)
+    }
+
     /// Returns the effective maximum size, in bytes, of the in-memory retry queue.
     ///
     /// An explicit [`retry_queue_payloads_max_size`](Self::retry_queue_payloads_max_size) wins, then
@@ -949,21 +998,54 @@ mod tests {
     }
 
     #[test]
-    fn traces_follow_the_primary_endpoint_by_default() {
-        let endpoints = endpoints_with_traces(TracesIntake::default());
+    fn traces_default_to_the_trace_intake_of_the_site() {
+        for (site, expected) in [
+            ("datadoghq.eu", "https://trace.agent.datadoghq.eu"),
+            (" us5.datadoghq.com ", "https://trace.agent.us5.datadoghq.com"),
+            ("", "https://trace.agent.datadoghq.com"),
+            ("   ", "https://trace.agent."),
+            ("intake.example.com", "https://trace.agent.intake.example.com"),
+        ] {
+            let endpoints = Endpoints {
+                site: ConfigValue::explicit(site.to_string()),
+                dd_url: ConfigValue::defaulted("https://app.datadoghq.com".to_string()),
+                ..Endpoints::default()
+            };
 
-        assert_eq!("https://app.datadoghq.eu", endpoints.traces_primary_endpoint());
+            assert_eq!(expected, endpoints.traces_primary_endpoint(), "{site:?}");
+        }
+    }
+
+    #[test]
+    fn an_explicit_dd_url_moves_the_primary_endpoint_but_not_traces() {
+        // The trace-agent doesn't route traces by `dd_url`, so traces stay on the trace intake of the site (#3485).
+        for dd_url in ["https://proxy.example.com", "https://app.datadoghq.com"] {
+            let endpoints = Endpoints {
+                dd_url: ConfigValue::explicit(dd_url.to_string()),
+                ..endpoints_with_traces(TracesIntake::default())
+            };
+
+            assert_eq!(dd_url, endpoints.primary_endpoint());
+            assert_eq!(
+                "https://trace.agent.datadoghq.eu",
+                endpoints.traces_primary_endpoint(),
+                "{dd_url}"
+            );
+        }
     }
 
     #[test]
     fn apm_dd_url_overrides_the_traces_endpoint_only() {
-        let endpoints = endpoints_with_traces(TracesIntake {
-            apm_dd_url: "https://apm.example.com".to_string(),
-            ..TracesIntake::default()
-        });
+        let endpoints = Endpoints {
+            dd_url: ConfigValue::explicit("https://proxy.example.com".to_string()),
+            ..endpoints_with_traces(TracesIntake {
+                apm_dd_url: "https://apm.example.com".to_string(),
+                ..TracesIntake::default()
+            })
+        };
 
         assert_eq!("https://apm.example.com", endpoints.traces_primary_endpoint());
-        assert_eq!("https://app.datadoghq.eu", endpoints.primary_endpoint());
+        assert_eq!("https://proxy.example.com", endpoints.primary_endpoint());
     }
 
     #[test]
@@ -1011,7 +1093,7 @@ mod tests {
     fn an_enabled_alternate_traces_intake_without_a_url_falls_back_to_apm_dd_url_or_the_default() {
         for (apm_dd_url, expected) in [
             ("https://apm.example.com", "https://apm.example.com"),
-            ("", "https://app.datadoghq.eu"),
+            ("", "https://trace.agent.datadoghq.eu"),
         ] {
             // The Observability Pipelines Worker intake shadows the Vector one even without a URL.
             let endpoints = endpoints_with_traces(TracesIntake {
@@ -1122,16 +1204,69 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_site_falls_back_to_the_effective_dd_url() {
-        // `https://app.` is not an endpoint, and the model does not restate the source schema's
-        // default site. The effective `dd_url` already carries the schema default URL.
+    fn an_empty_site_falls_back_to_the_default_site() {
+        // The Agent ignores a `dd_url` that nothing set, so a defaulted URL doesn't take part.
         let endpoints = Endpoints {
             site: ConfigValue::explicit(String::new()),
-            dd_url: ConfigValue::defaulted("https://app.datadoghq.com".to_string()),
+            dd_url: ConfigValue::defaulted("https://app.datadoghq.eu".to_string()),
             ..Default::default()
         };
 
         assert_eq!("https://app.datadoghq.com", endpoints.primary_endpoint());
+    }
+
+    #[test]
+    fn an_explicit_empty_dd_url_is_unset() {
+        // Regression test: configurations that Puppet and Chef generate often hold `dd_url: ""`. The primary
+        // endpoint was then the empty string, so the forwarder failed to build and the `primary`
+        // topology failed to start. The Agent treats an empty `dd_url` as unset, and sends to the
+        // site, or to the default site when `site` is empty too.
+        for (site, expected) in [
+            (
+                ConfigValue::explicit("datadoghq.eu".to_string()),
+                "https://app.datadoghq.eu",
+            ),
+            (
+                ConfigValue::defaulted("datadoghq.com".to_string()),
+                "https://app.datadoghq.com",
+            ),
+            (ConfigValue::explicit(String::new()), "https://app.datadoghq.com"),
+            (ConfigValue::defaulted(String::new()), "https://app.datadoghq.com"),
+            (
+                ConfigValue::explicit("  us5.datadoghq.com\n".to_string()),
+                "https://app.us5.datadoghq.com",
+            ),
+        ] {
+            let endpoints = Endpoints {
+                dd_url: ConfigValue::explicit(String::new()),
+                site: site.clone(),
+                ..Default::default()
+            };
+
+            assert_eq!(expected, endpoints.primary_endpoint(), "site: {site:?}");
+        }
+    }
+
+    #[test]
+    fn whitespace_is_trimmed_from_site_but_not_from_dd_url() {
+        // The Agent trims `site` when it builds the URL, but compares `dd_url` with the empty
+        // string as written. A `site` of only whitespace isn't empty, so it gives a host of `app.`.
+        let endpoints = |dd_url: ConfigValue<String>, site: &str| Endpoints {
+            dd_url,
+            site: ConfigValue::explicit(site.to_string()),
+            ..Default::default()
+        };
+        let defaulted_dd_url = || ConfigValue::defaulted("https://app.datadoghq.com".to_string());
+
+        assert_eq!(
+            "https://app.datadoghq.eu",
+            endpoints(defaulted_dd_url(), " datadoghq.eu ").primary_endpoint()
+        );
+        assert_eq!("https://app.", endpoints(defaulted_dd_url(), "   ").primary_endpoint());
+        assert_eq!(
+            " ",
+            endpoints(ConfigValue::explicit(" ".to_string()), "datadoghq.eu").primary_endpoint()
+        );
     }
 
     #[test]
@@ -1169,6 +1304,41 @@ mod tests {
         };
 
         assert_eq!(u64::MAX, forwarder.effective_retry_queue_max_size_bytes());
+    }
+
+    #[test]
+    fn the_idle_connection_pool_falls_back_to_num_workers() {
+        // `num_workers` carries the Datadog schema default of 1 when nothing sets it, so the pool size is
+        // unchanged for deployments that set neither key.
+        let forwarder = Forwarder {
+            num_workers: 1,
+            ..Default::default()
+        };
+        assert_eq!(1, forwarder.effective_max_idle_connections_per_host());
+
+        let forwarder = Forwarder {
+            num_workers: 4,
+            ..Default::default()
+        };
+        assert_eq!(4, forwarder.effective_max_idle_connections_per_host());
+    }
+
+    #[test]
+    fn an_explicit_idle_connection_pool_size_wins_over_num_workers() {
+        let forwarder = Forwarder {
+            num_workers: 4,
+            max_idle_connections_per_host: Some(16),
+            ..Default::default()
+        };
+        assert_eq!(16, forwarder.effective_max_idle_connections_per_host());
+
+        // Zero disables idle connection retention, and it is a value an operator can mean.
+        let forwarder = Forwarder {
+            num_workers: 4,
+            max_idle_connections_per_host: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(0, forwarder.effective_max_idle_connections_per_host());
     }
 
     #[test]

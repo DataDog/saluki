@@ -18,11 +18,15 @@ impl OtlpMetricsTranslator {
     ///
     /// Emits `datadog.agent.otlp.metrics` as a gauge with value `1` and no tags, plus one
     /// `datadog.agent.otlp.runtime_metrics` gauge (value `1`, tag `language:<language>`) for each
-    /// distinct runtime language detected during translation. Both beacons use the configured
-    /// default hostname, independent of per-datapoint resource-host resolution.
+    /// distinct runtime language detected during translation. It also emits
+    /// `datadog.otel.gateway.configured` as a gauge with value `0` and no tags, as the Agent's OTLP
+    /// receiver does, and never `datadog.otel.gateway`. Every beacon uses the configured default
+    /// hostname, independent of per-datapoint resource-host resolution.
     ///
     /// The `languages` set is provided by the caller, who accumulated it per-request to avoid
-    /// sharing state across concurrent requests on the same translator.
+    /// sharing state across concurrent requests on the same translator. The Agent detects runtime
+    /// languages only while it remaps runtime metrics, and so does the translator, so `languages` is
+    /// empty while runtime remapping is disabled.
     pub fn emit_usage_beacons(&mut self, languages: FastHashSet<&'static str>) -> Vec<Event> {
         let mut events = Vec::new();
         let timestamp_s = SystemTime::now()
@@ -31,42 +35,38 @@ impl OtlpMetricsTranslator {
             .as_secs();
 
         // Emit `datadog.agent.otlp.metrics` — one per request, value 1, no tags.
-        if let Some(context) = self.context_resolver.resolve_with_optional_host_and_origin_tags(
-            "datadog.agent.otlp.metrics",
-            Some(&self.default_hostname),
-            std::iter::empty::<&str>(),
-            SharedTagSet::default(),
-        ) {
-            let metric = Metric::from_parts(
-                context,
-                MetricValues::gauge((timestamp_s, 1.0)),
-                MetricMetadata::default().with_source_type(Some(std::sync::Arc::from("System"))),
-            );
-            events.push(Event::Metric(metric));
-        }
+        events.extend(self.usage_beacon("datadog.agent.otlp.metrics", &[], 1.0, timestamp_s));
 
         // Emit `datadog.agent.otlp.runtime_metrics` — one per detected language, value 1,
         // tag `language:<language>`.
         for language in languages {
             let tag = format!("language:{}", language);
-            let tags = [tag];
-
-            if let Some(context) = self.context_resolver.resolve_with_optional_host_and_origin_tags(
-                "datadog.agent.otlp.runtime_metrics",
-                Some(&self.default_hostname),
-                tags.iter().map(|t| t.as_str()),
-                SharedTagSet::default(),
-            ) {
-                let metric = Metric::from_parts(
-                    context,
-                    MetricValues::gauge((timestamp_s, 1.0)),
-                    MetricMetadata::default().with_source_type(Some(std::sync::Arc::from("System"))),
-                );
-                events.push(Event::Metric(metric));
-            }
+            events.extend(self.usage_beacon("datadog.agent.otlp.runtime_metrics", &[tag.as_str()], 1.0, timestamp_s));
         }
 
+        // Emit `datadog.otel.gateway.configured` — one per request, value 0, no tags. The Agent's OTLP receiver reports
+        // gateway mode as not configured, and never sends `datadog.otel.gateway`; neither does ADP.
+        events.extend(self.usage_beacon("datadog.otel.gateway.configured", &[], 0.0, timestamp_s));
+
         events
+    }
+
+    /// Builds one usage beacon gauge on the configured default hostname.
+    ///
+    /// Returns `None` if the context resolver can't resolve the context.
+    fn usage_beacon(&mut self, name: &'static str, tags: &[&str], value: f64, timestamp_s: u64) -> Option<Event> {
+        let context = self.context_resolver.resolve_with_optional_host_and_origin_tags(
+            name,
+            Some(&self.default_hostname),
+            tags.iter().copied(),
+            SharedTagSet::default(),
+        )?;
+        let metric = Metric::from_parts(
+            context,
+            MetricValues::gauge((timestamp_s, value)),
+            MetricMetadata::default().with_source_type(Some(std::sync::Arc::from("System"))),
+        );
+        Some(Event::Metric(metric))
     }
 }
 
@@ -74,12 +74,10 @@ impl OtlpMetricsTranslator {
 mod tests {
     use std::sync::Arc;
 
-    use otlp_protos::opentelemetry::proto::common::v1::KeyValue as OtlpKeyValue;
     use saluki_core::data_model::event::metric::{MetricOrigin, MetricValues};
 
-    use super::super::tests::{gauge_metric_named, metric_by_name, resource_metrics_with_metric};
+    use super::super::tests::metric_by_name;
     use super::*;
-    use crate::sources::otlp::Metrics;
 
     #[test]
     fn emit_usage_beacons_emits_metrics_beacon_with_value_1_and_default_host() {
@@ -96,6 +94,23 @@ mod tests {
         // No tags on the metrics beacon.
         let tags: Vec<String> = beacon.context().tags().into_iter().map(|t| t.to_string()).collect();
         assert!(tags.is_empty(), "metrics beacon should have no tags");
+    }
+
+    #[test]
+    fn emit_usage_beacons_emits_gateway_configured_beacon_with_value_0_and_default_host() {
+        let mut translator = OtlpMetricsTranslator::for_tests();
+
+        let events = translator.emit_usage_beacons(FastHashSet::default());
+
+        let beacon = metric_by_name(&events, "datadog.otel.gateway.configured");
+        assert_eq!(
+            beacon.values(),
+            &MetricValues::gauge((SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs(), 0.0,))
+        );
+        assert_eq!(beacon.context().host(), Some("default-host"));
+        let tags: Vec<String> = beacon.context().tags().into_iter().map(|t| t.to_string()).collect();
+        assert!(tags.is_empty(), "gateway beacon should have no tags");
+        assert_eq!(events.len(), 2);
     }
 
     #[test]
@@ -117,13 +132,9 @@ mod tests {
 
     #[test]
     fn emit_usage_beacons_emits_runtime_beacon_for_go_language() {
-        let metrics = Metrics::for_tests();
         let mut translator = OtlpMetricsTranslator::for_tests();
 
-        let resource_metrics = resource_metrics_with_metric(gauge_metric_named("process.runtime.go.goroutines"));
-        let (_, languages) = translator.translate_metrics(resource_metrics, &metrics).unwrap();
-
-        let events = translator.emit_usage_beacons(languages);
+        let events = translator.emit_usage_beacons(["go"].into_iter().collect());
 
         let runtime_beacon = metric_by_name(&events, "datadog.agent.otlp.runtime_metrics");
         assert_eq!(
@@ -141,42 +152,10 @@ mod tests {
     }
 
     #[test]
-    fn emit_usage_beacons_deduplicates_languages_within_a_request() {
-        let metrics = Metrics::for_tests();
-        let mut translator = OtlpMetricsTranslator::for_tests();
-
-        let resource_metrics = resource_metrics_with_metric(gauge_metric_named("process.runtime.go.goroutines"));
-        let (_, mut languages) = translator.translate_metrics(resource_metrics, &metrics).unwrap();
-        let resource_metrics = resource_metrics_with_metric(gauge_metric_named("process.runtime.go.gc.pause"));
-        let (_, langs2) = translator.translate_metrics(resource_metrics, &metrics).unwrap();
-        languages.extend(langs2);
-
-        let events = translator.emit_usage_beacons(languages);
-
-        let runtime_beacons: Vec<_> = events
-            .iter()
-            .filter_map(|e| e.try_as_metric())
-            .filter(|m| m.context().name() == "datadog.agent.otlp.runtime_metrics")
-            .collect();
-        assert_eq!(
-            runtime_beacons.len(),
-            1,
-            "duplicate Go metrics should produce one language beacon"
-        );
-    }
-
-    #[test]
     fn emit_usage_beacons_emits_one_beacon_per_distinct_language() {
-        let metrics = Metrics::for_tests();
         let mut translator = OtlpMetricsTranslator::for_tests();
 
-        let resource_metrics = resource_metrics_with_metric(gauge_metric_named("process.runtime.go.goroutines"));
-        let (_, mut languages) = translator.translate_metrics(resource_metrics, &metrics).unwrap();
-        let resource_metrics = resource_metrics_with_metric(gauge_metric_named("process.runtime.jvm.memory.usage"));
-        let (_, langs2) = translator.translate_metrics(resource_metrics, &metrics).unwrap();
-        languages.extend(langs2);
-
-        let events = translator.emit_usage_beacons(languages);
+        let events = translator.emit_usage_beacons(["go", "jvm"].into_iter().collect());
 
         let runtime_beacons: Vec<_> = events
             .iter()
@@ -206,8 +185,8 @@ mod tests {
 
         let events = translator.emit_usage_beacons(languages);
 
-        // One metrics beacon, and one runtime beacon for each language.
-        assert_eq!(events.len(), 3);
+        // One metrics beacon, one gateway beacon, and one runtime beacon for each language.
+        assert_eq!(events.len(), 4);
         for beacon in events.iter().filter_map(|event| event.try_as_metric()) {
             assert_eq!(
                 beacon.metadata().origin(),
@@ -216,36 +195,5 @@ mod tests {
                 beacon.context().name()
             );
         }
-    }
-
-    #[test]
-    fn emit_usage_beacons_beacon_host_is_default_not_resource_host() {
-        let metrics = Metrics::for_tests();
-        let mut translator = OtlpMetricsTranslator::for_tests();
-
-        let mut resource_metrics = resource_metrics_with_metric(gauge_metric_named("process.runtime.go.goroutines"));
-        resource_metrics.resource = Some(otlp_protos::opentelemetry::proto::resource::v1::Resource {
-            attributes: vec![OtlpKeyValue {
-                key: "host.name".to_string(),
-                value: Some(otlp_protos::opentelemetry::proto::common::v1::AnyValue {
-                    value: Some(
-                        otlp_protos::opentelemetry::proto::common::v1::any_value::Value::StringValue(
-                            "resource-host".to_string(),
-                        ),
-                    ),
-                }),
-            }],
-            ..Default::default()
-        });
-        let (_, languages) = translator.translate_metrics(resource_metrics, &metrics).unwrap();
-
-        let events = translator.emit_usage_beacons(languages);
-
-        // The beacon should use the default hostname, not the resource-derived host.
-        let beacon = metric_by_name(&events, "datadog.agent.otlp.metrics");
-        assert_eq!(beacon.context().host(), Some("default-host"));
-
-        let runtime_beacon = metric_by_name(&events, "datadog.agent.otlp.runtime_metrics");
-        assert_eq!(runtime_beacon.context().host(), Some("default-host"));
     }
 }

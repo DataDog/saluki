@@ -1,0 +1,3 @@
+fixes:
+  - |
+    Keep OTLP debug summaries visible when the body exceeds the syslog datagram size limit.

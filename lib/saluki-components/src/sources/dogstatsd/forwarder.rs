@@ -5,7 +5,10 @@ use std::{
     time::Duration,
 };
 
-use saluki_core::runtime::{self, Scope, ShutdownStrategy};
+use saluki_core::{
+    components::ComponentContext,
+    runtime::{self, Scope, ShutdownStrategy},
+};
 use stringtheory::MetaString;
 use thingbuf::{mpsc, recycling::WithCapacity};
 use tokio::{net::UdpSocket, time::timeout};
@@ -43,42 +46,6 @@ fn packet_queue(queue_capacity: usize, packet_capacity: usize) -> (PacketSender,
 }
 
 #[derive(Clone)]
-pub(super) struct PacketForwarderTarget {
-    target_host: MetaString,
-    target_port: u16,
-    queue_capacity: usize,
-    packet_capacity: usize,
-}
-
-impl PacketForwarderTarget {
-    /// Creates a forwarding target.
-    ///
-    /// The forwarding queue holds `queue_capacity` packets. `packet_capacity` is the most a queue slot keeps allocated
-    /// between packets. Larger packets are still forwarded.
-    pub(super) fn new(
-        target_host: MetaString, target_port: u16, queue_capacity: usize, packet_capacity: usize,
-    ) -> Self {
-        Self {
-            target_host,
-            target_port,
-            queue_capacity,
-            packet_capacity,
-        }
-    }
-
-    pub(super) fn to_forwarder(&self, metrics: ForwarderMetrics) -> PacketForwarder {
-        PacketForwarder {
-            target_host: self.target_host.clone(),
-            target_port: self.target_port,
-            queue_capacity: self.queue_capacity,
-            packet_capacity: self.packet_capacity,
-            metrics,
-            connected: Arc::new(OnceLock::new()),
-        }
-    }
-}
-
-#[derive(Clone)]
 pub(super) struct PacketForwarder {
     target_host: MetaString,
     target_port: u16,
@@ -89,6 +56,24 @@ pub(super) struct PacketForwarder {
 }
 
 impl PacketForwarder {
+    /// Creates a forwarder for `target_host:target_port`, and registers its metrics in `component_context`.
+    ///
+    /// The forwarding queue holds `queue_capacity` packets. `packet_capacity` is the most a queue slot keeps allocated
+    /// between packets. Larger packets are still forwarded.
+    pub(super) fn new(
+        target_host: MetaString, target_port: u16, queue_capacity: usize, packet_capacity: usize,
+        component_context: &ComponentContext,
+    ) -> Self {
+        Self {
+            target_host,
+            target_port,
+            queue_capacity,
+            packet_capacity,
+            metrics: ForwarderMetrics::new(component_context),
+            connected: Arc::new(OnceLock::new()),
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn for_tests(channel_size: usize) -> (Self, PacketReceiver) {
         const PACKET_CAPACITY: usize = 8196;
@@ -269,8 +254,7 @@ mod tests {
     use saluki_metrics::test::TestRecorder;
     use tokio::{net::UdpSocket, time::timeout};
 
-    use super::super::metrics::ForwarderMetrics;
-    use super::{forwarder_queue_capacity, PacketForwarder, PacketForwarderTarget, PacketSender, IPV4_ANY_ADDR};
+    use super::{forwarder_queue_capacity, PacketForwarder, PacketSender, IPV4_ANY_ADDR};
 
     /// The forwarding queue capacity for the default DogStatsD queue size.
     const QUEUE_CAPACITY: usize = 256;
@@ -306,13 +290,13 @@ mod tests {
 
     fn build_forwarder(target_addr: SocketAddr) -> PacketForwarder {
         let context = ComponentContext::test_source("dogstatsd_forwarder_test");
-        PacketForwarderTarget::new(
+        PacketForwarder::new(
             target_addr.ip().to_string().into(),
             target_addr.port(),
             QUEUE_CAPACITY,
             8196,
+            &context,
         )
-        .to_forwarder(ForwarderMetrics::new(&context))
     }
 
     /// Builds a forwarder for `target_addr` and connects it under a fresh test supervisor.

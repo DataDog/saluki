@@ -1,6 +1,6 @@
 use agent_data_plane_config::shared::{self, EcsDeploymentMode};
-use saluki_env::features;
-use tracing::warn;
+use saluki_env::features::{Feature, FeatureDetector};
+use tracing::{info, warn};
 
 /// The Amazon ECS environment that the process runs in.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -16,11 +16,11 @@ pub(crate) enum EcsEnvironment {
 }
 
 impl EcsEnvironment {
-    /// Detects the environment from the variables that ECS sets in the process environment.
-    pub(crate) fn detect() -> Self {
-        if features::is_ecs_fargate() {
+    /// Returns the environment that the detector found.
+    pub(crate) fn from_features(features: &FeatureDetector) -> Self {
+        if features.is_feature_available(Feature::EcsFargate) {
             Self::Fargate
-        } else if features::is_ecs_managed_instances() {
+        } else if features.is_feature_available(Feature::EcsManagedInstances) {
             Self::ManagedInstances
         } else {
             Self::Other
@@ -62,7 +62,7 @@ pub(crate) fn resolve_static_tags(
     if !static_tags.kubernetes_kubelet_nodename.is_empty() {
         tags.push(format!("eks_fargate_node:{}", static_tags.kubernetes_kubelet_nodename));
     } else {
-        warn!(
+        info!(
             "Tag 'eks_fargate_node' will be missing from Fargate telemetry due to missing configuration data. Set \
              'kubernetes_kubelet_nodename' in the Agent configuration."
         );
@@ -70,7 +70,7 @@ pub(crate) fn resolve_static_tags(
 
     if !tags.iter().any(|tag| tag.starts_with("kube_cluster_name:")) {
         if static_tags.cluster_name.is_empty() {
-            warn!("Couldn't build the 'kube_cluster_name' tag: cluster_name is not configured.");
+            info!("Couldn't build the 'kube_cluster_name' tag: cluster_name is not configured.");
         } else if let Some(cluster_name) = static_tags.kube_cluster_name() {
             tags.push(format!("kube_cluster_name:{cluster_name}"));
         } else {
@@ -90,6 +90,7 @@ pub(crate) fn resolve_static_tags(
 #[cfg(test)]
 mod tests {
     use agent_data_plane_config::shared::{self, EcsDeploymentMode};
+    use saluki_env::features::{Feature, FeatureDetector};
 
     use super::{resolve_static_tags, EcsEnvironment};
 
@@ -107,6 +108,21 @@ mod tests {
             kubernetes_kubelet_nodename: "node-a".to_string(),
             cluster_name: cluster_name.to_string(),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ecs_environment_comes_from_the_detected_features() {
+        let cases = [
+            (Feature::none(), EcsEnvironment::Other),
+            (Feature::Kubernetes, EcsEnvironment::Other),
+            (Feature::EcsFargate, EcsEnvironment::Fargate),
+            (Feature::EcsManagedInstances, EcsEnvironment::ManagedInstances),
+        ];
+
+        for (detected, expected) in cases {
+            let features = FeatureDetector::from_detected_features(detected);
+            assert_eq!(EcsEnvironment::from_features(&features), expected, "{detected:?}");
         }
     }
 

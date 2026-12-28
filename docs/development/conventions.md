@@ -51,8 +51,11 @@ don't fit Tokio, unless the pull request says why. An example is a rendezvous ch
 - When a change fixes one path, check its sibling paths. Sibling paths include aggregated and timestamped metrics;
   series and sketches; each encoder version; each transport, including Windows named pipes; and each signal. Flag a
   sibling that has the same defect and stays unfixed, or that inherits behavior meant for another path.
-- When the Agent logs a bad value and continues, ADP continues too. Flag a new startup error for such a value, and a
-  startup step that a short outage can make fatal. A startup error becomes a crash loop.
+- A startup error becomes a crash loop. ADP matches the Agent for input that the Agent documents as valid, such as a
+  scalar that a documented conversion turns into a list. It also matches bad input that the Agent logs and skips on
+  purpose. Flag a new startup error for such input when the docs, pinned Agent source, or a test shows the behavior,
+  and otherwise ask. Input that the Agent accepts only as a side effect, against its docs, doesn't need to match. Also
+  flag a startup step that a short outage can make fatal.
 <!-- /review -->
 
 ## Reuse what exists
@@ -60,18 +63,33 @@ don't fit Tokio, unless the pull request says why. An example is a rendezvous ch
 Before you add a mechanism, look for an existing one that does the job.
 
 <!-- review:reuse -->
-Flag a new type, handle, or task that does the work of an existing mechanism, and ask what it adds. These come up
-most often:
-
-- Event batching and dispatch use `BufferedDispatcher` from `lib/saluki-core`.
-- Retries and backoff use `ExponentialBackoff` and the retry policies in `lib/saluki-io/src/net/util/retry/`.
-- Datadog sites, endpoints, and request building live in `lib/saluki-components/src/common/datadog/`.
-- Process memory monitoring and limiting use `MemoryLimiter` in `lib/saluki-core/src/accounting/limiter.rs` and its
-  single checker thread.
-- A pooled object goes back to its pool when it drops, so it doesn't need a hand-written return path.
-- Flag logic that the standard library or a workspace crate already provides, and a constant that two crates each
-  define.
+Flag new code, such as a function, type, or task, that does the work of an existing mechanism, and ask what it adds.
+The "Standard mechanisms" table in `docs/development/conventions.md` lists the shared mechanisms for common needs.
+Read it when a pull request adds a helper, a type, a dependency, or I/O code, and flag code that matches a row's
+"Looks like" column. Also flag logic that the standard library or a workspace crate already provides, and a constant
+that two crates each define.
 <!-- /review -->
+
+### Standard mechanisms
+
+These are the shared mechanisms for common needs. Use them instead of writing your own. The middle column shows what
+code that redoes a need looks like. When two components need something that has no entry, add a shared helper to the
+crate that fits, and add an entry here.
+
+| Need | Looks like | Use |
+|---|---|---|
+| Event batching and dispatch | A loop that collects events into a buffer and sends it when full | `BufferedDispatcher` in `lib/saluki-core` |
+| Retries and backoff | A loop with a sleep that grows between attempts | `ExponentialBackoff`, the retry policies, and `RetryQueue` in `lib/saluki-io/src/net/util/retry/` |
+| Datadog sites, endpoints, and request building | A site or endpoint pattern, URL, or header set built in a component | `lib/saluki-components/src/common/datadog/` |
+| Process memory monitoring and limits | A task or thread that reads process memory | `MemoryLimiter` in `lib/saluki-core/src/accounting/`, with its single checker thread |
+| Pooled objects | Code that returns an object to its pool by hand | A pooled object goes back to its pool when it drops |
+| Environment and container detection | A new function that checks the host, the container, or the cloud environment, such as an `is_*` function | A `Feature` variant, checked through `FeatureDetector`, in `lib/saluki-env/src/features/` |
+| File I/O in async code | `std::fs` calls in async code, or `spawn_blocking` around them | `tokio::fs` |
+| Compression and decompression | A direct use of a codec crate, such as `flate2`, `zstd`, or `lz4_flex` | `async-compression`, through `saluki_io::compression` |
+| Timestamps, coarse time, and time formatting | `SystemTime::now` or `Instant::now` on a per-event path, or time formatting written by hand | `saluki_common::time`, such as `get_coarse_unix_timestamp` and `Timestamp` |
+| A clock that tests can control | A clock trait or a manual clock defined in a component | `Clock` and `ManualClock` in `saluki_common::time` |
+| Error types, and error chains in messages | A `String` error, or a loop over `Error::source` to build a message | `GenericError`, `generic_error!`, and `ErrorChain` in `lib/saluki-error` |
+| JSON encoding and string escaping | Escaping or quoting of strings written by hand | `serde_json` |
 
 ## API routes and control plane workers
 
@@ -152,8 +170,13 @@ That's by design.
 
 <!-- review:telemetry -->
 - `agent-data-plane` adds the `data_plane.` prefix to internal metric names at bootstrap, through
-  `AppBootstrapper::with_metrics_prefix`. Flag a metric that code registers with the prefix in its name. Remap rules
-  match the prefixed name, which is correct.
+  `AppBootstrapper::with_metrics_prefix`. Flag a metric that code registers with the prefix in its name. Code that
+  finds a metric in the registry, such as a remap rule or a status section, uses the prefixed name, which is correct.
+  It makes the name with the `internal_metric_name!` macro. Flag a hand-written `data_plane.` name.
+- Metrics and service checks that `agent-data-plane` puts directly into its data pipelines, such as the liveness
+  signals, don't get a prefix. Their names start with `datadog.agent.data_plane.`, and code makes them with the
+  `data_plane_telemetry_name!` macro. Flag a hand-written full name, in tests too, and flag the retired `adp.` and
+  `datadog.agent_data_plane.` prefixes. The tests in `telemetry_names.rs` pin what the macros expand to.
 - A metric measures what its name says, in that unit, and its type fits. A counter of events doesn't count payloads.
 - Components emit the standard `component_*_total` metrics with a tag for the cause, such as
   `component_events_dropped_total` with `drop_reason`. Flag a component-specific name for the same thing.

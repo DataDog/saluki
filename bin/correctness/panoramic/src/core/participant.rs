@@ -179,6 +179,8 @@ pub(crate) trait ParticipantType: Send + Sync {
 
 /// What a participant type may read while it fills in a spec.
 pub(crate) struct SpecContext<'a> {
+    /// The participant's name in the case.
+    pub(crate) name: &'a str,
     pub(crate) realization: Realization,
     /// The realization options the case set.
     pub(crate) options: &'a BTreeMap<String, bool>,

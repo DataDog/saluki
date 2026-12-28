@@ -65,6 +65,11 @@ pub(crate) const TEST_API_KEY: &str = "test-api-key";
 /// Primary endpoint the Agent's default `site` resolves to.
 pub(crate) const DEFAULT_PRIMARY_ENDPOINT: &str = "https://app.datadoghq.com";
 
+/// Sum of the default component timeouts: the Agent's default deadline for the final aggregation flush, plus the
+/// default forwarder stop grace from [`forwarder_configuration`]. Tests use it as a tighter bound than the default
+/// topology shutdown timeout.
+pub(crate) const COMPONENT_STOP_TIMEOUTS: Duration = Duration::from_secs(4);
+
 /// Returns the V3 series settings the Agent's schema defaults resolve to.
 pub(crate) fn default_series_config() -> UseV3ApiSeriesConfig {
     UseV3ApiSeriesConfig {
@@ -97,6 +102,7 @@ pub(crate) fn forwarder_configuration() -> ForwarderConfiguration {
     ForwarderConfiguration {
         endpoint_concurrency: 10,
         endpoint_concurrency_multiplier: 1,
+        max_idle_connections_per_host: 1,
         request_timeout_secs: 20,
         endpoint_buffer_size: 100,
         endpoint: EndpointConfiguration::new(
@@ -116,6 +122,7 @@ pub(crate) fn forwarder_configuration() -> ForwarderConfiguration {
         http_protocol: ForwarderHttpProtocol::Auto,
         connection_reset_interval_secs: 0,
         stop_wait_for_inflight: false,
+        stop_timeout: Duration::from_secs(2),
         v3_api: V3ApiConfig {
             sketches: V3ApiSettings {
                 endpoints: Vec::new(),

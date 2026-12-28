@@ -32,3 +32,8 @@ Invoke-Native cargo nextest --version
 Write-Host "[*] Running Windows unit tests for the full default workspace scope."
 $NextestArgs = @("nextest", "run", "--lib", "--bins", "--tests", "--no-fail-fast", "-E", "not test(/property_test_*/)")
 Invoke-Native -FilePath cargo -Arguments $NextestArgs
+
+# Vendored crates stay out of the workspace, as `make test` describes. Only the workspace defines the `ci` profile.
+Write-Host "[*] Running Windows unit tests of vendored crates."
+$VendoredArgs = @("nextest", "run", "--manifest-path", "lib/prost/Cargo.toml", "--locked", "--lib", "--no-fail-fast", "--profile", "default")
+Invoke-Native -FilePath cargo -Arguments $VendoredArgs

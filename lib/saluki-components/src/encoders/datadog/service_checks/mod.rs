@@ -18,7 +18,7 @@ use tracing::{debug, error, warn};
 use crate::common::datadog::{
     clamp_payload_limits,
     io::RB_BUFFER_CHUNK_SIZE,
-    request_builder::{EndpointEncoder, RequestBuilder},
+    request_builder::{EndpointEncoder, FlushedRequest, RequestBuilder},
     telemetry::ComponentTelemetry,
     DEFAULT_SERIALIZER_COMPRESSED_SIZE_LIMIT, DEFAULT_SERIALIZER_UNCOMPRESSED_SIZE_LIMIT,
 };
@@ -171,8 +171,8 @@ impl IncrementalEncoder for DatadogServiceChecks {
         let maybe_requests = self.request_builder.flush().await;
         for maybe_request in maybe_requests {
             match maybe_request {
-                Ok((events, _data_points, _uncompressed_len, request)) => {
-                    let payload_meta = PayloadMetadata::from_event_count(events);
+                Ok(FlushedRequest { inputs, request, .. }) => {
+                    let payload_meta = PayloadMetadata::from_event_count(inputs);
                     let http_payload = HttpPayload::new(payload_meta, request);
                     let payload = Payload::Http(http_payload);
 
@@ -180,7 +180,7 @@ impl IncrementalEncoder for DatadogServiceChecks {
                         .dispatch(payload)
                         .await
                         .map_err(|source| FlushError::new(dispatched_events, source))?;
-                    dispatched_events += events;
+                    dispatched_events += inputs;
                 }
                 Err(e) => error!(error = %e, "Failed to build Datadog service checks payload. Continuing..."),
             }

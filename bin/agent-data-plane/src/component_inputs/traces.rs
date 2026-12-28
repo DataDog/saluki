@@ -16,7 +16,8 @@ use saluki_components::{
     config::{AgentEnv, ContainerTagsBuffer},
     encoders::{ApmMode, DatadogTraceConfiguration},
     transforms::{
-        ApmStatsTransformConfiguration, ReplaceRule, TraceSamplerConfiguration, TraceTagReplacerConfiguration,
+        ApmStatsTransformConfiguration, ReplaceRule, ServiceRates, TraceSamplerConfiguration,
+        TraceTagReplacerConfiguration,
     },
 };
 use stringtheory::MetaString;
@@ -58,9 +59,10 @@ pub(crate) fn trace_configuration(
     }
 }
 
-/// Builds the trace sampler settings.
+/// Builds the trace sampler settings, without a default hostname.
 pub(crate) fn trace_sampler_configuration(
     traces: &traces::Domain, agent_env: AgentEnv, remote_sampling: TraceSamplingSubscription,
+    service_rates: ServiceRates,
 ) -> TraceSamplerConfiguration {
     TraceSamplerConfiguration {
         probabilistic_sampler_enabled: traces.probabilistic_sampler.enabled,
@@ -84,6 +86,8 @@ pub(crate) fn trace_sampler_configuration(
         analyzed_rate_by_service: traces.analyzed_rate_by_service.clone(),
         max_events_per_second: traces.max_events_per_second,
         remote_sampling,
+        service_rates,
+        default_hostname: None,
     }
 }
 
@@ -111,6 +115,8 @@ pub(crate) fn apm_stats_configuration(
         workload_provider: None,
         container_tags_buffer: None,
         semantic_registry,
+        disable_cid_stats: traces.features.contains(&traces::ApmFeature::DisableCidStats),
+        disable_process_stats: traces.features.contains(&traces::ApmFeature::DisableProcessStats),
     }
 }
 
@@ -139,6 +145,16 @@ pub(crate) fn trace_tag_replacer_configuration(traces: &traces::Domain) -> Trace
         })
         .collect();
     TraceTagReplacerConfiguration::new(rules, traces.obfuscation.remove_stack_traces)
+}
+
+/// Returns the span resource limit: 15,000 bytes with the `big_resource` feature, as in the trace-agent's
+/// `comp/trace/config` setup, and `max_resource_len` otherwise.
+pub(crate) fn effective_max_resource_len(traces: &traces::Domain) -> usize {
+    if traces.features.contains(&traces::ApmFeature::BigResource) {
+        15_000
+    } else {
+        traces.max_resource_len
+    }
 }
 
 /// Builds the obfuscation configuration from the resolved trace settings.
@@ -431,7 +447,12 @@ mod tests {
 
     #[test]
     fn trace_sampler_configuration_comes_from_resolved_configuration() {
-        let config = trace_sampler_configuration(&distinct_traces(), agent_env(), TraceSamplingSubscription::default());
+        let config = trace_sampler_configuration(
+            &distinct_traces(),
+            agent_env(),
+            TraceSamplingSubscription::default(),
+            ServiceRates::default(),
+        );
 
         assert!(config.probabilistic_sampler_enabled);
         assert_eq!(13, config.probabilistic_hash_seed);
@@ -469,7 +490,12 @@ mod tests {
             features: vec![traces::ApmFeature::TableNames],
             ..Default::default()
         };
-        let config = trace_sampler_configuration(&traces, agent_env(), TraceSamplingSubscription::default());
+        let config = trace_sampler_configuration(
+            &traces,
+            agent_env(),
+            TraceSamplingSubscription::default(),
+            ServiceRates::default(),
+        );
 
         assert!(!config.probabilistic_full_trace_id);
     }
@@ -495,6 +521,30 @@ mod tests {
         assert_eq!(None, config.default_hostname);
         assert!(config.workload_provider.is_none());
         assert!(config.container_tags_buffer.is_none());
+    }
+
+    #[test]
+    fn apm_stats_configuration_turns_off_dimensions_with_the_disable_features() {
+        let settings = |features: &[traces::ApmFeature]| {
+            let traces = traces::Domain {
+                features: features.to_vec(),
+                ..Default::default()
+            };
+            let config = apm_stats_configuration(&traces, agent_env(), SemanticRegistryProvider::default(), false);
+            (config.disable_cid_stats, config.disable_process_stats)
+        };
+
+        assert_eq!(settings(&[]), (false, false));
+        assert_eq!(settings(&[traces::ApmFeature::TableNames]), (false, false));
+        assert_eq!(settings(&[traces::ApmFeature::DisableCidStats]), (true, false));
+        assert_eq!(settings(&[traces::ApmFeature::DisableProcessStats]), (false, true));
+        assert_eq!(
+            settings(&[
+                traces::ApmFeature::DisableCidStats,
+                traces::ApmFeature::DisableProcessStats
+            ]),
+            (true, true)
+        );
     }
 
     #[test]
@@ -679,5 +729,16 @@ mod tests {
         ] {
             assert_eq!(expected, ottl_error_mode(configured), "{configured:?}");
         }
+    }
+
+    #[test]
+    fn big_resource_raises_the_resource_limit() {
+        let mut traces = traces::Domain {
+            max_resource_len: 1234,
+            ..Default::default()
+        };
+        assert_eq!(effective_max_resource_len(&traces), 1234);
+        traces.features.push(traces::ApmFeature::BigResource);
+        assert_eq!(effective_max_resource_len(&traces), 15_000);
     }
 }

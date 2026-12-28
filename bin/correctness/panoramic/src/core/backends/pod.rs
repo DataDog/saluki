@@ -27,7 +27,8 @@ use bytes::Bytes;
 use futures::io::AsyncReadExt as _;
 use k8s_openapi::api::core::v1::{
     Container as PodContainer, ContainerStatus, EnvVar, EnvVarSource, HostPathVolumeSource, Namespace,
-    ObjectFieldSelector, Pod, PodSpec, Service, ServiceAccount, ServiceSpec, Volume, VolumeMount,
+    ObjectFieldSelector, Pod, PodSecurityContext, PodSpec, Service, ServiceAccount, ServiceSpec, Sysctl, Volume,
+    VolumeMount,
 };
 use k8s_openapi::api::rbac::v1::{ClusterRole, ClusterRoleBinding, PolicyRule, RoleRef, Subject};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference, Status};
@@ -46,7 +47,7 @@ use tracing::warn;
 use super::container::exec_in;
 use crate::core::backends::{
     Backend, Created, Exec, Identities, Preparing, Realized, Running, Scope, CRI_SOCKET, EXIT_DIR_ENV, HOST_PID,
-    KUBELET, LOG_DIR_ENV,
+    KUBELET, LINUX_SYSCTLS, LOG_DIR_ENV,
 };
 use crate::core::handle::HandleError;
 use crate::core::ledger::{random_id, ResourceLedger};
@@ -523,6 +524,8 @@ struct LateFile {
 
 impl CasePods {
     /// What the pod of participant `name` runs, and what it mounts.
+    ///
+    /// Each pod uses the same network namespace parameters as Linux containers.
     fn plan(&self, name: &str, planned: &PlannedParticipant, values: &Values) -> Result<PodPlan, GenericError> {
         let Launch::Image { image, command, args } = &planned.launch else {
             return Err(generic_error!(
@@ -660,6 +663,18 @@ impl CasePods {
                 host_pid: (planned.options.get(HOST_PID) == Some(&true)).then_some(true),
                 service_account_name: (planned.options.get(KUBELET) == Some(&true))
                     .then(|| KUBELET_ACCOUNT.to_string()),
+                security_context: Some(PodSecurityContext {
+                    sysctls: Some(
+                        LINUX_SYSCTLS
+                            .iter()
+                            .map(|&(name, value)| Sysctl {
+                                name: name.to_string(),
+                                value: value.to_string(),
+                            })
+                            .collect(),
+                    ),
+                    ..Default::default()
+                }),
                 restart_policy: Some("Never".to_string()),
                 termination_grace_period_seconds: Some(GRACE_SECONDS),
                 volumes: Some(mounts.volumes),

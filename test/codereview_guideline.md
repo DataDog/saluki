@@ -4,7 +4,10 @@
 
 Apply these rules to files under `test/`: correctness cases, integration cases, and SMP experiments.
 
-- A correctness case must fail when ADP is wrong.
+- A correctness case must fail when ADP is wrong, and must show that each side produced the behavior under test. If
+  both sides skip it, they agree, and `compare` passes, as the External Data cases did with no tags resolved (#3518,
+  #3519). Ask for an expectation of the output that only the behavior makes, such as a `series` criterion with the
+  tag that a feature adds. A minimum count of series or records shows only that the load arrived.
 - The Core Agent and ADP can both run some pipelines, such as DogStatsD and OTLP. If ADP doesn't receive the traffic,
   the Core Agent handles it, and the case compares the Agent with itself. When a case turns on such a pipeline in ADP,
   ask what shows that ADP received the traffic. Don't ask when the case or the description already shows it.

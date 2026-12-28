@@ -27,6 +27,8 @@ mod log;
 mod port_listening;
 mod process_stable_for;
 mod send;
+mod send_otlp_logs;
+mod workload_has;
 
 /// How often a step that waits for something looks again.
 const POLL: Duration = Duration::from_millis(100);
@@ -57,6 +59,8 @@ pub(crate) fn register(registry: &mut Registry) {
     registry.add_step(Box::new(port_listening::PortListeningFactory));
     registry.add_step(Box::new(process_stable_for::ProcessStableForFactory));
     registry.add_step(Box::new(send::SendFactory));
+    registry.add_step(Box::new(send_otlp_logs::SendOtlpLogsFactory));
+    registry.add_step(Box::new(workload_has::WorkloadHasFactory));
 }
 
 /// The report of a step stopped by `error`: `errored` when the mechanism failed, `failed` when the software answered
@@ -117,10 +121,12 @@ mod scripted {
     pub(super) const CONFIG_SET_FILE: &str = "/scripted/config_set.json";
 
     /// What the participant's files read as, by path, and how every command run in it exits, with what it writes to
-    /// standard error. A path not here holds no file; with no exit, a command cannot run.
+    /// standard error. A path not here holds no file; with no exit, a command cannot run. The first reads of a path
+    /// read as the entries of `first_reads` for that path, in order, and later reads as `files`.
     #[derive(Debug, Default)]
     pub(super) struct Scripted {
         pub(super) files: BTreeMap<&'static str, Result<Vec<u8>, HandleError>>,
+        pub(super) first_reads: std::sync::Mutex<Vec<(&'static str, Vec<u8>)>>,
         pub(super) exit: Option<(i64, &'static str)>,
     }
 
@@ -142,6 +148,10 @@ mod scripted {
         }
 
         async fn read_file(&self, path: &str, _deadline: Instant) -> Result<Option<Vec<u8>>, HandleError> {
+            let mut first_reads = self.first_reads.lock().unwrap();
+            if let Some(index) = first_reads.iter().position(|(first, _)| *first == path) {
+                return Ok(Some(first_reads.remove(index).1));
+            }
             self.files.get(path).cloned().transpose()
         }
 
@@ -158,6 +168,12 @@ mod scripted {
 
     /// The file whose contents `app`'s `dogstatsd_stats` answers with.
     pub(super) const STATS_FILE: &str = "/scripted/stats.json";
+
+    /// The file whose contents `app`'s `workload_tags` answers with.
+    pub(super) const WORKLOAD_TAGS_FILE: &str = "/scripted/workload_tags.json";
+
+    /// The file whose contents `app`'s `workload_external_data` answers with.
+    pub(super) const WORKLOAD_EXTERNAL_DATA_FILE: &str = "/scripted/workload_external_data.json";
 
     /// An operation that answers with the JSON in `file`, or the error reading it.
     #[derive(Debug)]
@@ -244,6 +260,14 @@ procedure: []
                 &Answers {
                     name: "dogstatsd_stats",
                     file: STATS_FILE,
+                },
+                &Answers {
+                    name: "workload_tags",
+                    file: WORKLOAD_TAGS_FILE,
+                },
+                &Answers {
+                    name: "workload_external_data",
+                    file: WORKLOAD_EXTERNAL_DATA_FILE,
                 },
             ] {
                 planned.operations.insert(operation.name, operation);

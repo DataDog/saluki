@@ -1,0 +1,5 @@
+fixes:
+  - |
+    Agent Data Plane now splits APM stats that exceed the intake request size limit into several smaller requests.
+    Previously, it dropped every stats group in the oversized request. A single stats group that exceeds the limit on
+    its own is still dropped and logged as an error.

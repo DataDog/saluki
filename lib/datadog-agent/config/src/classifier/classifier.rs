@@ -111,10 +111,10 @@ mod tests {
     #[test]
     fn presence_matters_for_overlay_marked_keys_and_keys_without_a_schema_default() {
         let c = classifier();
-        // The overlay marks `logs_config.compression_kind`: the Agent falls back to gzip for
-        // additional endpoints only when the key is not set.
+        // The overlay marks `apm_config.disable_rare_sampler`: the trace-agent warns whenever the key
+        // is set.
         let marked = c
-            .classify("logs_config.compression_kind", &Value::String("zstd".into()))
+            .classify("apm_config.disable_rare_sampler", &Value::Bool(false))
             .unwrap();
         assert!(marked.is_default);
         assert!(marked.presence_matters);
@@ -238,11 +238,32 @@ mod tests {
     #[test]
     fn incompatible_severity_levels() {
         let c = classifier();
-        let result = c.classify("dogstatsd_stats_buffer", &Value::Number(30.into())).unwrap();
+        let result = c
+            .classify("dogstatsd_telemetry_enabled_listener_id", &Value::Bool(true))
+            .unwrap();
         assert!(matches!(
             result.support_level,
             SupportLevel::Incompatible(Severity::Medium)
         ));
+    }
+
+    #[test]
+    fn dogstatsd_stats_keys_are_low_severity() {
+        // These keys only control the core Agent's packets-per-second expvar counter, which ADP does
+        // not provide. A low severity keeps the compatibility check from logging a warning for them.
+        let c = classifier();
+        for (key, value) in [
+            ("dogstatsd_stats_enable", Value::Bool(true)),
+            ("dogstatsd_stats_buffer", Value::Number(30.into())),
+            ("dogstatsd_stats_port", Value::Number(5001.into())),
+        ] {
+            let result = c.classify(key, &value).unwrap();
+            assert!(
+                matches!(result.support_level, SupportLevel::Incompatible(Severity::Low)),
+                "{key} must be low severity"
+            );
+            assert!(!result.is_default, "{key} must not be at its default value");
+        }
     }
 
     #[test]

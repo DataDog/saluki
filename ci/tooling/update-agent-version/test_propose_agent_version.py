@@ -199,6 +199,27 @@ class ProposeTest(unittest.TestCase):
         self.assertEqual(self.propose(api), "unchanged")
         self.assertEqual(api.writes, [])
 
+    def test_keeps_a_newer_pending_nightly(self):
+        def nightly(pipeline):
+            return json.dumps({"schema_version": 1, "integration": {"kind": "nightly", "pipeline_id": pipeline}})
+
+        api = FakeApi(open_pr=True, branch_version_file=nightly(200))
+        with contextlib.redirect_stdout(io.StringIO()):
+            outcome = subject.propose(
+                api, REPOSITORY, "main", BRANCH, nightly(100), "title", "body", ["automated"],
+                json.loads(OLD_VERSION_FILE),
+            )
+        self.assertEqual(outcome, "newer")
+        self.assertEqual(api.writes, [])
+
+        api = FakeApi(open_pr=True, branch_version_file=nightly(100))
+        with contextlib.redirect_stdout(io.StringIO()):
+            outcome = subject.propose(
+                api, REPOSITORY, "main", BRANCH, nightly(200), "title", "body", ["automated"],
+                json.loads(OLD_VERSION_FILE),
+            )
+        self.assertEqual(outcome, "refreshed")
+
     def test_holds_a_pull_request_that_carries_an_adp_change(self):
         api = FakeApi(open_pr=True, files=(subject.VERSION_FILE, "lib/saluki-components/src/lib.rs"))
         self.assertEqual(self.propose(api), "held")

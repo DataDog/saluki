@@ -216,6 +216,8 @@ reviewed pull requests. Once a line has the file, removing the file or `target` 
   artifacts, in their various forms, to the relevant container registries and object storage. They _must_ be triggered
   manually.
 - Once triggered, they should run to completion.
+- The `publish-standalone-adp-image-linux` jobs sign the images. Their `push-standalone-adp-image-linux` jobs then
+  publish the signed digests automatically. Wait for both jobs of each variant to succeed.
 - Once complete, you should be able to navigate to a public container image registry that we use, such as [Docker
   Hub](https://hub.docker.com/r/datadog/agent-data-plane/tags), and find the resulting images: if the tag was `0.2.0`,
   you should be able to see a recently published image with a tag that looks like `0.2.0` and `0.2.0-fips`.
@@ -259,8 +261,8 @@ during the build process and is used to drive a number of behaviors:
 - outputting the version of ADP, when it was built, the build architecture, etc, as a log at startup
 - special constant identifiers that are used to populate things like HTTP request headers (user agent, etc)
 
-This build metadata is calculated with a Make target—`emit-adp-build-metadata`—which populates it during local builds or
-regular CI builds. The relevant build arguments are all prefixed with `APP_` and are as follows:
+CI jobs pass these values from GitLab CI variables, and local builds derive them from Git and the environment. Each
+build argument uses the `APP_` prefix:
 
 - `APP_GIT_HASH`: the Git commit the build was performed from (set to the GitLab CI commit SHA)
 - `APP_BUILD_TIME`: the time the build was performed (set to the creation time of the GitLab CI pipeline)

@@ -70,8 +70,8 @@ procedure:
     baseline: intake-agent
     # The series are the 3 buckets of each of `otlp.histogram` and the probes `delta_minmax`, `cumulative.rise`,
     # `cumulative.fall`, `no_recorded` and `no_sum`, the 7 buckets of `bounds_format`, and the sketch of the
-    # exponential histogram: 6 * 3 + 7 + 1 = 26. The probe `bucketless` has no bucket, so it has no series, and
-    # `compare` fails if only one side sends one.
+    # exponential histogram `exp`: 6 * 3 + 7 + 1 = 26. The probe `bucketless` has no bucket, and a receiver skips the
+    # only point of `flagged_exp`, so neither has a series. `compare` fails if only one side sends one.
     metrics:
       min_series: 26
       series:

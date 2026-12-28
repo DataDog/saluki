@@ -34,6 +34,14 @@ pub(crate) fn sketch_of(count: u64, bins: &[(i16, u32)], avg: f64) -> Value {
     }})
 }
 
+/// A sketch point with one observation and the summary `min`, `max`, `sum` and `avg`, as the mock intake writes it.
+pub(crate) fn sketch_with_summary(min: f64, max: f64, sum: f64, avg: f64) -> Value {
+    json!({"mtype": "Sketch", "sketch": {
+        "bins": [{"k": 1, "n": 1}], "count": 1, "min": gauge(min)["value"], "max": gauge(max)["value"],
+        "sum": gauge(sum)["value"], "avg": gauge(avg)["value"],
+    }})
+}
+
 /// Builds a dump entry as JSON, its values stamped in order starting at zero.
 pub(crate) fn metric_json(name: &str, tags: &[&str], values: &[Value]) -> Value {
     json!({

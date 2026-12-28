@@ -1,0 +1,14 @@
+# Both products reject receiver TLS with `ca_file` and no `client_ca_file`.
+otlp_config:
+  receiver:
+    protocols:
+      grpc:
+        tls:
+          cert_file: /tmp/otlp-tls/server.pem
+          key_file: /tmp/otlp-tls/server.pem
+          ca_file: /tmp/otlp-tls/ca.pem
+      http:
+        tls:
+          cert_file: /tmp/otlp-tls/server.pem
+          key_file: /tmp/otlp-tls/server.pem
+          ca_file: /tmp/otlp-tls/ca.pem

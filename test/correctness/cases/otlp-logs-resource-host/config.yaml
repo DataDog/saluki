@@ -50,4 +50,9 @@ procedure:
     logs:
       # Every record carries a unique `fixture_id`, so records pair even when a gap changes their message or timestamp.
       identity_fields: ["fixture_id"]
-      min_count: 165
+      min_count: 168
+      records:
+        # Both sides map the resource attribute `aws.eks.cluster.arn` to the tag `eks_cluster_arn`, with the ARN kept
+        # whole.
+        - select: {fixture_id: tags-eks-cluster-arn}
+          tags: ["eks_cluster_arn:arn:aws:eks:us-east-1:123456789012:cluster/prod"]

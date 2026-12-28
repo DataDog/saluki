@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use ::metrics::{Counter, Gauge, Histogram, Key, Label};
+use ::metrics::{Counter, Gauge, Histogram, Key};
 use saluki_common::collections::FastHashMap;
 use saluki_core::{
     components::ComponentContext,
@@ -27,8 +27,6 @@ struct OriginMetricRecorder {
 
 struct OriginMetricRecorderInner {
     builder: MetricsBuilder,
-    component_id: String,
-    component_type: &'static str,
     listener_type: &'static str,
     counters: FastHashMap<String, OriginCounters>,
     counter_order: VecDeque<String>,
@@ -42,12 +40,10 @@ struct OriginCounters {
 }
 
 impl OriginMetricRecorder {
-    fn new(builder: MetricsBuilder, component_context: &ComponentContext, listener_type: &'static str) -> Self {
+    fn new(builder: MetricsBuilder, listener_type: &'static str) -> Self {
         Self {
             inner: Arc::new(Mutex::new(OriginMetricRecorderInner {
                 builder,
-                component_id: component_context.component_id().to_string(),
-                component_type: component_context.component_type().as_str(),
                 listener_type,
                 counters: FastHashMap::default(),
                 counter_order: VecDeque::with_capacity(MAX_ORIGIN_COUNTERS),
@@ -93,26 +89,26 @@ impl OriginMetricRecorderInner {
         }
 
         let origin = origin.to_string();
-        let metrics_received_key = self.metrics_received_key(&origin);
-        let metric_parse_failed_key = self.metric_parse_failed_key(&origin);
+        let (metrics_received, metrics_received_key) = self.builder.register_counter_and_key_with_tags(
+            METRIC_EVENTS_RECEIVED_TOTAL,
+            [
+                ("message_type", MESSAGE_TYPE_METRICS.to_string()),
+                ("listener_type", self.listener_type.to_string()),
+                ("origin", origin.clone()),
+            ],
+        );
+        let (metric_parse_failed, metric_parse_failed_key) = self.builder.register_counter_and_key_with_tags(
+            METRIC_ERRORS_TOTAL,
+            [
+                ("listener_type", self.listener_type.to_string()),
+                ("error_type", "decode".to_string()),
+                ("message_type", MESSAGE_TYPE_METRICS.to_string()),
+                ("origin", origin.clone()),
+            ],
+        );
         let counters = OriginCounters {
-            metrics_received: self.builder.register_counter_with_tags(
-                METRIC_EVENTS_RECEIVED_TOTAL,
-                [
-                    ("message_type", MESSAGE_TYPE_METRICS.to_string()),
-                    ("listener_type", self.listener_type.to_string()),
-                    ("origin", origin.clone()),
-                ],
-            ),
-            metric_parse_failed: self.builder.register_counter_with_tags(
-                METRIC_ERRORS_TOTAL,
-                [
-                    ("listener_type", self.listener_type.to_string()),
-                    ("error_type", "decode".to_string()),
-                    ("message_type", MESSAGE_TYPE_METRICS.to_string()),
-                    ("origin", origin.clone()),
-                ],
-            ),
+            metrics_received,
+            metric_parse_failed,
             metrics_received_key,
             metric_parse_failed_key,
         };
@@ -128,33 +124,6 @@ impl OriginMetricRecorderInner {
                 internal_metrics::delete_counter(counters.metric_parse_failed_key);
             }
         }
-    }
-
-    fn metrics_received_key(&self, origin: &str) -> Key {
-        Key::from_parts(
-            METRIC_EVENTS_RECEIVED_TOTAL,
-            vec![
-                Label::new("component_id", self.component_id.clone()),
-                Label::from_static_parts("component_type", self.component_type),
-                Label::from_static_parts("message_type", MESSAGE_TYPE_METRICS),
-                Label::from_static_parts("listener_type", self.listener_type),
-                Label::new("origin", origin.to_string()),
-            ],
-        )
-    }
-
-    fn metric_parse_failed_key(&self, origin: &str) -> Key {
-        Key::from_parts(
-            METRIC_ERRORS_TOTAL,
-            vec![
-                Label::new("component_id", self.component_id.clone()),
-                Label::from_static_parts("component_type", self.component_type),
-                Label::from_static_parts("listener_type", self.listener_type),
-                Label::from_static_parts("error_type", "decode"),
-                Label::from_static_parts("message_type", MESSAGE_TYPE_METRICS),
-                Label::new("origin", origin.to_string()),
-            ],
-        )
     }
 }
 
@@ -358,8 +327,7 @@ pub(super) fn build_metrics(
             [("listener_type", listener_type), ("state", "error")],
         ),
         failed_context_resolve_total: builder.register_counter("component_failed_context_resolve_total"),
-        origin_metric_recorder: origin_telemetry_enabled
-            .then(|| OriginMetricRecorder::new(builder, component_context, listener_type)),
+        origin_metric_recorder: origin_telemetry_enabled.then(|| OriginMetricRecorder::new(builder, listener_type)),
     }
 }
 
@@ -444,5 +412,27 @@ mod tests {
             Some(1),
             "a retained origin's counter should reflect its single recorded metric"
         );
+    }
+
+    #[test]
+    fn origin_counter_keys_address_the_registered_counters() {
+        // Eviction deletes counters by their stored keys. A key that doesn't match its registered counter makes the
+        // deletion miss without an error, and the per-origin series are never removed.
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        let metrics = build_metrics(&udp_listen_addr(), &test_context(), true);
+
+        let origin = "container_id://test-container";
+        metrics.record_metrics_received(3, Some(origin));
+        metrics.record_metric_parse_failed(Some(origin));
+
+        let origin_recorder = metrics
+            .origin_metric_recorder
+            .as_ref()
+            .expect("origin metric recorder should be enabled");
+        let inner = origin_recorder.inner.lock().unwrap();
+        let counters = inner.counters.get(origin).expect("origin counters should exist");
+        assert_eq!(recorder.counter(counters.metrics_received_key.clone()), Some(3));
+        assert_eq!(recorder.counter(counters.metric_parse_failed_key.clone()), Some(1));
     }
 }

@@ -1,4 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::{
+    fmt::Display,
+    io::Write as _,
+    path::{Path, PathBuf},
+};
 
 use agent_data_plane_config::SalukiConfiguration;
 use agent_data_plane_config_system::LoadedConfiguration;
@@ -35,14 +39,28 @@ pub(crate) async fn get_api_client(config: &SalukiConfiguration) -> Result<DataP
     DataPlaneAPIClient::new(ipc_config.ipc_cert_file_path(), &listen_address).await
 }
 
-/// Builds a data plane API client or exits after logging the error.
-pub(super) async fn get_api_client_or_exit(local_config: &LoadedConfiguration) -> DataPlaneAPIClient {
+/// Logs `message` as an error and exits with status 1.
+///
+/// When `console_logs_off` is `true`, as for a command that writes JSON to standard output, the message also goes to
+/// standard error, so the caller sees it. A failure to write to standard error does not stop the exit.
+pub(super) fn exit_with_error(console_logs_off: bool, message: impl Display) -> ! {
+    error!("{}", message);
+    if console_logs_off {
+        let _ = writeln!(std::io::stderr(), "{}", message);
+    }
+    std::process::exit(1);
+}
+
+/// Builds a data plane API client, or exits after reporting the error with [`exit_with_error`].
+pub(super) async fn get_api_client_or_exit(
+    local_config: &LoadedConfiguration, console_logs_off: bool,
+) -> DataPlaneAPIClient {
     match get_api_client(local_config.local()).await {
         Ok(client) => client,
-        Err(error) => {
-            error!("Failed to create data plane API client: {:#}", error);
-            std::process::exit(1);
-        }
+        Err(error) => exit_with_error(
+            console_logs_off,
+            format_args!("Failed to create data plane API client: {:#}", error),
+        ),
     }
 }
 

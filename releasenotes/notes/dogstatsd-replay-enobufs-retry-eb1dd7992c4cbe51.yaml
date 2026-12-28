@@ -1,0 +1,5 @@
+fixes:
+  - |
+    On macOS and other non-Linux Unix systems, ``agent-data-plane dogstatsd replay`` now waits when the receive
+    queue of the DogStatsD socket is full, as it does on Linux. Previously the replay stopped with
+    ``No buffer space available`` (``ENOBUFS``).

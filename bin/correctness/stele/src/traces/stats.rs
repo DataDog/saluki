@@ -407,14 +407,28 @@ impl FromStr for AggregationKey {
     }
 }
 
-impl From<&proto::ClientGroupedStats> for AggregationKey {
-    fn from(payload: &proto::ClientGroupedStats) -> Self {
+impl AggregationKey {
+    /// Returns the aggregation key of the grouped statistics `payload` from the tracer that `tracer` describes.
+    ///
+    /// The trace-agent keeps the statistics of each tracer apart, in one `ClientStatsPayload` per tracer, so the key
+    /// covers the tracer's identity as well as the span fields. The tracer fields are those of the trace-agent's
+    /// `PayloadAggregationKey`.
+    fn new(tracer: &TracerMetadata, payload: &proto::ClientGroupedStats) -> Self {
         // We manually hash the various fields to come up with our aggregation key.
         //
         // TODO: This follows the logic in `libdd-trace-stats` and it would be nice to eventually converge on using
         // that code directly, but there's a number of changes that would need to be made upstream in order to make
         // doing so possible.
         let mut hasher = StableHasher::default();
+
+        tracer.env.hash(&mut hasher);
+        tracer.hostname.hash(&mut hasher);
+        tracer.version.hash(&mut hasher);
+        tracer.container_id.hash(&mut hasher);
+        tracer.git_commit_sha.hash(&mut hasher);
+        tracer.image_tag.hash(&mut hasher);
+        tracer.language.hash(&mut hasher);
+        tracer.process_tags_hash.hash(&mut hasher);
 
         payload.resource.hash(&mut hasher);
         payload.service.hash(&mut hasher);
@@ -459,7 +473,7 @@ impl ClientStatisticsAggregator {
                 let bucket_timeframe = BucketTimeframe::from(stats_bucket);
 
                 for grouped_stat in stats_bucket.stats() {
-                    let aggregation_key = AggregationKey::from(grouped_stat);
+                    let aggregation_key = AggregationKey::new(&tracer_metadata, grouped_stat);
                     let stats_group = self
                         .groups
                         .entry(aggregation_key)
@@ -525,6 +539,28 @@ mod tests {
         payload.set_splitPayload(split_payload);
         payload.set_stats(vec![client]);
         payload
+    }
+
+    #[test]
+    fn statistics_of_distinct_tracers_stay_apart() {
+        let mut aggregator = ClientStatisticsAggregator::default();
+        aggregator.merge_payload(&stats_payload(false)).unwrap();
+
+        // The same span group, from a tracer on another host.
+        let mut other_tracer = stats_payload(false);
+        other_tracer.stats[0].set_hostname("other-host".to_string());
+        aggregator.merge_payload(&other_tracer).unwrap();
+        assert_eq!(aggregator.groups().len(), 2);
+
+        // The same span group, from the first tracer again.
+        aggregator.merge_payload(&stats_payload(false)).unwrap();
+        assert_eq!(aggregator.groups().len(), 2);
+        let hits: u64 = aggregator
+            .groups()
+            .values()
+            .map(|group| group.merged().unwrap().unwrap().hits)
+            .sum();
+        assert_eq!(hits, 3);
     }
 
     #[test]

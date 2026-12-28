@@ -4,9 +4,8 @@ use argh::FromArgs;
 use colored::{ColoredString, Colorize};
 use saluki_error::{ErrorContext as _, GenericError};
 use serde::Deserialize;
-use tracing::error;
 
-use crate::cli::utils::DataPlaneAPIClient;
+use crate::cli::utils::{exit_with_error, DataPlaneAPIClient};
 
 /// Query and interact with the workload provider.
 #[derive(FromArgs, Debug)]
@@ -14,6 +13,16 @@ use crate::cli::utils::DataPlaneAPIClient;
 pub struct WorkloadCommand {
     #[argh(subcommand)]
     subcommand: WorkloadSubcommand,
+}
+
+impl WorkloadCommand {
+    /// Returns `true` when this subcommand writes structured output to stdout and must suppress bootstrap console logs.
+    pub fn suppresses_console_logs(&self) -> bool {
+        match &self.subcommand {
+            WorkloadSubcommand::Tags(cmd) => cmd.json,
+            WorkloadSubcommand::ExternalData(cmd) => cmd.json,
+        }
+    }
 }
 
 #[derive(FromArgs, Debug)]
@@ -72,20 +81,19 @@ struct ExternalDataEntry<'a> {
 }
 
 /// Entrypoint for all `workload` subcommands.
-pub async fn handle_workload_command(api_client: &mut DataPlaneAPIClient, cmd: WorkloadCommand) {
-    match cmd.subcommand {
-        WorkloadSubcommand::Tags(cmd) => {
-            if let Err(e) = dump_tags(api_client, cmd).await {
-                error!("Failed to dump workload tags: {:#}", e);
-                std::process::exit(1);
-            }
-        }
-        WorkloadSubcommand::ExternalData(cmd) => {
-            if let Err(e) = dump_external_data(api_client, cmd).await {
-                error!("Failed to dump workload external data: {:#}", e);
-                std::process::exit(1);
-            }
-        }
+pub async fn handle_workload_command(
+    api_client: &mut DataPlaneAPIClient, cmd: WorkloadCommand, console_logs_off: bool,
+) {
+    let result = match cmd.subcommand {
+        WorkloadSubcommand::Tags(cmd) => dump_tags(api_client, cmd)
+            .await
+            .error_context("Failed to dump workload tags"),
+        WorkloadSubcommand::ExternalData(cmd) => dump_external_data(api_client, cmd)
+            .await
+            .error_context("Failed to dump workload external data"),
+    };
+    if let Err(e) = result {
+        exit_with_error(console_logs_off, format_args!("{:#}", e));
     }
 }
 

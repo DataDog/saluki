@@ -3,8 +3,8 @@ description: >-
   whose name collides with a series derived from a histogram, malformed histograms, and a sum in the raw value mode.
   Two ADPs each run an arm. The first receives a cumulative histogram next to a sum that is named like the minimum of
   the histogram, which must each report their own differences. It then receives a histogram whose bucket counts and
-  bounds do not match, a histogram whose bounds are not sorted, and a gauge. ADP drops the first histogram and delivers
-  the other two. The case checks that a sketch arrives for the histogram with unsorted bounds, but not what the sketch
+  bounds do not match, a histogram whose bounds are not sorted, and a gauge. ADP drops the sketch of the first histogram
+  but keeps its count and sum, and delivers the other two. The case checks that a sketch arrives for the histogram with unsorted bounds, but not what the sketch
   holds. The second arm reports the raw values of a cumulative monotonic sum. After these requests, a control
   gauge goes to each arm. The control of each arm must reach its intake, and neither process may crash. The case
   checks only ADP, against exact expected values, because the Agent does not handle these inputs: it rejects the raw
@@ -98,28 +98,31 @@ procedure:
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.medge.collide.count, metric_type: count, value: 2, timeout: 2m}
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.medge.collide.sum, metric_type: count, value: 5, timeout: 2m}
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.medge.collide.min, metric_type: count, value: 25, timeout: 2m}
-      # ADP warns about the histogram with bucket counts and bounds that do not match, and goes on. The histogram with
+      # ADP warns about the histogram with bucket counts and bounds that do not match, drops its sketch, and goes on. Its
+      # count and sum come from the data point, not from its buckets, so they still reach the intake. The histogram with
       # unsorted bounds reaches the intake as a sketch with its count and sum, and the gauge next to the two histograms
-      # reaches it too. The total under the shared prefix rests on these deliveries, so a point of the dropped histogram,
-      # as a sketch, a count or a sum, would raise it. The count and the sum come from the data point, not from its
-      # buckets, so the case checks that the sketch arrives, not what it holds.
+      # reaches it too. The total under the shared prefix rests on these deliveries, so a sketch of `bad_lengths` would
+      # raise it. The case checks that the sketch of `unsorted` arrives, not what it holds.
       # TODO: check the bins of the sketch. `intake_has_metric` takes no `value` with `metric_type: sketch`.
       - step: log_contains
         on: adp
         process: adp
-        pattern: "otlpprobe\\.medge\\.bad_lengths.* \\| Failed to validate histogram buckets, dropping data point\\."
+        pattern: "otlpprobe\\.medge\\.bad_lengths.* \\| Failed to convert histogram buckets to sketch, dropping the sketch of the data point\\."
         regex: true
         timeout: 60s
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.medge.bad_lengths"}, sender: adp, path: /api/v2/series, count: 2, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.medge.bad_lengths.count, metric_type: count, value: 3, timeout: 2m}
+      - {step: intake_has_metric, on: intake-adp, name: otlpprobe.medge.bad_lengths.sum, metric_type: count, value: 4, timeout: 2m}
       - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.medge.unsorted"}, sender: adp, count: 3, timeout: 2m}
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.medge.unsorted, metric_type: sketch, timeout: 2m}
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.medge.unsorted.count, metric_type: count, value: 3, timeout: 2m}
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.medge.unsorted.sum, metric_type: count, value: 4, timeout: 2m}
       - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.medge.malformed_sibling"}, sender: adp, path: /api/v2/series, count: 1, timeout: 2m}
       - {step: intake_has_metric, on: intake-adp, name: otlpprobe.medge.malformed_sibling, metric_type: gauge, value: 1, timeout: 2m}
-      # Every point that the arm delivers is under one prefix, so the exact total catches a leak of `bad_lengths`. It is 8
-      # for `collide` and `collide.min`: 2 sketches, 2 counts and 2 sums of the histogram, and 2 differences of the sum.
-      # Then 3 for `unsorted`, 1 for `malformed_sibling`, and 1 for the control.
-      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.medge."}, sender: adp, count: 13, timeout: 2m}
+      # Every point that the arm delivers is under one prefix, so the exact total catches a sketch of `bad_lengths`. It
+      # is 8 for `collide` and `collide.min`: 2 sketches, 2 counts and 2 sums of the histogram, and 2 differences of the
+      # sum. Then 2 for `bad_lengths`, 3 for `unsorted`, 1 for `malformed_sibling`, and 1 for the control.
+      - {step: intake_from, on: intake-adp, telemetry: metrics, select: {name_prefix: "otlpprobe.medge."}, sender: adp, count: 15, timeout: 2m}
       # The raw values of the sum are three gauge points, and the latest is 6.
       - {step: intake_from, on: intake-adp-raw, telemetry: metrics, select: {name_prefix: "otlpprobe.medge.raw"}, sender: adp, path: /api/v2/series, count: 3, timeout: 2m}
       - {step: intake_has_metric, on: intake-adp-raw, name: otlpprobe.medge.raw, metric_type: gauge, value: 6, timeout: 2m}

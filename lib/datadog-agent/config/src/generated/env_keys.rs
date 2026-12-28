@@ -98,6 +98,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_APM_ENABLED"],
+        path: &["apm_config", "enabled"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
         env_vars: &["DD_APM_ENV"],
         path: &["apm_config", "env"],
         decode: EnvDecode::RawString,
@@ -510,6 +515,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_DATA_PLANE_FORWARDER_MAX_IDLE_CONNECTIONS_PER_HOST"],
+        path: &["data_plane", "forwarder", "max_idle_connections_per_host"],
+        decode: EnvDecode::Integer,
+    },
+    EnvKey {
         env_vars: &["DD_DATA_PLANE_LOG_FILE"],
         path: &["data_plane", "log_file"],
         decode: EnvDecode::RawString,
@@ -652,11 +662,6 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
     EnvKey {
         env_vars: &["DD_DOGSTATSD_ORIGIN_DETECTION_CLIENT"],
         path: &["dogstatsd_origin_detection_client"],
-        decode: EnvDecode::Bool,
-    },
-    EnvKey {
-        env_vars: &["DD_DOGSTATSD_ORIGIN_OPTOUT_ENABLED"],
-        path: &["dogstatsd_origin_optout_enabled"],
         decode: EnvDecode::Bool,
     },
     EnvKey {
@@ -980,6 +985,31 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_BATCH_MAX_CONTENT_SIZE"],
+        path: &["logs_config", "batch_max_content_size"],
+        decode: EnvDecode::Integer,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_BATCH_MAX_SIZE"],
+        path: &["logs_config", "batch_max_size"],
+        decode: EnvDecode::Integer,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_BATCH_WAIT"],
+        path: &["logs_config", "batch_wait"],
+        decode: EnvDecode::Float,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_COMPRESSION_KIND"],
+        path: &["logs_config", "compression_kind"],
+        decode: EnvDecode::RawString,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_COMPRESSION_LEVEL"],
+        path: &["logs_config", "compression_level"],
+        decode: EnvDecode::Integer,
+    },
+    EnvKey {
         env_vars: &["DD_LOGS_CONFIG_PROCESSING_RULES"],
         path: &["logs_config", "processing_rules"],
         decode: EnvDecode::JsonArrayOrRawString,
@@ -988,6 +1018,16 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         env_vars: &["DD_LOGS_CONFIG_TAG_FILTERS"],
         path: &["logs_config", "tag_filters"],
         decode: EnvDecode::JsonObjectOrEmpty,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_USE_COMPRESSION"],
+        path: &["logs_config", "use_compression"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_ZSTD_COMPRESSION_LEVEL"],
+        path: &["logs_config", "zstd_compression_level"],
+        decode: EnvDecode::Integer,
     },
     EnvKey {
         env_vars: &["DD_LOGS_ENABLED"],
@@ -1035,6 +1075,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
     EnvKey {
         env_vars: &["DD_MULTI_REGION_FAILOVER_ENABLED"],
         path: &["multi_region_failover", "enabled"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_MULTI_REGION_FAILOVER_FAILOVER_APM"],
+        path: &["multi_region_failover", "failover_apm"],
         decode: EnvDecode::Bool,
     },
     EnvKey {
@@ -1096,6 +1141,21 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         env_vars: &["DD_OTLP_CONFIG_DEBUG_VERBOSITY"],
         path: &["otlp_config", "debug", "verbosity"],
         decode: EnvDecode::RawString,
+    },
+    EnvKey {
+        env_vars: &["DD_OTLP_CONFIG_LOGS_BATCH_FLUSH_TIMEOUT"],
+        path: &["otlp_config", "logs", "batch", "flush_timeout"],
+        decode: EnvDecode::RawString,
+    },
+    EnvKey {
+        env_vars: &["DD_OTLP_CONFIG_LOGS_BATCH_MAX_SIZE"],
+        path: &["otlp_config", "logs", "batch", "max_size"],
+        decode: EnvDecode::Integer,
+    },
+    EnvKey {
+        env_vars: &["DD_OTLP_CONFIG_LOGS_BATCH_MIN_SIZE"],
+        path: &["otlp_config", "logs", "batch", "min_size"],
+        decode: EnvDecode::Integer,
     },
     EnvKey {
         env_vars: &["DD_OTLP_CONFIG_LOGS_ENABLED"],
@@ -1551,6 +1611,16 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         env_vars: &["DD_TELEMETRY_DOGSTATSD_ORIGIN"],
         path: &["telemetry", "dogstatsd_origin"],
         decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_TELEMETRY_OFFLINEREPORTER_ENABLED"],
+        path: &["telemetry", "offlinereporter", "enabled"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_TELEMETRY_OFFLINEREPORTER_HEARTBEAT_INTERVAL"],
+        path: &["telemetry", "offlinereporter", "heartbeat_interval"],
+        decode: EnvDecode::DurationString,
     },
     EnvKey {
         env_vars: &["DD_TLS_HANDSHAKE_TIMEOUT"],

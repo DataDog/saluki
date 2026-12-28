@@ -1,0 +1,8 @@
+---
+fixes:
+  - |
+    ADP now sends the ``datadog.otel.gateway.configured`` usage metric, with value ``0``, for each OTLP metrics
+    request, matching the Datadog Agent's OTLP receiver. Like the Agent, it never sends ``datadog.otel.gateway``.
+  - |
+    ADP no longer sends the ``datadog.agent.otlp.runtime_metrics`` usage metric. Like the Datadog Agent, it detects
+    runtime languages only when it remaps OTLP runtime metrics, and that remapping is off.

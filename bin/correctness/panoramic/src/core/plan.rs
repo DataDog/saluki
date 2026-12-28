@@ -664,6 +664,7 @@ impl Planner<'_, '_, '_> {
                     .map(|request| request.options.clone())
                     .unwrap_or_default();
                 let cx = SpecContext {
+                    name: self.name,
                     realization: self.realization,
                     options: &options,
                     case: &case_layer,

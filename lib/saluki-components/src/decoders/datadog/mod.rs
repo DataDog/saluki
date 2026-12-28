@@ -1,4 +1,14 @@
-//! Decoder for the Datadog v1.0 APM trace wire format (also called the `idx`/`etp` format).
+//! Decoders for the Datadog APM trace wire formats.
+//!
+//! [`decode_v04_payload`](crate::decoders::datadog::decode_v04_payload) decodes the v0.4 MessagePack `[][]Span` format,
+//! [`decode_v05_payload`](crate::decoders::datadog::decode_v05_payload) the v0.5 MessagePack dictionary format,
+//! [`decode_v07_payload`](crate::decoders::datadog::decode_v07_payload) the v0.7 MessagePack `TracerPayload` format,
+//! [`decode_v04_json`](crate::decoders::datadog::decode_v04_json) the v0.4 format in JSON, and
+//! [`decode_v01_json`](crate::decoders::datadog::decode_v01_json) the v0.1 JSON `[]Span` format, into the same output
+//! as the v1.0 decoder; see their modules for how they match the trace-agent. The JSON and v0.7 decoders convert the
+//! classic tracer payload model to the same output. The rest of this page covers the v1.0 format (also called the
+//! `idx`/`etp`
+//! format).
 //!
 //! The v1.0 trace API (`Content-Type: application/msgpack`, endpoint `v1.0`) sends a tracer payload
 //! in a custom MessagePack layout rather than protobuf-over-msgpack. Its defining traits:
@@ -8,6 +18,14 @@
 //! - **Structs are maps keyed by field number** (`uint32`), not by name.
 //! - **Attribute maps are flat arrays** with three slots per entry (`key`, `type`, `value`).
 //! - **`AnyValue`** is a `uint32` type discriminant followed by the value.
+//!
+//! A string reference takes a few bytes but can stand for a string of any length. The caller bounds the bytes that the
+//! references of a payload resolve to, per byte of the payload, with a floor of 1 MiB. A payload past the bound fails
+//! with [`DecodeError::ResolvedStringsTooLarge`](datadog::DecodeError::ResolvedStringsTooLarge). The trace-agent has no
+//! such bound, so this is a deliberate deviation. The v0.5 decoder applies the same bound.
+//!
+//! Every trace gets a copy of the payload's own fields and attributes, and downstream work is per trace. So the
+//! decoder charges those strings once per trace.
 //!
 //! [`decode_v1_payload`](datadog::decode_v1_payload) decodes one tracer payload into the unified
 //! `Trace` model, producing one `Trace` per trace chunk. String references are resolved to owned
@@ -21,16 +39,28 @@ use saluki_core::data_model::event::trace::{
 };
 use stringtheory::MetaString;
 
+mod convert;
 mod error;
+mod json;
 mod read;
 mod string_table;
+mod v04;
+mod v05;
+mod v07;
 mod value;
 
 #[cfg(test)]
 mod tests;
 
 pub use self::error::DecodeError;
+pub(crate) use self::json::decode_v04_any;
+pub use self::json::{decode_v01_json, decode_v04_json};
+use self::read::ResolvedBytes;
+pub(crate) use self::read::{resolved_limit, shared};
 use self::string_table::StringTable;
+pub use self::v04::decode_v04_payload;
+pub use self::v05::decode_v05_payload;
+pub use self::v07::decode_v07_payload;
 use crate::common::traces::{attribute_as_string, TAG_PROCESS_TAGS, TAG_SDK_OTLP_EXPORT};
 
 /// Plausible minimum average wire size of a trace chunk containing a span list and 16-byte trace ID.
@@ -59,13 +89,12 @@ pub struct DecodedV1 {
 /// # Errors
 ///
 /// Returns a [`DecodeError`] if the input is not a well-formed v1.0 tracer payload (truncated,
-/// malformed MessagePack, oversized headers, out-of-range string references, and so on).
-pub fn decode_v1_payload(bytes: &[u8]) -> Result<DecodedV1, DecodeError> {
-    let mut reader = bytes;
-    let payload = decode_tracer_payload(&mut reader)?;
-    if !reader.is_empty() {
-        return Err(DecodeError::TrailingBytes { len: reader.len() });
-    }
+/// malformed MessagePack, oversized headers, out-of-range string references, and so on), or
+/// [`DecodeError::ResolvedStringsTooLarge`] if its string references resolve to more than
+/// `resolved_bytes_per_payload_byte` bytes for each of its bytes.
+pub fn decode_v1_payload(bytes: &[u8], resolved_bytes_per_payload_byte: usize) -> Result<DecodedV1, DecodeError> {
+    // As in the trace-agent, what follows the payload is ignored.
+    let payload = decode_tracer_payload(&mut &bytes[..], resolved_bytes_per_payload_byte)?;
 
     let payload_fields = PayloadFields {
         container_id: payload.container_id,
@@ -161,7 +190,7 @@ struct DecodedPayload {
 
 /// Intermediate representation of a decoded trace chunk.
 struct DecodedChunk {
-    /// Zero when the payload omits it, as the reference's chunk keeps its zero value.
+    /// Zero when the payload omits it, as the trace-agent's chunk keeps its zero value.
     priority: i32,
     origin: MetaString,
     attributes: FastHashMap<MetaString, AttributeValue>,
@@ -189,8 +218,8 @@ fn split_trace_id(id: &[u8]) -> (u64, u64) {
 }
 
 /// Decodes the top-level `TracerPayload` map.
-fn decode_tracer_payload(r: &mut &[u8]) -> Result<DecodedPayload, DecodeError> {
-    let mut strings = StringTable::new();
+fn decode_tracer_payload(r: &mut &[u8], resolved_bytes_per_payload_byte: usize) -> Result<DecodedPayload, DecodeError> {
+    let mut strings = StringTable::new(r.len(), resolved_bytes_per_payload_byte);
     let mut payload = DecodedPayload {
         container_id: MetaString::empty(),
         language_name: MetaString::empty(),
@@ -230,21 +259,64 @@ fn decode_tracer_payload(r: &mut &[u8]) -> Result<DecodedPayload, DecodeError> {
         }
     }
 
+    let fields = [
+        &payload.container_id,
+        &payload.language_name,
+        &payload.language_version,
+        &payload.tracer_version,
+        &payload.runtime_id,
+        &payload.env,
+        &payload.hostname,
+        &payload.app_version,
+    ];
+    charge_per_trace(strings.resolved(), &fields, &payload.attributes, payload.chunks.len())?;
+
     Ok(payload)
+}
+
+/// Charges a payload's own fields and attributes once per trace against its resolved-bytes budget.
+///
+/// They resolve once, but every trace carries them, and downstream work is per trace: the encoder writes them into
+/// each trace's payload, and stats key each trace by them. Without the charge, one large hostname or version sent once
+/// and a payload of many small chunks would cost work out of all proportion to its size.
+fn charge_per_trace(
+    resolved: &ResolvedBytes, fields: &[&MetaString], attributes: &FastHashMap<MetaString, AttributeValue>,
+    traces: usize,
+) -> Result<(), DecodeError> {
+    let per_trace = fields.iter().map(|field| field.len()).sum::<usize>()
+        + attributes
+            .iter()
+            .map(|(key, value)| key.len() + attribute_string_bytes(value))
+            .sum::<usize>();
+    resolved.charge(per_trace.saturating_mul(traces))
+}
+
+/// Returns the bytes of the strings and byte strings an attribute value holds.
+pub(crate) fn attribute_string_bytes(value: &AttributeValue) -> usize {
+    match value {
+        AttributeValue::String(s) => s.len(),
+        AttributeValue::Bytes(bytes) => bytes.len(),
+        AttributeValue::Array(values) => values.iter().map(attribute_string_bytes).sum(),
+        AttributeValue::KeyValueList(entries) => entries
+            .iter()
+            .map(|(key, value)| key.len() + attribute_string_bytes(value))
+            .sum(),
+        AttributeValue::Bool(_) | AttributeValue::Int(_) | AttributeValue::Float(_) => 0,
+    }
 }
 
 /// Decodes the string table array (field 1 of the tracer payload).
 ///
-/// Empty strings are skipped: index 0 is always the pre-seeded empty string, matching the reference
-/// encoder which never emits duplicate or additional empty strings.
+/// Each entry is a streaming string, so a duplicate entry is an error. As in the trace-agent, a leading empty string
+/// takes no index, because index 0 already holds it. An empty string at any other position is a duplicate.
 fn decode_string_table(r: &mut &[u8], strings: &mut StringTable) -> Result<(), DecodeError> {
-    let num_strings = read::read_array_len(r, "string table")?;
-    for _ in 0..num_strings {
-        let s = read::read_str(r, "string table entry")?;
-        if s.is_empty() {
+    let num_strings = read::v0_read_dictionary_len(r, "string table")?;
+    for position in 0..num_strings {
+        let raw = read::read_str_bytes(r, "string table entry")?;
+        if position == 0 && raw.is_empty() {
             continue;
         }
-        strings.add(s);
+        strings.add_streaming(raw)?;
     }
     Ok(())
 }
@@ -252,7 +324,7 @@ fn decode_string_table(r: &mut &[u8], strings: &mut StringTable) -> Result<(), D
 /// Decodes the list of trace chunks (field 11 of the tracer payload).
 fn decode_chunk_list(r: &mut &[u8], strings: &mut StringTable) -> Result<Vec<DecodedChunk>, DecodeError> {
     let num_chunks = read::read_array_len_with_minimum(r, MIN_BYTES_PER_TRACE_CHUNK, "trace chunk list")?;
-    let mut chunks = Vec::with_capacity(num_chunks as usize);
+    let mut chunks = Vec::with_capacity(read::preallocation(num_chunks));
     for _ in 0..num_chunks {
         chunks.push(decode_chunk(r, strings)?);
     }
@@ -303,7 +375,7 @@ fn decode_chunk(r: &mut &[u8], strings: &mut StringTable) -> Result<DecodedChunk
 /// Decodes the list of spans within a trace chunk (field 4).
 fn decode_span_list(r: &mut &[u8], strings: &mut StringTable) -> Result<Vec<Span>, DecodeError> {
     let num_spans = read::read_array_len_with_minimum(r, MIN_BYTES_PER_SPAN, "span list")?;
-    let mut spans = Vec::with_capacity(num_spans as usize);
+    let mut spans = Vec::with_capacity(read::preallocation(num_spans));
     for _ in 0..num_spans {
         spans.push(decode_span(r, strings)?);
     }
@@ -368,7 +440,7 @@ fn decode_span(r: &mut &[u8], strings: &mut StringTable) -> Result<Span, DecodeE
 /// Decodes the list of span links within a span (field 11).
 fn decode_span_link_list(r: &mut &[u8], strings: &mut StringTable) -> Result<Vec<SpanLink>, DecodeError> {
     let num_links = read::read_array_len(r, "span link list")?;
-    let mut links = Vec::with_capacity(num_links as usize);
+    let mut links = Vec::with_capacity(read::preallocation(num_links));
     for _ in 0..num_links {
         links.push(decode_span_link(r, strings)?);
     }
@@ -410,7 +482,7 @@ fn decode_span_link(r: &mut &[u8], strings: &mut StringTable) -> Result<SpanLink
 /// Decodes the list of span events within a span (field 12).
 fn decode_span_event_list(r: &mut &[u8], strings: &mut StringTable) -> Result<Vec<SpanEvent>, DecodeError> {
     let num_events = read::read_array_len(r, "span event list")?;
-    let mut events = Vec::with_capacity(num_events as usize);
+    let mut events = Vec::with_capacity(read::preallocation(num_events));
     for _ in 0..num_events {
         events.push(decode_span_event(r, strings)?);
     }

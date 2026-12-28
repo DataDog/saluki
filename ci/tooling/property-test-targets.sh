@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Prints the cargo arguments that select each library and binary target that can have property tests, one per line.
+# Prints the cargo arguments that select each library, binary, and integration test target that can have property tests,
+# one per line.
 #
 # `make test-property` builds only these targets. Its `-E` filter selects tests after the build, so it can't stop cargo
 # from building the other targets.
@@ -12,13 +13,13 @@
 
 set -euo pipefail
 
-# Tab-separated fields for each library or binary target: package name, kind (`lib` or `bin`), target name, and the
-# directory of its root source file.
+# Tab-separated fields for each library, binary, or integration test target: package name, kind (`lib`, `bin`, or
+# `test`), target name, and the directory of its root source file.
 targets="$(
     cargo metadata --no-deps --format-version 1 |
         jq -r '.packages[] | .name as $package | .targets[]
-            | select(.kind | any(. == "test" or . == "bench" or . == "example" or . == "custom-build") | not)
-            | "\($package)\t\(if .kind == ["bin"] then "bin" else "lib" end)\t\(.name)\t\(.src_path | sub("/[^/]*$"; ""))"'
+            | select(.kind | any(. == "bench" or . == "example" or . == "custom-build") | not)
+            | "\($package)\t\(if .kind == ["bin"] or .kind == ["test"] then .kind[0] else "lib" end)\t\(.name)\t\(.src_path | sub("/[^/]*$"; ""))"'
 )"
 
 args=()
@@ -32,11 +33,11 @@ while IFS=$'\t' read -r package kind name dir; do
         *) exit "${status}" ;;
     esac
     args+=("--package=${package}")
-    if [[ "${kind}" == bin ]]; then
-        args+=("--bin=${name}")
-    else
-        lib=true
-    fi
+    case "${kind}" in
+        bin) args+=("--bin=${name}") ;;
+        test) args+=("--test=${name}") ;;
+        *) lib=true ;;
+    esac
 done <<<"${targets}"
 
 if [[ ${#args[@]} -eq 0 ]]; then

@@ -40,6 +40,7 @@ var pinnedDepthReps = map[depthRepKey]string{
 	// env classes, keyed by default-layer Go type and the schema env parser.
 	{sourceEnv, "[]interface {}", ""}:                       "metric_tag_filterlist",
 	{sourceEnv, "[]interface {}", "json"}:                   "dogstatsd_mapper_profiles",
+	{sourceEnv, "[]map[string]interface {}", ""}:            "logs_config.processing_rules",
 	{sourceEnv, "[]map[string]interface {}", "json"}:        "metric_filterlist_prefix",
 	{sourceEnv, "[]map[string]string", "json"}:              "apm_config.replace_tags",
 	{sourceEnv, "[]string", ""}:                             "apm_config.obfuscation.elasticsearch.keep_values",
@@ -54,6 +55,7 @@ var pinnedDepthReps = map[depthRepKey]string{
 	{sourceEnv, "map[string][]string", ""}:                  "additional_endpoints",
 	{sourceEnv, "map[string][]string", "json"}:              "experimental.metrics_endpoint_routing.metric_allowlist",
 	{sourceEnv, "map[string]float64", ""}:                   "apm_config.analyzed_rate_by_service",
+	{sourceEnv, "map[string]interface {}", "json"}:          "logs_config.tag_filters",
 	{sourceEnv, "map[string]interface {}", "traces_span"}:   "apm_config.analyzed_spans",
 	{sourceEnv, "map[string]string", ""}:                    "use_v3_api.series.endpoints",
 	{sourceEnv, "string", ""}:                               "api_key",

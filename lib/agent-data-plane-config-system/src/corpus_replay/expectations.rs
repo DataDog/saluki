@@ -1526,17 +1526,14 @@ mod tests {
         );
         assert!(
             of("update dogstatsd_tag_cardinality #2").len() == 1
-                && of("update dogstatsd_tag_cardinality #2")[0]
-                    .mismatch
-                    .as_ref()
-                    .is_some_and(|m| matches!(m.adp, Adp::Error(_))),
-            "the rejected `bogus` update has the pinned error check: {:?}",
+                && of("update dogstatsd_tag_cardinality #2")[0].mismatch.is_none(),
+            "the `bogus` update, which reads as `low`, has a passing check: {:?}",
             of("update dogstatsd_tag_cardinality #2")
         );
         assert!(
             of("update dogstatsd_tag_cardinality #3").len() == 1
                 && of("update dogstatsd_tag_cardinality #3")[0].mismatch.is_none(),
-            "the recovering `orchestrator` update has a passing check: {:?}",
+            "the following `orchestrator` update has a passing check: {:?}",
             of("update dogstatsd_tag_cardinality #3")
         );
     }
@@ -1610,18 +1607,18 @@ mod tests {
     /// stays a failing check.
     #[test]
     fn a_step_with_several_translate_errors_checks_every_key() {
-        let keys = ["dogstatsd_tag_cardinality", "log_level", "dogstatsd_log_file_max_size"];
-        let step_of = |cardinality: &str, size: &str| {
+        let keys = ["dogstatsd_workers_count", "log_level", "dogstatsd_log_file_max_size"];
+        let step_of = |workers: i64, size: &str| {
             Replay::new(Commit::Translated)
                 .apply(&snapshot_of(&[
                     ("api_key", json!("k")),
-                    (keys[0], json!(cardinality)),
+                    (keys[0], json!(workers)),
                     (keys[1], json!("error")),
                     (keys[2], json!(size)),
                 ]))
                 .0
         };
-        let checks = checks_of(&step_of("bogus", "cr-a"), true, &keys, &mut no_isolation);
+        let checks = checks_of(&step_of(-1, "cr-a"), true, &keys, &mut no_isolation);
         let translate = only(&checks, Tier::Translate);
         assert_eq!(translate.len(), 3, "{translate:?}");
         for (key, adp) in &translate {
@@ -1632,7 +1629,7 @@ mod tests {
         }
         assert!(only(&checks, Tier::Validate).is_empty(), "validation never ran");
 
-        let fixed = checks_of(&step_of("high", "cr-a"), true, &keys, &mut no_isolation);
+        let fixed = checks_of(&step_of(4, "cr-a"), true, &keys, &mut no_isolation);
         let translate = only(&fixed, Tier::Translate);
         assert_eq!(translate.len(), 3);
         assert_eq!(translate.iter().filter(|(_, adp)| adp.is_none()).count(), 2);
@@ -1647,7 +1644,7 @@ mod tests {
     fn a_rejected_update_fails_its_own_deserialize_check_and_nothing_after() {
         let mut replay = Replay::new(Commit::Translated);
         replay.apply(&snapshot_of(&[("api_key", json!("k"))]));
-        let (step, _) = replay.apply(&set("allow_arbitrary_tags", json!("on")));
+        let (step, _) = replay.apply(&set("allow_arbitrary_tags", json!([])));
         let checks = checks_of(&step, false, &["allow_arbitrary_tags"], &mut no_isolation);
         assert_eq!(checks.len(), 1, "{checks:?}");
         assert_eq!(checks[0].0, Tier::Deserialize);
@@ -1655,7 +1652,7 @@ mod tests {
         assert_eq!(
             checks[0].2,
             Some(Adp::error(
-                "invalid value: string \"on\", expected a boolean, a boolean string, or a number"
+                "invalid type: sequence, expected a boolean, a boolean string, or a number"
             ))
         );
 
@@ -1691,9 +1688,9 @@ mod tests {
     #[test]
     fn a_snapshot_deserialize_error_no_setting_explains_gets_its_own_check() {
         let step = Replay::new(Commit::Translated)
-            .apply(&snapshot_of(&[("allow_arbitrary_tags", json!("on"))]))
+            .apply(&snapshot_of(&[("allow_arbitrary_tags", json!([]))]))
             .0;
-        let whole = "invalid value: string \"on\", expected a boolean, a boolean string, or a number";
+        let whole = "invalid type: sequence, expected a boolean, a boolean string, or a number";
         let explained = checks_of(&step, true, &["allow_arbitrary_tags"], &mut |_| Some(Adp::error(whole)));
         assert_eq!(
             explained,

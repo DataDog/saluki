@@ -26,6 +26,9 @@ pub use self::dogstatsd_mapper::{DogStatsDMapperConfiguration, DogStatsDMapperPr
 mod logs_processing_rules;
 pub use self::logs_processing_rules::{LogsProcessingRule, LogsProcessingRulesConfiguration};
 
+mod metric_region;
+pub use self::metric_region::MetricRegionConfiguration;
+
 mod metric_router;
 pub use self::metric_router::MetricRouterConfiguration;
 
@@ -33,6 +36,7 @@ mod trace_sampler;
 #[cfg(test)]
 pub(crate) use self::trace_sampler::sampler_configuration;
 pub use self::trace_sampler::TraceSamplerConfiguration;
+pub use crate::common::traces::rates::ServiceRates;
 
 pub(crate) mod apm_stats;
 pub use self::apm_stats::ApmStatsTransformConfiguration;
@@ -41,6 +45,9 @@ mod trace_obfuscation;
 pub use self::trace_obfuscation::TraceObfuscationConfiguration;
 mod dd_trace_normalizer;
 pub use self::dd_trace_normalizer::DatadogTraceNormalizerConfiguration;
+
+mod trace_truncation;
+pub use self::trace_truncation::TraceTruncationConfiguration;
 
 mod trace_tag_replacer;
 pub use self::trace_tag_replacer::{ReplaceRule, TraceTagReplacerConfiguration};

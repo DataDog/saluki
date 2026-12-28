@@ -1,6 +1,8 @@
 //! Span concentrator for APM stats computation.
 
-use datadog_agent_apm::semantics::SemanticRegistryProvider;
+use std::sync::Arc;
+
+use datadog_agent_apm::semantics::{Registry, SemanticRegistryProvider};
 use saluki_common::collections::FastHashMap;
 use saluki_core::data_model::event::trace::AttributeValueExt;
 use saluki_core::data_model::{
@@ -14,7 +16,8 @@ use stringtheory::MetaString;
 
 use super::aggregation::AggregationRegistry;
 use super::aggregation::{
-    get_grpc_status_code, get_status_code, process_tags_hash, PayloadAggregationKey, TAG_BASE_SERVICE, TAG_SPAN_KIND,
+    get_grpc_status_code, get_status_code, process_tags_hash, PayloadAggregationKey, TAG_BASE_SERVICE,
+    TAG_SERVICE_SOURCE, TAG_SPAN_KIND,
 };
 use super::peer_ip_quantize::quantize_peer_ip_addresses;
 use super::peer_tags::PeerTagKeys;
@@ -39,6 +42,8 @@ pub struct InfraTags {
     pub container_id: MetaString,
     /// Container tags resolved from the container runtime.
     pub container_tags: TagSet,
+    /// Whether to leave container tags off the stats payload unless the buffer resolves them.
+    pub buffered_container_tags_only: bool,
     /// Hash of the process tags string.
     pub process_tags_hash: u64,
     /// Process tags string from the tracer payload.
@@ -54,6 +59,7 @@ impl InfraTags {
         Self {
             container_id: container_id.into(),
             container_tags,
+            buffered_container_tags_only: false,
             process_tags_hash,
             process_tags,
         }
@@ -72,12 +78,14 @@ pub(crate) struct StatSpan {
     pub(super) start: u64,
     pub(super) duration: u64,
     pub(super) is_top_level: bool,
+    /// Peer tags as `key:value` strings, sorted. The aggregation hash and the exported group rely on that order.
     pub(super) matching_peer_tags: Vec<MetaString>,
     /// The `key:value` entries of the span's additional metric tags, in sorted order.
     pub(super) matching_additional_metric_tags: Vec<MetaString>,
     pub(super) grpc_status_code: MetaString,
     pub(super) http_method: MetaString,
     pub(super) http_endpoint: MetaString,
+    pub(super) service_source: MetaString,
 }
 
 pub struct SpanConcentrator {
@@ -99,6 +107,9 @@ pub struct SpanConcentrator {
 
     /// Supplies embedded or remotely updated mappings from peer concepts to attribute names.
     registry: SemanticRegistryProvider,
+
+    /// The registry of the current input event buffer, which both the peer tag keys and the payload keys use.
+    registry_snapshot: Arc<Registry>,
 
     /// Bucket duration in nanoseconds
     bsize: u64,
@@ -150,7 +161,8 @@ impl SpanConcentrator {
         compute_stats_by_span_kind: bool, peer_tags_aggregation: bool, custom_peer_tags: &[MetaString],
         registry: SemanticRegistryProvider, bucket_duration_ns: u64, now: u64,
     ) -> Self {
-        let peer_tag_keys = PeerTagKeys::build(&registry.snapshot(), custom_peer_tags);
+        let registry_snapshot = registry.snapshot();
+        let peer_tag_keys = PeerTagKeys::build(&registry_snapshot, custom_peer_tags);
 
         Self {
             compute_stats_by_span_kind,
@@ -159,6 +171,7 @@ impl SpanConcentrator {
             custom_peer_tags: custom_peer_tags.to_vec(),
             additional_metric_tag_keys: Vec::new(),
             registry,
+            registry_snapshot,
             bsize: bucket_duration_ns,
             oldest_ts: align_ts(now, bucket_duration_ns),
             buffer_len: DEFAULT_BUFFER_LEN,
@@ -204,18 +217,35 @@ impl SpanConcentrator {
         std::mem::take(&mut self.future_clamps)
     }
 
-    /// Updates the peer tag names used to group subsequent spans when the provider's registry changes.
+    /// Takes the provider's current registry, and updates the peer tag names used to group subsequent spans when it
+    /// changed.
     ///
     /// Compares registry fingerprints and rebuilds the key set only when they differ, preserving custom peer tags.
-    /// Call before converting spans from each input event buffer, so all spans in the buffer use one key set.
-    /// Already aggregated stats are unchanged.
+    /// Call before converting spans from each input event buffer, so all spans in the buffer use one key set and one
+    /// registry (see [`Self::registry_snapshot`]). Already aggregated stats are unchanged.
     pub fn refresh_registry(&mut self) {
+        self.registry_snapshot = self.registry.snapshot();
         self.peer_tag_keys
-            .refresh(&self.registry.snapshot(), &self.custom_peer_tags);
+            .refresh(&self.registry_snapshot, &self.custom_peer_tags);
     }
 
+    /// Returns the registry that [`Self::refresh_registry`] took for the current input event buffer.
+    pub fn registry_snapshot(&self) -> &Registry {
+        &self.registry_snapshot
+    }
+
+    #[cfg(test)]
     pub fn flush(&mut self, now: u64, force: bool) -> Vec<ClientStatsPayload> {
-        let mut m = FastHashMap::<PayloadAggregationKey, Vec<ClientStatsBucket>>::default();
+        self.flush_with_lookup_policy(now, force)
+            .into_iter()
+            .map(|(payload, _)| payload)
+            .collect()
+    }
+
+    /// Flushes stats and indicates whether each payload can resolve its tags without the buffer.
+    /// Mixed groups keep the ordinary lookup.
+    pub fn flush_with_lookup_policy(&mut self, now: u64, force: bool) -> Vec<(ClientStatsPayload, bool)> {
+        let mut m = FastHashMap::<PayloadAggregationKey, (Vec<ClientStatsBucket>, bool)>::default();
         let mut container_tags_by_id = FastHashMap::<MetaString, TagSet>::default();
         let mut process_tags_by_hash = FastHashMap::<u64, MetaString>::default();
 
@@ -230,14 +260,16 @@ impl SpanConcentrator {
                 // Export bucket data, which also decrements reference counts for keys inline
                 let exported = bucket.export(&mut self.key_registry);
 
-                for (k, b) in exported.data {
+                for (k, (b, lookup)) in exported.data {
                     if let Some(ctags) = exported.container_tags_by_id.get(&k.container_id) {
                         container_tags_by_id.insert(k.container_id.clone(), ctags.clone());
                     }
                     if let Some(ptags) = exported.process_tags_by_hash.get(&k.process_tags_hash) {
                         process_tags_by_hash.insert(k.process_tags_hash, ptags.clone());
                     }
-                    m.entry(k).or_default().push(b);
+                    let (buckets, allows_unbuffered_tag_lookup) = m.entry(k).or_default();
+                    buckets.push(b);
+                    *allows_unbuffered_tag_lookup |= lookup;
                 }
             }
         }
@@ -247,11 +279,17 @@ impl SpanConcentrator {
             self.oldest_ts = new_oldest_ts;
         }
 
-        let mut sb: Vec<ClientStatsPayload> = Vec::with_capacity(m.len());
-        for (k, s) in m {
+        let mut sb = Vec::with_capacity(m.len());
+        for (k, (s, allows_unbuffered_tag_lookup)) in m {
             let p = ClientStatsPayload::new(k.hostname, k.env, k.version)
                 .with_stats(s)
-                .with_tags(container_tags_by_id.get(&k.container_id).cloned().unwrap_or_default())
+                .with_tags(
+                    container_tags_by_id
+                        .get(&k.container_id)
+                        .filter(|_| allows_unbuffered_tag_lookup)
+                        .cloned()
+                        .unwrap_or_default(),
+                )
                 .with_container_id(k.container_id)
                 .with_git_commit_sha(k.git_commit_sha)
                 .with_image_tag(k.image_tag)
@@ -263,7 +301,7 @@ impl SpanConcentrator {
                         .unwrap_or_default(),
                 )
                 .with_process_tags_hash(k.process_tags_hash);
-            sb.push(p);
+            sb.push((p, allows_unbuffered_tag_lookup));
         }
         sb
     }
@@ -311,6 +349,13 @@ impl SpanConcentrator {
             .and_then(AttributeValue::as_f64)
             .is_some_and(|v| v == 1.0);
         let matching_peer_tags = self.matching_peer_tags(span, &span_kind);
+        // A span without `_dd.svc_src` has an empty service source.
+        let service_source = span
+            .attributes
+            .get(TAG_SERVICE_SOURCE)
+            .and_then(AttributeValue::as_string)
+            .cloned()
+            .unwrap_or_default();
         let matching_additional_metric_tags = self.matching_additional_metric_tags(span, &span_kind);
 
         Some(StatSpan {
@@ -330,6 +375,7 @@ impl SpanConcentrator {
             grpc_status_code,
             http_method: MetaString::default(),
             http_endpoint: MetaString::default(),
+            service_source,
         })
     }
 
@@ -352,6 +398,10 @@ impl SpanConcentrator {
             }
         }
 
+        // The Agent sorts the `key:value` strings in place while hashing them, so it also exports them in that order.
+        // The sorted attribute names differ from it when one name extends another, such as `db.system` and
+        // `db.system.name`: `.` sorts before `:`.
+        peer_tags.sort_unstable();
         peer_tags
     }
 
@@ -421,13 +471,10 @@ impl SpanConcentrator {
     fn add_span_internal(
         &mut self, s: &StatSpan, weight: f64, agg_key: &PayloadAggregationKey, tags: &InfraTags, origin: &str, now: u64,
     ) {
-        // Wrap like the Agent's int64 sum: a span that overflows lands in the oldest open bucket.
-        let end = s.start.wrapping_add(s.duration);
-        let mut btime = (end - end % self.bsize).max(self.oldest_ts);
-        if btime > now {
-            // A future bucket does not flush until the clock reaches it, so use the current bucket, as the Agent does.
+        let (btime, clamped) = bucket_time(s.start, s.duration, self.bsize, self.oldest_ts, now);
+        if clamped {
+            // A future bucket does not flush until the clock reaches it, so the span counts in the current bucket.
             self.future_clamps += 1;
-            btime = align_ts(now, self.bsize).max(self.oldest_ts);
         }
 
         let b = self
@@ -442,7 +489,14 @@ impl SpanConcentrator {
             b.set_container_tags(tags.container_id.clone(), tags.container_tags.clone());
         }
 
-        b.handle_span(s, weight, origin, agg_key.clone(), &mut self.key_registry);
+        b.handle_span(
+            s,
+            weight,
+            origin,
+            agg_key.clone(),
+            &mut self.key_registry,
+            !tags.buffered_container_tags_only,
+        );
     }
 }
 
@@ -450,6 +504,24 @@ impl SpanConcentrator {
 #[inline]
 fn align_ts(ts: u64, bsize: u64) -> u64 {
     ts - ts % bsize
+}
+
+/// Returns the start of the bucket a span counts in, as the trace-agent computes it.
+///
+/// The trace-agent's stat spans hold `int64` times, so a start past `i64::MAX` is negative there, and the end wraps
+/// rather than overflows; `%` truncates toward zero in both languages. An end before the oldest bucket counts in the
+/// oldest bucket, and an end in the future in the current one: a bucket ahead of the clock would only be flushed once
+/// the clock reaches it. The result is never below the oldest bucket, which is never negative. The second value is
+/// whether the end was in the future.
+fn bucket_time(start: u64, duration: u64, bsize: u64, oldest_ts: u64, now: u64) -> (u64, bool) {
+    let (bsize, oldest_ts, now) = (bsize as i64, oldest_ts as i64, now as i64);
+    let end = (start as i64).wrapping_add(duration as i64);
+    let mut btime = (end - end % bsize).max(oldest_ts);
+    let clamped = btime > now;
+    if clamped {
+        btime = (now - now % bsize).max(oldest_ts);
+    }
+    (btime as u64, clamped)
 }
 
 /// Returns the kind of a span, of a trace ingested through `ingest_info`.
@@ -501,6 +573,7 @@ mod tests {
 
     use datadog_agent_apm::semantics::test_util::TestRegistryPublisher;
     use datadog_agent_apm::semantics::{test_util::registry_json, Registry};
+    use saluki_core::data_model::event::trace_stats::ClientGroupedStats;
 
     use super::super::aggregation::BUCKET_DURATION_NS;
     use super::*;
@@ -594,6 +667,98 @@ mod tests {
     }
 
     #[test]
+    fn spans_whose_end_overflows_count_as_the_trace_agent_counts_them() {
+        const B: u64 = BUCKET_DURATION_NS;
+        let now = 1_000 * B + 3;
+        let oldest = 998 * B;
+        // `-1` to the trace-agent: the end is `9`, before the oldest bucket.
+        assert_eq!(bucket_time(u64::MAX, 10, B, oldest, now).0, oldest);
+        // The end wraps past `i64::MAX` to a negative time.
+        assert_eq!(bucket_time(i64::MAX as u64 - 5, 10, B, oldest, now).0, oldest);
+        // An end past `i64::MAX` without wrapping is negative too.
+        assert_eq!(bucket_time(i64::MAX as u64 + 1, 0, B, oldest, now).0, oldest);
+        // Near `i64::MAX` without wrapping, the end is in the future.
+        assert_eq!(bucket_time(i64::MAX as u64 - 20, 10, B, oldest, now).0, 1_000 * B);
+        assert_eq!(bucket_time(999 * B + 1, 10, B, oldest, now).0, 999 * B);
+
+        // A `/v0.4` span with `start: -1` decodes to `u64::MAX`, and is aggregated rather than panicking.
+        let mut concentrator = SpanConcentrator::new(true, true, &[], Default::default(), now);
+        let measured = FastHashMap::from_iter([(MetaString::from("_dd.measured"), AttributeValue::Float(1.0))]);
+        let span = Span::new("svc", "op", "res", "web", 1, 0, u64::MAX, 10, 0).with_attributes(measured);
+        let stat_span = concentrator.new_stat_span_from_span(&span, OTLP).unwrap();
+        concentrator.add_span(
+            &stat_span,
+            1.0,
+            &PayloadAggregationKey::default(),
+            &InfraTags::default(),
+            "",
+            now,
+        );
+        let buckets: Vec<_> = concentrator.buckets.keys().copied().collect();
+        assert_eq!(buckets, [align_ts(now, B)]);
+    }
+
+    #[test]
+    fn a_span_that_ends_in_the_future_counts_in_the_current_bucket() {
+        let now = 1_000 * BUCKET_DURATION_NS + 3;
+        let mut concentrator = SpanConcentrator::new(true, true, &[], Default::default(), now);
+        let measured = FastHashMap::from_iter([(MetaString::from("_dd.measured"), AttributeValue::Float(1.0))]);
+        let span = Span::new("svc", "op", "res", "web", 1, 0, now + 1_000 * BUCKET_DURATION_NS, 75, 0)
+            .with_attributes(measured);
+        let stat_span = concentrator.new_stat_span_from_span(&span, OTLP).unwrap();
+
+        concentrator.add_span(
+            &stat_span,
+            1.0,
+            &PayloadAggregationKey::default(),
+            &InfraTags::default(),
+            "",
+            now,
+        );
+
+        let buckets: Vec<_> = concentrator.buckets.keys().copied().collect();
+        assert_eq!(buckets, [1_000 * BUCKET_DURATION_NS]);
+    }
+
+    #[test]
+    fn peer_tags_are_sorted_as_key_value_strings() {
+        let concentrator = SpanConcentrator::new(true, true, &[], Default::default(), 0);
+
+        // `.` sorts before `:`, so `db.system.name:` precedes `db.system:` even though `db.system` is the shorter name.
+        let cases: &[(&[&str], &[&str])] = &[
+            (&["db.system", "db.system.name"], &["db.system.name:v", "db.system:v"]),
+            (
+                &["messaging.destination", "messaging.destination.name"],
+                &["messaging.destination.name:v", "messaging.destination:v"],
+            ),
+            (
+                &["peer.service", "db.name", "out.host"],
+                &["db.name:v", "out.host:v", "peer.service:v"],
+            ),
+        ];
+
+        for (names, expected) in cases {
+            let mut attrs = FastHashMap::default();
+            attrs.insert(
+                MetaString::from("span.kind"),
+                AttributeValue::String(MetaString::from("client")),
+            );
+            for name in *names {
+                attrs.insert(MetaString::from(*name), AttributeValue::String(MetaString::from("v")));
+            }
+            attrs.insert(MetaString::from("_dd.measured"), AttributeValue::Float(1.0));
+            let span = Span::new("svc", "op", "res", "db", 1, 0, 0, 75, 0).with_attributes(attrs);
+
+            let stat_span = concentrator
+                .new_stat_span_from_span(&span, OTLP)
+                .expect("client span should produce stats");
+            let peer_tags: Vec<&str> = stat_span.matching_peer_tags.iter().map(|t| t.as_ref()).collect();
+
+            assert_eq!(&peer_tags, expected, "attributes: {names:?}");
+        }
+    }
+
+    #[test]
     fn peer_tag_ips_quantize_into_one_aggregation_group() {
         let now = 1_000_000_000u64;
         let mut concentrator = SpanConcentrator::new(true, true, &[], Default::default(), now);
@@ -682,9 +847,8 @@ mod tests {
         Span::new("svc", "op", "res", "web", 1, 0, 0, 1_000_000_000, 0).with_attributes(attrs)
     }
 
-    /// Adds `spans` to a concentrator that keys stats on `keys`, and returns the stats groups as pairs of the
-    /// `additional_metric_tags` and the hits.
-    fn additional_metric_tag_groups(keys: &[&str], spans: &[Span]) -> Vec<(Vec<String>, u64)> {
+    /// Adds `spans` to a concentrator that keys stats on `keys`, and returns the stats groups of its one payload.
+    fn flushed_groups(keys: &[&str], spans: &[Span]) -> Vec<ClientGroupedStats> {
         let now = 1_000 * BUCKET_DURATION_NS;
         let keys: Vec<MetaString> = keys.iter().map(|key| MetaString::from(*key)).collect();
         let mut concentrator =
@@ -701,11 +865,19 @@ mod tests {
         }
 
         let payloads = concentrator.flush(now + 3 * BUCKET_DURATION_NS, true);
-        assert_eq!(payloads.len(), 1, "the additional metric tags never split the payload");
-        let mut groups: Vec<(Vec<String>, u64)> = payloads[0]
+        assert_eq!(payloads.len(), 1, "the stats dimensions never split the payload");
+        payloads[0]
             .stats()
             .iter()
             .flat_map(|bucket| bucket.stats())
+            .cloned()
+            .collect()
+    }
+
+    /// Returns the stats groups of `flushed_groups` as pairs of the `additional_metric_tags` and the hits.
+    fn additional_metric_tag_groups(keys: &[&str], spans: &[Span]) -> Vec<(Vec<String>, u64)> {
+        let mut groups: Vec<(Vec<String>, u64)> = flushed_groups(keys, spans)
+            .iter()
             .map(|group| {
                 let tags = group.additional_metric_tags().iter().map(ToString::to_string).collect();
                 (tags, group.hits())
@@ -713,6 +885,37 @@ mod tests {
             .collect();
         groups.sort();
         groups
+    }
+
+    #[test]
+    fn spans_that_differ_only_in_service_source_land_in_separate_groups() {
+        // An absent source is the empty string. The site name shows that both dimensions key the groups.
+        let spans = [
+            span_with_attributes(&[(TAG_SERVICE_SOURCE, "m")]),
+            span_with_attributes(&[(TAG_SERVICE_SOURCE, "m")]),
+            span_with_attributes(&[(TAG_SERVICE_SOURCE, "opt.mcp")]),
+            span_with_attributes(&[(TAG_SERVICE_SOURCE, "m"), ("aas.site.name", "site-a")]),
+            span_with_attributes(&[]),
+            span_with_attributes(&[(TAG_SERVICE_SOURCE, "")]),
+        ];
+
+        let mut groups: Vec<(String, Vec<String>, u64)> = flushed_groups(&["aas.site.name"], &spans)
+            .iter()
+            .map(|group| {
+                let tags = group.additional_metric_tags().iter().map(ToString::to_string).collect();
+                (group.service_source().to_string(), tags, group.hits())
+            })
+            .collect();
+        groups.sort();
+        assert_eq!(
+            groups,
+            vec![
+                (String::new(), vec![], 2),
+                ("m".to_string(), vec![], 2),
+                ("m".to_string(), vec!["aas.site.name:site-a".to_string()], 1),
+                ("opt.mcp".to_string(), vec![], 1),
+            ]
+        );
     }
 
     #[test]
@@ -990,10 +1193,12 @@ mod tests {
                 ..Default::default()
             };
 
-            // One span ends in the current bucket. The other ends in the next bucket, so it goes into the current one.
+            // One span ends in the current bucket. The other ends at the start of the next bucket, so it goes into the
+            // current one. Its end stays below `i64::MAX`: the trace-agent's `int64` end of a later span wraps, and
+            // puts the span in the oldest bucket.
             for span in [
                 measured_span("current", now - 1_000_000_000),
-                measured_span("next", aligned + bucket),
+                measured_span("next", aligned + bucket - 1_000_000_000),
             ] {
                 let stat_span = concentrator
                     .new_stat_span_from_span(&span, TraceIngestInfo::Datadog)
