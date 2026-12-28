@@ -210,6 +210,8 @@ already running on the host. The defaults live in `DEFAULT_ENV` in
 `bin/correctness/panoramic/src/participants/datadog_agent.rs`. A port that a test binds **MUST** be below 49152. On
 macOS, tests run as host processes, and ports from 49152 up are handed out as source ports for outbound connections.
 macOS refuses to bind a port that another user's process holds, so a listener in that range fails intermittently.
+Keep shared fixture ports below 32768 where possible. Linux initializes each new network namespace with an ephemeral
+range of 32768–60999. Docker can allocate its DNS ports from this range before it applies the container sysctls.
 
 CI: `.gitlab/e2e.yml`—same file as correctness, `e2e` stage. The Windows job is in `.gitlab/windows.yml`. The Linux
 and macOS jobs have an arm64 and an amd64 variant. See [Architectures in CI](#architectures-in-ci).

@@ -72,6 +72,11 @@ const fn env(key: &'static str, file_key: &'static str, value: &'static str) -> 
     DefaultEnv { key, file_key, value }
 }
 
+// Docker can bind its DNS sockets before it applies the container's sysctls. Keep the shared OTLP ports below 32768,
+// where a new Linux network namespace starts its ephemeral range. The ADP API and DogStatsD UDP ports follow this rule.
+pub(super) const AGENT_OTLP_GRPC_PORT: u16 = 14317;
+pub(super) const AGENT_OTLP_HTTP_PORT: u16 = 14318;
+
 const DEFAULT_ENV: &[DefaultEnv] = &[
     env(
         "DD_DOGSTATSD_PORT",
@@ -106,7 +111,7 @@ const DEFAULT_ENV: &[DefaultEnv] = &[
     env(
         "DD_DATA_PLANE_SECURE_API_LISTEN_ADDRESS",
         "data_plane.secure_api_listen_address",
-        "tcp://0.0.0.0:45101",
+        "tcp://0.0.0.0:15101",
     ),
     env(
         "DD_DATA_PLANE_TELEMETRY_LISTEN_ADDR",
