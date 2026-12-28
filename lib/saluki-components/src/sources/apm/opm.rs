@@ -49,7 +49,7 @@ impl OrgPropagationMarkerFetcher {
     pub(super) fn new(
         forwarder: &ForwarderConfiguration, endpoint: String, api_key: ApiKeyCell,
     ) -> Result<Self, GenericError> {
-        // The time limit of the attempt also covers the client's request.
+        // `fetch_marker` limits the whole attempt instead.
         let client = intake_http_client_builder(forwarder, forwarder.effective_min_tls_version())?
             .without_request_timeout()
             .build()?;
@@ -119,7 +119,7 @@ async fn fetch_marker(
         .body(Empty::<Bytes>::new())
         .error_context("Failed to build the validate request.")?;
 
-    // The client's timeout ends once the headers arrive, whereas the trace-agent's also bounds the body.
+    // As in the trace-agent, the time limit also bounds the response body, which a client's own timeout doesn't.
     let (status, body) = tokio::time::timeout(attempt_timeout, async {
         let response = client.send(request).await?;
         let status = response.status();
