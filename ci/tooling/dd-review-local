@@ -3,7 +3,7 @@
 # requires-python = ">=3.12"
 # dependencies = ["PyYAML>=6"]
 # ///
-"""Run the `/dd-review` AI code review locally, on any pair of commits.
+"""Run the `/dd-review` AI code review on two commits in a local checkout.
 
 The script reproduces the jobs of the `DataDog/code-review-action` workflow that `.github/workflows/code-review.yml`
 pins. It downloads that workflow at the pinned commit, and runs its own step scripts and prompts in local copies of the
@@ -21,10 +21,9 @@ servers, because CI has none of them. The model is the CLI default, as in CI, un
 Run it from a checkout of the repository to review.
 
 Usage:
-    dd-review-local                      # Review HEAD against origin/main with Claude and Codex
-    dd-review-local codex                # Review with Codex only
-    dd-review-local --pr 1234            # Review a PR, with its description
-    dd-review-local --pr 1234 --head SHA # Review an older version of a PR
+    dd-review-local                          # Review HEAD against origin/main with Claude and Codex
+    dd-review-local codex                    # Review with Codex only
+    dd-review-local --base main --head topic  # Review a local branch against local main
 """
 
 from __future__ import annotations
@@ -34,6 +33,7 @@ import base64
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -42,8 +42,6 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-
-from review_gaps import ISOLATION_ENVIRONMENT, ToolError, check_claude_version, claude_review_arguments
 
 try:
     import yaml
@@ -125,16 +123,16 @@ def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, **kwargs)
 
 
-def git(*args: str, cwd: Path | None = None, capture: bool = True) -> str:
-    result = run(["git", *args], cwd=cwd, capture_output=capture, text=True)
-    return result.stdout.strip() if capture else ""
+def git(*args: str, cwd: Path | None = None) -> str:
+    result = run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    return result.stdout.strip()
 
 
 def resolve_commit(repo: Path, ref: str) -> str:
     try:
         return git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}", cwd=repo)
     except subprocess.CalledProcessError:
-        raise ReviewError(f"can't resolve '{ref}' to a commit; fetch it first") from None
+        raise ReviewError(f"can't resolve '{ref}' to a local commit") from None
 
 
 def cache_dir() -> Path:
@@ -245,15 +243,13 @@ def clone(repo: Path, dest: Path, commit: str, sparse: list[str] | None = None) 
     git("-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", commit, cwd=dest)
 
 
-def pr_description(args, repo: Path, base: str, head: str) -> tuple[str, str]:
-    """Return the PR title and body, as the gate job reads them."""
-    if args.description_file:
-        text = Path(args.description_file).read_text()
+def review_description(description_file: Path | None, repo: Path, base: str, head: str) -> tuple[str, str]:
+    """Return the local review title and body in the format the workflow expects."""
+    if description_file:
+        text = description_file.read_text()
         title, _, body = text.partition("\n")
         return title.strip(), body.strip()
-    if args.pr_info:
-        return args.pr_info["title"], args.pr_info["body"]
-    # Without a PR, use what GitHub fills a new PR with: the message of the only commit, if there is one.
+    # GitHub uses the commit message as the description for a new single-commit PR.
     commits = git("rev-list", f"{base}..{head}", cwd=repo).splitlines()
     if len(commits) == 1:
         return git("log", "-1", "--format=%s", head, cwd=repo), git("log", "-1", "--format=%b", head, cwd=repo)
@@ -269,7 +265,6 @@ def run_logged(cmd: list[str], cwd: Path, env: dict[str, str], stdin: str, stdou
 
 def review_claude(wf: Workflow, ctx: dict) -> Path:
     job = "review_claude"
-    check_claude_version()
     root = ctx["out"] / "claude"
     ws = root / "workspace"
     # CI checks out only `.github/workflows` of the default branch at the workspace root, and the PR head under
@@ -280,10 +275,12 @@ def review_claude(wf: Workflow, ctx: dict) -> Path:
 
     step = wf.step(job, CLAUDE_RUN_STEP)
     prompt = wf.expand(step["with"]["prompt"])
-    cmd = ["claude", "--print", "--output-format", "stream-json", "--verbose", *claude_review_arguments()]
+    claude_args = shlex.split(step["with"].get("claude_args", ""))
+    cmd = ["claude", "--print", "--output-format", "stream-json", "--verbose", *claude_args]
+    cmd += ["--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"]
     if ctx["claude_model"]:
         cmd += ["--model", ctx["claude_model"]]
-    env = {**ctx["env"], **wf.step_env(step), **ISOLATION_ENVIRONMENT}
+    env = {**ctx["env"], **wf.step_env(step)}
     env.update(
         {
             "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
@@ -405,14 +402,13 @@ def main() -> int:
     parser.add_argument(
         "providers", nargs="*", metavar="PROVIDER", help="claude or codex, as in `/dd-review codex` (default: both)"
     )
-    parser.add_argument("--pr", type=int, help="review this PR: use its base, head, and description")
-    parser.add_argument("--base", help="base commit; the diff is `BASE...HEAD` (default: origin/main, or the PR base)")
-    parser.add_argument("--head", help="head commit to review (default: HEAD, or the PR head)")
+    parser.add_argument("--base", default="origin/main", help="base commit for the three-dot diff (default: origin/main)")
+    parser.add_argument("--head", default="HEAD", help="head commit to review (default: HEAD)")
     parser.add_argument(
         "--guidelines-ref", default="origin/main",
         help="the default branch, which CI reads the guidelines and workflow from (default: origin/main)",
     )  # fmt: skip
-    parser.add_argument("--description-file", help="PR description to use: the first line is the title")
+    parser.add_argument("--description-file", type=Path, help="review description file (first line is the title)")
     parser.add_argument("--claude-model", help="Claude model (default: the CLI default, as in CI)")
     parser.add_argument("--codex-model", help="Codex model (default: the CLI default, as in CI)")
     parser.add_argument("--out", type=Path, help="directory for the workspaces and logs (default: a new temporary one)")
@@ -423,23 +419,8 @@ def main() -> int:
             parser.error(f"unknown provider '{p}': use one of {', '.join(PROVIDERS)}")
 
     repo = Path(git("rev-parse", "--show-toplevel"))
-    args.pr_info = None
-    if args.pr:
-        gh = ["gh", "pr", "view", str(args.pr), "--json", "title,body,baseRefOid,headRefOid,isCrossRepository"]
-        info = json.loads(run(gh, cwd=repo, capture_output=True, text=True).stdout)
-        if info["isCrossRepository"]:
-            raise ReviewError(f"PR #{args.pr} comes from a fork. Local reviews require a branch in this repository.")
-        args.pr_info = info
-        missing = [
-            sha for sha in (info["baseRefOid"], info["headRefOid"])
-            if run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], cwd=repo, check=False, capture_output=True).returncode
-        ]  # fmt: skip
-        if missing:
-            log(f"[*] Fetching PR #{args.pr} commits...")
-            git("fetch", "--quiet", "origin", *missing, cwd=repo, capture=False)
-
-    base_sha = resolve_commit(repo, args.base or (args.pr_info or {}).get("baseRefOid") or "origin/main")
-    head_sha = resolve_commit(repo, args.head or (args.pr_info or {}).get("headRefOid") or "HEAD")
+    base_sha = resolve_commit(repo, args.base)
+    head_sha = resolve_commit(repo, args.head)
     trusted_sha = resolve_commit(repo, args.guidelines_ref)
 
     caller_text = git("show", f"{trusted_sha}:{CALLER_WORKFLOW}", cwd=repo)
@@ -454,7 +435,7 @@ def main() -> int:
     m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$", remote)
     repository = m.group(1) if m else "DataDog/saluki"
 
-    title, body = pr_description(args, repo, base_sha, head_sha)
+    title, body = review_description(args.description_file, repo, base_sha, head_sha)
     description = f"## Title\n\n{title}\n\n## Body\n\n{body}"
 
     wf = Workflow(action_dir / ACTION_WORKFLOW, {})
@@ -467,7 +448,7 @@ def main() -> int:
     values.update(
         {
             "github.repository": repository,
-            "needs.gate.outputs.pr_number": str(args.pr) if args.pr else "local",
+            "needs.gate.outputs.pr_number": "local",
             "needs.gate.outputs.base_sha": base_sha,
             "needs.gate.outputs.head_sha": head_sha,
             "needs.gate.outputs.pr_description_b64": base64.b64encode(description.encode()).decode(),
@@ -558,5 +539,5 @@ if __name__ == "__main__":
     except subprocess.CalledProcessError as e:
         detail = e.stderr.strip() if e.stderr else str(e)
         sys.exit(f"error: {detail}")
-    except (ReviewError, ToolError, OSError) as e:
+    except (ReviewError, OSError) as e:
         sys.exit(f"error: {e}")

@@ -36,15 +36,14 @@ pages.
 #### Run a review locally
 
 From the repository root, run `ci/tooling/dd-review-local` to review committed changes in `HEAD` against `origin/main`.
-The script runs Claude and Codex by default. Pass `claude` or `codex` to run one reviewer. For example, run
-`ci/tooling/dd-review-local codex --pr 1234` to review a pull request with Codex.
+The script runs Claude and Codex by default. Pass `claude` or `codex` to run one reviewer. Use `--base` and `--head`
+to select commits in your checkout. Review commits you trust, because the reviewer tools can read files on your machine.
 
-You need `uv`, Node.js, an authenticated `gh` CLI with access to `DataDog/code-review-action`, and a local login for each
-reviewer you run. Claude reviews require Claude Code 2.1.257 or later for the same read restrictions as the replay tool.
-When you use `--pr`, the pull request must come from a branch in this repository.
+You need `uv`, Node.js, and a local login for each reviewer you run. The script uses `gh` with access to
+`DataDog/code-review-action` to download the pinned workflow if it is missing from the local cache.
 
-The script uses the workflow pinned on `origin/main` and prints the review locally. It also writes the review and logs
-to the directory shown in its output. Use `--help` to see the available options.
+The pin comes from `origin/main` by default. The script prints the review and writes it with the logs to the directory
+shown in its output. Use `--help` to see the available options.
 
 ### Edit the guidelines
 
@@ -162,8 +161,8 @@ flags these comments, and the skill reads them first. It ignores the prefix in t
 
 ### Replay
 
-Use `review_gaps.py` to test guideline changes against past reviews and score the results. For a review of current
-changes or a pull request, see [Run a review locally](#run-a-review-locally).
+Use `review_gaps.py` to test guideline changes against past reviews and score the results. To review a range of local
+commits, see [Run a review locally](#run-a-review-locally).
 
 `review_gaps.py prepare` and `review_gaps.py run` repeat a `/dd-review` run locally. The guidelines come from a git ref,
 `HEAD` by default, or from the working tree, so you can test an edit before you commit it. `review_gaps.py score`

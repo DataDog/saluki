@@ -907,18 +907,6 @@ def mcp_arguments(managed_mcp: Path | None) -> list[str]:
     return [] if managed_mcp is not None and managed_mcp.exists() else ["--strict-mcp-config"]
 
 
-def claude_review_arguments() -> list[str]:
-    """Limit a local Claude review to read-only tools and the review workspace."""
-    return [
-        # CI also approves Read, Glob, and Grep via --allowedTools. That approval can allow reads outside the workspace.
-        "--tools", "Read,Glob,Grep",
-        "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit,mcp__*",
-        "--permission-mode", "dontAsk",
-        *ISOLATION_ARGUMENTS,
-        *mcp_arguments(MANAGED_MCP_PATHS.get(sys.platform)),
-    ]
-
-
 def run_command_for_variant(arguments: argparse.Namespace) -> int:
     target = (arguments.out / str(arguments.pr) / arguments.variant).resolve()
     if not (target / "_prepare" / "guidelines.md").exists():
@@ -927,9 +915,15 @@ def run_command_for_variant(arguments: argparse.Namespace) -> int:
     check_claude_version()
     command = [
         "claude", "-p", PROMPT.format(repo=arguments.repo, pr=pr),
+        # CI also gives `--allowedTools Read,Glob,Grep`. Here, that rule would approve reads outside the working
+        # directories too.
+        "--tools", "Read,Glob,Grep",
+        "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit,mcp__*",
+        "--permission-mode", "dontAsk",
         "--output-format", "json",
         "--add-dir", str((target / "__untrusted").resolve()),
-        *claude_review_arguments(),
+        *ISOLATION_ARGUMENTS,
+        *mcp_arguments(MANAGED_MCP_PATHS.get(sys.platform)),
     ]
     if arguments.model:
         command += ["--model", arguments.model]
