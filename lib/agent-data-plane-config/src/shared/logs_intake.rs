@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::Serialize;
 use url::Url;
 
@@ -317,13 +318,32 @@ fn parse_address(
     Ok(parsed)
 }
 
+/// The characters that a path prefix escapes, as Go's `URL.EscapedPath` does: all but the unreserved characters, `/`,
+/// and `$&+,:;=@`. A `%` stays as written, so that the escapes of the configuration stay too.
+const PATH_ESCAPES: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~')
+    .remove(b'/')
+    .remove(b'$')
+    .remove(b'&')
+    .remove(b'+')
+    .remove(b',')
+    .remove(b':')
+    .remove(b';')
+    .remove(b'=')
+    .remove(b'@')
+    .remove(b'%');
+
 /// Parses a URL with the `http` or `https` scheme as the Agent's `parseURL` does.
 fn parse_url(key: &'static str, address: &str, warnings: &mut Vec<LogsEndpointWarning>) -> Result<Address, String> {
     let url = Url::parse(address).map_err(|error| error.to_string())?;
     let host = url.host_str().ok_or_else(|| "the URL has no host".to_string())?;
+    // The Agent leaves a port of zero out of the URL.
     let authority = match url.port() {
-        Some(port) => format!("{host}:{port}"),
-        None => host.to_string(),
+        Some(port) if port != 0 => format!("{host}:{port}"),
+        _ => host.to_string(),
     };
 
     // The parsed URL always has a path, so read the path as written: everything from the first `/` after the
@@ -332,7 +352,8 @@ fn parse_url(key: &'static str, address: &str, warnings: &mut Vec<LogsEndpointWa
     let path_prefix = match after_scheme.find(['/', '?', '#']) {
         Some(start) if after_scheme[start..].starts_with('/') => {
             let path = &after_scheme[start..];
-            path[..path.find(['?', '#']).unwrap_or(path.len())].to_string()
+            let path = &path[..path.find(['?', '#']).unwrap_or(path.len())];
+            utf8_percent_encode(path, PATH_ESCAPES).to_string()
         }
         _ => String::new(),
     };
@@ -559,6 +580,22 @@ mod tests {
                     ..LogsIntake::default()
                 },
                 "https://logs.example.com",
+            ),
+            (
+                "a logs_dd_url URL with a port of zero is left out",
+                LogsIntake {
+                    logs_dd_url: "https://logs.example.com:0".to_string(),
+                    ..LogsIntake::default()
+                },
+                "https://logs.example.com",
+            ),
+            (
+                "a logs_dd_url path is escaped as Go escapes it, and keeps its escapes",
+                LogsIntake {
+                    logs_dd_url: "https://proxy.example.com/team logs/a%20b/é".to_string(),
+                    ..LogsIntake::default()
+                },
+                "https://proxy.example.com/team%20logs/a%20b/%C3%A9",
             ),
             (
                 "an IPv6 logs_dd_url keeps its brackets",
