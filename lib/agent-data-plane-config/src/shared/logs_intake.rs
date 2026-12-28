@@ -764,6 +764,7 @@ mod tests {
 
     #[test]
     fn logs_intake_settings_dont_move_the_other_endpoints() {
+        let defaults = endpoints(LogsIntake::default());
         let endpoints = endpoints(LogsIntake {
             logs_dd_url: "https://logs.example.com".to_string(),
             dd_url: "host.example.com".to_string(),
@@ -771,8 +772,8 @@ mod tests {
             ..LogsIntake::default()
         });
 
-        assert_eq!("https://app.example.com", endpoints.primary_endpoint());
-        assert_eq!("https://app.example.com", endpoints.traces_primary_endpoint());
+        assert_eq!(defaults.primary_endpoint(), endpoints.primary_endpoint());
+        assert_eq!(defaults.traces_primary_endpoint(), endpoints.traces_primary_endpoint());
         assert_eq!("global-key", endpoints.api_key);
     }
 }
