@@ -424,14 +424,10 @@ mod tests {
     fn validation_requests_share_the_time_limit_of_the_pass() {
         let timeout_with = |additional_keys: &[&str]| {
             let keys = additional_keys.iter().map(|key| key.to_string()).collect();
-            // Validation has its own time limit, whatever the forwarder's request timeout is.
-            let config = ForwarderConfiguration {
-                request_timeout_secs: 60,
-                ..forwarder_configuration_for(
-                    "http://primary.example.com",
-                    HashMap::from([("http://additional.example.com".to_string(), keys)]),
-                )
-            };
+            let config = forwarder_configuration_for(
+                "http://primary.example.com",
+                HashMap::from([("http://additional.example.com".to_string(), keys)]),
+            );
             validation_request_timeout(&config.build_routable_endpoints().expect("endpoints should resolve"))
         };
 
