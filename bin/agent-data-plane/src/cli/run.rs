@@ -38,11 +38,11 @@ use saluki_components::{
     },
     encoders::{
         BufferedIncrementalConfiguration, DatadogApmStatsEncoderConfiguration, DatadogEventsConfiguration,
-        DatadogLogsConfiguration, DatadogServiceChecksConfiguration,
+        DatadogLogsConfiguration, DatadogServiceChecksConfiguration, LogsFailoverFilter,
     },
     forwarders::{
         ClusterAgentForwarderConfiguration, DatadogForwarderConfiguration, DatadogLogsForwarderConfiguration,
-        RoutingTargetCatalog,
+        LogsFailoverDestination, RoutingTargetCatalog,
     },
     sources::{
         ChecksIPCConfiguration, DogStatsDCaptureAPIHandler, DogStatsDCaptureControl, DogStatsDConfiguration,
@@ -75,12 +75,12 @@ use crate::{
     component_inputs::{
         additional_logs_destination, apm_source_configuration, apm_stats_configuration, container_tags_buffer,
         datadog_metrics_configuration, dogstatsd_mapper_profiles, effective_max_resource_len, forwarder_configuration,
-        logs_compression, logs_forwarder_configuration, logs_processing_rules, logs_tag_filters, metric_mirroring,
-        metric_name_filter, mrf_configuration, obfuscation_configuration, origin_tag_cardinality,
-        otlp_context_settings, otlp_debug_verbosity, otlp_logs_batch_settings, otlp_logs_settings,
-        otlp_metrics_settings, otlp_receiver, otlp_traces_settings, ottl_error_mode, resolve_static_tags,
-        tag_filter_entries, tag_value_allowlist, trace_configuration, trace_sampler_configuration,
-        trace_tag_replacer_configuration, traces_forwarder_configuration, EcsEnvironment,
+        logs_compression, logs_failover_filter, logs_failover_state, logs_forwarder_configuration,
+        logs_processing_rules, logs_tag_filters, metric_mirroring, metric_name_filter, mrf_configuration,
+        obfuscation_configuration, origin_tag_cardinality, otlp_context_settings, otlp_debug_verbosity,
+        otlp_logs_batch_settings, otlp_logs_settings, otlp_metrics_settings, otlp_receiver, otlp_traces_settings,
+        ottl_error_mode, resolve_static_tags, tag_filter_entries, tag_value_allowlist, trace_configuration,
+        trace_sampler_configuration, trace_tag_replacer_configuration, traces_forwarder_configuration, EcsEnvironment,
     },
     components::{
         apm_onboarding::ApmOnboardingConfiguration, dogstatsd_no_agg_split::DogStatsDNoAggSplitConfiguration,
@@ -265,10 +265,17 @@ async fn create_topology(
         // Logs don't share `dd_out`: the logs forwarder follows the Agent's rules for logs, and `logs_config` routes
         // logs, so the global `dd_url` and `additional_endpoints` never affect them.
         let dd_logs_forwarder_config = resolve_logs_forwarder(config_system, &config)?;
+        // The encoder keeps a second batch only when there is a failover region to send it to.
+        let failover_filter = dd_logs_forwarder_config.failover_destination.is_some().then(|| {
+            config_system
+                .live(|config| &config.domains.multi_region_failover.logs_failover)
+                .map(logs_failover_filter)
+        });
         add_baseline_logs_pipeline_to_blueprint(
             &mut blueprint,
             &config.domains.logs,
             dd_logs_forwarder_config,
+            failover_filter,
             env_provider,
         )
         .await?;
@@ -749,8 +756,52 @@ fn resolve_logs_forwarder(
         &primary,
         live_endpoints().map(|endpoints| endpoints.logs_api_key().to_string()),
         additional,
+        resolve_logs_failover(config_system, config),
         config_system.live(|config| &config.shared.secrets).map(Secrets::in_use),
     ))
+}
+
+/// Resolves the logs destination of the failover region, or returns `None` when logs can't fail over.
+///
+/// A failover region that can't be used logs a warning, and logs still go to the other destinations.
+fn resolve_logs_failover(
+    config_system: &ConfigurationSystem, config: &SalukiConfiguration,
+) -> Option<LogsFailoverDestination> {
+    let failover = &config.domains.multi_region_failover;
+    if !failover.enabled {
+        return None;
+    }
+
+    let endpoint = match config.shared.endpoints.logs_failover_endpoint(failover) {
+        Ok(endpoint) => endpoint,
+        Err(error) => {
+            warn!(%error, "Invalid logs intake endpoint for the failover region. Logs can't fail over.");
+            return None;
+        }
+    };
+    let (Some(endpoint), Some(_)) = (endpoint, &failover.api_key) else {
+        warn!(
+            "Multi-Region Failover is enabled, but multi_region_failover.api_key and one of \
+             multi_region_failover.dd_url or multi_region_failover.site are required for logs forwarding. Logs can't \
+             fail over, and primary forwarding will continue. Restart ADP after configuring the static MRF endpoint \
+             settings."
+        );
+        return None;
+    };
+
+    let live_failover = || config_system.live(|config| &config.domains.multi_region_failover);
+    let state = live_failover().map(logs_failover_state);
+    // A fixed setting never turns the failover on, so don't hold memory for it.
+    if state.is_fixed() && !failover.logs_failover.enabled {
+        return None;
+    }
+
+    log_logs_endpoint(&endpoint);
+    Some(LogsFailoverDestination {
+        endpoint: endpoint.base_url(),
+        api_key: live_failover().map(|failover| failover.api_key.clone().unwrap_or_default()),
+        state,
+    })
 }
 
 /// Logs where an endpoint of the logs forwarder comes from, and the problems found while resolving it.
@@ -763,7 +814,7 @@ fn log_logs_endpoint(endpoint: &LogsEndpoint) {
 
 async fn add_baseline_logs_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, logs: &logs::Domain, forwarder: DatadogLogsForwarderConfiguration,
-    env_provider: &RemoteAgentEnvironmentProvider,
+    failover_filter: Option<Live<LogsFailoverFilter>>, env_provider: &RemoteAgentEnvironmentProvider,
 ) -> Result<(), GenericError> {
     // Like the Agent's logs agent, fail to start on invalid processing rules. Only the logs pipeline uses them, so the
     // other pipelines don't depend on them being valid.
@@ -787,17 +838,17 @@ async fn add_baseline_logs_pipeline_to_blueprint(
     // compression settings. It sends a payload once it is full, and the logs it holds at every `logs_config.batch_wait`,
     // on a fixed ticker: https://github.com/DataDog/datadog-agent/blob/61eda211fab8eae5e985d054def338756d631c1f/comp/logs-library/sender/batch_strategy.go#L151
     let batcher = &logs.batcher;
-    let dd_logs_config = BufferedIncrementalConfiguration::new(
-        DatadogLogsConfiguration::new(
-            logs_compression(&logs.compression),
-            batcher.max_size,
-            batcher.max_content_size,
-        )
-        .with_default_hostname(default_hostname)
-        .with_tag_filters(logs_tag_filters(logs)),
-        batcher.wait,
+    let mut dd_logs_config = DatadogLogsConfiguration::new(
+        logs_compression(&logs.compression),
+        batcher.max_size,
+        batcher.max_content_size,
     )
-    .with_periodic_flush();
+    .with_default_hostname(default_hostname)
+    .with_tag_filters(logs_tag_filters(logs));
+    if let Some(filter) = failover_filter {
+        dd_logs_config = dd_logs_config.with_failover(filter);
+    }
+    let dd_logs_config = BufferedIncrementalConfiguration::new(dd_logs_config, batcher.wait).with_periodic_flush();
 
     blueprint
         // Components.

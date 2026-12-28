@@ -1,14 +1,18 @@
 //! Inputs of the logs pipeline.
 
 use agent_data_plane_config::{
-    domains::logs::{self, EffectiveCompression, ProcessingRule},
+    domains::{
+        logs::{self, EffectiveCompression, ProcessingRule},
+        multi_region_failover,
+    },
     shared::{self, LogsEndpoint, SharedConfiguration},
 };
 use saluki_common::sync::live::Live;
 use saluki_components::{
-    encoders::{DatadogLogsConfiguration, LogsCompression, LogsTagFilters},
+    encoders::{DatadogLogsConfiguration, LogsCompression, LogsFailoverFilter, LogsTagFilters},
     forwarders::{
         AdditionalLogsDestination, DatadogLogsForwarderConfiguration, ForwarderHttpProtocol, LogsBackoffConfiguration,
+        LogsFailoverDestination, LogsFailoverState,
     },
     transforms::LogsProcessingRule,
 };
@@ -16,13 +20,15 @@ use tracing::warn;
 
 use super::forwarder_configuration;
 
-/// Builds the configuration of the logs forwarder, which sends to `endpoint` and to `additional_destinations`.
+/// Builds the configuration of the logs forwarder, which sends to `endpoint`, to `additional_destinations`, and to
+/// `failover_destination`.
 ///
 /// The TLS and proxy settings come from the shared forwarder settings, and everything else from the logs sender
 /// settings.
 pub(crate) fn logs_forwarder_configuration(
     shared: &SharedConfiguration, logs: &logs::Domain, endpoint: &LogsEndpoint, api_key: Live<String>,
-    additional_destinations: Vec<AdditionalLogsDestination>, secrets_in_use: Live<bool>,
+    additional_destinations: Vec<AdditionalLogsDestination>, failover_destination: Option<LogsFailoverDestination>,
+    secrets_in_use: Live<bool>,
 ) -> DatadogLogsForwarderConfiguration {
     let sender = &logs.sender;
     let backoff = &sender.backoff;
@@ -31,7 +37,7 @@ pub(crate) fn logs_forwarder_configuration(
         endpoint: endpoint.base_url(),
         api_key,
         additional_destinations,
-        failover_destination: None,
+        failover_destination,
         secrets_in_use,
         max_concurrent_sends: sender.max_concurrent_sends,
         use_v2_api: sender.use_v2_api,
@@ -68,6 +74,22 @@ pub(crate) fn additional_logs_destination(
         connection_reset_interval: destination
             .connection_reset_interval
             .unwrap_or(sender.connection_reset_interval),
+    }
+}
+
+/// Builds the live state that decides whether logs go to the failover region.
+pub(crate) fn logs_failover_state(failover: &multi_region_failover::Domain) -> LogsFailoverState {
+    LogsFailoverState {
+        enabled: failover.enabled,
+        failover_logs: failover.logs_failover.enabled,
+    }
+}
+
+/// Builds the live filter that selects the logs that can go to the failover region.
+pub(crate) fn logs_failover_filter(failover: &multi_region_failover::LogsFailover) -> LogsFailoverFilter {
+    LogsFailoverFilter {
+        active: failover.enabled,
+        service_allowlist: failover.service_allowlist.iter().cloned().collect(),
     }
 }
 
@@ -191,6 +213,11 @@ mod tests {
                 is_reliable: true,
                 connection_reset_interval: Duration::ZERO,
             }],
+            Some(LogsFailoverDestination {
+                endpoint: "https://mrf.example.com".to_string(),
+                api_key: Live::new_fixed("mrf-key".to_string()),
+                state: Live::new_fixed(LogsFailoverState::default()),
+            }),
             Live::new_fixed(true),
         );
 
@@ -198,6 +225,10 @@ mod tests {
         assert_eq!("logs-key", config.api_key.as_str());
         assert_eq!(1, config.additional_destinations.len());
         assert_eq!("https://extra.example.com", config.additional_destinations[0].endpoint);
+        assert_eq!(
+            Some("https://mrf.example.com".to_string()),
+            config.failover_destination.map(|destination| destination.endpoint)
+        );
         assert!(*config.secrets_in_use);
         assert_eq!(3, config.max_concurrent_sends);
         assert!(!config.use_v2_api);
@@ -255,6 +286,40 @@ mod tests {
             assert_eq!(is_reliable, config.is_reliable);
             assert_eq!(expected, config.connection_reset_interval);
         }
+    }
+
+    #[test]
+    fn logs_failover_settings_come_from_the_failover_domain() {
+        let failover = |enabled, failover_logs| multi_region_failover::Domain {
+            enabled,
+            logs_failover: multi_region_failover::LogsFailover {
+                enabled: failover_logs,
+                service_allowlist: vec!["web".to_string(), "db".to_string()],
+            },
+            ..Default::default()
+        };
+
+        assert_eq!(
+            LogsFailoverState {
+                enabled: true,
+                failover_logs: false,
+            },
+            logs_failover_state(&failover(true, false))
+        );
+        assert_eq!(
+            LogsFailoverState {
+                enabled: false,
+                failover_logs: true,
+            },
+            logs_failover_state(&failover(false, true))
+        );
+        assert_eq!(
+            LogsFailoverFilter {
+                active: true,
+                service_allowlist: ["web".to_string(), "db".to_string()].into_iter().collect(),
+            },
+            logs_failover_filter(&failover(false, true).logs_failover)
+        );
     }
 
     #[test]

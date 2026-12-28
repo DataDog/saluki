@@ -1853,7 +1853,15 @@ pub struct MultiRegionFailover {
 
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub failover_logs: bool,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub failover_metrics: bool,
+
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    #[serde(deserialize_with = "crate::list_de::deserialize_space_separated_or_seq")]
+    pub logs_service_allowlist: Vec<String>,
 
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     #[serde(deserialize_with = "crate::list_de::deserialize_space_separated_or_seq")]
@@ -1871,7 +1879,9 @@ impl Default for MultiRegionFailover {
             dd_url: Default::default(),
             enabled: Default::default(),
             failover_apm: Default::default(),
+            failover_logs: Default::default(),
             failover_metrics: Default::default(),
+            logs_service_allowlist: Default::default(),
             metric_allowlist: Default::default(),
             site: Default::default(),
         }

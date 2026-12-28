@@ -3363,7 +3363,7 @@ inventory:
     pipelines: [cross_cutting]
     description: "Enable multi-region failover mode"
     documentation: |
-      ADP supports multi-region failover (MRF) for metrics, traces, and APM stats. When MRF is
+      ADP supports multi-region failover (MRF) for metrics, logs, traces, and APM stats. When MRF is
       enabled, ADP forwards each signal to the primary Datadog endpoint, and also to an MRF
       endpoint while the failover setting of that signal is `true`.
 
@@ -3376,23 +3376,29 @@ inventory:
       `multi_region_failover.enabled` and endpoint selection are resolved at startup. ADP builds
       an MRF branch only if its API key is set at startup. In connected mode, after that,
       `multi_region_failover.failover_metrics`, `multi_region_failover.failover_apm`,
-      `multi_region_failover.metric_allowlist`, and `multi_region_failover.api_key` can refresh
+      `multi_region_failover.failover_logs`, `multi_region_failover.metric_allowlist`,
+      `multi_region_failover.logs_service_allowlist`, and `multi_region_failover.api_key` can refresh
       from live configuration. In standalone mode, ADP reads these keys only at startup, and
       doesn't build the MRF branch of a signal whose failover setting is `false` at startup.
 
-      | Config Key                               | Behavior                                                                    | Default |
-      | ---------------------------------------- | --------------------------------------------------------------------------- | ------- |
-      | `multi_region_failover.enabled`          | Enables multi-region failover mode.                                         | `false` |
-      | `multi_region_failover.failover_metrics` | Enables metrics forwarding to the failover region when MRF is enabled.      | `false` |
-      | `multi_region_failover.metric_allowlist` | Exact metric names to forward to MRF. Empty or unset forwards all metrics.  | `[]`    |
-      | `multi_region_failover.failover_apm`     | Enables trace and APM stats forwarding to the failover region.              | `false` |
-      | `multi_region_failover.api_key`          | API key for the failover-region endpoints.                                  | unset   |
-      | `multi_region_failover.site`             | Datadog site for the failover region. See the URLs below.                   | unset   |
-      | `multi_region_failover.dd_url`           | Explicit failover intake URL for all signals. Takes precedence over `site`. | unset   |
+      | Config Key                                     | Behavior                                                                    | Default |
+      | ---------------------------------------------- | --------------------------------------------------------------------------- | ------- |
+      | `multi_region_failover.enabled`                | Enables multi-region failover mode.                                         | `false` |
+      | `multi_region_failover.failover_metrics`       | Enables metrics forwarding to the failover region when MRF is enabled.      | `false` |
+      | `multi_region_failover.metric_allowlist`       | Exact metric names to forward to MRF. Empty or unset forwards all metrics.  | `[]`    |
+      | `multi_region_failover.failover_logs`          | Enables logs forwarding to the failover region when MRF is enabled.         | `false` |
+      | `multi_region_failover.logs_service_allowlist` | Exact service names whose logs go to MRF. Empty or unset forwards all logs. | `[]`    |
+      | `multi_region_failover.failover_apm`           | Enables trace and APM stats forwarding to the failover region.              | `false` |
+      | `multi_region_failover.api_key`                | API key for the failover-region endpoints.                                  | unset   |
+      | `multi_region_failover.site`                   | Datadog site for the failover region. See the URLs below.                   | unset   |
+      | `multi_region_failover.dd_url`                 | Explicit failover intake URL for all signals. Takes precedence over `site`. | unset   |
 
-      With only `multi_region_failover.site`, ADP sends metrics to `https://app.mrf.<site>`, and
-      traces and APM stats to `https://trace.agent.mrf.<site>`. ADP sends traces and APM stats to
-      `multi_region_failover.dd_url` as provided, as the trace-agent does.
+      With only `multi_region_failover.site`, ADP sends metrics to `https://app.mrf.<site>`,
+      logs to `https://agent-http-intake.logs.mrf.<site>`, and traces and APM stats to
+      `https://trace.agent.mrf.<site>`. ADP sends traces and APM stats to
+      `multi_region_failover.dd_url` as provided, as the trace-agent does. ADP sends logs to the intake
+      path under `multi_region_failover.dd_url`. If ADP can't parse that URL, logs can't fail over, and
+      ADP logs a warning, where the core Agent fails to start.
 
   multi_region_failover.failover_apm:
     support: full
@@ -3427,10 +3433,7 @@ inventory:
       In standalone mode, ADP reads this key only at startup.
 
   multi_region_failover.failover_logs:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "Activate failover to the MRF logs endpoint"
     documentation: |-
@@ -3438,9 +3441,17 @@ inventory:
       `multi_region_failover.enabled` and `failover_logs` are both true; flipping it at runtime enables or
       disables the MRF destination.
 
-      ADP ignores this key: it doesn't support multi-region failover or Observability Pipelines Worker
-      for logs. This only matters for the logs ADP handles itself: native OTLP logs and check logs. In
-      proxy mode, the core Agent processes OTLP logs and applies this key.
+      ADP does the same. While both settings are `true`, logs go to the primary logs intake and to the
+      failover region, and an outage of the primary logs intake doesn't hold up the logs of the failover
+      region. See `multi_region_failover.enabled` for the endpoint and API key that the failover region
+      needs.
+
+      In connected mode, ADP builds the failover logs destination at startup if the failover region is
+      configured, even if the value is `false`, so that sending can start later. This destination adds to
+      the memory bounds that ADP declares. In standalone mode, ADP reads this key only at startup.
+
+      This only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy
+      mode, the core Agent processes OTLP logs and applies this key.
 
   multi_region_failover.failover_metrics:
     support: full
@@ -3448,19 +3459,16 @@ inventory:
     description: "Enable metrics forwarding to failover region"
 
   multi_region_failover.logs_service_allowlist:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "Services whose logs fail over to MRF"
     documentation: |-
       In the core Agent's OTLP logs path: when failover is active, only messages whose service is in the
       list are flagged for MRF destinations; empty means all logs.
 
-      ADP ignores this key: it doesn't support multi-region failover or Observability Pipelines Worker
-      for logs. This only matters for the logs ADP handles itself: native OTLP logs and check logs. In
-      proxy mode, the core Agent processes OTLP logs and applies this key.
+      ADP does the same. The names match exactly, and a change at runtime applies to the next log. This
+      only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the
+      core Agent processes OTLP logs and applies this key.
 
   multi_region_failover.metric_allowlist:
     support: full

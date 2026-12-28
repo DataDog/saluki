@@ -243,7 +243,9 @@ pub trait DatadogConfigWitness {
     fn consume_multi_region_failover_dd_url(&mut self, value: String);
     fn consume_multi_region_failover_enabled(&mut self, value: bool);
     fn consume_multi_region_failover_failover_apm(&mut self, value: bool);
+    fn consume_multi_region_failover_failover_logs(&mut self, value: bool);
     fn consume_multi_region_failover_failover_metrics(&mut self, value: bool);
+    fn consume_multi_region_failover_logs_service_allowlist(&mut self, value: Vec<String>);
     fn consume_multi_region_failover_metric_allowlist(&mut self, value: Vec<String>);
     fn consume_multi_region_failover_site(&mut self, value: String);
     fn consume_no_proxy_nonexact_match(&mut self, value: bool);
@@ -681,7 +683,11 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_multi_region_failover_dd_url(config.multi_region_failover.dd_url.clone());
     consumer.consume_multi_region_failover_enabled(config.multi_region_failover.enabled.clone());
     consumer.consume_multi_region_failover_failover_apm(config.multi_region_failover.failover_apm.clone());
+    consumer.consume_multi_region_failover_failover_logs(config.multi_region_failover.failover_logs.clone());
     consumer.consume_multi_region_failover_failover_metrics(config.multi_region_failover.failover_metrics.clone());
+    consumer.consume_multi_region_failover_logs_service_allowlist(
+        config.multi_region_failover.logs_service_allowlist.clone(),
+    );
     consumer.consume_multi_region_failover_metric_allowlist(config.multi_region_failover.metric_allowlist.clone());
     consumer.consume_multi_region_failover_site(config.multi_region_failover.site.clone());
     consumer.consume_no_proxy_nonexact_match(config.no_proxy_nonexact_match.clone());

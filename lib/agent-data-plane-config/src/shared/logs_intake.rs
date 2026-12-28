@@ -604,7 +604,7 @@ impl Endpoints {
         Ok((destinations, warnings))
     }
 
-    /// Resolves the logs intake of the failover region as the Agent's `buildHTTPEndpoints` does, or returns `None` when
+    /// Resolves the logs intake of the failover region as the Agent's [`buildHTTPEndpoints`](https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/comp/logs/agent/config/config.go#L411-L569) does, or returns `None` when
     /// the failover region has neither a URL nor a site.
     ///
     /// [`dd_url`](multi_region_failover::Domain::dd_url) takes precedence, with its path as the path prefix. When only
@@ -613,7 +613,7 @@ impl Endpoints {
     ///
     /// # Errors
     ///
-    /// Returns an error if the setting that gives the endpoint can't be parsed.
+    /// Returns an error if the setting that gives the endpoint can't be parsed. The Agent then fails to start.
     pub fn logs_failover_endpoint(
         &self, failover: &multi_region_failover::Domain,
     ) -> Result<Option<LogsEndpoint>, InvalidLogsEndpoint> {
