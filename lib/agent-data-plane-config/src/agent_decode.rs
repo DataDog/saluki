@@ -95,6 +95,51 @@ pub fn string(path: &str, value: &Value, decoder: Decoder) -> Result<String, Dec
     }
 }
 
+/// Decodes an integer field.
+///
+/// With [`Decoder::Mapstructure`], a string that holds a decimal integer is that integer, an empty string is `0`, a
+/// boolean is `0` or `1`, and a float loses its fraction.
+///
+/// # Errors
+///
+/// Returns an error for a list, a map, or another string, for an integer that doesn't fit in an `i64`, and with
+/// [`Decoder::Json`], for anything other than an integer.
+pub fn integer(path: &str, value: &Value, decoder: Decoder) -> Result<i64, DecodeError> {
+    let decoded = match (value, decoder) {
+        (Value::Null, _) => Some(0),
+        (Value::Number(value), Decoder::Json) => value.as_i64(),
+        (Value::Number(value), Decoder::Mapstructure) => value.as_i64().or(value.as_f64().map(|value| value as i64)),
+        (Value::Bool(value), Decoder::Mapstructure) => Some(i64::from(*value)),
+        (Value::String(value), Decoder::Mapstructure) if value.is_empty() => Some(0),
+        (Value::String(value), Decoder::Mapstructure) => value.parse().ok(),
+        _ => None,
+    };
+    decoded.ok_or_else(|| unexpected(path, "an integer", value))
+}
+
+/// Decodes a boolean field.
+///
+/// With [`Decoder::Mapstructure`], a number is `true` unless it is zero, an empty string is `false`, and another string
+/// reads as Go's `strconv.ParseBool` reads it.
+///
+/// # Errors
+///
+/// Returns an error for a list, a map, or another string, and with [`Decoder::Json`], for a number or a string.
+pub fn boolean(path: &str, value: &Value, decoder: Decoder) -> Result<bool, DecodeError> {
+    let decoded = match (value, decoder) {
+        (Value::Null, _) => Some(false),
+        (Value::Bool(value), _) => Some(*value),
+        (Value::Number(value), Decoder::Mapstructure) => value.as_f64().map(|value| value != 0.0),
+        (Value::String(value), Decoder::Mapstructure) => match value.as_str() {
+            "1" | "t" | "T" | "true" | "TRUE" | "True" => Some(true),
+            "" | "0" | "f" | "F" | "false" | "FALSE" | "False" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    };
+    decoded.ok_or_else(|| unexpected(path, "a boolean", value))
+}
+
 /// Decodes a list-of-strings field with [`Decoder::Mapstructure`].
 ///
 /// Like a list of structs, a field that holds another value than a list becomes a list of that value. A string is

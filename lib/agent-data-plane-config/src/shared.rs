@@ -12,7 +12,8 @@ use crate::{ConfigValue, Error};
 
 mod logs_intake;
 pub use self::logs_intake::{
-    AltLogsIntake, InvalidLogsEndpoint, InvalidLogsEndpointReason, LogsEndpoint, LogsEndpointWarning, LogsIntake,
+    AdditionalLogsDestination, AdditionalLogsEndpoint, AltLogsIntake, InvalidLogsEndpoint, InvalidLogsEndpointReason,
+    LogsApiKey, LogsEndpoint, LogsEndpointWarning, LogsIntake,
 };
 
 /// Assumed maximum size, in bytes, of a single payload in the retry queue.
