@@ -457,9 +457,8 @@ fn non_empty_trimmed(s: String) -> Option<String> {
     }
 }
 
-/// Reads a logs batch limit as the Agent's `batchMaxSize` and `batchMaxContentSize` do: a value of 0 or less is the
-/// default, with a warning.
-fn logs_batch_limit(key: &str, value: i64, default: usize) -> usize {
+/// Reads a value that must be greater than 0. A value of 0 or less selects the default, with a warning.
+fn greater_than_zero_or_default(key: &str, value: i64, default: usize) -> usize {
     match usize::try_from(value) {
         Ok(limit) if limit > 0 => limit,
         _ => {
@@ -1776,7 +1775,7 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     }
 
     fn consume_logs_config_batch_max_content_size(&mut self, value: i64) {
-        self.config.domains.logs.batcher.max_content_size = logs_batch_limit(
+        self.config.domains.logs.batcher.max_content_size = greater_than_zero_or_default(
             "logs_config.batch_max_content_size",
             value,
             DEFAULT_LOGS_BATCH_MAX_CONTENT_SIZE,
@@ -1785,7 +1784,7 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
     fn consume_logs_config_batch_max_size(&mut self, value: i64) {
         self.config.domains.logs.batcher.max_size =
-            logs_batch_limit("logs_config.batch_max_size", value, DEFAULT_LOGS_BATCH_MAX_SIZE);
+            greater_than_zero_or_default("logs_config.batch_max_size", value, DEFAULT_LOGS_BATCH_MAX_SIZE);
     }
 
     fn consume_logs_config_batch_wait(&mut self, value: f64) {

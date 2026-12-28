@@ -46,10 +46,12 @@ pub struct BufferedIncrementalConfiguration<EB> {
 /// When a buffered incremental encoder flushes its pending payloads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FlushSchedule {
-    /// Once the flush timeout has elapsed since the encoder took events after its last timed flush.
+    /// Starts the flush timer when events arrive, and flushes when the flush timeout elapses.
+    ///
+    /// After a timed flush, the timer stays idle until new events arrive.
     AfterFirstEvent,
 
-    /// Every flush timeout, whether or not the encoder has taken events since the last tick.
+    /// Flushes on a fixed interval of the flush timeout, whether or not new events arrive.
     Periodic,
 }
 
@@ -66,11 +68,11 @@ where
         }
     }
 
-    /// Flushes the encoder at a fixed interval of the flush timeout.
+    /// Flushes the encoder on a fixed interval of the flush timeout.
     ///
-    /// By default, the flush timeout starts when the encoder takes events after its last timed flush, so every event
-    /// waits up to the whole flush timeout. With a fixed interval, the encoder flushes on a ticker of the flush timeout
-    /// instead, so an event waits only until the next tick.
+    /// By default, the flush timer starts when events arrive after a timed flush, so the first event always waits the
+    /// full timeout. With a periodic schedule, the encoder flushes on a fixed ticker instead, so an event waits only
+    /// until the next tick.
     pub fn with_periodic_flush(mut self) -> Self {
         self.flush_schedule = FlushSchedule::Periodic;
         self
