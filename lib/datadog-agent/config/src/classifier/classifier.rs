@@ -111,10 +111,10 @@ mod tests {
     #[test]
     fn presence_matters_for_overlay_marked_keys_and_keys_without_a_schema_default() {
         let c = classifier();
-        // The overlay marks `logs_config.compression_kind`: the Agent falls back to gzip for
-        // additional endpoints only when the key is not set.
+        // The overlay marks `apm_config.disable_rare_sampler`: the trace-agent warns whenever the key
+        // is set.
         let marked = c
-            .classify("logs_config.compression_kind", &Value::String("zstd".into()))
+            .classify("apm_config.disable_rare_sampler", &Value::Bool(false))
             .unwrap();
         assert!(marked.is_default);
         assert!(marked.presence_matters);

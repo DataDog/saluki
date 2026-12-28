@@ -985,6 +985,31 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_BATCH_MAX_CONTENT_SIZE"],
+        path: &["logs_config", "batch_max_content_size"],
+        decode: EnvDecode::Integer,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_BATCH_MAX_SIZE"],
+        path: &["logs_config", "batch_max_size"],
+        decode: EnvDecode::Integer,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_BATCH_WAIT"],
+        path: &["logs_config", "batch_wait"],
+        decode: EnvDecode::Float,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_COMPRESSION_KIND"],
+        path: &["logs_config", "compression_kind"],
+        decode: EnvDecode::RawString,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_COMPRESSION_LEVEL"],
+        path: &["logs_config", "compression_level"],
+        decode: EnvDecode::Integer,
+    },
+    EnvKey {
         env_vars: &["DD_LOGS_CONFIG_PROCESSING_RULES"],
         path: &["logs_config", "processing_rules"],
         decode: EnvDecode::JsonArrayOrRawString,
@@ -993,6 +1018,16 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         env_vars: &["DD_LOGS_CONFIG_TAG_FILTERS"],
         path: &["logs_config", "tag_filters"],
         decode: EnvDecode::JsonObjectOrEmpty,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_USE_COMPRESSION"],
+        path: &["logs_config", "use_compression"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_ZSTD_COMPRESSION_LEVEL"],
+        path: &["logs_config", "zstd_compression_level"],
+        decode: EnvDecode::Integer,
     },
     EnvKey {
         env_vars: &["DD_LOGS_ENABLED"],
