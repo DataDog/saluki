@@ -230,7 +230,7 @@ async fn a_v1_payload_goes_to_the_v1_path_without_the_v2_headers() {
 /// time of that attempt.
 #[tokio::test]
 async fn retries_follow_the_agent_status_classification() {
-    for status in [404, 408, 429, 500, 502, 503] {
+    for status in [404, 408, 429, 500, 502, 503, 600] {
         let status = StatusCode::from_u16(status).unwrap();
         let intake = Intake::failing(status, 1).await;
         // Hold the second attempt in a later millisecond than the first one.

@@ -126,7 +126,7 @@ impl HttpLogsDestination {
                 telemetry,
                 version_info: Box::new(with_version_info()),
             }),
-            max_concurrent_sends: max_concurrent_sends.max(1),
+            max_concurrent_sends: max_concurrent_sends.clamp(1, Semaphore::MAX_PERMITS),
         }
     }
 }
@@ -221,7 +221,7 @@ impl HttpSender {
             };
 
             self.telemetry.track_failed_attempt();
-            if self.classifier.should_retry(&failure.classifier_input()) {
+            if failure.is_beyond_standard_status() || self.classifier.should_retry(&failure.classifier_input()) {
                 warn!(uri = %self.uri, reason = %failure, "Could not send a logs payload. Retrying.");
                 let (errors, backoff) = self.retry.record_retryable_error();
                 debug!(
@@ -229,8 +229,8 @@ impl HttpSender {
                     backoff_ms = backoff.as_millis() as u64,
                     "Waiting before the next logs request."
                 );
-                self.telemetry.track_retry();
                 sleep(backoff).await;
+                self.telemetry.track_retry();
                 continue;
             }
 
@@ -250,6 +250,9 @@ impl HttpSender {
     ///
     /// Like the Agent, a status below `400` counts as delivered. Like the timeout of the Agent's HTTP client, the
     /// request timeout also limits the time to read the response body.
+    ///
+    /// The HTTP client doesn't follow redirects, so a redirect counts as delivered. The Agent's HTTP client follows
+    /// them instead. Issue #4136 tracks this difference.
     async fn send_once(&self, client: &mut HttpClient, payload: &LogsPayload) -> Result<(), AttemptFailure> {
         // A timeout too long for the clock sets no deadline.
         let deadline = self.request_timeout.and_then(|limit| Instant::now().checked_add(limit));
@@ -330,6 +333,14 @@ enum AttemptFailure {
 
 impl AttemptFailure {
     /// Returns the attempt in the shape that the retry classifier reads.
+    /// Returns whether the intake answered a status above 599.
+    ///
+    /// The Agent retries every status above 400 that it doesn't drop. The shared classifier only knows the statuses
+    /// up to 599, so the destination retries the statuses above them itself.
+    fn is_beyond_standard_status(&self) -> bool {
+        matches!(self, Self::Status { status, .. } if status.as_u16() >= 600)
+    }
+
     fn classifier_input(&self) -> Result<Response<()>, ()> {
         match self {
             Self::Status { status, .. } => {

@@ -97,24 +97,23 @@ impl RetryState {
     ///
     /// Returns the new error count, and the time that the request waits before its next attempt.
     pub(super) fn record_retryable_error(&self) -> (u32, Duration) {
+        // Report the state under the lock, so that the reports follow the order of the error count updates.
         let errors = {
             let mut errors = self.errors.lock().unwrap();
             *errors = errors.saturating_add(1);
+            self.set_retrying(true);
             *errors
         };
-        self.set_retrying(true);
         (errors, self.backoff.clone().get_backoff_duration(errors))
     }
 
     /// Records a request that doesn't need a retry, because it succeeded or because the intake rejected it for good.
     pub(super) fn record_completion(&self) {
-        {
-            let mut errors = self.errors.lock().unwrap();
-            *errors = match self.recovery_interval {
-                Some(interval) => errors.saturating_sub(interval),
-                None => 0,
-            };
-        }
+        let mut errors = self.errors.lock().unwrap();
+        *errors = match self.recovery_interval {
+            Some(interval) => errors.saturating_sub(interval),
+            None => 0,
+        };
         self.set_retrying(false);
     }
 
