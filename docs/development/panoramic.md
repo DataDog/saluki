@@ -976,7 +976,8 @@ most 10 minutes.
 
 The plan rejects a participant with `start: on_release` that no `release` step releases, a participant that two
 `release` steps release, and a `release` of a participant without `start: on_release`. With `start: on_release`, it
-also rejects a case that sets `command`, `args` or `MILLSTONE_START_FILE`, or places a file at the start file.
+also rejects a case that sets `command`, `args` or `MILLSTONE_START_FILE`, replaces `/etc/millstone/senders.sh`, or
+places a file at the start file.
 
 A sender whose `millstone.yaml` sets `aggregation_bucket_width_secs` still waits for the next bucket after the release.
 Do not hold back a participant that another participant waits for at start, such as one whose output is the readiness

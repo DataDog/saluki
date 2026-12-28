@@ -103,6 +103,12 @@ impl ParticipantType for Millstone {
                     .to_string(),
             );
         }
+        if on_release && cx.case.files.contains_key(SENDERS) {
+            return Err(format!(
+                "with start: on_release, the senders wait for a release step, so the case must not replace {}",
+                SENDERS
+            ));
+        }
         if on_release && cx.case.env.contains_key(START_FILE_ENV) {
             return Err(format!(
                 "with start: on_release, the participant type sets {} to the file the senders wait for, so the case \

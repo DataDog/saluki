@@ -23,3 +23,4 @@ release-of-a-sender-that-does-not-wait: {subject_os: linux, error: "participant 
 millstone-on-release-with-a-command: {subject_os: linux, error: "with start: on_release, the senders wait for a release step, so the case must not set command or args"}
 millstone-on-release-sets-the-start-file: {subject_os: linux, error: "the participant type sets MILLSTONE_START_FILE to the file the senders wait for, so the case must not set it"}
 millstone-on-release-places-the-start-file: {subject_os: linux, error: "with start: on_release, the senders wait for /tmp/millstone-release to appear, so the case must not place a file there"}
+millstone-on-release-replaces-the-senders: {subject_os: linux, error: "with start: on_release, the senders wait for a release step, so the case must not replace /etc/millstone/senders.sh"}
