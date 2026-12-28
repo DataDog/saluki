@@ -32,6 +32,7 @@ use tokio::{
 
 use super::*;
 use crate::common::datadog::{
+    io::RB_BUFFER_CHUNK_SIZE,
     retry::SecretsGate,
     test_util::{forwarder_configuration, init_crypto_provider},
 };
@@ -566,10 +567,26 @@ fn memory_bounds_count_the_payloads_that_the_forwarder_holds() {
 
     // One payload waiting for room in the destination queue, eight in the queue, and three in flight, each in flight
     // with the start of its response body.
-    let held = (1 + DESTINATION_QUEUE_CAPACITY + 3) * 2_000_000 + 3 * MAX_RESPONSE_BODY_BYTES;
+    let held = (1 + DESTINATION_QUEUE_CAPACITY + 3) * config.held_payload_size() + 3 * MAX_RESPONSE_BODY_BYTES;
     assert_eq!(
         bounds.total_minimum_required_bytes() + held,
         bounds.total_firm_limit_bytes()
+    );
+}
+
+#[test]
+fn a_held_payload_takes_whole_buffer_chunks() {
+    let config = |max_payload_size| DatadogLogsForwarderConfiguration {
+        max_payload_size,
+        ..logs_configuration("https://logs.example.com".to_string())
+    };
+
+    assert_eq!(RB_BUFFER_CHUNK_SIZE, config(0).held_payload_size());
+    assert_eq!(RB_BUFFER_CHUNK_SIZE, config(1011).held_payload_size());
+    assert_eq!(RB_BUFFER_CHUNK_SIZE, config(RB_BUFFER_CHUNK_SIZE).held_payload_size());
+    assert_eq!(
+        2 * RB_BUFFER_CHUNK_SIZE,
+        config(RB_BUFFER_CHUNK_SIZE + 1).held_payload_size()
     );
 }
 

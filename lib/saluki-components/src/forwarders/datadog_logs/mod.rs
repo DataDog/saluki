@@ -31,7 +31,7 @@ use tracing::{debug, info, warn};
 use crate::common::datadog::{
     api_key::ApiKeyCell,
     config::{ForwarderConfiguration, ForwarderHttpProtocol},
-    io::{intake_http_client_builder, IntakeHttpClientSettings, InvalidApiKeyReporter},
+    io::{intake_http_client_builder, IntakeHttpClientSettings, InvalidApiKeyReporter, RB_BUFFER_CHUNK_SIZE},
     middleware::{system_clock, UnixMillisClock},
     retry::{SecretsGateRefresher, SecretsHttpClassifier},
     LOGS_V1_PATH, LOGS_V2_PATH,
@@ -92,7 +92,7 @@ pub struct DatadogLogsForwarderConfiguration {
 
     /// Largest payload, in bytes, that the encoder in front of the forwarder sends.
     ///
-    /// The memory bounds hold this much for each payload that the forwarder holds.
+    /// The memory bounds hold this much for each payload that the forwarder holds, rounded up to whole buffer chunks.
     pub max_payload_size: usize,
 }
 
@@ -108,6 +108,16 @@ impl DatadogLogsForwarderConfiguration {
     /// Returns the time limit of each request, or `None` for no limit.
     fn effective_request_timeout(&self) -> Option<Duration> {
         (!self.request_timeout.is_zero()).then_some(self.request_timeout)
+    }
+
+    /// Returns the memory that a held payload can take.
+    ///
+    /// The encoder writes a payload body into buffer chunks, so a payload takes whole chunks, and at least one.
+    pub(crate) fn held_payload_size(&self) -> usize {
+        self.max_payload_size
+            .max(1)
+            .div_ceil(RB_BUFFER_CHUNK_SIZE)
+            .saturating_mul(RB_BUFFER_CHUNK_SIZE)
     }
 
     /// Returns the settings of the HTTP client.
@@ -148,7 +158,7 @@ impl MemoryBounds for DatadogLogsForwarderConfiguration {
                     UsageExpr::constant("input and destination queue", 1 + DESTINATION_QUEUE_CAPACITY),
                     send_slots.clone(),
                 ),
-                UsageExpr::config("maximum logs payload size", self.max_payload_size),
+                UsageExpr::config("maximum logs payload size", self.held_payload_size()),
             ))
             .with_expr(UsageExpr::product(
                 "kept response bodies",
@@ -269,7 +279,7 @@ impl Forwarder for DatadogLogsForwarder {
                     if *is_retrying.borrow_and_update() {
                         warn!("The logs intake is failing. Logs requests are retrying with a backoff.");
                     } else {
-                        info!("Logs requests no longer retry.");
+                        info!("A logs request succeeded. The logs destination no longer reports that it retries.");
                     }
                 }
                 // When the input closes, the destination delivers the payloads that it holds, then returns.
