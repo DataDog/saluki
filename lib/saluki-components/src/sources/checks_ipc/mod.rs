@@ -247,6 +247,8 @@ impl Checks for ChecksService {
 
             if matches!(event, Event::Log(_)) {
                 logs.push(event);
+                // Logs do not wait on a channel, so a request with many logs yields here to other tasks on the worker.
+                tokio::task::consume_budget().await;
             } else if let Err(e) = self.events_tx.send(event).await {
                 warn!("Failed to send check event: {:?}", e);
             }
