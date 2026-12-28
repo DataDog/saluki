@@ -34,7 +34,7 @@ use crate::common::datadog::{
     io::{intake_http_client_builder, IntakeHttpClientSettings, InvalidApiKeyReporter},
     middleware::{system_clock, UnixMillisClock},
     retry::{SecretsGateRefresher, SecretsHttpClassifier},
-    DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, LOGS_V1_PATH, LOGS_V2_PATH,
+    LOGS_V1_PATH, LOGS_V2_PATH,
 };
 
 mod destination;
@@ -89,6 +89,11 @@ pub struct DatadogLogsForwarderConfiguration {
 
     /// Backoff between attempts.
     pub backoff: LogsBackoffConfiguration,
+
+    /// Largest payload, in bytes, that the encoder in front of the forwarder sends.
+    ///
+    /// The memory bounds hold this much for each payload that the forwarder holds.
+    pub max_payload_size: usize,
 }
 
 impl DatadogLogsForwarderConfiguration {
@@ -143,7 +148,7 @@ impl MemoryBounds for DatadogLogsForwarderConfiguration {
                     UsageExpr::constant("input and destination queue", 1 + DESTINATION_QUEUE_CAPACITY),
                     send_slots.clone(),
                 ),
-                UsageExpr::constant("maximum compressed payload size", DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT),
+                UsageExpr::config("maximum logs payload size", self.max_payload_size),
             ))
             .with_expr(UsageExpr::product(
                 "kept response bodies",

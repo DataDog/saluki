@@ -167,6 +167,7 @@ fn logs_configuration(endpoint: String) -> DatadogLogsForwarderConfiguration {
         http_protocol: ForwarderHttpProtocol::Auto,
         connection_reset_interval: Duration::ZERO,
         backoff: fast_backoff(),
+        max_payload_size: 1_000_000,
     }
 }
 
@@ -555,6 +556,7 @@ async fn retries_go_on_after_the_input_closes_until_the_shutdown_timeout() {
 fn memory_bounds_count_the_payloads_that_the_forwarder_holds() {
     let config = DatadogLogsForwarderConfiguration {
         max_concurrent_sends: 3,
+        max_payload_size: 2_000_000,
         ..logs_configuration("https://logs.example.com".to_string())
     };
 
@@ -564,8 +566,7 @@ fn memory_bounds_count_the_payloads_that_the_forwarder_holds() {
 
     // One payload waiting for room in the destination queue, eight in the queue, and three in flight, each in flight
     // with the start of its response body.
-    let held =
-        (1 + DESTINATION_QUEUE_CAPACITY + 3) * DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT + 3 * MAX_RESPONSE_BODY_BYTES;
+    let held = (1 + DESTINATION_QUEUE_CAPACITY + 3) * 2_000_000 + 3 * MAX_RESPONSE_BODY_BYTES;
     assert_eq!(
         bounds.total_minimum_required_bytes() + held,
         bounds.total_firm_limit_bytes()
