@@ -7,20 +7,22 @@ use agent_data_plane_config::{
 use saluki_common::sync::live::Live;
 use saluki_components::{
     encoders::{DatadogLogsConfiguration, LogsCompression, LogsTagFilters},
-    forwarders::{DatadogLogsForwarderConfiguration, ForwarderHttpProtocol, LogsBackoffConfiguration},
+    forwarders::{
+        AdditionalLogsDestination, DatadogLogsForwarderConfiguration, ForwarderHttpProtocol, LogsBackoffConfiguration,
+    },
     transforms::LogsProcessingRule,
 };
 use tracing::warn;
 
 use super::forwarder_configuration;
 
-/// Builds the configuration of the logs forwarder, which sends to `endpoint`.
+/// Builds the configuration of the logs forwarder, which sends to `endpoint` and to `additional_destinations`.
 ///
 /// The TLS and proxy settings come from the shared forwarder settings, and everything else from the logs sender
 /// settings.
 pub(crate) fn logs_forwarder_configuration(
     shared: &SharedConfiguration, logs: &logs::Domain, endpoint: &LogsEndpoint, api_key: Live<String>,
-    secrets_in_use: Live<bool>,
+    additional_destinations: Vec<AdditionalLogsDestination>, secrets_in_use: Live<bool>,
 ) -> DatadogLogsForwarderConfiguration {
     let sender = &logs.sender;
     let backoff = &sender.backoff;
@@ -28,7 +30,7 @@ pub(crate) fn logs_forwarder_configuration(
         forwarder: forwarder_configuration(shared),
         endpoint: endpoint.base_url(),
         api_key,
-        additional_destinations: Vec::new(),
+        additional_destinations,
         secrets_in_use,
         max_concurrent_sends: sender.max_concurrent_sends,
         use_v2_api: sender.use_v2_api,
@@ -49,6 +51,20 @@ pub(crate) fn logs_forwarder_configuration(
             logs.batcher.max_size,
             logs.batcher.max_content_size,
         ),
+    }
+}
+
+/// Builds a destination that gets a copy of the logs, next to the primary logs intake.
+pub(crate) fn additional_logs_destination(
+    sender: &logs::Sender, destination: &shared::AdditionalLogsDestination, api_key: Live<String>,
+) -> AdditionalLogsDestination {
+    AdditionalLogsDestination {
+        endpoint: destination.endpoint.base_url(),
+        api_key,
+        is_reliable: destination.is_reliable,
+        connection_reset_interval: destination
+            .connection_reset_interval
+            .unwrap_or(sender.connection_reset_interval),
     }
 }
 
@@ -165,11 +181,19 @@ mod tests {
             &logs,
             &endpoint,
             Live::new_fixed("logs-key".to_string()),
+            vec![AdditionalLogsDestination {
+                endpoint: "https://extra.example.com".to_string(),
+                api_key: Live::new_fixed("extra-key".to_string()),
+                is_reliable: true,
+                connection_reset_interval: Duration::ZERO,
+            }],
             Live::new_fixed(true),
         );
 
         assert_eq!("http://logs.example.com:8080/prefix", config.endpoint);
         assert_eq!("logs-key", config.api_key.as_str());
+        assert_eq!(1, config.additional_destinations.len());
+        assert_eq!("https://extra.example.com", config.additional_destinations[0].endpoint);
         assert!(*config.secrets_in_use);
         assert_eq!(3, config.max_concurrent_sends);
         assert!(!config.use_v2_api);
@@ -188,6 +212,39 @@ mod tests {
         );
         // The content size, plus a comma between each pair of logs and the brackets around them.
         assert_eq!(1011, config.max_payload_size);
+    }
+
+    #[test]
+    fn additional_logs_destination_copies_every_setting() {
+        let sender = logs::Sender {
+            connection_reset_interval: Duration::from_secs(11),
+            ..Default::default()
+        };
+        // (reliable, interval of the destination, expected interval)
+        for (is_reliable, interval, expected) in [
+            (true, Some(Duration::from_secs(5)), Duration::from_secs(5)),
+            (false, None, Duration::from_secs(11)),
+        ] {
+            let destination = shared::AdditionalLogsDestination {
+                endpoint: LogsEndpoint {
+                    use_ssl: false,
+                    authority: "extra.example.com:8080".to_string(),
+                    path_prefix: "/prefix".to_string(),
+                    source: "logs_config.additional_endpoints",
+                    warnings: Vec::new(),
+                },
+                api_key: shared::LogsApiKey::Primary,
+                is_reliable,
+                connection_reset_interval: interval,
+            };
+
+            let config = additional_logs_destination(&sender, &destination, Live::new_fixed("extra-key".to_string()));
+
+            assert_eq!("http://extra.example.com:8080/prefix", config.endpoint);
+            assert_eq!("extra-key", config.api_key.as_str());
+            assert_eq!(is_reliable, config.is_reliable);
+            assert_eq!(expected, config.connection_reset_interval);
+        }
     }
 
     #[test]
