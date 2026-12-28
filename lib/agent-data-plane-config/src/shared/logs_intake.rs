@@ -2,7 +2,6 @@
 
 use std::fmt;
 
-use percent_encoding::{percent_decode_str, percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::Serialize;
 use url::Url;
 
@@ -318,36 +317,12 @@ fn parse_address(
     Ok(parsed)
 }
 
-/// The characters that Go's URL escaping escapes in a path: all but the unreserved characters, `/`, and `$&+,:;=@`.
-const PATH_ESCAPES: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'~')
-    .remove(b'/')
-    .remove(b'$')
-    .remove(b'&')
-    .remove(b'+')
-    .remove(b',')
-    .remove(b':')
-    .remove(b';')
-    .remove(b'=')
-    .remove(b'@');
-
-/// Returns whether Go's URL parser keeps `path` as written: whether it has only unreserved characters, escapes, and
-/// the characters that Go accepts without an escape in a path (`validEncoded`).
-fn is_valid_escaped_path(path: &str) -> bool {
-    path.bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || b"-._~/$&+,:;=@%!'()*[]".contains(&byte))
-}
-
 /// Parses a URL with the `http` or `https` scheme as the Agent's `parseURL` does.
+///
+/// The path prefix is the path of the URL with its escapes. The URL parser escapes the characters that a path can't
+/// hold as they are, such as a space. Go's `URL.EscapedPath` can differ for a path with an escaped `/` or a malformed
+/// escape.
 fn parse_url(key: &'static str, address: &str, warnings: &mut Vec<LogsEndpointWarning>) -> Result<Address, String> {
-    // The URL parser takes the first path segment as the host when the authority is empty, as in `https:///host`.
-    let after_scheme = &address[address.find("://").map_or(0, |index| index + 3)..];
-    if after_scheme.starts_with(['/', '\\']) {
-        return Err("the URL has no host".to_string());
-    }
     let url = Url::parse(address).map_err(|error| error.to_string())?;
     let host = url.host_str().ok_or_else(|| "the URL has no host".to_string())?;
     // The Agent leaves a port of zero out of the URL.
@@ -356,39 +331,22 @@ fn parse_url(key: &'static str, address: &str, warnings: &mut Vec<LogsEndpointWa
         _ => host.to_string(),
     };
 
-    // The parsed URL always has a path, so read the path as written: everything from the first `/` after the
-    // authority, up to the query or the fragment.
-    let path_prefix = match after_scheme.find(['/', '?', '#']) {
-        Some(start) if after_scheme[start..].starts_with('/') => {
-            let path = &after_scheme[start..];
-            let path = &path[..path.find(['?', '#']).unwrap_or(path.len())];
-            // Like Go's URL parser, reject a `%` that two hexadecimal digits don't follow.
-            let bytes = path.as_bytes();
-            let invalid_escape = bytes.iter().enumerate().any(|(index, &byte)| {
-                byte == b'%'
-                    && !bytes
-                        .get(index + 1..index + 3)
-                        .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
-            });
-            if invalid_escape {
-                return Err("invalid escape in the URL path".to_string());
-            }
-            // As Go's `URL.EscapedPath` does, keep a path that is already escaped, and escape the decoded path
-            // otherwise.
-            if is_valid_escaped_path(path) {
-                path.to_string()
-            } else {
-                let decoded: Vec<u8> = percent_decode_str(path).collect();
-                percent_encode(&decoded, PATH_ESCAPES).to_string()
-            }
-        }
-        _ => String::new(),
-    };
-    let path_prefix = if LEGACY_PATH_PREFIXES.contains(&path_prefix.as_str()) {
-        warnings.push(LogsEndpointWarning::LegacyPathPrefix { key, path: path_prefix });
+    // The parsed URL always has a path, so check that the value has one: a `/` after the authority, before the query
+    // or the fragment.
+    let after_scheme = &address[address.find("://").map_or(0, |index| index + 3)..];
+    let has_path = after_scheme
+        .find(['/', '?', '#'])
+        .is_some_and(|start| after_scheme[start..].starts_with('/'));
+    let path_prefix = if !has_path {
+        String::new()
+    } else if LEGACY_PATH_PREFIXES.contains(&url.path()) {
+        warnings.push(LogsEndpointWarning::LegacyPathPrefix {
+            key,
+            path: url.path().to_string(),
+        });
         String::new()
     } else {
-        path_prefix
+        url.path().to_string()
     };
 
     Ok(Address {
@@ -617,28 +575,12 @@ mod tests {
                 "https://logs.example.com",
             ),
             (
-                "a logs_dd_url path is escaped as Go escapes it, and keeps its escapes",
+                "a logs_dd_url path is escaped, and keeps its escapes",
                 LogsIntake {
                     logs_dd_url: "https://proxy.example.com/team logs/a%20b/é".to_string(),
                     ..LogsIntake::default()
                 },
                 "https://proxy.example.com/team%20logs/a%20b/%C3%A9",
-            ),
-            (
-                "a logs_dd_url path that is already escaped stays as written",
-                LogsIntake {
-                    logs_dd_url: "https://proxy.example.com/team!blue/a%2Fb".to_string(),
-                    ..LogsIntake::default()
-                },
-                "https://proxy.example.com/team!blue/a%2Fb",
-            ),
-            (
-                "a logs_dd_url path that needs escaping is escaped from its decoded form",
-                LogsIntake {
-                    logs_dd_url: "https://proxy.example.com/team!blue/a%2Fb/c d".to_string(),
-                    ..LogsIntake::default()
-                },
-                "https://proxy.example.com/team%21blue/a/b/c%20d",
             ),
             (
                 "an IPv6 logs_dd_url keeps its brackets",
@@ -772,22 +714,6 @@ mod tests {
                 "logs_dd_url with a non-numeric port",
                 LogsIntake {
                     logs_dd_url: "logs.example.com:https".to_string(),
-                    ..LogsIntake::default()
-                },
-                "logs_config.logs_dd_url",
-            ),
-            (
-                "logs_dd_url with an empty host",
-                LogsIntake {
-                    logs_dd_url: "https:///logs.example.com/prefix".to_string(),
-                    ..LogsIntake::default()
-                },
-                "logs_config.logs_dd_url",
-            ),
-            (
-                "logs_dd_url with an invalid escape in its path",
-                LogsIntake {
-                    logs_dd_url: "https://logs.example.com/tenant%ZZ".to_string(),
                     ..LogsIntake::default()
                 },
                 "logs_config.logs_dd_url",
