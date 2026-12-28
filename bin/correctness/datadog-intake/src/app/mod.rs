@@ -1,8 +1,9 @@
-use std::convert::Infallible;
+use std::{convert::Infallible, time::Duration};
 
 use axum::{
-    body::{to_bytes, Body},
+    body::Body,
     extract::{DefaultBodyLimit, FromRequestParts, Request},
+    handler::Handler as _,
     http::{request::Parts, HeaderMap, StatusCode, Uri},
     middleware::{self, Next},
     response::Response,
@@ -10,7 +11,8 @@ use axum::{
     Router,
 };
 use stele::{IntakeRequest, Log, LogsRequest};
-use tower_http::{compression::CompressionLayer, decompression::RequestDecompressionLayer};
+use tokio_stream::StreamExt as _;
+use tower_http::{compression::CompressionLayer, decompression::RequestDecompressionLayer, timeout::TimeoutLayer};
 use tracing::info;
 
 mod dogstatsd_forwarding;
@@ -47,7 +49,7 @@ pub fn initialize_app_router(dogstatsd_forwarding_state: DogStatsDForwardingStat
         .merge(service_checks::build_service_checks_router(states.service_checks))
         .merge(traces::build_traces_router(states.traces))
         .merge(misc::build_misc_router(states.events))
-        .fallback(debug_fallback_handler)
+        .fallback(debug_fallback_handler.layer(body_read_timeout_layer()))
         // Ensure we can handle compressed requests.
         .route_layer(RequestDecompressionLayer::new().deflate(true).gzip(true).zstd(true))
         .route_layer(CompressionLayer::new().zstd(true))
@@ -121,16 +123,27 @@ async fn ready_handler() -> StatusCode {
     StatusCode::OK
 }
 
+fn body_read_timeout_layer() -> TimeoutLayer {
+    TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(30))
+}
+
 /// Accepts a request that no route handles, and keeps nothing of it.
 ///
-/// The handler reads the whole body before it answers, as `handle_metadata_v1` does. The route layers, including the
-/// body limit, do not apply to the fallback, so the handler reads the body with no limit.
+/// The handler discards each chunk as it reads it. Reading to the end lets the client reuse the connection.
 async fn debug_fallback_handler(uri: Uri, body: Body) -> StatusCode {
-    match to_bytes(body, usize::MAX).await {
-        Ok(body) => info!("Got unhandled request: path={} bytes={}", uri, body.len()),
-        Err(e) => info!("Got unhandled request: path={} error={}", uri, e),
+    let mut chunks = body.into_data_stream();
+    let mut bytes = 0u64;
+    while let Some(chunk) = chunks.next().await {
+        match chunk {
+            Ok(chunk) => bytes = bytes.saturating_add(chunk.len() as u64),
+            Err(e) => {
+                info!("Got unhandled request: path={} error={}", uri, e);
+                return StatusCode::OK;
+            }
+        }
     }
 
+    info!("Got unhandled request: path={} bytes={}", uri, bytes);
     StatusCode::OK
 }
 
@@ -138,10 +151,12 @@ async fn debug_fallback_handler(uri: Uri, body: Body) -> StatusCode {
 mod tests {
     use std::{
         convert::Infallible,
+        future::pending,
         sync::{
             atomic::{AtomicBool, Ordering},
             Arc,
         },
+        time::Duration,
     };
 
     use async_stream::stream;
@@ -181,6 +196,23 @@ mod tests {
                 read_to_end.load(Ordering::SeqCst),
                 "{path} answered before it read the whole body"
             );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn routes_that_discard_bodies_time_out_stalled_uploads() {
+        for path in ["/api/v1/metadata", "/api/v2/unrouted"] {
+            let body = Body::from_stream(stream! {
+                yield Ok::<_, Infallible>(Bytes::from_static(b"partial body"));
+                pending::<()>().await;
+            });
+            let request = Request::post(path).body(body).unwrap();
+            let response = tokio::time::timeout(Duration::from_secs(31), router().oneshot(request))
+                .await
+                .unwrap_or_else(|_| panic!("{path} did not time out the stalled upload"))
+                .unwrap();
+
+            assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT, "{path}");
         }
     }
 }
