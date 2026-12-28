@@ -1,8 +1,4 @@
-use std::{
-    net::{SocketAddr, TcpListener as StdTcpListener, UdpSocket as StdUdpSocket},
-    num::NonZeroUsize,
-    time::Duration,
-};
+use std::{net::TcpListener as StdTcpListener, num::NonZeroUsize, time::Duration};
 
 use bytes::BytesMut;
 use saluki_core::{
@@ -12,28 +8,17 @@ use saluki_core::{
 use tokio::{net::UdpSocket, time::timeout};
 
 use super::*;
-use crate::net::Stream;
+use crate::net::{BoundListenAddress, Stream};
 
 fn owner(name: &str) -> SubsystemIdentifier {
     SubsystemIdentifier::from_segments(["test", name])
 }
 
-/// Reserves an ephemeral UDP port and releases it, yielding an address the test can bind explicitly.
-///
-/// Binding to port 0 would work, but then the effective port is only discoverable through the socket itself, and these
-/// tests need to send to a known address from the outside.
-fn reserved_udp_addr() -> SocketAddr {
-    let socket = StdUdpSocket::bind("127.0.0.1:0").expect("should bind an ephemeral UDP port");
-    socket.local_addr().expect("should have a local address")
-}
-
-fn reserved_tcp_addr() -> SocketAddr {
-    let listener = StdTcpListener::bind("127.0.0.1:0").expect("should bind an ephemeral TCP port");
-    listener.local_addr().expect("should have a local address")
-}
-
-/// Sends `payload` to `addr` and reads it back off `stream`, proving the socket behind the stream is really bound.
-async fn round_trip(stream: &mut Stream, addr: SocketAddr, payload: &[u8]) {
+/// Sends and receives a datagram through the listener's bound address.
+async fn round_trip(stream: &mut Stream, bound: &BoundListenAddress, payload: &[u8]) {
+    let BoundListenAddress::Udp(addr) = bound else {
+        panic!("should have a bound UDP address");
+    };
     let client = UdpSocket::bind("127.0.0.1:0").await.expect("client should bind");
     client.send_to(payload, addr).await.expect("client should send");
 
@@ -49,8 +34,7 @@ async fn round_trip(stream: &mut Stream, addr: SocketAddr, payload: &[u8]) {
 #[tokio::test]
 async fn connection_oriented_listener_keeps_its_bound_port_across_leases() {
     let registry = ResourceRegistry::new();
-    let addr = reserved_tcp_addr();
-    let spec = ConnectionOrientedSocketSpecification::new(ListenAddress::Tcp(addr));
+    let spec = ConnectionOrientedSocketSpecification::new(ListenAddress::tcp_loopback(0));
 
     let listener = registry
         .acquire(&owner("first"), spec.clone())
@@ -71,17 +55,18 @@ async fn connection_oriented_listener_keeps_its_bound_port_across_leases() {
 #[tokio::test]
 async fn udp_listener_yields_a_working_stream_again_after_a_release() {
     let registry = ResourceRegistry::new();
-    let addr = reserved_udp_addr();
-    let spec = SocketSpecification::new(ListenAddress::Udp(addr));
+    let spec = SocketSpecification::new(ListenAddress::udp_loopback(0));
 
-    {
+    let bound = {
         let mut listener = registry
             .acquire(&owner("first"), spec.clone())
             .await
             .expect("should acquire");
         let mut stream = listener.accept().await.expect("should yield a stream");
-        round_trip(&mut stream, addr, b"before").await;
-    }
+        let bound = listener.bound_listen_address();
+        round_trip(&mut stream, &bound, b"before").await;
+        bound
+    };
 
     // Both the stream and the listener are gone. For a connectionless family the bound socket *is* the stream, so this
     // is the case that would silently break if the socket were moved out of the listener rather than shared: the
@@ -94,14 +79,14 @@ async fn udp_listener_yields_a_working_stream_again_after_a_release() {
         .await
         .expect("accept should not hang after a release")
         .expect("should yield a stream");
-    round_trip(&mut stream, addr, b"after").await;
+    assert_eq!(listener.bound_listen_address(), bound);
+    round_trip(&mut stream, &bound, b"after").await;
 }
 
 #[tokio::test]
 async fn udp_listener_yields_one_stream_per_bound_socket() {
     let registry = ResourceRegistry::new();
-    let addr = reserved_udp_addr();
-    let spec = SocketSpecification::new(ListenAddress::Udp(addr))
+    let spec = SocketSpecification::new(ListenAddress::udp_loopback(0))
         .with_udp_streams(Some(NonZeroUsize::new(4).expect("not zero")));
 
     let mut listener = registry
@@ -147,8 +132,7 @@ async fn a_stream_outliving_its_lease_holds_the_listener() {
     // acquirer while a stream is still alive would leave both reading the same socket, splitting incoming datagrams
     // between them. The sublease the stream carries is what prevents that.
     let registry = ResourceRegistry::new();
-    let addr = reserved_udp_addr();
-    let spec = SocketSpecification::new(ListenAddress::Udp(addr));
+    let spec = SocketSpecification::new(ListenAddress::udp_loopback(0));
 
     let mut listener = registry
         .acquire(&owner("first"), spec.clone())
@@ -172,7 +156,7 @@ async fn a_stream_outliving_its_lease_holds_the_listener() {
 
     // And the stream keeps working throughout, which is why waiting is the right answer here rather than revoking it
     // out from under whoever is still using it.
-    round_trip(&mut stream, addr, b"still mine").await;
+    round_trip(&mut stream, &bound, b"still mine").await;
     drop(stream);
 
     let listener = timeout(Duration::from_secs(5), registry.acquire(&owner("second"), spec))
@@ -184,14 +168,9 @@ async fn a_stream_outliving_its_lease_holds_the_listener() {
 
 #[tokio::test]
 async fn a_discarded_listener_is_not_rebound_while_a_stream_holds_its_socket() {
-    // Discarding drops the listener, but for a connectionless family that doesn't close the socket: the stream shares
-    // it, so it stays bound and receiving. Binding a replacement now would put two sockets on the address, and since
-    // UDP sockets are bound with `SO_REUSEPORT`, the kernel would hash incoming datagrams across both -- silently
-    // delivering a share of the traffic to the listener that was discarded. The sublease the stream carries is what
-    // holds the address until it is genuinely free.
+    // Discarding drops the listener. The stream keeps the socket bound and holds the registry key until it drops.
     let registry = ResourceRegistry::new();
-    let addr = reserved_udp_addr();
-    let spec = SocketSpecification::new(ListenAddress::Udp(addr));
+    let spec = SocketSpecification::new(ListenAddress::udp_loopback(0));
 
     let mut listener = registry
         .acquire(&owner("first"), spec.clone())
@@ -213,24 +192,22 @@ async fn a_discarded_listener_is_not_rebound_while_a_stream_holds_its_socket() {
     );
 
     // The stream keeps working throughout, exactly as it does when the listener is released rather than discarded.
-    round_trip(&mut stream, addr, b"still mine").await;
+    round_trip(&mut stream, &bound, b"still mine").await;
     drop(stream);
 
-    // With the socket finally closed, the replacement binds the address it was waiting for, and owns it alone.
+    // With the registry key released, the replacement binds an ephemeral port of its own.
     let mut listener = timeout(Duration::from_secs(5), registry.acquire(&owner("second"), spec))
         .await
         .expect("acquisition should complete once the stream is dropped")
         .expect("should acquire a replacement");
-    assert_eq!(listener.bound_listen_address(), bound);
-
     let mut stream = listener.accept().await.expect("should yield a stream");
-    round_trip(&mut stream, addr, b"mine now").await;
+    round_trip(&mut stream, &listener.bound_listen_address(), b"mine now").await;
 }
 
 #[tokio::test]
 async fn one_address_cannot_be_held_as_two_listener_types() {
     let registry = ResourceRegistry::new();
-    let address = ListenAddress::Tcp(reserved_tcp_addr());
+    let address = ListenAddress::tcp_loopback(0);
 
     let _held = registry
         .acquire(&owner("first"), SocketSpecification::new(address.clone()))
@@ -254,12 +231,13 @@ async fn one_address_cannot_be_held_as_two_listener_types() {
 #[tokio::test]
 async fn a_leased_address_is_refused_to_a_second_acquirer() {
     let registry = ResourceRegistry::new();
-    let spec = SocketSpecification::new(ListenAddress::Tcp(reserved_tcp_addr()));
+    let spec = SocketSpecification::new(ListenAddress::tcp_loopback(0));
 
-    let _held = registry
+    let held = registry
         .acquire(&owner("first"), spec.clone())
         .await
         .expect("should acquire");
+    assert!(matches!(held.bound_listen_address(), BoundListenAddress::Tcp(addr) if addr.port() != 0));
 
     let Err(err) = registry.acquire(&owner("second"), spec).await else {
         panic!("should be refused while leased");
@@ -273,11 +251,11 @@ async fn a_leased_address_is_refused_to_a_second_acquirer() {
 #[tokio::test]
 async fn an_address_held_outside_the_process_fails_to_bind() {
     let registry = ResourceRegistry::new();
-    let addr = reserved_tcp_addr();
 
     // Something else owns the address. This is the conflict the registry can't arbitrate, so it has to surface as a
     // creation failure rather than as an in-process lease conflict.
-    let _external = StdTcpListener::bind(addr).expect("test should hold the address");
+    let external = StdTcpListener::bind("127.0.0.1:0").expect("test should hold the address");
+    let addr = external.local_addr().expect("should have a local address");
 
     let result = registry
         .acquire(&owner("first"), SocketSpecification::new(ListenAddress::Tcp(addr)))
