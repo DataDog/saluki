@@ -1156,10 +1156,10 @@ processes OTLP logs and applies this key.
 
 ### `logs_config.logs_dd_url`
 
-In the core Agent's OTLP logs path: takes precedence over `dd_url` and site. A http(s):// prefix
-forces the HTTP transport (never falls back to TCP) and is parsed for scheme, host, port and path
-prefix (legacy /v1/input and /api/v2/logs prefixes are dropped). Without a scheme it is host:port,
-required in that form for TCP.
+In the core Agent's OTLP logs path: takes precedence over `dd_url` and site. An `http://` or
+`https://` prefix forces the HTTP transport (never falls back to TCP) and is parsed for scheme,
+host, port and path prefix (legacy `/v1/input` and `/api/v2/logs` prefixes are dropped).
+Without a scheme it is host:port, required in that form for TCP.
 
 ADP sends logs to this URL instead of the site-derived logs intake, with the same parsing: a
 URL with an `http` or `https` scheme keeps its path as a prefix of the intake path, except for
@@ -1201,7 +1201,7 @@ follow Go's `regexp` syntax and expansion rules. ADP differs in these ways:
 ### `logs_config.sender_backoff_base`
 
 In the core Agent's OTLP logs path: base delay of the destination exponential backoff after
-retryable errors (must be > 0, else default).
+errors worth a retry (must be > 0, else default).
 
 ADP reads this key for its logs requests. A value of 0 or less reads as the default, with a
 warning.
@@ -1336,9 +1336,9 @@ traces and APM stats to `https://trace.agent.mrf.<site>`. ADP sends traces and A
 
 ### `observability_pipelines_worker.logs.enabled`
 
-In the core Agent's OTLP logs path: with a non-empty url, the OPW endpoint replaces the Datadog
-main endpoint (or is dual-shipped), forces the HTTP transport and parses the url as
-http(s)://host[:port] or host:port.
+In the core Agent's OTLP logs path: with a non-empty URL, the OPW endpoint replaces the Datadog
+main endpoint (or is dual-shipped), forces the HTTP transport and parses the URL as
+`http://host[:port]`, `https://host[:port]` or `host:port`.
 
 With a non-empty URL, ADP sends logs to the Observability Pipelines Worker instead of the
 Datadog logs intake. `vector.logs.enabled` has the same effect. ADP doesn't read
@@ -1349,8 +1349,8 @@ OTLP logs and applies this key.
 
 ### `observability_pipelines_worker.logs.url`
 
-In the core Agent's OTLP logs path: host/URL of the OPW endpoint; an unparsable url makes endpoint
-building fail, so the logs agent does not start.
+In the core Agent's OTLP logs path: host/URL of the OPW endpoint; a URL that can't be parsed makes
+endpoint building fail, so the logs agent does not start.
 
 ADP parses the URL as the core Agent does, and drops its path. When it is empty, ADP uses
 `vector.logs.url`. A URL that ADP can't parse stops ADP at startup, because it can't send
@@ -1503,9 +1503,9 @@ later than the current time.
 
 ### `vector.logs.enabled`
 
-In the core Agent's OTLP logs path: with a non-empty url, the legacy vector endpoint replaces the
-Datadog main endpoint (or is dual-shipped), forces the HTTP transport and parses the url as
-http(s)://host[:port] or host:port.
+In the core Agent's OTLP logs path: with a non-empty URL, the legacy vector endpoint replaces the
+Datadog main endpoint (or is dual-shipped), forces the HTTP transport and parses the URL as
+`http://host[:port]`, `https://host[:port]` or `host:port`.
 
 With a non-empty URL, ADP sends logs to the Observability Pipelines Worker instead of the
 Datadog logs intake, as for `observability_pipelines_worker.logs.enabled`. ADP doesn't read
@@ -1515,8 +1515,8 @@ and check logs. In proxy mode, the core Agent processes OTLP logs and applies th
 
 ### `vector.logs.url`
 
-In the core Agent's OTLP logs path: host/URL of the legacy vector endpoint; an unparsable url
-makes endpoint building fail, so the logs agent does not start.
+In the core Agent's OTLP logs path: host/URL of the legacy vector endpoint; a URL that can't be
+parsed makes endpoint building fail, so the logs agent does not start.
 
 ADP uses this URL when `observability_pipelines_worker.logs.url` is empty, parses it as the
 core Agent does, and drops its path. A URL that ADP can't parse stops ADP at startup, because
@@ -2426,7 +2426,7 @@ applies this key.
 ### `logs_config.http_timeout`
 
 In the core Agent's OTLP logs path: timeout of the HTTP client used for log payload requests. The
-startup connectivity check uses a fixed 5s timeout instead.
+startup connectivity check uses a fixed timeout of 5 seconds instead.
 
 ADP bounds each request to the logs intake with this timeout. 0 or less means no timeout. This
 only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode,
