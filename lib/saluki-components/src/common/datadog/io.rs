@@ -102,7 +102,7 @@ use super::{
         TransactionRetryCounters, TransactionRetryTelemetry,
     },
     transaction::{Metadata, Transaction, TransactionBody},
-    validation::ApiKeyValidator,
+    validation::{validation_request_timeout, ApiKeyValidator},
     METRICS_SERIES_V3_PATH, METRIC_INTAKE_PATHS,
 };
 
@@ -389,16 +389,19 @@ pub(crate) fn intake_http_client_builder(
 ///
 /// Like the Core Agent, validation uses its own client so that its requests are never counted as forwarding
 /// transactions. Its telemetry is still emitted, tagged with `purpose` so that consumers can tell the two apart.
+///
+/// As in the Core Agent, `request_timeout` replaces the forwarder's own request timeout.
 fn validation_http_client_builder(
     config: &ForwarderConfiguration, min_tls_version: TlsMinimumVersion, metrics_builder: MetricsBuilder,
-    endpoint_name: Arc<EndpointNameFn>,
+    endpoint_name: Arc<EndpointNameFn>, request_timeout: Duration,
 ) -> Result<HttpClientBuilder, GenericError> {
-    http_client_builder(
+    let client_builder = http_client_builder(
         config,
         min_tls_version,
         metrics_builder.add_default_tag(("purpose", API_KEY_VALIDATION_PURPOSE)),
         endpoint_name,
-    )
+    )?;
+    Ok(client_builder.with_request_timeout(request_timeout))
 }
 
 impl<B> TransactionForwarder<B>
@@ -556,6 +559,7 @@ where
             self.min_tls_version,
             self.metrics_builder.clone(),
             Arc::clone(&self.io.endpoint_name),
+            validation_request_timeout(&self.endpoints),
         )?
         .build()?;
 
@@ -3056,6 +3060,7 @@ mod tests {
             min_tls_version,
             MetricsBuilder::default(),
             Arc::clone(&endpoint_name),
+            Duration::from_secs(10),
         ));
 
         // An HTTP 500 from the validation endpoint.
@@ -4804,6 +4809,35 @@ mod tests {
             0,
             "stalled error-body reads should stop after the request timeout"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn api_key_validation_has_its_own_time_limit() {
+        init_tls_crypto_provider();
+        let config = ForwarderConfiguration {
+            request_timeout_secs: 60,
+            skip_ssl_validation: true,
+            ..forwarder_configuration()
+        };
+        let mut client = validation_http_client_builder(
+            &config,
+            config.effective_min_tls_version(),
+            MetricsBuilder::default(),
+            Arc::new(test_logical_endpoint),
+            Duration::from_secs(10),
+        )
+        .and_then(|builder| builder.build())
+        .expect("client should build");
+
+        // The listener accepts connections in its backlog, and never answers.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let request = http::Request::get(format!("http://{}/api/v1/validate", listener.local_addr().unwrap()))
+            .body(http_body_util::Empty::<Bytes>::new())
+            .unwrap();
+        let result = timeout(Duration::from_secs(11), client.send(request))
+            .await
+            .expect("the validation request should time out by itself");
+        assert!(result.is_err(), "a stalled validation request should fail");
     }
 
     #[tokio::test(flavor = "current_thread")]

@@ -28,6 +28,17 @@ const FAKE_API_KEY: &str = "00000000000000000000000000000000";
 static DATADOG_API_DOMAIN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"([a-z]{2,}\d{1,2}\.)?(datadoghq\.[a-z]+|ddog-gov\.com)\.?$").unwrap());
 
+/// Time limit of a whole validation pass, as in the Core Agent.
+const VALIDATION_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Returns the time limit of each validation request for `endpoints`.
+///
+/// The requests of a pass run one after the other, so they share the time limit of the pass equally.
+pub(super) fn validation_request_timeout(endpoints: &[RoutableEndpoint]) -> Duration {
+    let requests = collect_validation_targets(endpoints).len().max(1);
+    VALIDATION_TIMEOUT / u32::try_from(requests).unwrap_or(u32::MAX)
+}
+
 /// Readiness decision produced by API key validation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ValidationReadiness {
@@ -406,6 +417,26 @@ mod tests {
         for (case_name, raw_endpoint, expected_url) in cases {
             assert_eq!(validation_url_for(raw_endpoint), expected_url, "{case_name}");
         }
+    }
+
+    #[test]
+    fn validation_requests_share_the_time_limit_of_the_pass() {
+        let timeout_with = |additional_keys: &[&str]| {
+            let keys = additional_keys.iter().map(|key| key.to_string()).collect();
+            // Validation has its own time limit, whatever the forwarder's request timeout is.
+            let config = ForwarderConfiguration {
+                request_timeout_secs: 60,
+                ..forwarder_configuration_for(
+                    "http://primary.example.com",
+                    HashMap::from([("http://additional.example.com".to_string(), keys)]),
+                )
+            };
+            validation_request_timeout(&config.build_routable_endpoints().expect("endpoints should resolve"))
+        };
+
+        assert_eq!(timeout_with(&[]), Duration::from_secs(10));
+        assert_eq!(timeout_with(&["a", "b", "c"]), Duration::from_millis(2500));
+        assert_eq!(validation_request_timeout(&[]), Duration::from_secs(10));
     }
 
     #[test]
