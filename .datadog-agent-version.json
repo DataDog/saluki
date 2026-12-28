@@ -2,41 +2,41 @@
   "schema_version": 1,
   "target": "7.87",
   "integration": {
-    "kind": "rc",
-    "version": "7.87.0-rc.5",
-    "git_revision": "06931dbbde99d20c9659684ba716402ccf21a7cd",
+    "kind": "release",
+    "version": "7.87.0",
+    "git_revision": "7d66a4fa6be579f7c955dc79080675b0665f6e51",
     "pipeline_id": null,
-    "built_at": "2026-12-17T19:40:03Z",
+    "built_at": "2026-12-21T11:42:58Z",
     "linux": {
-      "image": "registry.datadoghq.com/agent@sha256:d41f3483a28d741699404560b4133d7ae725e0c1477c51a9a97f04955019f072",
+      "image": "registry.datadoghq.com/agent@sha256:1a8996c0995f37da51d3601f3dc2ccccb6684972956db1b66e99249851d22dcd",
       "platform_digests": {
-        "amd64": "sha256:53735cea3eea0cebcb95d581b40c4b28256344e3bacbb6d57bf3345e533bbf97",
-        "arm64": "sha256:fa8e99e34332e41f6a0c4bc0fab4ec66153daf3b1369f8d7933d16ade64d2bd5"
+        "amd64": "sha256:4faf7965cbdf53bfd261923dfb5ccf5c5c233ebf3a5e09947efdb435c7d9433d",
+        "arm64": "sha256:2e3fc45b6073a45430172917abb2d68c174283035f72b03d1eed63a24e586f49"
       }
     },
     "windows": {
-      "image": "registry.datadoghq.com/agent@sha256:0ab7d57be61b2887d707b436219875afc3be8b71ef1e31c8c52ff734f6737d50",
-      "source_index_digest": "sha256:f0d311704a3c1b99895091b2c5927e55190f0be37f3fb128b665b7fa43d12397",
+      "image": "registry.datadoghq.com/agent@sha256:0d22e4bcbf942e0ce5e864e025b64ce22d2af555352536e847b429693307dc5b",
+      "source_index_digest": "sha256:023c5b582756903a204c4a89c3c0b4fe6c10a4d863b9a25783b7fb53035bdf52",
       "os_version": "10.0.20348.5870"
     },
     "macos": {
       "arm64": {
-        "url": "https://s3.amazonaws.com/dd-agent-macostesting/beta/datadog-agent-7.87.0-rc.5-1.arm64.dmg",
-        "sha256": "0ab9fe8cf91cf94ce6730b32287780729608e77b105bf070331490afb224707c"
+        "url": "https://s3.amazonaws.com/dd-agent/datadog-agent-7.87.0-1.arm64.dmg",
+        "sha256": "a26672e2114a871abfc416f17dfcac83933b4151ec7bbaffc0a40416e00ab608"
       },
       "x86_64": {
-        "url": "https://s3.amazonaws.com/dd-agent-macostesting/beta/datadog-agent-7.87.0-rc.5-1.x86_64.dmg",
-        "sha256": "a9a666c536723bc5dcb0ccc54b8c9eefefb4faed13ff44606eb15d193c9e4dd5"
+        "url": "https://s3.amazonaws.com/dd-agent/datadog-agent-7.87.0-1.x86_64.dmg",
+        "sha256": "bc5ec50f1adf94eaf11b85c87ab9fe89067cbf12bfb36fb4112b104ee4ebfc47"
       }
     },
     "antithesis_debug_debs": {
       "amd64": {
-        "url": "https://apt.datad0g.com/pool/d/da/datadog-agent-dbg_7.87.0~rc.5-1_amd64.deb",
-        "sha256": "491b68d8405e75e30ff592f1905e8d1dea19f19a9e599fd54d5de65860fc2661"
+        "url": "https://apt.datadoghq.com/pool/d/da/datadog-agent-dbg_7.87.0-1_amd64.deb",
+        "sha256": "ac186ddce6ae1bf6d3e248c7e526af6f5619789abded4ab5d611abf7e7fc6ee9"
       },
       "arm64": {
-        "url": "https://apt.datad0g.com/pool/d/da/datadog-agent-dbg_7.87.0~rc.5-1_arm64.deb",
-        "sha256": "cda93bd092c25d929f1f823e91398bec2b226f6a2c096083c9b23c5bfed9d657"
+        "url": "https://apt.datadoghq.com/pool/d/da/datadog-agent-dbg_7.87.0-1_arm64.deb",
+        "sha256": "ed48e9b7744d6d010a591f190a4c98f52322e8a200d7ca6aaa8754eee3e372eb"
       }
     }
   }
