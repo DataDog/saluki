@@ -38,6 +38,7 @@ pages.
 From the repository root, run `ci/tooling/dd-review-local` to review committed changes in `HEAD` against `origin/main`.
 The script runs Claude and Codex by default. Pass `claude` or `codex` to run one reviewer. Use `--base` and `--head`
 to select commits in your checkout. Review commits you trust, because the reviewer tools can read files on your machine.
+If a partial clone is missing files needed for the review, use a checkout with the required Git objects.
 
 You need `uv`, Node.js, and a local login for each reviewer you run. The script uses `gh` with access to
 `DataDog/code-review-action` to download the pinned workflow if it is missing from the local cache.

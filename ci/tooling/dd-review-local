@@ -247,6 +247,13 @@ def clone(repo: Path, dest: Path, commit: str, sparse: list[str] | None = None) 
     if sparse is not None:
         git("sparse-checkout", "set", "--no-cone", *sparse, cwd=dest)
     git("-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", commit, cwd=dest)
+    # A checkout can succeed with missing blobs when its shared object store comes from a partial clone.
+    missing = git("diff", "--name-only", "--diff-filter=D", "HEAD", "--", cwd=dest).splitlines()
+    if missing:
+        raise ReviewError(
+            f"checkout of {commit[:12]} is missing {len(missing)} tracked file(s), including {missing[0]}. "
+            "Use a checkout with the required Git objects."
+        )
 
 
 def review_description(description_file: Path | None, repo: Path, base: str, head: str) -> tuple[str, str]:
@@ -429,6 +436,7 @@ def main() -> int:
     # Keep repository overrides from a Git hook or wrapper out of the scratch checkouts.
     for name in git("rev-parse", "--local-env-vars").splitlines():
         os.environ.pop(name, None)
+    os.environ["GIT_NO_LAZY_FETCH"] = "1"
     base_sha = resolve_commit(repo, args.base)
     head_sha = resolve_commit(repo, args.head)
     trusted_sha = resolve_commit(repo, args.guidelines_ref)
