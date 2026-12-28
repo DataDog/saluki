@@ -46,11 +46,12 @@ You need `uv`, Node.js, and a local login for each reviewer you run. The script 
 If your organization deploys `managed-mcp.json`, select `codex`. Claude Code rejects strict MCP filtering when a managed
 file is present. See [managed MCP configuration][managed-mcp].
 
-The script reads cached Codex logins from `auth.json`. If your Codex login is stored only in the OS keyring, select
-`claude`. See [Codex credential storage][codex-credentials].
+The script prefers a cached Codex login in `auth.json` to an exported `CODEX_API_KEY`. If your Codex login is stored
+only in the OS keyring, select `claude`. See [Codex credential storage][codex-credentials].
 
 The pin comes from `origin/main` by default. The script prints the review and writes it with the logs to the directory
-shown in its output. Use `--help` to see the available options.
+shown in its output. On POSIX systems, use owner-only permissions for an existing directory passed to `--out`.
+Use `--help` to see the available options.
 
 [managed-mcp]: https://code.claude.com/docs/en/managed-mcp#servers-passed-with---mcp-config-or---strict-mcp-config
 [codex-credentials]: https://learn.chatgpt.com/docs/auth#credential-storage

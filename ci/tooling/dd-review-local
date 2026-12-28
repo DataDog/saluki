@@ -366,9 +366,10 @@ def review_codex(wf: Workflow, ctx: dict) -> Path:
     user_auth = user_home / "auth.json"
     codex_home = root / "codex-home"
     codex_home.mkdir()
+    env = {**ctx["env"], "CODEX_HOME": str(codex_home)}
     if user_auth.exists():
         (codex_home / "auth.json").symlink_to(user_auth.resolve())
-    env = {**ctx["env"], "CODEX_HOME": str(codex_home)}
+        env.pop("CODEX_API_KEY", None)
 
     log(f"[{job}] {CODEX_RUN_STEP}")
     start = time.monotonic()
@@ -478,7 +479,9 @@ def main() -> int:
     wf.values = values
 
     out = args.out or Path(tempfile.mkdtemp(prefix="dd-review-local-"))
-    out.mkdir(parents=True, exist_ok=True)
+    out.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.name == "posix" and out.stat().st_mode & 0o077:
+        raise ReviewError(f"output directory {out} must have owner-only permissions")
     if any(out.iterdir()):
         raise ReviewError(f"output directory {out} isn't empty")
     out = out.resolve()
