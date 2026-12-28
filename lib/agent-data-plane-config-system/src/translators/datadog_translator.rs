@@ -1670,7 +1670,11 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     }
 
     fn consume_forwarder_timeout(&mut self, value: i64) {
-        self.config.shared.endpoints.forwarder.timeout = value.max(0) as u64;
+        // As in the Agent, zero or less means no time limit.
+        self.config.shared.endpoints.forwarder.timeout = u64::try_from(value)
+            .ok()
+            .filter(|secs| *secs > 0)
+            .map(Duration::from_secs);
     }
 
     fn consume_histogram_aggregates(&mut self, value: Vec<String>) {
@@ -4522,6 +4526,20 @@ mod tests {
 
         assert!(errors.is_none());
         assert_eq!(config.control.stop_timeout, Some(Duration::from_secs(45)));
+    }
+
+    #[test]
+    fn a_forwarder_timeout_of_zero_or_less_means_no_limit() {
+        for (secs, expected) in [(-1, None), (0, None), (7, Some(Duration::from_secs(7)))] {
+            let (config, errors) = translate_explicit(json!({ "forwarder_timeout": secs }));
+
+            assert!(errors.is_none());
+            assert_eq!(expected, config.shared.endpoints.forwarder.timeout, "{secs}");
+        }
+
+        // The schema supplies the limit when nothing sets the key.
+        let (config, _) = translate_explicit(json!({}));
+        assert_eq!(Some(Duration::from_secs(20)), config.shared.endpoints.forwarder.timeout);
     }
 
     #[test]

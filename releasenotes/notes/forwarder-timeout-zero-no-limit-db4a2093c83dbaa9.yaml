@@ -1,0 +1,4 @@
+fixes:
+  - |
+    Setting ``forwarder_timeout`` to ``0`` or a negative value now turns off the request timeout, as in the Datadog
+    Agent. Previously, with such a value, every request timed out at once. The default of 20 seconds is unchanged.
