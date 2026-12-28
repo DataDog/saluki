@@ -844,6 +844,8 @@ experiments:
         # Without them, the experiment would measure rejected requests.
         DD_LOGS_ENABLED: "true"
         DD_OTLP_CONFIG_LOGS_ENABLED: "true"
+        # Logs go to their own intake, which `DD_DD_URL` doesn't set.
+        DD_LOGS_CONFIG_LOGS_DD_URL: http://127.0.0.1:9091
 
     lading:
       generator:

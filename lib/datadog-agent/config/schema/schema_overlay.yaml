@@ -2770,7 +2770,8 @@ inventory:
       URL with an `http` or `https` scheme keeps its path as a prefix of the intake path, except for
       the legacy `/v1/input` and `/api/v2/logs`, and a value without a scheme must be host:port. A
       value that ADP can't parse stops ADP at startup, because it can't send logs. ADP always sends
-      logs over HTTP, where the core Agent can send to a host:port value over TCP. This only applies
+      logs over HTTP, where the core Agent can send to a host:port value over TCP. ADP doesn't follow
+      HTTP redirects from the intake, where the core Agent does (issue #4136). This only applies
       to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core Agent
       processes OTLP logs and applies this key.
 
