@@ -10,7 +10,7 @@ use agent_data_plane_config::{
         checks, logs, multi_region_failover,
         traces::{ApmFeature, Domain as TracesDomain},
     },
-    shared::{Secrets, SharedConfiguration},
+    shared::{LogsEndpoint, Secrets, SharedConfiguration},
     SalukiConfiguration,
 };
 use agent_data_plane_config_system::{ConfigurationSystem, LoadedConfiguration};
@@ -73,14 +73,14 @@ use tracing::{debug, error, info, warn};
 
 use crate::{
     component_inputs::{
-        apm_source_configuration, apm_stats_configuration, container_tags_buffer, datadog_metrics_configuration,
-        dogstatsd_mapper_profiles, effective_max_resource_len, forwarder_configuration, logs_compression,
-        logs_forwarder_configuration, logs_processing_rules, logs_tag_filters, metric_mirroring, metric_name_filter,
-        mrf_configuration, obfuscation_configuration, origin_tag_cardinality, otlp_context_settings,
-        otlp_debug_verbosity, otlp_logs_batch_settings, otlp_logs_settings, otlp_metrics_settings, otlp_receiver,
-        otlp_traces_settings, ottl_error_mode, resolve_static_tags, tag_filter_entries, tag_value_allowlist,
-        trace_configuration, trace_sampler_configuration, trace_tag_replacer_configuration,
-        traces_forwarder_configuration, EcsEnvironment,
+        additional_logs_destination, apm_source_configuration, apm_stats_configuration, container_tags_buffer,
+        datadog_metrics_configuration, dogstatsd_mapper_profiles, effective_max_resource_len, forwarder_configuration,
+        logs_compression, logs_forwarder_configuration, logs_processing_rules, logs_tag_filters, metric_mirroring,
+        metric_name_filter, mrf_configuration, obfuscation_configuration, origin_tag_cardinality,
+        otlp_context_settings, otlp_debug_verbosity, otlp_logs_batch_settings, otlp_logs_settings,
+        otlp_metrics_settings, otlp_receiver, otlp_traces_settings, ottl_error_mode, resolve_static_tags,
+        tag_filter_entries, tag_value_allowlist, trace_configuration, trace_sampler_configuration,
+        trace_tag_replacer_configuration, traces_forwarder_configuration, EcsEnvironment,
     },
     components::{
         apm_onboarding::ApmOnboardingConfiguration, dogstatsd_no_agg_split::DogStatsDNoAggSplitConfiguration,
@@ -264,23 +264,7 @@ async fn create_topology(
     if dp.logs_pipeline_required(otlp) {
         // Logs don't share `dd_out`: the logs forwarder follows the Agent's rules for logs, and `logs_config` routes
         // logs, so the global `dd_url` and `additional_endpoints` never affect them.
-        let endpoint = shared
-            .endpoints
-            .logs_primary_endpoint()
-            .error_context("Invalid logs intake endpoint.")?;
-        for warning in &endpoint.warnings {
-            warn!(%warning, "Logs intake endpoint configuration conflict.");
-        }
-        debug!(endpoint = %endpoint.base_url(), source = endpoint.source, "Sending logs to the logs intake.");
-        let dd_logs_forwarder_config = logs_forwarder_configuration(
-            &shared,
-            &config.domains.logs,
-            &endpoint,
-            config_system
-                .live(|config| &config.shared.endpoints)
-                .map(|endpoints| endpoints.logs_api_key().to_string()),
-            config_system.live(|config| &config.shared.secrets).map(Secrets::in_use),
-        );
+        let dd_logs_forwarder_config = resolve_logs_forwarder(config_system, &config)?;
         add_baseline_logs_pipeline_to_blueprint(
             &mut blueprint,
             &config.domains.logs,
@@ -724,6 +708,56 @@ fn logs_pipeline_input(logs: &logs::Domain) -> &'static str {
         Ok(rules) if logs_processing_rules(&rules).is_empty() => "dd_logs_encode",
         _ => LOGS_PROCESS,
     }
+}
+
+/// Resolves the logs intakes, and returns the configuration of the forwarder that sends logs to them.
+///
+/// The API keys follow the live configuration. The rest of the routing is fixed when the topology is built.
+fn resolve_logs_forwarder(
+    config_system: &ConfigurationSystem, config: &SalukiConfiguration,
+) -> Result<DatadogLogsForwarderConfiguration, GenericError> {
+    let endpoints = &config.shared.endpoints;
+    let logs = &config.domains.logs;
+    let live_endpoints = || config_system.live(|config| &config.shared.endpoints);
+
+    let primary = endpoints
+        .logs_primary_endpoint()
+        .error_context("Invalid logs intake endpoint.")?;
+    log_logs_endpoint(&primary);
+
+    let (additional, warnings) = endpoints
+        .logs_additional_destinations(&primary)
+        .error_context("Invalid logs intake endpoint for dual shipping.")?;
+    for warning in &warnings {
+        warn!(%warning, "Additional logs destination configuration problem.");
+    }
+    let additional = additional
+        .into_iter()
+        .map(|destination| {
+            log_logs_endpoint(&destination.endpoint);
+            let api_key = destination.api_key.clone();
+            let api_key =
+                live_endpoints().map(move |endpoints| endpoints.logs_destination_api_key(&api_key).to_string());
+            additional_logs_destination(&logs.sender, &destination, api_key)
+        })
+        .collect();
+
+    Ok(logs_forwarder_configuration(
+        &config.shared,
+        logs,
+        &primary,
+        live_endpoints().map(|endpoints| endpoints.logs_api_key().to_string()),
+        additional,
+        config_system.live(|config| &config.shared.secrets).map(Secrets::in_use),
+    ))
+}
+
+/// Logs where an endpoint of the logs forwarder comes from, and the problems found while resolving it.
+fn log_logs_endpoint(endpoint: &LogsEndpoint) {
+    for warning in &endpoint.warnings {
+        warn!(%warning, "Logs intake endpoint configuration conflict.");
+    }
+    debug!(endpoint = %endpoint.base_url(), source = endpoint.source, "Sending logs to a logs intake.");
 }
 
 async fn add_baseline_logs_pipeline_to_blueprint(

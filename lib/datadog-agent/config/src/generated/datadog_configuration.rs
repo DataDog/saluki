@@ -1701,6 +1701,9 @@ impl Default for ExperimentalMetricsEndpointRouting {
 
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct LogsConfig {
+    #[serde(default, skip_serializing_if = "::serde_json::Value::is_null")]
+    pub additional_endpoints: ::serde_json::Value,
+
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
     pub api_key: String,
@@ -1801,6 +1804,7 @@ pub struct LogsConfig {
 impl Default for LogsConfig {
     fn default() -> Self {
         Self {
+            additional_endpoints: Default::default(),
             api_key: Default::default(),
             batch_max_concurrent_send: Default::default(),
             batch_max_content_size: defaults::default_u64::<i64, 5000000>(),
@@ -1900,6 +1904,14 @@ impl Default for ObservabilityPipelinesWorker {
 pub struct ObservabilityPipelinesWorkerLogs {
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub dual_ship: bool,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub dual_ship_reliable: bool,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub enabled: bool,
 
     #[serde(default)]
@@ -1910,6 +1922,8 @@ pub struct ObservabilityPipelinesWorkerLogs {
 impl Default for ObservabilityPipelinesWorkerLogs {
     fn default() -> Self {
         Self {
+            dual_ship: Default::default(),
+            dual_ship_reliable: Default::default(),
             enabled: Default::default(),
             url: Default::default(),
         }
@@ -2840,6 +2854,14 @@ impl Default for Vector {
 pub struct VectorLogs {
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub dual_ship: bool,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub dual_ship_reliable: bool,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub enabled: bool,
 
     #[serde(default)]
@@ -2850,6 +2872,8 @@ pub struct VectorLogs {
 impl Default for VectorLogs {
     fn default() -> Self {
         Self {
+            dual_ship: Default::default(),
+            dual_ship_reliable: Default::default(),
             enabled: Default::default(),
             url: Default::default(),
         }
