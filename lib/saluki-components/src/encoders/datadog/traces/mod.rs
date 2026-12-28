@@ -1,10 +1,22 @@
-use std::{borrow::Cow, collections::BTreeSet, fmt::Write, future::Future, sync::Arc, time::Duration};
+use std::{
+    borrow::Cow,
+    collections::{BTreeSet, VecDeque},
+    fmt::Write,
+    future::Future,
+    slice,
+    sync::Arc,
+    time::Duration,
+};
 
 use async_trait::async_trait;
 use datadog_agent_apm::sampling::{RemoteSampling, SamplerSettings, TraceSamplingSubscription};
-use datadog_protos::traces::builders::{idx::SpanKind, AgentPayloadBuilder};
+use datadog_protos::traces::builders::{
+    idx::{SpanKind, TracerPayloadBuilder},
+    AgentPayloadBuilder,
+};
 use http::{uri::PathAndQuery, HeaderMap, HeaderName, HeaderValue, Method, Uri};
 use piecemeal::{ScratchBuffer, ScratchWriter};
+use prost::encoding::{encode_key, encode_varint, WireType};
 use saluki_common::collections::{FastHashMap, FastIndexSet};
 use saluki_common::strings::StringBuilder;
 use saluki_core::data_model::event::trace::AttributeValueExt;
@@ -64,6 +76,17 @@ const CONTAINER_TAGS_META_KEY: &str = "_dd.tags.container";
 const FUNCTION_TAGS_META_KEY: &str = "_dd.tags.function";
 
 const MAX_TRACES_PER_PAYLOAD: usize = 10000;
+
+/// The size, in bytes, at which a tracer payload takes no more traces.
+///
+/// The request builder writes a tracer payload to one request, and starts a new request if the payload might not fit.
+/// This size is small next to the size limits, so the requests stay full. It also bounds the memory that the encoder
+/// keeps, and is large enough for many small traces to share a string table.
+const TRACER_PAYLOAD_SIZE_TARGET: usize = 64 * 1024;
+
+/// The field number of `AgentPayload.idxTracerPayloads`.
+const IDX_TRACER_PAYLOADS_FIELD: u32 = 11;
+
 static CONTENT_TYPE_PROTOBUF: HeaderValue = HeaderValue::from_static("application/x-protobuf");
 static REPORTED_LANGUAGES_HEADER: HeaderName = HeaderName::from_static("x-datadog-reported-languages");
 /// The longest language name that the reported-languages header lists. A tracer sets the name, and a longer one is skipped.
@@ -109,6 +132,9 @@ pub enum ApmMode {
 #[derive(Debug)]
 struct StringTable {
     indices: FastIndexSet<MetaString>,
+
+    /// The total length of the strings, in bytes.
+    len_bytes: usize,
 }
 
 impl Default for StringTable {
@@ -121,6 +147,7 @@ impl StringTable {
     fn new() -> Self {
         let mut t = Self {
             indices: FastIndexSet::default(),
+            len_bytes: 0,
         };
         t.intern("");
         t
@@ -128,6 +155,7 @@ impl StringTable {
 
     fn clear(&mut self) {
         self.indices.clear();
+        self.len_bytes = 0;
         self.intern("");
     }
 
@@ -138,6 +166,7 @@ impl StringTable {
             idx as u32
         } else {
             let (idx, _) = self.indices.insert_full(MetaString::from(s));
+            self.len_bytes += s.len();
             idx as u32
         }
     }
@@ -637,41 +666,28 @@ async fn run_request_builder(
                 };
 
                 trace_request_builder.encoder_mut().refresh_remote_sampling();
-                for trace in traces {
-                    // Encode the trace. If we get it back, that means the current request is full, and we need to
-                    // flush it before we can try to encode the trace again.
-                    let trace_counts = TraceCounts::from_trace(&trace);
-                    let trace_to_retry = match trace_request_builder.encode(trace).await {
-                        Ok(None) => {
-                            payload_telemetry.track_trace(trace_counts);
-                            continue;
+                let mut traces = VecDeque::from(traces);
+                while !traces.is_empty() {
+                    match trace_request_builder.encode_group(&mut traces).await {
+                        // The current request is full, so flush it before the next attempt to encode these traces.
+                        Ok([]) => {
+                            let maybe_requests = trace_request_builder.flush().await;
+                            if maybe_requests.is_empty() {
+                                // The builder holds no trace, so the first trace is too large for an empty request. It
+                                // fits under the size limit by itself, but not with the framing of the request, such as
+                                // the payload prefix. A retry would fail the same way.
+                                error!("Trace did not fit in an empty request; dropping it.");
+                                telemetry.events_dropped_encoder().increment(1);
+                                traces.pop_front();
+                                continue;
+                            }
+
+                            send_requests(maybe_requests, &telemetry, &payload_telemetry, &payloads_tx).await?;
                         }
-                        Ok(Some(trace)) => trace,
-                        Err(e) => {
-                            error!(error = %e, "Failed to encode trace.");
-                            telemetry.events_dropped_encoder().increment(1);
-                            continue;
-                        }
-                    };
-
-                    let maybe_requests = trace_request_builder.flush().await;
-                    if maybe_requests.is_empty() {
-                        // The builder holds no trace, so the trace is too large for an empty request. It fits under the
-                        // size limit by itself, but not with the framing of the request, such as the payload prefix.
-                        // A retry would fail the same way.
-                        error!("Trace did not fit in an empty request; dropping it.");
-                        telemetry.events_dropped_encoder().increment(1);
-                        continue;
-                    }
-
-                    send_requests(maybe_requests, &telemetry, &payload_telemetry, &payloads_tx).await?;
-
-                    // Now try to encode the trace again.
-                    match trace_request_builder.encode(trace_to_retry).await {
-                        Ok(None) => payload_telemetry.track_trace(trace_counts),
-                        Ok(Some(_)) => {
-                            error!("Trace did not fit in a request after flushing; dropping it.");
-                            telemetry.events_dropped_encoder().increment(1);
+                        Ok(encoded) => {
+                            for trace in encoded {
+                                payload_telemetry.track_trace(TraceCounts::from_trace(trace));
+                            }
                         }
                         Err(e) => {
                             error!(error = %e, "Failed to encode trace.");
@@ -760,6 +776,8 @@ async fn send_requests(
 #[derive(Debug)]
 struct TraceEndpointEncoder {
     scratch: ScratchWriter<Vec<u8>>,
+    /// The tracer payload that is being encoded, without its field key and length.
+    tracer_payload: Vec<u8>,
     default_hostname: MetaString,
     agent_hostname: String,
     version: String,
@@ -797,6 +815,7 @@ impl TraceEndpointEncoder {
         };
         let mut encoder = Self {
             scratch: ScratchWriter::new(Vec::with_capacity(8192)),
+            tracer_payload: Vec::with_capacity(8192),
             agent_hostname: default_hostname.as_ref().to_string(),
             default_hostname,
             version,
@@ -848,22 +867,63 @@ impl TraceEndpointEncoder {
         self
     }
 
-    fn encode_tracer_payload(&mut self, trace: &Trace, output_buffer: &mut Vec<u8>) -> std::io::Result<()> {
-        let is_otlp = matches!(trace.ingest_info(), TraceIngestInfo::Otlp { .. });
+    /// Encodes a tracer payload with the first of `traces`, and with the traces after it that can share the payload.
+    ///
+    /// Returns the number of traces in the tracer payload. The payload holds each string once for all of its traces. It
+    /// takes no more traces when it reaches [`TRACER_PAYLOAD_SIZE_TARGET`].
+    fn encode_tracer_payload(&mut self, traces: &[Trace], output_buffer: &mut Vec<u8>) -> std::io::Result<usize> {
+        let first = &traces[0];
+        let app_version = payload_app_version(first);
 
-        // OTLP traces report the receiver sampling rate and mark the tracer version as OTLP. Native traces keep
-        // their tracer version as sent.
-        let (tracer_version, otlp_sampling_rate) = match trace.ingest_info() {
-            TraceIngestInfo::Datadog => (Cow::Borrowed(trace.payload.tracer_version.as_ref()), None),
-            TraceIngestInfo::Otlp { receiver_sampling_rate } => {
-                self.string_builder.clear();
-                write!(&mut self.string_builder, "{:.2}", receiver_sampling_rate)
-                    .expect("should never fail to format sampling rate");
-                (
-                    Cow::Owned(format!("otlp-{}", trace.payload.tracer_version)),
-                    Some(self.string_builder.as_str()),
-                )
+        // The parts of a protobuf message can be written back to back, with the fields in any order. The encoder interns
+        // strings as it writes the parts, so it writes the string table last, when the table is complete. Decoders that
+        // do a full parse before they resolve refs handle strings after refs correctly.
+        self.string_table.clear();
+        self.tracer_payload.clear();
+        self.encode_tracer_payload_metadata(first, &app_version)?;
+        self.encode_chunk(first)?;
+        let mut encoded = 1;
+        for trace in &traces[1..] {
+            if self.tracer_payload.len() + self.string_table.len_bytes >= TRACER_PAYLOAD_SIZE_TARGET
+                || !shares_tracer_payload(first, trace)
+                || payload_app_version(trace) != app_version
+            {
+                break;
             }
+            self.encode_chunk(trace)?;
+            encoded += 1;
+        }
+        let mut tp = TracerPayloadBuilder::new(&mut self.scratch);
+        tp.strings(|sb| sb.add_many_mapped(&self.string_table.indices, |s| &**s))?;
+        tp.finish(&mut self.tracer_payload)?;
+
+        let mut ap_builder = AgentPayloadBuilder::new(&mut self.scratch);
+        ap_builder
+            .host_name(&self.agent_hostname)?
+            .env(&self.env)?
+            .agent_version(&self.version)?
+            .target_tps(self.effective_settings.target_traces_per_second)?
+            .error_tps(self.effective_settings.errors_per_second)?
+            .rare_sampler_enabled(self.effective_settings.rare_sampler_enabled)?;
+        ap_builder.finish(output_buffer)?;
+        encode_key(IDX_TRACER_PAYLOADS_FIELD, WireType::LengthDelimited, output_buffer);
+        encode_varint(self.tracer_payload.len() as u64, output_buffer);
+        output_buffer.extend_from_slice(&self.tracer_payload);
+
+        Ok(encoded)
+    }
+
+    /// Writes the values that every trace of a tracer payload shares, as `trace` has them.
+    ///
+    /// [`shares_tracer_payload`] must compare every value of the trace that this method reads.
+    fn encode_tracer_payload_metadata(&mut self, trace: &Trace, app_version: &str) -> std::io::Result<()> {
+        let is_otlp = is_otlp(trace);
+
+        // OTLP traces mark the tracer version as OTLP. Native traces keep their tracer version as sent.
+        let tracer_version = if is_otlp {
+            Cow::Owned(format!("otlp-{}", trace.payload.tracer_version))
+        } else {
+            Cow::Borrowed(trace.payload.tracer_version.as_ref())
         };
 
         // The payload environment is normalized like any other tag value before it's interned.
@@ -913,26 +973,90 @@ impl TraceEndpointEncoder {
                 non_empty(&trace.payload.hostname),
             )
         };
-        // The container's `version` tag fills in an application version that the payload leaves empty. The tags are the
-        // trace's container tags. The resolver has already filled in the version that the workload provider knows. The
-        // tags are gathered only when the version is missing.
-        let version_tags = if trace.payload.app_version.is_empty()
-            && !trace.payload.container_id.is_empty()
-            && !trace.payload.receiver().uses_legacy_otlp_container_tags
-        {
-            let mut tags = TagSet::default();
-            extract_trace_container_tags(trace.payload.resolved_container_tags(), &trace.attributes, &mut tags);
-            Some(tags)
-        } else {
-            None
-        };
-        let app_version: &str = if !trace.payload.app_version.is_empty() {
-            &trace.payload.app_version
-        } else {
-            version_tags
-                .as_ref()
-                .map(|tags| ContainerVersionData::from_tags(tags).app_version)
-                .unwrap_or_default()
+
+        let mut tp = TracerPayloadBuilder::new(&mut self.scratch);
+
+        // Tracer payload metadata refs (skip default/empty values).
+        if !trace.payload.container_id.is_empty() {
+            tp.container_id_ref(self.string_table.intern(&trace.payload.container_id))?;
+        }
+        if !trace.payload.language_name.is_empty() {
+            tp.language_name_ref(self.string_table.intern(&trace.payload.language_name))?;
+        }
+        if !trace.payload.language_version.is_empty() {
+            tp.language_version_ref(self.string_table.intern(&trace.payload.language_version))?;
+        }
+        if !tracer_version.is_empty() {
+            tp.tracer_version_ref(self.string_table.intern(&tracer_version))?;
+        }
+        if !trace.payload.runtime_id.is_empty() {
+            tp.runtime_id_ref(self.string_table.intern(&trace.payload.runtime_id))?;
+        }
+        if let Some(e) = env_str {
+            tp.env_ref(self.string_table.intern(e))?;
+        }
+        if let Some(h) = hostname_str {
+            tp.hostname_ref(self.string_table.intern(h))?;
+        }
+        if !app_version.is_empty() {
+            tp.app_version_ref(self.string_table.intern(app_version))?;
+        }
+
+        // The tracer's own payload attributes come first. The receiver-resolved metadata is written last, as the
+        // trace-agent sets it: a resolved value replaces a same-named attribute rather than duplicating it, and an
+        // unresolved one leaves the tracer's attribute in place.
+        let receiver = trace.payload.receiver();
+        let function_tags = self.function_tags.as_deref();
+        if let Some(function_tags) = function_tags {
+            log_replaced_function_tags(&receiver.payload_attributes, function_tags);
+        }
+        let resolved = [
+            (CONTAINER_TAGS_META_KEY, container_tags),
+            (TAG_PROCESS_TAGS, non_empty(&receiver.process_tags)),
+            (TAG_SDK_OTLP_EXPORT, non_empty(&receiver.sdk_otlp_export)),
+            (FUNCTION_TAGS_META_KEY, function_tags),
+        ];
+        tp.attributes(|attrs| {
+            for (k, v) in &receiver.payload_attributes {
+                if resolved
+                    .iter()
+                    .any(|(key, value)| value.is_some() && *key == k.as_ref())
+                {
+                    continue;
+                }
+                let k_ref = self.string_table.intern(k);
+                attrs.write_entry(k_ref, |av: &mut _| {
+                    encode_etp_attribute_value(av, v, &mut self.string_table)
+                })?;
+            }
+            for (key, value) in resolved {
+                if let Some(value) = value {
+                    let k_ref = self.string_table.intern(key);
+                    let v_ref = self.string_table.intern(value);
+                    attrs.write_entry(k_ref, |av: &mut _| {
+                        av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
+                    })?;
+                }
+            }
+            Ok(())
+        })?;
+
+        tp.finish(&mut self.tracer_payload)
+    }
+
+    /// Writes a chunk with all the spans of `trace`.
+    fn encode_chunk(&mut self, trace: &Trace) -> std::io::Result<()> {
+        let is_otlp = is_otlp(trace);
+
+        // OTLP traces report the receiver sampling rate.
+        let otlp_sampling_rate = match trace.ingest_info() {
+            TraceIngestInfo::Datadog => None,
+            TraceIngestInfo::Otlp { receiver_sampling_rate } => {
+                self.string_builder.clear();
+                write!(&mut self.string_builder, "{:.2}", receiver_sampling_rate)
+                    .expect("should never fail to format sampling rate");
+                Some(self.string_builder.as_str())
+            }
         };
         let decision_maker = trace.decision_maker.as_deref();
         let priority = trace.priority.unwrap_or(DEFAULT_CHUNK_PRIORITY);
@@ -943,263 +1067,172 @@ impl TraceEndpointEncoder {
         trace_id_bytes[..8].copy_from_slice(&trace.trace_id_high.to_be_bytes());
         trace_id_bytes[8..].copy_from_slice(&trace.trace_id_low.to_be_bytes());
 
-        // Reset the string table; strings are interned on the fly during encoding below.
-        self.string_table.clear();
+        let mut tp = TracerPayloadBuilder::new(&mut self.scratch);
+        tp.add_chunks(|chunk| {
+            chunk.priority(priority)?;
 
-        let mut ap_builder = AgentPayloadBuilder::new(&mut self.scratch);
-
-        ap_builder
-            .host_name(&self.agent_hostname)?
-            .env(&self.env)?
-            .agent_version(&self.version)?
-            .target_tps(self.effective_settings.target_traces_per_second)?
-            .error_tps(self.effective_settings.errors_per_second)?
-            .rare_sampler_enabled(self.effective_settings.rare_sampler_enabled)?;
-
-        ap_builder.add_idx_tracer_payloads(|tp| {
-            // Tracer payload metadata refs (skip default/empty values).
-            // Strings are interned on the fly; the string table is written at the end of this
-            // closure so it is complete by the time tp.strings() is called.
-            if !trace.payload.container_id.is_empty() {
-                tp.container_id_ref(self.string_table.intern(&trace.payload.container_id))?;
-            }
-            if !trace.payload.language_name.is_empty() {
-                tp.language_name_ref(self.string_table.intern(&trace.payload.language_name))?;
-            }
-            if !trace.payload.language_version.is_empty() {
-                tp.language_version_ref(self.string_table.intern(&trace.payload.language_version))?;
-            }
-            if !tracer_version.is_empty() {
-                tp.tracer_version_ref(self.string_table.intern(&tracer_version))?;
-            }
-            if !trace.payload.runtime_id.is_empty() {
-                tp.runtime_id_ref(self.string_table.intern(&trace.payload.runtime_id))?;
-            }
-            if let Some(e) = env_str {
-                tp.env_ref(self.string_table.intern(e))?;
-            }
-            if let Some(h) = hostname_str {
-                tp.hostname_ref(self.string_table.intern(h))?;
-            }
-            if !app_version.is_empty() {
-                tp.app_version_ref(self.string_table.intern(app_version))?;
+            if !trace.origin.is_empty() {
+                chunk.origin_ref(self.string_table.intern(&trace.origin))?;
             }
 
-            // The tracer's own payload attributes come first. The receiver-resolved metadata is written last, as
-            // the trace-agent sets it: a resolved value replaces a same-named attribute
-            // rather than duplicating it, and an unresolved one leaves the tracer's attribute in place.
-            let receiver = trace.payload.receiver();
-            let function_tags = self.function_tags.as_deref();
-            if let Some(function_tags) = function_tags {
-                log_replaced_function_tags(&receiver.payload_attributes, function_tags);
+            // Write 128-bit trace ID.
+            chunk.trace_id(trace_id_bytes)?;
+
+            // Sampling mechanism (only write when non-zero).
+            if trace.sampling_mechanism != 0 {
+                chunk.sampling_mechanism(trace.sampling_mechanism)?;
             }
-            let resolved = [
-                (CONTAINER_TAGS_META_KEY, container_tags),
-                (TAG_PROCESS_TAGS, non_empty(&receiver.process_tags)),
-                (TAG_SDK_OTLP_EXPORT, non_empty(&receiver.sdk_otlp_export)),
-                (FUNCTION_TAGS_META_KEY, function_tags),
-            ];
-            tp.attributes(|attrs| {
-                for (k, v) in &receiver.payload_attributes {
-                    if resolved
-                        .iter()
-                        .any(|(key, value)| value.is_some() && *key == k.as_ref())
-                    {
-                        continue;
-                    }
-                    let k_ref = self.string_table.intern(k);
-                    attrs.write_entry(k_ref, |av: &mut _| {
-                        encode_etp_attribute_value(av, v, &mut self.string_table)
-                    })?;
-                }
-                for (key, value) in resolved {
-                    if let Some(value) = value {
-                        let k_ref = self.string_table.intern(key);
-                        let v_ref = self.string_table.intern(value);
-                        attrs.write_entry(k_ref, |av: &mut _| {
-                            av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
-                        })?;
-                    }
-                }
-                Ok(())
-            })?;
 
-            // Single TraceChunk containing all spans.
-            tp.add_chunks(|chunk| {
-                chunk.priority(priority)?;
+            // Spans.
+            for span in trace.spans() {
+                let service_ref = self.string_table.intern(span.service());
+                let name_ref = self.string_table.intern(span.name());
+                let resource_ref = self.string_table.intern(span.resource());
+                let type_ref = self.string_table.intern(span.span_type());
+                let env_ref = (!span.env.is_empty()).then(|| self.string_table.intern(&span.env));
+                let version_ref = (!span.version.is_empty()).then(|| self.string_table.intern(&span.version));
+                let component_ref = (!span.component.is_empty()).then(|| self.string_table.intern(&span.component));
 
-                if !trace.origin.is_empty() {
-                    chunk.origin_ref(self.string_table.intern(&trace.origin))?;
-                }
+                chunk.add_spans(|s| {
+                    s.service_ref(service_ref)?
+                        .name_ref(name_ref)?
+                        .resource_ref(resource_ref)?
+                        .span_id(span.span_id())?
+                        .parent_id(span.parent_id())?
+                        .start(span.start())?
+                        .duration(span.duration())?
+                        .error(span.error() != 0)?;
 
-                // Write 128-bit trace ID.
-                chunk.trace_id(trace_id_bytes)?;
-
-                // Sampling mechanism (only write when non-zero).
-                if trace.sampling_mechanism != 0 {
-                    chunk.sampling_mechanism(trace.sampling_mechanism)?;
-                }
-
-                // Spans.
-                for span in trace.spans() {
-                    let service_ref = self.string_table.intern(span.service());
-                    let name_ref = self.string_table.intern(span.name());
-                    let resource_ref = self.string_table.intern(span.resource());
-                    let type_ref = self.string_table.intern(span.span_type());
-                    let env_ref = (!span.env.is_empty()).then(|| self.string_table.intern(&span.env));
-                    let version_ref = (!span.version.is_empty()).then(|| self.string_table.intern(&span.version));
-                    let component_ref = (!span.component.is_empty()).then(|| self.string_table.intern(&span.component));
-
-                    chunk.add_spans(|s| {
-                        s.service_ref(service_ref)?
-                            .name_ref(name_ref)?
-                            .resource_ref(resource_ref)?
-                            .span_id(span.span_id())?
-                            .parent_id(span.parent_id())?
-                            .start(span.start())?
-                            .duration(span.duration())?
-                            .error(span.error() != 0)?;
-
-                        // Unified attribute map (replaces separate meta/metrics/meta_struct).
-                        s.attributes(|attrs| {
-                            for (k, v) in &span.attributes {
-                                let k_ref = self.string_table.intern(k);
-                                attrs.write_entry(k_ref, |av: &mut _| {
-                                    encode_etp_attribute_value(av, v, &mut self.string_table)
-                                })?;
-                            }
-                            Ok(())
-                        })?;
-
-                        s.type_ref(type_ref)?;
-
-                        if let Some(er) = env_ref {
-                            s.env_ref(er)?;
-                        }
-                        if let Some(vr) = version_ref {
-                            s.version_ref(vr)?;
-                        }
-                        if let Some(cr) = component_ref {
-                            s.component_ref(cr)?;
-                        }
-                        if span.kind != 0 {
-                            s.kind(SpanKind::try_from(span.kind as i32).unwrap_or(SpanKind::SPAN_KIND_UNSPECIFIED))?;
-                        }
-
-                        // Span links.
-                        for link in span.span_links() {
-                            let mut link_trace_id_bytes = [0u8; 16];
-                            link_trace_id_bytes[..8].copy_from_slice(&link.trace_id_high().to_be_bytes());
-                            link_trace_id_bytes[8..].copy_from_slice(&link.trace_id().to_be_bytes());
-                            let tracestate_ref = self.string_table.intern(link.tracestate());
-
-                            s.add_links(|sl| {
-                                sl.trace_id(link_trace_id_bytes)?.span_id(link.span_id())?;
-                                sl.attributes(|lattrs| {
-                                    for (k, v) in link.attributes() {
-                                        let k_ref = self.string_table.intern(k);
-                                        lattrs.write_entry(k_ref, |av: &mut _| {
-                                            encode_etp_attribute_value(av, v, &mut self.string_table)
-                                        })?;
-                                    }
-                                    Ok(())
-                                })?;
-                                sl.tracestate_ref(tracestate_ref)?.flags(link.flags())?;
-                                Ok(())
-                            })?;
-                        }
-
-                        // Span events.
-                        for event in span.span_events() {
-                            let name_ref = self.string_table.intern(event.name());
-                            s.add_events(|se| {
-                                se.time(event.time_unix_nano())?.name_ref(name_ref)?;
-                                se.attributes(|eattrs| {
-                                    for (k, v) in event.attributes() {
-                                        let k_ref = self.string_table.intern(k);
-                                        eattrs.write_entry(k_ref, |av: &mut _| {
-                                            encode_etp_attribute_value(av, v, &mut self.string_table)
-                                        })?;
-                                    }
-                                    Ok(())
-                                })?;
-                                Ok(())
-                            })?;
-                        }
-
-                        Ok(())
-                    })?;
-                }
-
-                // Chunk attributes: the tracer's own, then decision maker, ETS tag, OTLP sampling rate. An OTLP
-                // trace's attributes describe its resource, not its chunk, so they aren't written here. The
-                // encoder's own keys replace a same-named tracer attribute, as in the trace-agent.
-                let ets_error = self.error_tracking_standalone
-                    && trace.spans().iter().any(|span| {
-                        span.error() != 0
-                            || span
-                                .attributes
-                                .get("_dd.span_events.has_exception")
-                                .and_then(AttributeValue::as_string)
-                                .is_some_and(|v| v == "true")
-                    });
-                chunk.attributes(|cattrs| {
-                    if !is_otlp {
-                        for (k, v) in trace.attributes.iter() {
-                            let overwritten = (decision_maker.is_some() && k == TAG_DECISION_MAKER)
-                                || (ets_error && k == TAG_ETS_STANDALONE_ERROR_KEY);
-                            if overwritten {
-                                continue;
-                            }
+                    // Unified attribute map (replaces separate meta/metrics/meta_struct).
+                    s.attributes(|attrs| {
+                        for (k, v) in &span.attributes {
                             let k_ref = self.string_table.intern(k);
-                            cattrs.write_entry(k_ref, |av: &mut _| {
+                            attrs.write_entry(k_ref, |av: &mut _| {
                                 encode_etp_attribute_value(av, v, &mut self.string_table)
                             })?;
                         }
+                        Ok(())
+                    })?;
+
+                    s.type_ref(type_ref)?;
+
+                    if let Some(er) = env_ref {
+                        s.env_ref(er)?;
                     }
-                    if let Some(dm) = decision_maker {
-                        let k_ref = self.string_table.intern(TAG_DECISION_MAKER);
-                        let v_ref = self.string_table.intern(dm);
-                        cattrs.write_entry(k_ref, |av: &mut _| {
-                            av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
+                    if let Some(vr) = version_ref {
+                        s.version_ref(vr)?;
+                    }
+                    if let Some(cr) = component_ref {
+                        s.component_ref(cr)?;
+                    }
+                    if span.kind != 0 {
+                        s.kind(SpanKind::try_from(span.kind as i32).unwrap_or(SpanKind::SPAN_KIND_UNSPECIFIED))?;
+                    }
+
+                    // Span links.
+                    for link in span.span_links() {
+                        let mut link_trace_id_bytes = [0u8; 16];
+                        link_trace_id_bytes[..8].copy_from_slice(&link.trace_id_high().to_be_bytes());
+                        link_trace_id_bytes[8..].copy_from_slice(&link.trace_id().to_be_bytes());
+                        let tracestate_ref = self.string_table.intern(link.tracestate());
+
+                        s.add_links(|sl| {
+                            sl.trace_id(link_trace_id_bytes)?.span_id(link.span_id())?;
+                            sl.attributes(|lattrs| {
+                                for (k, v) in link.attributes() {
+                                    let k_ref = self.string_table.intern(k);
+                                    lattrs.write_entry(k_ref, |av: &mut _| {
+                                        encode_etp_attribute_value(av, v, &mut self.string_table)
+                                    })?;
+                                }
+                                Ok(())
+                            })?;
+                            sl.tracestate_ref(tracestate_ref)?.flags(link.flags())?;
+                            Ok(())
                         })?;
                     }
-                    if ets_error {
-                        let k_ref = self.string_table.intern(TAG_ETS_STANDALONE_ERROR_KEY);
-                        let v_ref = self.string_table.intern(TAG_ETS_STANDALONE_ERROR_VALUE);
-                        cattrs.write_entry(k_ref, |av: &mut _| {
-                            av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
-                        })?;
-                    }
-                    if let Some(rate) = otlp_sampling_rate {
-                        let k_ref = self.string_table.intern(TAG_OTLP_SAMPLING_RATE);
-                        let v_ref = self.string_table.intern(rate);
-                        cattrs.write_entry(k_ref, |av: &mut _| {
-                            av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
+
+                    // Span events.
+                    for event in span.span_events() {
+                        let name_ref = self.string_table.intern(event.name());
+                        s.add_events(|se| {
+                            se.time(event.time_unix_nano())?.name_ref(name_ref)?;
+                            se.attributes(|eattrs| {
+                                for (k, v) in event.attributes() {
+                                    let k_ref = self.string_table.intern(k);
+                                    eattrs.write_entry(k_ref, |av: &mut _| {
+                                        encode_etp_attribute_value(av, v, &mut self.string_table)
+                                    })?;
+                                }
+                                Ok(())
+                            })?;
+                            Ok(())
                         })?;
                     }
 
                     Ok(())
                 })?;
+            }
 
-                if dropped_trace {
-                    chunk.dropped_trace(true)?;
+            // Chunk attributes: the tracer's own, then decision maker, ETS tag, OTLP sampling rate. An OTLP
+            // trace's attributes describe its resource, not its chunk, so they aren't written here. The
+            // encoder's own keys replace a same-named tracer attribute, as in the trace-agent.
+            let ets_error = self.error_tracking_standalone
+                && trace.spans().iter().any(|span| {
+                    span.error() != 0
+                        || span
+                            .attributes
+                            .get("_dd.span_events.has_exception")
+                            .and_then(AttributeValue::as_string)
+                            .is_some_and(|v| v == "true")
+                });
+            chunk.attributes(|cattrs| {
+                if !is_otlp {
+                    for (k, v) in trace.attributes.iter() {
+                        let overwritten = (decision_maker.is_some() && k == TAG_DECISION_MAKER)
+                            || (ets_error && k == TAG_ETS_STANDALONE_ERROR_KEY);
+                        if overwritten {
+                            continue;
+                        }
+                        let k_ref = self.string_table.intern(k);
+                        cattrs.write_entry(k_ref, |av: &mut _| {
+                            encode_etp_attribute_value(av, v, &mut self.string_table)
+                        })?;
+                    }
+                }
+                if let Some(dm) = decision_maker {
+                    let k_ref = self.string_table.intern(TAG_DECISION_MAKER);
+                    let v_ref = self.string_table.intern(dm);
+                    cattrs.write_entry(k_ref, |av: &mut _| {
+                        av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
+                    })?;
+                }
+                if ets_error {
+                    let k_ref = self.string_table.intern(TAG_ETS_STANDALONE_ERROR_KEY);
+                    let v_ref = self.string_table.intern(TAG_ETS_STANDALONE_ERROR_VALUE);
+                    cattrs.write_entry(k_ref, |av: &mut _| {
+                        av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
+                    })?;
+                }
+                if let Some(rate) = otlp_sampling_rate {
+                    let k_ref = self.string_table.intern(TAG_OTLP_SAMPLING_RATE);
+                    let v_ref = self.string_table.intern(rate);
+                    cattrs.write_entry(k_ref, |av: &mut _| {
+                        av.value(|vo| vo.string_value_ref(v_ref)).map(|_| ())
+                    })?;
                 }
 
                 Ok(())
             })?;
 
-            // Write the string table after all refs so the table is complete.
-            // Protobuf allows fields in any order; decoders that do a full parse before
-            // resolving refs handle strings-after-refs correctly.
-            tp.strings(|sb| sb.add_many_mapped(&self.string_table.indices, |s| &**s))?;
+            if dropped_trace {
+                chunk.dropped_trace(true)?;
+            }
 
             Ok(())
         })?;
 
-        ap_builder.finish(output_buffer)?;
-
-        Ok(())
+        tp.finish(&mut self.tracer_payload)
     }
 }
 
@@ -1232,7 +1265,12 @@ impl EndpointEncoder for TraceEndpointEncoder {
     }
 
     fn encode(&mut self, trace: &Self::Input, buffer: &mut Vec<u8>) -> Result<(), Self::EncodeError> {
-        self.encode_tracer_payload(trace, buffer)
+        self.encode_tracer_payload(slice::from_ref(trace), buffer).map(|_| ())
+    }
+
+    /// Encodes the leading traces that can share a tracer payload.
+    fn encode_group(&mut self, traces: &[Self::Input], buffer: &mut Vec<u8>) -> Result<usize, Self::EncodeError> {
+        self.encode_tracer_payload(traces, buffer)
     }
 
     fn endpoint_uri(&self) -> Uri {
@@ -1303,6 +1341,43 @@ fn encode_etp_attribute_value<S: ScratchBuffer>(
             }),
         })
         .map(|_| ())
+}
+
+fn is_otlp(trace: &Trace) -> bool {
+    matches!(trace.ingest_info(), TraceIngestInfo::Otlp { .. })
+}
+
+/// Returns `true` if one tracer payload can hold the chunks of both traces, apart from their application version.
+///
+/// The caller compares [`payload_app_version`], so that it can compute the version of the first trace once.
+fn shares_tracer_payload(first: &Trace, other: &Trace) -> bool {
+    if first.payload != other.payload || is_otlp(first) != is_otlp(other) {
+        return false;
+    }
+
+    // The container tags of an OTLP trace can come from its resource attributes, and its hostname from its root span.
+    // The traces of a resource share its attributes, so a pointer comparison finds them.
+    !is_otlp(first)
+        || (Arc::ptr_eq(&first.attributes, &other.attributes)
+            && get_tracer_hostname(first) == get_tracer_hostname(other))
+}
+
+/// Returns the application version that the tracer payload of a trace reports, or an empty string if there is none.
+///
+/// The container's `version` tag fills in a version that the payload leaves empty. The tags are the trace's container
+/// tags. The resolver has already filled in the version that the workload provider knows.
+fn payload_app_version(trace: &Trace) -> Cow<'_, str> {
+    let payload = &trace.payload;
+    if !payload.app_version.is_empty()
+        || payload.container_id.is_empty()
+        || payload.receiver().uses_legacy_otlp_container_tags
+    {
+        return Cow::Borrowed(&payload.app_version);
+    }
+
+    let mut tags = TagSet::default();
+    extract_trace_container_tags(payload.resolved_container_tags(), &trace.attributes, &mut tags);
+    Cow::Owned(ContainerVersionData::from_tags(&tags).app_version.to_string())
 }
 
 fn non_empty(s: &str) -> Option<&str> {
@@ -1381,6 +1456,10 @@ mod buffered_container_tags;
 #[cfg(test)]
 #[path = "tests/oversized_requests.rs"]
 mod oversized_requests;
+
+#[cfg(test)]
+#[path = "tests/shared_tracer_payloads.rs"]
+mod shared_tracer_payloads;
 
 #[cfg(test)]
 mod sampling_round_trip;
@@ -3199,17 +3278,13 @@ mod tests {
             make_sampled_trace(vec![make_span(5, false)], false),
         ];
 
-        // Without compression or framing, the payload before compression is every trace encoded back to back.
-        let expected_uncompressed_len = traces
-            .iter()
-            .map(|trace| {
-                let mut buf = Vec::new();
-                make_encoder(false)
-                    .encode(trace, &mut buf)
-                    .expect("encode should succeed");
-                buf.len() as u64
-            })
-            .sum::<u64>();
+        // Without compression or framing, the payload before compression is the tracer payload that the traces share.
+        let mut buf = Vec::new();
+        let encoded = make_encoder(false)
+            .encode_group(&traces, &mut buf)
+            .expect("encode should succeed");
+        assert_eq!(encoded, traces.len());
+        let expected_uncompressed_len = buf.len() as u64;
 
         let request_builder = RequestBuilder::new(make_encoder(false), CompressionScheme::noop(), RB_BUFFER_CHUNK_SIZE)
             .await

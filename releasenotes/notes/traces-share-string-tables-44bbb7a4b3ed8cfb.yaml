@@ -1,0 +1,6 @@
+---
+enhancements:
+  - |
+    Write each repeated string once for the traces that a tracer sends together, as the trace-agent does, instead of
+    once for each trace. This makes trace payloads smaller before compression, and lowers the CPU usage of the traces
+    encoder.

@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use std::io;
+use std::{collections::VecDeque, io, slice};
 
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request, Uri};
 use saluki_common::buf::{ChunkedBytesBuffer, FrozenChunkedBytesBuffer};
@@ -86,6 +86,23 @@ pub trait EndpointEncoder: std::fmt::Debug {
     ///
     /// If the input can't otherwise be encoded for any reason, an error will be returned.
     fn encode(&mut self, input: &Self::Input, buffer: &mut Vec<u8>) -> Result<(), Self::EncodeError>;
+
+    /// Encodes a group of the leading `inputs` as one unit, writes it to the given buffer, and returns the number of
+    /// inputs in the group.
+    ///
+    /// An encoder overrides this method when consecutive inputs can share data in the payload, such as a string table.
+    /// The caller gives at least one input, and a group holds at least one input. The request builder writes a group to
+    /// one payload, so a group that is small next to the size limits keeps the payloads full.
+    ///
+    /// The rules of [`encode`][Self::encode] for the buffer apply here too. Defaults to a group of one input.
+    ///
+    /// # Errors
+    ///
+    /// If an input of the group can't be encoded for any reason, an error is returned.
+    fn encode_group(&mut self, inputs: &[Self::Input], buffer: &mut Vec<u8>) -> Result<usize, Self::EncodeError> {
+        self.encode(&inputs[0], buffer)?;
+        Ok(1)
+    }
 
     /// Returns the URI of the endpoint that this encoder is associated with.
     fn endpoint_uri(&self) -> Uri;
@@ -223,6 +240,8 @@ where
 {
     encoder: E,
     scratch_buf: Vec<u8>,
+    /// The number of inputs in the group that `scratch_buf` holds.
+    scratch_inputs: usize,
     buffer_chunk_size: usize,
     compression_scheme: CompressionScheme,
     compressor: Compressor<ChunkedBytesBuffer>,
@@ -256,6 +275,7 @@ where
         Ok(Self {
             encoder,
             scratch_buf: Vec::with_capacity(SCRATCH_BUF_CAPACITY),
+            scratch_inputs: 0,
             buffer_chunk_size,
             compression_scheme,
             compressor,
@@ -474,7 +494,7 @@ where
         //
         // Otherwise, we wrote the encoded input successfully so we'll hold on to that input for now in case we need to
         // split the payload later.
-        if self.encode_inner(&input).await? {
+        if self.encode_inner(slice::from_ref(&input)).await? {
             self.encoded_data_points += input_data_point_count;
             self.encoded_inputs.push(input);
             Ok(None)
@@ -483,16 +503,70 @@ where
         }
     }
 
-    /// Internal implementation of `encode`.
+    /// Attempts to encode a group of the leading `inputs` and write it to the current request payload.
+    ///
+    /// The encoder chooses how many inputs a group holds, as [`EndpointEncoder::encode_group`] describes. The inputs of
+    /// the group move from the front of `inputs` to the request builder, and are returned. If the group can't be encoded
+    /// due to size constraints, an empty slice is returned, `inputs` doesn't change, and the caller must call `flush`
+    /// before attempting to encode the same inputs again.
+    ///
+    /// If a group doesn't fit in an empty payload, or fails to encode, this method tries smaller groups. The caller can
+    /// thus drop one input when an input doesn't fit in an empty payload, and keep the other inputs.
+    ///
+    /// Unlike `encode`, this method doesn't validate the inputs, and it doesn't apply the data point limit.
+    ///
+    /// # Errors
+    ///
+    /// If the first input can't be encoded by itself, or if there is an error during compression, an error is returned.
+    /// The first input is removed from `inputs`, so that the caller can continue with the next one.
+    pub async fn encode_group(
+        &mut self, inputs: &mut VecDeque<E::Input>,
+    ) -> Result<&[E::Input], RequestBuilderError<E>> {
+        debug_assert_eq!(
+            self.max_data_points_per_payload,
+            usize::MAX,
+            "groups don't support a data point limit"
+        );
+
+        let encoded = self.encoded_inputs.len();
+        let mut max_len = inputs.len().min(self.max_inputs_per_payload.saturating_sub(encoded));
+        while max_len > 0 {
+            let result = self.encode_inner(&inputs.make_contiguous()[..max_len]).await;
+            let group_len = self.scratch_inputs;
+            match result {
+                Ok(true) => {
+                    self.encoded_inputs.extend(inputs.drain(..group_len));
+                    break;
+                }
+                Ok(false) if encoded > 0 || group_len == 1 => break,
+                Ok(false) => max_len = group_len / 2,
+                // These errors come before the group reaches the compressor, so the payload is still consistent.
+                Err(e)
+                    if group_len > 1
+                        && (e.is_recoverable() || matches!(e, RequestBuilderError::FailedToEncode { .. })) =>
+                {
+                    max_len = group_len / 2
+                }
+                Err(e) => {
+                    inputs.pop_front();
+                    return Err(e);
+                }
+            }
+        }
+
+        Ok(&self.encoded_inputs[encoded..])
+    }
+
+    /// Internal implementation of `encode` and `encode_group`.
     ///
     /// This method excludes any specific edge case/error handling (such as if the input is valid, or asserting we
-    /// haven't hit input limits).
-    async fn encode_inner(&mut self, input: &E::Input) -> Result<bool, RequestBuilderError<E>> {
-        self.encode_to_scratch_buffer(input)?;
+    /// haven't hit input limits). `scratch_inputs` gives the number of inputs in the group, whatever the result.
+    async fn encode_inner(&mut self, inputs: &[E::Input]) -> Result<bool, RequestBuilderError<E>> {
+        self.encode_to_scratch_buffer(inputs)?;
 
-        // If the input can't fit into the current request payload based on the uncompressed size limit, or isn't likely
-        // to fit into the current request payload based on the estimated compressed size limit, then return it to the
-        // caller: this indicates that a flush must happen before trying to encode the same input again.
+        // If the group can't fit into the current request payload based on the uncompressed size limit, or isn't likely
+        // to fit into the current request payload based on the estimated compressed size limit, then let the caller know:
+        // this indicates that a flush must happen before trying to encode the same inputs again.
         let encoded_len = self.scratch_buf.len();
         let framing = self.next_input_framing();
         if self.would_exceed_limits(framing, encoded_len) {
@@ -511,17 +585,18 @@ where
         Ok(true)
     }
 
-    /// Encodes an input again into the current request payload, while the payload of an oversized request is split.
+    /// Encodes a group of the leading `inputs` again into the current request payload, while the payload of an oversized
+    /// request is split.
     ///
     /// Unlike `encode_inner`, this method doesn't use the compression estimator: the caller checks the compressed length
     /// once it finishes the payload.
     ///
     /// # Errors
     ///
-    /// Returns `InputExceedsUncompressedLimit` if the input, with its framing, would take the payload over the
-    /// uncompressed size limit. If the payload is empty, the error gives the length of a payload with only this input.
-    async fn replay_input(&mut self, input: &E::Input) -> Result<(), RequestBuilderError<E>> {
-        self.encode_to_scratch_buffer(input)?;
+    /// Returns `InputExceedsUncompressedLimit` if the group, with its framing, would take the payload over the
+    /// uncompressed size limit. If the payload is empty, the error gives the length of a payload with only this group.
+    async fn replay_group(&mut self, inputs: &[E::Input]) -> Result<(), RequestBuilderError<E>> {
+        self.encode_to_scratch_buffer(inputs)?;
 
         let framing = self.next_input_framing();
         let uncompressed_len = self.uncompressed_len_with(framing, self.scratch_buf.len());
@@ -535,18 +610,21 @@ where
         self.write_scratch_buffer(framing).await
     }
 
-    /// Encodes the input into the scratch buffer.
+    /// Encodes a group of the leading `inputs` into the scratch buffer, and sets `scratch_inputs` to its length.
     ///
     /// Nothing is written to the compressor, so that an input that is rejected or fails to encode leaves the current
     /// request payload exactly as it was. That includes any configured prefix/input separator, which would otherwise be
     /// left dangling.
-    fn encode_to_scratch_buffer(&mut self, input: &E::Input) -> Result<(), RequestBuilderError<E>> {
+    fn encode_to_scratch_buffer(&mut self, inputs: &[E::Input]) -> Result<(), RequestBuilderError<E>> {
         self.scratch_buf.clear();
-        self.encoder
-            .encode(input, &mut self.scratch_buf)
+        // If the encoder fails, any of the inputs can be the cause.
+        self.scratch_inputs = inputs.len();
+        self.scratch_inputs = self
+            .encoder
+            .encode_group(inputs, &mut self.scratch_buf)
             .context(FailedToEncode)?;
 
-        // If the input would exceed the uncompressed size limit by itself, let the caller know.
+        // If the group would exceed the uncompressed size limit by itself, let the caller know.
         if self.scratch_buf.len() > self.uncompressed_len_limit {
             return Err(RequestBuilderError::InputExceedsUncompressedLimit {
                 encoded_len: self.scratch_buf.len(),
@@ -660,11 +738,13 @@ where
     ///
     /// On error, the payload is discarded, so that none of it can end up in the next request payload.
     async fn replay_inputs(&mut self, inputs: &[E::Input]) -> Result<(), RequestBuilderError<E>> {
-        for input in inputs {
-            if let Err(e) = self.replay_input(input).await {
+        let mut remaining = inputs;
+        while !remaining.is_empty() {
+            if let Err(e) = self.replay_group(remaining).await {
                 let _ = self.take_payload_compressor();
                 return Err(e);
             }
+            remaining = &remaining[self.scratch_inputs..];
         }
 
         Ok(())
@@ -878,6 +958,8 @@ mod tests {
         separator: Option<&'static [u8]>,
         /// The input that fails to encode. A test can change it after it encodes the input, to fail a replay.
         failing_input: &'static str,
+        /// The largest number of inputs in a group. The encoder writes `+` between the inputs of a group.
+        max_group_len: usize,
     }
 
     impl TestEncoder {
@@ -890,7 +972,13 @@ mod tests {
                 suffix: None,
                 separator: None,
                 failing_input: FAILING_INPUT,
+                max_group_len: 1,
             }
+        }
+
+        fn with_max_group_len(mut self, max_group_len: usize) -> Self {
+            self.max_group_len = max_group_len;
+            self
         }
 
         fn with_delimiters(mut self, prefix: &'static [u8], suffix: &'static [u8], separator: &'static [u8]) -> Self {
@@ -929,6 +1017,17 @@ mod tests {
             // We just write the input string to the buffer as-is.
             buffer.extend_from_slice(input.as_bytes());
             Ok(())
+        }
+
+        fn encode_group(&mut self, inputs: &[String], buffer: &mut Vec<u8>) -> Result<usize, Self::EncodeError> {
+            let group = &inputs[..inputs.len().min(self.max_group_len)];
+            for (i, input) in group.iter().enumerate() {
+                if i > 0 {
+                    buffer.push(b'+');
+                }
+                self.encode(input, buffer)?;
+            }
+            Ok(group.len())
         }
 
         fn get_payload_prefix(&self) -> Option<&'static [u8]> {
@@ -1445,6 +1544,69 @@ mod tests {
         prop_assert_eq!(original_inputs_len, flushed_inputs_len);
     }
 
+    #[test_strategy::proptest(async = "tokio")]
+    #[cfg_attr(miri, ignore)]
+    async fn property_test_encode_group_and_flush(
+        #[strategy(arb_payloads())] inputs: VecDeque<String>, #[strategy(1..=32_usize)] max_group_len: usize,
+        #[strategy(1..=PROP_TEST_AVG_PAYLOADS)] max_inputs_per_payload: usize,
+        #[strategy(PROP_TEST_ARB_PAYLOAD_MIN_LEN..=PROP_TEST_ARB_PAYLOAD_AVG_LEN * 8)] uncompressed_limit: usize,
+        #[strategy(PROP_TEST_ARB_PAYLOAD_MIN_LEN..=PROP_TEST_ARB_PAYLOAD_AVG_LEN * 8)] compressed_limit: usize,
+    ) {
+        // Without compression, an input fits in a request by itself if its length is within both limits. These inputs
+        // are sent in order, whatever the groups, and the others are dropped one by one.
+        let limit = uncompressed_limit.min(compressed_limit);
+        let expected = inputs
+            .iter()
+            .filter(|input| input.len() <= limit)
+            .cloned()
+            .collect::<Vec<_>>();
+        let expected_drops = inputs.len() - expected.len();
+
+        let encoder =
+            TestEncoder::new(compressed_limit, uncompressed_limit, "/submit").with_max_group_len(max_group_len);
+        let mut request_builder = create_no_compression_request_builder(encoder).await;
+        request_builder.with_max_inputs_per_payload(max_inputs_per_payload);
+
+        let mut sent = Vec::new();
+        let mut drops = 0;
+        let mut inputs = inputs;
+        loop {
+            let full = match request_builder.encode_group(&mut inputs).await {
+                Ok(encoded) => encoded.is_empty(),
+                Err(e) => {
+                    prop_assert!(e.is_recoverable(), "unexpected error: {:?}", e);
+                    drops += 1;
+                    false
+                }
+            };
+            if full {
+                let requests = flush_requests(&mut request_builder).await;
+                if requests.is_empty() {
+                    // Only an empty builder with no inputs left has nothing to flush: the payload has no framing, so an
+                    // input that doesn't fit in an empty payload gives an error.
+                    prop_assert!(inputs.is_empty());
+                    break;
+                }
+                for request in requests {
+                    match request {
+                        Ok(request) => {
+                            prop_assert!(request.body.len() <= limit);
+                            prop_assert!(request.inputs <= max_inputs_per_payload);
+                            sent.extend(request.inputs_header.split('|').map(str::to_string));
+                        }
+                        Err(e) => {
+                            prop_assert!(e.is_recoverable(), "unexpected error: {:?}", e);
+                            drops += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        prop_assert_eq!(sent, expected);
+        prop_assert_eq!(drops, expected_drops);
+    }
+
     /// Flushes the request builder, and returns the number of inputs in its requests.
     ///
     /// Every input of the property tests fits in a request by itself, so every input must be in a request, however
@@ -1714,5 +1876,100 @@ mod tests {
         request_builder.set_custom_len_limits(usize::MAX, usize::MAX);
         request_builder.encode("next".to_string()).await.unwrap();
         flush_and_validate_requests(request_builder, vec!["[next]".to_string()]).await;
+    }
+
+    /// Returns `inputs` as the queue that `RequestBuilder::encode_group` takes.
+    fn queue(inputs: &[&str]) -> VecDeque<String> {
+        inputs.iter().map(|input| input.to_string()).collect()
+    }
+
+    /// Flushes the request builder, and returns the body of each request.
+    async fn flush_bodies(request_builder: &mut RequestBuilder<TestEncoder>) -> Vec<String> {
+        flush_requests(request_builder)
+            .await
+            .into_iter()
+            .map(|result| result.expect("every input fits in a request by itself").body)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn encode_group_takes_the_leading_inputs_that_the_encoder_groups() {
+        let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit")
+            .with_delimiters(b"[", b"]", b",")
+            .with_max_group_len(2);
+        let mut request_builder = create_no_compression_request_builder(encoder).await;
+        request_builder.with_max_inputs_per_payload(4);
+
+        let mut inputs = queue(&["a", "b", "c", "d", "e"]);
+        assert_eq!(request_builder.encode_group(&mut inputs).await.unwrap(), ["a", "b"]);
+        // A group shares the payload with inputs that are encoded one at a time.
+        assert_eq!(None, request_builder.encode("x".to_string()).await.unwrap());
+        // The payload has room for one more input, so the group is shorter than the encoder allows.
+        assert_eq!(request_builder.encode_group(&mut inputs).await.unwrap(), ["c"]);
+        assert!(request_builder.encode_group(&mut inputs).await.unwrap().is_empty());
+        assert_eq!(inputs, ["d", "e"]);
+        assert_eq!(flush_bodies(&mut request_builder).await, ["[a+b,x,c]"]);
+
+        assert_eq!(request_builder.encode_group(&mut inputs).await.unwrap(), ["d", "e"]);
+        assert!(inputs.is_empty());
+        assert!(request_builder.encode_group(&mut inputs).await.unwrap().is_empty());
+        assert_eq!(flush_bodies(&mut request_builder).await, ["[d+e]"]);
+    }
+
+    #[tokio::test]
+    async fn encode_group_tries_smaller_groups_only_in_an_empty_payload() {
+        let encoder = TestEncoder::new(usize::MAX, "[aa+bb,x]".len(), "/submit")
+            .with_delimiters(b"[", b"]", b",")
+            .with_max_group_len(4);
+        let mut request_builder = create_no_compression_request_builder(encoder).await;
+
+        // The group of four doesn't fit in an empty payload, and half of it does.
+        let mut inputs = queue(&["aa", "bb", "cc", "dd"]);
+        assert_eq!(request_builder.encode_group(&mut inputs).await.unwrap(), ["aa", "bb"]);
+        // The rest doesn't fit after it, and must wait for a flush as a whole.
+        assert!(request_builder.encode_group(&mut inputs).await.unwrap().is_empty());
+        assert_eq!(inputs, ["cc", "dd"]);
+        assert_eq!(flush_bodies(&mut request_builder).await, ["[aa+bb]"]);
+        assert_eq!(request_builder.encode_group(&mut inputs).await.unwrap(), ["cc", "dd"]);
+        assert_eq!(flush_bodies(&mut request_builder).await, ["[cc+dd]"]);
+    }
+
+    #[tokio::test]
+    async fn encode_group_removes_only_the_input_that_fails() {
+        // The third input fails to encode, or is over the uncompressed size limit by itself.
+        let large_input = "x".repeat(32);
+        for failing_input in [FAILING_INPUT, large_input.as_str()] {
+            let encoder = TestEncoder::new(usize::MAX, 16, "/submit").with_max_group_len(8);
+            let mut request_builder = create_no_compression_request_builder(encoder).await;
+
+            let mut inputs = queue(&["a", "b", failing_input, "c", "d"]);
+            let mut encoded = Vec::new();
+            let mut failures = 0;
+            while !inputs.is_empty() {
+                match request_builder.encode_group(&mut inputs).await {
+                    Ok(group) => encoded.extend_from_slice(group),
+                    Err(_) => failures += 1,
+                }
+            }
+            assert_eq!(encoded, ["a", "b", "c", "d"], "{failing_input}");
+            assert_eq!(failures, 1, "{failing_input}");
+            assert_eq!(flush_bodies(&mut request_builder).await, ["a+bc+d"], "{failing_input}");
+        }
+    }
+
+    #[tokio::test]
+    async fn split_replays_inputs_in_groups() {
+        let encoder = TestEncoder::new(usize::MAX, usize::MAX, "/submit")
+            .with_delimiters(b"[", b"]", b",")
+            .with_max_group_len(3);
+        let mut request_builder = create_no_compression_request_builder(encoder).await;
+        let mut inputs = queue(&["a", "b", "c", "d", "e", "f", "g", "h"]);
+        while !inputs.is_empty() {
+            request_builder.encode_group(&mut inputs).await.unwrap();
+        }
+
+        // The split comes in the middle of the second group, so each half groups its own inputs again.
+        request_builder.set_custom_len_limits(usize::MAX, "[a+b+c,d]".len());
+        assert_eq!(flush_bodies(&mut request_builder).await, ["[a+b+c,d]", "[e+f+g,h]"]);
     }
 }
