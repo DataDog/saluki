@@ -57,7 +57,8 @@ pub fn apply_datadog_env(base: &mut Value, overwrite: bool) -> Result<(), String
 /// Also applies `HTTP_PROXY`/`HTTPS_PROXY` as fallbacks for their `DD_` forms. When `overwrite` is
 /// true, environment values replace existing values; otherwise, only absent paths are filled. A
 /// variable that supplied a key is returned either way.
-/// Invalid boolean strings stay as strings for the typed deserializer's `false` fallback.
+/// Invalid boolean strings stay as strings for the typed deserializer's `false` fallback. This function doesn't warn
+/// about them, so the caller uses [`invalid_boolean_keys`](crate::invalid_boolean_keys) to do so.
 ///
 /// # Errors
 ///

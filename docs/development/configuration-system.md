@@ -183,7 +183,8 @@ file and in the environment. The build rejects the option on a key that isn't an
 An invalid Datadog boolean string, such as `"yes"`, reads as `false`, with a warning.
 This fallback uses `false` even when the setting's schema default is `true`.
 The environment reader keeps an invalid boolean string for the typed deserializer to handle.
-Retained sources keep the string for diagnosis. Saluki-only boolean environment values still require a valid boolean spelling.
+Retained sources keep the string for diagnosis. A Saluki-only boolean setting rejects an invalid string, in the file and
+in the environment.
 Translation logs the warning, which names the setting but omits its value. See
 [Warnings during translation](#warnings-during-translation).
 
