@@ -4849,7 +4849,12 @@ mod tests {
             secrets_in_use: Live::new_fixed(false),
             ..Default::default()
         };
-        let (_, forwarder) = build_test_forwarder_with_request_timeout(&server_url, live, None).await;
+        let (_, forwarder) = build_test_forwarder_configured(&server_url, live, |config| {
+            config.request_timeout = None;
+            // The drain must wait for the client to read the answer.
+            config.stop_wait_for_inflight = true;
+        })
+        .await;
 
         let supervisor = TestSupervisor::start("test_forwarder").await;
         let handle = spawn_test_forwarder(&supervisor, forwarder).await;
