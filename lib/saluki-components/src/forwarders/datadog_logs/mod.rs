@@ -8,7 +8,8 @@
 //! The forwarder keeps no retry storage of its own. An accepted payload reaches the intake, is dropped where its retries
 //! end, or is lost when the forwarder stops.
 //!
-//! Each payload goes to the primary intake, and to every additional destination. The `worker` module describes when a
+//! Each payload goes to the primary intake, and to every additional destination. A payload that can go to the failover
+//! region also goes there while the failover is active. The `worker` module describes when a
 //! destination holds up the pipeline, and when it loses payloads instead.
 //!
 //! After its input closes, the forwarder keeps sending until it delivers or drops every payload that it accepted. It
@@ -38,6 +39,7 @@ use crate::common::datadog::{
     api_key::ApiKeyCell,
     config::{ForwarderConfiguration, ForwarderHttpProtocol},
     io::{intake_http_client_builder, payload_buffer_size, IntakeHttpClientSettings, InvalidApiKeyReporter},
+    logs::MrfLogsPayload,
     middleware::system_clock,
     retry::{SecretsGate, SecretsGateRefresher, SecretsHttpClassifier},
     LOGS_V1_PATH, LOGS_V2_PATH,
@@ -57,6 +59,31 @@ use self::telemetry::LogsForwarderTelemetry;
 
 mod worker;
 use self::worker::{DestinationSender, Worker};
+
+/// The logs destination of the failover region.
+///
+/// It is reliable, and gets the payloads that the logs encoder marked for the failover region. The primary logs intake
+/// gets those payloads too.
+pub struct LogsFailoverDestination {
+    /// URL of the logs intake, without the intake path: the scheme, the authority, and an optional path prefix.
+    pub endpoint: String,
+
+    /// The API key of the logs intake. A change reaches the next attempt.
+    pub api_key: Live<String>,
+
+    /// Whether the failover is active. A change reaches the next payload.
+    pub state: Live<LogsFailoverState>,
+}
+
+/// Whether logs go to the failover region: only while both settings are on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LogsFailoverState {
+    /// Whether multi-region failover is enabled.
+    pub enabled: bool,
+
+    /// Whether logs fail over.
+    pub failover_logs: bool,
+}
 
 /// A destination that gets a copy of every logs payload, next to the primary logs intake.
 pub struct AdditionalLogsDestination {
@@ -102,6 +129,9 @@ pub struct DatadogLogsForwarderConfiguration {
     /// The other destinations, in order.
     pub additional_destinations: Vec<AdditionalLogsDestination>,
 
+    /// The destination of the failover region, if there is one.
+    pub failover_destination: Option<LogsFailoverDestination>,
+
     /// Whether secret resolution might replace a rejected API key, which makes a `403 Forbidden` worth a retry.
     pub secrets_in_use: Live<bool>,
 
@@ -120,7 +150,7 @@ pub struct DatadogLogsForwarderConfiguration {
     /// HTTP protocol of the connections to the intake.
     pub http_protocol: ForwarderHttpProtocol,
 
-    /// Age at which a connection to the primary intake closes. [`Duration::ZERO`] keeps connections open.
+    /// Age at which a connection to the primary intake, or to the failover region, closes. [`Duration::ZERO`] keeps connections open.
     pub connection_reset_interval: Duration,
 
     /// Backoff between attempts.
@@ -173,6 +203,7 @@ impl DatadogLogsForwarderConfiguration {
             api_key: api_key.clone(),
             api_key_cell: api_key_cell.clone(),
             is_reliable,
+            failover: None,
             http: HttpLogsDestination::new(HttpLogsDestinationConfig {
                 client,
                 invalid_api_key: InvalidApiKeyReporter::new(shared.emitter.clone(), uri.to_string()),
@@ -206,7 +237,10 @@ impl MemoryBounds for DatadogLogsForwarderConfiguration {
         // bound counts the queue and the send slots of each destination in full.
         //
         // Each send slot also keeps the start of a response body.
-        let destinations = UsageExpr::constant("logs destinations", 1 + self.additional_destinations.len());
+        let destinations = UsageExpr::constant(
+            "logs destinations",
+            1 + self.additional_destinations.len() + usize::from(self.failover_destination.is_some()),
+        );
         let send_slots = UsageExpr::product(
             "send slots",
             destinations.clone(),
@@ -279,6 +313,17 @@ impl ForwarderBuilder for DatadogLogsForwarderConfiguration {
                 &shared,
             )?);
         }
+        if let Some(failover) = &self.failover_destination {
+            let mut destination = self.build_destination(
+                &failover.endpoint,
+                &failover.api_key,
+                true,
+                self.connection_reset_interval,
+                &shared,
+            )?;
+            destination.failover = Some(failover.state.clone());
+            destinations.push(destination);
+        }
 
         Ok(Box::new(DatadogLogsForwarder {
             destinations,
@@ -302,6 +347,9 @@ struct Destination {
     api_key: Live<String>,
     api_key_cell: ApiKeyCell,
     is_reliable: bool,
+
+    /// Whether the failover is active, for the destination of the failover region.
+    failover: Option<Live<LogsFailoverState>>,
     http: HttpLogsDestination,
 }
 
@@ -333,7 +381,10 @@ impl Forwarder for DatadogLogsForwarder {
             spawn_api_key_refresher(destination.endpoint, destination.api_key, destination.api_key_cell);
 
             let (payloads_tx, payloads_rx) = mpsc::channel(DESTINATION_QUEUE_CAPACITY);
-            let sender = DestinationSender::new(payloads_tx, destination.http.is_retrying());
+            let mut sender = DestinationSender::new(payloads_tx, destination.http.is_retrying());
+            if let Some(state) = destination.failover {
+                sender = sender.with_failover(state);
+            }
             if destination.is_reliable {
                 reliable.push(sender);
             } else {
@@ -382,6 +433,7 @@ async fn forward_payloads(context: &mut ForwarderContext, mut worker: Worker) ->
             .dispatch(LogsPayload {
                 request,
                 event_count: payload_meta.event_count(),
+                is_mrf: payload_meta.get::<MrfLogsPayload>().is_some(),
             })
             .await?;
     }

@@ -6,7 +6,10 @@ mod datadog;
 pub use self::datadog::DatadogForwarderConfiguration;
 
 mod datadog_logs;
-pub use self::datadog_logs::{AdditionalLogsDestination, DatadogLogsForwarderConfiguration, LogsBackoffConfiguration};
+pub use self::datadog_logs::{
+    AdditionalLogsDestination, DatadogLogsForwarderConfiguration, LogsBackoffConfiguration, LogsFailoverDestination,
+    LogsFailoverState,
+};
 pub use crate::common::datadog::config::{
     ForwarderConfiguration, ForwarderHttpProtocol, OpwMetricsConfiguration, OpwMetricsSettings,
 };

@@ -8,6 +8,13 @@
 //!   Otherwise, the destination loses that payload.
 //! - An unreliable destination gets a payload under the same condition, whatever its state.
 //!
+//! The destination of the failover region is reliable, with two more rules:
+//!
+//! - It gets only the payloads that can go to the failover region. While `failover_logs` is on, the worker doesn't wait
+//!   for another destination to accept the other payloads: the primary region can be down for good, and the payloads for
+//!   the failover region wait behind them.
+//! - It accepts a payload without sending it while the failover isn't active.
+//!
 //! So a reliable destination that is retrying doesn't hold up the others, and the pipeline waits while all of them
 //! retry. A reliable destination with a full queue holds up the others until it has room or starts to retry. The
 //! Agent's [`worker`][worker] and [`DestinationSender`][sender] implement these rules.
@@ -18,6 +25,7 @@
 use std::sync::Arc;
 
 use futures::{stream::FuturesUnordered, StreamExt as _};
+use saluki_common::sync::live::Live;
 use saluki_error::{generic_error, GenericError};
 use tokio::{
     select,
@@ -26,9 +34,9 @@ use tokio::{
         watch,
     },
 };
-use tracing::debug;
+use tracing::{debug, info};
 
-use super::{destination::LogsPayload, telemetry::LogsForwarderTelemetry};
+use super::{destination::LogsPayload, telemetry::LogsForwarderTelemetry, LogsFailoverState};
 
 /// Sends each payload to the destinations.
 pub(super) struct Worker {
@@ -63,16 +71,20 @@ impl Worker {
         loop {
             let mut accepted = false;
             for destination in &mut self.reliable {
-                accepted |= destination.send(&payload).await?;
+                accepted |= if destination.takes(&payload) {
+                    destination.send(&payload).await?
+                } else {
+                    destination.failover_logs()
+                };
             }
             if accepted {
                 break;
             }
-            self.wait_for_reliable_destination().await;
+            self.wait_for_reliable_destination(&payload).await;
         }
 
         for destination in &self.reliable {
-            if !destination.accepted_last && !destination.try_send(&payload)? {
+            if destination.takes(&payload) && !destination.accepted_last && !destination.try_send(&payload)? {
                 self.track_queue_full(&payload, true);
             }
         }
@@ -85,12 +97,12 @@ impl Worker {
         Ok(())
     }
 
-    /// Waits until at least one reliable destination is no longer retrying.
-    async fn wait_for_reliable_destination(&mut self) {
+    /// Waits for a change that can let a reliable destination accept `payload`.
+    async fn wait_for_reliable_destination(&mut self, payload: &LogsPayload) {
         let mut recoveries = self
             .reliable
             .iter_mut()
-            .map(DestinationSender::recovered)
+            .map(|destination| destination.may_accept(payload))
             .collect::<FuturesUnordered<_>>();
         recoveries.next().await;
     }
@@ -109,8 +121,36 @@ pub(super) struct DestinationSender {
     payloads: mpsc::Sender<Arc<LogsPayload>>,
     is_retrying: watch::Receiver<bool>,
 
-    /// Whether the last call to [`send`](Self::send) handed over its payload.
+    /// Whether the last call to [`send`](Self::send) accepted its payload.
     accepted_last: bool,
+
+    /// The state of the failover, for the destination of the failover region.
+    failover: Option<FailoverGate>,
+}
+
+/// Decides whether the destination of the failover region sends the payloads that it accepts.
+struct FailoverGate {
+    state: Live<LogsFailoverState>,
+
+    /// Whether the last payload was sent.
+    open: bool,
+}
+
+impl FailoverGate {
+    /// Returns whether the failover is active, and logs a change.
+    fn is_open(&mut self) -> bool {
+        self.state.refresh();
+        let open = self.state.enabled && self.state.failover_logs;
+        if open != self.open {
+            self.open = open;
+            if open {
+                info!("The logs failover is active. Logs also go to the failover region.");
+            } else {
+                info!("The logs failover is not active. No logs go to the failover region.");
+            }
+        }
+        open
+    }
 }
 
 impl DestinationSender {
@@ -120,16 +160,42 @@ impl DestinationSender {
             payloads,
             is_retrying,
             accepted_last: false,
+            failover: None,
         }
+    }
+
+    /// Makes this the sender of the destination of the failover region.
+    pub(super) fn with_failover(mut self, state: Live<LogsFailoverState>) -> Self {
+        // Like the Agent, start open, so that the first payload logs that the failover isn't active.
+        self.failover = Some(FailoverGate { state, open: true });
+        self
+    }
+
+    /// Returns whether `payload` can go to this destination.
+    fn takes(&self, payload: &LogsPayload) -> bool {
+        self.failover.is_none() || payload.is_mrf
+    }
+
+    /// Returns whether this is the destination of the failover region, and `failover_logs` is on.
+    fn failover_logs(&mut self) -> bool {
+        self.failover.as_mut().is_some_and(|failover| {
+            failover.state.refresh();
+            failover.state.failover_logs
+        })
     }
 
     /// Hands `payload` over once the queue has room, and returns `true`.
     ///
-    /// Returns `false` if the destination is retrying, or starts to retry before the queue has room.
+    /// Returns `false` if the destination is retrying, or starts to retry before the queue has room. While the failover
+    /// isn't active, the destination of the failover region returns `true` without taking the payload.
     async fn send(&mut self, payload: &Arc<LogsPayload>) -> Result<bool, GenericError> {
         self.accepted_last = false;
         if *self.is_retrying.borrow() {
             return Ok(false);
+        }
+        if self.failover.as_mut().is_some_and(|failover| !failover.is_open()) {
+            self.accepted_last = true;
+            return Ok(true);
         }
 
         // If the queue gets room just as the destination starts to retry, the payload can still go in the queue. The
@@ -154,8 +220,12 @@ impl DestinationSender {
         }
     }
 
-    /// Waits until the destination isn't retrying.
-    async fn recovered(&mut self) {
+    /// Waits until the destination might accept `payload`, after it didn't.
+    async fn may_accept(&mut self, payload: &LogsPayload) {
+        if let Some(failover) = self.failover.as_mut().filter(|_| !payload.is_mrf) {
+            failover.state.changed().await;
+            return;
+        }
         // The channel closes when the destination stops, and the next send reports that.
         let _ = self.is_retrying.wait_for(|retrying| !*retrying).await;
     }
@@ -169,7 +239,7 @@ fn destination_stopped() -> GenericError {
 mod tests {
     use bytes::Bytes;
     use http::Request;
-    use saluki_common::buf::FrozenChunkedBytesBuffer;
+    use saluki_common::{buf::FrozenChunkedBytesBuffer, sync::live};
     use saluki_metrics::{test::TestRecorder, MetricsBuilder};
     use tokio_test::{assert_pending, assert_ready, task::spawn};
 
@@ -203,7 +273,20 @@ mod tests {
         LogsPayload {
             request: Request::new(FrozenChunkedBytesBuffer::from(Bytes::from_static(b"[]"))),
             event_count: number,
+            is_mrf: false,
         }
+    }
+
+    /// Returns a payload that can go to the failover region.
+    fn mrf_payload(number: usize) -> LogsPayload {
+        LogsPayload {
+            is_mrf: true,
+            ..payload(number)
+        }
+    }
+
+    fn failover_state(enabled: bool, failover_logs: bool) -> LogsFailoverState {
+        LogsFailoverState { enabled, failover_logs }
     }
 
     fn worker(reliable: Vec<DestinationSender>, unreliable: Vec<DestinationSender>) -> Worker {
@@ -338,6 +421,91 @@ mod tests {
         assert_eq!(vec![1], unreliable.drain());
         assert_eq!(Some(2 + 3), dropped(&recorder, "false"));
         assert_eq!(Some(0), dropped(&recorder, "true"));
+    }
+
+    #[tokio::test]
+    async fn the_failover_region_gets_only_the_payloads_that_can_go_there() {
+        let recorder = TestRecorder::default();
+        let _local = metrics::set_default_local_recorder(&recorder);
+        let (mut primary, primary_tx) = TestDestination::new(8);
+        let (mut failover, failover_tx) = TestDestination::new(8);
+        let failover_tx = failover_tx.with_failover(Live::new_fixed(failover_state(true, true)));
+        let mut worker = worker(vec![primary_tx, failover_tx], vec![]);
+
+        worker.dispatch(payload(1)).await.unwrap();
+        worker.dispatch(mrf_payload(2)).await.unwrap();
+        worker.dispatch(payload(3)).await.unwrap();
+
+        assert_eq!(vec![1, 2, 3], primary.drain());
+        assert_eq!(vec![2], failover.drain());
+        assert_eq!(Some(0), dropped(&recorder, "true"));
+    }
+
+    #[tokio::test]
+    async fn the_failover_region_gets_payloads_only_while_the_failover_is_active() {
+        let (mut publisher, source) = live::channel(failover_state(true, false));
+        let (mut primary, primary_tx) = TestDestination::new(8);
+        let (mut failover, failover_tx) = TestDestination::new(8);
+        let failover_tx = failover_tx.with_failover(source.live(|state| state));
+        let mut worker = worker(vec![primary_tx, failover_tx], vec![]);
+
+        for (number, state) in [
+            (1, (true, false)),
+            (2, (true, true)),
+            (3, (false, true)),
+            (4, (true, true)),
+        ] {
+            publisher.publish(failover_state(state.0, state.1));
+            worker.dispatch(mrf_payload(number)).await.unwrap();
+        }
+
+        assert_eq!(vec![1, 2, 3, 4], primary.drain());
+        assert_eq!(vec![2, 4], failover.drain());
+    }
+
+    /// While `failover_logs` is off, a payload that can't go to the failover region waits for the primary region, so
+    /// that it isn't lost.
+    #[tokio::test]
+    async fn a_payload_for_the_primary_region_waits_while_the_failover_is_not_active() {
+        let (mut publisher, source) = live::channel(failover_state(true, false));
+        let (mut primary, primary_tx) = TestDestination::new(1);
+        let (mut failover, failover_tx) = TestDestination::new(8);
+        let failover_tx = failover_tx.with_failover(source.live(|state| state));
+        let mut worker = worker(vec![primary_tx, failover_tx], vec![]);
+        worker.dispatch(payload(1)).await.unwrap();
+        primary.is_retrying.send_replace(true);
+
+        let mut dispatch = spawn(worker.dispatch(payload(2)));
+        assert_pending!(dispatch.poll());
+
+        // The failover starts, so the worker goes on, and the full queue of the primary region loses the payload.
+        publisher.publish(failover_state(true, true));
+        assert!(dispatch.is_woken());
+        assert_ready!(dispatch.poll()).unwrap();
+        drop(dispatch);
+        assert_eq!(vec![1], primary.drain());
+
+        worker.dispatch(mrf_payload(3)).await.unwrap();
+        assert_eq!(vec![3], failover.drain());
+        assert_eq!(vec![3], primary.drain());
+    }
+
+    #[tokio::test]
+    async fn a_payload_for_the_failover_region_waits_while_both_regions_retry() {
+        let (primary, primary_tx) = TestDestination::new(8);
+        let (mut failover, failover_tx) = TestDestination::new(8);
+        let failover_tx = failover_tx.with_failover(Live::new_fixed(failover_state(true, true)));
+        primary.is_retrying.send_replace(true);
+        failover.is_retrying.send_replace(true);
+        let mut worker = worker(vec![primary_tx, failover_tx], vec![]);
+
+        let mut dispatch = spawn(worker.dispatch(mrf_payload(1)));
+        assert_pending!(dispatch.poll());
+        failover.is_retrying.send_replace(false);
+        assert!(dispatch.is_woken());
+        assert_ready!(dispatch.poll()).unwrap();
+        drop(dispatch);
+        assert_eq!(vec![1], failover.drain());
     }
 
     #[tokio::test]
