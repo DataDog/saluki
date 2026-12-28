@@ -244,9 +244,10 @@ def run_github_script(script: str, cwd: Path, env: dict[str, str], repository: s
 def clone(repo: Path, dest: Path, commit: str, sparse: list[str] | None = None) -> None:
     """Check out `commit` into `dest`, sharing the object store of `repo`."""
     git("clone", "--quiet", "--shared", "--no-checkout", str(repo), str(dest))
+    no_hooks = ("-c", f"core.hooksPath={os.devnull}")
     if sparse is not None:
-        git("sparse-checkout", "set", "--no-cone", *sparse, cwd=dest)
-    git("-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", commit, cwd=dest)
+        git(*no_hooks, "sparse-checkout", "set", "--no-cone", *sparse, cwd=dest)
+    git(*no_hooks, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", commit, cwd=dest)
     # A checkout can succeed with missing blobs when its shared object store comes from a partial clone.
     missing = git("diff", "--name-only", "--diff-filter=D", "HEAD", "--", cwd=dest).splitlines()
     if missing:
@@ -450,7 +451,10 @@ def main() -> int:
     action_dir = fetch_action(action_sha)
 
     caller_with = yaml.safe_load(caller_text)["jobs"]["review"]["with"]
-    remote = git("remote", "get-url", "origin", cwd=repo)
+    try:
+        remote = git("remote", "get-url", "origin", cwd=repo)
+    except subprocess.CalledProcessError:
+        remote = ""
     m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$", remote)
     repository = m.group(1) if m else "DataDog/saluki"
 
