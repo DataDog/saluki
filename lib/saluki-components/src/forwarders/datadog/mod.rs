@@ -27,8 +27,8 @@ use crate::common::datadog::{
     telemetry::ComponentTelemetry,
     transaction::{Metadata, Transaction},
     validation::ValidationReadiness,
-    DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_SERIALIZER_COMPRESSED_SIZE_LIMIT, METRICS_SERIES_V3_BETA_PATH,
-    METRICS_SERIES_V3_PATH, METRICS_SKETCHES_V3_PATH,
+    DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_SERIALIZER_COMPRESSED_SIZE_LIMIT, LOGS_V2_PATH,
+    METRICS_SERIES_V3_BETA_PATH, METRICS_SERIES_V3_PATH, METRICS_SKETCHES_V3_PATH,
 };
 
 /// Datadog forwarder.
@@ -296,7 +296,7 @@ fn transaction_metadata_from_payload_metadata(payload_meta: &PayloadMetadata) ->
 
 fn get_dd_endpoint_name(uri: &Uri) -> Option<MetaString> {
     match uri.path() {
-        "/api/v2/logs" => Some(MetaString::from_static("logs_v2")),
+        LOGS_V2_PATH => Some(MetaString::from_static("logs_v2")),
         "/api/v1/series" => Some(MetaString::from_static("series_v1")),
         "/api/v2/series" => Some(MetaString::from_static("series_v2")),
         METRICS_SERIES_V3_PATH => Some(MetaString::from_static("series_v3")),

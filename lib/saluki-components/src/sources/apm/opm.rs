@@ -19,9 +19,7 @@ use tracing::{debug, warn};
 use crate::common::datadog::api_key::ApiKeyCell;
 use crate::common::datadog::config::ForwarderConfiguration;
 use crate::common::datadog::io::intake_http_client_builder;
-
-/// Header the API key is sent in.
-const DD_API_KEY_HEADER: &str = "DD-API-KEY";
+use crate::common::datadog::middleware::DD_API_KEY_HEADER;
 
 /// Number of retries after the first attempt, as in the trace-agent.
 const MAX_RETRIES: u32 = 3;

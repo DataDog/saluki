@@ -87,6 +87,12 @@ pub(crate) const METRIC_INTAKE_PATHS: [&str; 6] = [
     METRICS_SKETCHES_V3_PATH,
 ];
 
+/// V2 logs intake path.
+pub(crate) const LOGS_V2_PATH: &str = "/api/v2/logs";
+
+/// Legacy (V1) logs intake path.
+pub(crate) const LOGS_V1_PATH: &str = "/v1/input";
+
 /// Metadata tag used to store the sampling decision maker (`_dd.p.dm`).
 pub const TAG_DECISION_MAKER: &str = "_dd.p.dm";
 

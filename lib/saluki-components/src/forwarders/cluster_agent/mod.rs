@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use http::{
     header::AUTHORIZATION,
     uri::{Authority, PathAndQuery, Scheme},
-    HeaderName, HeaderValue, Request, Uri,
+    HeaderValue, Request, Uri,
 };
 use saluki_common::buf::FrozenChunkedBytesBuffer;
 use saluki_core::accounting::{MemoryBounds, MemoryBoundsBuilder, UsageExpr};
@@ -23,14 +23,13 @@ use crate::common::datadog::{
     config::ForwarderConfiguration,
     endpoints::{endpoint_base_path, EndpointResolution, ResolvedEndpoint, SingleDestination},
     io::{EndpointRequestMapper, EndpointRequestMapperFactory, LiveForwarderConfiguration, TransactionForwarder},
+    middleware::DD_API_KEY_HEADER,
     telemetry::ComponentTelemetry,
     transaction::{Metadata, Transaction, TransactionBody},
     DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT,
 };
 
 const CLUSTER_AGENT_SERIES_PATH: &str = "/series";
-
-static DD_API_KEY_HEADER: HeaderName = HeaderName::from_static("dd-api-key");
 
 /// Cluster Agent forwarder configuration.
 ///
@@ -207,7 +206,7 @@ fn cluster_agent_request_mapper<B>(
             .build()
             .expect("should not fail to construct Cluster Agent URI");
         *request.uri_mut() = new_uri;
-        request.headers_mut().remove(&DD_API_KEY_HEADER);
+        request.headers_mut().remove(DD_API_KEY_HEADER);
         request.headers_mut().insert(AUTHORIZATION, auth_header_value.clone());
 
         request
