@@ -218,7 +218,7 @@
 <a href=#218 id=218 data-nosnippet>218</a>}
 <a href=#219 id=219 data-nosnippet>219</a>
 <a href=#220 id=220 data-nosnippet>220</a><span class="doccomment">/// Get the cumulative sample rate of the trace to which this span belongs.
-<a href=#221 id=221 data-nosnippet>221</a></span><span class="kw">fn </span>get_global_rate(span: <span class="kw-2">&amp;</span>Span) -&gt; f64 {
+<a href=#221 id=221 data-nosnippet>221</a></span><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>get_global_rate(span: <span class="kw-2">&amp;</span>Span) -&gt; f64 {
 <a href=#222 id=222 data-nosnippet>222</a>    span.attributes
 <a href=#223 id=223 data-nosnippet>223</a>        .get(KEY_SAMPLING_RATE_GLOBAL)
 <a href=#224 id=224 data-nosnippet>224</a>        .and_then(AttributeValue::as_f64)
