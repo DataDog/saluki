@@ -6,7 +6,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use agent_data_plane_config::{Provenance, SalukiConfiguration};
-use datadog_agent_config::{DatadogConfiguration, TranslateErrors};
+use datadog_agent_config::{invalid_boolean_keys, DatadogConfiguration, TranslateErrors};
 use saluki_common::sync::live::{self, Live, LivePublisher, LiveSource};
 use saluki_config::dynamic::ConfigUpdate;
 use serde::Deserialize;
@@ -531,7 +531,20 @@ pub(crate) struct Sources {
 fn deserialize_sources(merged: &Value) -> Result<Sources> {
     let saluki = SalukiOnly::deserialize(merged)?;
     let datadog = DatadogConfiguration::deserialize(merged)?;
+    warn_invalid_booleans(merged);
     Ok(Sources { datadog, saluki })
+}
+
+/// Logs a warning for each Datadog setting whose invalid boolean string reads as `false`.
+///
+/// The warning omits the value, because a misplaced credential can be there.
+fn warn_invalid_booleans(merged: &Value) {
+    for key in invalid_boolean_keys(merged) {
+        warn!(
+            config_key = key,
+            "Invalid boolean string. Reading this setting as false, as the Datadog Agent does. Use true or false."
+        );
+    }
 }
 
 /// Translates the Datadog and Saluki-only sources into one [`SalukiConfiguration`], returning every
@@ -574,6 +587,7 @@ mod tests {
         evaluate, resolve_streamed_former_names, translate, translate_authoritative, translate_strict,
         ConfigurationSystem, Error, SalukiOnly, SourceTree, STREAMED_FORMER_NAMES,
     };
+    use crate::compatibility::log_capture;
     use crate::datadog_yaml;
 
     /// API key the connected-system fixture puts in the local base.
@@ -631,6 +645,75 @@ mod tests {
 
         assert_eq!(config.control.logging.level, "warn");
         assert_eq!(config.domains.dogstatsd.listeners.port, 9125);
+    }
+
+    #[test]
+    fn invalid_boolean_environment_input_boots_and_keeps_the_raw_source() {
+        let system = standalone_system_with_env(json!({ "logs_enabled": true }), &[("DD_LOGS_ENABLED", "yes")])
+            .expect("invalid Datadog boolean environment input boots");
+        assert!(!system.config().control.logs_enabled);
+        assert_eq!(system.sources().to_value().get("logs_enabled"), Some(&json!("yes")));
+    }
+
+    #[test]
+    fn invalid_boolean_warnings_name_the_key_and_omit_the_value() {
+        let sources = SourceTree::all_explicit(json!({
+            "logs_enabled": "secret-api-key",
+            "log_to_console": "true",
+            "data_plane": { "otlp": { "enabled": "" } },
+        }));
+
+        let (result, events) = log_capture::capture(|| translate_strict(&sources));
+
+        result.expect("invalid boolean strings translate");
+        let warnings: Vec<_> = events
+            .iter()
+            .filter(|event| event.level == tracing::Level::WARN)
+            .collect();
+        let keys: Vec<_> = warnings
+            .iter()
+            .map(|event| event.fields["config_key"].as_str())
+            .collect();
+        assert_eq!(keys, ["data_plane.otlp.enabled", "logs_enabled"]);
+        for value in warnings.iter().flat_map(|event| event.fields.values()) {
+            assert!(!value.contains("secret-api-key"), "{value}");
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_boolean_stream_values_boot_and_replace_a_previously_true_value() {
+        let (agent_tx, agent_rx) = mpsc::channel(10);
+        agent_tx
+            .send(ConfigUpdate::snapshot([
+                ConfigSetting::explicit("api_key", json!(TEST_API_KEY)),
+                ConfigSetting::explicit("logs_enabled", json!("yes")),
+            ]))
+            .await
+            .unwrap();
+        let (system, updates) = ConfigurationSystem::connected(agent_rx, SourceTree::empty())
+            .await
+            .expect("an invalid boolean string in the initial snapshot boots");
+        assert!(!system.config().control.logs_enabled);
+        assert_eq!(system.sources().to_value().get("logs_enabled"), Some(&json!("yes")));
+        let task = tokio::spawn(updates.run());
+
+        for (value, expected) in [(json!(true), true), (json!("on"), false)] {
+            agent_tx
+                .send(ConfigUpdate::Partial(ConfigSetting::explicit(
+                    "logs_enabled",
+                    value.clone(),
+                )))
+                .await
+                .unwrap();
+            await_config(&system, "the boolean update to take effect", |config| {
+                config.control.logs_enabled == expected
+            })
+            .await;
+            assert_eq!(system.config().control.logs_enabled, expected);
+            assert_eq!(system.sources().to_value().get("logs_enabled"), Some(&value));
+        }
+        drop(agent_tx);
+        assert!(matches!(task.await.unwrap(), Err(Error::UpdateStreamClosed)));
     }
 
     #[test]
