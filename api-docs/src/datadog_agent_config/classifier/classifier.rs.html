@@ -111,10 +111,10 @@
 <a href=#111 id=111 data-nosnippet>111</a>    <span class="attr">#[test]
 <a href=#112 id=112 data-nosnippet>112</a>    </span><span class="kw">fn </span>presence_matters_for_overlay_marked_keys_and_keys_without_a_schema_default() {
 <a href=#113 id=113 data-nosnippet>113</a>        <span class="kw">let </span>c = classifier();
-<a href=#114 id=114 data-nosnippet>114</a>        <span class="comment">// The overlay marks `logs_config.compression_kind`: the Agent falls back to gzip for
-<a href=#115 id=115 data-nosnippet>115</a>        // additional endpoints only when the key is not set.
+<a href=#114 id=114 data-nosnippet>114</a>        <span class="comment">// The overlay marks `apm_config.disable_rare_sampler`: the trace-agent warns whenever the key
+<a href=#115 id=115 data-nosnippet>115</a>        // is set.
 <a href=#116 id=116 data-nosnippet>116</a>        </span><span class="kw">let </span>marked = c
-<a href=#117 id=117 data-nosnippet>117</a>            .classify(<span class="string">"logs_config.compression_kind"</span>, <span class="kw-2">&amp;</span>Value::String(<span class="string">"zstd"</span>.into()))
+<a href=#117 id=117 data-nosnippet>117</a>            .classify(<span class="string">"apm_config.disable_rare_sampler"</span>, <span class="kw-2">&amp;</span>Value::Bool(<span class="bool-val">false</span>))
 <a href=#118 id=118 data-nosnippet>118</a>            .unwrap();
 <a href=#119 id=119 data-nosnippet>119</a>        <span class="macro">assert!</span>(marked.is_default);
 <a href=#120 id=120 data-nosnippet>120</a>        <span class="macro">assert!</span>(marked.presence_matters);

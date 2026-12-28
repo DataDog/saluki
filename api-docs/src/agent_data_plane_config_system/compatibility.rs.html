@@ -248,12 +248,12 @@
 <a href=#248 id=248 data-nosnippet>248</a>            .expect_err(<span class="string">"a key without a schema default is checked whatever its value"</span>);
 <a href=#249 id=249 data-nosnippet>249</a>        <span class="macro">assert!</span>(error.to_string().contains(<span class="string">"2 incompatible configuration detected"</span>));
 <a href=#250 id=250 data-nosnippet>250</a>
-<a href=#251 id=251 data-nosnippet>251</a>        <span class="comment">// With additional endpoints, the Agent falls back to gzip only when `compression_kind` is not set.
-<a href=#252 id=252 data-nosnippet>252</a>        </span><span class="kw">let </span>marked = system_with(<span class="macro">json!</span>({ <span class="string">"logs_config"</span>: { <span class="string">"compression_kind"</span>: <span class="string">"zstd" </span>} }));
+<a href=#251 id=251 data-nosnippet>251</a>        <span class="comment">// The trace-agent logs a deprecation warning whenever `disable_rare_sampler` is set, whatever its value.
+<a href=#252 id=252 data-nosnippet>252</a>        </span><span class="kw">let </span>marked = system_with(<span class="macro">json!</span>({ <span class="string">"apm_config"</span>: { <span class="string">"disable_rare_sampler"</span>: <span class="bool-val">false </span>} }));
 <a href=#253 id=253 data-nosnippet>253</a>        <span class="macro">assert_eq!</span>(
-<a href=#254 id=254 data-nosnippet>254</a>            marked.compatibility_findings(<span class="kw-2">&amp;</span>pipelines(<span class="kw-2">&amp;</span>[Pipeline::Logs])),
+<a href=#254 id=254 data-nosnippet>254</a>            marked.compatibility_findings(<span class="kw-2">&amp;</span>pipelines(<span class="kw-2">&amp;</span>[Pipeline::Traces])),
 <a href=#255 id=255 data-nosnippet>255</a>            <span class="macro">vec!</span>[(
-<a href=#256 id=256 data-nosnippet>256</a>                <span class="string">"logs_config.compression_kind"</span>.to_string(),
+<a href=#256 id=256 data-nosnippet>256</a>                <span class="string">"apm_config.disable_rare_sampler"</span>.to_string(),
 <a href=#257 id=257 data-nosnippet>257</a>                SupportLevel::Incompatible(Severity::Medium)
 <a href=#258 id=258 data-nosnippet>258</a>            )]
 <a href=#259 id=259 data-nosnippet>259</a>        );
