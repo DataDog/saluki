@@ -235,15 +235,6 @@ pub fn validate_plan(plan: &MetricPlan) -> Result<ValidatedPlan, Vec<ValidationE
                     });
                 }
             }
-            Op::Aggregate { context_limit, .. } => {
-                if *context_limit == 0 {
-                    errors.push(ValidationError::InvalidOperatorConfig {
-                        id: node.id.clone(),
-                        op: "aggregate",
-                        reason: "context_limit must be greater than zero".to_string(),
-                    });
-                }
-            }
             Op::EnrichHostTags { binding } if binding.is_empty() => {
                 errors.push(ValidationError::InvalidOperatorConfig {
                     id: node.id.clone(),
@@ -629,5 +620,37 @@ mod tests {
             .expect_err("15-second -> 20-second chain must fail")
             .iter()
             .any(|e| matches!(e, ValidationError::InvalidOperatorConfig { op: "aggregate", .. })));
+    }
+
+    #[test]
+    fn allows_zero_aggregate_context_limit() {
+        let plan = MetricPlan::builder()
+            .node(
+                "src",
+                Op::Source {
+                    stream: "ingress".to_string(),
+                },
+            )
+            .node(
+                "agg",
+                Op::Aggregate {
+                    window_duration_secs: NonZeroU64::new(10).unwrap(),
+                    context_limit: 0,
+                    counter_expiry_secs: 0,
+                    flush_open_windows: true,
+                    histogram: HistogramConfiguration::default(),
+                },
+            )
+            .node(
+                "out",
+                Op::Emit {
+                    target: "primary".to_string(),
+                },
+            )
+            .edge("src", "agg")
+            .edge("agg", "out")
+            .build();
+
+        assert!(validate_plan(&plan).is_ok());
     }
 }
