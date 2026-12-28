@@ -45,7 +45,7 @@ pub struct RenamedKey {
 /// # Errors
 ///
 /// Returns a message naming the environment variable when its value is malformed for the key's
-/// declared shape.
+/// declared shape, unless the key is a boolean.
 // This function is in use by action-check-runner, do not delete
 pub fn apply_datadog_env(base: &mut Value, overwrite: bool) -> Result<(), String> {
     apply_env_snapshot(base, EnvSnapshot::capture(), overwrite).map(drop)
@@ -63,7 +63,7 @@ pub fn apply_datadog_env(base: &mut Value, overwrite: bool) -> Result<(), String
 /// # Errors
 ///
 /// Returns a message naming the environment variable when its value is malformed for the key's
-/// declared shape. At startup this aborts the boot rather than silently dropping the value.
+/// declared shape, unless the key is a boolean. At startup this aborts the boot rather than silently dropping the value.
 pub fn apply_datadog_env_vars(
     base: &mut Value, vars: impl IntoIterator<Item = (String, String)>, overwrite: bool,
 ) -> Result<Vec<String>, String> {

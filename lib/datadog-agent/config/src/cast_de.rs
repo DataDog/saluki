@@ -15,8 +15,8 @@
 //! Three deliberate divergences from `cast`:
 //!
 //! - A value `cast` cannot convert is a hard error here. `cast.To*` swallows its error and yields the
-//!   zero value. Boolean strings and integer strings with invalid octal digits are exceptions
-//!   (see [`parse_i64`]). These read as the zero value.
+//!   zero value. Invalid boolean strings, and integer strings with invalid octal digits (see
+//!   [`parse_i64`]), are exceptions. These read as the zero value.
 //! - Surrounding whitespace is trimmed from a numeric string, which Go's parsers reject.
 //! - A float string must be finite. Go accepts `inf` and `nan`, which a JSON number cannot hold.
 
