@@ -243,7 +243,7 @@ impl DogStatsDOriginTagResolver {
     /// Adds the tags of the global entity to the resolved `origin_tags` of a packet.
     ///
     /// Legacy origin detection always adds them. Unified origin detection adds them only when no origin gave tags. The
-    /// cardinality [`OriginTagCardinality::None`] adds none, whatever the value of `origin_detection_optout`.
+    /// cardinality [`OriginTagCardinality::None`] adds none.
     ///
     /// With unified origin detection, the Datadog Agent adds none when it knows the entity of the origin, even if that
     /// entity has no tags at the cardinality. This method adds them in that case, because the workload provider gives the
@@ -828,11 +828,10 @@ mod tests {
         ];
 
         for (packet_cardinality, tag_cardinality) in cases {
-            for (unified, optout) in [(false, false), (false, true), (true, false), (true, true)] {
+            for unified in [false, true] {
                 let resolver = resolver_with_global_tags(OriginEnrichmentConfiguration {
                     origin_detection_uds: true,
                     origin_detection_unified: unified,
-                    origin_detection_optout: optout,
                     tag_cardinality,
                     ..OriginEnrichmentConfiguration::for_test()
                 });
@@ -843,7 +842,7 @@ mod tests {
                     let tags = resolver.resolve_origin_tags(origin.clone(), process_origin.as_ref());
                     assert!(
                         tags.is_empty(),
-                        "unified={unified} optout={optout} packet={packet_cardinality:?} \
+                        "unified={unified} packet={packet_cardinality:?} \
                          process_origin={process_origin:?}: {tags:?}"
                     );
                 }
