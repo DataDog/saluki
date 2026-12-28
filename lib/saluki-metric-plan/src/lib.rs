@@ -14,6 +14,7 @@ pub mod generations;
 pub mod interpreter;
 pub mod ir;
 pub mod optimize;
+pub mod telemetry;
 pub mod telemetry_check;
 pub mod validate;
 
@@ -26,6 +27,7 @@ pub use self::generations::{
 pub use self::interpreter::{ReferenceInterpreter, RuntimeBindings};
 pub use self::ir::{Edge, MetricPlan, MetricPlanBuilder, Node, NodeId, Op, RouteFilterKind};
 pub use self::optimize::{optimize_plan, OptimizationReport};
+pub use self::telemetry::{OperatorTelemetry, RegionTelemetryDelta};
 pub use self::telemetry_check::{analyze_telemetry_contracts, TelemetryContract, TelemetryWarning};
 pub use self::validate::{validate_plan, ValidatedPlan, ValidationError};
 

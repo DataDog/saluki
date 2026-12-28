@@ -4,6 +4,8 @@
 //! operators. Supports 0, 1, or N stateful aggregate operators natively, atomic stateless generation reloads with
 //! live state transfer, exact bucket-boundary cuts for stateful changes, and live runtime-binding updates.
 
+mod telemetry;
+
 use std::{collections::BTreeMap, future::pending, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
@@ -21,13 +23,17 @@ use saluki_error::{generic_error, GenericError};
 use saluki_metric_plan::{
     validate_plan, GenerationManager, InstallOutcome, MetricPlan, Op, RuntimeBindings, ValidatedPlan,
 };
-use saluki_transform_kernels::{aggregate::AggregateContextSnapshotEntry, routing_filter::MetricMirroring};
+use saluki_transform_kernels::{
+    aggregate::AggregateContextSnapshotEntry, routing_filter::MetricMirroring,
+    tag_filter::DEFAULT_CONTEXT_CACHE_CAPACITY as TAG_FILTER_CONTEXT_CACHE_CAPACITY,
+};
 use tokio::{
     select,
     time::{interval_at, sleep_until, Instant},
 };
 use tracing::{debug, error, info, trace, warn};
 
+use self::telemetry::RegionTelemetryEmitter;
 use crate::transforms::aggregate::{
     send_context_snapshot_if_open, AggregateContextSnapshotReceiver, AggregateContextSnapshotRequest,
     AggregateContextSnapshotRequestReceiver,
@@ -191,6 +197,7 @@ impl TransformBuilder for MetricRegionConfiguration {
             bindings,
             default_stream: self.default_stream.clone(),
             stream_classifier: self.stream_classifier.clone(),
+            stream_batches: BTreeMap::new(),
             flush_interval: self.flush_interval,
             live_plans: self.live_plans.clone(),
             live_mirroring: self.live_mirroring.clone(),
@@ -208,23 +215,36 @@ impl MemoryBounds for MetricRegionConfiguration {
 
         builder.minimum().with_single_value::<MetricRegion>("component struct");
         for node in &self.plan.plan().nodes {
-            if let Op::Aggregate { context_limit, .. } = &node.op {
-                builder
-                    .firm()
-                    .with_fixed_amount(
-                        "partially filled and spare aggregation pages",
-                        AggregateCore::<()>::page_overhead_bytes(),
-                    )
-                    .with_expr(UsageExpr::product(
-                        "aggregation storage",
-                        UsageExpr::constant("dense row and index slot", AggregateCore::<()>::entry_size_bytes()),
-                        UsageExpr::config("aggregate_context_limit", *context_limit),
-                    ))
-                    .with_expr(UsageExpr::product(
-                        "retained context snapshot",
-                        UsageExpr::struct_size::<AggregateContextSnapshotEntry>("snapshot entry"),
-                        UsageExpr::config("aggregate_context_limit", *context_limit),
-                    ));
+            match &node.op {
+                Op::Aggregate { context_limit, .. } => {
+                    builder
+                        .firm()
+                        .with_fixed_amount(
+                            "partially filled and spare aggregation pages",
+                            AggregateCore::<()>::page_overhead_bytes(),
+                        )
+                        .with_expr(UsageExpr::product(
+                            "aggregation storage",
+                            UsageExpr::constant("dense row and index slot", AggregateCore::<()>::entry_size_bytes()),
+                            UsageExpr::config("aggregate_context_limit", *context_limit),
+                        ))
+                        .with_expr(UsageExpr::product(
+                            "retained context snapshot",
+                            UsageExpr::struct_size::<AggregateContextSnapshotEntry>("snapshot entry"),
+                            UsageExpr::config("aggregate_context_limit", *context_limit),
+                        ));
+                }
+                Op::TagFilter {
+                    entries,
+                    value_allowlists,
+                } if !entries.is_empty() || !value_allowlists.is_empty() => {
+                    builder.firm().with_fixed_amount(
+                        "tag filter context cache",
+                        TAG_FILTER_CONTEXT_CACHE_CAPACITY
+                            * saluki_transform_kernels::tag_filter::TagFilterKernel::cache_entry_size_bytes(),
+                    );
+                }
+                _ => {}
             }
         }
     }
@@ -235,12 +255,22 @@ struct MetricRegion {
     bindings: RuntimeBindings,
     default_stream: String,
     stream_classifier: Option<StreamClassifier>,
+    stream_batches: BTreeMap<&'static str, Vec<Metric>>,
     flush_interval: Duration,
     live_plans: Option<Live<Result<MetricPlan, String>>>,
     live_mirroring: Option<(String, Live<MetricMirroring>)>,
     host_tags_expiry: Option<(String, Duration)>,
     context_snapshot_requests: Option<AggregateContextSnapshotRequestReceiver>,
     target_to_output: BTreeMap<String, OutputName>,
+}
+
+#[inline]
+fn push_emitted(emitted: &mut BTreeMap<String, Vec<Metric>>, target: &str, metric: Metric) {
+    if let Some(buf) = emitted.get_mut(target) {
+        buf.push(metric);
+    } else {
+        emitted.insert(target.to_string(), vec![metric]);
+    }
 }
 
 impl MetricRegion {
@@ -281,35 +311,36 @@ impl MetricRegion {
     }
 
     fn ingest_buffer(&mut self, events: EventsBuffer, now: u64, emitted: &mut BTreeMap<String, Vec<Metric>>) {
-        if let Some(classifier) = self.stream_classifier.clone() {
-            let mut by_stream: BTreeMap<&'static str, Vec<Metric>> = BTreeMap::new();
+        if let Some(classifier) = self.stream_classifier.as_ref() {
             for metric in events.into_events::<Metric>() {
                 let stream_name = classifier(&metric);
-                by_stream.entry(stream_name).or_default().push(metric);
+                self.stream_batches.entry(stream_name).or_default().push(metric);
             }
-            for (stream_name, batch) in by_stream {
+            for (&stream_name, batch) in self.stream_batches.iter_mut() {
+                if batch.is_empty() {
+                    continue;
+                }
                 if let Err(e) = self.generations.ingest_with_fallback(
                     stream_name,
                     Some(&self.default_stream),
                     now,
-                    batch,
+                    batch.drain(..),
                     |target, metric| {
-                        emitted.entry(target.to_string()).or_default().push(metric);
+                        push_emitted(emitted, target, metric);
                     },
                 ) {
                     error!(stream = stream_name, error = %e, "Failed to ingest metrics into region.");
                 }
             }
-        } else {
-            let stream = self.default_stream.clone();
-            if let Err(e) = self
-                .generations
-                .ingest(&stream, now, events.into_events::<Metric>(), |target, metric| {
-                    emitted.entry(target.to_string()).or_default().push(metric);
-                })
-            {
-                error!(stream = %stream, error = %e, "Failed to ingest metrics into region.");
-            }
+        } else if let Err(e) = self.generations.ingest(
+            &self.default_stream,
+            now,
+            events.into_events::<Metric>(),
+            |target, metric| {
+                push_emitted(emitted, target, metric);
+            },
+        ) {
+            error!(stream = %self.default_stream, error = %e, "Failed to ingest metrics into region.");
         }
     }
 
@@ -400,6 +431,10 @@ impl Transform for MetricRegion {
             .map(|(binding, duration)| (binding, Instant::now() + duration));
         let mut final_flush = false;
         let mut emitted: BTreeMap<String, Vec<Metric>> = BTreeMap::new();
+        let mut telemetry = RegionTelemetryEmitter::default();
+
+        // Publish initial operator rule-count and active-context gauges before marking ready.
+        telemetry.publish(self.generations.take_telemetry(true));
 
         let mut cut_deadline = self.generations.pending_cut_timestamp().map(cut_deadline_instant);
 
@@ -419,8 +454,9 @@ impl Transform for MetricRegion {
                     if let Some(cut_ts) = self.generations.pending_cut_timestamp() {
                         let now = get_unix_timestamp().max(cut_ts);
                         self.generations.flush(now, false, |target, metric| {
-                            emitted.entry(target.to_string()).or_default().push(metric);
+                            push_emitted(&mut emitted, target, metric);
                         });
+                        telemetry.publish(self.generations.take_telemetry(false));
                         if let Err(e) = self.dispatch_emitted(&mut emitted, context.dispatcher()).await {
                             error!(error = %e, "Failed to dispatch metrics drained at stateful cut boundary.");
                         }
@@ -431,8 +467,9 @@ impl Transform for MetricRegion {
                     if self.generations.has_buffered_state() || self.generations.pending_cut_timestamp().is_some() {
                         let now = get_unix_timestamp();
                         self.generations.flush(now, final_flush, |target, metric| {
-                            emitted.entry(target.to_string()).or_default().push(metric);
+                            push_emitted(&mut emitted, target, metric);
                         });
+                        telemetry.publish(self.generations.take_telemetry(false));
                         if let Err(e) = self.dispatch_emitted(&mut emitted, context.dispatcher()).await {
                             error!(error = %e, "Failed to dispatch flushed metrics from region.");
                         }
@@ -462,6 +499,7 @@ impl Transform for MetricRegion {
                     if let Some(candidate) = maybe_plan {
                         self.handle_plan_update(candidate, get_unix_timestamp());
                         cut_deadline = self.generations.pending_cut_timestamp().map(cut_deadline_instant);
+                        telemetry.publish(self.generations.take_telemetry(true));
                         if flush_timer.is_none() && self.generations.has_stateful_operators() {
                             flush_timer = Some(interval_at(
                                 tokio::time::Instant::now() + self.flush_interval,
@@ -482,6 +520,7 @@ impl Transform for MetricRegion {
                         trace!(events_len = events.len(), "Metric region received events.");
                         let now = get_unix_timestamp();
                         self.ingest_buffer(events, now, &mut emitted);
+                        telemetry.publish(self.generations.take_telemetry(false));
                         if let Err(e) = self.dispatch_emitted(&mut emitted, context.dispatcher()).await {
                             error!(error = %e, "Failed to dispatch metrics from region.");
                         }
@@ -865,7 +904,6 @@ mod tests {
     async fn live_plan_reload_preserves_state_and_live_mirroring_toggles_mrf() {
         use saluki_metric_plan::RouteFilterKind;
         use saluki_transform_kernels::filterlist::MetricNameFilter;
-
         const MIRROR_SIGNAL: &str = "mrf_mirroring";
 
         let make_plan = |filter: MetricNameFilter| {
@@ -1292,5 +1330,124 @@ mod tests {
             })
             .sum();
         assert_eq!(total, 10.0);
+    }
+
+    #[test]
+    fn region_telemetry_captures_rar_compatible_filter_tag_and_aggregate_deltas() {
+        use saluki_metric_plan::OperatorTelemetry;
+        use saluki_transform_kernels::{
+            filterlist::MetricNameFilter,
+            tag_filter::{FilterAction, MetricTagFilterEntry},
+        };
+
+        let plan = MetricPlan::builder()
+            .node(
+                "src",
+                Op::Source {
+                    stream: "ingress".to_string(),
+                },
+            )
+            .node(
+                "dsd_prefix_filter",
+                Op::PrefixFilter {
+                    metric_prefix: String::new(),
+                    metric_prefix_blocklist: vec![],
+                    filter: MetricNameFilter {
+                        values: vec!["blocked.metric".to_string()],
+                        match_prefix: false,
+                        prefix_rules: vec![],
+                    },
+                },
+            )
+            .node(
+                "dsd_tag_filterlist",
+                Op::TagFilter {
+                    entries: vec![MetricTagFilterEntry {
+                        metric_name: "kept.metric".to_string(),
+                        action: FilterAction::Exclude,
+                        tags: vec!["drop_me".to_string()],
+                    }],
+                    value_allowlists: vec![],
+                },
+            )
+            .node(
+                "dsd_agg",
+                Op::Aggregate {
+                    window_duration_secs: NonZeroU64::new(10).unwrap(),
+                    context_limit: 10_000,
+                    counter_expiry_secs: 0,
+                    flush_open_windows: true,
+                    histogram: HistogramConfiguration::default(),
+                },
+            )
+            .node(
+                "out",
+                Op::Emit {
+                    target: DEFAULT_OUTPUT_TARGET.to_string(),
+                },
+            )
+            .edge("src", "dsd_prefix_filter")
+            .edge("dsd_prefix_filter", "dsd_tag_filterlist")
+            .edge("dsd_tag_filterlist", "dsd_agg")
+            .edge("dsd_agg", "out")
+            .build();
+        let validated = validate_plan(&plan).unwrap();
+        let mut mgr = GenerationManager::new(validated, RuntimeBindings::default()).unwrap();
+
+        let init = mgr.take_telemetry(true);
+        assert!(init.operators.iter().any(|(id, op)| id.as_str() == "dsd_prefix_filter"
+            && matches!(op, OperatorTelemetry::PrefixFilter { rule_count: 1, .. })));
+        assert!(init.operators.iter().any(|(id, op)| id.as_str() == "dsd_tag_filterlist"
+            && matches!(op, OperatorTelemetry::TagFilter { rule_count: 1, .. })));
+
+        let batch = vec![
+            Metric::counter("blocked.metric", 1.0),
+            Metric::counter(
+                Context::from_static_parts("kept.metric", &["drop_me:1", "env:prod"]),
+                1.0,
+            ),
+            Metric::counter(
+                Context::from_static_parts("kept.metric", &["drop_me:1", "env:prod"]),
+                2.0,
+            ),
+        ];
+        mgr.ingest("ingress", 1_700_000_005, batch, |_, _| {}).unwrap();
+        let ingest_delta = mgr.take_telemetry(false);
+        assert!(ingest_delta.operators.iter().any(|(id, op)| {
+            id.as_str() == "dsd_prefix_filter"
+                && matches!(op, OperatorTelemetry::PrefixFilter { dropped_points: 1, .. })
+        }));
+        assert!(ingest_delta.operators.iter().any(|(id, op)| {
+            id.as_str() == "dsd_tag_filterlist"
+                && matches!(
+                    op,
+                    OperatorTelemetry::TagFilter {
+                        tags_filtered: 2,
+                        cache_hits: 1,
+                        cache_misses: 1,
+                        ..
+                    }
+                )
+        }));
+        assert!(ingest_delta.operators.iter().any(|(id, op)| {
+            id.as_str() == "dsd_agg" && matches!(op, OperatorTelemetry::Aggregate { events_received: 2, .. })
+        }));
+
+        mgr.flush(1_700_000_020, true, |_, _| {});
+        let flush_delta = mgr.take_telemetry(false);
+        assert!(flush_delta.operators.iter().any(|(id, op)| {
+            id.as_str() == "dsd_agg"
+                && matches!(
+                    op,
+                    OperatorTelemetry::Aggregate {
+                        flushes: 1,
+                        flushed_series: 1,
+                        last_flush_series: Some(1),
+                        last_flush_duration_ns: Some(_),
+                        context_stats: Some(_),
+                        ..
+                    }
+                )
+        }));
     }
 }
