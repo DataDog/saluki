@@ -1050,6 +1050,7 @@ fn dogstatsd_source_configuration(
             origin_detection_unified: origin.unified,
             origin_detection_optout: origin.optout_enabled,
             origin_detection_client: origin.detection_client,
+            always_add_global_tags: config.shared.static_tags.eks_fargate,
         },
         origin_telemetry_enabled: dogstatsd.telemetry.origin_breakdown,
         workload_provider: Some(workload_provider.clone()),
