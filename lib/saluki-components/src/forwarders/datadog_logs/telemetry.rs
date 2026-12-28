@@ -15,6 +15,15 @@ pub(super) struct LogsForwarderTelemetry {
     /// Logs in payloads that the intake rejected for good.
     events_dropped_rejected: Counter,
 
+    /// Logs in payloads that failed in a destination that doesn't retry.
+    events_dropped_failed: Counter,
+
+    /// Logs in payloads that a reliable destination lost because its queue was full.
+    events_dropped_queue_reliable: Counter,
+
+    /// Logs in payloads that an unreliable destination lost because its queue was full.
+    events_dropped_queue_unreliable: Counter,
+
     /// Attempts that failed, retried or not.
     failed_attempts: Counter,
 
@@ -28,6 +37,12 @@ pub(super) struct LogsForwarderTelemetry {
 impl LogsForwarderTelemetry {
     /// Registers the telemetry of the logs forwarder.
     pub(super) fn from_builder(builder: &MetricsBuilder) -> Self {
+        let queue_full = |reliable| {
+            builder.register_counter_with_tags(
+                "component_events_dropped_total",
+                ["intentional:true", "drop_reason:queue_limit", reliable],
+            )
+        };
         Self {
             events_sent: builder.register_counter("component_events_sent_total"),
             bytes_sent: builder.register_counter("component_bytes_sent_total"),
@@ -35,6 +50,12 @@ impl LogsForwarderTelemetry {
                 "component_events_dropped_total",
                 ["intentional:false", "drop_reason:http_rejected"],
             ),
+            events_dropped_failed: builder.register_counter_with_tags(
+                "component_events_dropped_total",
+                ["intentional:false", "drop_reason:http_failure"],
+            ),
+            events_dropped_queue_reliable: queue_full("reliable:true"),
+            events_dropped_queue_unreliable: queue_full("reliable:false"),
             failed_attempts: builder.register_counter_with_tags("component_errors_total", ["error_type:http_send"]),
             retries: builder.register_counter("logs_forwarder_retries_total"),
         }
@@ -49,6 +70,21 @@ impl LogsForwarderTelemetry {
     /// Tracks a payload that the intake rejected for good.
     pub(super) fn track_rejected(&self, events: usize) {
         self.events_dropped_rejected.increment(events as u64);
+    }
+
+    /// Tracks a payload that failed in a destination that doesn't retry.
+    pub(super) fn track_not_retried(&self, events: usize) {
+        self.events_dropped_failed.increment(events as u64);
+    }
+
+    /// Tracks a payload that a destination lost because its queue was full.
+    pub(super) fn track_queue_full(&self, events: usize, reliable: bool) {
+        let dropped = if reliable {
+            &self.events_dropped_queue_reliable
+        } else {
+            &self.events_dropped_queue_unreliable
+        };
+        dropped.increment(events as u64);
     }
 
     /// Tracks an attempt that failed.
