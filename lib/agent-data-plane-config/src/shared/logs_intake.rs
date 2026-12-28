@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use percent_encoding::{percent_decode_str, percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::Serialize;
 use url::Url;
 
@@ -318,8 +318,7 @@ fn parse_address(
     Ok(parsed)
 }
 
-/// The characters that a path prefix escapes, as Go's `URL.EscapedPath` does: all but the unreserved characters, `/`,
-/// and `$&+,:;=@`. A `%` stays as written, so that the escapes of the configuration stay too.
+/// The characters that Go's URL escaping escapes in a path: all but the unreserved characters, `/`, and `$&+,:;=@`.
 const PATH_ESCAPES: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'-')
     .remove(b'_')
@@ -333,8 +332,14 @@ const PATH_ESCAPES: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b':')
     .remove(b';')
     .remove(b'=')
-    .remove(b'@')
-    .remove(b'%');
+    .remove(b'@');
+
+/// Returns whether Go's URL parser keeps `path` as written: whether it has only unreserved characters, escapes, and
+/// the characters that Go accepts unescaped in a path (`validEncoded`).
+fn is_valid_escaped_path(path: &str) -> bool {
+    path.bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"-._~/$&+,:;=@%!'()*[]".contains(&byte))
+}
 
 /// Parses a URL with the `http` or `https` scheme as the Agent's `parseURL` does.
 fn parse_url(key: &'static str, address: &str, warnings: &mut Vec<LogsEndpointWarning>) -> Result<Address, String> {
@@ -368,7 +373,14 @@ fn parse_url(key: &'static str, address: &str, warnings: &mut Vec<LogsEndpointWa
             if invalid_escape {
                 return Err("invalid escape in the URL path".to_string());
             }
-            utf8_percent_encode(path, PATH_ESCAPES).to_string()
+            // As Go's `URL.EscapedPath` does, keep a path that is already escaped, and escape the decoded path
+            // otherwise.
+            if is_valid_escaped_path(path) {
+                path.to_string()
+            } else {
+                let decoded: Vec<u8> = percent_decode_str(path).collect();
+                percent_encode(&decoded, PATH_ESCAPES).to_string()
+            }
         }
         _ => String::new(),
     };
@@ -611,6 +623,22 @@ mod tests {
                     ..LogsIntake::default()
                 },
                 "https://proxy.example.com/team%20logs/a%20b/%C3%A9",
+            ),
+            (
+                "a logs_dd_url path that is already escaped stays as written",
+                LogsIntake {
+                    logs_dd_url: "https://proxy.example.com/team!blue/a%2Fb".to_string(),
+                    ..LogsIntake::default()
+                },
+                "https://proxy.example.com/team!blue/a%2Fb",
+            ),
+            (
+                "a logs_dd_url path that needs escaping is escaped from its decoded form",
+                LogsIntake {
+                    logs_dd_url: "https://proxy.example.com/team!blue/a%2Fb/c d".to_string(),
+                    ..LogsIntake::default()
+                },
+                "https://proxy.example.com/team%21blue/a/b/c%20d",
             ),
             (
                 "an IPv6 logs_dd_url keeps its brackets",
