@@ -266,7 +266,7 @@ def run_logged(cmd: list[str], cwd: Path, env: dict[str, str], stdin: str, stdou
     with stdout.open("w") as out, stderr.open("w") as err:
         proc = subprocess.run(cmd, cwd=cwd, env=env, input=stdin, stdout=out, stderr=err, text=True, check=False)
     if proc.returncode:
-        raise ReviewError(f"{cmd[0]} exited with status {proc.returncode}. See {stderr}")
+        raise ReviewError(f"{cmd[0]} exited with status {proc.returncode}. See {stdout} and {stderr}")
 
 
 def review_claude(wf: Workflow, ctx: dict) -> Path:
