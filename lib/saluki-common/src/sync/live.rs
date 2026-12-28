@@ -2,8 +2,8 @@
 //!
 //! [`channel`] creates a [`LivePublisher`] and a [`LiveSource`] that share one root value. The publisher replaces the
 //! root and notifies views. The source reads the root and creates [`Live`] views of parts of it. Each view caches a
-//! snapshot of its selected value and refreshes it only when [`Live::changed`] processes a notification.
-//! [`LiveSource::fixed`] creates a source with no publisher, whose views are fixed.
+//! snapshot of its selected value and refreshes it only when [`Live::changed`] or [`Live::refresh`] processes a
+//! notification. [`LiveSource::fixed`] creates a source with no publisher, whose views are fixed.
 //!
 //! ```
 //! use saluki_common::sync::live;
@@ -32,7 +32,10 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
-use futures::stream::{self, Stream};
+use futures::{
+    stream::{self, Stream},
+    FutureExt as _,
+};
 use tokio::sync::watch;
 
 /// Borrowed access to the source's projected value, hiding the source type.
@@ -242,6 +245,14 @@ impl<T: Clone + PartialEq + 'static> Live<T> {
         }
     }
 
+    /// Updates the snapshot if the selected value differs from it, without waiting. Returns `true` if it did.
+    ///
+    /// Unlike a single poll of [`changed`](Self::changed), this never misses a notification because the task used up its
+    /// cooperative scheduling budget.
+    pub fn refresh(&mut self) -> bool {
+        tokio::task::unconstrained(self.changed()).now_or_never().is_some()
+    }
+
     /// Converts this view into a stream of its changes.
     ///
     /// Each item comes from [`changed`](Self::changed): the stream skips the current snapshot but can yield a change
@@ -390,6 +401,37 @@ mod tests {
         assert_pending!(changed.poll());
         drop(changed);
         assert!(*view);
+    }
+
+    #[test]
+    fn refresh_takes_a_pending_change_without_waiting() {
+        let mut shared = Shared::new();
+        let mut view = shared.source.live(|root| &root.selected.value);
+
+        assert!(!view.refresh());
+        shared.update(|root| root.unrelated = 1);
+        assert!(!view.refresh());
+
+        shared.update(|root| root.selected.value = 1);
+        shared.update(|root| root.selected.value = 2);
+        assert_eq!(0, *view);
+        assert!(view.refresh());
+        assert_eq!(2, *view);
+        assert!(!view.refresh());
+
+        assert!(!Live::new_fixed(true).refresh());
+    }
+
+    #[tokio::test]
+    async fn refresh_works_without_cooperative_budget() {
+        let mut shared = Shared::new();
+        let mut view = shared.source.live(|root| &root.selected.value);
+
+        // More changes than the budget of a task allows before it yields.
+        for value in 1..=1_000 {
+            shared.update(|root| root.selected.value = value);
+            assert!(view.refresh(), "{value}");
+        }
     }
 
     #[test]
