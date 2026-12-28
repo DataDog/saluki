@@ -353,7 +353,7 @@ struct TraceEntry {
     /// The hex form of the trace ID, for the spans with a zero high half (first) and for the spans with a non-zero one
     /// (second). A trace has at most one non-zero high half, so these two cover all of its spans.
     trace_id_hex: [Option<MetaString>; 2],
-    /// Set when any span in the trace has a span ID of zero. Mirrors `normalizeV1`
+    /// Set when any span in the trace has a span ID of zero. Mirrors `normalize`
     /// (`pkg/trace/agent/normalizer.go`), which drops such a span along with the chunk containing it.
     dropped: bool,
     /// Whether the group has an invalid trace ID and must be dropped whole.
@@ -717,8 +717,9 @@ impl OtlpTracesTranslator {
                     v1_payload.observe(&dd_span);
                 }
 
-                // Malformed self-parented spans (parent == span == trace ID) get their parent
-                // cleared so root selection treats them as roots.
+                // Mirrors `normalize` (`pkg/trace/agent/normalizer.go`), which the Agent applies to OTLP spans. A span
+                // becomes a root when its parent ID equals its span ID and the low 64 bits of its trace ID. A span
+                // that is only its own parent stays a child.
                 let mut dd_span =
                     if dd_span.parent_id() == entry.trace_id_low && dd_span.parent_id() == dd_span.span_id() {
                         dd_span.with_parent_id(0)
@@ -2706,7 +2707,7 @@ mod tests {
     }
 
     /// A span whose span ID converts to zero is dropped along with the trace containing it, mirroring
-    /// `normalizeV1` (`pkg/trace/agent/normalizer.go`). https://github.com/DataDog/saluki/issues/2382
+    /// `normalize` (`pkg/trace/agent/normalizer.go`). https://github.com/DataDog/saluki/issues/2382
     #[test]
     fn translate_spans_drops_trace_containing_zero_span_id() {
         let recorder = TestRecorder::default();
@@ -3401,27 +3402,52 @@ mod tests {
         traces.iter().map(|t| t.spans().len()).sum()
     }
 
+    /// Translates `spans` once on each receive path and asserts that the `(span_id, parent_id)` pairs of the
+    /// resulting spans, sorted, equal `expected`.
+    fn assert_parent_ids_on_both_receive_paths(spans: Vec<OtlpSpan>, expected: &[(u64, u64)]) {
+        for disable_receive_resource_spans_v2 in [false, true] {
+            let settings = OtlpTracesSettings {
+                disable_receive_resource_spans_v2,
+                ..translator_config()
+            };
+            let traces = translate_with_settings(settings, build_resource_spans(vec![], spans.clone()));
+            let mut parent_ids: Vec<(u64, u64)> = traces
+                .iter()
+                .flat_map(Trace::spans)
+                .map(|span| (span.span_id(), span.parent_id()))
+                .collect();
+            parent_ids.sort_unstable();
+            assert_eq!(
+                parent_ids, expected,
+                "receive v2 disabled: {disable_receive_resource_spans_v2}"
+            );
+        }
+    }
+
+    /// A span whose parent, span, and trace IDs are all equal becomes a root. The Agent applies `normalize`
+    /// (`pkg/trace/agent/normalizer.go`) to OTLP spans, and it compares only the low 64 bits of the trace ID.
     #[test]
-    fn translate_spans_repairs_self_parented_spans() {
-        // parent == span == trace ID gets the parent cleared so the malformed span becomes a
-        // root; other spans keep their parents.
-        let trace = trace_id16(0, 1);
-        let self_parented = span_with_parent(trace, [0, 0, 0, 0, 0, 0, 0, 1], [0, 0, 0, 0, 0, 0, 0, 1], vec![]);
-        let child = span_with_parent(trace, [0, 0, 0, 0, 0, 0, 0, 2], [0, 0, 0, 0, 0, 0, 0, 1], vec![]);
+    fn translate_spans_clears_a_parent_id_equal_to_the_span_and_trace_ids() {
+        let spans = vec![
+            span_with_parent(trace_id16(0, 1), 1u64.to_be_bytes(), 1u64.to_be_bytes(), vec![]),
+            span_with_parent(trace_id16(0, 1), 2u64.to_be_bytes(), 1u64.to_be_bytes(), vec![]),
+            span_with_parent(trace_id16(9, 3), 3u64.to_be_bytes(), 3u64.to_be_bytes(), vec![]),
+        ];
+        assert_parent_ids_on_both_receive_paths(spans, &[(1, 0), (2, 1), (3, 0)]);
+    }
 
-        let rs = build_resource_spans(vec![], vec![self_parented, child]);
-        let traces = translate(rs);
-        assert_eq!(traces.len(), 1);
-
-        let spans = traces[0].spans();
-        let repaired = spans
-            .iter()
-            .find(|s| s.span_id() == 1)
-            .expect("self-parented span is present");
-        assert_eq!(repaired.parent_id(), 0, "the self-parented span's parent is cleared");
-
-        let child = spans.iter().find(|s| s.span_id() == 2).expect("child is present");
-        assert_eq!(child.parent_id(), 1, "the child's parent is untouched");
+    /// A span whose parent ID equals its span ID, but not the low 64 bits of its trace ID, keeps its parent ID. The
+    /// Agent applies `normalize` (`pkg/trace/agent/normalizer.go`) to OTLP spans, so the span stays
+    /// a child. Regression test for https://github.com/DataDog/saluki/issues/3414.
+    #[test]
+    fn translate_spans_keeps_a_span_that_is_only_its_own_parent() {
+        let spans = vec![span_with_parent(
+            trace_id16(0, 7),
+            1u64.to_be_bytes(),
+            1u64.to_be_bytes(),
+            vec![],
+        )];
+        assert_parent_ids_on_both_receive_paths(spans, &[(1, 1)]);
     }
 
     /// Translates the spans of one resource into its single trace. Each entry of `span_attributes` is one span.

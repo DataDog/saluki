@@ -134,24 +134,6 @@ procedure:
           kinds: [extra]
           when: {name: [otlpprobe.tstat.measured_resource_root, otlpprobe.tstat.measured_resource]}
           reason: ADP writes an integer `_dd.measured` of a resource as a string tag. The Agent does not.
-        - gap: gap/otlp-self-parent
-          issue: 3414
-          paths: [stats.groups]
-          kinds: [missing]
-          when: {name: [otlpprobe.tstat.self_parent], is_trace_root: [false]}
-          reason: The Agent keeps a span that is its own parent as a child.
-        - gap: gap/otlp-self-parent
-          issue: 3414
-          paths: [stats.groups]
-          kinds: [extra]
-          when: {name: [otlpprobe.tstat.self_parent], is_trace_root: [true]}
-          reason: ADP makes a span that is its own parent a root.
-        - gap: gap/otlp-self-parent
-          issue: 3414
-          paths: [span.parent_id]
-          kinds: [value]
-          when: {name: [otlpprobe.tstat.self_parent]}
-          reason: The Agent keeps the parent ID of a span that is its own parent. ADP sets it to 0.
         - gap: gap/otlp-grpc-status-code-tag
           issue: 3418
           paths: [span.metrics.rpc.grpc.status_code]
