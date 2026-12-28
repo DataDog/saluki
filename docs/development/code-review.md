@@ -42,6 +42,11 @@ to select commits in your checkout. Review commits you trust, because the review
 You need `uv`, Node.js, and a local login for each reviewer you run. The script uses `gh` with access to
 `DataDog/code-review-action` to download the pinned workflow if it is missing from the local cache.
 
+If your organization deploys `managed-mcp.json`, select `codex`. Claude Code rejects the strict MCP filtering this
+script uses when a managed file is present. See [managed MCP configuration][managed-mcp].
+
+[managed-mcp]: https://code.claude.com/docs/en/managed-mcp#servers-passed-with---mcp-config-or---strict-mcp-config
+
 The pin comes from `origin/main` by default. The script prints the review and writes it with the logs to the directory
 shown in its output. Use `--help` to see the available options.
 

@@ -118,6 +118,12 @@ def log(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
 
 
+def error_message(error: Exception) -> str:
+    if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+        return f"{error}\n{error.stderr.strip()}"
+    return str(error) or type(error).__name__
+
+
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
     kwargs.setdefault("check", True)
     return subprocess.run(cmd, **kwargs)
@@ -277,7 +283,8 @@ def review_claude(wf: Workflow, ctx: dict) -> Path:
     prompt = wf.expand(step["with"]["prompt"])
     claude_args = shlex.split(step["with"].get("claude_args", ""))
     cmd = ["claude", "--print", "--output-format", "stream-json", "--verbose", *claude_args]
-    cmd += ["--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"]
+    cmd += ["--setting-sources", "", "--settings", '{"disableAllHooks": true}']
+    cmd += ["--strict-mcp-config", "--no-session-persistence"]
     if ctx["claude_model"]:
         cmd += ["--model", ctx["claude_model"]]
     env = {**ctx["env"], **wf.step_env(step)}
@@ -486,8 +493,14 @@ def main() -> int:
     if pattern:
         clone(repo, prepare / "__trusted", trusted_sha, sparse=str(pattern).split())
     shutil.copytree(action_dir, prepare / "_action")
+    prepare_env = {
+        **env,
+        "GITHUB_WORKSPACE": str(prepare),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+    }
     for name in PREPARE_STEPS:
-        wf.run_step("prepare", name, prepare, {**env, "GITHUB_WORKSPACE": str(prepare)})
+        wf.run_step("prepare", name, prepare, prepare_env)
 
     ctx = {
         "repo": repo,
@@ -518,7 +531,7 @@ def main() -> int:
             (out / f"review-{provider}.md").write_text(text)
             results[provider] = text
         except Exception as e:
-            errors[provider] = f"{type(e).__name__}: {e}"
+            errors[provider] = error_message(e)
 
     threads = [threading.Thread(target=worker, args=(p,)) for p in providers]
     for t in threads:
@@ -536,8 +549,5 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except subprocess.CalledProcessError as e:
-        detail = e.stderr.strip() if e.stderr else str(e)
-        sys.exit(f"error: {detail}")
-    except (ReviewError, OSError) as e:
-        sys.exit(f"error: {e}")
+    except (ReviewError, subprocess.CalledProcessError, OSError) as e:
+        sys.exit(f"error: {error_message(e)}")
