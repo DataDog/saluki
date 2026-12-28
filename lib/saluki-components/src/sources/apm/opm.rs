@@ -274,9 +274,9 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}/api/v2/validate", listener.local_addr().unwrap());
 
-        for request_timeout_secs in [1, 60] {
+        for request_timeout in [Some(Duration::from_secs(1)), None] {
             let forwarder = ForwarderConfiguration {
-                request_timeout_secs,
+                request_timeout,
                 skip_ssl_validation: true,
                 ..forwarder_configuration()
             };
@@ -288,7 +288,7 @@ mod tests {
             assert_eq!(fetcher.fetch_with_retries(Duration::from_millis(1)).await, None);
 
             // Four attempts, and less than a second of retry delays.
-            assert_eq!(start.elapsed().as_secs(), 40, "{request_timeout_secs}");
+            assert_eq!(start.elapsed().as_secs(), 40, "{request_timeout:?}");
         }
     }
 

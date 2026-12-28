@@ -4817,8 +4817,32 @@ mod tests {
         );
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
+    async fn an_intake_client_without_a_request_timeout_waits_for_a_response() {
+        init_tls_crypto_provider();
+        let config = ForwarderConfiguration {
+            request_timeout: None,
+            skip_ssl_validation: true,
+            ..forwarder_configuration()
+        };
+        let mut client = intake_http_client_builder(&config, config.effective_min_tls_version())
+            .and_then(|builder| builder.build())
+            .expect("client should build");
+
+        // The listener accepts connections in its backlog, and never answers.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let request = Request::get(format!("http://{}/", listener.local_addr().unwrap()))
+            .body(Empty::<Bytes>::new())
+            .unwrap();
+        // The wait is much longer than the client's default request timeout.
+        let result = timeout(Duration::from_secs(3600), client.send(request)).await;
+        assert!(result.is_err(), "the request should still be pending");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn no_request_timeout_delivers_to_a_slow_endpoint() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
         let (server_url, counter, _requests) =
             start_recording_http_server_with_delay(vec![StatusCode::OK], Duration::from_millis(200)).await;
         let live = LiveForwarderConfiguration {
@@ -4837,6 +4861,19 @@ mod tests {
         let answered = wait_for_count_at_least(&counter, 1, Duration::from_secs(3)).await;
         drain_test_forwarder(supervisor, handle).await;
         assert_eq!(answered, 1, "the endpoint should answer the request");
+
+        let events_sent = metrics::Key::from_parts(
+            "component_events_sent_total",
+            vec![
+                metrics::Label::new("component_id", "test_forwarder"),
+                metrics::Label::new("component_type", "forwarder"),
+            ],
+        );
+        assert_eq!(
+            recorder.counter(events_sent),
+            Some(1),
+            "the client should receive the answer"
+        );
     }
 
     #[tokio::test]
