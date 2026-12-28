@@ -1,9 +1,12 @@
 //! Datadog logs forwarder.
 //!
-//! Sends logs to the logs intake with the Agent's rules for logs: a bounded queue in front of the destination, so that
-//! backpressure reaches the encoder; a fixed number of requests in flight; and retries that go on until the intake
-//! accepts a request or rejects it for good. The forwarder keeps no retry storage of its own, so an accepted payload
-//! reaches the intake, is dropped where its retries end, or is lost when the forwarder stops.
+//! Sends logs to the logs intakes with the Agent's rules for logs: a bounded queue in front of each destination, so that
+//! backpressure reaches the encoder; a fixed number of requests in flight for each destination; and retries that go on
+//! until the intake accepts a request or rejects it for good. The forwarder keeps no retry storage of its own, so an
+//! accepted payload reaches the intake, is dropped where its retries end, or is lost when the forwarder stops.
+//!
+//! Each payload goes to the primary intake, and to every additional destination. The `worker` module describes when a
+//! destination holds up the pipeline, and when it loses payloads instead.
 //!
 //! After its input closes, the forwarder keeps sending until it delivers or drops every payload that it accepted. It
 //! has no stop grace period of its own: the shutdown timeout of the topology halts it, as for any component. The
@@ -12,6 +15,7 @@
 use std::{pin::pin, time::Duration};
 
 use async_trait::async_trait;
+use futures::future::join_all;
 use http::Uri;
 use saluki_common::sync::live::Live;
 use saluki_core::{
@@ -22,18 +26,17 @@ use saluki_core::{
     observability::ComponentMetricsExt as _,
     runtime::{self, ShutdownStrategy},
 };
-use saluki_error::{generic_error, ErrorContext as _, GenericError};
-use saluki_io::net::client::http::HttpClient;
+use saluki_error::{ErrorContext as _, GenericError};
 use saluki_metrics::MetricsBuilder;
 use tokio::{select, sync::mpsc};
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 use crate::common::datadog::{
     api_key::ApiKeyCell,
     config::{ForwarderConfiguration, ForwarderHttpProtocol},
     io::{intake_http_client_builder, IntakeHttpClientSettings, InvalidApiKeyReporter, RB_BUFFER_CHUNK_SIZE},
-    middleware::{system_clock, UnixMillisClock},
-    retry::{SecretsGateRefresher, SecretsHttpClassifier},
+    middleware::system_clock,
+    retry::{SecretsGate, SecretsGateRefresher, SecretsHttpClassifier},
     LOGS_V1_PATH, LOGS_V2_PATH,
 };
 
@@ -49,8 +52,26 @@ use self::retry::RetryState;
 mod telemetry;
 use self::telemetry::LogsForwarderTelemetry;
 
-/// Name of the logs intake in the logs of the API key cell.
-const LOGS_ENDPOINT_SOURCE: &str = "logs intake";
+mod worker;
+use self::worker::{DestinationSender, Worker};
+
+/// A destination that gets a copy of every logs payload, next to the primary logs intake.
+pub struct AdditionalLogsDestination {
+    /// URL of the logs intake, without the intake path: the scheme, the authority, and an optional path prefix.
+    pub endpoint: String,
+
+    /// The API key of the logs intake. A change reaches the next attempt.
+    pub api_key: Live<String>,
+
+    /// Whether the destination is reliable.
+    ///
+    /// A reliable destination retries, and holds up the pipeline when no other reliable destination accepts payloads.
+    /// An unreliable destination sends each payload once, and only after a reliable destination accepted it.
+    pub is_reliable: bool,
+
+    /// Age at which a connection to the intake closes. [`Duration::ZERO`] keeps connections open.
+    pub connection_reset_interval: Duration,
+}
 
 /// Datadog logs forwarder configuration.
 pub struct DatadogLogsForwarderConfiguration {
@@ -60,16 +81,21 @@ pub struct DatadogLogsForwarderConfiguration {
     /// fields of its own.
     pub forwarder: ForwarderConfiguration,
 
-    /// URL of the logs intake, without the intake path: the scheme, the authority, and an optional path prefix.
+    /// URL of the primary logs intake, without the intake path: the scheme, the authority, and an optional path prefix.
+    ///
+    /// The primary logs intake is a reliable destination.
     pub endpoint: String,
 
-    /// The API key of the logs intake. A change reaches the next attempt.
+    /// The API key of the primary logs intake. A change reaches the next attempt.
     pub api_key: Live<String>,
+
+    /// The other destinations, in order.
+    pub additional_destinations: Vec<AdditionalLogsDestination>,
 
     /// Whether secret resolution might replace a rejected API key, which makes a `403 Forbidden` worth a retry.
     pub secrets_in_use: Live<bool>,
 
-    /// Number of requests in flight at the same time. Zero reads as one.
+    /// Number of requests in flight at the same time for each destination. Zero reads as one.
     pub max_concurrent_sends: usize,
 
     /// Whether requests go to Version 2 of the logs intake API.
@@ -84,7 +110,7 @@ pub struct DatadogLogsForwarderConfiguration {
     /// HTTP protocol of the connections to the intake.
     pub http_protocol: ForwarderHttpProtocol,
 
-    /// Age at which a connection to the intake closes. [`Duration::ZERO`] keeps connections open.
+    /// Age at which a connection to the primary intake closes. [`Duration::ZERO`] keeps connections open.
     pub connection_reset_interval: Duration,
 
     /// Backoff between attempts.
@@ -98,12 +124,12 @@ pub struct DatadogLogsForwarderConfiguration {
 }
 
 impl DatadogLogsForwarderConfiguration {
-    /// Returns the URL of the intake path.
-    fn intake_uri(&self) -> Result<Uri, GenericError> {
+    /// Returns the URL of the intake path of `endpoint`.
+    fn intake_uri(&self, endpoint: &str) -> Result<Uri, GenericError> {
         let path = if self.use_v2_api { LOGS_V2_PATH } else { LOGS_V1_PATH };
-        format!("{}{}", self.endpoint, path)
+        format!("{endpoint}{path}")
             .parse()
-            .with_error_context(|| format!("Invalid logs intake URL '{}'.", self.endpoint))
+            .with_error_context(|| format!("Invalid logs intake URL '{endpoint}'."))
     }
 
     /// Returns the time limit of each request, or `None` for no limit.
@@ -122,13 +148,48 @@ impl DatadogLogsForwarderConfiguration {
             .saturating_mul(RB_BUFFER_CHUNK_SIZE)
     }
 
-    /// Returns the settings of the HTTP client.
-    fn http_client_settings(&self) -> IntakeHttpClientSettings {
+    /// Returns the settings of the HTTP client of a destination.
+    fn http_client_settings(&self, connection_reset_interval: Duration) -> IntakeHttpClientSettings {
         let mut settings = IntakeHttpClientSettings::from_forwarder_config_resolving_tls(&self.forwarder);
         settings.request_timeout = self.effective_request_timeout();
         settings.http_protocol = self.http_protocol;
-        settings.connection_reset_interval = self.connection_reset_interval;
+        settings.connection_reset_interval = connection_reset_interval;
         settings
+    }
+
+    /// Builds a destination that sends to `endpoint`.
+    fn build_destination(
+        &self, endpoint: &str, api_key: &Live<String>, is_reliable: bool, connection_reset_interval: Duration,
+        shared: &DestinationContext,
+    ) -> Result<Destination, GenericError> {
+        let uri = self.intake_uri(endpoint)?;
+        let client = intake_http_client_builder(&self.http_client_settings(connection_reset_interval))?
+            .build()
+            .error_context("Failed to build the logs HTTP client.")?;
+        // A view only refreshes its snapshot when it waits for a change, so read the current key through a new view.
+        let api_key_cell = ApiKeyCell::new(api_key.project(|key| key).as_str())
+            .with_error_context(|| format!("Invalid API key for the logs intake '{endpoint}'."))?;
+
+        Ok(Destination {
+            endpoint: endpoint.to_string(),
+            api_key: api_key.clone(),
+            api_key_cell: api_key_cell.clone(),
+            is_reliable,
+            http: HttpLogsDestination::new(HttpLogsDestinationConfig {
+                client,
+                invalid_api_key: InvalidApiKeyReporter::new(shared.emitter.clone(), uri.to_string()),
+                uri,
+                use_v2_api: self.use_v2_api,
+                api_key: api_key_cell,
+                classifier: SecretsHttpClassifier::new(shared.secrets.clone()),
+                retry: RetryState::new(&self.backoff),
+                should_retry: is_reliable,
+                clock: system_clock(),
+                request_timeout: self.effective_request_timeout(),
+                max_concurrent_sends: self.max_concurrent_sends,
+                telemetry: shared.telemetry.clone(),
+            }),
+        })
     }
 }
 
@@ -139,14 +200,27 @@ impl MemoryBounds for DatadogLogsForwarderConfiguration {
             .with_single_value::<DatadogLogsForwarder>("component struct");
 
         // A payload is held from when the forwarder takes it from its input until its last attempt ends: while the
-        // forwarder waits for room in the destination queue, in the destination queue, and in a send slot. A retry
+        // worker waits for a destination to accept it, in the queue of a destination, and in a send slot. A retry
         // clones the request of a payload, but the clone shares its body. The payloads in the input channel of the
         // forwarder aren't counted: the topology doesn't count payload channels yet (#4154).
         //
+        // The destinations share a payload, but one that is stalled holds other payloads than one that isn't. So the
+        // bound counts the queue and the send slots of each destination in full.
+        //
         // Each send slot also keeps the start of a response body.
-        let send_slots = UsageExpr::config(
-            "logs_config.batch_max_concurrent_send",
-            self.max_concurrent_sends.max(1),
+        let destinations = UsageExpr::constant("logs destinations", 1 + self.additional_destinations.len());
+        let send_slots = UsageExpr::product(
+            "send slots",
+            destinations.clone(),
+            UsageExpr::config(
+                "logs_config.batch_max_concurrent_send",
+                self.max_concurrent_sends.max(1),
+            ),
+        );
+        let queue_slots = UsageExpr::product(
+            "destination queue slots",
+            destinations,
+            UsageExpr::constant("destination queue", DESTINATION_QUEUE_CAPACITY),
         );
         builder
             .firm()
@@ -154,7 +228,11 @@ impl MemoryBounds for DatadogLogsForwarderConfiguration {
                 "held logs payloads",
                 UsageExpr::sum(
                     "held payload slots",
-                    UsageExpr::constant("input and destination queue", 1 + DESTINATION_QUEUE_CAPACITY),
+                    UsageExpr::sum(
+                        "worker and destination queues",
+                        UsageExpr::constant("worker", 1),
+                        queue_slots,
+                    ),
                     send_slots.clone(),
                 ),
                 UsageExpr::config("maximum logs payload size", self.held_payload_size()),
@@ -175,47 +253,62 @@ impl ForwarderBuilder for DatadogLogsForwarderConfiguration {
 
     async fn build(&self, context: BuildContext) -> Result<Box<dyn Forwarder + Send>, GenericError> {
         let metrics_builder = MetricsBuilder::from_component_context(context.component_context());
-        let client = intake_http_client_builder(&self.http_client_settings())?
-            .build()
-            .error_context("Failed to build the logs HTTP client.")?;
-        // A view only refreshes its snapshot when it waits for a change, so read the current key through a new view.
-        let api_key_cell =
-            ApiKeyCell::new(self.api_key.project(|key| key).as_str()).error_context("Invalid logs intake API key.")?;
-        let uri = self.intake_uri()?;
-        let emitter = DiagnosticsEmitter::from_current(context.identity())
-            .error_context("Failed to create the diagnostics emitter of the logs forwarder.")?;
-        let invalid_api_key = InvalidApiKeyReporter::new(emitter, uri.to_string());
+        let telemetry = LogsForwarderTelemetry::from_builder(&metrics_builder);
+        // Start the gate from the current setting, not from the snapshot of the view.
+        let secrets_refresher = SecretsGateRefresher::new(self.secrets_in_use.project(|in_use| in_use));
+        let shared = DestinationContext {
+            emitter: DiagnosticsEmitter::from_current(context.identity())
+                .error_context("Failed to create the diagnostics emitter of the logs forwarder.")?,
+            secrets: secrets_refresher.gate.clone(),
+            telemetry: telemetry.clone(),
+        };
+
+        let mut destinations = vec![self.build_destination(
+            &self.endpoint,
+            &self.api_key,
+            true,
+            self.connection_reset_interval,
+            &shared,
+        )?];
+        for additional in &self.additional_destinations {
+            destinations.push(self.build_destination(
+                &additional.endpoint,
+                &additional.api_key,
+                additional.is_reliable,
+                additional.connection_reset_interval,
+                &shared,
+            )?);
+        }
 
         Ok(Box::new(DatadogLogsForwarder {
-            client,
-            uri,
-            invalid_api_key,
-            use_v2_api: self.use_v2_api,
-            api_key: self.api_key.clone(),
-            api_key_cell,
-            secrets_in_use: self.secrets_in_use.clone(),
-            max_concurrent_sends: self.max_concurrent_sends,
-            request_timeout: self.effective_request_timeout(),
-            backoff: self.backoff.clone(),
-            clock: system_clock(),
-            telemetry: LogsForwarderTelemetry::from_builder(&metrics_builder),
+            destinations,
+            secrets_refresher,
+            telemetry,
         }))
     }
 }
 
-/// Datadog logs forwarder.
-struct DatadogLogsForwarder {
-    client: HttpClient,
-    uri: Uri,
-    invalid_api_key: InvalidApiKeyReporter,
-    use_v2_api: bool,
+/// What the destinations of a forwarder share.
+struct DestinationContext {
+    emitter: DiagnosticsEmitter,
+    secrets: SecretsGate,
+    telemetry: LogsForwarderTelemetry,
+}
+
+/// A destination of the forwarder, before it runs.
+struct Destination {
+    /// URL of the intake, which names the destination in the logs of its API key.
+    endpoint: String,
     api_key: Live<String>,
     api_key_cell: ApiKeyCell,
-    secrets_in_use: Live<bool>,
-    max_concurrent_sends: usize,
-    request_timeout: Option<Duration>,
-    backoff: LogsBackoffConfiguration,
-    clock: UnixMillisClock,
+    is_reliable: bool,
+    http: HttpLogsDestination,
+}
+
+/// Datadog logs forwarder.
+struct DatadogLogsForwarder {
+    destinations: Vec<Destination>,
+    secrets_refresher: SecretsGateRefresher,
     telemetry: LogsForwarderTelemetry,
 }
 
@@ -223,70 +316,51 @@ struct DatadogLogsForwarder {
 impl Forwarder for DatadogLogsForwarder {
     async fn run(self: Box<Self>, mut context: ForwarderContext) -> Result<(), GenericError> {
         let Self {
-            client,
-            uri,
-            invalid_api_key,
-            use_v2_api,
-            api_key,
-            api_key_cell,
-            secrets_in_use,
-            max_concurrent_sends,
-            request_timeout,
-            backoff,
-            clock,
+            destinations,
+            secrets_refresher,
             telemetry,
         } = *self;
 
         let mut health = context.take_health_handle();
 
-        // Both refreshers are supervised children of this component, and stop when it returns.
-        spawn_api_key_refresher(api_key, api_key_cell.clone());
-        // Start the gate from the current setting, not from the snapshot of the view.
-        let secrets_refresher = SecretsGateRefresher::new(secrets_in_use.project(|in_use| in_use));
-        let classifier = SecretsHttpClassifier::new(secrets_refresher.gate.clone());
+        // The refreshers are supervised children of this component, and stop when it returns.
         secrets_refresher.spawn();
 
-        let destination = HttpLogsDestination::new(HttpLogsDestinationConfig {
-            client,
-            uri,
-            use_v2_api,
-            api_key: api_key_cell,
-            classifier,
-            retry: RetryState::new(&backoff),
-            clock,
-            invalid_api_key,
-            request_timeout,
-            max_concurrent_sends,
-            telemetry,
-        });
-        let mut is_retrying = destination.is_retrying();
-        let (payloads_tx, payloads_rx) = mpsc::channel(DESTINATION_QUEUE_CAPACITY);
+        let mut reliable = Vec::new();
+        let mut unreliable = Vec::new();
+        let mut runs = Vec::with_capacity(destinations.len());
+        for destination in destinations {
+            spawn_api_key_refresher(destination.endpoint, destination.api_key, destination.api_key_cell);
+
+            let (payloads_tx, payloads_rx) = mpsc::channel(DESTINATION_QUEUE_CAPACITY);
+            let sender = DestinationSender::new(payloads_tx, destination.http.is_retrying());
+            if destination.is_reliable {
+                reliable.push(sender);
+            } else {
+                unreliable.push(sender);
+            }
+            runs.push(destination.http.run(payloads_rx));
+        }
+        let worker = Worker::new(reliable, unreliable, telemetry);
 
         // Nothing gates readiness: the intake checks the key on each request, and the forwarder doesn't check it at
         // startup.
         health.mark_ready();
         debug!("Datadog logs forwarder started.");
 
-        let mut input = pin!(forward_payloads(&mut context, payloads_tx));
-        let mut destination = pin!(destination.run(payloads_rx));
+        let mut input = pin!(forward_payloads(&mut context, worker));
+        let mut destinations = pin!(join_all(runs));
         let mut input_open = true;
 
         loop {
             select! {
                 _ = health.live() => {}
-                Ok(()) = is_retrying.changed() => {
-                    if *is_retrying.borrow_and_update() {
-                        warn!("The logs intake is failing. Logs requests are retrying with a backoff.");
-                    } else {
-                        info!("The logs destination no longer reports that it retries.");
-                    }
-                }
-                // When the input closes, the destination delivers the payloads that it holds, then returns.
+                // When the input closes, the destinations deliver the payloads that they hold, then return.
                 result = &mut input, if input_open => {
                     result?;
                     input_open = false;
                 }
-                () = &mut destination => break,
+                _ = &mut destinations => break,
             }
         }
 
@@ -295,10 +369,8 @@ impl Forwarder for DatadogLogsForwarder {
     }
 }
 
-/// Moves the payloads of the forwarder's input to the destination queue until the input closes.
-async fn forward_payloads(
-    context: &mut ForwarderContext, payloads_tx: mpsc::Sender<LogsPayload>,
-) -> Result<(), GenericError> {
+/// Moves the payloads of the forwarder's input to the destinations until the input closes.
+async fn forward_payloads(context: &mut ForwarderContext, mut worker: Worker) -> Result<(), GenericError> {
     while let Some(payload) = context.payloads().next().await {
         let Some(http_payload) = payload.try_into_http_payload() else {
             warn!("Dropping a logs payload that is not an HTTP payload.");
@@ -306,20 +378,20 @@ async fn forward_payloads(
         };
 
         let (payload_meta, request) = http_payload.into_parts();
-        let payload = LogsPayload {
-            request,
-            event_count: payload_meta.event_count(),
-        };
-        payloads_tx
-            .send(payload)
-            .await
-            .map_err(|_| generic_error!("The logs destination stopped before its input closed."))?;
+        worker
+            .dispatch(LogsPayload {
+                request,
+                event_count: payload_meta.event_count(),
+            })
+            .await?;
     }
 
     Ok(())
 }
 
 /// Copies the current API key into `cell`, then spawns the supervised child that copies each new API key into `cell`.
+///
+/// `endpoint` names what the key is for in the logs.
 ///
 /// The first copy happens before the spawn, so that the first request carries the key that is current when the
 /// forwarder starts, as with `ApiKeyRefresher::new`.
@@ -331,19 +403,19 @@ async fn forward_payloads(
 /// # Panics
 ///
 /// Panics if called outside of a supervision tree.
-fn spawn_api_key_refresher(api_key: Live<String>, cell: ApiKeyCell) {
+fn spawn_api_key_refresher(endpoint: String, api_key: Live<String>, cell: ApiKeyCell) {
     // A view only refreshes its snapshot when it waits for a change, so read the current key through a new view.
     let api_key = api_key.project(|key| key);
-    cell.refresh(LOGS_ENDPOINT_SOURCE, api_key.as_str());
-    runtime::worker("logs_api_key_refresher", follow_api_key(api_key, cell))
+    cell.refresh(&endpoint, api_key.as_str());
+    runtime::worker("logs_api_key_refresher", follow_api_key(endpoint, api_key, cell))
         .with_shutdown_strategy(ShutdownStrategy::Brutal)
         .spawn();
 }
 
 /// Copies what `api_key` holds into `cell` for as long as the view keeps reporting changes.
-async fn follow_api_key(mut api_key: Live<String>, cell: ApiKeyCell) {
+async fn follow_api_key(endpoint: String, mut api_key: Live<String>, cell: ApiKeyCell) {
     loop {
-        cell.refresh(LOGS_ENDPOINT_SOURCE, api_key.as_str());
+        cell.refresh(&endpoint, api_key.as_str());
         api_key.changed().await;
     }
 }

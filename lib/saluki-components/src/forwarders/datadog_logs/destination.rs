@@ -1,10 +1,10 @@
 //! Delivery of logs payloads to one destination.
 //!
-//! A destination keeps a fixed number of requests in flight. It retries a request until the intake accepts it, and
-//! drops it only when the intake rejects it for good. All the requests of a destination share its retry state, so they
-//! back off together.
+//! A destination keeps a fixed number of requests in flight. A reliable destination retries a request until the intake
+//! accepts it, and drops it only when the intake rejects it for good. All its requests share its retry state, so they
+//! back off together. An unreliable destination sends each request once, and never reports that it is retrying.
 
-use std::{fmt, sync::Arc, time::Duration};
+use std::{fmt, pin::pin, sync::Arc, time::Duration};
 
 use bytes::{Bytes, BytesMut};
 use http::{header::HeaderName, HeaderValue, Request, Response, StatusCode, Uri};
@@ -14,11 +14,12 @@ use saluki_common::{buf::FrozenChunkedBytesBuffer, task::JoinSetExt as _};
 use saluki_error::{ErrorChainExt as _, GenericError};
 use saluki_io::net::{client::http::HttpClient, util::retry::RetryClassifier as _};
 use tokio::{
+    select,
     sync::{mpsc, watch, Semaphore},
     task::{JoinError, JoinSet},
     time::{sleep, timeout_at, Instant},
 };
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use super::{retry::RetryState, telemetry::LogsForwarderTelemetry};
 use crate::common::datadog::{
@@ -72,6 +73,9 @@ pub(super) struct HttpLogsDestinationConfig {
     /// The retry state of the destination.
     pub(super) retry: RetryState,
 
+    /// Whether the destination retries, and so whether it is reliable.
+    pub(super) should_retry: bool,
+
     /// The clock that stamps each attempt.
     pub(super) clock: UnixMillisClock,
 
@@ -105,6 +109,7 @@ impl HttpLogsDestination {
             api_key,
             classifier,
             retry,
+            should_retry,
             clock,
             invalid_api_key,
             request_timeout,
@@ -120,6 +125,7 @@ impl HttpLogsDestination {
                 api_key,
                 classifier,
                 retry,
+                should_retry,
                 clock,
                 invalid_api_key,
                 request_timeout,
@@ -140,7 +146,26 @@ impl HttpLogsDestination {
     }
 
     /// Delivers the payloads that `payloads` yields, and returns when the channel is closed and every payload is done.
-    pub(super) async fn run(self, mut payloads: mpsc::Receiver<LogsPayload>) {
+    pub(super) async fn run(self, payloads: mpsc::Receiver<Arc<LogsPayload>>) {
+        let uri = self.sender.uri.clone();
+        let mut is_retrying = self.is_retrying();
+        let mut deliver = pin!(self.deliver(payloads));
+
+        loop {
+            select! {
+                Ok(()) = is_retrying.changed() => {
+                    if *is_retrying.borrow_and_update() {
+                        warn!(%uri, "The logs intake is failing. Logs requests are retrying with a backoff.");
+                    } else {
+                        info!(%uri, "The logs destination no longer reports that it retries.");
+                    }
+                }
+                () = &mut deliver => break,
+            }
+        }
+    }
+
+    async fn deliver(self, mut payloads: mpsc::Receiver<Arc<LogsPayload>>) {
         let Self {
             client,
             sender,
@@ -196,6 +221,7 @@ struct HttpSender {
     api_key: ApiKeyCell,
     classifier: SecretsHttpClassifier<()>,
     retry: RetryState,
+    should_retry: bool,
     clock: UnixMillisClock,
     invalid_api_key: InvalidApiKeyReporter,
     request_timeout: Option<Duration>,
@@ -206,8 +232,9 @@ struct HttpSender {
 impl HttpSender {
     /// Sends `payload` until the intake accepts it or rejects it for good.
     ///
-    /// After each error worth a retry, the request waits for the backoff of the destination before its next attempt.
-    async fn send_payload(&self, client: &mut HttpClient, payload: LogsPayload) {
+    /// After each error worth a retry, the request waits for the backoff of the destination before its next attempt. An
+    /// unreliable destination drops the payload instead.
+    async fn send_payload(&self, client: &mut HttpClient, payload: Arc<LogsPayload>) {
         loop {
             let failure = match self.send_once(client, &payload).await {
                 Ok(()) => {
@@ -221,7 +248,20 @@ impl HttpSender {
             };
 
             self.telemetry.track_failed_attempt();
-            if failure.is_beyond_standard_status() || self.classifier.should_retry(&failure.classifier_input()) {
+            let worth_a_retry =
+                failure.is_beyond_standard_status() || self.classifier.should_retry(&failure.classifier_input());
+            if worth_a_retry && !self.should_retry {
+                // Every payload fails during an outage, so this isn't a warning.
+                self.telemetry.track_not_retried(payload.event_count);
+                debug!(
+                    uri = %self.uri,
+                    reason = %failure,
+                    event_count = payload.event_count,
+                    "Dropping a logs payload that an unreliable destination could not send."
+                );
+                return;
+            }
+            if worth_a_retry {
                 warn!(uri = %self.uri, reason = %failure, "Could not send a logs payload. Retrying.");
                 let (errors, backoff) = self.retry.record_retryable_error();
                 debug!(
