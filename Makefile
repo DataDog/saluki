@@ -913,6 +913,7 @@ ifeq ($(shell test -S /var/run/datadog/apm.socket || echo not-found), not-found)
 endif
 	@echo "[*] Running ADP under ddprof (service: adp, environment: local, version: $(GIT_COMMIT))..."
 	@DD_API_KEY=api-key-adp-profiling DD_HOSTNAME=adp-profiling DD_DD_URL=http://127.0.0.1:9095 \
+	DD_APM_DD_URL=http://127.0.0.1:9095 \
 	DD_DATA_PLANE_STANDALONE_MODE=true \
 	DD_DOGSTATSD_PORT=9191 DD_DOGSTATSD_SOCKET=/tmp/adp-dogstatsd-dgram.sock DD_DOGSTATSD_STREAM_SOCKET=/tmp/adp-dogstatsd-stream.sock \
 	DD_DATA_PLANE_OTLP_ENABLED=true DD_OTLP_CONFIG="{}" \
