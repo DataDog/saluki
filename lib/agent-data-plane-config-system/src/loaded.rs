@@ -9,7 +9,7 @@
 use std::path::Path;
 
 use agent_data_plane_config::SalukiConfiguration;
-use datadog_agent_config::{apply_datadog_env_vars, datadog_renamed_keys, invalid_boolean_keys, RenamedKey};
+use datadog_agent_config::{apply_datadog_env_vars, datadog_renamed_keys, RenamedKey};
 use saluki_config::dynamic::ConfigUpdate;
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -50,8 +50,6 @@ pub struct LoadedConfiguration {
     deprecated_names: Vec<DeprecatedName>,
     // Warnings that reading and translating the local sources emitted before logging was initialized.
     warnings: LoadWarnings,
-    // Local boolean fallbacks that occur before logging starts.
-    invalid_boolean_keys: Vec<&'static str>,
 }
 
 /// The warnings that loading the local sources emitted before logging was initialized.
@@ -106,14 +104,12 @@ impl LoadedConfiguration {
             message: format!("read `{}`: {e}", path.display()),
         })?;
         let reading = read_local(&text, path, &env_vars(env), env, datadog_renamed_keys())?;
-        let invalid_boolean_keys = invalid_boolean_keys(&reading.base.to_value()).collect();
         Ok(Self {
             local: reading.local?,
             base: reading.base,
             yaml_fallback_error: reading.yaml_fallback_error,
             deprecated_names: reading.deprecated_names,
             warnings: reading.warnings,
-            invalid_boolean_keys,
         })
     }
 
@@ -125,18 +121,6 @@ impl LoadedConfiguration {
             warn!(
                 "`{}` is a deprecated name for `{}`. Use the current name instead.",
                 name.former, name.current
-            );
-        }
-    }
-
-    /// Logs a warning for each local setting that reads an invalid boolean string as `false`.
-    ///
-    /// Call this once logging is initialized.
-    pub fn warn_invalid_booleans(&self) {
-        for key in &self.invalid_boolean_keys {
-            warn!(
-                key = *key,
-                "Invalid boolean string. Reading this setting as false, as the Datadog Agent does. Use true or false."
             );
         }
     }
@@ -492,40 +476,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn yaml_invalid_boolean_loads_as_false_and_keeps_the_raw_source() {
-        use std::sync::{
-            atomic::{AtomicUsize, Ordering},
-            Arc,
-        };
-
-        use tracing_subscriber::{layer::SubscriberExt, Layer};
-
-        struct Warnings(Arc<AtomicUsize>);
-
-        impl<S: tracing::Subscriber> Layer<S> for Warnings {
-            fn on_event(&self, event: &tracing::Event<'_>, _ctx: tracing_subscriber::layer::Context<'_, S>) {
-                assert_eq!(*event.metadata().level(), tracing::Level::WARN);
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-
-        let path = std::env::temp_dir().join(format!("adp_invalid_bool_{}.yaml", std::process::id()));
-        std::fs::write(&path, "api_key: test\nlogs_enabled: \"yes\"\n").unwrap();
-        let loaded = LoadedConfiguration::load(&path, EnvPrecedence::Disabled)
-            .await
-            .expect("invalid boolean strings load");
-        std::fs::remove_file(&path).unwrap();
-
+    async fn yaml_invalid_boolean_loads_as_false_and_standalone_logs_its_key() {
+        let loaded = load_from_file("invalid_bool", "api_key: test\nlogs_enabled: \"yes\"\n").await;
         assert!(!loaded.local().control.logs_enabled);
         assert!(loaded.yaml_fallback_error.is_none());
-        assert_eq!(loaded.invalid_boolean_keys, ["logs_enabled"]);
-        let warnings = Arc::new(AtomicUsize::new(0));
-        let subscriber = tracing_subscriber::registry().with(Warnings(Arc::clone(&warnings)));
-        tracing::subscriber::with_default(subscriber, || loaded.warn_invalid_booleans());
-        assert_eq!(warnings.load(Ordering::Relaxed), 1);
-        let system = loaded.standalone().await.expect("the configuration passes validation");
+
+        let (result, events) = log_capture::capture(|| futures::FutureExt::now_or_never(loaded.standalone()));
+
+        let system = result
+            .expect("standalone mode completes without waiting")
+            .expect("the configuration passes validation");
         assert!(!system.config().control.logs_enabled);
         assert_eq!(system.sources().to_value().get("logs_enabled"), Some(&json!("yes")));
+        let keys: Vec<_> = events
+            .iter()
+            .filter(|event| event.level == tracing::Level::WARN)
+            .map(|event| event.fields.get("config_key").map(String::as_str))
+            .collect();
+        assert_eq!(keys, [Some("logs_enabled")]);
     }
 
     #[tokio::test]

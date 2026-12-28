@@ -9,13 +9,14 @@
 //! accept every spelling the Agent accepts while keeping the schema's type. [`crate::env_decode`]
 //! uses the same parsers for environment strings.
 //!
-//! Invalid boolean strings read as `false`, with a warning, as the Agent's `GetBool` does.
+//! Invalid boolean strings read as `false`, as the Agent's `GetBool` does. A leaf deserializer doesn't know its key, so
+//! the caller warns about them with [`invalid_boolean_keys`].
 //!
 //! Three deliberate divergences from `cast`:
 //!
 //! - A value `cast` cannot convert is a hard error here. `cast.To*` swallows its error and yields the
 //!   zero value. Boolean strings and integer strings with invalid octal digits are exceptions
-//!   (see [`parse_i64`]). These read as the zero value, with a warning.
+//!   (see [`parse_i64`]). These read as the zero value.
 //! - Surrounding whitespace is trimmed from a numeric string, which Go's parsers reject.
 //! - A float string must be finite. Go accepts `inf` and `nan`, which a JSON number cannot hold.
 
@@ -28,7 +29,7 @@ use crate::{DatadogConfiguration, LeafValue, LEAVES};
 
 /// Returns the modeled boolean settings whose source strings do not parse.
 ///
-/// Callers can retain these keys to report startup warnings after logging starts.
+/// These settings deserialize as `false` without a warning, so the caller warns about them.
 pub fn invalid_boolean_keys(value: &Value) -> impl Iterator<Item = &'static str> + '_ {
     LEAVES.iter().filter_map(move |leaf| {
         if !matches!((leaf.get)(DatadogConfiguration::schema_defaults()), LeafValue::Bool(_)) {
@@ -537,7 +538,7 @@ pub(crate) fn parse_string_list(raw: &str) -> Vec<String> {
 
 /// Deserializes a `boolean` leaf as the Agent's `GetBool` does.
 ///
-/// An unrecognized string reads as `false`, with a warning.
+/// An unrecognized string reads as `false`. Use [`invalid_boolean_keys`] to warn about it.
 ///
 /// # Errors
 ///
@@ -760,12 +761,7 @@ impl Visitor<'_> for BoolVisitor {
     }
 
     fn visit_str<E: de::Error>(self, value: &str) -> Result<bool, E> {
-        Ok(parse_bool(value).unwrap_or_else(|_| {
-            tracing::warn!(
-                "Invalid boolean string. Reading it as false, as the Datadog Agent does. Use true or false."
-            );
-            false
-        }))
+        Ok(parse_bool(value).unwrap_or(false))
     }
 
     // `cast` maps a nil to the zero value, which for a configuration leaf means an explicit
@@ -1068,41 +1064,13 @@ mod tests {
     }
 
     #[test]
-    fn bool_reads_invalid_strings_as_false_with_a_warning() {
-        use std::sync::{
-            atomic::{AtomicUsize, Ordering},
-            Arc,
-        };
-
-        use tracing_subscriber::{layer::SubscriberExt, Layer};
-
-        struct Warnings(Arc<AtomicUsize>);
-
-        impl<S: tracing::Subscriber> Layer<S> for Warnings {
-            fn on_event(&self, event: &tracing::Event<'_>, _ctx: tracing_subscriber::layer::Context<'_, S>) {
-                assert_eq!(*event.metadata().level(), tracing::Level::WARN);
-                event.record(&mut |_field: &tracing::field::Field, value: &dyn fmt::Debug| {
-                    assert!(!format!("{value:?}").contains("secret-api-key"));
-                });
-                self.0.fetch_add(1, Ordering::Relaxed);
-            }
+    fn bool_reads_invalid_strings_as_false() {
+        for raw in ["yes", "on", "", " true ", "TrUe", "no", "2"] {
+            assert!(parse_bool(raw).is_err(), "{raw:?}");
+            assert_eq!(as_bool(json!(raw)), Ok(false), "{raw:?}");
         }
-
-        let warnings = Arc::new(AtomicUsize::new(0));
-        let subscriber = tracing_subscriber::registry().with(Warnings(Arc::clone(&warnings)));
-        tracing::subscriber::with_default(subscriber, || {
-            for (index, raw) in ["yes", "on", "", " true ", "TrUe", "no", "2", "secret-api-key"]
-                .iter()
-                .enumerate()
-            {
-                assert!(parse_bool(raw).is_err(), "{raw:?}");
-                assert_eq!(as_bool(json!(raw)), Ok(false), "{raw:?}");
-                assert_eq!(warnings.load(Ordering::Relaxed), index + 1);
-            }
-            assert_eq!(as_bool(json!("true")), Ok(true));
-            assert_eq!(as_bool(json!("false")), Ok(false));
-            assert_eq!(warnings.load(Ordering::Relaxed), 8);
-        });
+        assert_eq!(as_bool(json!("true")), Ok(true));
+        assert_eq!(as_bool(json!("false")), Ok(false));
     }
 
     #[test]

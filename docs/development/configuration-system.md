@@ -184,7 +184,8 @@ An invalid Datadog boolean string, such as `"yes"`, reads as `false`, with a war
 This fallback uses `false` even when the setting's schema default is `true`.
 The environment reader keeps an invalid boolean string for the typed deserializer to handle.
 Retained sources keep the string for diagnosis. Saluki-only boolean environment values still require a valid boolean spelling.
-Local loading retains the affected setting names and reports warnings after logging starts.
+Translation logs the warning, which names the setting but omits its value. See
+[Warnings during translation](#warnings-during-translation).
 
 ## Documented enum settings
 

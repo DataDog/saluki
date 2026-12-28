@@ -3,7 +3,7 @@
 //! [`DATADOG_ENV_KEYS`] maps the Agent's declared variable names to nested configuration paths;
 //! paths are not inferred by splitting names. [`apply_datadog_env_vars`] decodes each key's first
 //! non-empty environment value using [`crate::env_decode`]. Callers choose precedence with `overwrite`.
-//! An invalid boolean stays a string, so the typed deserializer warns and reads it as `false`.
+//! An invalid boolean stays a string, so the typed deserializer reads it as `false`.
 
 use std::collections::HashMap;
 
