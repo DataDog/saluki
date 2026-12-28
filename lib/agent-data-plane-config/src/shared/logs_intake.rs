@@ -8,9 +8,13 @@ use url::Url;
 
 use super::Endpoints;
 use crate::agent_decode::{boolean, field, integer, list, map, string, unexpected, DecodeError, Decoder};
+use crate::domains::multi_region_failover;
 
 /// Prefix that the site-derived logs intake host puts before the site.
 const LOGS_INTAKE_HOST_PREFIX: &str = "agent-http-intake.logs.";
+
+/// Prefix that the logs intake host of the failover region puts before the failover site.
+const MRF_LOGS_INTAKE_HOST_PREFIX: &str = "agent-http-intake.logs.mrf.";
 
 /// Intake paths that a logs URL can carry from an older configuration. The resolution drops them.
 const LEGACY_PATH_PREFIXES: [&str; 2] = ["/v1/input", "/api/v2/logs"];
@@ -600,6 +604,45 @@ impl Endpoints {
         Ok((destinations, warnings))
     }
 
+    /// Resolves the logs intake of the failover region as the Agent's `buildHTTPEndpoints` does, or returns `None` when
+    /// the failover region has neither a URL nor a site.
+    ///
+    /// [`dd_url`](multi_region_failover::Domain::dd_url) takes precedence, with its path as the path prefix. When only
+    /// [`site`](multi_region_failover::Domain::site) is set, the intake is `agent-http-intake.logs.mrf.<site>`. A value
+    /// without a scheme is the host, and uses TLS unless [`logs_no_ssl`](LogsIntake::logs_no_ssl) is set.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the setting that gives the endpoint can't be parsed.
+    pub fn logs_failover_endpoint(
+        &self, failover: &multi_region_failover::Domain,
+    ) -> Result<Option<LogsEndpoint>, InvalidLogsEndpoint> {
+        let (key, address) = match (&failover.dd_url, &failover.site) {
+            (Some(url), _) => ("multi_region_failover.dd_url", url.clone()),
+            (None, Some(site)) => (
+                "multi_region_failover.site",
+                format!("{MRF_LOGS_INTAKE_HOST_PREFIX}{site}"),
+            ),
+            (None, None) => return Ok(None),
+        };
+
+        let mut warnings = Vec::new();
+        let address = parse_address(
+            key,
+            &address,
+            NoSsl::new("logs_config.logs_no_ssl", self.logs.logs_no_ssl),
+            SchemelessForm::Host,
+            &mut warnings,
+        )?;
+        Ok(Some(LogsEndpoint {
+            use_ssl: address.use_ssl,
+            authority: address.authority,
+            path_prefix: address.path_prefix,
+            source: key,
+            warnings,
+        }))
+    }
+
     /// Returns the current API key of a logs destination, or an empty string when it no longer has a usable one.
     ///
     /// An additional endpoint has no usable key after a runtime change to the number of entries, or to anything else
@@ -840,6 +883,7 @@ mod tests {
         AdditionalLogsDestination, AdditionalLogsEndpoint, AltLogsIntake, InvalidLogsEndpointReason, LogsApiKey,
         LogsEndpoint, LogsEndpointWarning, LogsIntake,
     };
+    use crate::domains::multi_region_failover;
     use crate::shared::Endpoints;
     use crate::ConfigValue;
 
@@ -1452,6 +1496,74 @@ mod tests {
         assert_eq!("https://b.example.com", destinations[0].endpoint.base_url());
         assert!(!destinations[0].is_reliable);
         assert_eq!(Some(Duration::ZERO), destinations[0].connection_reset_interval);
+    }
+
+    #[test]
+    fn the_failover_region_gives_a_logs_intake() {
+        // (failover URL, failover site, `logs_no_ssl`, expected URL)
+        let cases = [
+            (None, None, false, None),
+            (
+                None,
+                Some("datadoghq.com"),
+                false,
+                Some("https://agent-http-intake.logs.mrf.datadoghq.com"),
+            ),
+            (
+                None,
+                Some("datadoghq.com"),
+                true,
+                Some("http://agent-http-intake.logs.mrf.datadoghq.com"),
+            ),
+            (
+                Some("https://mrf.example.com:8443/prefix"),
+                Some("datadoghq.com"),
+                false,
+                Some("https://mrf.example.com:8443/prefix"),
+            ),
+            (
+                Some("http://mrf.example.com"),
+                None,
+                false,
+                Some("http://mrf.example.com"),
+            ),
+            (
+                Some("https://mrf.example.com/api/v2/logs"),
+                None,
+                false,
+                Some("https://mrf.example.com"),
+            ),
+            (Some("mrf.example.com"), None, false, Some("https://mrf.example.com")),
+        ];
+
+        for (dd_url, site, logs_no_ssl, expected) in cases {
+            let failover = multi_region_failover::Domain {
+                dd_url: dd_url.map(str::to_string),
+                site: site.map(str::to_string),
+                ..Default::default()
+            };
+            let endpoint = endpoints(LogsIntake {
+                logs_no_ssl,
+                ..LogsIntake::default()
+            })
+            .logs_failover_endpoint(&failover)
+            .expect("the endpoint resolves");
+
+            assert_eq!(
+                expected.map(str::to_string),
+                endpoint.map(|endpoint| endpoint.base_url()),
+                "{dd_url:?} {site:?} {logs_no_ssl}"
+            );
+        }
+
+        let invalid = multi_region_failover::Domain {
+            dd_url: Some("https://mrf example.com".to_string()),
+            ..Default::default()
+        };
+        let error = endpoints(LogsIntake::default())
+            .logs_failover_endpoint(&invalid)
+            .unwrap_err();
+        assert_eq!("multi_region_failover.dd_url", error.key);
     }
 
     #[test]

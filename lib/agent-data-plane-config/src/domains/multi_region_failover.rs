@@ -27,6 +27,9 @@ pub struct Domain {
     /// Defaults to `false`. Sending also requires [`enabled`](Self::enabled) and a reachable failover region.
     pub apm_failover: bool,
 
+    /// Which logs are sent to the failover region.
+    pub logs_failover: LogsFailover,
+
     /// API key used to authenticate to the failover region.
     pub api_key: Option<String>,
 
@@ -57,6 +60,23 @@ pub struct MetricMirroring {
     /// it. Names match exactly. Read live, alongside [`enabled`](Self::enabled), so an operator can restrict mirroring
     /// to the metrics the failover region needs without restarting.
     pub allowlist: Vec<String>,
+}
+
+/// Which logs are sent to the failover region.
+///
+/// The settings are grouped for the same reason as those of [`MetricMirroring`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct LogsFailover {
+    /// Whether logs are sent to the failover region.
+    ///
+    /// Defaults to `false`. Sending also requires [`Domain::enabled`]. Read live, so that an operator starts and stops
+    /// the failover on a running process.
+    pub enabled: bool,
+
+    /// Services whose logs are sent to the failover region.
+    ///
+    /// Defaults to empty, which sends the logs of every service. Names match exactly. Read live.
+    pub service_allowlist: Vec<String>,
 }
 
 impl Domain {
