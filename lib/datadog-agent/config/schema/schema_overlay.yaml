@@ -339,6 +339,9 @@ inventory:
       - `disable_otlp_container_tags_v2` keeps container-tag attributes on OTLP spans and uses
         `k8s.pod.uid` when `container.id` is absent or empty. It affects only the V2 receive path.
       - `disable_otel_scope_convention` stops emitting the `otel.scope.*` tags on OTLP spans.
+      - `enable_otlp_compute_top_level_by_span_kind` marks top-level spans on OTLP traces by span
+        kind. ADP reads it only when `otlp_config.traces.enable_otlp_compute_top_level_by_span_kind`
+        isn't set.
       - `429`: with the experimental native trace intake
         (`data_plane.experimental.apm.native_trace_intake`), a payload that waits longer than
         `apm_config.decoder_timeout` for a free decoder is answered with `429 Too Many Requests`

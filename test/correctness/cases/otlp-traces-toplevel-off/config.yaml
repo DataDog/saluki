@@ -1,8 +1,8 @@
 description: >-
   ADP's OTLP receiver and the Agent's each receive the same fixed OTLP traces over gRPC, with the marking of top-level
-  spans by span kind off on both sides. The stats by span kind, the peer tags and the infra attributes are off, and the
-  rare sampler is on. Both sides mark top-level spans before their rare samplers run. The intakes must hold the same
-  spans and APM stats.
+  spans by span kind off on both sides. ADP has the feature that turns the marking on, and an explicit key that turns
+  it off. The stats by span kind, the peer tags and the infra attributes are off, and the rare sampler is on. Both
+  sides mark top-level spans before their rare samplers run. The intakes must hold the same spans and APM stats.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -19,7 +19,7 @@ participants:
       # The tagger holds `provider_kind`. The infra attributes would copy it to the spans, and the case turns them off.
       DD_PROVIDER_KIND: gke-autopilot
     files:
-      datadog.yaml: {from: datadog.yaml, template: true}
+      datadog.yaml: {from: datadog_adp.yaml, template: true}
     connect: {intake: intake-adp.api}
   agent:
     type: agent
@@ -28,7 +28,7 @@ participants:
       DD_API_KEY: correctness-test
       DD_PROVIDER_KIND: gke-autopilot
     files:
-      datadog.yaml: {from: datadog.yaml, template: true}
+      datadog.yaml: {from: datadog_agent.yaml, template: true}
     connect: {intake: intake-agent.api}
   intake-adp: {type: datadog-intake}
   intake-agent: {type: datadog-intake}
@@ -38,12 +38,13 @@ participants:
       millstone.yaml: {from: millstone.yaml, template: true}
     connect: {comparison_target: adp.otlp_grpc, baseline_target: agent.agent_otlp_grpc}
 procedure:
-  # ADP reads each of these keys. A key that it left out would leave the case comparing two sides at the defaults.
+  # ADP reads each of these keys. A key that it left out would leave the case comparing two sides at the defaults. The
+  # explicit key of the marking by span kind overrides the feature in the list.
   - parallel:
       - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.traces.enable_compute_top_level_by_span_kind, value: false, timeout: 60s}
       - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.compute_stats_by_span_kind, value: false, timeout: 60s}
       - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.peer_tags_aggregation, value: false, timeout: 60s}
-      - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.features, value: [disable_otel_scope_convention], timeout: 60s}
+      - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.features, value: [enable_otlp_compute_top_level_by_span_kind, disable_otel_scope_convention], timeout: 60s}
       - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.traces.infra_attributes_enabled, value: false, timeout: 60s}
       - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.enable_rare_sampler, value: true, timeout: 60s}
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}

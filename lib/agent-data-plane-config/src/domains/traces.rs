@@ -34,6 +34,11 @@ pub enum ApmFeature {
 
     /// Stops emitting the `otel.scope.*` tags on OTLP spans. The deprecated `otel.library.*` tags remain.
     DisableOtelScopeConvention,
+
+    /// `enable_otlp_compute_top_level_by_span_kind`: OTLP spans are marked top-level by their span kind, rather than
+    /// by service boundaries, unless `otlp_config.traces.enable_otlp_compute_top_level_by_span_kind` is set.
+    EnableOtlpComputeTopLevelBySpanKind,
+
     /// `429`: the trace receiver answers `429 Too Many Requests`, rather than `200 OK`, to a payload it rejects because
     /// no decoder freed up within `apm_config.decoder_timeout`.
     TooManyRequests,
@@ -86,6 +91,7 @@ impl ApmFeature {
             ApmFeature::DisableReceiveResourceSpansV2 => "disable_receive_resource_spans_v2",
             ApmFeature::DisableOtlpContainerTagsV2 => "disable_otlp_container_tags_v2",
             ApmFeature::DisableOtelScopeConvention => "disable_otel_scope_convention",
+            ApmFeature::EnableOtlpComputeTopLevelBySpanKind => "enable_otlp_compute_top_level_by_span_kind",
             ApmFeature::TooManyRequests => "429",
             ApmFeature::DisableConvertTraces => "disable-convert-traces",
             ApmFeature::Component2Name => "component2name",
@@ -111,6 +117,7 @@ impl From<&str> for ApmFeature {
             "disable_receive_resource_spans_v2" => ApmFeature::DisableReceiveResourceSpansV2,
             "disable_otlp_container_tags_v2" => ApmFeature::DisableOtlpContainerTagsV2,
             "disable_otel_scope_convention" => ApmFeature::DisableOtelScopeConvention,
+            "enable_otlp_compute_top_level_by_span_kind" => ApmFeature::EnableOtlpComputeTopLevelBySpanKind,
             "429" => ApmFeature::TooManyRequests,
             "disable-convert-traces" => ApmFeature::DisableConvertTraces,
             "component2name" => ApmFeature::Component2Name,
@@ -765,6 +772,10 @@ mod tests {
             ),
             ("disable_otlp_container_tags_v2", ApmFeature::DisableOtlpContainerTagsV2),
             ("disable_otel_scope_convention", ApmFeature::DisableOtelScopeConvention),
+            (
+                "enable_otlp_compute_top_level_by_span_kind",
+                ApmFeature::EnableOtlpComputeTopLevelBySpanKind,
+            ),
             ("429", ApmFeature::TooManyRequests),
             ("disable-convert-traces", ApmFeature::DisableConvertTraces),
             ("component2name", ApmFeature::Component2Name),
@@ -807,6 +818,7 @@ mod tests {
             ApmFeature::DisableReceiveResourceSpansV2,
             ApmFeature::DisableOtlpContainerTagsV2,
             ApmFeature::DisableOtelScopeConvention,
+            ApmFeature::EnableOtlpComputeTopLevelBySpanKind,
             ApmFeature::TooManyRequests,
             ApmFeature::DisableConvertTraces,
             ApmFeature::Component2Name,

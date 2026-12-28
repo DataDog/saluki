@@ -600,7 +600,11 @@ pub struct Traces {
 
     /// Whether top-level spans are computed from span kind on OTLP traces. (not in Datadog Agent
     /// config schema)
-    pub enable_compute_top_level_by_span_kind: bool,
+    ///
+    /// Holds `otlp_config.traces.enable_otlp_compute_top_level_by_span_kind`, or `None` when the key
+    /// is unset. When it is `None`, the `enable_otlp_compute_top_level_by_span_kind` APM feature
+    /// decides, and without the feature, top-level spans are computed from service boundaries.
+    pub enable_compute_top_level_by_span_kind: Option<bool>,
 
     /// Whether entity and global tags from the workload metadata store are enriched onto OTLP traces.
     ///
@@ -632,7 +636,7 @@ impl Default for Traces {
             // Witnessed; overwritten during drive.
             probabilistic_sampler_sampling_percentage: 0.0,
             string_interner_size: DEFAULT_STRING_INTERNER_SIZE_BYTES,
-            enable_compute_top_level_by_span_kind: true,
+            enable_compute_top_level_by_span_kind: None,
             infra_attributes_enabled: true,
             container_tag_promotion: ContainerTagPromotion::default(),
             // Witnessed; overwritten during drive.
