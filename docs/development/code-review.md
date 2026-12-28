@@ -40,8 +40,11 @@ The script runs Claude and Codex by default. Pass `claude` or `codex` to run one
 `ci/tooling/dd-review-local codex --pr 1234` to review a pull request with Codex.
 
 You need `uv`, Node.js, an authenticated `gh` CLI with access to `DataDog/code-review-action`, and a local login for each
-reviewer you run. The script uses the workflow pinned on `origin/main` and prints the review locally. It also writes the
-review and logs to the directory shown in its output. Use `--help` to see the available options.
+reviewer you run. Claude reviews require Claude Code 2.1.257 or later for the same read restrictions as the replay tool.
+When you use `--pr`, the pull request must come from a branch in this repository.
+
+The script uses the workflow pinned on `origin/main` and prints the review locally. It also writes the review and logs
+to the directory shown in its output. Use `--help` to see the available options.
 
 ### Edit the guidelines
 
@@ -158,6 +161,9 @@ flags these comments, and the skill reads them first. It ignores the prefix in t
 6. **Choose.** A maintainer decides which edits land.
 
 ### Replay
+
+Use `review_gaps.py` to test guideline changes against past reviews and score the results. For a review of current
+changes or a pull request, see [Run a review locally](#run-a-review-locally).
 
 `review_gaps.py prepare` and `review_gaps.py run` repeat a `/dd-review` run locally. The guidelines come from a git ref,
 `HEAD` by default, or from the working tree, so you can test an edit before you commit it. `review_gaps.py score`

@@ -11,8 +11,8 @@ CI workspaces:
 
 - `prepare`: makes the diff, sanitizes the PR description, and aggregates the `codereview_guideline.md` files from the
   default branch.
-- `review_claude` and `review_codex`: run the provider CLI with the same prompt, tools, and sandbox as CI, then extract
-  and scan the review.
+- `review_claude` and `review_codex`: run the provider CLI with the CI prompt and local isolation settings, then
+  extract and scan the review.
 - `post`: validates and scans the review a second time. The script prints the review instead of posting it.
 
 The script runs each provider with your local login, and doesn't load your user-level settings, plugins, hooks, or MCP
@@ -34,7 +34,6 @@ import base64
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -43,6 +42,8 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+
+from review_gaps import ISOLATION_ENVIRONMENT, ToolError, check_claude_version, claude_review_arguments
 
 try:
     import yaml
@@ -68,7 +69,6 @@ PREPARE_STEPS = (
     "Sanitize PR description",
     "Aggregate guidelines",
 )
-FAILURE_NOTICE_STEP = "Write failure notice if review missing"
 POST_SCAN_STEP = "Validate, re-scan, and sanitize review (second pass)"
 CLAUDE_RUN_STEP = "Run Claude (read-only agent mode)"
 CLAUDE_EXTRACT_STEP = "Extract, validate, and scan Claude output"
@@ -260,14 +260,16 @@ def pr_description(args, repo: Path, base: str, head: str) -> tuple[str, str]:
     return "", ""
 
 
-def run_logged(cmd: list[str], cwd: Path, env: dict[str, str], stdin: str, stdout: Path, stderr: Path) -> int:
+def run_logged(cmd: list[str], cwd: Path, env: dict[str, str], stdin: str, stdout: Path, stderr: Path) -> None:
     with stdout.open("w") as out, stderr.open("w") as err:
         proc = subprocess.run(cmd, cwd=cwd, env=env, input=stdin, stdout=out, stderr=err, text=True, check=False)
-    return proc.returncode
+    if proc.returncode:
+        raise ReviewError(f"{cmd[0]} exited with status {proc.returncode}. See {stderr}")
 
 
 def review_claude(wf: Workflow, ctx: dict) -> Path:
     job = "review_claude"
+    check_claude_version()
     root = ctx["out"] / "claude"
     ws = root / "workspace"
     # CI checks out only `.github/workflows` of the default branch at the workspace root, and the PR head under
@@ -278,14 +280,10 @@ def review_claude(wf: Workflow, ctx: dict) -> Path:
 
     step = wf.step(job, CLAUDE_RUN_STEP)
     prompt = wf.expand(step["with"]["prompt"])
-    claude_args = shlex.split(step["with"].get("claude_args", ""))
-    cmd = ["claude", "--print", "--output-format", "stream-json", "--verbose", *claude_args]
-    # CI starts from an empty home directory. Don't load the user's settings, plugins, hooks, or MCP servers, and
-    # don't keep the session.
-    cmd += ["--setting-sources", "project,local", "--strict-mcp-config", "--no-session-persistence"]
+    cmd = ["claude", "--print", "--output-format", "stream-json", "--verbose", *claude_review_arguments()]
     if ctx["claude_model"]:
         cmd += ["--model", ctx["claude_model"]]
-    env = {**ctx["env"], **(wf.step_env(step))}
+    env = {**ctx["env"], **wf.step_env(step), **ISOLATION_ENVIRONMENT}
     env.update(
         {
             "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
@@ -301,8 +299,8 @@ def review_claude(wf: Workflow, ctx: dict) -> Path:
     log(f"[{job}] {CLAUDE_RUN_STEP}")
     start = time.monotonic()
     stream = root / "claude-stream.jsonl"
-    status = run_logged(cmd, ws, env, prompt, stream, root / "claude-stderr.log")
-    log(f"[{job}] claude exited with status {status} after {time.monotonic() - start:.0f}s")
+    run_logged(cmd, ws, env, prompt, stream, root / "claude-stderr.log")
+    log(f"[{job}] claude finished after {time.monotonic() - start:.0f}s")
 
     # The action writes its execution file as a JSON array of the SDK messages. The CLI streams the same messages,
     # one per line.
@@ -320,9 +318,7 @@ def review_claude(wf: Workflow, ctx: dict) -> Path:
             log(f"[{job}] {m.get('num_turns')} turns" + (f", ${cost:.2f}" if cost is not None else ""))
 
     wf.values["steps.claude.outputs.execution_file"] = str(execution_file)
-    if status == 0:
-        wf.run_step(job, CLAUDE_EXTRACT_STEP, ws, ctx["env"])
-    wf.run_step(job, FAILURE_NOTICE_STEP, ws, ctx["env"])
+    wf.run_step(job, CLAUDE_EXTRACT_STEP, ws, ctx["env"])
     return ws / "_review" / "review.json"
 
 
@@ -366,18 +362,16 @@ def review_codex(wf: Workflow, ctx: dict) -> Path:
     log(f"[{job}] {CODEX_RUN_STEP}")
     start = time.monotonic()
     try:
-        status = run_logged(cmd, ws, env, prompt, root / "codex-stdout.log", root / "codex-stderr.log")
+        run_logged(cmd, ws, env, prompt, root / "codex-stdout.log", root / "codex-stderr.log")
     finally:
         # If Codex replaced the link with a new file, that file holds the current tokens.
         auth = codex_home / "auth.json"
         if user_auth.exists() and auth.is_file() and not auth.is_symlink():
             log(f"[{job}] codex refreshed its login; saving it to {user_auth}")
             shutil.move(str(auth), str(user_auth.resolve()))
-    log(f"[{job}] codex exited with status {status} after {time.monotonic() - start:.0f}s")
+    log(f"[{job}] codex finished after {time.monotonic() - start:.0f}s")
 
-    if status == 0:
-        wf.run_step(job, CODEX_SCAN_STEP, ws, ctx["env"])
-    wf.run_step(job, FAILURE_NOTICE_STEP, ws, ctx["env"])
+    wf.run_step(job, CODEX_SCAN_STEP, ws, ctx["env"])
     return ws / "_review" / "review.json"
 
 
@@ -387,7 +381,9 @@ def post(wf: Workflow, ctx: dict, provider: str, review_file: Path) -> dict:
     post_dir.mkdir()
     shutil.copy(review_file, post_dir / "review.json")
     shutil.copytree(ctx["prepare"] / "_prepare", post_dir / "_prepare")
-    wf.run_step("post", POST_SCAN_STEP, post_dir, ctx["env"])
+    outputs = wf.run_step("post", POST_SCAN_STEP, post_dir, ctx["env"])
+    if outputs.get("status") != "ok":
+        raise ReviewError(f"the workflow rejected the {provider} review. See {post_dir / 'review.json'}")
     review = json.loads((post_dir / "review.json").read_text())
     if ctx["review_event"] != "ALL":
         review["event"] = "COMMENT"
@@ -429,8 +425,10 @@ def main() -> int:
     repo = Path(git("rev-parse", "--show-toplevel"))
     args.pr_info = None
     if args.pr:
-        gh = ["gh", "pr", "view", str(args.pr), "--json", "title,body,baseRefOid,headRefOid"]
+        gh = ["gh", "pr", "view", str(args.pr), "--json", "title,body,baseRefOid,headRefOid,isCrossRepository"]
         info = json.loads(run(gh, cwd=repo, capture_output=True, text=True).stdout)
+        if info["isCrossRepository"]:
+            raise ReviewError(f"PR #{args.pr} comes from a fork. Local reviews require a branch in this repository.")
         args.pr_info = info
         missing = [
             sha for sha in (info["baseRefOid"], info["headRefOid"])
@@ -538,8 +536,8 @@ def main() -> int:
             text = render(provider, review)
             (out / f"review-{provider}.md").write_text(text)
             results[provider] = text
-        except (ReviewError, subprocess.CalledProcessError, OSError) as e:
-            errors[provider] = str(e)
+        except Exception as e:
+            errors[provider] = f"{type(e).__name__}: {e}"
 
     threads = [threading.Thread(target=worker, args=(p,)) for p in providers]
     for t in threads:
@@ -557,5 +555,8 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except ReviewError as e:
+    except subprocess.CalledProcessError as e:
+        detail = e.stderr.strip() if e.stderr else str(e)
+        sys.exit(f"error: {detail}")
+    except (ReviewError, ToolError, OSError) as e:
         sys.exit(f"error: {e}")
