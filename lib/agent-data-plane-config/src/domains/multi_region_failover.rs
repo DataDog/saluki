@@ -80,7 +80,7 @@ impl Domain {
     /// configured with neither setting has no endpoint.
     ///
     /// This follows the trace-agent, which passes the prefix `https://trace.agent.mrf.` and `dd_url` to
-    /// [`GetMRFEndpoint`]. That function returns `dd_url` unchanged when it is set, and otherwise appends `site` to the
+    /// `GetMRFEndpoint`. That function returns `dd_url` unchanged when it is set, and otherwise appends `site` to the
     /// prefix. The trace-agent sends to the result as it is. See:
     ///
     /// - `GetMRFEndpoint`: https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/config/utils/endpoints.go#L382-L394
