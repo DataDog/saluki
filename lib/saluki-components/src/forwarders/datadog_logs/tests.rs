@@ -1,0 +1,636 @@
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use axum::{
+    body::Bytes,
+    http::{HeaderMap, StatusCode},
+    Router,
+};
+use bytes::Bytes as RawBytes;
+use http::{Method, Request, Uri};
+use saluki_common::{
+    buf::FrozenChunkedBytesBuffer,
+    sync::live::{self, Live},
+};
+use saluki_core::{
+    accounting::ComponentRegistry,
+    components::test_util::TestComponentDriver,
+    data_model::payload::{HttpPayload, Payload, PayloadMetadata},
+    diagnostic::{DiagnosticDetails, DiagnosticEvent},
+    runtime::state::{DataspaceRegistry, DataspaceUpdate, IdentifierFilter},
+    support::SubsystemIdentifier,
+};
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    net::TcpListener,
+    sync::mpsc,
+    task::JoinHandle,
+    time::timeout,
+};
+
+use super::*;
+use crate::common::datadog::{
+    io::RB_BUFFER_CHUNK_SIZE,
+    retry::SecretsGate,
+    test_util::{forwarder_configuration, init_crypto_provider},
+};
+
+/// A request that the intake received.
+#[derive(Clone, Debug)]
+struct Received {
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+    at: Instant,
+}
+
+impl Received {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).map(|value| value.to_str().unwrap())
+    }
+
+    fn current_timestamp(&self) -> u64 {
+        self.header("dd-current-timestamp").unwrap().parse().unwrap()
+    }
+}
+
+/// Decides the status of each request from its index and its headers.
+type Responder = Arc<dyn Fn(usize, &HeaderMap) -> StatusCode + Send + Sync>;
+
+/// A logs intake that records the requests it receives.
+struct Intake {
+    endpoint: String,
+    received: Arc<Mutex<Vec<Received>>>,
+    server: JoinHandle<()>,
+}
+
+impl Intake {
+    /// Starts an intake that answers with what `respond` returns.
+    async fn start(respond: impl Fn(usize, &HeaderMap) -> StatusCode + Send + Sync + 'static) -> Self {
+        let respond: Responder = Arc::new(respond);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let received = Arc::new(Mutex::new(Vec::new()));
+
+        let recorded = Arc::clone(&received);
+        let app = Router::new().fallback(move |uri: Uri, headers: HeaderMap, body: Bytes| {
+            let recorded = Arc::clone(&recorded);
+            let respond = Arc::clone(&respond);
+            async move {
+                let mut recorded = recorded.lock().unwrap();
+                let index = recorded.len();
+                let status = respond(index, &headers);
+                recorded.push(Received {
+                    uri,
+                    headers,
+                    body,
+                    at: Instant::now(),
+                });
+                status
+            }
+        });
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        Self {
+            endpoint,
+            received,
+            server,
+        }
+    }
+
+    /// Starts an intake that answers `failure` to the first `failing` requests, and `200 OK` to the others.
+    async fn failing(failure: StatusCode, failing: usize) -> Self {
+        Self::start(move |index, _| if index < failing { failure } else { StatusCode::OK }).await
+    }
+
+    fn count(&self) -> usize {
+        self.received.lock().unwrap().len()
+    }
+
+    fn received(&self) -> Vec<Received> {
+        self.received.lock().unwrap().clone()
+    }
+}
+
+impl Drop for Intake {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+/// Builds the request that the logs encoder builds: a `POST` to the v2 logs path, with the envelope headers.
+fn logs_payload(body: &'static str) -> Payload {
+    let request = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v2/logs")
+        .header("dd-protocol", "agent-json")
+        .header("dd-evp-origin", "agent-data-plane")
+        .header("dd-evp-origin-version", "1.2.3")
+        .header("content-type", "application/json")
+        .body(FrozenChunkedBytesBuffer::from(RawBytes::from_static(body.as_bytes())))
+        .unwrap();
+
+    Payload::Http(HttpPayload::new(
+        PayloadMetadata::from_event_and_data_point_count(1, 0),
+        request,
+    ))
+}
+
+/// A backoff short enough for tests: up to 10 ms after the first error, and at most 40 ms.
+fn fast_backoff() -> LogsBackoffConfiguration {
+    LogsBackoffConfiguration {
+        base: Duration::from_millis(5),
+        factor: 2.0,
+        max: Duration::from_millis(40),
+        recovery_interval: 2,
+        recovery_reset: false,
+    }
+}
+
+fn logs_configuration(endpoint: String) -> DatadogLogsForwarderConfiguration {
+    init_crypto_provider();
+    // The intakes of these tests are plain HTTP, so the client needs no root certificates.
+    let forwarder = ForwarderConfiguration {
+        skip_ssl_validation: true,
+        ..forwarder_configuration()
+    };
+
+    DatadogLogsForwarderConfiguration {
+        forwarder,
+        endpoint,
+        api_key: Live::new_fixed("logs-api-key".to_string()),
+        secrets_in_use: Live::new_fixed(false),
+        max_concurrent_sends: 2,
+        use_v2_api: true,
+        request_timeout: Duration::from_secs(5),
+        http_protocol: ForwarderHttpProtocol::Auto,
+        connection_reset_interval: Duration::ZERO,
+        backoff: fast_backoff(),
+        max_payload_size: 1_000_000,
+    }
+}
+
+/// Sends one payload, waits for `requests` requests, then stops the forwarder and returns what the intake received.
+async fn send_and_collect(
+    config: DatadogLogsForwarderConfiguration, intake: &Intake, requests: usize,
+) -> Vec<Received> {
+    let forwarder = TestComponentDriver::forwarder(config).await.unwrap();
+    forwarder.send(logs_payload("[{\"message\":\"hello\"}]")).await;
+    forwarder
+        .wait_until(
+            || intake.count() >= requests,
+            || format!("{requests} logs requests, got {}", intake.count()),
+        )
+        .await;
+    forwarder.shutdown().await.unwrap();
+    intake.received()
+}
+
+#[tokio::test]
+async fn a_v2_payload_reaches_the_intake_under_the_path_prefix() {
+    let intake = Intake::failing(StatusCode::OK, 0).await;
+    let config = logs_configuration(format!("{}/prefix", intake.endpoint));
+
+    let received = send_and_collect(config, &intake, 1).await;
+
+    assert_eq!(1, received.len());
+    let request = &received[0];
+    assert_eq!("/prefix/api/v2/logs", request.uri.path());
+    assert_eq!(Some("logs-api-key"), request.header("dd-api-key"));
+    assert_eq!(Some("agent-json"), request.header("dd-protocol"));
+    assert_eq!(Some("agent-data-plane"), request.header("dd-evp-origin"));
+    assert_eq!(Some("1.2.3"), request.header("dd-evp-origin-version"));
+    assert!(request.header("dd-agent-version").is_some(), "the version is sent");
+    assert!(request.current_timestamp() > 0, "the attempt is stamped");
+    assert_eq!(b"[{\"message\":\"hello\"}]", request.body.as_ref());
+}
+
+#[tokio::test]
+async fn a_v1_payload_goes_to_the_v1_path_without_the_v2_headers() {
+    let intake = Intake::failing(StatusCode::OK, 0).await;
+    let config = DatadogLogsForwarderConfiguration {
+        use_v2_api: false,
+        ..logs_configuration(format!("{}/prefix", intake.endpoint))
+    };
+
+    let received = send_and_collect(config, &intake, 1).await;
+
+    assert_eq!(1, received.len());
+    let request = &received[0];
+    assert_eq!("/prefix/v1/input", request.uri.path());
+    assert_eq!(Some("logs-api-key"), request.header("dd-api-key"));
+    assert_eq!(Some("application/json"), request.header("content-type"));
+    for header in ["dd-protocol", "dd-evp-origin", "dd-evp-origin-version"] {
+        assert!(request.header(header).is_none(), "{header}");
+    }
+    assert_eq!(b"[{\"message\":\"hello\"}]", request.body.as_ref());
+}
+
+/// The statuses that the intake answers decide whether a payload is retried, and each attempt carries the
+/// time of that attempt.
+#[tokio::test]
+async fn retries_follow_the_agent_status_classification() {
+    for status in [404, 408, 429, 500, 502, 503, 600] {
+        let status = StatusCode::from_u16(status).unwrap();
+        let intake = Intake::failing(status, 1).await;
+        // Hold the second attempt in a later millisecond than the first one.
+        let config = DatadogLogsForwarderConfiguration {
+            backoff: LogsBackoffConfiguration {
+                base: Duration::from_millis(10),
+                factor: 1.0,
+                ..fast_backoff()
+            },
+            ..logs_configuration(intake.endpoint.clone())
+        };
+
+        let received = send_and_collect(config, &intake, 2).await;
+
+        assert_eq!(2, received.len(), "{status}: retried once, then accepted");
+        assert_eq!(received[0].body, received[1].body, "{status}");
+        assert_eq!(received[0].uri, received[1].uri, "{status}");
+        assert!(
+            received[1].current_timestamp() > received[0].current_timestamp(),
+            "{status}: each attempt carries its own time"
+        );
+    }
+
+    // Like the Agent, a status below 400 counts as delivered, and 400, 401, 403 and 413 drop the payload.
+    for status in [200, 202, 302, 400, 401, 403, 413] {
+        let status = StatusCode::from_u16(status).unwrap();
+        let intake = Intake::failing(status, usize::MAX).await;
+        let forwarder = TestComponentDriver::forwarder(logs_configuration(intake.endpoint.clone()))
+            .await
+            .unwrap();
+
+        forwarder.send(logs_payload("[{\"message\":\"once\"}]")).await;
+        forwarder
+            .wait_until(|| intake.count() == 1, || format!("{status}: one logs request"))
+            .await;
+        // A payload that the forwarder retries would keep it from stopping, and the shutdown would fail.
+        forwarder.shutdown().await.unwrap();
+
+        assert_eq!(1, intake.count(), "{status}: not retried");
+    }
+}
+
+#[tokio::test]
+async fn a_forbidden_payload_is_retried_while_secrets_might_replace_the_key() {
+    let intake = Intake::failing(StatusCode::FORBIDDEN, 1).await;
+    let config = DatadogLogsForwarderConfiguration {
+        secrets_in_use: Live::new_fixed(true),
+        ..logs_configuration(intake.endpoint.clone())
+    };
+
+    let received = send_and_collect(config, &intake, 2).await;
+
+    assert_eq!(2, received.len());
+}
+
+/// A `403 Forbidden` response emits the diagnostic that makes the Agent refresh a key that comes from a secret.
+#[tokio::test]
+async fn a_forbidden_response_reports_the_api_key_as_invalid() {
+    let intake = Intake::failing(StatusCode::FORBIDDEN, usize::MAX).await;
+    let forwarder = TestComponentDriver::forwarder(logs_configuration(intake.endpoint.clone()))
+        .await
+        .unwrap();
+    let mut events = forwarder
+        .topology_context()
+        .dataspace()
+        .subscribe::<DiagnosticEvent>(IdentifierFilter::all());
+
+    forwarder.send(logs_payload("[{\"message\":\"rejected\"}]")).await;
+
+    match timeout(Duration::from_secs(5), events.recv()).await {
+        Ok(Some(DataspaceUpdate::Message(_, event))) => {
+            assert_eq!(&DiagnosticDetails::InvalidApiKey, event.details());
+        }
+        other => panic!("expected an InvalidApiKey diagnostic event, got: {other:?}"),
+    }
+    forwarder.shutdown().await.unwrap();
+}
+
+/// The request timeout also limits the time to read the response body, as the timeout of the Agent's HTTP client
+/// does.
+#[tokio::test]
+async fn the_request_timeout_covers_a_stalled_response_body() {
+    // An intake that answers with the headers of a 10-byte body, and never sends the body.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let mut connections = Vec::new();
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = vec![0; 64 * 1024];
+            let _ = socket.read(&mut request).await;
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\n")
+                .await
+                .unwrap();
+            connections.push(socket);
+        }
+    });
+
+    let config = DatadogLogsForwarderConfiguration {
+        request_timeout: Duration::from_millis(300),
+        ..logs_configuration(endpoint)
+    };
+    let forwarder = TestComponentDriver::options()
+        .with_shutdown_timeout(Duration::from_secs(15))
+        .forwarder(config)
+        .await
+        .unwrap();
+
+    forwarder.send(logs_payload("[{\"message\":\"stalled body\"}]")).await;
+    let shutdown_at = Instant::now();
+    forwarder.shutdown().await.unwrap();
+
+    // The status arrived, so the attempt ends when the request timeout cuts the read of the body, long before the
+    // shutdown timeout ends.
+    assert!(
+        shutdown_at.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        shutdown_at.elapsed()
+    );
+    server.abort();
+}
+
+/// A request timeout too long for the clock sets no deadline, and doesn't stop the forwarder.
+#[tokio::test]
+async fn a_request_timeout_beyond_the_clock_sets_no_deadline() {
+    let intake = Intake::failing(StatusCode::OK, 0).await;
+    let config = DatadogLogsForwarderConfiguration {
+        request_timeout: Duration::MAX,
+        ..logs_configuration(intake.endpoint.clone())
+    };
+
+    let received = send_and_collect(config, &intake, 1).await;
+
+    assert_eq!(1, received.len());
+}
+
+/// A failing intake gets attempts that back off exponentially, and gets the payload once it recovers.
+#[tokio::test]
+async fn retries_back_off_exponentially_until_the_intake_recovers() {
+    let intake = Intake::failing(StatusCode::SERVICE_UNAVAILABLE, 4).await;
+    let base = Duration::from_millis(20);
+    let config = DatadogLogsForwarderConfiguration {
+        backoff: LogsBackoffConfiguration {
+            base,
+            factor: 2.0,
+            max: Duration::from_secs(10),
+            recovery_interval: 2,
+            recovery_reset: false,
+        },
+        ..logs_configuration(intake.endpoint.clone())
+    };
+
+    let received = send_and_collect(config, &intake, 5).await;
+
+    assert_eq!(5, received.len(), "four failures and one success");
+    for (errors, attempts) in received.windows(2).enumerate() {
+        // After `n` errors, the backoff is at least `base * 2^n / 2`.
+        let errors = errors as u32 + 1;
+        let min_backoff = base * 2u32.pow(errors) / 2;
+        let delta = attempts[1].at - attempts[0].at;
+        assert!(
+            delta >= min_backoff,
+            "after {errors} errors: {delta:?} < {min_backoff:?}"
+        );
+        assert!(attempts[1].current_timestamp() >= attempts[0].current_timestamp());
+    }
+}
+
+/// Builds an HTTP destination that sends to `endpoint`, for tests that drive a destination directly.
+fn http_destination(
+    endpoint: &str, backoff: LogsBackoffConfiguration, max_concurrent_sends: usize,
+) -> HttpLogsDestination {
+    let config = logs_configuration(endpoint.to_string());
+    let client = intake_http_client_builder(&config.http_client_settings())
+        .unwrap()
+        .build()
+        .unwrap();
+    let metrics_builder = MetricsBuilder::default();
+
+    HttpLogsDestination::new(HttpLogsDestinationConfig {
+        client,
+        uri: config.intake_uri().unwrap(),
+        use_v2_api: true,
+        api_key: ApiKeyCell::new("logs-api-key").unwrap(),
+        classifier: SecretsHttpClassifier::new(SecretsGate::new_fixed(false)),
+        retry: RetryState::new(&backoff),
+        clock: system_clock(),
+        invalid_api_key: InvalidApiKeyReporter::new(
+            DiagnosticsEmitter::from_dataspace(SubsystemIdentifier::from_dotted("test"), DataspaceRegistry::default()),
+            endpoint.to_string(),
+        ),
+        request_timeout: config.http_client_settings().request_timeout,
+        max_concurrent_sends,
+        telemetry: LogsForwarderTelemetry::from_builder(&metrics_builder),
+    })
+}
+
+fn destination_payload() -> LogsPayload {
+    let Payload::Http(payload) = logs_payload("[{\"message\":\"hello\"}]") else {
+        unreachable!()
+    };
+    let (meta, request) = payload.into_parts();
+    LogsPayload {
+        request,
+        event_count: meta.event_count(),
+    }
+}
+
+#[tokio::test]
+async fn the_destination_reports_when_it_starts_and_stops_retrying() {
+    let intake = Intake::failing(StatusCode::INTERNAL_SERVER_ERROR, 2).await;
+    let destination = http_destination(&intake.endpoint, fast_backoff(), 1);
+    let mut is_retrying = destination.is_retrying();
+    let (payloads_tx, payloads_rx) = mpsc::channel(1);
+    let run = tokio::spawn(destination.run(payloads_rx));
+
+    assert!(!*is_retrying.borrow_and_update());
+    payloads_tx.send(destination_payload()).await.unwrap();
+
+    // The first failure starts the retrying state, and the success after the second retry ends it.
+    is_retrying.wait_for(|retrying| *retrying).await.unwrap();
+    is_retrying.wait_for(|retrying| !*retrying).await.unwrap();
+    assert_eq!(3, intake.count());
+
+    drop(payloads_tx);
+    run.await.unwrap();
+}
+
+#[tokio::test]
+async fn the_api_key_follows_its_live_view() {
+    // The intake rejects every request until one carries the new key, so the forwarder retries until the key change
+    // reaches it, however long that takes.
+    let intake = Intake::start(|_, headers| {
+        if headers.get("dd-api-key").is_some_and(|key| key == "second-key") {
+            StatusCode::OK
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+    })
+    .await;
+    let (mut publisher, source) = live::channel("first-key".to_string());
+    let config = DatadogLogsForwarderConfiguration {
+        api_key: source.live(|key| key),
+        ..logs_configuration(intake.endpoint.clone())
+    };
+    let forwarder = TestComponentDriver::forwarder(config).await.unwrap();
+
+    forwarder.send(logs_payload("[{\"message\":\"rotate\"}]")).await;
+    forwarder
+        .wait_until(|| intake.count() >= 1, || "one logs request".into())
+        .await;
+    publisher.publish("second-key".to_string());
+    // The forwarder stops on its own only once the intake accepts the payload.
+    forwarder.shutdown().await.unwrap();
+
+    let received = intake.received();
+    assert_eq!(Some("first-key"), received[0].header("dd-api-key"));
+    assert_eq!(Some("second-key"), received.last().unwrap().header("dd-api-key"));
+}
+
+/// A payload that the forwarder accepted before the shutdown is delivered.
+#[tokio::test]
+async fn accepted_payloads_are_delivered_at_shutdown() {
+    let intake = Intake::failing(StatusCode::OK, 0).await;
+    let forwarder = TestComponentDriver::forwarder(logs_configuration(intake.endpoint.clone()))
+        .await
+        .unwrap();
+
+    for _ in 0..5 {
+        forwarder.send(logs_payload("[{\"message\":\"flush me\"}]")).await;
+    }
+    forwarder.shutdown().await.unwrap();
+
+    assert_eq!(5, intake.count());
+}
+
+/// While the intake fails, the forwarder keeps retrying after its input closes, until the shutdown timeout of the
+/// topology halts it. The Agent stops when `logs_config.stop_grace_period` ends instead, so this test pins a
+/// difference from the Agent.
+#[tokio::test]
+async fn retries_go_on_after_the_input_closes_until_the_shutdown_timeout() {
+    let intake = Intake::failing(StatusCode::SERVICE_UNAVAILABLE, usize::MAX).await;
+    let shutdown_timeout = Duration::from_millis(600);
+    let config = DatadogLogsForwarderConfiguration {
+        backoff: LogsBackoffConfiguration {
+            base: Duration::from_millis(50),
+            factor: 1.0,
+            max: Duration::from_millis(100),
+            ..fast_backoff()
+        },
+        ..logs_configuration(intake.endpoint.clone())
+    };
+    let forwarder = TestComponentDriver::options()
+        .with_shutdown_timeout(shutdown_timeout)
+        .forwarder(config)
+        .await
+        .unwrap();
+
+    forwarder.send(logs_payload("[{\"message\":\"stalled\"}]")).await;
+    forwarder
+        .wait_until(|| intake.count() >= 1, || "one logs request".into())
+        .await;
+    let shutdown_at = Instant::now();
+    let result = forwarder.shutdown().await;
+    let shutdown_took = shutdown_at.elapsed();
+
+    assert!(result.is_err(), "the forwarder stopped on its own");
+    assert!(shutdown_took >= shutdown_timeout, "{shutdown_took:?}");
+    let retries_after_shutdown = intake
+        .received()
+        .iter()
+        .filter(|request| request.at > shutdown_at)
+        .count();
+    assert!(
+        retries_after_shutdown >= 2,
+        "{retries_after_shutdown} retries after the shutdown started"
+    );
+}
+
+#[test]
+fn memory_bounds_count_the_payloads_that_the_forwarder_holds() {
+    let config = DatadogLogsForwarderConfiguration {
+        max_concurrent_sends: 3,
+        max_payload_size: 2_000_000,
+        ..logs_configuration("https://logs.example.com".to_string())
+    };
+
+    let registry = ComponentRegistry::default();
+    config.specify_bounds(&mut registry.bounds_builder(&SubsystemIdentifier::from_dotted("test")));
+    let bounds = registry.as_bounds();
+
+    // One payload waiting for room in the destination queue, eight in the queue, and three in flight, each in flight
+    // with the start of its response body.
+    let held = (1 + DESTINATION_QUEUE_CAPACITY + 3) * config.held_payload_size() + 3 * MAX_RESPONSE_BODY_BYTES;
+    assert_eq!(
+        bounds.total_minimum_required_bytes() + held,
+        bounds.total_firm_limit_bytes()
+    );
+}
+
+#[test]
+fn a_held_payload_takes_whole_buffer_chunks_and_one_more() {
+    let config = |max_payload_size| DatadogLogsForwarderConfiguration {
+        max_payload_size,
+        ..logs_configuration("https://logs.example.com".to_string())
+    };
+    let chunks = |max_payload_size| config(max_payload_size).held_payload_size() / RB_BUFFER_CHUNK_SIZE;
+
+    assert_eq!(1, chunks(0));
+    assert_eq!(2, chunks(1011));
+    assert_eq!(2, chunks(RB_BUFFER_CHUNK_SIZE));
+    assert_eq!(3, chunks(RB_BUFFER_CHUNK_SIZE + 1));
+}
+
+#[test]
+fn the_intake_uri_follows_the_api_version() {
+    let v2 = logs_configuration("https://logs.example.com:8443/prefix".to_string());
+    assert_eq!(
+        "https://logs.example.com:8443/prefix/api/v2/logs",
+        v2.intake_uri().unwrap().to_string()
+    );
+
+    let v1 = DatadogLogsForwarderConfiguration {
+        use_v2_api: false,
+        ..logs_configuration("http://logs.example.com".to_string())
+    };
+    assert_eq!("http://logs.example.com/v1/input", v1.intake_uri().unwrap().to_string());
+
+    // Like the Agent, ADP adds the intake path to a prefix that ends with a slash as it is.
+    let trailing_slash = logs_configuration("https://logs.example.com/prefix/".to_string());
+    assert_eq!(
+        "https://logs.example.com/prefix//api/v2/logs",
+        trailing_slash.intake_uri().unwrap().to_string()
+    );
+
+    let invalid = logs_configuration("https://logs example.com".to_string());
+    assert!(invalid.intake_uri().is_err());
+}
+
+#[test]
+fn the_http_client_uses_the_logs_transport_settings() {
+    let config = DatadogLogsForwarderConfiguration {
+        request_timeout: Duration::from_secs(3),
+        http_protocol: ForwarderHttpProtocol::Http1,
+        connection_reset_interval: Duration::from_secs(60),
+        ..logs_configuration("https://logs.example.com".to_string())
+    };
+
+    let settings = config.http_client_settings();
+    assert_eq!(Some(Duration::from_secs(3)), settings.request_timeout);
+    assert_eq!(ForwarderHttpProtocol::Http1, settings.http_protocol);
+    assert_eq!(Duration::from_secs(60), settings.connection_reset_interval);
+
+    // A zero timeout means no timeout, as in the Agent.
+    let config = DatadogLogsForwarderConfiguration {
+        request_timeout: Duration::ZERO,
+        ..config
+    };
+    assert_eq!(None, config.http_client_settings().request_timeout);
+}

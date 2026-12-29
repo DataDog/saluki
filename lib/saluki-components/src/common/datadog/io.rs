@@ -428,8 +428,8 @@ impl IntakeHttpClientSettings {
 /// These are the request timeout, the TLS settings (minimum version, handshake timeout, key log file, and certificate
 /// validation), the proxy, the HTTP protocol, and the connection reset interval.
 ///
-/// Unlike the forwarders' own clients, it emits no endpoint telemetry, so it suits components that send the odd request
-/// to the intake outside of a forwarder.
+/// Unlike the clients of the shared forwarder, it emits no endpoint telemetry. Components that send the odd request to
+/// the intake use it, and so does the logs forwarder, which counts its requests itself.
 ///
 /// # Errors
 ///
@@ -1864,22 +1864,56 @@ fn track_queue_drops(telemetry: &ComponentTelemetry, domain: &str, push_result: 
     telemetry.track_dropped_bytes(domain, push_result.bytes_dropped);
 }
 
-fn build_diagnostics_layer(emitter: DiagnosticsEmitter, endpoint_url: String) -> HttpInspectionLayer {
-    let last_emit = Mutex::new(None::<Instant>);
-    let forbidden_inspector = move || {
+/// Reports the API key of one endpoint as invalid, with an `InvalidApiKey` diagnostic event.
+///
+/// The Datadog Agent refreshes its secrets when it gets this event, so a rejected key that comes from a secret can be
+/// replaced. The reporter emits at most one event per [`INVALID_API_KEY_EMIT_INTERVAL`].
+pub(crate) struct InvalidApiKeyReporter {
+    emitter: DiagnosticsEmitter,
+    endpoint_url: String,
+    last_emit: Mutex<Option<Instant>>,
+}
+
+impl InvalidApiKeyReporter {
+    /// Creates a reporter for the endpoint at `endpoint_url`.
+    pub(crate) fn new(emitter: DiagnosticsEmitter, endpoint_url: String) -> Self {
+        Self {
+            emitter,
+            endpoint_url,
+            last_emit: Mutex::new(None),
+        }
+    }
+
+    /// Reports that the endpoint rejected the API key.
+    ///
+    /// Returns `false` without an event if the last event is more recent than [`INVALID_API_KEY_EMIT_INTERVAL`].
+    pub(crate) fn report(&self) -> bool {
         let now = Instant::now();
         {
-            let mut last_emit = last_emit.lock().expect("invalid API key emit mutex poisoned");
+            let mut last_emit = self.last_emit.lock().expect("invalid API key emit mutex poisoned");
             if last_emit.is_some_and(|last| now.duration_since(last) < INVALID_API_KEY_EMIT_INTERVAL) {
-                return;
+                return false;
             }
             *last_emit = Some(now);
         }
 
-        emitter.emit(DiagnosticEvent::new(
-            format!("Datadog API key rejected as invalid (HTTP 403) when forwarding to '{endpoint_url}'."),
+        self.emitter.emit(DiagnosticEvent::new(
+            format!(
+                "Datadog API key rejected as invalid (HTTP 403) when forwarding to '{}'.",
+                self.endpoint_url
+            ),
             DiagnosticDetails::InvalidApiKey,
         ));
+        true
+    }
+}
+
+fn build_diagnostics_layer(emitter: DiagnosticsEmitter, endpoint_url: String) -> HttpInspectionLayer {
+    let reporter = InvalidApiKeyReporter::new(emitter, endpoint_url.clone());
+    let forbidden_inspector = move || {
+        if !reporter.report() {
+            return;
+        }
 
         // The message text here is kept in sync with an equivalent log emitted by another implementation of
         // this forwarder, so that log-based alerting on this condition matches regardless of which implementation
