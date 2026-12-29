@@ -1652,6 +1652,29 @@ mod tests {
         assert!(loaded.yaml_fallback_error.is_none());
     }
 
+    #[test]
+    fn collection_valued_otlp_tls_paths_fail_local_loading() {
+        for protocol in ["grpc", "http"] {
+            for value in [json!(["secret-path"]), json!({"secret-path": true})] {
+                let yaml = json!({
+                    "otlp_config": { "receiver": { "protocols": { protocol: {
+                        "endpoint": "127.0.0.1:4317",
+                        "tls": { "cert_file": value, "key_file": value }
+                    } } } }
+                })
+                .to_string();
+                let error = load_with_environment("malformed_otlp_tls", &yaml, &[])
+                    .err()
+                    .expect("malformed TLS must not load as a plaintext receiver");
+                assert!(matches!(error, Error::Translate { .. }));
+                let error = error.to_string();
+                assert!(error.contains(&format!("otlp_config.receiver.protocols.{protocol}.tls.cert_file")));
+                assert!(error.contains(&format!("otlp_config.receiver.protocols.{protocol}.tls.key_file")));
+                assert!(!error.contains("secret-path"));
+            }
+        }
+    }
+
     // This test pins intended behavior, not a gap. `detect_receiver_tls` in the translator gives the reason. A
     // null section is dropped while the file loads, so only this test can cover it.
     #[tokio::test]

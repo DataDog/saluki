@@ -6,3 +6,5 @@ fixes:
     log a warning that names the setting without exposing its value. Required
     values, such as the API key, still undergo validation. An empty log level
     selects the default level; invalid non-empty log levels remain errors.
+    Collection-valued OTLP receiver TLS file paths fail translation instead of
+    silently disabling TLS or client-certificate verification.

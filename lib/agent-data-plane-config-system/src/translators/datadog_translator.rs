@@ -94,6 +94,7 @@ impl<'a> DatadogTranslator<'a> {
     /// Drives the witness over every supported Datadog key. Returns the fully populated config
     /// (invalid values defaulted) plus every translation error recorded, if any.
     pub(crate) fn translate(mut self) -> (SalukiConfiguration, Option<TranslateErrors>) {
+        self.validate_receiver_tls_paths();
         let datadog = self.datadog;
         let errors = drive(datadog, &mut self).err();
 
@@ -133,6 +134,24 @@ impl<'a> DatadogTranslator<'a> {
             return;
         }
         self.config.domains.traces.target_traces_per_second = self.max_traces_per_second;
+    }
+
+    /// Rejects collection-valued TLS paths before their coerced empty strings can disable TLS or client verification.
+    fn validate_receiver_tls_paths(&mut self) {
+        for protocol in ["grpc", "http"] {
+            for field in ["cert_file", "key_file", "ca_file"] {
+                let key = format!("otlp_config.receiver.protocols.{protocol}.tls.{field}");
+                if matches!(
+                    self.sources.value(&key),
+                    Some(serde_json::Value::Array(_) | serde_json::Value::Object(_))
+                ) {
+                    self.record_error(TranslateError::new_with_message(
+                        key,
+                        "TLS file path must not be a collection",
+                    ));
+                }
+            }
+        }
     }
 
     /// Records, for each OTLP receiver protocol, whether an input explicitly set any `tls` value.
@@ -2876,6 +2895,48 @@ mod tests {
         assert!(!proxy.enabled());
         assert_eq!(proxy.grpc_endpoint, "127.0.0.1:4319");
         assert_eq!(proxy.http_endpoint, "127.0.0.1:4320");
+    }
+
+    #[test]
+    fn otlp_receiver_tls_collections_fail_translation_without_changing_getter_coercion() {
+        for protocol in ["grpc", "http"] {
+            for field in ["cert_file", "key_file", "ca_file"] {
+                for value in [json!([]), json!(["secret-path"]), json!({"secret-path": true})] {
+                    let raw = json!({
+                        "otlp_config": { "receiver": { "protocols": { protocol: { "tls": { field: value } } } } }
+                    });
+                    serde_json::from_value::<DatadogConfiguration>(raw.clone())
+                        .expect("scalar getters still accept collections");
+                    let (config, errors) = translate_explicit(raw);
+                    let errors = errors.expect("malformed TLS paths must fail translation").to_string();
+                    assert!(errors.contains(&format!("otlp_config.receiver.protocols.{protocol}.tls.{field}")));
+                    assert!(!errors.contains("secret-path"));
+                    let tls = if protocol == "grpc" {
+                        &config.domains.otlp.receiver.grpc.tls
+                    } else {
+                        &config.domains.otlp.receiver.http.tls
+                    };
+                    assert!(tls.cert_file.is_empty() && tls.key_file.is_empty() && tls.ca_file.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn streamed_otlp_receiver_tls_collections_fail_translation() {
+        for protocol in ["grpc", "http"] {
+            let cert_key = format!("otlp_config.receiver.protocols.{protocol}.tls.cert_file");
+            let key_key = format!("otlp_config.receiver.protocols.{protocol}.tls.key_file");
+            let (_, errors) = translate_stream(&[
+                (&cert_key, json!(["secret-path"]), StreamProvenance::Explicit),
+                (&key_key, json!({"secret-path": true}), StreamProvenance::Explicit),
+            ]);
+            let errors = errors
+                .expect("malformed streamed TLS paths must fail translation")
+                .to_string();
+            assert!(errors.contains(&cert_key) && errors.contains(&key_key));
+            assert!(!errors.contains("secret-path"));
+        }
     }
 
     #[test]

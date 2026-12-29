@@ -193,6 +193,10 @@ ADP logging translation treats an exactly empty `log_level` as the default level
 This compatibility rule keeps scalar collection coercion from preventing logging startup. Invalid non-empty log levels,
 including whitespace-only strings, remain errors.
 
+OTLP receiver TLS file paths have an additional raw-value check during translation. Lists and maps in `cert_file`,
+`key_file`, or `ca_file` fail translation for both HTTP and gRPC. Their coerced empty strings must not disable TLS or
+client-certificate verification. This check does not change the scalar getters.
+
 ### Invalid boolean strings
 
 A Datadog boolean setting that holds a string outside Go's `strconv.ParseBool` grammar reads as `false`, with a warning,
