@@ -183,7 +183,7 @@ where
         .collect())
 }
 
-/// Read ADP-only routing policies without the Agent's empty-map fallback.
+/// Read endpoint routing policies without the Agent's empty-map fallback.
 ///
 /// A malformed policy must not remove an endpoint's restrictions and enable unrestricted routing.
 pub(crate) fn deserialize_routing_allowlist<'de, D>(deserializer: D) -> Result<HashMap<String, Vec<String>>, D::Error>

@@ -1078,6 +1078,9 @@ endpoint. ADP differs in these cases:
   V1 series.
 - The core Agent rejects a policy value that isn't a list of strings. ADP reads a scalar as a
   one-element list and accepts a map written as a JSON string.
+- ADP rejects a malformed allowlist string or a list in place of a map. The core Agent's getter
+  can return an empty map for these values. ADP rejects them to avoid removing endpoint
+  restrictions and forwarding the full metric stream.
 
 ### `experimental.metrics_endpoint_routing.metric_prefix_allowlist`
 
@@ -2305,8 +2308,9 @@ they do not widen to `service`.
 Each entry is an object, decoded as the Agent decodes it: a missing `prefix` is the empty
 prefix, and unknown fields are ignored. When a field holds a value that cannot be converted,
 such as a list where a string is expected, ADP logs a warning and applies no prefix rules.
-ADP rejects a value that is not a list of objects; a null entry is an empty entry and matches
-every metric, as in the Agent.
+A single mapping becomes one rule. An empty mapping or null value supplies no rules. A string
+(including a quoted JSON array), scalar, or non-object list entry logs a warning and clears all
+prefix rules. A null list entry is an empty entry and matches every metric, as in the Agent.
 
 Exceptions apply across this whole key: a metric excepted by one rule is kept even when it
 matches another prefix rule. Exact or prefix matches from `metric_filterlist` still drop the

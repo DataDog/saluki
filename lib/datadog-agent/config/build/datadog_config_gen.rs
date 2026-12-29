@@ -640,7 +640,7 @@ fn platform_defaults_module(platform_defaults: &BTreeMap<String, PlatformDefault
 /// Serde merges multiple attributes, so adding `deserialize_with` preserves the field's defaults
 /// and serialization rules.
 ///
-/// Fields are matched by their Rust type, except for key-specific consumers and ADP-only routing
+/// Fields are matched by their Rust type, except for key-specific consumers and endpoint routing
 /// policies that must reject malformed input. Runs after `PathShortener`, so prelude types use their
 /// short names.
 fn listize(file: &mut syn::File) {
