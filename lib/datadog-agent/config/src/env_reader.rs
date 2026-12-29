@@ -489,6 +489,50 @@ mod tests {
     }
 
     #[test]
+    fn routing_allowlists_reject_malformed_file_and_environment_values() {
+        for (key, env_var) in [
+            (
+                "metric_allowlist",
+                "DD_EXPERIMENTAL_METRICS_ENDPOINT_ROUTING_METRIC_ALLOWLIST",
+            ),
+            (
+                "metric_prefix_allowlist",
+                "DD_EXPERIMENTAL_METRICS_ENDPOINT_ROUTING_METRIC_PREFIX_ALLOWLIST",
+            ),
+        ] {
+            for value in [json!("not json"), json!("[bad]"), json!([]), json!(r#"["endpoint"]"#)] {
+                let base = json!({"experimental": {"metrics_endpoint_routing": {key: value}}});
+                assert!(
+                    serde_json::from_value::<crate::DatadogConfiguration>(base).is_err(),
+                    "{key}: {value}"
+                );
+            }
+            for raw in ["not json", "[bad]", "[]", r#"["endpoint"]"#] {
+                let mut base = json!({"experimental": {"metrics_endpoint_routing": {
+                    key: {"https://example.test": ["allowed.metric"]}
+                }}});
+                apply_datadog_env_vars(&mut base, vars(&[(env_var, raw)]), true).unwrap();
+                assert!(
+                    serde_json::from_value::<crate::DatadogConfiguration>(base).is_err(),
+                    "{env_var}: {raw}"
+                );
+            }
+            for value in [
+                json!({"endpoint": "metric"}),
+                json!(r#"{"endpoint":["metric"]}"#),
+                json!({}),
+                json!(null),
+            ] {
+                let base = json!({"experimental": {"metrics_endpoint_routing": {key: value}}});
+                assert!(
+                    serde_json::from_value::<crate::DatadogConfiguration>(base).is_ok(),
+                    "{key}: {value}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn saluki_collection_json_errors_stay_errors() {
         for how in [
             EnvDecode::Json,

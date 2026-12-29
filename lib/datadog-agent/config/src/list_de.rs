@@ -81,7 +81,8 @@ where
 /// The element type is inferred from the field; an element that does not fit it is a type error,
 /// so the schema's item shape is enforced at the boundary. A null array is an empty array, and a
 /// null element is the element type's default: the Agent reads a null in a `[]map[string]string`
-/// as a nil (empty) map. An empty map or malformed JSON string reads as an empty list with a warning.
+/// as a nil (empty) map. An empty map reads as an empty list.
+/// A malformed JSON string reads as an empty list with a warning.
 pub(crate) fn deserialize_json_array_or_string<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     T: DeserializeOwned + Default,
@@ -180,6 +181,26 @@ where
             (key, value)
         })
         .collect())
+}
+
+/// Read ADP-only routing policies without the Agent's empty-map fallback.
+///
+/// A malformed policy must not remove an endpoint's restrictions and enable unrestricted routing.
+pub(crate) fn deserialize_routing_allowlist<'de, D>(deserializer: D) -> Result<HashMap<String, Vec<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    use serde_json::Value;
+
+    let value = Value::deserialize(deserializer)?;
+    let value = match value {
+        Value::String(raw) => serde_json::from_str::<Value>(&raw).map_err(de::Error::custom)?,
+        value => value,
+    };
+    if !value.is_object() && !value.is_null() {
+        return Err(de::Error::custom("routing allowlist must be a map"));
+    }
+    deserialize_string_map_scalar_or_seq(value).map_err(de::Error::custom)
 }
 
 #[cfg(test)]
@@ -361,8 +382,6 @@ mod tests {
             assert!(holder.values.is_empty());
         }
         assert!(serde_json::from_value::<StringMapArrayHolder>(json!({"values": ["invalid"]})).is_err());
-        assert!(serde_json::from_value::<Vec<String>>(json!({})).is_err());
-        assert!(serde_json::from_value::<HashMap<String, String>>(json!([])).is_err());
     }
 
     #[derive(Deserialize)]

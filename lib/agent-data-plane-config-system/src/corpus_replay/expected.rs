@@ -14,6 +14,7 @@
 //! - `absent-processing-rules`: ADP leaves the raw rules unset before the Agent stream arrives.
 //! - `empty-tag-filters`: null and an empty map both mean no log tag filters.
 //! - `numeric-map-representation`: ADP reads numeric map values as floats instead of integers.
+//! - `routing-policy-rejects-value`: ADP rejects malformed routing policies rather than removing restrictions.
 //! - `schema-enforce-unsupported`: ADP does not revert values that fail schema validation.
 //!
 //! Other entries are `known_bug`: ADP should match the Agent. Fixing a bug makes its entry fail,
@@ -539,6 +540,15 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             key: "logs_config.tag_filters",
             adp: Adp::value("null"),
             cause: EMPTY_TAG_FILTERS,
+        }),
+        intentional(Entry {
+            origin: "depth-env-not-json",
+            tier: Bootstrap,
+            at: "snapshot",
+            getter: "GetStringMapStringSlice",
+            key: "experimental.metrics_endpoint_routing.metric_allowlist",
+            adp: Adp::error("expected value at line 1 column 1"),
+            cause: ROUTING_POLICY_REJECTS_VALUE,
         }),
         intentional(Entry {
             origin: "depth-env-not-json",
@@ -1373,6 +1383,12 @@ const NON_STRING_MAP_VALUE: Cause = Cause {
     name: "non-string-map-value",
     why: "a non-string value in a string map; the Agent's getter stringifies it, ADP rejects",
     issue: Some(2752),
+};
+
+const ROUTING_POLICY_REJECTS_VALUE: Cause = Cause {
+    name: "routing-policy-rejects-value",
+    why: "ADP rejects a malformed endpoint routing policy; an empty-map fallback would remove endpoint restrictions and forward the full metric stream",
+    issue: None,
 };
 
 const NIL_MAP_ELEMENT: Cause = Cause {

@@ -330,6 +330,8 @@ fn csv_comma_separated(raw: &str) -> Vec<String> {
 /// empty string as in Go's `json.Unmarshal`; anything else is split on `sep`. The input is trimmed
 /// before the `[...]` test. A JSON list that fails to parse propagates an error (the Agent logs and
 /// yields nil).
+///
+/// https://github.com/DataDog/datadog-agent/blob/a682da124ffbc9ec820c118e3b2daaadff97623c/pkg/config/helper/env.go#L118-L131
 fn json_list_or_split(raw: &str, sep: char) -> Result<Value, String> {
     let trimmed = raw.trim();
     if trimmed.starts_with('[') && trimmed.ends_with(']') {
@@ -344,6 +346,8 @@ fn json_list_or_split(raw: &str, sep: char) -> Result<Value, String> {
 ///
 /// `service|operation=rate,...` into `{ "service|operation": rate }`. An empty string yields an
 /// empty object; a token that is not `name=rate` with a numeric rate propagates an error.
+///
+/// https://github.com/DataDog/datadog-agent/blob/a682da124ffbc9ec820c118e3b2daaadff97623c/pkg/config/helper/env.go#L23-L63
 fn traces_span(raw: &str) -> Result<Value, String> {
     let mut map = Map::new();
     if raw.is_empty() {
@@ -352,12 +356,12 @@ fn traces_span(raw: &str) -> Result<Value, String> {
     for token in raw.split(',') {
         let (name, rate) = token
             .split_once('=')
-            .ok_or_else(|| format!("bad traces_span token `{token}`: expected name=rate"))?;
+            .ok_or_else(|| "bad traces_span token: expected name=rate".to_string())?;
         // Unlike `parse_f64`, the Agent's `strconv.ParseFloat` here does not trim whitespace.
         let rate = Some(rate)
             .filter(|rate| rate.trim() == *rate)
             .and_then(|rate| cast_de::parse_f64(rate).ok())
-            .ok_or_else(|| format!("bad traces_span rate in `{token}`"))?;
+            .ok_or_else(|| "bad traces_span rate: expected a number".to_string())?;
         map.insert(name.to_string(), finite_number(rate));
     }
     Ok(Value::Object(map))
@@ -555,6 +559,15 @@ mod tests {
             decode("a b", EnvDecode::JsonListOrSpaceSeparated).unwrap(),
             arr(&["a", "b"])
         );
+    }
+
+    #[test]
+    fn traces_span_errors_do_not_include_raw_values() {
+        for raw in ["sensitive-token", "sensitive-token=not-a-rate"] {
+            let error = decode(raw, EnvDecode::TracesSpan).unwrap_err();
+            assert!(!error.contains("sensitive-token"), "{error}");
+            assert!(error.contains("expected"), "{error}");
+        }
     }
 
     #[test]

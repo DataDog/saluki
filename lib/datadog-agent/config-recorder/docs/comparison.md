@@ -192,10 +192,14 @@ can't show this difference, so these rules can't catch it.
 | 13 | Explicit-only reads       | compare against a leaf; `NotCompared`                    | `NotCompared`                   | Their results describe sources, not a leaf's value (§6). |
 | 14 | Byte sizes                | compare the string leaf only; also compare the parsed size | both: the leaf here, the size in the derived tier | ADP parses the string itself, so equal strings can give different byte counts. |
 | 15 | Lists of objects (`JsonMapList`) | compare the raw lists by the generic rule; compare what each side's consumer decodes | what each consumer decodes | No Agent consumer uses the raw `Get` value. `metric_filterlist_prefix`, the only key of this kind, is read by `loadMetricFilterListConfig` (comp/filterlist/impl/filterlist.go) through `structure.UnmarshalKey`, which decodes weakly into prefix entries and runs with no rules when that fails. Raw values that this decode treats alike, such as a `null` entry and `{}`, or a comma-separated `except_prefix` string and a list, run the same rules. The rule is therefore specific to that key: a unit test fails when another supported key has this Rust type, which then needs its own rule. |
-
 | 16 | Empty collection inputs (`JsonList`, `StringMapList`) | compare raw `Get` shapes only; compare the empty collection boundary | `null`, an empty map, or a malformed JSON string matches an empty typed list | The Agent's structured consumers treat an empty map as an empty slice and cannot decode a malformed string into entries. ADP warns and reads no entries instead of rejecting the configuration. This rule covers only that collection boundary, not successful entry decoding: valid JSON strings, non-empty maps, scalar values, and list elements keep their exact comparisons. In particular, nil-map elements remain intentional differences. |
 
 No normalization is allowed beyond decisions 5, 6, 8, 11, 15 and 16.
+
+ADP rejects malformed `experimental.metrics_endpoint_routing` allowlists at bootstrap instead of
+matching an empty Agent getter result. Clearing these policies removes endpoint restrictions and can
+forward the full metric stream. The replay table records this safety difference as
+`routing-policy-rejects-value`; it does not normalize the result.
 
 ## 9. Adding a leaf kind or a getter
 
