@@ -1035,12 +1035,15 @@ async fn encode_v2_metrics(
 
     flush_v2_metrics(request_builder, payloads_tx, payload_info).await?;
 
-    // Now try to encode the metric again. An empty payload has no room for it only when the configured limits leave no
-    // room for any metric, such as a limit of zero metrics per payload.
+    // Now try to encode the metric again. An empty payload can still have no room for it, for example with a limit of zero
+    // metrics per payload, or when the framing of a V1 payload takes a large metric over the uncompressed size limit.
     match request_builder.encode(metric_to_retry).await {
         Ok(None) => Ok(true),
-        Ok(Some(_)) => {
-            error!("Failed to encode metric because an empty payload has no room for it.");
+        Ok(Some(metric)) => {
+            debug!(
+                metric_name = %metric.context().name(),
+                "Dropping metric that doesn't fit in an empty payload. Check the configured payload limits."
+            );
             telemetry.events_dropped_encoder().increment(1);
             Ok(false)
         }
@@ -4029,8 +4032,28 @@ mod tests {
         );
     }
 
+    /// Encodes `metric` with `builder` through `encode_v2_metrics`. Returns whether it was encoded, and the number of events
+    /// counted as dropped.
+    async fn encode_v2_metric(
+        builder: &mut RequestBuilder<v2::MetricsEndpointEncoder>, metric: Metric,
+    ) -> (bool, Option<u64>) {
+        let recorder = TestRecorder::default();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let telemetry = ComponentTelemetry::from_builder(&MetricsBuilder::default());
+        let (mut payloads_tx, _payloads_rx) = mpsc::channel(1);
+
+        let encoded = encode_v2_metrics(builder, metric, &telemetry, &mut payloads_tx, None)
+            .await
+            .expect("the encoder should keep running");
+        let dropped = recorder.counter((
+            "component_events_dropped_total",
+            &[("intentional", "false"), ("drop_reason", "encoder_failure")][..],
+        ));
+        (encoded, dropped)
+    }
+
     #[tokio::test]
-    async fn v2_metrics_that_fit_no_payload_are_dropped() {
+    async fn v2_metrics_are_dropped_when_no_metric_fits_a_payload() {
         for (endpoint, metric) in [
             (MetricsEndpoint::SeriesV2, Metric::gauge("test.gauge", 1.0)),
             (
@@ -4042,16 +4065,32 @@ mod tests {
             let mut builder = v2::create_v2_request_builder(endpoint, &endpoint_config)
                 .await
                 .expect("V2 request builder should be created");
-            let telemetry = ComponentTelemetry::from_builder(&MetricsBuilder::default());
-            let (mut payloads_tx, mut payloads_rx) = mpsc::channel(1);
 
-            let encoded = encode_v2_metrics(&mut builder, metric, &telemetry, &mut payloads_tx, None)
-                .await
-                .expect("the encoder should keep running");
-
-            assert!(!encoded);
-            assert!(payloads_rx.try_recv().is_err());
+            assert_eq!(encode_v2_metric(&mut builder, metric).await, (false, Some(1)));
         }
+    }
+
+    #[tokio::test]
+    async fn v1_series_near_the_uncompressed_limit_are_encoded_or_dropped() {
+        // The limits cover a series that is too large, one that is too large only with the payload framing, and one that
+        // fits.
+        let mut outcomes = Vec::new();
+        for uncompressed_limit in 32..256 {
+            let endpoint_config = EndpointConfiguration::new(CompressionScheme::noop(), 10_000, 10_000, None);
+            let mut builder = v2::create_v2_request_builder(MetricsEndpoint::SeriesV1, &endpoint_config)
+                .await
+                .expect("V1 request builder should be created");
+            builder
+                .with_len_limits(uncompressed_limit, 1024 * 1024)
+                .expect("the limit should hold the payload framing");
+
+            let (encoded, dropped) = encode_v2_metric(&mut builder, Metric::gauge("test.gauge", 1.0)).await;
+            assert_eq!(dropped, Some(u64::from(!encoded)), "limit of {uncompressed_limit}");
+            outcomes.push(encoded);
+        }
+
+        assert!(outcomes.is_sorted());
+        assert_eq!((outcomes.first(), outcomes.last()), (Some(&false), Some(&true)));
     }
 
     /// Encodes `metrics` with the V2 sketches request builder, and returns the timestamps of the sketches that it
