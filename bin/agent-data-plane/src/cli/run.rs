@@ -17,9 +17,7 @@ use agent_data_plane_config_system::{ConfigurationSystem, LoadedConfiguration};
 use argh::FromArgs;
 use bytesize::ByteSize;
 use datadog_agent_apm::{
-    global_tags::{trace_global_tags, ORIGIN_KEY},
-    sampling::TraceSamplingSubscription,
-    semantics::SemanticRegistryProvider,
+    global_tags::trace_global_tags, sampling::TraceSamplingSubscription, semantics::SemanticRegistryProvider,
 };
 use datadog_agent_commons::{
     ipc::{client::RemoteAgentClient, config::RemoteAgentClientConfiguration},
@@ -889,13 +887,8 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     );
 
     let global_tags = trace_global_tags();
-    if !global_tags.is_empty() {
-        let environment = if global_tags.contains_key(ORIGIN_KEY) {
-            "ECS managed-instances sidecar"
-        } else {
-            "Azure App Service"
-        };
-        info!(environment, tags = ?global_tags, "Applying global trace tags.");
+    if global_tags.origin.is_some() || !global_tags.span_tags.is_empty() {
+        info!(origin = ?global_tags.origin, span_tags = ?global_tags.span_tags, "Applying global trace tags.");
     }
 
     let trace_obfuscation_config = TraceObfuscationConfiguration::new(
@@ -910,7 +903,10 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     // Both trace branches merge here. Global tags go first so they pass through the same sanitization as tracer tags.
     // Match the trace-agent's order: obfuscation, truncation, then replacement.
     let traces_process_config = ChainedConfiguration::default()
-        .with_transform_builder("trace_global_tags", TraceGlobalTagsConfiguration::new(global_tags))
+        .with_transform_builder(
+            "trace_global_tags",
+            TraceGlobalTagsConfiguration::new(global_tags.origin, global_tags.span_tags),
+        )
         .with_transform_builder("trace_obfuscation", trace_obfuscation_config)
         .with_transform_builder("trace_truncation", trace_truncation_config)
         .with_transform_builder("trace_tag_replacer", trace_tag_replacer_config);

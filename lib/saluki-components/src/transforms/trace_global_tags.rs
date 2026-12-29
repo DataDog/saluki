@@ -18,29 +18,23 @@ use saluki_core::{
 use saluki_error::GenericError;
 use stringtheory::MetaString;
 
-use crate::common::datadog::TAG_ORIGIN;
-
 /// Configuration for the global tags transform.
 pub struct TraceGlobalTagsConfiguration(TraceGlobalTags);
 
 impl TraceGlobalTagsConfiguration {
-    /// Creates a transform configuration from the given tags.
-    ///
-    /// `_dd.origin` sets the chunk origin. Other tags overwrite attributes of the same name on every span.
-    pub fn new(tags: impl IntoIterator<Item = (String, String)>) -> Self {
-        let shared = |s: String| MetaString::try_inline(&s).unwrap_or_else(|| Arc::<str>::from(s).into());
-        let mut transform = TraceGlobalTags {
-            origin: None,
-            span_tags: Vec::new(),
-        };
-        for (key, value) in tags {
-            if key == TAG_ORIGIN {
-                transform.origin = Some(shared(value));
-            } else {
-                transform.span_tags.push((shared(key), shared(value)));
-            }
-        }
-        Self(transform)
+    /// Creates a configuration that overwrites the chunk origin and the given span attributes.
+    pub fn new(origin: Option<&'static str>, span_tags: impl IntoIterator<Item = (&'static str, String)>) -> Self {
+        let span_tags = span_tags
+            .into_iter()
+            .map(|(key, value)| {
+                let value = MetaString::try_inline(&value).unwrap_or_else(|| Arc::<str>::from(value).into());
+                (MetaString::from_static(key), value)
+            })
+            .collect();
+        Self(TraceGlobalTags {
+            origin: origin.map(MetaString::from_static),
+            span_tags,
+        })
     }
 }
 
@@ -90,7 +84,6 @@ impl SynchronousTransform for TraceGlobalTags {
 
 #[cfg(test)]
 mod tests {
-    use datadog_agent_apm::global_tags::{AAS_SITE_NAME, AAS_SITE_TYPE, ECS_MANAGED_INSTANCES_ORIGIN};
     use saluki_common::collections::FastHashMap;
     use saluki_core::{
         components::test_util::TestComponentDriver,
@@ -101,12 +94,17 @@ mod tests {
     };
 
     use super::*;
-    use crate::transforms::{ChainedConfiguration, ReplaceRule, TraceTagReplacerConfiguration};
+    use crate::{
+        common::datadog::TAG_ORIGIN,
+        transforms::{ChainedConfiguration, ReplaceRule, TraceTagReplacerConfiguration},
+    };
 
     const OTLP: TraceIngestInfo = TraceIngestInfo::Otlp {
         receiver_sampling_rate: 1.0,
     };
+    const AAS_SITE_NAME: &str = "aas.site.name";
     const SITE_NAME: &str = "production-application-site-name";
+    const ECS_ORIGIN: &str = "ecs_managed_instances";
 
     fn trace(ingest: TraceIngestInfo) -> Trace {
         let mut root = Span::new("service", "root", "resource", "web", 1, 0, 0, 1, 0);
@@ -124,12 +122,8 @@ mod tests {
         trace
     }
 
-    fn config(tags: &[(&str, &str)]) -> TraceGlobalTagsConfiguration {
-        TraceGlobalTagsConfiguration::new(tags.iter().map(|&(key, value)| (key.to_owned(), value.to_owned())))
-    }
-
-    async fn apply(tags: &[(&str, &str)], traces: Vec<Trace>) -> Vec<Event> {
-        let (control, mut output) = TestComponentDriver::synchronous_transform(config(tags)).await.unwrap();
+    async fn apply(config: TraceGlobalTagsConfiguration, traces: Vec<Trace>) -> Vec<Event> {
+        let (control, mut output) = TestComponentDriver::synchronous_transform(config).await.unwrap();
         control.send_events(traces.into_iter().map(Event::Trace)).await;
         control.shutdown().await.unwrap();
         output.collect_events().await
@@ -138,8 +132,9 @@ mod tests {
     #[tokio::test]
     async fn adds_global_tags_to_every_span_and_overwrites_existing_attributes() {
         let traces = vec![trace(TraceIngestInfo::Datadog), trace(OTLP)];
-        let tags = [(AAS_SITE_NAME, SITE_NAME), (AAS_SITE_TYPE, "")];
-        let actual = apply(&tags, traces.clone()).await;
+        let tags = [(AAS_SITE_NAME, SITE_NAME), ("aas.site.type", "")];
+        let config = TraceGlobalTagsConfiguration::new(None, tags.map(|(key, value)| (key, value.to_owned())));
+        let actual = apply(config, traces.clone()).await;
         let expected: Vec<_> = traces
             .into_iter()
             .map(|mut trace| {
@@ -163,11 +158,12 @@ mod tests {
             .attributes
             .insert(TAG_ORIGIN.into(), AttributeValue::String("synthetics-browser".into()));
         let traces = vec![native, otlp];
-        let actual = apply(&[(TAG_ORIGIN, ECS_MANAGED_INSTANCES_ORIGIN)], traces.clone()).await;
+        let config = TraceGlobalTagsConfiguration::new(Some(ECS_ORIGIN), []);
+        let actual = apply(config, traces.clone()).await;
         let expected: Vec<_> = traces
             .into_iter()
             .map(|mut trace| {
-                trace.origin = ECS_MANAGED_INSTANCES_ORIGIN.into();
+                trace.origin = ECS_ORIGIN.into();
                 Event::Trace(trace)
             })
             .collect();
@@ -178,13 +174,14 @@ mod tests {
     async fn an_empty_configuration_leaves_traces_unchanged() {
         let mut trace = trace(OTLP);
         trace.origin = "rum".into();
-        assert_eq!(apply(&[], vec![trace.clone()]).await, [Event::Trace(trace)]);
+        let config = TraceGlobalTagsConfiguration::new(None, []);
+        assert_eq!(apply(config, vec![trace.clone()]).await, [Event::Trace(trace)]);
     }
 
     #[tokio::test]
     async fn replacement_rewrites_global_span_tags_but_not_the_chunk_origin() {
-        let tags = config(&[(AAS_SITE_NAME, SITE_NAME), (TAG_ORIGIN, ECS_MANAGED_INSTANCES_ORIGIN)]);
-        let rules = [(AAS_SITE_NAME, SITE_NAME), (TAG_ORIGIN, ECS_MANAGED_INSTANCES_ORIGIN)]
+        let tags = TraceGlobalTagsConfiguration::new(Some(ECS_ORIGIN), [(AAS_SITE_NAME, SITE_NAME.to_owned())]);
+        let rules = [(AAS_SITE_NAME, SITE_NAME), (TAG_ORIGIN, ECS_ORIGIN)]
             .into_iter()
             .map(|(name, pattern)| ReplaceRule {
                 name: name.to_owned(),
@@ -203,7 +200,7 @@ mod tests {
         let [Event::Trace(trace)] = events.as_slice() else {
             panic!("expected one trace, got {events:?}");
         };
-        assert_eq!(trace.origin.as_ref(), ECS_MANAGED_INSTANCES_ORIGIN);
+        assert_eq!(trace.origin.as_ref(), ECS_ORIGIN);
         for span in trace.spans() {
             assert_eq!(
                 span.attributes.get(AAS_SITE_NAME),

@@ -96,7 +96,8 @@ pub(crate) const METRIC_INTAKE_PATHS: [&str; 6] = [
 /// Metadata tag used to store the sampling decision maker (`_dd.p.dm`).
 pub const TAG_DECISION_MAKER: &str = "_dd.p.dm";
 
-pub use datadog_agent_apm::global_tags::ORIGIN_KEY as TAG_ORIGIN;
+/// Metadata tag used to store the trace origin (`_dd.origin`).
+pub const TAG_ORIGIN: &str = "_dd.origin";
 
 /// Span attribute key that holds the base service (`_dd.base_service`).
 pub const TAG_BASE_SERVICE: &str = "_dd.base_service";

@@ -1,71 +1,47 @@
 //! The trace-agent's global tags.
 //!
-//! The trace-agent computes one map of global tags from its environment when it starts, and writes the map onto every
-//! trace it processes. [`trace_global_tags`] computes the same map, as the trace-agent's `computeGlobalTags` does:
+//! The trace-agent computes global tags from its environment at startup and applies them to every trace.
+//! [`trace_global_tags`] computes the same tags:
 //!
-//! - In Azure App Service, the map holds the `aas.*` tags that describe the site.
-//! - In an ECS managed-instances sidecar, the map holds the chunk origin [`ECS_MANAGED_INSTANCES_ORIGIN`] under
-//!   [`ORIGIN_KEY`].
-//! - Everywhere else, the map is empty.
-//!
-//! No configuration setting changes the map.
+//! - In Azure App Service, the `aas.*` span tags describe the site.
+//! - In an ECS managed-instances sidecar, the chunk origin is `ecs_managed_instances`.
+//! - Everywhere else, there are no global tags.
 //!
 //! See <https://github.com/DataDog/datadog-agent/blob/8c16757707054a5c6611510798a0588aba1b6723/pkg/trace/config/config.go#L830-L840>.
-
-use std::collections::BTreeMap;
-
-/// The key of the global tag that holds the chunk origin instead of a span tag.
-pub const ORIGIN_KEY: &str = "_dd.origin";
-
-/// The chunk origin of traces in an ECS managed-instances sidecar.
-pub const ECS_MANAGED_INSTANCES_ORIGIN: &str = "ecs_managed_instances";
 
 // The Azure App Service tag keys. See
 // https://github.com/DataDog/datadog-agent/blob/8c16757707054a5c6611510798a0588aba1b6723/pkg/trace/traceutil/azure.go#L17-L29.
 
-/// The Azure App Service tag that holds the instance ID.
-pub const AAS_INSTANCE_ID: &str = "aas.environment.instance_id";
-
-/// The Azure App Service tag that holds the instance name.
-pub const AAS_INSTANCE_NAME: &str = "aas.environment.instance_name";
-
-/// The Azure App Service tag that holds the operating system, as Go's `runtime.GOOS` names it.
-pub const AAS_OPERATING_SYSTEM: &str = "aas.environment.os";
-
-/// The Azure App Service tag that holds the language runtime of the site.
-pub const AAS_RUNTIME: &str = "aas.environment.runtime";
-
-/// The Azure App Service tag that holds the version of the Datadog extension, on Windows only.
-pub const AAS_EXTENSION_VERSION: &str = "aas.environment.extension_version";
-
-/// The Azure App Service tag that holds the Azure Functions runtime version, in a function app only.
-pub const AAS_FUNCTION_RUNTIME: &str = "aas.environment.function_runtime";
-
-/// The Azure App Service tag that holds the resource group.
-pub const AAS_RESOURCE_GROUP: &str = "aas.resource.group";
-
-/// The Azure App Service tag that holds the Azure resource ID of the site.
-pub const AAS_RESOURCE_ID: &str = "aas.resource.id";
-
-/// The Azure App Service tag that holds the kind of site: `app` or `functionapp`.
-pub const AAS_SITE_KIND: &str = "aas.site.kind";
-
-/// The Azure App Service tag that holds the site name.
-pub const AAS_SITE_NAME: &str = "aas.site.name";
-
-/// The Azure App Service tag that holds the type of site, which is always `app`.
-pub const AAS_SITE_TYPE: &str = "aas.site.type";
-
-/// The Azure App Service tag that holds the subscription ID.
-pub const AAS_SUBSCRIPTION_ID: &str = "aas.subscription.id";
+const AAS_INSTANCE_ID: &str = "aas.environment.instance_id";
+const AAS_INSTANCE_NAME: &str = "aas.environment.instance_name";
+const AAS_OPERATING_SYSTEM: &str = "aas.environment.os";
+const AAS_RUNTIME: &str = "aas.environment.runtime";
+const AAS_EXTENSION_VERSION: &str = "aas.environment.extension_version";
+const AAS_FUNCTION_RUNTIME: &str = "aas.environment.function_runtime";
+const AAS_RESOURCE_GROUP: &str = "aas.resource.group";
+const AAS_RESOURCE_ID: &str = "aas.resource.id";
+const AAS_SITE_KIND: &str = "aas.site.kind";
+const AAS_SITE_NAME: &str = "aas.site.name";
+const AAS_SITE_TYPE: &str = "aas.site.type";
+const AAS_SUBSCRIPTION_ID: &str = "aas.subscription.id";
 
 const UNKNOWN: &str = "unknown";
 const APP_SERVICE: &str = "app";
 
+/// Tags that the trace-agent applies to every trace.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct GlobalTags {
+    /// The origin that overwrites the chunk origin, if set.
+    pub origin: Option<&'static str>,
+
+    /// The tags that overwrite attributes of the same name on every span.
+    pub span_tags: Vec<(&'static str, String)>,
+}
+
 /// Returns the trace-agent's global tags for the environment of this process.
 ///
 /// A variable that is set to a value that isn't UTF-8 still counts as set.
-pub fn trace_global_tags() -> BTreeMap<String, String> {
+pub fn trace_global_tags() -> GlobalTags {
     let goos = match std::env::consts::OS {
         "macos" => "darwin",
         os => os,
@@ -80,16 +56,18 @@ pub fn trace_global_tags() -> BTreeMap<String, String> {
 ///
 /// `env` returns `None` for a variable that isn't set, and `goos` uses the names of Go's `runtime.GOOS`. Azure App
 /// Service takes precedence over an ECS managed-instances sidecar.
-pub fn trace_global_tags_from(env: impl Fn(&str) -> Option<String>, goos: &str) -> BTreeMap<String, String> {
+fn trace_global_tags_from(env: impl Fn(&str) -> Option<String>, goos: &str) -> GlobalTags {
     if in_azure_app_services(&env) {
-        return app_services_tags(&env, goos);
+        return GlobalTags {
+            origin: None,
+            span_tags: app_services_tags(&env, goos),
+        };
     }
 
-    let mut tags = BTreeMap::new();
-    if in_ecs_managed_instances_sidecar(&env) {
-        tags.insert(ORIGIN_KEY.to_owned(), ECS_MANAGED_INSTANCES_ORIGIN.to_owned());
+    GlobalTags {
+        origin: in_ecs_managed_instances_sidecar(&env).then_some("ecs_managed_instances"),
+        span_tags: Vec::new(),
     }
-    tags
 }
 
 /// Returns `true` if a variable that Azure App Service sets is present, even with an empty value.
@@ -114,7 +92,7 @@ fn in_ecs_managed_instances_sidecar(env: &impl Fn(&str) -> Option<String>) -> bo
 /// The base tags are present even when their variables are unset.
 ///
 /// See <https://github.com/DataDog/datadog-agent/blob/8c16757707054a5c6611510798a0588aba1b6723/pkg/trace/traceutil/azure.go#L43-L100>.
-fn app_services_tags(env: &impl Fn(&str) -> Option<String>, goos: &str) -> BTreeMap<String, String> {
+fn app_services_tags(env: &impl Fn(&str) -> Option<String>, goos: &str) -> Vec<(&'static str, String)> {
     let value = |key: &str| env(key).unwrap_or_default();
     let value_or_unknown = |key: &str| env(key).unwrap_or_else(|| UNKNOWN.to_owned());
 
@@ -123,18 +101,28 @@ fn app_services_tags(env: &impl Fn(&str) -> Option<String>, goos: &str) -> BTree
     let subscription_id = parse_subscription_id(&value("WEBSITE_OWNER_NAME"));
     let resource_id = compile_resource_id(&subscription_id, &resource_group, &site_name);
 
-    let mut tags = BTreeMap::from([
+    let (runtime, function_version, site_kind) = if let Some(worker_runtime) = env("FUNCTIONS_WORKER_RUNTIME") {
+        (
+            worker_runtime,
+            Some(value("FUNCTIONS_EXTENSION_VERSION")),
+            "functionapp",
+        )
+    } else {
+        (runtime(env, goos).to_owned(), None, APP_SERVICE)
+    };
+
+    let mut tags = vec![
         (AAS_INSTANCE_ID, value_or_unknown("WEBSITE_INSTANCE_ID")),
         (AAS_INSTANCE_NAME, value_or_unknown("COMPUTERNAME")),
         (AAS_OPERATING_SYSTEM, goos.to_owned()),
-        (AAS_RUNTIME, runtime(env, goos).to_owned()),
+        (AAS_RUNTIME, runtime),
         (AAS_RESOURCE_GROUP, resource_group),
         (AAS_RESOURCE_ID, resource_id),
-        (AAS_SITE_KIND, APP_SERVICE.to_owned()),
+        (AAS_SITE_KIND, site_kind.to_owned()),
         (AAS_SITE_NAME, site_name),
         (AAS_SITE_TYPE, APP_SERVICE.to_owned()),
         (AAS_SUBSCRIPTION_ID, subscription_id),
-    ]);
+    ];
 
     if goos == "windows" {
         let extension_version = [
@@ -146,17 +134,15 @@ fn app_services_tags(env: &impl Fn(&str) -> Option<String>, goos: &str) -> BTree
         .map(value)
         .find(|version| !version.is_empty());
         if let Some(version) = extension_version {
-            tags.insert(AAS_EXTENSION_VERSION, version);
+            tags.push((AAS_EXTENSION_VERSION, version));
         }
     }
 
-    if let Some(worker_runtime) = env("FUNCTIONS_WORKER_RUNTIME") {
-        tags.insert(AAS_RUNTIME, worker_runtime);
-        tags.insert(AAS_FUNCTION_RUNTIME, value("FUNCTIONS_EXTENSION_VERSION"));
-        tags.insert(AAS_SITE_KIND, "functionapp".to_owned());
+    if let Some(version) = function_version {
+        tags.push((AAS_FUNCTION_RUNTIME, version));
     }
 
-    tags.into_iter().map(|(key, value)| (key.to_owned(), value)).collect()
+    tags
 }
 
 /// Returns the language runtime of the site, inferred from the variables that Azure App Service sets.
@@ -214,17 +200,19 @@ mod tests {
 
     type EnvVars<'a> = &'a [(&'a str, &'a str)];
 
-    fn tags_for(vars: EnvVars<'_>, goos: &str) -> BTreeMap<String, String> {
-        let env: HashMap<String, String> = vars.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
-        trace_global_tags_from(|key| env.get(key).cloned(), goos)
+    fn tags_for(vars: EnvVars<'_>, goos: &str) -> GlobalTags {
+        let env: HashMap<_, _> = vars.iter().copied().collect();
+        trace_global_tags_from(|key| env.get(key).map(|value| (*value).to_owned()), goos)
     }
 
-    fn owned<const N: usize>(pairs: [(&str, &str); N]) -> BTreeMap<String, String> {
-        pairs.into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect()
+    fn owned_values<const N: usize>(pairs: [(&'static str, &str); N]) -> Vec<(&'static str, String)> {
+        pairs.into_iter().map(|(key, value)| (key, value.to_owned())).collect()
     }
 
-    fn tag<'a>(tags: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
-        tags.get(key).map(String::as_str)
+    fn tag<'a>(tags: &'a GlobalTags, key: &str) -> Option<&'a str> {
+        tags.span_tags
+            .iter()
+            .find_map(|(name, value)| (*name == key).then_some(value.as_str()))
     }
 
     /// The environment of the trace-agent's `TestGetAppServiceTags`.
@@ -251,7 +239,7 @@ mod tests {
         function_env.push(("FUNCTIONS_WORKER_RUNTIME", "node"));
         let function_app = tags_for(&function_env, "linux");
 
-        let expected = owned([
+        let expected = owned_values([
             (AAS_INSTANCE_ID, "1234abcd"),
             (AAS_INSTANCE_NAME, "test-instance"),
             (AAS_OPERATING_SYSTEM, "linux"),
@@ -267,12 +255,12 @@ mod tests {
             (AAS_SUBSCRIPTION_ID, "00000000-0000-0000-0000-000000000000"),
         ]);
         // Go reads the absent function runtime as "", so the Agent's test checks for "". Only these ten keys exist.
-        assert_eq!(linux, expected);
+        assert_eq!(linux.span_tags, expected);
 
         assert_eq!(tag(&function_app, AAS_FUNCTION_RUNTIME), Some("~4"));
         assert_eq!(tag(&function_app, AAS_RUNTIME), Some("node"));
         assert_eq!(tag(&function_app, AAS_SITE_KIND), Some("functionapp"));
-        assert_eq!(function_app.len(), 11);
+        assert_eq!(function_app.span_tags.len(), 11);
     }
 
     // Ported from the trace-agent's `TestInECSManagedInstancesSidecar`, with the cases that give no origin. See
@@ -286,7 +274,8 @@ mod tests {
             ],
             "linux",
         );
-        assert_eq!(sidecar, owned([(ORIGIN_KEY, ECS_MANAGED_INSTANCES_ORIGIN)]));
+        assert_eq!(sidecar.origin, Some("ecs_managed_instances"));
+        assert!(sidecar.span_tags.is_empty());
 
         let no_origin: [EnvVars<'_>; 5] = [
             &[
@@ -305,7 +294,7 @@ mod tests {
             &[],
         ];
         for vars in no_origin {
-            assert_eq!(tags_for(vars, "linux"), BTreeMap::new(), "{vars:?}");
+            assert_eq!(tags_for(vars, "linux"), GlobalTags::default(), "{vars:?}");
         }
     }
 
@@ -329,14 +318,14 @@ mod tests {
             ],
             "linux",
         );
-        assert_eq!(tag(&tags, ORIGIN_KEY), None);
+        assert_eq!(tags.origin, None);
         assert_eq!(tag(&tags, AAS_RUNTIME), Some("Node.js"));
     }
 
     #[test]
     fn unset_variables_give_unknown_or_empty_values() {
         let tags = tags_for(&[("WEBSITE_STACK", "")], "linux");
-        let expected = owned([
+        let expected = owned_values([
             (AAS_INSTANCE_ID, "unknown"),
             (AAS_INSTANCE_NAME, "unknown"),
             (AAS_OPERATING_SYSTEM, "linux"),
@@ -348,7 +337,7 @@ mod tests {
             (AAS_SITE_TYPE, "app"),
             (AAS_SUBSCRIPTION_ID, ""),
         ]);
-        assert_eq!(tags, expected);
+        assert_eq!(tags.span_tags, expected);
 
         // A variable that is set to an empty value isn't unknown.
         let tags = tags_for(
