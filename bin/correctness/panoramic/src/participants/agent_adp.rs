@@ -473,7 +473,7 @@ mod tests {
     use crate::core::{case::CASE_FILE, wiring::PlannedAddress};
 
     #[test]
-    fn shared_fixture_ports_avoid_the_linux_namespace_ephemeral_range() {
+    fn otlp_adp_api_and_dogstatsd_udp_ports_avoid_the_linux_ephemeral_range() {
         let suite = tempfile::tempdir().unwrap();
         let dir = suite.path().join("case");
         fs::create_dir(&dir).unwrap();

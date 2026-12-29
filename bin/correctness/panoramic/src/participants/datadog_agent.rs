@@ -72,8 +72,11 @@ const fn env(key: &'static str, file_key: &'static str, value: &'static str) -> 
     DefaultEnv { key, file_key, value }
 }
 
-// Docker can bind its DNS sockets before it applies the container's sysctls. Keep the shared OTLP ports below 32768,
-// where a new Linux network namespace starts its ephemeral range. The ADP API and DogStatsD UDP ports follow this rule.
+// Docker can bind its DNS sockets before it applies the container's sysctls. Keep the OTLP, ADP API, and DogStatsD UDP
+// fixture ports below 32768, where a new Linux network namespace starts its ephemeral range.
+//
+// TODO: Move the remaining fixture ports if CI confirms bind conflicts on main. Docker DNS can still take APM
+// (48126), ADP telemetry (45102), Agent command (45001), expvar (45000), IPC (45004), or process command (46062).
 pub(super) const AGENT_OTLP_GRPC_PORT: u16 = 14317;
 pub(super) const AGENT_OTLP_HTTP_PORT: u16 = 14318;
 
