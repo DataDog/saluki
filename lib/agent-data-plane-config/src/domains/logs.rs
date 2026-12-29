@@ -170,29 +170,36 @@ pub enum EffectiveCompression {
 
 /// How ADP sends logs payloads to the logs intake.
 ///
-/// The logs forwarder isn't the shared forwarder, so none of these follow `forwarder.*`.
+/// The logs forwarder isn't the shared forwarder, so none of these follow `forwarder.*`. The translation fills every
+/// field from the configuration, so the defaults below are the ones of the configuration schema, not of [`Default`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Sender {
     /// Number of logs requests in flight at the same time (`logs_config.batch_max_concurrent_send`).
     ///
-    /// Zero in the configuration means [`DEFAULT_LOGS_MAX_CONCURRENT_SENDS`][crate::defaults::DEFAULT_LOGS_MAX_CONCURRENT_SENDS].
+    /// The configuration holds `0` to mean the default, and the translation replaces it, so this is always the
+    /// number of requests. Defaults to
+    /// [`DEFAULT_LOGS_MAX_CONCURRENT_SENDS`][crate::defaults::DEFAULT_LOGS_MAX_CONCURRENT_SENDS] (10).
     pub max_concurrent_sends: usize,
 
     /// Whether payloads go to Version 2 of the logs intake API (`logs_config.use_v2_api`).
     ///
     /// Version 2 is the `/api/v2/logs` path with the `DD-PROTOCOL` and `DD-EVP-ORIGIN` headers. Version 1 is the
-    /// `/v1/input` path without those headers.
+    /// `/v1/input` path without those headers. Defaults to `true`.
     pub use_v2_api: bool,
 
     /// Time limit of each logs request (`logs_config.http_timeout`). [`Duration::ZERO`] means no limit.
+    ///
+    /// Defaults to 10 seconds.
     pub http_timeout: Duration,
 
     /// HTTP protocol of the connections to the logs intake (`logs_config.http_protocol`).
+    ///
+    /// Defaults to [`ForwarderHttpProtocol::Auto`].
     pub http_protocol: ForwarderHttpProtocol,
 
     /// Age at which a connection to the logs intake closes (`logs_config.connection_reset_interval`).
     ///
-    /// [`Duration::ZERO`] keeps connections open.
+    /// [`Duration::ZERO`] keeps connections open. Defaults to [`Duration::ZERO`].
     pub connection_reset_interval: Duration,
 
     /// Backoff between the attempts of a logs request.
@@ -200,23 +207,36 @@ pub struct Sender {
 }
 
 /// Backoff settings of logs requests: the settings of the Agent's `ExpBackoffPolicy`.
+///
+/// The translation fills every field from the configuration, so the defaults below are the ones of the configuration
+/// schema, not of [`Default`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct SenderBackoff {
     /// Base of the exponential backoff (`logs_config.sender_backoff_base`).
+    ///
+    /// Defaults to 1 second.
     pub base: Duration,
 
-    /// Jitter factor: a backoff is between the computed backoff divided by this factor and the computed backoff
+    /// Jitter divisor: a backoff is between the computed backoff divided by this value and the computed backoff
     /// (`logs_config.sender_backoff_factor`).
+    ///
+    /// The translation reads a value below 2 as the default. Defaults to 2.
     pub factor: f64,
 
     /// Longest backoff (`logs_config.sender_backoff_max`).
+    ///
+    /// Defaults to 120 seconds.
     pub max: Duration,
 
     /// Number of errors that a successful request removes from the error count
     /// (`logs_config.sender_recovery_interval`).
+    ///
+    /// Defaults to 2.
     pub recovery_interval: u32,
 
     /// Whether a successful request resets the error count (`logs_config.sender_recovery_reset`).
+    ///
+    /// Defaults to `false`.
     pub recovery_reset: bool,
 }
 

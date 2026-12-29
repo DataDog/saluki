@@ -5,7 +5,7 @@ use std::fmt;
 use serde::Serialize;
 use url::Url;
 
-use super::{Endpoints, DEFAULT_SITE};
+use super::Endpoints;
 
 /// Prefix that the site-derived logs intake host puts before the site.
 const LOGS_INTAKE_HOST_PREFIX: &str = "agent-http-intake.logs.";
@@ -138,16 +138,64 @@ pub struct InvalidLogsEndpoint {
     pub value: String,
 
     /// Why the value can't give an endpoint.
-    pub reason: String,
+    pub reason: InvalidLogsEndpointReason,
 }
 
 impl fmt::Display for InvalidLogsEndpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // The message has the whole value, credentials included, as the Agent's does: its URL parse errors include the
+        // URL, and its logs agent logs the error.
         write!(f, "could not parse `{}` ({:?}): {}", self.key, self.value, self.reason)
     }
 }
 
-impl std::error::Error for InvalidLogsEndpoint {}
+impl std::error::Error for InvalidLogsEndpoint {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match &self.reason {
+            InvalidLogsEndpointReason::InvalidUrl(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// Why a logs intake setting can't give an endpoint.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InvalidLogsEndpointReason {
+    /// The value isn't a valid URL.
+    InvalidUrl(url::ParseError),
+
+    /// The URL has no host.
+    NoHost,
+
+    /// A `host:port` value has an IPv6 host without its closing `]`.
+    MissingBracket,
+
+    /// A `host:port` value has no port.
+    MissingPort,
+
+    /// A `host:port` value has more than one `:` outside brackets.
+    TooManyColons,
+
+    /// The port isn't a number from 0 to 65535.
+    InvalidPort(String),
+
+    /// The host has a path, a query, or a fragment.
+    HostWithPath,
+}
+
+impl fmt::Display for InvalidLogsEndpointReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidUrl(error) => write!(f, "{error}"),
+            Self::NoHost => f.write_str("the URL has no host"),
+            Self::MissingBracket => f.write_str("missing ']' in address"),
+            Self::MissingPort => f.write_str("missing port in address"),
+            Self::TooManyColons => f.write_str("too many colons in address"),
+            Self::InvalidPort(port) => write!(f, "invalid port {port:?}"),
+            Self::HostWithPath => f.write_str("the host can't have a path"),
+        }
+    }
+}
 
 impl Endpoints {
     /// Returns the API key for the logs intake: `logs_config.api_key` when it isn't empty, and `api_key` otherwise.
@@ -159,8 +207,7 @@ impl Endpoints {
         }
     }
 
-    /// Resolves the primary logs intake as the Agent's `buildHTTPEndpoints` does
-    /// (`comp/logs/agent/config/config.go`).
+    /// Resolves the primary logs intake as the Agent's [`buildHTTPEndpoints`](https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/comp/logs/agent/config/config.go#L411-L569) does.
     ///
     /// In order:
     ///
@@ -170,7 +217,7 @@ impl Endpoints {
     /// 2. [`logs_dd_url`](LogsIntake::logs_dd_url), with its path as the path prefix.
     /// 3. [`dd_url`](LogsIntake::dd_url), without its path.
     /// 4. The site-derived logs intake, `agent-http-intake.logs.<site>`, with whitespace trimmed from `site`, and
-    ///    [`DEFAULT_SITE`] when `site` is empty.
+    ///    [`DEFAULT_SITE`](super::DEFAULT_SITE) when `site` is empty.
     ///
     /// A URL with the `http` or `https` scheme gives the scheme, the host, and the port. A value without a scheme
     /// must be `host:port` for an alternate intake and for `logs_dd_url`, and uses TLS unless
@@ -179,8 +226,10 @@ impl Endpoints {
     ///
     /// # Errors
     ///
-    /// Returns an error if the setting that gives the endpoint can't be parsed. The Agent then doesn't start its logs
-    /// agent.
+    /// Returns an error if the setting that gives the endpoint can't be parsed. The Agent then fails to start: its logs
+    /// agent returns the error from its start hook.
+    ///
+    /// The parsing differs from the Agent's for some unusual or malformed values (#4163).
     pub fn logs_primary_endpoint(&self) -> Result<LogsEndpoint, InvalidLogsEndpoint> {
         let logs = &self.logs;
         let mut warnings = Vec::new();
@@ -224,10 +273,8 @@ impl Endpoints {
         } else {
             let (key, address) = if !logs.dd_url.is_empty() {
                 ("logs_config.dd_url", logs.dd_url.clone())
-            } else if !self.site.value.is_empty() {
-                ("site", format!("{LOGS_INTAKE_HOST_PREFIX}{}", self.site.value.trim()))
             } else {
-                ("site", format!("{LOGS_INTAKE_HOST_PREFIX}{DEFAULT_SITE}"))
+                ("site", format!("{LOGS_INTAKE_HOST_PREFIX}{}", self.effective_site()))
             };
             let mut address = parse_address(
                 key,
@@ -281,12 +328,12 @@ struct Address {
     path_prefix: String,
 }
 
-/// Parses a logs address as the Agent's `parseAddressWithScheme` does.
+/// Parses a logs address as the Agent's [`parseAddressWithScheme`](https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/comp/logs/agent/config/config.go#L573-L588) does.
 fn parse_address(
     key: &'static str, address: &str, no_ssl: NoSsl, schemeless: SchemelessForm,
     warnings: &mut Vec<LogsEndpointWarning>,
 ) -> Result<Address, InvalidLogsEndpoint> {
-    let invalid = |reason: String| InvalidLogsEndpoint {
+    let invalid = |reason: InvalidLogsEndpointReason| InvalidLogsEndpoint {
         key,
         value: address.to_string(),
         reason,
@@ -317,14 +364,19 @@ fn parse_address(
     Ok(parsed)
 }
 
-/// Parses a URL with the `http` or `https` scheme as the Agent's `parseURL` does.
+/// Parses a URL with the `http` or `https` scheme as the Agent's [`parseURL`](https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/comp/logs/agent/config/config.go#L590-L616) does.
 ///
 /// The path prefix is the path of the URL with its escapes. The URL parser escapes the characters that a path can't
-/// hold as they are, such as a space. Go's `URL.EscapedPath` can differ for a path with an escaped `/` or a malformed
-/// escape.
-fn parse_url(key: &'static str, address: &str, warnings: &mut Vec<LogsEndpointWarning>) -> Result<Address, String> {
-    let url = Url::parse(address).map_err(|error| error.to_string())?;
-    let host = url.host_str().ok_or_else(|| "the URL has no host".to_string())?;
+/// hold as they are, such as a space. Go's `URL.EscapedPath` can differ for a path with an escaped `/`, escaped dot
+/// segments, or a malformed escape (#4163).
+///
+/// For a URL with an empty host, such as `https:///logs.example.com`, the URL parser takes the first path segment as
+/// the host. Go's parser gives an empty host, and the Agent fails every send (#4163).
+fn parse_url(
+    key: &'static str, address: &str, warnings: &mut Vec<LogsEndpointWarning>,
+) -> Result<Address, InvalidLogsEndpointReason> {
+    let url = Url::parse(address).map_err(InvalidLogsEndpointReason::InvalidUrl)?;
+    let host = url.host_str().ok_or(InvalidLogsEndpointReason::NoHost)?;
     // The Agent leaves a port of zero out of the URL.
     let authority = match url.port() {
         Some(port) if port != 0 => format!("{host}:{port}"),
@@ -356,45 +408,47 @@ fn parse_url(key: &'static str, address: &str, warnings: &mut Vec<LogsEndpointWa
     })
 }
 
-/// Splits `host:port` as Go's `net.SplitHostPort` does, and checks that the port is a number.
+/// Splits `host:port` as Go's `net.SplitHostPort` does in the Agent's [`parseAddress`](https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/comp/logs/agent/config/config.go#L619-L629), and checks
+/// that the port is a number.
 ///
-/// Returns the authority to send to, with an IPv6 host in brackets and without a port of zero.
-fn split_host_port(address: &str) -> Result<String, String> {
+/// Returns the authority to send to, with an IPv6 host in brackets and without a port of zero. Unlike the Agent, ADP
+/// rejects a port above 65535 here, where the Agent fails every send (#4163).
+fn split_host_port(address: &str) -> Result<String, InvalidLogsEndpointReason> {
     let (host, port) = if let Some(rest) = address.strip_prefix('[') {
-        let (host, rest) = rest
-            .split_once(']')
-            .ok_or_else(|| "missing ']' in address".to_string())?;
-        let port = rest
-            .strip_prefix(':')
-            .ok_or_else(|| "missing port in address".to_string())?;
+        let (host, rest) = rest.split_once(']').ok_or(InvalidLogsEndpointReason::MissingBracket)?;
+        let port = rest.strip_prefix(':').ok_or(InvalidLogsEndpointReason::MissingPort)?;
         (format!("[{host}]"), port)
     } else {
-        let (host, port) = address
-            .rsplit_once(':')
-            .ok_or_else(|| "missing port in address".to_string())?;
+        let (host, port) = address.rsplit_once(':').ok_or(InvalidLogsEndpointReason::MissingPort)?;
         if host.contains(':') {
-            return Err("too many colons in address".to_string());
+            return Err(InvalidLogsEndpointReason::TooManyColons);
         }
         (host.to_string(), port)
     };
 
-    let port: u16 = port.parse().map_err(|_| format!("invalid port {port:?}"))?;
+    let port: u16 = port
+        .parse()
+        .map_err(|_| InvalidLogsEndpointReason::InvalidPort(port.to_string()))?;
     // The Agent leaves a port of zero out of the URL.
     Ok(if port == 0 { host } else { format!("{host}:{port}") })
 }
 
 /// Checks that `authority` makes a valid URL, without a path.
-fn validate_authority(authority: &str) -> Result<(), String> {
-    let url = Url::parse(&format!("https://{authority}")).map_err(|error| error.to_string())?;
+///
+/// The Agent doesn't check the host of a value without a scheme: it starts, and its sends fail. A value without a
+/// scheme that ends with `/` passes this check, and ADP sends to `//` and the intake path, where the Agent fails every
+/// send (#4163).
+fn validate_authority(authority: &str) -> Result<(), InvalidLogsEndpointReason> {
+    let url = Url::parse(&format!("https://{authority}")).map_err(InvalidLogsEndpointReason::InvalidUrl)?;
     if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
-        return Err("the host can't have a path".to_string());
+        return Err(InvalidLogsEndpointReason::HostWithPath);
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{AltLogsIntake, LogsEndpoint, LogsEndpointWarning, LogsIntake};
+    use super::{AltLogsIntake, InvalidLogsEndpointReason, LogsEndpoint, LogsEndpointWarning, LogsIntake};
     use crate::shared::Endpoints;
     use crate::ConfigValue;
 
@@ -749,6 +803,30 @@ mod tests {
             let error = endpoints(logs).logs_primary_endpoint().expect_err(name);
             assert_eq!(key, error.key, "{name}");
         }
+    }
+
+    #[test]
+    fn an_invalid_logs_endpoint_names_its_reason_and_keeps_the_url_error() {
+        let error = endpoints(LogsIntake {
+            logs_dd_url: "logs.example.com:https".to_string(),
+            ..LogsIntake::default()
+        })
+        .logs_primary_endpoint()
+        .unwrap_err();
+        assert_eq!(
+            InvalidLogsEndpointReason::InvalidPort("https".to_string()),
+            error.reason
+        );
+        assert!(std::error::Error::source(&error).is_none());
+
+        let error = endpoints(LogsIntake {
+            logs_dd_url: "https://logs example.com".to_string(),
+            ..LogsIntake::default()
+        })
+        .logs_primary_endpoint()
+        .unwrap_err();
+        assert!(matches!(error.reason, InvalidLogsEndpointReason::InvalidUrl(_)));
+        assert!(std::error::Error::source(&error).is_some());
     }
 
     #[test]

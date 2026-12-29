@@ -11,7 +11,9 @@ use crate::defaults::{DEFAULT_ENCODER_FLUSH_TIMEOUT, DEFAULT_MAX_METRICS_PER_PAY
 use crate::{ConfigValue, Error};
 
 mod logs_intake;
-pub use self::logs_intake::{AltLogsIntake, InvalidLogsEndpoint, LogsEndpoint, LogsEndpointWarning, LogsIntake};
+pub use self::logs_intake::{
+    AltLogsIntake, InvalidLogsEndpoint, InvalidLogsEndpointReason, LogsEndpoint, LogsEndpointWarning, LogsIntake,
+};
 
 /// Assumed maximum size, in bytes, of a single payload in the retry queue.
 ///
