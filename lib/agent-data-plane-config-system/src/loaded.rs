@@ -1959,6 +1959,14 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn verbatim_yaml_merge_tags_reach_the_model() {
+        let yaml = "!<tag:yaml.org,2002:merge> '<<': {log_level: debug}";
+        let loaded = load_from_file("verbatim_yaml_merge_tag", yaml).await;
+        assert!(loaded.yaml_fallback_error.is_none());
+        assert_eq!(loaded.local().control.logging.level, "debug");
+    }
+
+    #[tokio::test]
     async fn saluki_only_yaml_keys_follow_agent_merge_order() {
         for (index, (yaml, expected)) in [
             (

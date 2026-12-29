@@ -6,6 +6,7 @@
 package main
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 
 // TestAgentYAMLMergePrecedence pins the Agent loader's strict-then-nonstrict YAML v2 read.
 // Keep these cases outside the recorded corpus so the oracle checks the installed Agent dependency.
+// Agent loader: https://github.com/DataDog/datadog-agent/blob/de2ef441d3bf5748ea01a25f08fbd5245f686bfd/pkg/config/nodetreemodel/read_config_file.go#L144-L145
 func TestAgentYAMLMergePrecedence(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -30,6 +32,7 @@ func TestAgentYAMLMergePrecedence(t *testing.T) {
 		{"quoted_key_is_not_merge", "tags: {'<<': literal}", map[interface{}]interface{}{"<<": "literal"}},
 		{"string_tag_is_not_merge", "tags: {!!str <<: literal}", map[interface{}]interface{}{"<<": "literal"}},
 		{"explicit_merge_tag", "tags: {!!merge '<<': {yes: enabled}}", map[interface{}]interface{}{true: "enabled"}},
+		{"verbatim_merge_tag", "tags: {!<tag:yaml.org,2002:merge> '<<': {yes: enabled}}", map[interface{}]interface{}{true: "enabled"}},
 		{"integer_identity", "tags: {<<: {010: inherited}, 8: explicit}", map[interface{}]interface{}{8: "explicit"}},
 		{"repeated_merges", "tags: {<<: {yes: first}, <<: {true: last}}", map[interface{}]interface{}{true: "last"}},
 	} {
@@ -44,6 +47,32 @@ func TestAgentYAMLMergePrecedence(t *testing.T) {
 				t.Fatalf("tags = %#v, want %#v", config["tags"], tc.want)
 			}
 		})
+	}
+}
+
+func TestAgentYAMLSignedZeroKeys(t *testing.T) {
+	for _, tc := range []struct {
+		yaml string
+		key  string
+	}{
+		{"tags: {-0.0: old, 0.0: new}", "0"},
+		{"tags: {0.0: old, -0.0: new}", "-0"},
+	} {
+		var config map[string]interface{}
+		if err := yaml.UnmarshalStrict([]byte(tc.yaml), &config); err != nil {
+			if err := yaml.Unmarshal([]byte(tc.yaml), &config); err != nil {
+				t.Fatal(err)
+			}
+		}
+		tags := config["tags"].(map[interface{}]interface{})
+		if len(tags) != 1 {
+			t.Fatalf("tags = %#v, want one key for %s", tags, tc.yaml)
+		}
+		for key, value := range tags {
+			if got := fmt.Sprint(key); got != tc.key || value != "new" {
+				t.Errorf("tag = %s:%v, want %s:new for %s", got, value, tc.key, tc.yaml)
+			}
+		}
 	}
 }
 

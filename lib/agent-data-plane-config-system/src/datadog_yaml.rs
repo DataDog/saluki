@@ -929,11 +929,28 @@ mod tests {
             ("new_map: {'<<': literal}", json!({"<<": "literal"})),
             ("new_map: {!!str <<: literal}", json!({"<<": "literal"})),
             ("new_map: {!!merge '<<': {yes: enabled}}", json!({"true": "enabled"})),
+            (
+                "new_map: {!<tag:yaml.org,2002:merge> '<<': {yes: enabled}}",
+                json!({"true": "enabled"}),
+            ),
             ("new_map: {<<: {010: inherited}, 8: explicit}", json!({"8": "explicit"})),
             ("new_map: {<<: {yes: first}, <<: {true: last}}", json!({"true": "last"})),
         ] {
             let actual = from_str_in(yaml, &paths).unwrap();
             assert_eq!(actual["new_map"], expected, "{yaml}");
+        }
+    }
+
+    #[test]
+    fn typed_signed_zeros_keep_the_last_value_and_key_spelling() {
+        for (yaml, expected) in [
+            ("additional_endpoints: {-0.0: [old], 0.0: [new]}", json!({"0": ["new"]})),
+            (
+                "additional_endpoints: {0.0: [old], -0.0: [new]}",
+                json!({"-0": ["new"]}),
+            ),
+        ] {
+            assert_eq!(from_str(yaml).unwrap()["additional_endpoints"], expected, "{yaml}");
         }
     }
 
@@ -972,6 +989,8 @@ mod tests {
         for yaml in [
             "proxy: {http: explicit}\n<<: {proxy: {http: merged}}",
             "proxy: {http: explicit, <<: {http: merged}}",
+            "proxy: {http: explicit}\n!<tag:yaml.org,2002:merge> '<<': {proxy: {http: merged}}",
+            "proxy: {http: explicit, !<tag:yaml.org,2002:merge> '<<': {http: merged}}",
         ] {
             assert_eq!(from_str(yaml).unwrap()["proxy"]["http"], "merged", "{yaml}");
             assert_eq!(from_str_as_written(yaml).unwrap()["proxy"]["http"], "merged", "{yaml}");

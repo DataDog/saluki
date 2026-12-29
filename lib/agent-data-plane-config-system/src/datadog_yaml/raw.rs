@@ -13,7 +13,7 @@ use serde::{
 };
 use serde_json::Value;
 
-use super::Key;
+use super::{Key, ScalarKind};
 
 /// A YAML value before key resolution, with every mapping entry retained.
 pub(super) enum RawNode {
@@ -82,7 +82,13 @@ impl Document {
         entries.reverse();
         entries.retain(|(key, text, _)| {
             seen.insert(if typed {
-                key.clone()
+                // Go equates signed float zeros. Keep the winning key's own text for rendering.
+                match key {
+                    Some(Key::Typed(text, ScalarKind::Float)) if text == "-0" => {
+                        Some(Key::Typed("0".to_owned(), ScalarKind::Float))
+                    }
+                    _ => key.clone(),
+                }
             } else {
                 Some(Key::Written((*text).to_owned()))
             })
@@ -226,7 +232,7 @@ fn read_layout<'a>(
             Event::Scalar(value, style, anchor, tag) => {
                 let merge = value == "<<"
                     && match tag.as_deref() {
-                        Some(tag) => tag.handle() == "tag:yaml.org,2002:" && tag.suffix() == "merge",
+                        Some(tag) => tag.suffix_in_namespace("tag:yaml.org,2002:").as_deref() == Some("merge"),
                         None => style == ScalarStyle::Plain,
                     };
                 (
