@@ -290,10 +290,8 @@ mod tests {
 
     #[test]
     fn string_map_rejects_invalid_map_values() {
-        for encoded in [r#""{\"endpoint\":5}""#] {
-            let json = format!(r#"{{"map":{encoded}}}"#);
-            assert!(serde_json::from_str::<MapHolder>(&json).is_err(), "{json}");
-        }
+        let json = r#"{"map":"{\"endpoint\":5}"}"#;
+        assert!(serde_json::from_str::<MapHolder>(json).is_err(), "{json}");
     }
 
     #[derive(serde::Deserialize)]

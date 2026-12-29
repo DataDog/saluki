@@ -1403,12 +1403,7 @@ mod tests {
 
         assert_eq!(values["bool"], "true");
         assert_eq!(values["string"], "datadog_only");
-        for rejected in [json!(r#"{"compound": []}"#)] {
-            assert!(
-                serde_json::from_value::<StringMap>(rejected.clone()).is_err(),
-                "{rejected}"
-            );
-        }
+        assert!(serde_json::from_value::<StringMap>(json!(r#"{"compound": []}"#)).is_err());
     }
 
     #[test]
@@ -1446,12 +1441,7 @@ mod tests {
 
         assert_eq!(values["one"], 0.5);
         assert_eq!(values["two"], 2.0);
-        for rejected in [json!(r#"{"compound": []}"#)] {
-            assert!(
-                serde_json::from_value::<NumberMap>(rejected.clone()).is_err(),
-                "{rejected}"
-            );
-        }
+        assert!(serde_json::from_value::<NumberMap>(json!(r#"{"compound": []}"#)).is_err());
     }
 
     #[test]
@@ -1466,12 +1456,7 @@ mod tests {
             .expect("parsed map deserializes")
             .0;
         assert_eq!(parsed["svc|op"], json!(0.75));
-        for rejected in [json!(5)] {
-            assert!(
-                serde_json::from_value::<FreeFormMap>(rejected.clone()).is_err(),
-                "{rejected}"
-            );
-        }
+        assert!(serde_json::from_value::<FreeFormMap>(json!(5)).is_err());
     }
 
     #[test]
