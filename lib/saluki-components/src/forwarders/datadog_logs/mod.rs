@@ -124,10 +124,7 @@ impl DatadogLogsForwarderConfiguration {
 
     /// Returns the settings of the HTTP client.
     fn http_client_settings(&self) -> IntakeHttpClientSettings {
-        let mut settings = IntakeHttpClientSettings::from_forwarder_config(
-            &self.forwarder,
-            self.forwarder.effective_min_tls_version(),
-        );
+        let mut settings = IntakeHttpClientSettings::from_forwarder_config_resolving_tls(&self.forwarder);
         settings.request_timeout = self.effective_request_timeout();
         settings.http_protocol = self.http_protocol;
         settings.connection_reset_interval = self.connection_reset_interval;

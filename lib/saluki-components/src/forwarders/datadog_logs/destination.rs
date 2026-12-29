@@ -11,7 +11,7 @@ use http::{header::HeaderName, HeaderValue, Request, Response, StatusCode, Uri};
 use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
 use saluki_common::{buf::FrozenChunkedBytesBuffer, task::JoinSetExt as _};
-use saluki_error::GenericError;
+use saluki_error::{ErrorChainExt as _, GenericError};
 use saluki_io::net::{client::http::HttpClient, util::retry::RetryClassifier as _};
 use tokio::{
     sync::{mpsc, watch, Semaphore},
@@ -361,8 +361,9 @@ impl fmt::Display for AttemptFailure {
             Self::Status { status, body } => {
                 write!(f, "the intake answered {status}: {:?}", String::from_utf8_lossy(body))
             }
-            // The alternate form shows the causes of the error, such as a DNS, TLS, or connection failure.
-            Self::Transport(error) => write!(f, "the request failed: {error:#}"),
+            // The chain shows the causes of the error, such as a DNS, TLS, or connection failure, on one line. It leaves
+            // out the debug data that an HTTP/2 peer can send with a GOAWAY frame.
+            Self::Transport(error) => write!(f, "the request failed: {}", error.display_chain()),
         }
     }
 }
