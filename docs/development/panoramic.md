@@ -298,6 +298,9 @@ A case that sets a key of `datadog.yaml` hides the default environment entry of 
 is withdrawn, and the case must wire the endpoint itself. Panoramic says so when it does not. The same holds when the
 case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software reads for the setting.
 
+`agent` also sets `DD_DATA_PLANE_ENABLED` to `false`. Without it, the entrypoint of the Agent image turns ADP on, and
+ADP serves DogStatsD in place of the Agent.
+
 - *Endpoints of `agent-adp`.* `dogstatsd_udp`, `apm_tcp`, `api`, `agent_otlp_grpc` and `agent_otlp_http` exist by
   default. Opt-in endpoints are `otlp_grpc`, `otlp_http`, `dogstatsd_tcp`, `dogstatsd_uds`, `dogstatsd_uds_stream`
   and `apm_uds` (Linux only), and `dogstatsd_pipe` on Windows. The case turns one on when it writes the reference
