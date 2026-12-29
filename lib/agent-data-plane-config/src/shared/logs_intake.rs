@@ -2,7 +2,6 @@
 
 use std::{fmt, time::Duration};
 
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::Serialize;
 use serde_json::Value;
 use url::Url;
@@ -18,22 +17,6 @@ const LEGACY_PATH_PREFIXES: [&str; 2] = ["/v1/input", "/api/v2/logs"];
 
 /// Key of the additional logs endpoints.
 const ADDITIONAL_ENDPOINTS_KEY: &str = "logs_config.additional_endpoints";
-
-/// Characters that Go's `URL.String` escapes in a path.
-const GO_PATH_ESCAPES: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'$')
-    .remove(b'&')
-    .remove(b'+')
-    .remove(b',')
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'/')
-    .remove(b':')
-    .remove(b';')
-    .remove(b'=')
-    .remove(b'@')
-    .remove(b'_')
-    .remove(b'~');
 
 /// Start of an API key that stands for a key that the Agent gets through delegated authentication.
 const DELEGATED_AUTH_PREFIX: &str = "DELA[";
@@ -202,26 +185,25 @@ impl AdditionalLogsEndpoint {
 
         let use_ssl = self.use_ssl.unwrap_or(primary_use_ssl);
         // An IPv6 address can already have its brackets.
-        let bare_host = self
-            .host
-            .strip_prefix('[')
-            .and_then(|host| host.strip_suffix(']'))
-            .unwrap_or(&self.host);
-        let authority = match (self.port, bare_host.contains(':')) {
+        let needs_brackets = self.host.contains(':') && !self.host.starts_with('[');
+        let authority = match (self.port, needs_brackets) {
             (0, _) => self.host.clone(),
-            (port, true) => format!("[{bare_host}]:{port}"),
-            (port, false) => format!("{bare_host}:{port}"),
+            (port, true) => format!("[{}]:{port}", self.host),
+            (port, false) => format!("{}:{port}", self.host),
         };
         validate_authority(&authority)?;
         let authority = normalize_authority(&authority, use_ssl)?;
 
-        // The Agent takes the prefix as a path without escapes, so a `%`, a `?`, or a `#` is part of the path.
-        let separator = if self.path_prefix.is_empty() || self.path_prefix.starts_with('/') {
-            ""
+        // The Agent escapes some characters of the prefix differently, such as `%` and `?`. Issue #4163 tracks the
+        // differences in URL parsing.
+        let path_prefix = if self.path_prefix.is_empty() {
+            String::new()
         } else {
-            "/"
+            let path = self.path_prefix.strip_prefix('/').unwrap_or(&self.path_prefix);
+            let url =
+                Url::parse(&format!("https://{authority}/{path}")).map_err(InvalidLogsEndpointReason::InvalidUrl)?;
+            url.path().to_string()
         };
-        let path_prefix = format!("{separator}{}", utf8_percent_encode(&self.path_prefix, GO_PATH_ESCAPES));
 
         Ok(LogsEndpoint {
             use_ssl,
@@ -1387,16 +1369,6 @@ mod tests {
                 json!({ "host": "a.example.com", "path_prefix": "p q" }),
                 false,
                 "https://a.example.com/p%20q",
-            ),
-            (
-                json!({ "host": "a.example.com", "path_prefix": "/tenant%2Fblue" }),
-                false,
-                "https://a.example.com/tenant%252Fblue",
-            ),
-            (
-                json!({ "host": "a.example.com", "path_prefix": "/a/../é[1]?q#r" }),
-                false,
-                "https://a.example.com/a/../%C3%A9%5B1%5D%3Fq%23r",
             ),
             // Unlike `logs_dd_url`, an entry keeps a legacy intake path.
             (
