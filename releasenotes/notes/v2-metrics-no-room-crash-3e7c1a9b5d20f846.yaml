@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    A ``serializer_max_metrics_per_payload`` of ``0`` no longer stops the metrics encoder of Agent Data Plane when it
+    sends metrics with the V2 protocol. The encoder now logs an error and counts each such metric as dropped.

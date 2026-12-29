@@ -1035,14 +1035,15 @@ async fn encode_v2_metrics(
 
     flush_v2_metrics(request_builder, payloads_tx, payload_info).await?;
 
-    // Now try to encode the metric again. If it fails again, we'll just log it because it shouldn't
-    // be possible to fail at this point, otherwise we would have already caught that the first
-    // time.
+    // Now try to encode the metric again. An empty payload has no room for it only when the configured limits leave no
+    // room for any metric, such as a limit of zero metrics per payload.
     match request_builder.encode(metric_to_retry).await {
         Ok(None) => Ok(true),
-        Ok(Some(_)) => unreachable!(
-            "failure to encode due to size should never occur after flush for metrics which aren't unencodable"
-        ),
+        Ok(Some(_)) => {
+            error!("Failed to encode metric because an empty payload has no room for it.");
+            telemetry.events_dropped_encoder().increment(1);
+            Ok(false)
+        }
         Err(e) => {
             error!(error = %e, "Failed to encode metric.");
             telemetry.events_dropped_encoder().increment(1);
@@ -4026,6 +4027,31 @@ mod tests {
             total_points, 12_000,
             "all points should be emitted across the split payloads"
         );
+    }
+
+    #[tokio::test]
+    async fn v2_metrics_that_fit_no_payload_are_dropped() {
+        for (endpoint, metric) in [
+            (MetricsEndpoint::SeriesV2, Metric::gauge("test.gauge", 1.0)),
+            (
+                MetricsEndpoint::Sketches,
+                Metric::distribution("test.distribution", 1.0),
+            ),
+        ] {
+            let endpoint_config = EndpointConfiguration::new(CompressionScheme::noop(), 0, 10_000, None);
+            let mut builder = v2::create_v2_request_builder(endpoint, &endpoint_config)
+                .await
+                .expect("V2 request builder should be created");
+            let telemetry = ComponentTelemetry::from_builder(&MetricsBuilder::default());
+            let (mut payloads_tx, mut payloads_rx) = mpsc::channel(1);
+
+            let encoded = encode_v2_metrics(&mut builder, metric, &telemetry, &mut payloads_tx, None)
+                .await
+                .expect("the encoder should keep running");
+
+            assert!(!encoded);
+            assert!(payloads_rx.try_recv().is_err());
+        }
     }
 
     /// Encodes `metrics` with the V2 sketches request builder, and returns the timestamps of the sketches that it
