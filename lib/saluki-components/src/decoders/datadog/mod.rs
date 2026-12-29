@@ -51,14 +51,13 @@ mod value;
 
 #[cfg(test)]
 mod tests;
+
 pub use self::error::DecodeError;
 pub(crate) use self::json::decode_v04_any;
 pub use self::json::{decode_v01_json, decode_v04_json};
 use self::read::ResolvedBytes;
 pub(crate) use self::read::{resolved_limit, shared};
 use self::string_table::StringTable;
-#[cfg(test)]
-pub(crate) use self::tests::traces_from_priority_payloads;
 pub use self::v04::decode_v04_payload;
 pub use self::v05::decode_v05_payload;
 pub use self::v07::decode_v07_payload;

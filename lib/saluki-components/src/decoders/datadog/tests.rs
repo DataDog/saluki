@@ -1,4 +1,4 @@
-//! Tests for the v1.0 APM trace decoder.
+//! Tests for the Datadog trace decoders, with most cases covering v1.0.
 //!
 //! The primary test is a table-driven run over `testdata/v1_decoder_cases.json`, which pairs
 //! base64-encoded payloads with the values they must decode to. Every payload in that file was
@@ -30,94 +30,85 @@ pub(super) const RESOLVED_BYTES_PER_PAYLOAD_BYTE: usize = 512;
 /// Fixture cases, each pairing a base64-encoded payload with the value it must decode to.
 const FIXTURE_CASES_JSON: &str = include_str!("testdata/v1_decoder_cases.json");
 
-/// Decodes one trace from each Datadog wire format, with consecutive IDs starting at `first_id`.
-pub(crate) fn traces_from_priority_payloads(first_id: u64, priority: i32) -> [Trace; 6] {
+#[test]
+fn unusual_priorities_survive_each_wire_format() {
     use super::v04::tests::{encode_value, s, V};
     use super::{decode_v01_json, decode_v04_json, decode_v04_payload, decode_v05_payload, decode_v07_payload};
     use crate::common::datadog::SAMPLING_PRIORITY_METRIC_KEY;
 
-    let mut ids = first_id..;
-    let mut next_id = || ids.next().unwrap();
-    let mp_span_fields = |trace_id| {
-        vec![
-            (s("trace_id"), V::Uint(trace_id)),
-            (s("span_id"), V::Uint(1)),
-            (s("service"), s("svc")),
-            (s("name"), s("op")),
-        ]
-    };
-    let json_span = |trace_id| {
-        serde_json::json!({
-            "trace_id": trace_id, "span_id": 1, "service": "svc", "name": "op",
+    let mp_span_fields = vec![
+        (s("trace_id"), V::Uint(1)),
+        (s("span_id"), V::Uint(1)),
+        (s("service"), s("svc")),
+        (s("name"), s("op")),
+    ];
+    for priority in [3, -5, 257, -128] {
+        let json_span = serde_json::json!({
+            "trace_id": 1, "span_id": 1, "service": "svc", "name": "op",
             "metrics": {SAMPLING_PRIORITY_METRIC_KEY: priority},
-        })
-    };
+        });
+        let v01 = decode_v01_json(format!("[{json_span}]").as_bytes());
+        let v04_json = decode_v04_json(format!("[[{json_span}]]").as_bytes());
 
-    let json = serde_json::json!([json_span(next_id())]);
-    let v01 = decode_v01_json(json.to_string().as_bytes());
-    let json = serde_json::json!([[json_span(next_id())]]);
-    let v04_json = decode_v04_json(json.to_string().as_bytes());
+        let mut span = mp_span_fields.clone();
+        span.push((
+            s("metrics"),
+            V::Map(vec![(s(SAMPLING_PRIORITY_METRIC_KEY), V::F64(priority.into()))]),
+        ));
+        let v04 = decode_v04_payload(&encode_value(&V::Arr(vec![V::Arr(vec![V::Map(span)])])));
 
-    let mut span = mp_span_fields(next_id());
-    span.push((
-        s("metrics"),
-        V::Map(vec![(s(SAMPLING_PRIORITY_METRIC_KEY), V::F64(priority.into()))]),
-    ));
-    let v04 = decode_v04_payload(&encode_value(&V::Arr(vec![V::Arr(vec![V::Map(span)])])));
+        // v0.5 stores string references and the span fields in a fixed order.
+        let v05_span = V::Arr(vec![
+            V::Uint(1),
+            V::Uint(2),
+            V::Uint(0), // service, name, resource
+            V::Uint(1),
+            V::Uint(1),
+            V::Uint(0), // trace, span, parent IDs
+            V::Uint(1),
+            V::Uint(1),
+            V::Uint(0),     // start, duration, error
+            V::Map(vec![]), // meta
+            V::Map(vec![(V::Uint(3), V::F64(priority.into()))]),
+            V::Uint(0), // type
+        ]);
+        let v05 = decode_v05_payload(
+            &encode_value(&V::Arr(vec![
+                V::Arr(vec![s(""), s("svc"), s("op"), s(SAMPLING_PRIORITY_METRIC_KEY)]),
+                V::Arr(vec![V::Arr(vec![v05_span])]),
+            ])),
+            RESOLVED_BYTES_PER_PAYLOAD_BYTE,
+        );
 
-    // v0.5 stores string references and the span fields in a fixed order.
-    let v05_span = V::Arr(vec![
-        V::Uint(1),
-        V::Uint(2),
-        V::Uint(0), // service, name, resource
-        V::Uint(next_id()),
-        V::Uint(1),
-        V::Uint(0), // trace, span, parent IDs
-        V::Uint(1),
-        V::Uint(1),
-        V::Uint(0),     // start, duration, error
-        V::Map(vec![]), // meta
-        V::Map(vec![(V::Uint(3), V::F64(priority.into()))]),
-        V::Uint(0), // type
-    ]);
-    let v05 = decode_v05_payload(
-        &encode_value(&V::Arr(vec![
-            V::Arr(vec![s(""), s("svc"), s("op"), s(SAMPLING_PRIORITY_METRIC_KEY)]),
-            V::Arr(vec![V::Arr(vec![v05_span])]),
-        ])),
-        RESOLVED_BYTES_PER_PAYLOAD_BYTE,
-    );
+        let v07 = decode_v07_payload(&encode_value(&V::Map(vec![(
+            s("chunks"),
+            V::Arr(vec![V::Map(vec![
+                (s("priority"), V::Int(priority.into())),
+                (s("spans"), V::Arr(vec![V::Map(mp_span_fields.clone())])),
+            ])]),
+        )])));
+        let v1 = decode_v1_payload(
+            &table_payload(&["svc", "op"], priority.into(), 1, 2),
+            RESOLVED_BYTES_PER_PAYLOAD_BYTE,
+        );
 
-    let v07 = decode_v07_payload(&encode_value(&V::Map(vec![(
-        s("chunks"),
-        V::Arr(vec![V::Map(vec![
-            (s("priority"), V::Int(priority.into())),
-            (s("spans"), V::Arr(vec![V::Map(mp_span_fields(next_id()))])),
-        ])]),
-    )])));
-
-    // v1.0 stores the chunks at field 11 and the priority on each chunk, not on the span.
-    let trace_id = u128::from(next_id()).to_be_bytes();
-    let v1_span = V::Map(vec![
-        (V::Uint(1), s("svc")),
-        (V::Uint(2), s("op")),
-        (V::Uint(4), V::Uint(1)),
-    ]);
-    let v1_chunk = V::Map(vec![
-        (V::Uint(1), V::Int(priority.into())),
-        (V::Uint(4), V::Arr(vec![v1_span])),
-        (V::Uint(6), V::Bin(trace_id.to_vec())),
-    ]);
-    let v1 = decode_v1_payload(
-        &encode_value(&V::Map(vec![(V::Uint(11), V::Arr(vec![v1_chunk]))])),
-        RESOLVED_BYTES_PER_PAYLOAD_BYTE,
-    );
-
-    [v01, v04_json, v04, v05, v07, v1].map(|result| {
-        let mut traces = result.expect("the payload should decode").traces;
-        assert_eq!(traces.len(), 1);
-        traces.remove(0)
-    })
+        for (format, result) in [
+            ("v0.1 JSON", v01),
+            ("v0.4 JSON", v04_json),
+            ("v0.4 MessagePack", v04),
+            ("v0.5", v05),
+            ("v0.7", v07),
+            ("v1.0", v1),
+        ] {
+            let decoded = result.unwrap_or_else(|error| panic!("{format} should decode priority {priority}: {error}"));
+            assert_eq!(decoded.traces.len(), 1, "{format}, priority {priority}");
+            assert_eq!(
+                decoded.traces[0].priority,
+                Some(SamplingPriority::from(priority)),
+                "{format}"
+            );
+        }
+    }
 }
 
 fn ms(s: &str) -> MetaString {

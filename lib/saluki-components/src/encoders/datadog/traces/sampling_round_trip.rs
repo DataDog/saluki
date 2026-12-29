@@ -35,7 +35,7 @@ use crate::common::otlp::origin::OtlpOriginTagResolver;
 use crate::common::otlp::traces::translator::{traces_settings, OtlpTracesSettings, OtlpTracesTranslator};
 use crate::common::otlp::Metrics;
 use crate::config::AgentEnv;
-use crate::decoders::datadog::{decode_v1_payload, traces_from_priority_payloads};
+use crate::decoders::datadog::decode_v1_payload;
 use crate::transforms::{sampler_configuration, TraceSamplerConfiguration};
 
 const RECEIVER_SAMPLING_PERCENTAGE: f64 = 50.0;
@@ -473,36 +473,25 @@ async fn error_tracking_standalone_reports_receiver_rate() {
 
 #[tokio::test]
 async fn unusual_priorities_survive_ingestion_sampling_and_encoding() {
-    let sampler = TraceSamplerConfiguration {
-        error_tracking_standalone: true,
-        probabilistic_sampler_enabled: false,
-        ..sampler()
-    };
-    let mut traces = Vec::new();
-    let mut expected = Vec::new();
     for priority in [3, -5, 257, -128] {
-        let trace_id = RECEIVER_DROPPED_TRACE_ID + traces.len() as u64;
-        let mut span = otlp_span(trace_id, 1, 0, SpanKind::Server, false);
+        let sampler = TraceSamplerConfiguration {
+            error_tracking_standalone: true,
+            probabilistic_sampler_enabled: false,
+            ..sampler()
+        };
+        let mut span = otlp_span(RECEIVER_DROPPED_TRACE_ID, 1, 0, SpanKind::Server, false);
         span.attributes = vec![kv("sampling.priority", Value::IntValue(priority.into()))];
         let otlp = translate_otlp(RECEIVER_SAMPLING_PERCENTAGE, vec![span]);
-        let native = traces_from_priority_payloads(trace_id + 1, priority);
-        expected.extend((trace_id..=trace_id + native.len() as u64).map(|id| (id, priority)));
-        for trace in std::iter::once(otlp).chain(native) {
-            assert_eq!(trace.priority, Some(SamplingPriority::from(priority)));
-            traces.push(trace);
-        }
-    }
+        let native = native_trace(SamplingPriority::from(priority));
 
-    let mut actual: Vec<_> = sample_and_encode(sampler, traces)
-        .await
-        .into_iter()
-        .map(|chunk| {
-            assert!(chunk.dropped_trace, "ETS forwards non-error traces as dropped");
-            (chunk.trace_id_low, chunk.priority)
-        })
-        .collect();
-    actual.sort_unstable();
-    assert_eq!(actual, expected);
+        let (otlp, native) = split_by_protocol(sample_and_encode(sampler, vec![otlp, native]).await);
+        assert!(
+            otlp.dropped_trace && native.dropped_trace,
+            "ETS forwards non-error traces as dropped"
+        );
+        assert_eq!(otlp.priority, priority, "OTLP priority must survive");
+        assert_eq!(native.priority, priority, "native priority must survive");
+    }
 }
 
 #[tokio::test]
