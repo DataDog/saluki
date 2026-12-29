@@ -41,6 +41,7 @@ import tarfile
 import tempfile
 import threading
 import time
+import traceback
 from pathlib import Path
 
 try:
@@ -548,8 +549,10 @@ def main() -> int:
             text = render(provider, review)
             (out / f"review-{provider}.md").write_text(text)
             results[provider] = text
-        except Exception as e:
+        except (ReviewError, subprocess.CalledProcessError, OSError) as e:
             errors[provider] = error_message(e)
+        except Exception:
+            errors[provider] = traceback.format_exc().rstrip()
 
     threads = [threading.Thread(target=worker, args=(p,)) for p in providers]
     for t in threads:
