@@ -57,6 +57,8 @@ procedure:
           - {id: "container_id://{{ load.container_id }}", tags: [kube_container_name:load]}
           - {id: "kubernetes_pod_uid://{{ load.pod_uid }}", tags: [pod_phase:running, kube_qos:BestEffort]}
         timeout: 3m
+      - {step: port_listening, on: adp, endpoint: otlp_grpc, timeout: 2m}
+      - {step: port_listening, on: agent, endpoint: agent_otlp_grpc, timeout: 2m}
   - {step: release, on: load, timeout: 30s}
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
