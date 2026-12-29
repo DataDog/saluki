@@ -106,6 +106,7 @@ impl<'a> DatadogTranslator<'a> {
         self.warn_on_alternate_traces_intake_without_url();
         self.resolve_otlp_metrics_infra_attributes_as_tags();
         self.resolve_otlp_logs_batch();
+        self.compress_logs_with_gzip_for_additional_endpoints();
         (self.config, errors)
     }
 
@@ -208,6 +209,20 @@ impl<'a> DatadogTranslator<'a> {
                  `otlp_config.metrics.infra_attributes.as_tags`."
             );
             metrics.infra_attributes_as_tags = false;
+        }
+    }
+
+    /// Compresses logs with gzip when `logs_config.additional_endpoints` has an entry and no input sets
+    /// `logs_config.compression_kind`.
+    ///
+    /// The Agent's [`compressionKind`](https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/comp/logs/agent/config/config_keys.go#L124-L142)
+    /// does the same, because an additional intake might not accept zstd. Dual shipping to the Observability Pipelines
+    /// Worker or Vector doesn't change the compression.
+    fn compress_logs_with_gzip_for_additional_endpoints(&mut self) {
+        if !self.config.shared.endpoints.logs.additional_endpoints.is_empty()
+            && self.sources.provenance("logs_config.compression_kind") != Provenance::Explicit
+        {
+            self.config.domains.logs.compression.kind = CompressionKind::Gzip;
         }
     }
 
@@ -4082,6 +4097,44 @@ mod tests {
 
             assert_eq!(compression.effective(), expected, "{kind}, {use_compression}");
             assert_eq!(warnings, 0);
+        }
+    }
+
+    #[test]
+    fn additional_logs_endpoints_select_gzip_unless_an_input_sets_the_kind() {
+        let additional = json!([{ "host": "extra.example.com", "api_key": "extra-key" }]);
+        let opw = json!({ "enabled": true, "url": "http://opw.example.com:8080", "dual_ship": true });
+        for (name, sources, expected) in [
+            (
+                "additional endpoints",
+                json!({ "logs_config": { "additional_endpoints": additional } }),
+                CompressionKind::Gzip,
+            ),
+            (
+                "an explicit kind that is the default",
+                json!({ "logs_config": { "additional_endpoints": additional, "compression_kind": "zstd" } }),
+                CompressionKind::Zstd,
+            ),
+            (
+                "an explicit kind that isn't valid",
+                json!({ "logs_config": { "additional_endpoints": additional, "compression_kind": "deflate" } }),
+                CompressionKind::Zstd,
+            ),
+            (
+                "no additional endpoints",
+                json!({ "logs_config": { "additional_endpoints": [] } }),
+                CompressionKind::Zstd,
+            ),
+            (
+                "dual shipping",
+                json!({ "observability_pipelines_worker": { "logs": opw } }),
+                CompressionKind::Zstd,
+            ),
+        ] {
+            let (config, errors) = translate_explicit(sources);
+
+            assert!(errors.is_none(), "{name}");
+            assert_eq!(expected, config.domains.logs.compression.kind, "{name}");
         }
     }
 
