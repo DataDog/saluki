@@ -35,7 +35,7 @@ const LISTENERS: &[Listener] = &[
     Listener {
         name: "dogstatsd_udp",
         protocol: Protocol::Udp,
-        address: ListenAt::Port(48125),
+        address: ListenAt::Port(18125),
         on: EVERY_OS,
         opt_in: None,
     },
@@ -49,28 +49,28 @@ const LISTENERS: &[Listener] = &[
     Listener {
         name: "api",
         protocol: Protocol::Http,
-        address: ListenAt::Port(45100),
+        address: ListenAt::Port(15100),
         on: EVERY_OS,
         opt_in: None,
     },
     Listener {
         name: "agent_otlp_grpc",
         protocol: Protocol::Grpc,
-        address: ListenAt::Port(44317),
+        address: ListenAt::Port(datadog_agent::AGENT_OTLP_GRPC_PORT),
         on: EVERY_OS,
         opt_in: None,
     },
     Listener {
         name: "agent_otlp_http",
         protocol: Protocol::Http,
-        address: ListenAt::Port(44318),
+        address: ListenAt::Port(datadog_agent::AGENT_OTLP_HTTP_PORT),
         on: EVERY_OS,
         opt_in: None,
     },
     Listener {
         name: "otlp_grpc",
         protocol: Protocol::Grpc,
-        address: ListenAt::Port(46317),
+        address: ListenAt::Port(16317),
         on: EVERY_OS,
         opt_in: Some((
             "DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT",
@@ -80,7 +80,7 @@ const LISTENERS: &[Listener] = &[
     Listener {
         name: "otlp_http",
         protocol: Protocol::Http,
-        address: ListenAt::Port(46318),
+        address: ListenAt::Port(16318),
         on: EVERY_OS,
         opt_in: Some((
             "DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT",
@@ -470,7 +470,54 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::core::case::CASE_FILE;
+    use crate::core::{case::CASE_FILE, wiring::PlannedAddress};
+
+    #[test]
+    fn otlp_adp_api_and_dogstatsd_udp_ports_avoid_the_linux_ephemeral_range() {
+        let suite = tempfile::tempdir().unwrap();
+        let dir = suite.path().join("case");
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join(CASE_FILE),
+            r#"
+timeout: 1m
+subject_os: [linux]
+participants:
+  adp: {type: agent-adp, subject: true}
+  agent: {type: agent}
+procedure: []
+"#,
+        )
+        .unwrap();
+        let plans = crate::load_and_plan(&dir, &BTreeMap::new()).unwrap();
+        let adp = &plans[&Os::Linux].participants["adp"];
+        let agent = &plans[&Os::Linux].participants["agent"];
+        for name in [
+            "dogstatsd_udp",
+            "api",
+            "agent_otlp_grpc",
+            "agent_otlp_http",
+            "otlp_grpc",
+            "otlp_http",
+        ] {
+            let address = &adp.endpoints[name].address;
+            assert!(
+                matches!(address, PlannedAddress::Port(port) if (1024..32768).contains(port)),
+                "{name}"
+            );
+        }
+        for name in ["agent_otlp_grpc", "agent_otlp_http"] {
+            let (PlannedAddress::Port(adp_port), PlannedAddress::Port(agent_port)) =
+                (&adp.endpoints[name].address, &agent.endpoints[name].address)
+            else {
+                panic!("both fixtures should define a port for {name}");
+            };
+            assert_eq!(adp_port, agent_port, "{name}");
+        }
+        let secure_api = adp.env["DD_DATA_PLANE_SECURE_API_LISTEN_ADDRESS"].text();
+        let port: u16 = secure_api.strip_prefix("tcp://0.0.0.0:").unwrap().parse().unwrap();
+        assert!((1024..32768).contains(&port), "secure API port {port}");
+    }
 
     /// Plans a case of one participant of `participant_type` with `extra` as more of its fields, and returns the
     /// destinations of the files it places on each OS in `subject_os`.

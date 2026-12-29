@@ -43,14 +43,14 @@ const LISTENERS: &[Listener] = &[
     Listener {
         name: "agent_otlp_grpc",
         protocol: Protocol::Grpc,
-        address: ListenAt::Port(44317),
+        address: ListenAt::Port(datadog_agent::AGENT_OTLP_GRPC_PORT),
         on: EVERY_OS,
         opt_in: None,
     },
     Listener {
         name: "agent_otlp_http",
         protocol: Protocol::Http,
-        address: ListenAt::Port(44318),
+        address: ListenAt::Port(datadog_agent::AGENT_OTLP_HTTP_PORT),
         on: EVERY_OS,
         opt_in: None,
     },
