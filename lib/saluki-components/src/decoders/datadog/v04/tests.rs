@@ -307,20 +307,6 @@ fn root_span_priority_wins_over_later_spans() {
     }
 }
 
-#[test]
-fn sampling_priority_metrics_use_saturating_i32_conversion() {
-    for (value, expected) in [
-        (1.9, SamplingPriority::AutoKeep),
-        (-1.9, SamplingPriority::UserDrop),
-        (f64::NAN, SamplingPriority::AutoDrop),
-        (f64::INFINITY, SamplingPriority::from(i32::MAX)),
-        (f64::NEG_INFINITY, SamplingPriority::from(i32::MIN)),
-    ] {
-        let trace = decode_one(priority_span(0, Some(value)));
-        assert_eq!(trace.priority, Some(expected), "metric {value}");
-    }
-}
-
 // The six differences from the trace-agent's other v0.x conversion listed in the module documentation.
 
 #[test]

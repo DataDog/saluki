@@ -396,12 +396,12 @@ impl TraceSampler {
         // Fall back to checking spans (for compatibility with non-OTLP traces)
         // Prefer the root span (common case), but fall back to scanning all spans to be robust to ordering.
         if let Some(root) = trace.spans().get(root_span_idx) {
-            if let Some(p) = root
+            if let Some(priority_metric) = root
                 .attributes
                 .get(SAMPLING_PRIORITY_METRIC_KEY)
                 .and_then(AttributeValue::as_f64)
             {
-                return Some(SamplingPriority::from(p as i32));
+                return Some(SamplingPriority::from_f64(priority_metric));
             }
         }
         let spans = trace.spans();
@@ -409,7 +409,7 @@ impl TraceSampler {
             span.attributes
                 .get(SAMPLING_PRIORITY_METRIC_KEY)
                 .and_then(AttributeValue::as_f64)
-                .map(|p| SamplingPriority::from(p as i32))
+                .map(SamplingPriority::from_f64)
         })
     }
 

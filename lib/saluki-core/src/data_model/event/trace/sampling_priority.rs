@@ -23,6 +23,15 @@ pub enum SamplingPriority {
 }
 
 impl SamplingPriority {
+    /// Converts a floating-point span metric to a sampling priority.
+    ///
+    /// Span metrics carry priorities as floats. This conversion truncates toward zero and maps `NaN` to zero.
+    /// Out-of-range values saturate to the nearest `i32` limit, unlike the trace-agent's platform-dependent conversion.
+    /// This conversion never panics.
+    pub fn from_f64(value: f64) -> Self {
+        Self::from(value as i32)
+    }
+
     /// Returns the numeric priority, including unrecognized values unchanged.
     pub const fn as_i32(self) -> i32 {
         match self {
@@ -57,6 +66,21 @@ impl From<i32> for SamplingPriority {
 #[cfg(test)]
 mod tests {
     use super::SamplingPriority;
+
+    #[test]
+    fn sampling_priority_from_f64_truncates_and_saturates() {
+        for (value, expected) in [
+            (1.9, SamplingPriority::AutoKeep),
+            (-1.9, SamplingPriority::UserDrop),
+            (f64::NAN, SamplingPriority::AutoDrop),
+            (f64::from(i32::MAX) + 1.0, SamplingPriority::from(i32::MAX)),
+            (f64::from(i32::MIN) - 1.0, SamplingPriority::from(i32::MIN)),
+            (f64::INFINITY, SamplingPriority::from(i32::MAX)),
+            (f64::NEG_INFINITY, SamplingPriority::from(i32::MIN)),
+        ] {
+            assert_eq!(SamplingPriority::from_f64(value), expected, "metric {value}");
+        }
+    }
 
     #[test]
     fn priorities_round_trip_without_narrowing() {

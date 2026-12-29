@@ -140,9 +140,8 @@ fn convert_chunk(chunk: TraceChunk, payload: &mut PayloadPromoted, converted_fro
 fn convert_span(
     mut span: ClassicSpan, promoted: &mut ChunkPromoted, root: &mut RootPriority, converted_from: &'static str,
 ) -> Span {
-    if let Some(priority) = span.metrics.get("_sampling_priority_v1") {
-        // Out-of-range values saturate here, where the trace-agent's conversion is platform-dependent.
-        promoted.sampling_priority = SamplingPriority::from(*priority as i32);
+    if let Some(priority_metric) = span.metrics.get("_sampling_priority_v1") {
+        promoted.sampling_priority = SamplingPriority::from_f64(*priority_metric);
     }
     root.reconcile(promoted, span.parentID);
 

@@ -373,8 +373,7 @@ fn decode_metrics(
         let key = dictionary.read_string(r, "span metrics key")?;
         let value = read::v0_parse_f64(r, "span metrics value")?;
         if key.as_ref() == "_sampling_priority_v1" {
-            // Out-of-range values saturate here, where the trace-agent's conversion is platform-dependent.
-            promoted.sampling_priority = SamplingPriority::from(value as i32);
+            promoted.sampling_priority = SamplingPriority::from_f64(value);
         }
         attributes.insert(key, AttributeValue::Float(value));
     }

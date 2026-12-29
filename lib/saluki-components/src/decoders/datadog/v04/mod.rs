@@ -477,8 +477,7 @@ fn decode_metrics<'a>(
         let key_bytes = read::v0_read_str_bytes(r, "span metrics key")?;
         let value = read::v0_parse_f64(r, "span metrics value")?;
         if key_bytes == KEY_SAMPLING_PRIORITY {
-            // Out-of-range values saturate here, where the trace-agent's conversion is platform-dependent.
-            promoted.sampling_priority = SamplingPriority::from(value as i32);
+            promoted.sampling_priority = SamplingPriority::from_f64(value);
         }
         attributes.insert(strings.get(key_bytes), AttributeValue::Float(value));
     }

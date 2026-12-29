@@ -735,12 +735,12 @@ impl OtlpTracesTranslator {
                 }
 
                 // Track last-seen priority for this trace (overwrites previous values)
-                if let Some(priority) = dd_span
+                if let Some(priority_metric) = dd_span
                     .attributes
                     .get(SAMPLING_PRIORITY_METRIC_KEY)
                     .and_then(AttributeValue::as_f64)
                 {
-                    entry.priority = Some(SamplingPriority::from(priority as i32));
+                    entry.priority = Some(SamplingPriority::from_f64(priority_metric));
                 }
 
                 // A span ID of zero is malformed: drop the span and, like the reference normalizer,
