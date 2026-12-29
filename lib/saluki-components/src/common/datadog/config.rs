@@ -189,8 +189,8 @@ pub struct ForwarderConfiguration {
     /// If set to 0, idle connection retention is disabled.
     pub max_idle_connections_per_host: usize,
 
-    /// Request timeout, in seconds.
-    pub request_timeout_secs: u64,
+    /// Request timeout. `None` means that requests have no time limit.
+    pub request_timeout: Option<Duration>,
 
     /// Maximum number of pending requests for an individual endpoint.
     pub endpoint_buffer_size: usize,
@@ -353,11 +353,6 @@ impl ForwarderConfiguration {
         };
 
         endpoint_concurrency.saturating_mul(endpoint_concurrency_multiplier)
-    }
-
-    /// Returns the request timeout.
-    pub(crate) const fn request_timeout(&self) -> Duration {
-        Duration::from_secs(self.request_timeout_secs)
     }
 
     /// Builds resolved endpoints with routing metadata.

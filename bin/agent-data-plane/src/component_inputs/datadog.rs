@@ -26,7 +26,7 @@ pub(crate) fn forwarder_configuration(shared: &SharedConfiguration) -> Forwarder
         endpoint_concurrency: forwarder.max_concurrent_requests,
         endpoint_concurrency_multiplier: forwarder.num_workers,
         max_idle_connections_per_host: forwarder.effective_max_idle_connections_per_host(),
-        request_timeout_secs: forwarder.timeout,
+        request_timeout: forwarder.timeout,
         endpoint_buffer_size: forwarder.high_prio_buffer_size,
         endpoint: EndpointConfiguration::new(
             endpoints.api_key.clone(),
@@ -264,7 +264,7 @@ mod tests {
                     storage_max_disk_ratio: 0.75,
                     storage_max_size_in_bytes: 33,
                     storage_path: PathBuf::from("/storage"),
-                    timeout: 34,
+                    timeout: Some(Duration::from_secs(34)),
                 },
                 opw_intake: AltMetricsIntake {
                     enabled: true,
@@ -380,7 +380,7 @@ mod tests {
         assert_eq!(25, config.endpoint_concurrency);
         assert_eq!(26, config.endpoint_concurrency_multiplier);
         assert_eq!(71, config.max_idle_connections_per_host);
-        assert_eq!(34, config.request_timeout_secs);
+        assert_eq!(Some(Duration::from_secs(34)), config.request_timeout);
         assert_eq!(24, config.endpoint_buffer_size);
         // The primary endpoint comes from the explicit site, because `dd_url` is only at its default.
         assert_eq!(
@@ -444,7 +444,7 @@ mod tests {
         // Everything else is the shared forwarder configuration.
         let expected = forwarder_configuration(&shared);
         assert_eq!(expected.endpoint_concurrency, config.endpoint_concurrency);
-        assert_eq!(expected.request_timeout_secs, config.request_timeout_secs);
+        assert_eq!(expected.request_timeout, config.request_timeout);
         assert_eq!(expected.retry.storage_path, config.retry.storage_path);
         assert_eq!(expected.proxy.https, config.proxy.https);
         assert_eq!(expected.min_tls_version, config.min_tls_version);

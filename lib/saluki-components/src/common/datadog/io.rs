@@ -52,6 +52,7 @@ use std::{
 };
 
 use bytes::{Buf, Bytes};
+use futures::future::OptionFuture;
 use http::{Request, StatusCode, Uri};
 use http_body::Body;
 use http_body_util::BodyExt as _;
@@ -163,10 +164,12 @@ enum ErrorBody {
 
 /// Reads `response`, and reads the body of a non-success response until `cancel` is cancelled or `body_timeout` expires.
 ///
+/// Without a `body_timeout`, the read has no time limit.
+///
 /// The response releases its concurrency permit before this reads the body. A read takes a permit from `body_reads`
 /// instead, and this drops the body unread if no permit is free, so stalled reads can't accumulate.
 async fn read_endpoint_response(
-    response: Response<Incoming>, body_reads: &Semaphore, cancel: &CancellationToken, body_timeout: Duration,
+    response: Response<Incoming>, body_reads: &Semaphore, cancel: &CancellationToken, body_timeout: Option<Duration>,
 ) -> EndpointResponse {
     let status = response.status();
     if status.is_success() {
@@ -181,7 +184,7 @@ async fn read_endpoint_response(
             Err(e) => ErrorBody::Unreadable(e),
         },
         () = cancel.cancelled() => ErrorBody::Abandoned,
-        () = sleep(body_timeout) => ErrorBody::TimedOut,
+        Some(()) = OptionFuture::from(body_timeout.map(sleep)) => ErrorBody::TimedOut,
     };
     EndpointResponse::Failure(status, body)
 }
@@ -368,8 +371,11 @@ fn http_client_builder(
 pub(crate) fn intake_http_client_builder(
     config: &ForwarderConfiguration, min_tls_version: TlsMinimumVersion,
 ) -> Result<HttpClientBuilder, GenericError> {
-    let mut client_builder = HttpClient::builder()
-        .with_request_timeout(config.request_timeout())
+    let client_builder = match config.request_timeout {
+        Some(timeout) => HttpClient::builder().with_request_timeout(timeout),
+        None => HttpClient::builder().without_request_timeout(),
+    };
+    let mut client_builder = client_builder
         .with_min_tls_version(min_tls_version)
         .with_tls_handshake_timeout(config.tls_handshake_timeout)
         .with_http_protocol(config.http_protocol.into());
@@ -1025,7 +1031,7 @@ where
             core: EndpointCore {
                 in_flight,
                 service,
-                request_timeout: config.request_timeout(),
+                request_timeout: config.request_timeout,
                 error_body_reads: Arc::new(Semaphore::new(config.effective_endpoint_concurrency())),
                 queue: EndpointQueue {
                     pending,
@@ -1329,7 +1335,7 @@ where
     in_flight: InFlight<B>,
     service: S,
     queue: EndpointQueue<B>,
-    request_timeout: Duration,
+    request_timeout: Option<Duration>,
     /// Bounds the error-body reads in progress, which hold no concurrency permit.
     error_body_reads: Arc<Semaphore>,
 }
@@ -3514,16 +3520,16 @@ mod tests {
         forwarder_url: &str, live: LiveForwarderConfiguration,
     ) -> (DataspaceRegistry, TransactionForwarder<FrozenChunkedBytesBuffer>) {
         // A tight timeout keeps the test under a couple seconds even with retries.
-        build_test_forwarder_with_request_timeout(forwarder_url, live, 1).await
+        build_test_forwarder_with_request_timeout(forwarder_url, live, Some(Duration::from_secs(1))).await
     }
 
     /// Builds a forwarder pointed at `forwarder_url` that follows `live`, and whose requests time out after
-    /// `request_timeout_secs`.
+    /// `request_timeout`.
     async fn build_test_forwarder_with_request_timeout(
-        forwarder_url: &str, live: LiveForwarderConfiguration, request_timeout_secs: u64,
+        forwarder_url: &str, live: LiveForwarderConfiguration, request_timeout: Option<Duration>,
     ) -> (DataspaceRegistry, TransactionForwarder<FrozenChunkedBytesBuffer>) {
         build_test_forwarder_configured(forwarder_url, live, |config| {
-            config.request_timeout_secs = request_timeout_secs;
+            config.request_timeout = request_timeout;
         })
         .await
     }
@@ -3541,7 +3547,7 @@ mod tests {
         let mut forwarder_config = forwarder_configuration();
         forwarder_config.endpoint =
             EndpointConfiguration::new(TEST_API_KEY.to_string(), forwarder_url.to_string(), HashMap::new());
-        forwarder_config.request_timeout_secs = 1;
+        forwarder_config.request_timeout = Some(Duration::from_secs(1));
         forwarder_config.endpoint_concurrency = 1;
         forwarder_config.endpoint_buffer_size = 4;
         forwarder_config.retry.backoff_base = 0.001;
@@ -3754,7 +3760,7 @@ mod tests {
             ..Default::default()
         };
         let (_, forwarder) = build_test_forwarder_configured(&server_url, live, |config| {
-            config.request_timeout_secs = 30;
+            config.request_timeout = Some(Duration::from_secs(30));
             config.stop_wait_for_inflight = true;
             config.stop_timeout = Duration::from_secs(10);
         })
@@ -3880,7 +3886,7 @@ mod tests {
         };
         let (_, forwarder) = build_test_forwarder_configured(&server_url, live, |config| {
             // Longer than the worker timeout, so that only the grace or a cancellation at close can end the request.
-            config.request_timeout_secs = 120;
+            config.request_timeout = Some(Duration::from_secs(120));
             config.stop_wait_for_inflight = stop_wait_for_inflight;
             config.stop_timeout = stop_timeout;
             config.retry.storage_path = storage_path.clone();
@@ -3965,7 +3971,7 @@ mod tests {
         };
         let (_, forwarder) = build_test_forwarder_configured(&server_url, live, |config| {
             let defaults = forwarder_configuration();
-            config.request_timeout_secs = defaults.request_timeout_secs;
+            config.request_timeout = defaults.request_timeout;
             config.endpoint_concurrency = defaults.endpoint_concurrency;
             config.endpoint_buffer_size = defaults.endpoint_buffer_size;
             config.retry = RetryConfiguration {
@@ -4181,7 +4187,7 @@ mod tests {
                 ..Default::default()
             };
             let (_, mut forwarder) = build_test_forwarder_configured(&server_url, live, |config| {
-                config.request_timeout_secs = 120;
+                config.request_timeout = Some(Duration::from_secs(120));
                 if persist {
                     config.retry.storage_path = storage_path;
                     config.retry.storage_max_size_bytes = PERSIST_MAX_BYTES;
@@ -4784,7 +4790,7 @@ mod tests {
     async fn stalled_error_body_reads_are_bounded() {
         let (url, answered, open, requests) = start_always_stalled_error_body_server().await;
         let mut harness = EndpointLoopHarness::start_with_server((url, answered, requests), false, |config| {
-            config.request_timeout_secs = 2;
+            config.request_timeout = Some(Duration::from_secs(2));
         })
         .await;
         for _ in 0..4 {
@@ -4812,10 +4818,91 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn an_intake_client_without_a_request_timeout_waits_for_a_response() {
+        init_tls_crypto_provider();
+        let config = ForwarderConfiguration {
+            request_timeout: None,
+            skip_ssl_validation: true,
+            ..forwarder_configuration()
+        };
+        let mut client = intake_http_client_builder(&config, config.effective_min_tls_version())
+            .and_then(|builder| builder.build())
+            .expect("client should build");
+
+        // The listener accepts connections in its backlog, and never answers.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let request = Request::get(format!("http://{}/", listener.local_addr().unwrap()))
+            .body(Empty::<Bytes>::new())
+            .unwrap();
+        // The wait is much longer than the client's default request timeout.
+        let result = timeout(Duration::from_secs(3600), client.send(request)).await;
+        assert!(result.is_err(), "the request should still be pending");
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn no_request_timeout_delivers_to_a_slow_endpoint() {
+        let recorder = TestRecorder::default();
+        let _recorder_guard = metrics::set_default_local_recorder(&recorder);
+        let (server_url, counter, _requests) =
+            start_recording_http_server_with_delay(vec![StatusCode::OK], Duration::from_millis(200)).await;
+        let live = LiveForwarderConfiguration {
+            secrets_in_use: Live::new_fixed(false),
+            ..Default::default()
+        };
+        let (_, forwarder) = build_test_forwarder_configured(&server_url, live, |config| {
+            config.request_timeout = None;
+            // The drain must wait for the client to read the answer.
+            config.stop_wait_for_inflight = true;
+        })
+        .await;
+
+        let supervisor = TestSupervisor::start("test_forwarder").await;
+        let handle = spawn_test_forwarder(&supervisor, forwarder).await;
+        handle
+            .send_transaction(build_test_transaction())
+            .await
+            .expect("send should succeed");
+
+        let answered = wait_for_count_at_least(&counter, 1, Duration::from_secs(3)).await;
+        drain_test_forwarder(supervisor, handle).await;
+        assert_eq!(answered, 1, "the endpoint should answer the request");
+
+        let events_sent = metrics::Key::from_parts(
+            "component_events_sent_total",
+            vec![
+                metrics::Label::new("component_id", "test_forwarder"),
+                metrics::Label::new("component_type", "forwarder"),
+            ],
+        );
+        assert_eq!(
+            recorder.counter(events_sent),
+            Some(1),
+            "the client should receive the answer"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_request_timeout_leaves_error_body_reads_unlimited() {
+        let (url, answered, open, requests) = start_always_stalled_error_body_server().await;
+        let mut harness = EndpointLoopHarness::start_with_server((url, answered, requests), false, |config| {
+            config.request_timeout = None;
+        })
+        .await;
+        harness.send(FINAL_SERIES_URI).await;
+
+        harness.drive_until_answered(1, Duration::from_millis(500)).await;
+        assert_eq!(
+            open.load(Ordering::SeqCst),
+            1,
+            "the client should still read the error body"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn api_key_validation_has_its_own_time_limit() {
         init_tls_crypto_provider();
         let config = ForwarderConfiguration {
-            request_timeout_secs: 60,
+            request_timeout: None,
             skip_ssl_validation: true,
             ..forwarder_configuration()
         };
@@ -4957,7 +5044,7 @@ mod tests {
             ..Default::default()
         };
         let (_, forwarder) = build_test_forwarder_configured(&server_url, live, |config| {
-            config.request_timeout_secs = 10;
+            config.request_timeout = Some(Duration::from_secs(10));
             config.stop_wait_for_inflight = true;
         })
         .await;

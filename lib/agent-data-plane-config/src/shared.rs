@@ -602,8 +602,10 @@ pub struct Forwarder {
     /// Directory where retry payloads are persisted to disk.
     pub storage_path: PathBuf,
 
-    /// Per-request timeout, in seconds, for calls to the intake.
-    pub timeout: u64,
+    /// Per-request timeout for calls to the intake. `None` means no time limit.
+    ///
+    /// The Datadog schema supplies 20 seconds when nothing sets this key.
+    pub timeout: Option<Duration>,
 }
 
 impl Forwarder {

@@ -152,7 +152,7 @@ pub(crate) const NOT_REPLAYED: &[(&str, &str)] = &[
     ),
     (
         "negative-clamp",
-        "a negative count or interval (such as `forwarder_timeout`) becomes 0; the getter returns the negative \
+        "a negative count or interval becomes 0, or no limit for `forwarder_timeout`; the getter returns the negative \
          number, which the leaf tier compares, and each Agent consumer handles it separately",
     ),
     (
