@@ -2200,7 +2200,7 @@ mod tests {
     use crate::common::datadog::{
         config::OpwMetricsSettings,
         endpoints::{resolve_additional_endpoints, EndpointConfiguration},
-        protocol::MetricsPayloadInfo,
+        protocol::{MetricsPayloadInfo, V3Mode},
         routing::{MetricsRoutingTargets, RoutingTargetCatalog, RoutingTargetKind, RoutingTargetSet},
         sketch_shadow::{SketchShadowDestination, SketchShadowMetadata},
         test_util::{
@@ -5188,7 +5188,7 @@ mod tests {
                 start_recording_http_server_with_requests(vec![status, StatusCode::OK]).await;
             let (_, forwarder) = build_test_forwarder_configured(ENDPOINT, Default::default(), |config| {
                 config.proxy.http = server_url;
-                config.use_v3_api.sketches.enabled = crate::common::datadog::protocol::V3Mode::Disabled;
+                config.use_v3_api.sketches.enabled = V3Mode::Disabled;
                 config.v3_api.sketches.shadow_sample_rate = 1.0;
                 config.retry.backoff_base = 60.0;
                 config.retry.backoff_max = 60.0;

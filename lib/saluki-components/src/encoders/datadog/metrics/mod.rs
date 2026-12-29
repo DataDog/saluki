@@ -394,15 +394,14 @@ impl DatadogMetricsConfiguration {
         }
         let mut eligible_destinations = Vec::new();
         let primary_v3_settings = self.primary_stream_v3_settings()?;
-        let primary = selected_metrics_primary_endpoint(&self.opw_metrics)
-            .map(|(url, _)| url)
-            .unwrap_or(&self.primary_endpoint);
-        let primary = ResolvedEndpoint::from_raw_endpoint(primary, "")?;
+        let primary = ResolvedEndpoint::from_raw_endpoint(&self.primary_endpoint, "")?;
+        // OPW and Vector replace the primary, and never get V3 sketches.
+        let has_metrics_primary = selected_metrics_primary_endpoint(&self.opw_metrics).is_some();
         let include_primary = self
             .routing
             .as_ref()
             .is_none_or(|routing| routing.targets.targets().contains(routing.catalog.primary()));
-        if include_primary && sketch_shadow_eligible(&primary, &primary_v3_settings, settings) {
+        if include_primary && !has_metrics_primary && sketch_shadow_eligible(&primary, &primary_v3_settings, settings) {
             eligible_destinations.push(Arc::<str>::from(primary.configured_endpoint()));
         }
         for endpoint in resolve_additional_endpoints(&self.additional_endpoints)? {

@@ -222,7 +222,9 @@ mod tests {
     };
 
     use super::*;
-    use crate::common::datadog::{protocol::V3Mode, test_util::datadog_metrics_configuration, METRICS_SKETCHES_PATH};
+    use crate::common::datadog::{
+        config::OpwMetricsSettings, protocol::V3Mode, test_util::datadog_metrics_configuration, METRICS_SKETCHES_PATH,
+    };
 
     fn configuration() -> DatadogMetricsConfiguration {
         let mut config = datadog_metrics_configuration();
@@ -268,6 +270,14 @@ mod tests {
         )
         .is_empty());
         assert!(eligible(&configuration().with_v2_only(), false).is_empty());
+
+        let mut opw = configuration();
+        opw.opw_metrics.observability_pipelines_worker = OpwMetricsSettings {
+            enabled: true,
+            url: "https://opw.datadoghq.com".to_string(),
+            use_v3_series: true,
+        };
+        assert!(eligible(&opw, false).is_empty());
     }
 
     #[test]

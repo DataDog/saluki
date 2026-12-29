@@ -459,9 +459,13 @@ impl ForwarderConfiguration {
     pub(crate) fn endpoint_supports_sketch_shadow(
         &self, endpoint: &RoutableEndpoint, has_metrics_primary: bool,
     ) -> bool {
-        // An alternate metrics intake replaces the normal primary for all metric traffic.
-        if self.compressor_disables_metrics_v3() || (has_metrics_primary && endpoint.route() == EndpointRoute::Primary)
-        {
+        // An alternate metrics intake replaces the normal primary for all metric traffic, and never gets V3 sketches.
+        let excluded = match endpoint.route() {
+            EndpointRoute::Primary => has_metrics_primary,
+            EndpointRoute::MetricsPrimary => true,
+            EndpointRoute::Additional => false,
+        };
+        if excluded || self.compressor_disables_metrics_v3() {
             return false;
         }
         let v3_settings = self.endpoint_v3_settings(endpoint.endpoint().configured_endpoint(), endpoint.route());
@@ -845,6 +849,28 @@ mod tests {
 
         assert_eq!(V3Mode::Enabled, config.use_v3_api.series.enabled);
         assert_eq!(0.0, config.v3_api.sketches.shadow_sample_rate);
+    }
+
+    #[test]
+    fn alternate_metrics_intakes_get_no_sketch_shadows() {
+        const OPW_ON_DATADOG_SITE: &str = "https://opw.datadoghq.com";
+        let mut config = forwarder_configuration();
+        config.use_v3_api.sketches.enabled = V3Mode::Disabled;
+        config.v3_api.sketches.shadow_sample_rate = 1.0;
+        config.v3_api.sketches.endpoints = vec![OPW_ON_DATADOG_SITE.to_string()];
+        config.opw_metrics.observability_pipelines_worker = alternate_intake(true, OPW_ON_DATADOG_SITE, true);
+
+        let endpoints = config.build_routable_endpoints().expect("endpoints should resolve");
+        assert!(endpoints
+            .iter()
+            .any(|endpoint| endpoint.route() == EndpointRoute::MetricsPrimary));
+        for endpoint in &endpoints {
+            assert!(
+                !config.endpoint_supports_sketch_shadow(endpoint, true),
+                "{:?}",
+                endpoint.route()
+            );
+        }
     }
 
     #[test]
