@@ -1,20 +1,55 @@
-//! Environment-dependent defaults set before local inputs, with default provenance.
+//! Platform- and environment-dependent defaults set before local inputs, with default provenance.
 
 use std::path::Path;
 
 use agent_data_plane_config::Provenance;
+use datadog_agent_commons::platform::PlatformSettings;
+use datadog_agent_config::DatadogConfiguration;
 use serde_json::json;
 
 use crate::source::SourceTree;
 
-/// Mirrors the Agent's setup/fixup_init.go container and Kubernetes defaults. Use the captured
-/// environment, not the process environment, so loading and replay see the same inputs.
-pub(crate) fn environment_defaults(vars: &[(String, String)]) -> SourceTree {
-    defaults_with(
+/// Mirrors the Agent's path, container, and Kubernetes defaults. Use the captured environment,
+/// not the process environment, so loading and replay see the same inputs.
+pub(crate) fn local_defaults(vars: &[(String, String)]) -> SourceTree {
+    path_defaults().overlay(&defaults_with(
         |key| vars.iter().any(|(name, value)| name == key && !value.is_empty()),
         // Like the Agent's !os.IsNotExist(err), an inaccessible path still counts as present.
         |path| Path::new(path).try_exists().unwrap_or(true),
-    )
+    ))
+}
+
+/// Resolves only schema defaults, before an explicit file, environment, or stream value is overlaid.
+///
+/// This stays in the loading layer: the Datadog source model does not depend on platform services.
+pub(crate) fn path_defaults() -> SourceTree {
+    let schema = DatadogConfiguration::schema_defaults();
+    let mut defaults = SourceTree::empty();
+    for (key, value) in [
+        ("run_path", &schema.run_path),
+        ("forwarder_storage_path", &schema.forwarder_storage_path),
+        ("data_plane.log_file", &schema.data_plane.log_file),
+        ("dogstatsd_log_file", &schema.dogstatsd_log_file),
+    ] {
+        defaults.insert(key, json!(resolve_path(value)), Provenance::Default);
+    }
+    defaults
+}
+
+// The Agent resolves these paths during BuildSchema, before it merges user inputs.
+// https://github.com/DataDog/datadog-agent/blob/de2ef441d3bf5748ea01a25f08fbd5245f686bfd/pkg/config/nodetreemodel/config.go#L780-L787
+fn resolve_path(value: &str) -> String {
+    let (root, suffix) = if let Some(suffix) = value.strip_prefix("${log_path}") {
+        (PlatformSettings::get_log_dir_path(), suffix)
+    } else if let Some(suffix) = value.strip_prefix("${run_path}") {
+        (PlatformSettings::get_run_dir_path(), suffix)
+    } else {
+        return value.to_owned();
+    };
+    let mut path = root.to_path_buf();
+    // Join each schema component so nested paths use native separators on Windows too.
+    path.extend(suffix.split('/').filter(|component| !component.is_empty()));
+    path.to_string_lossy().into_owned()
 }
 
 fn defaults_with(is_present: impl Fn(&str) -> bool, exists: impl Fn(&str) -> bool) -> SourceTree {
@@ -43,6 +78,104 @@ fn defaults_with(is_present: impl Fn(&str) -> bool, exists: impl Fn(&str) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_defaults_resolve_paths_for_the_host_platform() {
+        use crate::loaded::{read_local, EnvPrecedence};
+
+        let reading = read_local(
+            "{}",
+            Path::new("defaults.yaml"),
+            &[],
+            EnvPrecedence::AfterFile,
+            datadog_agent_config::datadog_renamed_keys(),
+        )
+        .unwrap();
+        let config: DatadogConfiguration = serde_json::from_value(reading.base.to_value()).unwrap();
+        assert_eq!(config.run_path, PlatformSettings::get_run_dir_path().to_string_lossy());
+        assert_eq!(
+            config.forwarder_storage_path,
+            PlatformSettings::get_run_dir_path()
+                .join("transactions_to_retry")
+                .to_string_lossy()
+        );
+        assert_eq!(
+            config.data_plane.log_file,
+            PlatformSettings::get_default_log_file_path().to_string_lossy()
+        );
+        assert_eq!(
+            config.dogstatsd_log_file,
+            PlatformSettings::get_default_dogstatsd_log_file_path().to_string_lossy()
+        );
+        assert_eq!(
+            reading.local.unwrap().shared.run_path.as_deref(),
+            Some(PlatformSettings::get_run_dir_path())
+        );
+        for (key, _, provenance) in reading.base.flattened_keys() {
+            assert_eq!(provenance, Provenance::Default, "{key}");
+        }
+    }
+
+    #[test]
+    fn explicit_paths_are_not_expanded() {
+        use saluki_config::dynamic::ConfigSetting;
+
+        use crate::loaded::{read_local, EnvPrecedence};
+
+        let reading = read_local(
+            r#"
+run_path: ${run_path}
+forwarder_storage_path: ${run_path}/custom
+data_plane:
+  log_file: ${log_path}/custom.log
+dogstatsd_log_file: $HOME/dogstatsd.log
+"#,
+            Path::new("defaults.yaml"),
+            &[],
+            EnvPrecedence::AfterFile,
+            datadog_agent_config::datadog_renamed_keys(),
+        )
+        .unwrap();
+        let settings = [
+            ("run_path", "${run_path}"),
+            ("forwarder_storage_path", "${run_path}/custom"),
+            ("data_plane.log_file", "${log_path}/custom.log"),
+            ("dogstatsd_log_file", "$HOME/dogstatsd.log"),
+        ];
+        let vars: Vec<_> = settings
+            .iter()
+            .map(|(key, value)| {
+                (
+                    format!("DD_{}", key.to_uppercase().replace('.', "_")),
+                    (*value).to_owned(),
+                )
+            })
+            .collect();
+        let environment = read_local(
+            "{}",
+            Path::new("defaults.yaml"),
+            &vars,
+            EnvPrecedence::AfterFile,
+            datadog_agent_config::datadog_renamed_keys(),
+        )
+        .unwrap();
+        let streamed = SourceTree::from_settings(
+            &settings
+                .iter()
+                .map(|(key, value)| ConfigSetting::explicit(*key, json!(value)))
+                .collect::<Vec<_>>(),
+        );
+        for sources in [reading.base, environment.base, path_defaults().overlay(&streamed)] {
+            let config: DatadogConfiguration = serde_json::from_value(sources.to_value()).unwrap();
+            assert_eq!(config.run_path, "${run_path}");
+            assert_eq!(config.forwarder_storage_path, "${run_path}/custom");
+            assert_eq!(config.data_plane.log_file, "${log_path}/custom.log");
+            assert_eq!(config.dogstatsd_log_file, "$HOME/dogstatsd.log");
+            for (key, _) in settings {
+                assert_eq!(sources.provenance(key), Provenance::Explicit, "{key}");
+            }
+        }
+    }
 
     #[test]
     fn baseline_docker_and_kubernetes_defaults_follow_environment_and_mounts() {
@@ -85,7 +218,7 @@ mod tests {
 
     #[test]
     fn empty_environment_markers_do_not_enable_defaults() {
-        let mut defaults = environment_defaults(&[
+        let mut defaults = local_defaults(&[
             ("KUBERNETES".into(), "".into()),
             ("KUBERNETES_SERVICE_PORT".into(), "".into()),
             ("DD_EKS_FARGATE".into(), "".into()),

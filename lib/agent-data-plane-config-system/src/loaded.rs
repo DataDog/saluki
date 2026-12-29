@@ -220,7 +220,7 @@ pub(crate) fn read_local(
         let (built, sources) =
             deferred_warnings::capture(|| build_base_from(text, origin, vars, env, reading, renamed));
         built.map(|(base, names)| {
-            let base = crate::source_defaults::environment_defaults(vars).overlay(&SourceTree::all_explicit(base));
+            let base = crate::source_defaults::local_defaults(vars).overlay(&SourceTree::all_explicit(base));
             let (local, translation) = deferred_warnings::capture(|| translate_strict(&base));
             (base, names, local, LoadWarnings { sources, translation })
         })

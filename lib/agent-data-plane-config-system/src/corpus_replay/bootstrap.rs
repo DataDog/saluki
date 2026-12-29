@@ -134,7 +134,7 @@ mod tests {
         let mut inputs = corpus().cases[0].inputs.clone();
         inputs.env = None;
 
-        let defaults = crate::source_defaults::environment_defaults(&[]);
+        let defaults = crate::source_defaults::local_defaults(&[]);
         inputs.yaml = Some("Log_Level: debug\n".to_string());
         let mut expected = defaults.to_value();
         expected["log_level"] = json!("debug");

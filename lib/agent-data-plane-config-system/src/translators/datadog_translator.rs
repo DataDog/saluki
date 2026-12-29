@@ -2666,12 +2666,13 @@ mod tests {
         assert_eq!(actual.value, expected);
     }
 
-    /// Deserializes the Datadog source model from `sources` and drives the witness over it.
+    /// Applies local path defaults, deserializes the Datadog source, and drives the witness over it.
     fn translate_sources(sources: &SourceTree) -> (SalukiConfiguration, Option<TranslateErrors>) {
+        let sources = crate::source_defaults::path_defaults().overlay(sources);
         let datadog: DatadogConfiguration =
             serde_json::from_value(sources.to_value()).expect("datadog source deserializes");
 
-        DatadogTranslator::new(&datadog, sources).translate()
+        DatadogTranslator::new(&datadog, &sources).translate()
     }
 
     #[test]
@@ -3645,7 +3646,7 @@ mod tests {
 
             assert!(errors.is_none(), "{sources}: {errors:?}");
             let expected_path = (expected_warnings == 0)
-                .then(|| PathBuf::from(DatadogConfiguration::schema_defaults().run_path.clone()));
+                .then(|| datadog_agent_commons::platform::PlatformSettings::get_run_dir_path().to_path_buf());
             assert_eq!(config.shared.run_path, expected_path, "{sources}");
             let warnings = events
                 .iter()
