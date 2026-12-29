@@ -1,11 +1,11 @@
 //! Traces domain: APM trace processing, including environment, sampling, and obfuscation.
 
 use std::collections::HashMap;
-use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize, Serializer};
+use snafu::Snafu;
 
 use crate::defaults::{
     DEFAULT_ERROR_SAMPLING_ENABLED, DEFAULT_MAX_RESOURCE_LEN, DEFAULT_RARE_SAMPLER_CARDINALITY,
@@ -567,16 +567,11 @@ impl SqlObfuscationMode {
 }
 
 /// Error returned when parsing an unknown SQL obfuscator mode.
-#[derive(Debug)]
-pub struct UnknownSqlObfuscationMode(String);
-
-impl fmt::Display for UnknownSqlObfuscationMode {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "unknown SQL obfuscator mode `{}`", self.0)
-    }
+#[derive(Debug, Snafu)]
+#[snafu(display("unknown SQL obfuscator mode `{mode}`"))]
+pub struct UnknownSqlObfuscationMode {
+    mode: String,
 }
-
-impl std::error::Error for UnknownSqlObfuscationMode {}
 
 impl FromStr for SqlObfuscationMode {
     type Err = UnknownSqlObfuscationMode;
@@ -587,7 +582,7 @@ impl FromStr for SqlObfuscationMode {
             "obfuscate_only" => Ok(SqlObfuscationMode::ObfuscateOnly),
             "normalize_only" => Ok(SqlObfuscationMode::NormalizeOnly),
             "obfuscate_and_normalize" => Ok(SqlObfuscationMode::ObfuscateAndNormalize),
-            other => Err(UnknownSqlObfuscationMode(other.to_owned())),
+            other => Err(UnknownSqlObfuscationMode { mode: other.to_owned() }),
         }
     }
 }

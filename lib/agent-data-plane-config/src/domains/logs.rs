@@ -1,11 +1,11 @@
 //! Logs domain. Carries the configuration of the logs pipeline that check and OTLP logs share.
 
-use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
+use snafu::Snafu;
 
 use crate::agent_decode::{field, field_key, list, map, string, string_list, unexpected, DecodeError, Decoder};
 use crate::defaults::{
@@ -184,19 +184,20 @@ impl Domain {
             // Like the Agent, read an empty string as no rules.
             ProcessingRules::Json(json) if json.is_empty() => return Ok(Vec::new()),
             ProcessingRules::Json(json) => {
-                let invalid = |error: &dyn fmt::Display| InvalidProcessingRules(format!("invalid JSON: {error}"));
-                let rules = match serde_json::from_str::<Value>(json).map_err(|error| invalid(&error))? {
+                let invalid =
+                    |message: String| InvalidProcessingRules(InvalidProcessingRulesRepr::InvalidJson { message });
+                let rules = match serde_json::from_str::<Value>(json).map_err(|error| invalid(error.to_string()))? {
                     // Like `encoding/json`, read `null` as no rules.
                     Value::Null => Vec::new(),
                     Value::Array(rules) => rules,
-                    other => return Err(invalid(&unexpected("rules", "a list", &other))),
+                    other => return Err(invalid(unexpected("rules", "a list", &other).to_string())),
                 };
                 decoded = rules
                     .iter()
                     .enumerate()
                     .map(|(index, rule)| {
                         ProcessingRuleEntry::decode(rule, Decoder::Json)
-                            .map_err(|error| invalid(&format_args!("processing rule {index}: {error}")))
+                            .map_err(|error| invalid(format!("processing rule {index}: {error}")))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 &decoded
@@ -233,11 +234,13 @@ impl Domain {
                         Value::String(_) => "string",
                         _ => "array",
                     };
-                    return Err(InvalidTagFilters(format!(
-                        "json: cannot unmarshal {go_type} into Go value of type config.TagFilters"
-                    )));
+                    return Err(InvalidTagFilters(InvalidTagFiltersRepr::JsonType { go_type }));
                 }
-                Err(error) => return Err(InvalidTagFilters(format!("invalid JSON: {error}"))),
+                Err(error) => {
+                    return Err(InvalidTagFilters(InvalidTagFiltersRepr::InvalidJson {
+                        message: error.to_string(),
+                    }));
+                }
             },
             other => other,
         };
@@ -251,15 +254,12 @@ impl Domain {
         let used = [field_key(entry, "include"), field_key(entry, "exclude")];
         let mut unknown = entry
             .keys()
-            .map(String::as_str)
-            .filter(|key| !used.contains(&Some(*key)))
+            .filter(|key| !used.contains(&Some(key.as_str())))
+            .cloned()
             .collect::<Vec<_>>();
         if !unknown.is_empty() {
             unknown.sort_unstable();
-            return Err(InvalidTagFilters(format!(
-                "`tag_filters` has invalid keys: {}",
-                unknown.join(", ")
-            )));
+            return Err(InvalidTagFilters(InvalidTagFiltersRepr::InvalidKeys { keys: unknown }));
         }
         Ok(TagFilterPatterns {
             include: string_list("include", field(entry, "include"))?,
@@ -278,20 +278,28 @@ pub struct TagFilterPatterns {
 }
 
 /// Reports why the tag filters are invalid.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InvalidTagFilters(String);
+#[derive(Clone, Debug, PartialEq, Eq, Snafu)]
+pub struct InvalidTagFilters(InvalidTagFiltersRepr);
 
-impl fmt::Display for InvalidTagFilters {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
+#[derive(Clone, Debug, PartialEq, Eq, Snafu)]
+#[snafu(module)]
+enum InvalidTagFiltersRepr {
+    #[snafu(display("json: cannot unmarshal {go_type} into Go value of type config.TagFilters"))]
+    JsonType { go_type: &'static str },
+
+    #[snafu(display("invalid JSON: {message}"))]
+    InvalidJson { message: String },
+
+    #[snafu(display("`tag_filters` has invalid keys: {}", keys.join(", ")))]
+    InvalidKeys { keys: Vec<String> },
+
+    #[snafu(display("{source}"))]
+    Decode { source: DecodeError },
 }
 
-impl std::error::Error for InvalidTagFilters {}
-
 impl From<DecodeError> for InvalidTagFilters {
-    fn from(error: DecodeError) -> Self {
-        Self(error.to_string())
+    fn from(source: DecodeError) -> Self {
+        Self(InvalidTagFiltersRepr::Decode { source })
     }
 }
 
@@ -363,7 +371,6 @@ impl ProcessingRuleEntry {
     }
 
     fn validate(&self) -> Result<ProcessingRule, InvalidProcessingRules> {
-        let invalid = |message: String| Err(InvalidProcessingRules(message));
         let Self {
             rule_type,
             name,
@@ -373,14 +380,16 @@ impl ProcessingRuleEntry {
         } = self.clone();
 
         if name.is_empty() {
-            return invalid("all processing rules must have a name".to_string());
+            return Err(InvalidProcessingRules(InvalidProcessingRulesRepr::MissingName));
         }
         if matches!(
             rule_type.as_str(),
             "exclude_at_match" | "include_at_match" | "mask_sequences" | "multi_line"
         ) && pattern.is_empty()
         {
-            return invalid(format!("no pattern provided for processing rule: {name}"));
+            return Err(InvalidProcessingRules(InvalidProcessingRulesRepr::MissingPattern {
+                name,
+            }));
         }
         Ok(match rule_type.as_str() {
             "exclude_at_match" => ProcessingRule::ExcludeAtMatch { name, pattern },
@@ -394,7 +403,9 @@ impl ProcessingRuleEntry {
             "exclude_truncated" => ProcessingRule::ExcludeTruncated { name },
             "remap_source" => {
                 if matching.is_empty() {
-                    return invalid(format!("no matching entries provided for processing rule: {name}"));
+                    return Err(InvalidProcessingRules(
+                        InvalidProcessingRulesRepr::MissingMatchingEntries { name },
+                    ));
                 }
                 for (index, entry) in matching.iter().enumerate() {
                     for (field, value) in [
@@ -403,14 +414,23 @@ impl ProcessingRuleEntry {
                         ("new_source", &entry.new_source),
                     ] {
                         if value.is_empty() {
-                            return invalid(format!("match {index} has empty {field} in processing rule: {name}"));
+                            return Err(InvalidProcessingRules(InvalidProcessingRulesRepr::EmptyMatchField {
+                                index,
+                                field,
+                                name,
+                            }));
                         }
                     }
                 }
                 ProcessingRule::RemapSource { name, matching }
             }
-            "" => return invalid(format!("type must be set for processing rule `{name}`")),
-            other => return invalid(format!("type {other} is not supported for processing rule `{name}`")),
+            "" => return Err(InvalidProcessingRules(InvalidProcessingRulesRepr::MissingType { name })),
+            other => {
+                return Err(InvalidProcessingRules(InvalidProcessingRulesRepr::UnsupportedType {
+                    rule_type: other.to_string(),
+                    name,
+                }));
+            }
         })
     }
 }
@@ -490,20 +510,44 @@ impl SourceMatch {
 }
 
 /// Reports why the logs processing rules are invalid, with the Agent's message.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InvalidProcessingRules(String);
+#[derive(Clone, Debug, PartialEq, Eq, Snafu)]
+pub struct InvalidProcessingRules(InvalidProcessingRulesRepr);
 
-impl fmt::Display for InvalidProcessingRules {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
+#[derive(Clone, Debug, PartialEq, Eq, Snafu)]
+#[snafu(module)]
+enum InvalidProcessingRulesRepr {
+    #[snafu(display("invalid JSON: {message}"))]
+    InvalidJson { message: String },
+
+    #[snafu(display("all processing rules must have a name"))]
+    MissingName,
+
+    #[snafu(display("no pattern provided for processing rule: {name}"))]
+    MissingPattern { name: String },
+
+    #[snafu(display("no matching entries provided for processing rule: {name}"))]
+    MissingMatchingEntries { name: String },
+
+    #[snafu(display("match {index} has empty {field} in processing rule: {name}"))]
+    EmptyMatchField {
+        index: usize,
+        field: &'static str,
+        name: String,
+    },
+
+    #[snafu(display("type must be set for processing rule `{name}`"))]
+    MissingType { name: String },
+
+    #[snafu(display("type {rule_type} is not supported for processing rule `{name}`"))]
+    UnsupportedType { rule_type: String, name: String },
+
+    #[snafu(display("{source}"))]
+    Decode { source: DecodeError },
 }
 
-impl std::error::Error for InvalidProcessingRules {}
-
 impl From<DecodeError> for InvalidProcessingRules {
-    fn from(error: DecodeError) -> Self {
-        Self(error.to_string())
+    fn from(source: DecodeError) -> Self {
+        Self(InvalidProcessingRulesRepr::Decode { source })
     }
 }
 

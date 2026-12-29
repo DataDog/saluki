@@ -6,6 +6,7 @@ use std::time::Duration;
 use std::{num::NonZeroUsize, str::FromStr};
 
 use serde::{Deserialize, Serialize};
+use snafu::Snafu;
 
 use crate::defaults::DEFAULT_STRING_INTERNER_SIZE_BYTES;
 use crate::{domains::dogstatsd::OriginTagCardinality, Error};
@@ -354,16 +355,11 @@ pub struct LogsBatch {
 /// Why `otlp_config.logs.batch` is invalid.
 ///
 /// The Agent's OTLP pipeline then fails to start, so the Agent serves no OTLP signal while OTLP logs are enabled.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Snafu)]
+#[snafu(display("{}", reasons.join("; ")))]
 pub struct InvalidLogsBatch {
     /// The reasons, worded like the Agent's.
     pub reasons: Vec<String>,
-}
-
-impl std::fmt::Display for InvalidLogsBatch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.reasons.join("; "))
-    }
 }
 
 /// OTLP receiver transports and per-signal activation.

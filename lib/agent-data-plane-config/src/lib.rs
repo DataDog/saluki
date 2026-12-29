@@ -15,10 +15,10 @@
 //! A field whose meaning depends on whether its value was set explicitly, rather than on the value
 //! alone, is a [`ConfigValue<T>`] instead of a plain `T`.
 
-use std::fmt;
 use std::time::Duration;
 
 use serde::Serialize;
+use snafu::Snafu;
 
 pub mod agent_decode;
 pub mod control;
@@ -74,10 +74,16 @@ impl SalukiConfiguration {
 
 /// An error produced while translating a `DatadogConfiguration` or `SalukiOnly` value into a
 /// `SalukiConfiguration` value.
-#[derive(Debug)]
-pub struct Error {
-    context: String,
-    error: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
+#[derive(Debug, Snafu)]
+pub struct Error(ErrorRepr);
+
+#[derive(Debug, Snafu)]
+enum ErrorRepr {
+    #[snafu(display("{context}: {source}"))]
+    WithSource { context: String, source: BoxError },
+
+    #[snafu(display("{context}"))]
+    Message { context: String },
 }
 
 /// A boxed source error that can cross thread boundaries.
@@ -92,10 +98,10 @@ impl Error {
         S: Into<String>,
         E: Into<BoxError>,
     {
-        Self {
+        Self(ErrorRepr::WithSource {
             context: context.into(),
-            error: Some(error.into()),
-        }
+            source: error.into(),
+        })
     }
 
     /// Create an error without an underlying source error.
@@ -103,26 +109,9 @@ impl Error {
     where
         S: Into<String>,
     {
-        Self {
+        Self(ErrorRepr::Message {
             context: context.into(),
-            error: None,
-        }
-    }
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.context)?;
-        if let Some(error) = &self.error {
-            write!(f, ": {error}")?;
-        }
-        Ok(())
-    }
-}
-
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.error.as_deref().map(|s| s as &(dyn std::error::Error + 'static))
+        })
     }
 }
 
@@ -162,5 +151,22 @@ mod tests {
         config.shared.endpoints.forwarder.stop_timeout = Duration::from_secs(1);
 
         assert_eq!(config.stop_timeout(), Duration::MAX);
+    }
+
+    #[test]
+    fn error_display_and_source() {
+        use std::error::Error as _;
+
+        let without_source = Error::new_without_source("bad value");
+        assert_eq!(without_source.to_string(), "bad value");
+        assert!(without_source.source().is_none());
+
+        let inner = std::io::Error::other("root cause");
+        let with_source = Error::new("bad value", inner);
+        assert_eq!(with_source.to_string(), "bad value: root cause");
+        assert_eq!(
+            with_source.source().map(ToString::to_string).as_deref(),
+            Some("root cause")
+        );
     }
 }

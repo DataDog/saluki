@@ -7,9 +7,8 @@
 //! Both decoders match a key to a field name ignoring case, and ignore unknown keys. An absent or null field keeps its
 //! zero value.
 
-use std::fmt;
-
 use serde_json::{Map, Value};
+use snafu::Snafu;
 
 /// The Agent decoder to reproduce.
 #[derive(Clone, Copy, Debug)]
@@ -25,16 +24,13 @@ pub enum Decoder {
 }
 
 /// Reports a value that doesn't decode into its field.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DecodeError(String);
-
-impl fmt::Display for DecodeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
+#[derive(Clone, Debug, PartialEq, Eq, Snafu)]
+#[snafu(display("`{path}` expected {expected}, got {got}"))]
+pub struct DecodeError {
+    path: String,
+    expected: String,
+    got: &'static str,
 }
-
-impl std::error::Error for DecodeError {}
 
 /// Returns the value of the key that sets the field `name`: the key spelled exactly as `name`, or else a key equal to
 /// it ignoring case.
@@ -140,7 +136,11 @@ pub fn unexpected(path: &str, expected: &str, value: &Value) -> DecodeError {
         Value::Array(_) => "a list",
         Value::Object(_) => "a map",
     };
-    DecodeError(format!("`{path}` expected {expected}, got {got}"))
+    DecodeError {
+        path: path.to_string(),
+        expected: expected.to_string(),
+        got,
+    }
 }
 
 #[cfg(test)]

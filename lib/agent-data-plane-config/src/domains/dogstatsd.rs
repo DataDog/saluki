@@ -2,13 +2,13 @@
 //! (some dynamic-capable), and debug logging.
 
 use std::collections::HashMap;
-use std::fmt;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use snafu::Snafu;
 
 use crate::defaults::{
     DEFAULT_AGGREGATE_CONTEXT_LIMIT, DEFAULT_AGGREGATE_FLUSH_INTERVAL,
@@ -540,16 +540,36 @@ impl Default for MetricTagValueAllowlistEntry {
 }
 
 /// Reports why a metric tag value allow-list cannot be represented.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InvalidMetricTagValueAllowlist(String);
+#[derive(Clone, Debug, PartialEq, Eq, Snafu)]
+pub struct InvalidMetricTagValueAllowlist(InvalidMetricTagValueAllowlistRepr);
 
-impl fmt::Display for InvalidMetricTagValueAllowlist {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
+#[derive(Clone, Debug, PartialEq, Eq, Snafu)]
+enum InvalidMetricTagValueAllowlistRepr {
+    #[snafu(display(
+        "metric tag value allow-list rule {rule} has an empty `metric_prefix`; configure a non-empty metric-name prefix"
+    ))]
+    EmptyMetricPrefix { rule: usize },
+
+    #[snafu(display(
+        "metric tag value allow-list rule {rule} for prefix '{metric_prefix}' has an empty `tag_name`; configure a non-empty tag name"
+    ))]
+    EmptyTagName { rule: usize, metric_prefix: String },
+
+    #[snafu(display(
+        "metric tag value allow-list tag name '{tag_name}' contains ':'; configure only the tag key, without a colon or value"
+    ))]
+    TagNameContainsColon { tag_name: String },
+
+    #[snafu(display(
+        "metric prefix '{metric_prefix}' is configured more than once for tag '{tag_name}'; configure each prefix and tag pair only once"
+    ))]
+    DuplicatePrefixAndTag { metric_prefix: String, tag_name: String },
+
+    #[snafu(display(
+        "overlapping metric prefixes '{left}' and '{right}' are configured; configure distinct prefixes that do not overlap"
+    ))]
+    OverlappingPrefixes { left: String, right: String },
 }
-
-impl std::error::Error for InvalidMetricTagValueAllowlist {}
 
 /// Validates metric tag value allow-list entries.
 ///
@@ -563,21 +583,24 @@ pub fn validate_metric_tag_value_allowlists(
     for (index, entry) in entries.iter().enumerate() {
         let rule = index + 1;
         if entry.metric_prefix.is_empty() {
-            return Err(InvalidMetricTagValueAllowlist(format!(
-                "metric tag value allow-list rule {rule} has an empty `metric_prefix`; configure a non-empty metric-name prefix"
-            )));
+            return Err(InvalidMetricTagValueAllowlist(
+                InvalidMetricTagValueAllowlistRepr::EmptyMetricPrefix { rule },
+            ));
         }
         if entry.tag_name.is_empty() {
-            return Err(InvalidMetricTagValueAllowlist(format!(
-                "metric tag value allow-list rule {rule} for prefix '{}' has an empty `tag_name`; configure a non-empty tag name",
-                entry.metric_prefix
-            )));
+            return Err(InvalidMetricTagValueAllowlist(
+                InvalidMetricTagValueAllowlistRepr::EmptyTagName {
+                    rule,
+                    metric_prefix: entry.metric_prefix.clone(),
+                },
+            ));
         }
         if entry.tag_name.contains(':') {
-            return Err(InvalidMetricTagValueAllowlist(format!(
-                "metric tag value allow-list tag name '{}' contains ':'; configure only the tag key, without a colon or value",
-                entry.tag_name
-            )));
+            return Err(InvalidMetricTagValueAllowlist(
+                InvalidMetricTagValueAllowlistRepr::TagNameContainsColon {
+                    tag_name: entry.tag_name.clone(),
+                },
+            ));
         }
     }
 
@@ -596,16 +619,20 @@ pub fn validate_metric_tag_value_allowlists(
         };
         if left.metric_prefix == right.metric_prefix {
             if left.tag_name == right.tag_name {
-                return Err(InvalidMetricTagValueAllowlist(format!(
-                    "metric prefix '{}' is configured more than once for tag '{}'; configure each prefix and tag pair only once",
-                    left.metric_prefix, left.tag_name
-                )));
+                return Err(InvalidMetricTagValueAllowlist(
+                    InvalidMetricTagValueAllowlistRepr::DuplicatePrefixAndTag {
+                        metric_prefix: left.metric_prefix.clone(),
+                        tag_name: left.tag_name.clone(),
+                    },
+                ));
             }
         } else if right.metric_prefix.starts_with(&left.metric_prefix) {
-            return Err(InvalidMetricTagValueAllowlist(format!(
-                "overlapping metric prefixes '{}' and '{}' are configured; configure distinct prefixes that do not overlap",
-                left.metric_prefix, right.metric_prefix
-            )));
+            return Err(InvalidMetricTagValueAllowlist(
+                InvalidMetricTagValueAllowlistRepr::OverlappingPrefixes {
+                    left: left.metric_prefix.clone(),
+                    right: right.metric_prefix.clone(),
+                },
+            ));
         }
     }
 
