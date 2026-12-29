@@ -125,7 +125,7 @@ pub(crate) fn write_json_with_go_doubles<W: io::Write, T: ?Sized + Serialize>(
     value.serialize(&mut Serializer::with_formatter(writer, GoDoubleFormatter))
 }
 
-/// Renders an OTLP value as a string for trace metadata. Arrays and maps become JSON.
+/// Renders an OTLP value as a string for trace-level attributes and debug output. Arrays and maps become JSON.
 ///
 /// This isn't `pcommon.Value.AsString`: doubles use Rust's formatting and bytes become a `<N bytes>`
 /// placeholder. Use [`otlp_value_as_string`] to render a value the way the Agent does.

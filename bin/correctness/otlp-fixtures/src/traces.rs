@@ -312,13 +312,17 @@ impl ProbeResource {
         self
     }
 
+    /// Adds an attribute to the instrumentation scope, creating the scope if needed.
+    fn with_scope_attribute(mut self, key: &str, value: AnyValue) -> Self {
+        self.scope.get_or_insert_default().attributes.push(kv(key, value));
+        self
+    }
+
     /// Gives the spans of the resource the instrumentation scope with the name `name` and the version `version`.
     fn with_scope(mut self, name: &str, version: &str) -> Self {
-        self.scope = Some(InstrumentationScope {
-            name: name.to_string(),
-            version: version.to_string(),
-            ..Default::default()
-        });
+        let scope = self.scope.get_or_insert_default();
+        scope.name = name.to_string();
+        scope.version = version.to_string();
         self
     }
 }

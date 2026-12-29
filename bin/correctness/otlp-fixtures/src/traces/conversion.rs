@@ -60,6 +60,9 @@ const ZERO_SERVICE: &str = "probe-conv-zero";
 /// The service of the resource with repeated container attributes.
 const REPEATED_SERVICE: &str = "probe-conv-repeated";
 
+/// The service of the spans with typed attributes on their resource and scope.
+const TYPED_SERVICE: &str = "probe-conv-typed";
+
 /// The service that a `service.name` span attribute gives a span of `SERVICE`.
 const SPAN_ATTRIBUTE_SERVICE: &str = "probe-conv-span-service";
 
@@ -627,6 +630,49 @@ fn zero_traces() -> Vec<Vec<ProbeSpan>> {
     ]
 }
 
+/// The traces that check string rendering and precedence for resource and scope attributes.
+fn typed_resource_traces() -> Vec<Vec<ProbeSpan>> {
+    let span = |name| ProbeSpan::new(TYPED_SERVICE, name, SpanKind::Internal);
+    vec![
+        vec![span("otlpprobe.conv.resource.typed")],
+        vec![span("otlpprobe.conv.resource.typed_precedence")
+            .with_strings(&[
+                ("conv.res.bytes", ""),
+                ("conv.res.no_value", "span"),
+                ("conv.scope.bytes", "span"),
+                ("conv.scope.no_value", "span"),
+            ])
+            .with_attribute("conv.res.int", empty())],
+    ]
+}
+
+/// A resource and scope with matching typed attributes under different keys.
+fn typed_resource() -> ProbeResource {
+    let attributes = [
+        ("bytes", bytes(&[0, 1, 2, 255])),
+        ("empty_bytes", bytes(&[])),
+        ("no_value", empty()),
+        ("bool", boolean(true)),
+        ("int", int(5)),
+        ("double", double(1.0)),
+        ("large_double", double(1e21)),
+        ("small_double", double(1e-7)),
+        ("infinity", double(f64::INFINITY)),
+        ("negative_infinity", double(f64::NEG_INFINITY)),
+        ("array", array(vec![empty(), double(1.0), bytes(&[])])),
+        ("map", map(vec![kv("e", empty()), kv("b", bytes(b"hi"))])),
+        ("nan_array", array(vec![double(f64::NAN)])),
+        ("infinite_map", map(vec![kv("x", double(f64::INFINITY))])),
+    ];
+    attributes
+        .into_iter()
+        .fold(ProbeResource::new(TYPED_SERVICE), |resource, (key, value)| {
+            resource
+                .with_attribute(&format!("conv.res.{key}"), value.clone())
+                .with_scope_attribute(&format!("conv.scope.{key}"), value)
+        })
+}
+
 /// A resource with an environment, a version, a container and an SDK that has an upper-case language and a `+` in its
 /// version.
 fn meta_resource(service: &'static str) -> ProbeResource {
@@ -681,6 +727,7 @@ fn resources() -> Vec<ProbeResource> {
             .with_attribute("datadog.container.tag.team", string("conv-team-second"))
             .with_attribute("kube_namespace", string("conv-ns-first"))
             .with_attribute("kube_namespace", string("conv-ns-second")),
+        typed_resource(),
     ]
 }
 
@@ -707,6 +754,7 @@ pub fn conversion_fixture() -> Vec<u8> {
             "otlpprobe.conv.resource.repeated_container_attributes",
             SpanKind::Internal,
         )]],
+        typed_resource_traces(),
     ]
     .into_iter()
     .flatten()
@@ -774,7 +822,7 @@ mod tests {
     #[test]
     fn every_span_has_a_distinct_name_of_the_conversion_family() {
         let spans = spans();
-        assert_eq!(spans.len(), 95);
+        assert_eq!(spans.len(), 97);
 
         let names: HashSet<&str> = spans.iter().map(|(_, span)| span.name.as_str()).collect();
         assert_eq!(names.len(), spans.len(), "a span name is not unique");
