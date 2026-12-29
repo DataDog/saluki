@@ -5,12 +5,11 @@
 
 use proptest::prelude::*;
 use rmp::encode;
-use saluki_core::data_model::event::trace::{AttributeValue, Span, Trace};
+use saluki_core::data_model::event::trace::{AttributeValue, SamplingPriority, Span, Trace};
 use stringtheory::MetaString;
 
 use super::{
     decode_span_events, decode_span_links, decode_span_list, decode_v04_payload, ChunkPromoted, DecodeError, Strings,
-    PRIORITY_NONE,
 };
 use crate::decoders::datadog::{read, DecodedV1};
 
@@ -183,7 +182,7 @@ fn converted_span_matches_reference() {
     assert_eq!(trace.trace_id_low, 556677);
     assert_eq!(trace.trace_id_high, 0xBABA);
     assert_eq!(trace.sampling_mechanism, 1);
-    assert_eq!(trace.priority, Some(2));
+    assert_eq!(trace.priority, Some(SamplingPriority::UserKeep));
     assert_eq!(trace.payload.hostname, "my-hostname");
     assert_eq!(trace.payload.env, "production");
     assert_eq!(trace.payload.app_version, "1.2.3");
@@ -207,7 +206,7 @@ fn converted_trace_chunk_matches_reference() {
     assert_eq!(trace.spans().len(), 2);
     assert_eq!((trace.trace_id_high, trace.trace_id_low), (0xBABA, 0xAA));
     assert_eq!(trace.sampling_mechanism, 1);
-    assert_eq!(trace.priority, Some(2));
+    assert_eq!(trace.priority, Some(SamplingPriority::UserKeep));
     assert_eq!(trace.origin, "lambda");
 }
 
@@ -262,16 +261,16 @@ fn priority_span(parent_id: u64, priority: Option<f64>) -> V {
 fn root_span_priority_wins_over_later_spans() {
     // TestUnmarshalMsgConvertedRootSpanPriorityNotOverwritten, and
     // TestReconcileSamplingPriorityAfterChunkSpan_preservesChildWhenRootHasNoSamplingMetric.
-    let cases: &[(&str, Vec<V>, Option<i32>)] = &[
+    let cases: &[(&str, Vec<V>, Option<SamplingPriority>)] = &[
         (
             "root then child",
             vec![priority_span(0, Some(2.0)), priority_span(1, Some(-1.0))],
-            Some(2),
+            Some(SamplingPriority::UserKeep),
         ),
         (
             "root without a priority then child",
             vec![priority_span(0, None), priority_span(1, Some(1.0))],
-            Some(1),
+            Some(SamplingPriority::AutoKeep),
         ),
         (
             "child before root, which carries the child's value forward",
@@ -280,7 +279,7 @@ fn root_span_priority_wins_over_later_spans() {
                 priority_span(0, None),
                 priority_span(1, Some(0.0)),
             ],
-            Some(1),
+            Some(SamplingPriority::AutoKeep),
         ),
         (
             "child, root, child",
@@ -289,18 +288,36 @@ fn root_span_priority_wins_over_later_spans() {
                 priority_span(0, Some(2.0)),
                 priority_span(1, Some(0.0)),
             ],
-            Some(2),
+            Some(SamplingPriority::UserKeep),
         ),
         (
             "only children: the last wins",
             vec![priority_span(1, Some(1.0)), priority_span(2, Some(-1.0))],
-            Some(-1),
+            Some(SamplingPriority::UserDrop),
         ),
-        ("no priority", vec![priority_span(0, None)], Some(PRIORITY_NONE)),
+        (
+            "no priority",
+            vec![priority_span(0, None)],
+            Some(SamplingPriority::NoPriority),
+        ),
     ];
     for (name, spans, expected) in cases {
         let trace = &decode(vec![spans.clone()]).traces[0];
         assert_eq!(trace.priority, *expected, "{name}");
+    }
+}
+
+#[test]
+fn sampling_priority_metrics_use_saturating_i32_conversion() {
+    for (value, expected) in [
+        (1.9, SamplingPriority::AutoKeep),
+        (-1.9, SamplingPriority::UserDrop),
+        (f64::NAN, SamplingPriority::AutoDrop),
+        (f64::INFINITY, SamplingPriority::from(i32::MAX)),
+        (f64::NEG_INFINITY, SamplingPriority::from(i32::MIN)),
+    ] {
+        let trace = decode_one(priority_span(0, Some(value)));
+        assert_eq!(trace.priority, Some(expected), "metric {value}");
     }
 }
 
@@ -403,7 +420,7 @@ fn difference_3_empty_chunks_are_kept_and_nil_spans_dropped() {
     let decoded = decode(vec![vec![], vec![V::Nil, obj(vec![]), V::Nil], vec![V::Nil]]);
     let span_counts: Vec<_> = decoded.traces.iter().map(|trace| trace.spans().len()).collect();
     assert_eq!(span_counts, [0, 1, 0]);
-    assert_eq!(decoded.traces[0].priority, Some(PRIORITY_NONE));
+    assert_eq!(decoded.traces[0].priority, Some(SamplingPriority::NoPriority));
 
     // A `nil` chunk is not a list of spans.
     let error = decode_v04_payload(&encode_value(&V::Arr(vec![V::Nil]))).unwrap_err();

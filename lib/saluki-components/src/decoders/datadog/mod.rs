@@ -35,7 +35,7 @@ use std::sync::Arc;
 
 use saluki_common::collections::FastHashMap;
 use saluki_core::data_model::event::trace::{
-    AttributeValue, PayloadFields, Span, SpanEvent, SpanLink, Trace, TraceIngestInfo,
+    AttributeValue, PayloadFields, SamplingPriority, Span, SpanEvent, SpanLink, Trace, TraceIngestInfo,
 };
 use stringtheory::MetaString;
 
@@ -51,13 +51,14 @@ mod value;
 
 #[cfg(test)]
 mod tests;
-
 pub use self::error::DecodeError;
 pub(crate) use self::json::decode_v04_any;
 pub use self::json::{decode_v01_json, decode_v04_json};
 use self::read::ResolvedBytes;
 pub(crate) use self::read::{resolved_limit, shared};
 use self::string_table::StringTable;
+#[cfg(test)]
+pub(crate) use self::tests::traces_from_priority_payloads;
 pub use self::v04::decode_v04_payload;
 pub use self::v05::decode_v05_payload;
 pub use self::v07::decode_v07_payload;
@@ -191,7 +192,7 @@ struct DecodedPayload {
 /// Intermediate representation of a decoded trace chunk.
 struct DecodedChunk {
     /// Zero when the payload omits it, as the trace-agent's chunk keeps its zero value.
-    priority: i32,
+    priority: SamplingPriority,
     origin: MetaString,
     attributes: FastHashMap<MetaString, AttributeValue>,
     spans: Vec<Span>,
@@ -333,7 +334,7 @@ fn decode_chunk_list(r: &mut &[u8], strings: &mut StringTable) -> Result<Vec<Dec
 
 /// Decodes a single `TraceChunk` map.
 fn decode_chunk(r: &mut &[u8], strings: &mut StringTable) -> Result<DecodedChunk, DecodeError> {
-    let mut priority = 0;
+    let mut priority = SamplingPriority::AutoDrop;
     let mut origin = MetaString::empty();
     let mut attributes = FastHashMap::default();
     let mut spans = Vec::new();
@@ -346,7 +347,7 @@ fn decode_chunk(r: &mut &[u8], strings: &mut StringTable) -> Result<DecodedChunk
     for _ in 0..num_fields {
         let field = read::read_u32(r, "trace chunk field")?;
         match field {
-            1 => priority = read::read_i32(r, "trace chunk priority")?,
+            1 => priority = read::read_i32(r, "trace chunk priority")?.into(),
             2 => origin = value::read_streaming_string(r, strings, "trace chunk origin")?,
             3 => attributes = value::read_attributes_map(r, strings, "trace chunk attributes")?,
             4 => spans = decode_span_list(r, strings)?,
