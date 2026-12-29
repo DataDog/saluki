@@ -2095,17 +2095,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             adp: Adp::value("2000"),
             cause: SCHEMA_ENFORCE_UNSUPPORTED,
         }),
-        known_bug(Entry {
-            origin: "yaml-duplicate-key",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "-",
-            key: "<boot>",
-            adp: Adp::error(
-                "failed to build the configuration base: parse `datadog.yaml`: duplicate mapping key: log_level, set DuplicateKeyPolicy in Options if acceptable at line 2, column 1",
-            ),
-            cause: BOOTSTRAP_YAML_LOADING,
-        }),
         intentional(Entry {
             origin: "yaml-float-nan",
             tier: Leaf,

@@ -309,7 +309,7 @@ fn build_base_from(
 ) -> Result<(Value, Vec<DeprecatedName>), Error> {
     let parsed = match reading {
         KeyReading::Datadog => datadog_yaml::from_str(text),
-        KeyReading::AsWritten => saluki_config::yaml::from_str(text).map_err(|e| e.to_string()),
+        KeyReading::AsWritten => datadog_yaml::from_str_as_written(text),
     };
     let mut base = parsed.map_err(|e| Error::Base {
         message: format!("parse `{}`: {e}", origin.display()),
@@ -1934,16 +1934,38 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn repeated_yaml_keys_reach_the_model_with_the_last_value() {
+        let yaml = concat!(
+            "log_level: info\nlog_level: debug\n",
+            "data_plane: {standalone_mode: true}\n",
+            "data_plane:\n  api_listen_address: 127.0.0.1:1111\n  api_listen_address: 127.0.0.1:2222\n",
+            "additional_endpoints: {010: [a], 8: [b]}\n",
+        );
+        assert!(saluki_config::yaml::from_str::<Value>(yaml).is_err());
+        let loaded = load_from_file("repeated_yaml_keys", yaml).await;
+        let config = loaded.local();
+        assert_eq!(config.control.logging.level, "debug");
+        assert_eq!(config.control.api_listen_address, "127.0.0.1:2222");
+        assert!(!config.control.standalone_mode);
+        assert_eq!(config.shared.endpoints.additional_endpoints["8"], ["b"]);
+    }
+
+    #[tokio::test]
+    async fn repeated_yaml_keys_keep_the_last_value_in_the_fallback_reading() {
+        let yaml = "DogStatsD_Port: abc\nLog_Level: info\nLog_Level: debug\nlog_level: warn\n";
+        let base = datadog_yaml::from_str_as_written(yaml).expect("fallback builds");
+        assert_eq!(base["Log_Level"], "debug");
+        let loaded = load_from_file("repeated_fallback_model", yaml).await;
+        assert!(loaded.yaml_fallback_error.is_some());
+        assert_eq!(loaded.local().control.logging.level, "warn");
+        assert_eq!(loaded.local().domains.dogstatsd.listeners.port, 8125);
+    }
+
     #[test]
     fn errors_the_plain_yaml_reading_raised_are_still_raised() {
-        // Duplicate keys, including ones the parser compares by value, and null keys inside a
-        // Datadog setting's map failed before this module resolved spellings, and still fail.
-        let cases = [
-            "log_level: info\nlog_level: debug\n",
-            "data_plane:\n  api_listen_address: a\n  api_listen_address: b\n",
-            "additional_endpoints: {010: [a], 8: [b]}\n",
-            "additional_endpoints: {~: [a]}\n",
-        ];
+        // Malformed YAML and null keys inside a Datadog setting's map still fail parsing.
+        let cases = ["log_level: [unclosed\n", "additional_endpoints: {~: [a]}\n"];
         for (index, yaml) in cases.into_iter().enumerate() {
             assert!(
                 saluki_config::yaml::from_str::<Value>(yaml).is_err(),

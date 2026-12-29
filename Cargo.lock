@@ -104,6 +104,7 @@ dependencies = [
  "saluki-config",
  "saluki-error",
  "serde",
+ "serde-saphyr",
  "serde_json",
  "snafu",
  "tokio",

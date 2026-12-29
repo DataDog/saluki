@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    Agent Data Plane now accepts repeated keys in ``datadog.yaml`` and keeps the last value, like the
+    Datadog Agent. A repeated section replaces the whole earlier section instead of combining their keys.
