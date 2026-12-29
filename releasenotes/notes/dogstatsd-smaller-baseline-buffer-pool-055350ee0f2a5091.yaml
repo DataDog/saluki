@@ -1,0 +1,7 @@
+---
+enhancements:
+  - |
+    Lower the default ``dogstatsd_buffer_count`` from 128 to 16. Agent Data
+    Plane now keeps fewer DogStatsD receive buffers allocated when idle, which
+    reduces its baseline memory usage. The pool still grows on demand up to
+    ``dogstatsd_buffer_count_max`` during bursts.

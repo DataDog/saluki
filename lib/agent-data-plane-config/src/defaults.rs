@@ -52,7 +52,7 @@ pub const DEFAULT_DOGSTATSD_TCP_PORT: u16 = 0;
 pub const DEFAULT_DOGSTATSD_AUTOSCALE_UDP_LISTENERS: bool = false;
 
 /// Default number of DogStatsD packet receive buffers allocated at startup.
-pub const DEFAULT_DOGSTATSD_BUFFER_COUNT: usize = 128;
+pub const DEFAULT_DOGSTATSD_BUFFER_COUNT: usize = 16;
 
 /// Default ceiling on DogStatsD packet receive buffers.
 ///
