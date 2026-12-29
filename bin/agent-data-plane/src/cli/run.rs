@@ -26,6 +26,7 @@ use datadog_agent_runtime::{
     facade::{Initialized, RemoteAgent},
 };
 use futures::StreamExt as _;
+use http::HeaderValue;
 use saluki_app::bootstrap::BootstrapGuard;
 use saluki_common::sync::live::Live;
 use saluki_components::{
@@ -779,7 +780,7 @@ fn resolve_logs_failover(
             return None;
         }
     };
-    let (Some(endpoint), Some(_)) = (endpoint, &failover.api_key) else {
+    let (Some(endpoint), Some(api_key)) = (endpoint, &failover.api_key) else {
         warn!(
             "Multi-Region Failover is enabled, but multi_region_failover.api_key and one of \
              multi_region_failover.dd_url or multi_region_failover.site are required for logs forwarding. Logs can't \
@@ -788,6 +789,11 @@ fn resolve_logs_failover(
         );
         return None;
     };
+    // The forwarder doesn't build with such a key. The error doesn't show the key.
+    if let Err(error) = HeaderValue::from_str(api_key.trim()) {
+        warn!(%error, "multi_region_failover.api_key can't go in an HTTP header. Logs can't fail over.");
+        return None;
+    }
 
     let live_failover = || config_system.live(|config| &config.domains.multi_region_failover);
     let state = live_failover().map(logs_failover_state);
