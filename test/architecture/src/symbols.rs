@@ -339,7 +339,7 @@ fn collect_rust_files(dir: &Path, include_tests: bool, out: &mut Vec<PathBuf>) -
     Ok(())
 }
 
-fn is_test_only(attrs: &[Attribute]) -> bool {
+pub(crate) fn is_test_only(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
         attr.path().is_ident("test")
             || (attr.path().is_ident("cfg") && attr.parse_args::<syn::Path>().is_ok_and(|path| path.is_ident("test")))
