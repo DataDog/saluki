@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -155,7 +155,7 @@ fn extract_resource_meta(
     // language_version is intentionally not populated for OTLP traces: OTLP has no standardised
     // attribute for the language runtime version, so we leave it empty rather than guess.
 
-    // Build the typed attributes map from all resource attributes.
+    // Keep the first value of each key in the trace attributes, even when it is empty.
     let mut attr_map: FastHashMap<MetaString, AttributeValue> = FastHashMap::default();
     attr_map.reserve(attributes.len());
     for kv in attributes {
@@ -164,6 +164,10 @@ fn extract_resource_meta(
         }
         let Some(wrapper) = &kv.value else { continue };
         let Some(value) = &wrapper.value else { continue };
+        let key = MetaString::from_interner(kv.key.as_str(), interner);
+        let Entry::Vacant(entry) = attr_map.entry(key) else {
+            continue;
+        };
 
         // Scalar types are stored in their native AttributeValue variant so downstream
         // code (e.g. the encoder) can coerce at the output boundary. Arrays and KVLists
@@ -185,22 +189,20 @@ fn extract_resource_meta(
             }
         };
 
-        let key = MetaString::from_interner(kv.key.as_str(), interner);
-        attr_map.insert(key, attr_value);
+        entry.insert(attr_value);
     }
 
-    // Entity and global tags resolve at low cardinality: higher tiers multiply the tags on every
-    // span's stats buckets, and no setting raises the tier yet.
-    let mut span_attributes = Vec::new();
-    if let Some((resolver, promotion)) = infra_attributes {
-        let infra_tags = resolver.resolve_trace_resource_tags(attributes, OriginTagCardinality::Low);
-        span_attributes =
-            write_infra_tag_attributes(infra_tags, promotion, interner, &mut attr_map, legacy_container_tags);
-    }
+    // Use low cardinality because the tags also go on the stats buckets of every span.
+    let writes = infra_attributes
+        .map(|(resolver, promotion)| {
+            let infra_tags = resolver.resolve_trace_resource_tags(attributes, OriginTagCardinality::Low);
+            write_infra_tag_attributes(infra_tags, promotion, interner, &mut attr_map, legacy_container_tags)
+        })
+        .unwrap_or_default();
 
-    // Container tags need the order and the arrays of the sender's attributes, which `attr_map` has lost.
+    // The trace attribute map does not preserve the sender's order or value types.
     let container_tags = (!legacy_container_tags)
-        .then(|| resolve_otlp_trace_container_tags(attributes, &attr_map))
+        .then(|| resolve_otlp_trace_container_tags(attributes, &writes.written, receive_v1))
         .filter(|tags| !tags.is_empty())
         .map(Arc::new);
 
@@ -213,7 +215,7 @@ fn extract_resource_meta(
         tracer_version,
         attributes: Arc::new(attr_map),
         container_tags,
-        span_attributes,
+        span_attributes: writes.span_attributes,
     }
 }
 
@@ -1036,8 +1038,14 @@ mod tests {
             container_tag_promotion: promotion,
             ..translator_config()
         };
+        translate_with_provider(config, provider, resource_spans)
+    }
+
+    fn translate_with_provider(
+        settings: OtlpTracesSettings, provider: TestWorkloadProvider, resource_spans: ResourceSpans,
+    ) -> Vec<Trace> {
         let mut translator = OtlpTracesTranslator::new(
-            config,
+            settings,
             MAX_RESOURCE_LEN,
             SemanticRegistryProvider::default(),
             OtlpOriginTagResolver::new(Arc::new(provider)),
@@ -2088,7 +2096,11 @@ mod tests {
         let rs = build_resource_spans(attributes, vec![span([1u8; 16], [1u8; 8], vec![])]);
         let traces = translate_with_settings(settings, rs);
         assert_eq!(traces.len(), 1);
-        let mut tags: Vec<String> = traces[0]
+        resolved_container_tags(&traces[0])
+    }
+
+    fn resolved_container_tags(trace: &Trace) -> Vec<String> {
+        let mut tags: Vec<String> = trace
             .payload
             .resolved_container_tags()
             .iter()
@@ -2096,6 +2108,215 @@ mod tests {
             .collect();
         tags.sort();
         tags
+    }
+
+    // A later duplicate in the trace attribute map is not a workload tag that replaces the first value (#3893).
+    #[test]
+    fn translate_spans_resolves_repeated_container_attributes() {
+        const POD: &str = "k8s.pod.name";
+        const TEAM: &str = "datadog.container.tag.team";
+        const CLUSTER: &str = "aws.ecs.cluster.arn";
+        const ARN: &str = "arn:aws:ecs:us-east-1:123456789012:cluster/prod";
+        const IMAGES: &str = "container.image.tags";
+        let cluster_arn = format!("cluster_arn:{ARN}");
+        let cases = [
+            (
+                "semantic key",
+                vec![string_kv(POD, "first"), string_kv(POD, "second")],
+                [vec!["pod_name:first"], vec!["pod_name:second"]],
+            ),
+            (
+                "invalid semantic values",
+                vec![
+                    string_kv(POD, ""),
+                    int_kv(POD, 7),
+                    string_array_kv(POD, &["arr"]),
+                    string_kv(POD, "valid"),
+                    string_kv(POD, ""),
+                ],
+                [vec!["pod_name:valid"], vec!["pod_name:valid"]],
+            ),
+            (
+                "custom key",
+                vec![string_kv(TEAM, "a"), string_kv(TEAM, "b")],
+                [vec!["team:a"], vec!["team:a"]],
+            ),
+            (
+                "empty custom value",
+                vec![string_kv(TEAM, ""), string_kv(TEAM, "b")],
+                [vec!["team:b"], vec!["team:b"]],
+            ),
+            (
+                "pre-mapped key",
+                vec![string_kv("pod_name", "a"), string_kv("pod_name", "b")],
+                [vec!["pod_name:a"], vec!["pod_name:a"]],
+            ),
+            (
+                "bare cluster name first",
+                vec![string_kv(CLUSTER, "bare"), string_kv(CLUSTER, ARN)],
+                [
+                    vec!["ecs_cluster_name:bare"],
+                    vec![&cluster_arn, "ecs_cluster_name:prod"],
+                ],
+            ),
+            (
+                "cluster ARN first",
+                vec![string_kv(CLUSTER, ARN), string_kv(CLUSTER, "bare")],
+                [
+                    vec![&cluster_arn, "ecs_cluster_name:prod"],
+                    vec![&cluster_arn, "ecs_cluster_name:bare"],
+                ],
+            ),
+            (
+                "image tag arrays",
+                vec![
+                    string_array_kv(IMAGES, &["", "not-used"]),
+                    string_array_kv(IMAGES, &["v1", "x"]),
+                    string_array_kv(IMAGES, &["v2"]),
+                ],
+                [vec!["image_tag:v1"], vec!["image_tag:v2"]],
+            ),
+            (
+                "array at a key that needs a string",
+                vec![string_array_kv(POD, &["a"]), string_kv("container.name", "web")],
+                [vec!["container_name:web"], vec!["container_name:web"]],
+            ),
+        ];
+
+        for (case, attributes, [v2, v1]) in cases {
+            assert_eq!(container_tags(attributes.clone()), v2, "V2: {case}");
+            assert_eq!(
+                container_tags_with_settings(v1_settings(), attributes),
+                v1,
+                "V1: {case}"
+            );
+        }
+    }
+
+    fn translate_enriched_trace(
+        settings: OtlpTracesSettings, provider: TestWorkloadProvider, attributes: Vec<KeyValue>,
+    ) -> Trace {
+        let resource_spans = build_resource_spans(attributes, vec![span([1u8; 16], [1u8; 8], vec![])]);
+        let mut traces = translate_with_provider(
+            OtlpTracesSettings {
+                infra_attributes_enabled: true,
+                container_tag_promotion: ContainerTagPromotion::Off,
+                ..settings
+            },
+            provider,
+            resource_spans,
+        );
+        assert_eq!(traces.len(), 1);
+        traces.remove(0)
+    }
+
+    #[test]
+    fn translate_spans_puts_an_enriched_value_in_the_place_of_the_first_repeated_attribute() {
+        const POD: &str = "k8s.pod.name";
+        const TEAM: &str = "datadog.container.tag.team";
+        const IMAGE: &str = "container.image.tag";
+        const IMAGES: &str = "container.image.tags";
+        let cases = [
+            (
+                "k8s.pod.name:E",
+                vec![string_kv(POD, "first"), string_kv(POD, "second")],
+                ["pod_name:E", "pod_name:second"],
+            ),
+            (
+                "k8s.pod.name:E",
+                vec![string_kv(POD, ""), string_kv(POD, "second")],
+                ["pod_name:E", "pod_name:second"],
+            ),
+            (
+                "k8s.pod.name:second",
+                vec![string_kv(POD, "first"), string_kv(POD, "second")],
+                ["pod_name:second", "pod_name:second"],
+            ),
+            (
+                "pod_name:E",
+                vec![string_kv("pod_name", "a"), string_kv("pod_name", "b")],
+                ["pod_name:E", "pod_name:E"],
+            ),
+            (
+                "datadog.container.tag.team:E",
+                vec![string_kv(TEAM, "a"), string_kv(TEAM, "b")],
+                ["team:E", "team:E"],
+            ),
+            (
+                "container.image.tag:E",
+                vec![
+                    string_kv(IMAGE, ""),
+                    string_array_kv(IMAGES, &["v1"]),
+                    string_kv(IMAGE, "s"),
+                ],
+                ["image_tag:E", "image_tag:s"],
+            ),
+            (
+                "container.image.tag:E",
+                vec![string_array_kv(IMAGES, &["v1"])],
+                ["image_tag:v1", "image_tag:E"],
+            ),
+            ("cloud.region:E", vec![], ["region:E", "region:E"]),
+        ];
+
+        for (tag, mut attributes, [v2, v1]) in cases {
+            attributes.push(string_kv("container.id", "abc123"));
+            for (settings, expected) in [(translator_config(), v2), (v1_settings(), v1)] {
+                let receive_v1 = settings.disable_receive_resource_spans_v2;
+                let provider = TestWorkloadProvider::with_entity(EntityId::Container("abc123".into()), &[tag]);
+                let trace = translate_enriched_trace(settings, provider, attributes.clone());
+                assert_eq!(
+                    resolved_container_tags(&trace),
+                    ["container_id:abc123", expected],
+                    "tag={tag}, receive_v1={receive_v1}, attributes={attributes:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn translate_spans_keeps_the_first_of_a_repeated_attribute_in_trace_attributes() {
+        let resource = build_resource_spans(
+            vec![string_kv("x", ""), string_kv("x", "y")],
+            vec![span([1u8; 16], [1u8; 8], vec![])],
+        );
+        let traces = translate(resource);
+        assert_eq!(traces.len(), 1);
+        assert_eq!(attr(&traces[0], "x").as_deref(), Some(""));
+
+        let provider = TestWorkloadProvider::with_entity(EntityId::Container("abc123".into()), &["k8s.pod.name:E"]);
+        let trace = translate_enriched_trace(
+            translator_config(),
+            provider,
+            vec![
+                string_kv("container.id", "abc123"),
+                string_kv("k8s.pod.name", "first"),
+                string_kv("k8s.pod.name", "second"),
+            ],
+        );
+        assert_eq!(attr(&trace, "k8s.pod.name").as_deref(), Some("E"));
+    }
+
+    #[test]
+    fn translate_spans_enriches_from_the_first_of_two_container_ids() {
+        let mut provider = TestWorkloadProvider::new();
+        provider
+            .add_entity(EntityId::Container("container-a".into()), &["cloud.region:region-a"])
+            .add_entity(EntityId::Container("container-b".into()), &["cloud.region:region-b"]);
+        let trace = translate_enriched_trace(
+            translator_config(),
+            provider,
+            vec![
+                string_kv("container.id", "container-a"),
+                string_kv("container.id", "container-b"),
+            ],
+        );
+
+        assert_eq!(trace.payload.container_id.as_ref(), "container-a");
+        assert_eq!(
+            resolved_container_tags(&trace),
+            ["container_id:container-a", "region:region-a"]
+        );
     }
 
     #[test]
@@ -2494,16 +2715,7 @@ mod tests {
     }
 
     fn translate_with_settings(settings: OtlpTracesSettings, resource_spans: ResourceSpans) -> Vec<Trace> {
-        let mut translator = OtlpTracesTranslator::new(
-            settings,
-            MAX_RESOURCE_LEN,
-            SemanticRegistryProvider::default(),
-            OtlpOriginTagResolver::new(Arc::new(TestWorkloadProvider::new())),
-        );
-        translator
-            .translate_spans(resource_spans, &Metrics::for_tests(), false)
-            .filter_map(Event::try_into_trace)
-            .collect()
+        translate_with_provider(settings, TestWorkloadProvider::new(), resource_spans)
     }
 
     #[test]

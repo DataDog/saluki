@@ -2,7 +2,7 @@
 //!
 //! This module contains helpers used by both the OTLP source (translator) and the Datadog trace encoder.
 
-use std::{borrow::Cow, sync::LazyLock};
+use std::{borrow::Cow, collections::hash_map::Entry, sync::LazyLock};
 
 use opentelemetry_semantic_conventions::resource::*;
 use otlp_protos::opentelemetry::proto::common::v1::{self as otlp_common, any_value::Value};
@@ -13,7 +13,7 @@ use stringtheory::interning::Interner;
 use stringtheory::MetaString;
 
 use crate::common::otlp::infra_attributes::ContainerTagPromotion;
-use crate::common::otlp::value::{otlp_value_as_string, otlp_value_to_string};
+use crate::common::otlp::value::otlp_value_as_string;
 
 // ============================================================================
 // Datadog attribute key constants shared across the encoder and translator
@@ -239,61 +239,47 @@ pub fn extract_trace_container_tags(
     }
 }
 
-/// Resolves the container tags of an OTLP trace resource, as `key:value` tags in a stable order.
+/// Resolves the container tags of an OTLP trace resource in sorted `key:value` order.
 ///
-/// `attributes` is the resource as the sender ordered it, and `typed_attributes` is the same resource after
-/// converting arrays to string representations and adding workload tags.
+/// A semantic convention outranks a custom `datadog.container.tag.` attribute, which outranks a pre-mapped Datadog
+/// tag. Within each rank, the first valid value wins. A valid value is a non-empty string. For a
+/// `container.image.tags` array, only its first element can supply that string.
 ///
-/// A tag's source and the order of the attributes decide its value: a semantic convention wins over a
-/// `datadog.container.tag.` attribute, which wins over a pre-mapped Datadog tag, and the first valid value wins among
-/// attributes of the same source, as the reference's consuming trace path does. The metrics and logs extractor,
-/// [`extract_container_tags_from_resource_attributes`], keeps the last semantic-convention value instead: the
-/// reference's non-consuming variant reads its attributes from an unordered map, so it defines no order for ties.
-/// The two rules are meant to differ, so don't align them. The typed map has lost the order and the arrays, so
-/// semantic conventions are resolved from `attributes`. Custom and pre-mapped tags can't tie across keys, because
-/// their key names the tag, so the typed map resolves them. A winning semantic-convention ECS cluster ARN gives the
-/// cluster name on `ecs_cluster_name` and the ARN on `cluster_arn`.
-pub fn resolve_otlp_trace_container_tags(
-    attributes: &[otlp_common::KeyValue], typed_attributes: &FastHashMap<MetaString, AttributeValue>,
+/// `last_semantic_wins` selects the Agent's V1 rule for semantic conventions: the last valid value wins at that rank.
+/// Do not align the default rule with [`extract_container_tags_from_resource_attributes`], which serves metrics and logs.
+///
+/// `enriched` lists the enrichment writes in order. Each write replaces the first occurrence of its key or appends
+/// a new attribute.
+pub(crate) fn resolve_otlp_trace_container_tags(
+    attributes: &[otlp_common::KeyValue], enriched: &[(MetaString, MetaString)], last_semantic_wins: bool,
 ) -> Vec<MetaString> {
-    let mut resolved = resolve_container_tags_from_attributes_map(typed_attributes);
+    let mut pending: FastHashMap<&str, &str> = enriched
+        .iter()
+        .map(|(key, value)| (key.as_ref(), value.as_ref()))
+        .collect();
+    let mut resolved = FastHashMap::default();
 
-    // The first valid semantic-convention value of each tag, in attribute order.
-    let mut semantic: FastHashMap<&str, &str> = FastHashMap::default();
     for kv in attributes {
-        let value = kv.value.as_ref().and_then(|v| v.value.as_ref());
-        let (tag_key, tag_value) = match CONTAINER_MAPPINGS.get(kv.key.as_str()) {
-            Some(datadog_key) => (*datadog_key, non_empty_string(value)),
-            None if kv.key == CONTAINER_IMAGE_TAGS => ("image_tag", first_element_or_string(value)),
-            None => continue,
-        };
-
-        // The enrichment step can replace an attribute's value in the typed map, scalar or array. The replacement
-        // keeps the attribute's place in the order, so it takes the sender's value there, and the tags can't
-        // disagree with `Trace::attributes`. An unmodified attribute reaches the typed map as its stringified
-        // value, so a replacement is any non-empty string that differs from it.
-        let tag_value = match typed_attributes.get(kv.key.as_str()) {
-            Some(AttributeValue::String(typed)) if !typed.is_empty() => {
-                let unmodified = value
-                    .and_then(otlp_value_to_string)
-                    .is_some_and(|serialized| serialized == typed.as_ref());
-                if unmodified {
-                    tag_value
-                } else {
-                    Some(typed.as_ref())
-                }
+        let key = kv.key.as_str();
+        // A write replaces the first occurrence even if the sender's value is invalid for a tag.
+        let value = pending.remove(key).or_else(|| {
+            let value = kv.value.as_ref().and_then(|v| v.value.as_ref());
+            if key == CONTAINER_IMAGE_TAGS {
+                first_element_or_string(value)
+            } else {
+                non_empty_string(value)
             }
-            _ => tag_value,
-        };
-
-        if let Some(tag_value) = tag_value {
-            semantic.entry(tag_key).or_insert(tag_value);
+        });
+        if let Some(value) = value {
+            resolve_trace_container_tag(&mut resolved, key, value, last_semantic_wins);
         }
     }
-    for (tag_key, tag_value) in semantic {
-        resolved.insert(tag_key, (TAG_SOURCE_SEMANTIC_CONVENTION, tag_value));
+    // New keys follow the sender's attributes in the order that enrichment first wrote them.
+    for (key, _) in enriched {
+        if let Some(value) = pending.remove(key.as_ref()) {
+            resolve_trace_container_tag(&mut resolved, key.as_ref(), value, last_semantic_wins);
+        }
     }
-    split_resolved_ecs_cluster_arn(&mut resolved);
 
     let mut tags: Vec<MetaString> = resolved
         .into_iter()
@@ -301,6 +287,45 @@ pub fn resolve_otlp_trace_container_tags(
         .collect();
     tags.sort_unstable();
     tags
+}
+
+/// Records the tags from one resource attribute if its value wins.
+fn resolve_trace_container_tag<'a>(
+    resolved: &mut FastHashMap<&'a str, (u8, &'a str)>, key: &'a str, mut value: &'a str, last_semantic_wins: bool,
+) {
+    let (tag_key, source) = if let Some(datadog_key) = CONTAINER_MAPPINGS.get(key) {
+        (*datadog_key, TAG_SOURCE_SEMANTIC_CONVENTION)
+    } else if key == CONTAINER_IMAGE_TAGS {
+        ("image_tag", TAG_SOURCE_SEMANTIC_CONVENTION)
+    } else if let Some(custom_key) = key
+        .strip_prefix(CUSTOM_CONTAINER_TAG_PREFIX)
+        .filter(|key| !key.is_empty())
+    {
+        (custom_key, TAG_SOURCE_CUSTOM)
+    } else if CONTAINER_DD_TAG_KEYS.contains(key) {
+        (key, TAG_SOURCE_DATADOG_CONVENTION)
+    } else {
+        return;
+    };
+
+    if value.is_empty() {
+        return;
+    }
+    let replace_equal = last_semantic_wins && source == TAG_SOURCE_SEMANTIC_CONVENTION;
+    let wins = resolved
+        .get(tag_key)
+        .is_none_or(|(existing, _)| *existing < source || (replace_equal && *existing == source));
+    if !wins {
+        return;
+    }
+    if source == TAG_SOURCE_SEMANTIC_CONVENTION {
+        if let Some(name) = ecs_cluster_name_from_arn(tag_key, value) {
+            // In V1, a later bare name can win without replacing this ARN.
+            resolved.insert(ECS_CLUSTER_ARN_TAG, (source, value));
+            value = name;
+        }
+    }
+    resolved.insert(tag_key, (source, value));
 }
 
 /// Resolves the winning source and value of every container tag in a typed attributes map.
@@ -407,58 +432,67 @@ fn insert_winning_tag<'a>(
         .or_insert((source, value));
 }
 
+/// The resource attributes that [`write_infra_tag_attributes`] writes.
+#[derive(Default)]
+pub(crate) struct InfraTagWrites {
+    /// Each write to the resource, in order.
+    pub(crate) written: Vec<(MetaString, MetaString)>,
+    /// The attributes to copy onto spans.
+    pub(crate) span_attributes: Vec<otlp_common::KeyValue>,
+}
+
 /// Writes resolved infrastructure tags into a resource attribute map as string attributes.
 ///
 /// Keys already recognized by container-tag extraction are written as-is; every other key follows
 /// `promotion`. Writes replace existing entries with the same key, except for generated prefixed
 /// copies, which never replace a value the sender provided. Valueless tags are skipped.
 ///
-/// Returns the attributes to copy onto spans: unprefixed custom tags, plus recognized and prefixed tags
-/// when `keep_container_tag_attributes` is set.
-pub fn write_infra_tag_attributes<I: Interner>(
+/// Returns the writes and the attributes to copy onto spans. Spans get unprefixed custom tags. With
+/// `keep_container_tag_attributes`, they also get recognized and prefixed tags.
+pub(crate) fn write_infra_tag_attributes<I: Interner>(
     tags: SharedTagSet, promotion: ContainerTagPromotion, interner: &I,
     attributes: &mut FastHashMap<MetaString, AttributeValue>, keep_container_tag_attributes: bool,
-) -> Vec<otlp_common::KeyValue> {
-    let mut span_attributes = Vec::new();
+) -> InfraTagWrites {
+    let mut writes = InfraTagWrites::default();
 
     for tag in &tags {
         let key = tag.name();
         let Some(value) = tag.value() else { continue };
 
-        let write_attribute = |attributes: &mut FastHashMap<MetaString, AttributeValue>, key: &str| {
-            attributes.insert(
-                MetaString::from_interner(key, interner),
-                AttributeValue::String(MetaString::from_interner(value, interner)),
-            );
+        let mut write_attribute = |key| {
+            let key = MetaString::from_interner(key, interner);
+            let value = MetaString::from_interner(value, interner);
+            attributes.insert(key.clone(), AttributeValue::String(value.clone()));
+            writes.written.push((key, value));
         };
 
         if key.starts_with(CUSTOM_CONTAINER_TAG_PREFIX)
             || is_recognized_tag_key(key)
             || (keep_container_tag_attributes && is_known_convention_key(key))
         {
-            write_attribute(attributes, key);
+            write_attribute(key);
             if keep_container_tag_attributes {
-                span_attributes.push(string_key_value(key, value));
+                writes.span_attributes.push(string_key_value(key, value));
             }
             continue;
         }
 
         match promotion {
             ContainerTagPromotion::Off => {
-                write_attribute(attributes, key);
-                span_attributes.push(string_key_value(key, value));
+                write_attribute(key);
+                writes.span_attributes.push(string_key_value(key, value));
             }
             ContainerTagPromotion::Duplicate => {
-                write_attribute(attributes, key);
+                write_attribute(key);
                 write_prefixed_if_absent(
                     attributes,
                     key,
                     value,
                     interner,
                     keep_container_tag_attributes,
-                    &mut span_attributes,
+                    &mut writes,
                 );
-                span_attributes.push(string_key_value(key, value));
+                writes.span_attributes.push(string_key_value(key, value));
             }
             ContainerTagPromotion::Rename => {
                 write_prefixed_if_absent(
@@ -467,13 +501,13 @@ pub fn write_infra_tag_attributes<I: Interner>(
                     value,
                     interner,
                     keep_container_tag_attributes,
-                    &mut span_attributes,
+                    &mut writes,
                 );
             }
         }
     }
 
-    span_attributes
+    writes
 }
 
 /// Sets `entries` on a resource attribute list, replacing any existing attribute with the same key.
@@ -497,17 +531,17 @@ fn string_key_value(key: &str, value: &str) -> otlp_common::KeyValue {
 /// Writes the prefixed copy of a custom tag without replacing an entry the sender provided.
 fn write_prefixed_if_absent<I: Interner>(
     attributes: &mut FastHashMap<MetaString, AttributeValue>, key: &str, value: &str, interner: &I,
-    keep_container_tag_attributes: bool, span_attributes: &mut Vec<otlp_common::KeyValue>,
+    keep_container_tag_attributes: bool, writes: &mut InfraTagWrites,
 ) {
     let prefixed_key = format!("{CUSTOM_CONTAINER_TAG_PREFIX}{key}");
-    attributes
-        .entry(MetaString::from_interner(&prefixed_key, interner))
-        .or_insert_with(|| {
-            if keep_container_tag_attributes {
-                span_attributes.push(string_key_value(&prefixed_key, value));
-            }
-            AttributeValue::String(MetaString::from_interner(value, interner))
-        });
+    if let Entry::Vacant(entry) = attributes.entry(MetaString::from_interner(&prefixed_key, interner)) {
+        if keep_container_tag_attributes {
+            writes.span_attributes.push(string_key_value(&prefixed_key, value));
+        }
+        let value = MetaString::from_interner(value, interner);
+        writes.written.push((entry.key().clone(), value.clone()));
+        entry.insert(AttributeValue::String(value));
+    }
 }
 
 fn is_recognized_tag_key(key: &str) -> bool {
@@ -888,6 +922,41 @@ mod tests {
     }
 
     #[test]
+    fn write_infra_tag_attributes_reports_what_it_wrote() {
+        const PREFIXED_TEAM: &str = "datadog.container.tag.team";
+        let namespace = ("kube_namespace", "payments");
+        let team = ("team", "checkout");
+        let prefixed_team = (PREFIXED_TEAM, "checkout");
+        let tags = shared_tags(&["kube_namespace:payments", "team:checkout", "valueless"]);
+        let cases = [
+            (ContainerTagPromotion::Off, false, vec![namespace, team]),
+            (
+                ContainerTagPromotion::Duplicate,
+                false,
+                vec![namespace, team, prefixed_team],
+            ),
+            (ContainerTagPromotion::Rename, false, vec![namespace, prefixed_team]),
+            (ContainerTagPromotion::Duplicate, true, vec![namespace, team]),
+            (ContainerTagPromotion::Rename, true, vec![namespace]),
+        ];
+
+        for (promotion, sender_prefixed, expected) in cases {
+            let mut attributes = FastHashMap::default();
+            attributes.insert("kube_namespace".into(), AttributeValue::String("sender-ns".into()));
+            if sender_prefixed {
+                attributes.insert(PREFIXED_TEAM.into(), AttributeValue::String("sender-team".into()));
+            }
+            let writes = write_infra_tag_attributes(tags.clone(), promotion, &test_interner(), &mut attributes, false);
+            let written: Vec<_> = writes
+                .written
+                .iter()
+                .map(|(key, value)| (key.as_ref(), value.as_ref()))
+                .collect();
+            assert_eq!(written, expected, "{promotion:?}, sender_prefixed={sender_prefixed}");
+        }
+    }
+
+    #[test]
     fn write_infra_tag_attributes_returns_only_unprefixed_custom_tags_for_spans() {
         let tags = shared_tags(&["kube_namespace:payments", "team:checkout"]);
         let span_keys = |promotion| {
@@ -898,6 +967,7 @@ mod tests {
                 &mut FastHashMap::default(),
                 false,
             )
+            .span_attributes
             .into_iter()
             .map(|kv| kv.key)
             .collect::<Vec<_>>()

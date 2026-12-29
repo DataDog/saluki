@@ -36,7 +36,8 @@ impl<'a> OtlpResourceAttributes<'a> {
     fn from_attributes(attributes: &'a [otlp_common::KeyValue]) -> Self {
         let mut extracted = Self::default();
 
-        for attribute in attributes {
+        // Entity lookup uses the first attribute of the expected type for each key.
+        for attribute in attributes.iter().rev() {
             let Some(value) = attribute.value.as_ref().and_then(|value| value.value.as_ref()) else {
                 continue;
             };
@@ -313,6 +314,24 @@ mod tests {
             Value::StringValue("container-b".into()),
         )];
         assert!(tags(resolver.resolve_trace_resource_tags(&alias_only, OriginTagCardinality::Low)).is_empty());
+    }
+
+    #[test]
+    fn trace_resource_tags_use_the_first_of_a_repeated_container_id() {
+        let mut provider = TestWorkloadProvider::new();
+        provider
+            .add_entity(EntityId::Container("container-a".into()), &["container:a"])
+            .add_entity(EntityId::Container("container-b".into()), &["container:b"]);
+        let resolver = OtlpOriginTagResolver::new(Arc::new(provider));
+        let resource = [
+            attribute(CONTAINER_ID, Value::StringValue("container-a".into())),
+            attribute(CONTAINER_ID, Value::StringValue("container-b".into())),
+        ];
+
+        assert_eq!(
+            tags(resolver.resolve_trace_resource_tags(&resource, OriginTagCardinality::Low)),
+            ["container:a"]
+        );
     }
 
     #[test]

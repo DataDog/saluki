@@ -1,0 +1,5 @@
+fixes:
+  - |
+    On the default OTLP trace receive path, container tags use the first valid value of a repeated resource attribute,
+    as in the core Agent. When a resource has other valid container tags, arrays and maps no longer become string-valued
+    container tags. An array in ``container.image.tags`` still supplies its first element if it is a non-empty string.
