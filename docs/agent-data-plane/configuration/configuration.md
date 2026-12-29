@@ -1341,7 +1341,9 @@ an MRF branch only if its API key is set at startup. In connected mode, after th
 `multi_region_failover.failover_metrics`, `multi_region_failover.failover_apm`,
 `multi_region_failover.failover_logs`, `multi_region_failover.metric_allowlist`,
 `multi_region_failover.logs_service_allowlist`, and `multi_region_failover.api_key` can refresh
-from live configuration. In standalone mode, ADP reads these keys only at startup, and
+from live configuration. For logs, a change of `multi_region_failover.enabled` also stops or
+restarts sending to an MRF branch that ADP built at startup. In standalone mode, ADP reads
+these keys only at startup, and
 doesn't build the MRF branch of a signal whose failover setting is `false` at startup.
 
 | Config Key                                     | Behavior                                                                    | Default |
@@ -2619,13 +2621,20 @@ In the core Agent's OTLP logs path: MRF destinations drop transactions unless
 disables the MRF destination.
 
 ADP does the same. While both settings are `true`, logs go to the primary logs intake and to the
-failover region, and an outage of the primary logs intake doesn't hold up the logs of the failover
-region. See `multi_region_failover.enabled` for the endpoint and API key that the failover region
-needs.
+failover region. See `multi_region_failover.enabled` for the endpoint and API key that the failover
+region needs.
+
+While this key is `true`, an outage of the primary logs intake doesn't hold up the logs of the
+failover region. The primary logs intake then loses the logs that don't fit in its queue. Logs
+that `multi_region_failover.logs_service_allowlist` leaves out go to no other region, so an outage
+can lose them for good. The core Agent does the same. While this key is `false`, ADP
+holds logs during such an outage, as it does without a failover region.
 
 In connected mode, ADP builds the failover logs destination at startup if the failover region is
 configured, even if the value is `false`, so that sending can start later. This destination adds to
-the memory bounds that ADP declares. In standalone mode, ADP reads this key only at startup.
+the memory bounds that ADP declares. With `memory_mode: strict` and a memory limit, make sure that
+the limit covers this destination, or ADP doesn't start. In standalone mode, ADP reads this key
+only at startup.
 
 This only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy
 mode, the core Agent processes OTLP logs and applies this key.
