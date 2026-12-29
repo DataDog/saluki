@@ -36,6 +36,9 @@ const DATADOG_AGENT_CONF_DIR: &str = "/etc/datadog-agent";
 /// go through [`get_log_dir_path`] so that the common root is never circumvented.
 const DATADOG_AGENT_LOG_DIR: &str = "/var/log/datadog";
 
+/// Default runtime directory when the common root layout is not selected.
+const DATADOG_AGENT_RUN_DIR: &str = "/opt/datadog-agent/run";
+
 /// Default local syslog URI for the Datadog Agent.
 const DATADOG_AGENT_DEFAULT_SYSLOG_URI: &str = "unixgram:///dev/log";
 
@@ -50,6 +53,9 @@ const COMMON_ROOT_CONF_SUBDIR: &str = "etc";
 
 /// Log subdirectory of the common root.
 const COMMON_ROOT_LOG_SUBDIR: &str = "logs";
+
+/// Runtime subdirectory of the common root.
+const COMMON_ROOT_RUN_SUBDIR: &str = "run";
 
 static CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
 static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -114,8 +120,8 @@ fn log_dir_for(common_root: Option<&Path>) -> PathBuf {
 /// Returns the runtime directory for the given common root, or the standard install root.
 fn run_dir_for(common_root: Option<&Path>) -> PathBuf {
     match common_root {
-        Some(root) => root.join("run"),
-        None => PathBuf::from("/opt/datadog-agent/run"),
+        Some(root) => root.join(COMMON_ROOT_RUN_SUBDIR),
+        None => PathBuf::from(DATADOG_AGENT_RUN_DIR),
     }
 }
 

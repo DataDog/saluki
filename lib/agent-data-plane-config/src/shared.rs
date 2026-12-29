@@ -60,9 +60,11 @@ pub struct SharedConfiguration {
 
     /// Base directory for runtime-state files.
     ///
-    /// ADP uses this to derive default locations for forwarder retry data, DogStatsD captures, and
-    /// DogStatsD context dumps. Defaults to unset when configuration does not provide a concrete
-    /// `run_path`.
+    /// Local loading resolves an omitted `run_path` to the Agent's platform runtime directory.
+    /// An explicitly empty or unresolved value leaves this unset. ADP derives DogStatsD capture and
+    /// context-dump locations from this directory, and retry storage only when no concrete
+    /// `forwarder_storage_path` is available. The normal Agent storage default is resolved separately
+    /// and does not move when only `run_path` is overridden.
     pub run_path: Option<PathBuf>,
 
     /// Host that network listeners bind to (`bind_host`).
