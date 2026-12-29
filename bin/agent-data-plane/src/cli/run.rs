@@ -278,7 +278,7 @@ async fn create_topology(
             &endpoint,
             config_system
                 .live(|config| &config.shared.endpoints)
-                .map(|endpoints| endpoints.logs_api_key()),
+                .map(|endpoints| endpoints.logs_api_key().to_string()),
             config_system.live(|config| &config.shared.secrets).map(Secrets::in_use),
         );
         add_baseline_logs_pipeline_to_blueprint(
