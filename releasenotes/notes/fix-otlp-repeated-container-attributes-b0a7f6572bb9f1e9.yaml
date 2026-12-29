@@ -3,3 +3,14 @@ fixes:
     On the default OTLP trace receive path, container tags use the first valid value of a repeated resource attribute,
     as in the core Agent. When a resource has other valid container tags, arrays and maps no longer become string-valued
     container tags. An array in ``container.image.tags`` still supplies its first element if it is a non-empty string.
+  - |
+    With the ``disable_receive_resource_spans_v2`` feature, container tags of OTLP traces also follow the core Agent when
+    a resource repeats an attribute: the last valid value of an OpenTelemetry attribute wins, and the first valid value
+    of a ``datadog.container.tag.*`` attribute wins.
+  - |
+    When an OTLP resource repeats ``container.id``, the tags added from workload metadata are those of the first
+    container.
+upgrade:
+  - |
+    When an OTLP trace resource repeats an attribute, OTTL conditions on ``resource.attributes`` now read its first value
+    instead of its last. This can change which spans an OTTL filter drops.
