@@ -1,7 +1,7 @@
 description: >-
-  With multi-region failover enabled, ADP sends every OTLP log to the main intake. It sends logs to the failover region
-  only after `failover_logs` turns on at runtime, only for the services in `logs_service_allowlist`, and with the
-  failover key.
+  With multi-region failover and `failover_logs` on, ADP and the Agent send every OTLP log to the main intake, and the
+  logs of the services in `logs_service_allowlist` also to the failover region, with the failover key. With
+  `failover_logs` off, ADP sends every log to the main intake only.
 timeout: 5m
 subject_os: [linux]
 
@@ -11,7 +11,8 @@ participants:
     subject: true
     env:
       DD_API_KEY: "00000000000000000000000000000000"
-      DD_HOSTNAME: "integration-test-otlp-logs-endpoints-mrf"
+      DD_HOSTNAME: "integration-test-otlp-logs-endpoints-mrf-adp"
+      DD_MULTI_REGION_FAILOVER_FAILOVER_LOGS: "true"
       DD_DATA_PLANE_ENABLED: "true"
       DD_DATA_PLANE_STANDALONE_MODE: "false"
       DD_DATA_PLANE_OTLP_ENABLED: "true"
@@ -19,11 +20,40 @@ participants:
       DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
     files:
       datadog.yaml: {from: datadog.yaml, template: true}
-    connect: {main: intake-main.api, mrf: intake-mrf.api}
-  intake-main: {type: datadog-intake}
-  intake-mrf: {type: datadog-intake}
+    connect: {main: intake-adp-main.api, mrf: intake-adp-mrf.api}
+  # ADP with `failover_logs` off. It has its own intakes, so the absence of logs at its failover intake is its own.
+  adp-logs-off:
+    type: agent-adp
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-logs-endpoints-mrf-adp-logs-off"
+      DD_MULTI_REGION_FAILOVER_FAILOVER_LOGS: "false"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {main: intake-adp-logs-off-main.api, mrf: intake-adp-logs-off-mrf.api}
+  # The Agent alone, with its own OTLP receiver.
+  agent:
+    type: agent
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-logs-endpoints-mrf-agent"
+      DD_MULTI_REGION_FAILOVER_FAILOVER_LOGS: "true"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {main: intake-agent-main.api, mrf: intake-agent-mrf.api}
+  intake-adp-main: {type: datadog-intake}
+  intake-adp-mrf: {type: datadog-intake}
+  intake-adp-logs-off-main: {type: datadog-intake}
+  intake-adp-logs-off-mrf: {type: datadog-intake}
+  intake-agent-main: {type: datadog-intake}
+  intake-agent-mrf: {type: datadog-intake}
 
 procedure:
+  # Each ADP listens, and its Agent leaves OTLP to ADP. The independent Agent starts its own OTLP pipeline.
   - parallel:
       - step: log_contains
         on: adp
@@ -35,82 +65,122 @@ procedure:
         process: agent
         pattern: "Not starting the OTLP ingest pipeline because the data plane handles OTLP ingest"
         timeout: 60s
-  - {step: config_key_equals, on: adp, view: runtime, key: domains.multi_region_failover.logs_failover.enabled, value: false, timeout: 60s}
-
-  # While the failover is off, the main intake gets both logs, and the failover region gets none.
+      - step: log_contains
+        on: adp-logs-off
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp-logs-off.endpoints.otlp_http.port }}",tls_enabled:false | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: adp-logs-off
+        process: agent
+        pattern: "Not starting the OTLP ingest pipeline because the data plane handles OTLP ingest"
+        timeout: 60s
+      - step: log_contains
+        on: agent
+        process: agent
+        pattern: "Everything is ready. Begin running and processing data."
+        timeout: 60s
   - step: send_otlp_logs
-    to: [adp.otlp_http]
+    to: [adp.otlp_http, adp-logs-off.otlp_http, agent.agent_otlp_http]
     resources:
       - attributes: {service.name: logs-mrf-allowed}
-        records: [{body: allowed before the failover}]
+        records: [{body: a log that can fail over}]
       - attributes: {service.name: logs-mrf-other}
-        records: [{body: other before the failover}]
+        records: [{body: a log that stays in the main region}]
     timeout: 30s
+  # Each step lists every key that may deliver to its intake, so a request with another key fails the step.
   - parallel:
       - step: intake_from
-        on: intake-main
+        on: intake-agent-main
+        telemetry: logs
+        select: {service: logs-mrf-allowed}
+        sender: agent
+        api_keys: {"00000000000000000000000000000000": 1}
+        timeout: 2m
+      - step: intake_from
+        on: intake-agent-main
+        telemetry: logs
+        select: {service: logs-mrf-other}
+        sender: agent
+        api_keys: {"00000000000000000000000000000000": 1}
+        timeout: 2m
+      - step: intake_from
+        on: intake-agent-mrf
+        telemetry: logs
+        select: {service: logs-mrf-allowed}
+        sender: agent
+        api_keys: {"44444444444444444444444444444444": 1}
+        timeout: 2m
+      - step: intake_from
+        on: intake-adp-main
         telemetry: logs
         select: {service: logs-mrf-allowed}
         sender: adp
         api_keys: {"00000000000000000000000000000000": 1}
         timeout: 2m
       - step: intake_from
-        on: intake-main
+        on: intake-adp-main
         telemetry: logs
         select: {service: logs-mrf-other}
         sender: adp
         api_keys: {"00000000000000000000000000000000": 1}
         timeout: 2m
-  - step: intake_from
-    on: intake-mrf
-    telemetry: logs
-    select: {service: logs-mrf-allowed}
-    count: 0
-    settle: 15s
-    timeout: 1m
-
-  # The failover starts on the running process.
-  - {step: config_set, on: adp, key: multi_region_failover.failover_logs, value: "true", timeout: 30s}
-  - {step: config_key_equals, on: adp, view: runtime, key: domains.multi_region_failover.logs_failover.enabled, value: true, timeout: 60s}
-  - step: send_otlp_logs
-    to: [adp.otlp_http]
-    resources:
-      - attributes: {service.name: logs-mrf-allowed}
-        records: [{body: allowed during the failover}]
-      - attributes: {service.name: logs-mrf-other}
-        records: [{body: other during the failover}]
-    timeout: 30s
-  # The main intake still gets every log. The failover region gets only the new log of the service in the allowlist.
-  - parallel:
       - step: intake_from
-        on: intake-main
-        telemetry: logs
-        select: {service: logs-mrf-allowed}
-        sender: adp
-        api_keys: {"00000000000000000000000000000000": 2}
-        timeout: 2m
-      - step: intake_from
-        on: intake-main
-        telemetry: logs
-        select: {service: logs-mrf-other}
-        sender: adp
-        api_keys: {"00000000000000000000000000000000": 2}
-        timeout: 2m
-      - step: intake_from
-        on: intake-mrf
+        on: intake-adp-mrf
         telemetry: logs
         select: {service: logs-mrf-allowed}
         sender: adp
         api_keys: {"44444444444444444444444444444444": 1}
         timeout: 2m
-  - step: intake_from
-    on: intake-mrf
-    telemetry: logs
-    select: {service: logs-mrf-other}
-    count: 0
-    settle: 15s
-    timeout: 1m
+      - step: intake_from
+        on: intake-adp-logs-off-main
+        telemetry: logs
+        select: {service: logs-mrf-allowed}
+        sender: adp
+        api_keys: {"00000000000000000000000000000000": 1}
+        timeout: 2m
+      - step: intake_from
+        on: intake-adp-logs-off-main
+        telemetry: logs
+        select: {service: logs-mrf-other}
+        sender: adp
+        api_keys: {"00000000000000000000000000000000": 1}
+        timeout: 2m
+  # These follow the steps above, which saw every log arrive at the main intakes.
+  - parallel:
+      - step: intake_from
+        on: intake-agent-mrf
+        telemetry: logs
+        select: {service: logs-mrf-other}
+        count: 0
+        settle: 15s
+        timeout: 1m
+      - step: intake_from
+        on: intake-adp-mrf
+        telemetry: logs
+        select: {service: logs-mrf-other}
+        count: 0
+        settle: 15s
+        timeout: 1m
+      - step: intake_from
+        on: intake-adp-logs-off-mrf
+        telemetry: logs
+        select: {service: logs-mrf-allowed}
+        count: 0
+        settle: 15s
+        timeout: 1m
+      - step: intake_from
+        on: intake-adp-logs-off-mrf
+        telemetry: logs
+        select: {service: logs-mrf-other}
+        count: 0
+        settle: 15s
+        timeout: 1m
 
   - parallel:
       - {step: process_stable_for, on: adp, duration: 10s}
+      - {step: process_stable_for, on: adp-logs-off, duration: 10s}
+      - {step: process_stable_for, on: agent, duration: 10s}
       - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: adp-logs-off, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: agent, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}

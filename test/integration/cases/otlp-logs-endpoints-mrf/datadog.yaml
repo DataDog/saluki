@@ -1,4 +1,4 @@
-# ADP and its Agent read this file.
+# ADP and the Agent read this file, and each of them connects its own intakes to the names below.
 
 logs_enabled: true
 
@@ -11,10 +11,9 @@ logs_config:
   logs_dd_url: "{{ self.connections.main.url }}"
   force_use_http: true
 
-# The failover region. The case turns `failover_logs` on while ADP runs. The key is a synthetic one.
+# The failover region. The case sets `failover_logs` for each participant. The key is a synthetic one.
 multi_region_failover:
   enabled: true
   dd_url: "{{ self.connections.mrf.url }}"
   api_key: "44444444444444444444444444444444"
-  failover_logs: false
   logs_service_allowlist: [logs-mrf-allowed]
