@@ -19,6 +19,11 @@ pub fn get_log_dir_path() -> &'static Path {
     Path::new(DATADOG_AGENT_LOG_DIR)
 }
 
+/// Returns the path to the default Datadog Agent runtime directory.
+pub fn get_run_dir_path() -> &'static Path {
+    Path::new("/opt/datadog-agent/run")
+}
+
 /// Returns the default local syslog URI for the Datadog Agent.
 pub const fn get_default_syslog_uri() -> &'static str {
     DATADOG_AGENT_DEFAULT_SYSLOG_URI

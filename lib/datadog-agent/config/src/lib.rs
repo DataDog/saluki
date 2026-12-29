@@ -8,6 +8,7 @@ mod duration_de;
 /// Decoders that turn a raw environment-variable string into the JSON shape a schema leaf declares.
 pub mod env_decode;
 mod list_de;
+mod path_default;
 
 /// Builds the typed configuration base by reading environment variables directly and decoding them
 /// into the nested configuration shape.

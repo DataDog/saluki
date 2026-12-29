@@ -2820,7 +2820,7 @@ pub mod defaults {
         "https://app.datadoghq.com".to_string()
     }
     pub(super) fn datadog_configuration_dogstatsd_log_file() -> String {
-        "${log_path}/dogstatsd_info/dogstatsd-stats.log".to_string()
+        crate::path_default::resolve("${log_path}/dogstatsd_info/dogstatsd-stats.log")
     }
     pub(super) fn datadog_configuration_dogstatsd_log_file_max_size() -> String {
         "10Mb".to_string()
@@ -2853,7 +2853,7 @@ pub mod defaults {
         0.8_f64
     }
     pub(super) fn datadog_configuration_forwarder_storage_path() -> String {
-        "${run_path}/transactions_to_retry".to_string()
+        crate::path_default::resolve("${run_path}/transactions_to_retry")
     }
     pub(super) fn datadog_configuration_histogram_aggregates() -> Vec<String> {
         vec![
@@ -2879,7 +2879,7 @@ pub mod defaults {
         "tlsv1.2".to_string()
     }
     pub(super) fn datadog_configuration_run_path() -> String {
-        "${run_path}".to_string()
+        crate::path_default::resolve("${run_path}")
     }
     pub(super) fn datadog_configuration_serializer_compressor_kind() -> String {
         "zstd".to_string()
@@ -2948,7 +2948,7 @@ pub mod defaults {
         "tcp://0.0.0.0:5100".to_string()
     }
     pub(super) fn datadog_configuration_data_plane_log_file() -> String {
-        "${log_path}/agent-data-plane.log".to_string()
+        crate::path_default::resolve("${log_path}/agent-data-plane.log")
     }
     pub(super) fn datadog_configuration_data_plane_secure_api_listen_address() -> String {
         "tcp://0.0.0.0:5101".to_string()

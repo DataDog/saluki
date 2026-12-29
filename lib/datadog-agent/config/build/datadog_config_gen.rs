@@ -31,6 +31,9 @@
 //! function that picks its value when the process runs, the way the Agent does, through
 //! `crate::platform_default::resolve`. Resolving at runtime rather than with build-time `cfg` keeps
 //! the checked-in output identical whichever host generated it. See `platformize`.
+//!
+//! Built-in `${log_path}` and `${run_path}` defaults likewise resolve at runtime through the shared
+//! platform settings. Only generated default expressions are rewritten; explicit input is untouched.
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 
@@ -297,6 +300,7 @@ fn render(
     durationize(&mut file, durations);
     keep_raw(&mut file);
     platformize(&mut file, platform_defaults);
+    PathDefaults.visit_file_mut(&mut file);
     permissivize(&mut file, saturating);
 
     let rendered = blank_lines_between_fields(&prettyplease::unparse(&file));
@@ -310,6 +314,25 @@ fn render(
     body.push_str(&duration_defaults_module(durations));
     body.push_str(&platform_defaults_module(platform_defaults));
     body
+}
+
+/// Resolves built-in path placeholders only where typify constructs a default string.
+struct PathDefaults;
+
+impl VisitMut for PathDefaults {
+    fn visit_expr_mut(&mut self, node: &mut syn::Expr) {
+        visit_mut::visit_expr_mut(self, node);
+        let syn::Expr::MethodCall(call) = node else { return };
+        let syn::Expr::Lit(literal) = call.receiver.as_ref() else {
+            return;
+        };
+        let syn::Lit::Str(value) = &literal.lit else { return };
+        if call.method == "to_string"
+            && (value.value().starts_with("${log_path}") || value.value().starts_with("${run_path}"))
+        {
+            *node = parse_quote!(crate::path_default::resolve(#value));
+        }
+    }
 }
 
 /// Retype every duration leaf to `std::time::Duration` and give it a duration-aware deserializer.

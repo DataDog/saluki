@@ -46,60 +46,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             adp: Adp::value("null"),
             cause: ABSENT_PROCESSING_RULES,
         }),
-        known_bug(Entry {
-            origin: "baseline-default",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "GetString",
-            key: "container_cgroup_root",
-            adp: Adp::value("\"/host/sys/fs/cgroup/\""),
-            cause: UNRESOLVED_AGENT_DEFAULT,
-        }),
-        known_bug(Entry {
-            origin: "baseline-default",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "GetString",
-            key: "container_proc_root",
-            adp: Adp::value("\"/host/proc\""),
-            cause: UNRESOLVED_AGENT_DEFAULT,
-        }),
-        known_bug(Entry {
-            origin: "baseline-default",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "GetString",
-            key: "data_plane.log_file",
-            adp: Adp::value("\"${log_path}/agent-data-plane.log\""),
-            cause: UNRESOLVED_AGENT_DEFAULT,
-        }),
-        known_bug(Entry {
-            origin: "baseline-default",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "GetString",
-            key: "dogstatsd_log_file",
-            adp: Adp::value("\"${log_path}/dogstatsd_info/dogstatsd-stats.log\""),
-            cause: UNRESOLVED_AGENT_DEFAULT,
-        }),
-        known_bug(Entry {
-            origin: "baseline-default",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "GetString",
-            key: "forwarder_storage_path",
-            adp: Adp::value("\"${run_path}/transactions_to_retry\""),
-            cause: UNRESOLVED_AGENT_DEFAULT,
-        }),
-        known_bug(Entry {
-            origin: "baseline-default",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "GetString",
-            key: "run_path",
-            adp: Adp::value("\"${run_path}\""),
-            cause: RUN_PATH_DEFAULT,
-        }),
         intentional(Entry {
             origin: "baseline-default",
             tier: Bootstrap,
@@ -1957,24 +1903,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             cause: AGENT_LOAD_WRITE,
         }),
         known_bug(Entry {
-            origin: "docker-dd-agent-env-only",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "GetString",
-            key: "container_cgroup_root",
-            adp: Adp::value("\"/host/sys/fs/cgroup/\""),
-            cause: UNRESOLVED_AGENT_DEFAULT,
-        }),
-        known_bug(Entry {
-            origin: "docker-dd-agent-env-only",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "GetString",
-            key: "container_proc_root",
-            adp: Adp::value("\"/host/proc\""),
-            cause: UNRESOLVED_AGENT_DEFAULT,
-        }),
-        known_bug(Entry {
             origin: "env-map-bad-json",
             tier: Leaf,
             at: "snapshot",
@@ -2022,15 +1950,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             key: "dd_url",
             adp: Adp::value("\"https://app.datadoghq.com\""),
             cause: AGENT_LOAD_WRITE,
-        }),
-        known_bug(Entry {
-            origin: "k8s-env-container-defaults",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "GetBool",
-            key: "apm_config.apm_non_local_traffic",
-            adp: Adp::value("false"),
-            cause: UNRESOLVED_AGENT_DEFAULT,
         }),
         intentional(Entry {
             origin: "proxy-env-bare-lowercase",
@@ -2248,20 +2167,6 @@ const UNPARSEABLE_SCALAR_STRING: Cause = Cause {
     name: "unparseable-scalar-string",
     why: "a string that does not parse as the key's number (empty, 2.5); the Agent's getter reads zero, ADP rejects",
     issue: Some(2755),
-};
-
-const UNRESOLVED_AGENT_DEFAULT: Cause = Cause {
-    name: "unresolved-agent-default",
-    why: "ADP's defaults differ from the Agent's resolved defaults (unexpanded ${log_path} and ${run_path}, container \
-paths, and the Kubernetes container defaults the Agent sets at load at source default, applyKubernetesContainerDefaults \
-in pkg/config/setup/fixup_init.go)",
-    issue: Some(1802),
-};
-
-const RUN_PATH_DEFAULT: Cause = Cause {
-    name: "run-path-default",
-    why: "ADP's local source model keeps the ${run_path} placeholder; the runtime fallback is tracked separately",
-    issue: Some(2484),
 };
 
 const WIRE_NUMBER_LOSS: Cause = Cause {

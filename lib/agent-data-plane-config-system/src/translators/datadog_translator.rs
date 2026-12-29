@@ -2279,10 +2279,8 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     }
 
     fn consume_run_path(&mut self, value: String) {
-        // In the vendored schema, run_path is defaulted to the placeholder ${run_path}. ADP treats the
-        // placeholder as unset. The schema default is the placeholder whenever no input sets
-        // `run_path`, which is normal, so only a placeholder that an input set explicitly is worth a
-        // warning.
+        // Source defaults resolve this placeholder before translation. Keep treating an unresolved
+        // placeholder from an input as unset; only an explicit input warrants a warning.
         if value == "${run_path}" {
             if self.sources.provenance("run_path") == Provenance::Explicit {
                 warn!("`run_path` contains the unresolved schema placeholder '${{run_path}}'. Treating it as unset.");
@@ -3639,14 +3637,16 @@ mod tests {
         }
     }
 
-    /// The schema default of `run_path` is its placeholder, so only an explicit placeholder warns.
+    /// The resolved source default supplies a path; an explicit unresolved placeholder still warns.
     #[test]
     fn only_an_explicit_run_path_placeholder_warns() {
         for (sources, expected_warnings) in [(json!({}), 0), (json!({ "run_path": "${run_path}" }), 1)] {
             let ((config, errors), events) = log_capture::capture(|| translate_explicit(sources.clone()));
 
             assert!(errors.is_none(), "{sources}: {errors:?}");
-            assert_eq!(config.shared.run_path, None, "{sources}");
+            let expected_path = (expected_warnings == 0)
+                .then(|| PathBuf::from(DatadogConfiguration::schema_defaults().run_path.clone()));
+            assert_eq!(config.shared.run_path, expected_path, "{sources}");
             let warnings = events
                 .iter()
                 .filter(|event| event.level == tracing::Level::WARN && event.fields["message"].contains("run_path"))

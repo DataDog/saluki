@@ -1466,6 +1466,7 @@ dependencies = [
 name = "datadog-agent-config"
 version = "0.1.0"
 dependencies = [
+ "datadog-agent-commons",
  "datadog-agent-config-overlay-model",
  "go-duration",
  "indexmap",

@@ -29,6 +29,7 @@ mod loaded;
 mod saluki_env_overlay;
 mod saluki_only;
 mod source;
+mod source_defaults;
 mod system;
 mod translators;
 

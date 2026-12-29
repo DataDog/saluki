@@ -134,11 +134,16 @@ mod tests {
         let mut inputs = corpus().cases[0].inputs.clone();
         inputs.env = None;
 
+        let defaults = crate::source_defaults::environment_defaults(&[]);
         inputs.yaml = Some("Log_Level: debug\n".to_string());
-        assert_eq!(case_base(&inputs).expect("base builds"), json!({"log_level": "debug"}));
+        let mut expected = defaults.to_value();
+        expected["log_level"] = json!("debug");
+        assert_eq!(case_base(&inputs).expect("base builds"), expected);
 
         inputs.yaml = Some("Log_Level: [a]\n".to_string());
-        assert_eq!(case_base(&inputs).expect("base builds"), json!({"Log_Level": ["a"]}));
+        let mut expected = defaults.to_value();
+        expected["Log_Level"] = json!(["a"]);
+        assert_eq!(case_base(&inputs).expect("base builds"), expected);
     }
 
     /// A key removed from the surface gets one not-modeled row in each case that records it, and every

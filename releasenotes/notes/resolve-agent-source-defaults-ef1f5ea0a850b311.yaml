@@ -1,0 +1,9 @@
+fixes:
+  - |
+    Use resolved platform-specific log and runtime paths when starting without
+    configuration from the Datadog Agent, rather than leaving path placeholders
+    in the defaults.
+  - |
+    Match the Datadog Agent's container filesystem and Kubernetes APM listener
+    defaults during local configuration loading, while preserving explicit
+    configuration overrides.
