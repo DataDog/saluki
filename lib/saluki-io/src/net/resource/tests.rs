@@ -168,7 +168,9 @@ async fn a_stream_outliving_its_lease_holds_the_listener() {
 
 #[tokio::test]
 async fn a_discarded_listener_is_not_rebound_while_a_stream_holds_its_socket() {
-    // Discarding drops the listener. The stream keeps the socket bound and holds the registry key until it drops.
+    // Discarding drops the listener. The stream's sublease keeps the registry key reserved until the stream drops.
+    // With SO_REUSEPORT enabled, binding a replacement to the same address while the original socket is still open
+    // can split incoming datagrams between the two sockets.
     let registry = ResourceRegistry::new();
     let spec = SocketSpecification::new(ListenAddress::udp_loopback(0));
 
@@ -176,6 +178,7 @@ async fn a_discarded_listener_is_not_rebound_while_a_stream_holds_its_socket() {
         .acquire(&owner("first"), spec.clone())
         .await
         .expect("should acquire");
+    let original_socket = listener.weak_single_udp_socket().expect("should have one UDP socket");
     let mut stream = listener.accept().await.expect("should yield a stream");
     let bound = listener.bound_listen_address();
 
@@ -194,6 +197,10 @@ async fn a_discarded_listener_is_not_rebound_while_a_stream_holds_its_socket() {
     // The stream keeps working throughout, exactly as it does when the listener is released rather than discarded.
     round_trip(&mut stream, &bound, b"still mine").await;
     drop(stream);
+    assert!(
+        original_socket.upgrade().is_none(),
+        "the original socket should close when the last stream drops"
+    );
 
     // With the registry key released, the replacement binds an ephemeral port of its own.
     let mut listener = timeout(Duration::from_secs(5), registry.acquire(&owner("second"), spec))

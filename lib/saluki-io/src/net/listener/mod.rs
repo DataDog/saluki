@@ -338,6 +338,17 @@ impl Listener {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn weak_single_udp_socket(&self) -> Option<std::sync::Weak<TokioUdpSocket>> {
+        let ListenerInner::Udp { sockets, .. } = &self.inner else {
+            return None;
+        };
+        let [socket] = sockets.as_slice() else {
+            return None;
+        };
+        Some(Arc::downgrade(socket))
+    }
+
     /// Minimum number of I/O buffers needed to service every stream this listener will yield.
     ///
     /// Connectionless listeners contribute one buffer per yielded stream. Connection-oriented listeners contribute one
