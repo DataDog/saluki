@@ -10,7 +10,7 @@
 //!
 //! No configuration setting changes the map.
 //!
-//! See <https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/config/config.go#L815-L825>.
+//! See <https://github.com/DataDog/datadog-agent/blob/8c16757707054a5c6611510798a0588aba1b6723/pkg/trace/config/config.go#L830-L840>.
 
 use std::collections::BTreeMap;
 
@@ -21,7 +21,7 @@ pub const ORIGIN_KEY: &str = "_dd.origin";
 pub const ECS_MANAGED_INSTANCES_ORIGIN: &str = "ecs_managed_instances";
 
 // The Azure App Service tag keys. See
-// https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/traceutil/azure.go#L17-L29.
+// https://github.com/DataDog/datadog-agent/blob/8c16757707054a5c6611510798a0588aba1b6723/pkg/trace/traceutil/azure.go#L17-L29.
 
 /// The Azure App Service tag that holds the instance ID.
 pub const AAS_INSTANCE_ID: &str = "aas.environment.instance_id";
@@ -94,7 +94,7 @@ pub fn trace_global_tags_from(env: impl Fn(&str) -> Option<String>, goos: &str) 
 
 /// Returns `true` if a variable that Azure App Service sets is present, even with an empty value.
 ///
-/// See <https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/config/config.go#L986-L990>.
+/// See <https://github.com/DataDog/datadog-agent/blob/8c16757707054a5c6611510798a0588aba1b6723/pkg/trace/config/config.go#L1001-L1005>.
 fn in_azure_app_services(env: &impl Fn(&str) -> Option<String>) -> bool {
     env("WEBSITE_STACK").is_some() || env("WEBSITE_APPSERVICEAPPLOGS_TRACE_ENABLED").is_some()
 }
@@ -103,7 +103,7 @@ fn in_azure_app_services(env: &impl Fn(&str) -> Option<String>) -> bool {
 ///
 /// The trace-agent compares the raw variables exactly. It doesn't read the `ecs_deployment_mode` setting.
 ///
-/// See <https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/config/config.go#L992-L994>.
+/// See <https://github.com/DataDog/datadog-agent/blob/8c16757707054a5c6611510798a0588aba1b6723/pkg/trace/config/config.go#L1007-L1009>.
 fn in_ecs_managed_instances_sidecar(env: &impl Fn(&str) -> Option<String>) -> bool {
     env("DD_ECS_DEPLOYMENT_MODE").as_deref() == Some("sidecar")
         && env("AWS_EXECUTION_ENV").as_deref() == Some("AWS_ECS_MANAGED_INSTANCES")
@@ -111,9 +111,9 @@ fn in_ecs_managed_instances_sidecar(env: &impl Fn(&str) -> Option<String>) -> bo
 
 /// Returns the Azure App Service tags.
 ///
-/// Every tag that the site always has is present, with an empty value when its variable is unset.
+/// The base tags are present even when their variables are unset.
 ///
-/// See <https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/traceutil/azure.go#L43-L100>.
+/// See <https://github.com/DataDog/datadog-agent/blob/8c16757707054a5c6611510798a0588aba1b6723/pkg/trace/traceutil/azure.go#L43-L100>.
 fn app_services_tags(env: &impl Fn(&str) -> Option<String>, goos: &str) -> BTreeMap<String, String> {
     let value = |key: &str| env(key).unwrap_or_default();
     let value_or_unknown = |key: &str| env(key).unwrap_or_else(|| UNKNOWN.to_owned());
@@ -150,7 +150,6 @@ fn app_services_tags(env: &impl Fn(&str) -> Option<String>, goos: &str) -> BTree
         }
     }
 
-    // A function app has its own runtime and kind.
     if let Some(worker_runtime) = env("FUNCTIONS_WORKER_RUNTIME") {
         tags.insert(AAS_RUNTIME, worker_runtime);
         tags.insert(AAS_FUNCTION_RUNTIME, value("FUNCTIONS_EXTENSION_VERSION"));
@@ -162,7 +161,7 @@ fn app_services_tags(env: &impl Fn(&str) -> Option<String>, goos: &str) -> BTree
 
 /// Returns the language runtime of the site, inferred from the variables that Azure App Service sets.
 ///
-/// See <https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/traceutil/azure.go#L102-L152>.
+/// See <https://github.com/DataDog/datadog-agent/blob/8c16757707054a5c6611510798a0588aba1b6723/pkg/trace/traceutil/azure.go#L102-L152>.
 fn runtime(env: &impl Fn(&str) -> Option<String>, goos: &str) -> &'static str {
     let value = |key: &str| env(key).unwrap_or_default();
     match goos {
@@ -187,7 +186,7 @@ fn runtime(env: &impl Fn(&str) -> Option<String>, goos: &str) -> &'static str {
 /// Returns the subscription ID: the part of the owner name before the first `+`, or an empty string when there is no
 /// `+`.
 ///
-/// See <https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/traceutil/azure.go#L154-L160>.
+/// See <https://github.com/DataDog/datadog-agent/blob/8c16757707054a5c6611510798a0588aba1b6723/pkg/trace/traceutil/azure.go#L154-L160>.
 fn parse_subscription_id(owner_name: &str) -> String {
     owner_name
         .split_once('+')
@@ -197,12 +196,14 @@ fn parse_subscription_id(owner_name: &str) -> String {
 
 /// Returns the Azure resource ID of the site, or an empty string when any of its parts is empty.
 ///
-/// See <https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/traceutil/azure.go#L162-L168>.
+/// See <https://github.com/DataDog/datadog-agent/blob/8c16757707054a5c6611510798a0588aba1b6723/pkg/trace/traceutil/azure.go#L162-L168>.
 fn compile_resource_id(subscription_id: &str, resource_group: &str, site_name: &str) -> String {
     if subscription_id.is_empty() || resource_group.is_empty() || site_name.is_empty() {
         return String::new();
     }
-    format!("/subscriptions/{subscription_id}/resourcegroups/{resource_group}/providers/microsoft.web/sites/{site_name}")
+    format!(
+        "/subscriptions/{subscription_id}/resourcegroups/{resource_group}/providers/microsoft.web/sites/{site_name}"
+    )
 }
 
 #[cfg(test)]
@@ -240,7 +241,7 @@ mod tests {
     ];
 
     // Ported from the trace-agent's `TestGetAppServiceTags`. See
-    // https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/traceutil/azure_test.go#L27-L48.
+    // https://github.com/DataDog/datadog-agent/blob/8c16757707054a5c6611510798a0588aba1b6723/pkg/trace/traceutil/azure_test.go#L27-L48.
     #[test]
     fn app_service_tags_match_the_agent() {
         let linux = tags_for(&MOCK_APP_SERVICE_ENV, "linux");
@@ -273,7 +274,7 @@ mod tests {
     }
 
     // Ported from the trace-agent's `TestInECSManagedInstancesSidecar`, with the cases that give no origin. See
-    // https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/config/config_test.go#L177-L183.
+    // https://github.com/DataDog/datadog-agent/blob/8c16757707054a5c6611510798a0588aba1b6723/pkg/trace/config/config_test.go#L175-L181.
     #[test]
     fn ecs_managed_instances_sidecar_needs_both_variables_exactly() {
         let sidecar = tags_for(
@@ -295,7 +296,10 @@ mod tests {
                 ("AWS_EXECUTION_ENV", "AWS_ECS_MANAGED_INSTANCES"),
             ],
             &[("DD_ECS_DEPLOYMENT_MODE", "sidecar")],
-            &[("DD_ECS_DEPLOYMENT_MODE", "sidecar"), ("AWS_EXECUTION_ENV", "AWS_ECS_FARGATE")],
+            &[
+                ("DD_ECS_DEPLOYMENT_MODE", "sidecar"),
+                ("AWS_EXECUTION_ENV", "AWS_ECS_FARGATE"),
+            ],
             &[],
         ];
         for vars in no_origin {
@@ -380,7 +384,7 @@ mod tests {
     }
 
     // Extends the trace-agent's `TestGetLinuxRuntime` and `TestGetWindowsRuntime`. See
-    // https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/traceutil/azure_test.go#L55-L104.
+    // https://github.com/DataDog/datadog-agent/blob/8c16757707054a5c6611510798a0588aba1b6723/pkg/trace/traceutil/azure_test.go#L55-L104.
     #[test]
     fn runtime_follows_the_operating_system_and_stack() {
         let cases: [(&str, &[(&str, &str)], &str); 18] = [
@@ -408,7 +412,11 @@ mod tests {
             ),
             ("windows", &[("WEBSITE_STACK", "PHP")], ".NET"),
             ("windows", &[("WEBSITE_STACK", "")], ".NET"),
-            ("windows", &[("WEBSITE_APPSERVICEAPPLOGS_TRACE_ENABLED", "true")], ".NET"),
+            (
+                "windows",
+                &[("WEBSITE_APPSERVICEAPPLOGS_TRACE_ENABLED", "true")],
+                ".NET",
+            ),
             ("freebsd", &[("WEBSITE_STACK", "NODE")], "unknown"),
         ];
         for (goos, vars, expected) in cases {

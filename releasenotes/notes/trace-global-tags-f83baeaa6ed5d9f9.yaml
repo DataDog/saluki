@@ -1,0 +1,4 @@
+fixes:
+  - |
+    Agent Data Plane adds ``aas.*`` tags to spans in Azure App Service.
+    In ECS managed-instances sidecars, it sets the trace chunk origin to ``ecs_managed_instances``.

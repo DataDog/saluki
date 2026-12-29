@@ -16,7 +16,11 @@ use agent_data_plane_config::{
 use agent_data_plane_config_system::{ConfigurationSystem, LoadedConfiguration};
 use argh::FromArgs;
 use bytesize::ByteSize;
-use datadog_agent_apm::{sampling::TraceSamplingSubscription, semantics::SemanticRegistryProvider};
+use datadog_agent_apm::{
+    global_tags::{trace_global_tags, ORIGIN_KEY},
+    sampling::TraceSamplingSubscription,
+    semantics::SemanticRegistryProvider,
+};
 use datadog_agent_commons::{
     ipc::{client::RemoteAgentClient, config::RemoteAgentClientConfiguration},
     platform::PlatformSettings,
@@ -53,7 +57,7 @@ use saluki_components::{
         aggregate_context_snapshot_channel, AggregateConfiguration, AutoscalingFailoverGatewayConfiguration,
         ChainedConfiguration, DatadogTraceNormalizerConfiguration, DogStatsDMapperConfiguration,
         HistogramConfiguration, HostEnrichmentConfiguration, LogsProcessingRulesConfiguration, ServiceRates,
-        TraceObfuscationConfiguration, TraceTruncationConfiguration,
+        TraceGlobalTagsConfiguration, TraceObfuscationConfiguration, TraceTruncationConfiguration,
     },
 };
 use saluki_core::{
@@ -884,6 +888,16 @@ async fn add_baseline_traces_pipeline_to_blueprint(
             .into(),
     );
 
+    let global_tags = trace_global_tags();
+    if !global_tags.is_empty() {
+        let environment = if global_tags.contains_key(ORIGIN_KEY) {
+            "ECS managed-instances sidecar"
+        } else {
+            "Azure App Service"
+        };
+        info!(environment, tags = ?global_tags, "Applying global trace tags.");
+    }
+
     let trace_obfuscation_config = TraceObfuscationConfiguration::new(
         obfuscation_configuration(&config.domains.traces),
         config.domains.traces.obfuscation.sql.dbms.clone(),
@@ -893,8 +907,10 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     };
     let trace_tag_replacer_config = trace_tag_replacer_configuration(&config.domains.traces);
 
-    // Both trace branches, OTLP and Datadog, merge here. Truncation follows obfuscation, as in the trace-agent.
+    // Both trace branches merge here. Global tags go first so they pass through the same sanitization as tracer tags.
+    // Match the trace-agent's order: obfuscation, truncation, then replacement.
     let traces_process_config = ChainedConfiguration::default()
+        .with_transform_builder("trace_global_tags", TraceGlobalTagsConfiguration::new(global_tags))
         .with_transform_builder("trace_obfuscation", trace_obfuscation_config)
         .with_transform_builder("trace_truncation", trace_truncation_config)
         .with_transform_builder("trace_tag_replacer", trace_tag_replacer_config);

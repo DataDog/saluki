@@ -1233,6 +1233,19 @@ mod tests {
     }
 
     #[test]
+    fn backfill_keeps_an_origin_already_set() {
+        let sampler = create_test_sampler();
+        let root = create_span_with_parent_and_service(1, 0, "svc", &[("_dd.origin", "synthetics-browser")]);
+        let mut trace = create_test_trace(vec![root]);
+        trace.origin = "ecs_managed_instances".into();
+
+        let root_idx = get_root_span_index(trace.spans()).unwrap();
+        sampler.backfill_trace_metadata(&mut trace, root_idx);
+
+        assert_eq!(trace.origin.as_ref(), "ecs_managed_instances");
+    }
+
+    #[test]
     fn backfill_ignores_origin_from_non_root_span() {
         let sampler = create_test_sampler();
         let root = create_span_with_parent_and_service(1, 0, "svc", &[]);
