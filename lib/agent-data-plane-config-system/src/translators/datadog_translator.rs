@@ -4550,6 +4550,7 @@ mod tests {
                     dual_ship_reliable: true,
                 },
                 additional_endpoints: vec![agent_data_plane_config::shared::AdditionalLogsEndpoint {
+                    position: 0,
                     host: "extra.example.com".to_string(),
                     port: 8443,
                     api_key: "extra-key".to_string(),
