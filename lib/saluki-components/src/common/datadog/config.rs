@@ -465,8 +465,13 @@ impl ForwarderConfiguration {
     }
 
     /// Returns whether the configured metrics compressor is incompatible with Metrics V3.
+    ///
+    /// The match is exact, as in the Agent and in [`CompressionScheme::new`][saluki_io::compression::CompressionScheme::new].
+    /// The metrics encoder uses the latter. If the two disagree, the forwarder drops the payloads that the encoder makes.
+    ///
+    /// <https://github.com/DataDog/datadog-agent/blob/8c16757707054a5c6611510798a0588aba1b6723/pkg/util/compression/selector/zlib.go#L22-L41>
     pub(crate) fn compressor_disables_metrics_v3(&self) -> bool {
-        self.serializer_compressor_kind.trim().eq_ignore_ascii_case("zlib")
+        self.serializer_compressor_kind == "zlib"
     }
 
     /// Returns the TLS key log file path, if configured.
@@ -712,7 +717,7 @@ mod tests {
 
     #[test]
     fn serializer_compressor_kind_zlib_disables_metrics_v3() {
-        for (kind, expected) in [("zstd", false), ("zlib", true), (" ZLIB ", true)] {
+        for (kind, expected) in [("zstd", false), ("zlib", true), (" ZLIB ", false)] {
             let config = ForwarderConfiguration {
                 serializer_compressor_kind: kind.to_string(),
                 ..forwarder_configuration()

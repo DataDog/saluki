@@ -1,0 +1,5 @@
+---
+fixes:
+  - |
+    Agent Data Plane no longer drops metrics to Datadog when ``serializer_compressor_kind`` is ``zlib`` with different
+    capitalization or extra spaces, such as ``ZLIB``. As in the Datadog Agent, only the exact value ``zlib`` selects zlib.
