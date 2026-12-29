@@ -640,9 +640,26 @@ fn platform_defaults_module(platform_defaults: &BTreeMap<String, PlatformDefault
 /// Serde merges multiple attributes, so adding `deserialize_with` preserves the field's defaults
 /// and serialization rules.
 ///
-/// Fields are matched by their Rust type, not by name. Runs after `PathShortener`, so prelude types
-/// use their short names.
+/// Fields are matched by their Rust type. Routing allowlists keep strict string validation: a null
+/// item cast to an empty prefix would allow every metric. Runs after `PathShortener`, so prelude
+/// types use their short names.
 fn listize(file: &mut syn::File) {
+    let struct_names = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Struct(s) => Some(s.ident.to_string()),
+            _ => None,
+        })
+        .collect();
+    let strict_maps: BTreeSet<_> = [
+        "experimental.metrics_endpoint_routing.metric_allowlist",
+        "experimental.metrics_endpoint_routing.metric_prefix_allowlist",
+    ]
+    .into_iter()
+    .map(|path| resolve_owner_and_leaf(file, &struct_names, path))
+    .collect();
+
     for item in &mut file.items {
         let Item::Struct(s) = item else { continue };
         let syn::Fields::Named(fields) = &mut s.fields else {
@@ -654,9 +671,17 @@ fn listize(file: &mut syn::File) {
                     #[serde(deserialize_with = "crate::list_de::deserialize_space_separated_or_seq")]
                 ));
             } else if is_string_map_vec_string(&field.ty) {
-                field.attrs.push(parse_quote!(
-                    #[serde(deserialize_with = "crate::list_de::deserialize_string_map_scalar_or_seq")]
-                ));
+                let deserializer = if strict_maps.contains(&(
+                    s.ident.to_string(),
+                    field.ident.as_ref().expect("named field").to_string(),
+                )) {
+                    "crate::list_de::deserialize_strict_string_map_scalar_or_seq"
+                } else {
+                    "crate::list_de::deserialize_string_map_scalar_or_seq"
+                };
+                field
+                    .attrs
+                    .push(parse_quote!(#[serde(deserialize_with = #deserializer)]));
             } else if is_vec_json_value(&field.ty) || is_vec_json_map(&field.ty) || is_vec_string_map(&field.ty) {
                 field.attrs.push(parse_quote!(
                     #[serde(deserialize_with = "crate::list_de::deserialize_json_array_or_string")]

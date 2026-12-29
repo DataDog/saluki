@@ -115,6 +115,36 @@ where
         .collect())
 }
 
+/// Deserialize routing allowlists without coercing non-string values.
+///
+/// A scalar string is one complete value. In particular, an explicit empty prefix matches every
+/// metric, but a null or compound value must not silently become that wildcard.
+pub(crate) fn deserialize_strict_string_map_scalar_or_seq<'de, D>(
+    deserializer: D,
+) -> Result<HashMap<String, Vec<String>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum ScalarOrSeq {
+        Scalar(String),
+        Seq(Vec<String>),
+    }
+
+    let values = crate::cast_de::deserialize_map_or_json_string::<_, HashMap<String, ScalarOrSeq>>(deserializer)?;
+    Ok(values
+        .into_iter()
+        .map(|(key, value)| {
+            let value = match value {
+                ScalarOrSeq::Scalar(value) => vec![value],
+                ScalarOrSeq::Seq(values) => values,
+            };
+            (key, value)
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::Value;

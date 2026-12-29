@@ -187,6 +187,13 @@ mod tests {
     }
 
     #[test]
+    fn explicit_empty_prefix_matches_every_metric() {
+        let kernel = MetricAllowlistKernel::for_allowlist(&[], &["billing.".to_string(), String::new()]);
+        assert!(kernel.should_forward(&Metric::gauge("billing.latency", 1.0)));
+        assert!(kernel.should_forward(&Metric::gauge("other.metric", 1.0)));
+    }
+
+    #[test]
     fn mirroring_handles_disabled_empty_and_allowlist() {
         let disabled = MetricAllowlistKernel::for_mirroring(
             true,
