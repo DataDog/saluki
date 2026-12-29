@@ -1035,8 +1035,8 @@ async fn encode_v2_metrics(
 
     flush_v2_metrics(request_builder, payloads_tx, payload_info).await?;
 
-    // Now try to encode the metric again. An empty payload can still have no room for it, for example with a limit of zero
-    // metrics per payload, or when the framing of a V1 payload takes a large metric over the uncompressed size limit.
+    // Now try to encode the metric again. An empty payload can still have no room for it. This happens with a limit of
+    // zero metrics per payload. It also happens when V1 framing takes a large metric over the uncompressed size limit.
     match request_builder.encode(metric_to_retry).await {
         Ok(None) => Ok(true),
         Ok(Some(metric)) => {
