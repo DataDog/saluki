@@ -591,12 +591,12 @@ pub(crate) fn collect_for(corpus: &Corpus, platform_defaults: &PlatformDefaults)
 }
 
 /// The validation a step must get, stated from the streamed `api_key` alone and not from the
-/// validator: a missing, null or blank (whitespace-only) string key is the typed
-/// [`Validation::MissingApiKey`]; any other key is accepted. Validation has no other rule, so no other
-/// result is expected.
+/// validator: a missing, null, collection or blank (whitespace-only) string key is the typed
+/// [`Validation::MissingApiKey`]. The Agent's string cast reads a collection as an empty string.
+/// Any other key is accepted. Validation has no other rule, so no other result is expected.
 fn expected_validation(api_key: Option<&JsonValue>) -> Validation {
     let blank = match api_key {
-        None | Some(JsonValue::Null) => true,
+        None | Some(JsonValue::Null | JsonValue::Array(_) | JsonValue::Object(_)) => true,
         Some(JsonValue::String(key)) => key.trim().is_empty(),
         Some(_) => false,
     };
@@ -1644,21 +1644,21 @@ mod tests {
     fn a_rejected_update_fails_its_own_deserialize_check_and_nothing_after() {
         let mut replay = Replay::new(Commit::Translated);
         replay.apply(&snapshot_of(&[("api_key", json!("k"))]));
-        let (step, _) = replay.apply(&set("allow_arbitrary_tags", json!([])));
-        let checks = checks_of(&step, false, &["allow_arbitrary_tags"], &mut no_isolation);
+        let (step, _) = replay.apply(&set("dogstatsd_tags", json!(true)));
+        let checks = checks_of(&step, false, &["dogstatsd_tags"], &mut no_isolation);
         assert_eq!(checks.len(), 1, "{checks:?}");
         assert_eq!(checks[0].0, Tier::Deserialize);
-        assert_eq!(checks[0].1, "allow_arbitrary_tags");
+        assert_eq!(checks[0].1, "dogstatsd_tags");
         assert_eq!(
             checks[0].2,
             Some(Adp::error(
-                "invalid type: sequence, expected a boolean, a boolean string, or a number"
+                "invalid type: boolean `true`, expected a sequence or a string list"
             ))
         );
 
         // An accepted update passes deserialization and reaches the later stages.
-        let (step, _) = replay.apply(&set("allow_arbitrary_tags", json!(true)));
-        let checks = checks_of(&step, false, &["allow_arbitrary_tags"], &mut no_isolation);
+        let (step, _) = replay.apply(&set("dogstatsd_tags", json!([])));
+        let checks = checks_of(&step, false, &["dogstatsd_tags"], &mut no_isolation);
         assert_eq!(
             checks.iter().map(|c| c.0).collect::<Vec<_>>(),
             [Tier::Deserialize, Tier::Translate, Tier::Validate]
@@ -1688,20 +1688,16 @@ mod tests {
     #[test]
     fn a_snapshot_deserialize_error_no_setting_explains_gets_its_own_check() {
         let step = Replay::new(Commit::Translated)
-            .apply(&snapshot_of(&[("allow_arbitrary_tags", json!([]))]))
+            .apply(&snapshot_of(&[("dogstatsd_tags", json!(true))]))
             .0;
-        let whole = "invalid type: sequence, expected a boolean, a boolean string, or a number";
-        let explained = checks_of(&step, true, &["allow_arbitrary_tags"], &mut |_| Some(Adp::error(whole)));
+        let whole = "invalid type: boolean `true`, expected a sequence or a string list";
+        let explained = checks_of(&step, true, &["dogstatsd_tags"], &mut |_| Some(Adp::error(whole)));
         assert_eq!(
             explained,
-            [(
-                Tier::Deserialize,
-                "allow_arbitrary_tags".into(),
-                Some(Adp::error(whole))
-            )]
+            [(Tier::Deserialize, "dogstatsd_tags".into(), Some(Adp::error(whole)))]
         );
 
-        let other = checks_of(&step, true, &["allow_arbitrary_tags"], &mut |_| {
+        let other = checks_of(&step, true, &["dogstatsd_tags"], &mut |_| {
             Some(Adp::error("another error"))
         });
         assert_eq!(other.len(), 2, "{other:?}");
@@ -1715,6 +1711,8 @@ mod tests {
         for (api_key, expected) in [
             (json!(""), Validation::MissingApiKey),
             (json!(" \t"), Validation::MissingApiKey),
+            (json!([]), Validation::MissingApiKey),
+            (json!({"nested": ["not-a-key"]}), Validation::MissingApiKey),
             (json!("k"), Validation::Valid),
         ] {
             let step = Replay::new(Commit::Translated)

@@ -31,6 +31,7 @@ mod translate_error;
 pub use cast_de::cast_to_f64;
 pub use cast_de::cast_to_string;
 pub use cast_de::invalid_boolean_keys;
+pub use cast_de::invalid_scalar_keys;
 pub use env_decode::EnvDecode;
 pub use env_reader::{
     apply_datadog_env, apply_datadog_env_vars, apply_env_at_path, datadog_leaf_paths, datadog_renamed_keys, EnvKey,
@@ -271,11 +272,23 @@ mod scalar_shape_tests {
     }
 
     #[test]
-    fn a_malformed_scalar_is_still_rejected() {
+    fn malformed_scalars_read_as_the_type_zero_value() {
+        let config: DatadogConfiguration = serde_json::from_value(json!({
+            "dogstatsd_non_local_traffic": [true],
+            "dogstatsd_port": "8125ms",
+            "dogstatsd_log_file_max_size": ["10MB"],
+        }))
+        .expect("Agent scalar fallback deserializes");
+        assert!(!config.dogstatsd_non_local_traffic);
+        assert_eq!(config.dogstatsd_port, 0);
+        assert_eq!(config.dogstatsd_log_file_max_size, "");
+    }
+
+    #[test]
+    fn strict_range_and_non_finite_errors_are_still_rejected() {
         for malformed in [
-            json!({ "dogstatsd_non_local_traffic": [true] }),
-            json!({ "dogstatsd_port": "8125ms" }),
-            json!({ "dogstatsd_log_file_max_size": ["10MB"] }),
+            json!({ "dogstatsd_port": "9223372036854775808" }),
+            json!({ "forwarder_backoff_factor": "inf" }),
         ] {
             let result: Result<DatadogConfiguration, _> = serde_json::from_value(malformed.clone());
             assert!(result.is_err(), "{malformed} should be rejected");

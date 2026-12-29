@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    Match Datadog Agent behavior when a scalar configuration setting receives an
+    unparseable string or a map or list. Use the setting type's zero value and
+    log a warning that names the setting without exposing its value. Required
+    values, such as the API key, still undergo validation.

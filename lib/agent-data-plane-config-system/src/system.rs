@@ -6,7 +6,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use agent_data_plane_config::{Provenance, SalukiConfiguration};
-use datadog_agent_config::{invalid_boolean_keys, DatadogConfiguration, TranslateErrors};
+use datadog_agent_config::{invalid_scalar_keys, DatadogConfiguration, TranslateErrors};
 use saluki_common::sync::live::{self, Live, LivePublisher, LiveSource};
 use saluki_config::dynamic::ConfigUpdate;
 use serde::Deserialize;
@@ -533,18 +533,18 @@ pub(crate) struct Sources {
 fn deserialize_sources(merged: &Value) -> Result<Sources> {
     let saluki = SalukiOnly::deserialize(merged)?;
     let datadog = DatadogConfiguration::deserialize(merged)?;
-    warn_invalid_booleans(merged);
+    warn_invalid_scalars(merged);
     Ok(Sources { datadog, saluki })
 }
 
-/// Logs a warning for each Datadog setting whose invalid boolean string reads as `false`.
+/// Logs a warning for each Datadog scalar setting that reads as its type's zero value.
 ///
 /// The warning omits the value, because a misplaced credential can be there.
-fn warn_invalid_booleans(merged: &Value) {
-    for key in invalid_boolean_keys(merged) {
+fn warn_invalid_scalars(merged: &Value) {
+    for key in invalid_scalar_keys(merged) {
         warn!(
             config_key = key,
-            "Invalid boolean string. Reading this setting as false, as the Datadog Agent does. Use true or false."
+            "Invalid scalar value. Reading this setting as its type's zero value, as the Datadog Agent does. Check the setting's type."
         );
     }
 }
@@ -679,6 +679,61 @@ mod tests {
         assert_eq!(keys, ["data_plane.otlp.enabled", "logs_enabled"]);
         for value in warnings.iter().flat_map(|event| event.fields.values()) {
             assert!(!value.contains("secret-api-key"), "{value}");
+        }
+    }
+
+    #[test]
+    fn scalar_fallback_warnings_name_keys_without_exposing_values() {
+        let secret = "secret-api-key";
+        let raw = json!({
+            "dogstatsd_port": "8125.5",
+            "apm_config": { "errors_per_second": secret },
+            "expected_tags_duration": secret,
+            "site": { "nested": [secret, {"other": secret}] },
+            "logs_enabled": [secret],
+        });
+        let (result, events) = log_capture::capture(|| super::deserialize_sources(&raw));
+        let sources = result.expect("invalid scalars deserialize");
+        assert_eq!(sources.datadog.dogstatsd_port, 0);
+        assert_eq!(sources.datadog.apm_config.errors_per_second, 0.0);
+        assert_eq!(sources.datadog.expected_tags_duration, Duration::ZERO);
+        assert_eq!(sources.datadog.site, "");
+        assert!(!sources.datadog.logs_enabled);
+        let warnings: Vec<_> = events
+            .iter()
+            .filter(|event| event.level == tracing::Level::WARN)
+            .collect();
+        let keys: Vec<_> = warnings
+            .iter()
+            .map(|event| event.fields["config_key"].as_str())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "apm_config.errors_per_second",
+                "dogstatsd_port",
+                "expected_tags_duration",
+                "logs_enabled",
+                "site"
+            ]
+        );
+        for value in warnings.iter().flat_map(|event| event.fields.values()) {
+            assert!(!value.contains(secret), "{value}");
+        }
+    }
+
+    #[test]
+    fn scalar_collection_fallback_does_not_bypass_api_key_validation() {
+        for raw in [
+            json!([]),
+            json!({}),
+            json!(["not-an-api-key"]),
+            json!({"nested": [1, 2]}),
+        ] {
+            let sources = SourceTree::all_explicit(json!({ "api_key": raw }));
+            let translated = translate_strict(&sources).expect("api_key collection coerces to an empty string");
+            assert_eq!(translated.shared.endpoints.api_key, "");
+            assert!(matches!(translate_authoritative(&sources), Err(Error::MissingApiKey)));
         }
     }
 

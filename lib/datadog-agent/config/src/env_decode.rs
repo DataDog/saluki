@@ -11,7 +11,7 @@
 //! value and substitutes an empty result, while this module propagates a hard error so the caller
 //! can reject the value instead of silently losing it. [`crate::cast_de`] describes the scalar exceptions,
 //! and [`EnvDecode::JsonArrayOrRawString`] is another.
-//! The Datadog environment reader keeps invalid boolean strings for the leaf deserializer's `false` fallback.
+//! The Datadog environment reader keeps unparseable scalar strings for the leaf deserializer's zero-value fallback.
 //!
 //! The scalar type fallbacks are the string half of [`crate::cast_de`], which every configuration
 //! source shares, so an environment variable and a file accept the same spellings for a leaf.
@@ -141,6 +141,23 @@ pub fn decode(raw: &str, how: EnvDecode) -> Result<Value, String> {
         EnvDecode::DecimalFloat => cast_de::parse_decimal_f64(raw).map(finite_number),
         EnvDecode::WhitespaceList => Ok(string_array(raw.split_whitespace())),
         EnvDecode::JsonArrayOrSingleString => json_array_or_single_string(raw),
+    }
+}
+
+/// Decodes a Datadog environment value, retaining scalar strings that require a zero-value fallback.
+///
+/// The typed adapters apply the fallback. Keeping the raw string lets translation warn with the key's name.
+pub(crate) fn decode_datadog(raw: &str, how: EnvDecode) -> Result<Value, String> {
+    let fallback = match how {
+        EnvDecode::Bool => cast_de::parse_bool(raw).is_err(),
+        EnvDecode::Integer | EnvDecode::SaturatingInteger => cast_de::invalid_integer_syntax(raw),
+        EnvDecode::Float => cast_de::invalid_float_syntax(raw),
+        _ => false,
+    };
+    if fallback {
+        Ok(Value::String(raw.to_owned()))
+    } else {
+        decode(raw, how)
     }
 }
 

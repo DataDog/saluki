@@ -3312,14 +3312,17 @@ mod tests {
     }
 
     #[test]
-    fn offline_reporter_rejects_an_unreadable_heartbeat_interval() {
-        // The schema declares the interval as a duration, so a value that isn't one fails the load, as for every
-        // other duration setting.
+    fn offline_reporter_reads_an_unreadable_heartbeat_interval_as_zero() {
         for value in ["not a duration", "-5s"] {
-            let result = serde_json::from_value::<DatadogConfiguration>(json!({
+            let (config, errors) = translate_explicit(json!({
                 "telemetry": { "offlinereporter": { "heartbeat_interval": value } },
             }));
-            assert!(result.is_err(), "{value}");
+            assert!(errors.is_none());
+            assert_eq!(
+                config.domains.dogstatsd.telemetry.offline_reporter.heartbeat_interval,
+                Duration::ZERO,
+                "{value}"
+            );
         }
     }
 

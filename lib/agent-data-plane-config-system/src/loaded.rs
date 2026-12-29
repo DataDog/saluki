@@ -415,7 +415,7 @@ mod tests {
         // Regression: the fallback reread the file, allowing its base and the first error to describe
         // different contents. Both readings now use the text captured by load.
         let path = std::env::temp_dir().join(format!("adp_captured_yaml_{}.yaml", std::process::id()));
-        std::fs::write(&path, "DogStatsD_Port: abc\nLog_Level: debug\n").unwrap();
+        std::fs::write(&path, "DogStatsD_Port: '9223372036854775808'\nLog_Level: debug\n").unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         std::fs::write(&path, "dogstatsd_port: 9999\nlog_level: warn\n").unwrap();
 
@@ -423,8 +423,14 @@ mod tests {
         let plain = build_base(&path, &text, EnvPrecedence::Disabled, KeyReading::AsWritten).unwrap();
         std::fs::remove_file(&path).ok();
 
-        assert_eq!(datadog, json!({"dogstatsd_port": "abc", "log_level": "debug"}));
-        assert_eq!(plain, json!({"DogStatsD_Port": "abc", "Log_Level": "debug"}));
+        assert_eq!(
+            datadog,
+            json!({"dogstatsd_port": "9223372036854775808", "log_level": "debug"})
+        );
+        assert_eq!(
+            plain,
+            json!({"DogStatsD_Port": "9223372036854775808", "Log_Level": "debug"})
+        );
         assert!(matches!(
             translate_strict(&SourceTree::all_explicit(datadog)),
             Err(Error::Deserialize { .. })
@@ -1244,16 +1250,10 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_integer_outside_the_invalid_octal_family_still_stops_startup() {
-        let result = load_with_environment("invalid_octal_boundary", "{}\n", &[("DD_DOGSTATSD_PORT", "08.")]);
-        match result {
-            Err(Error::Base { message }) => assert_eq!(
-                message,
-                "environment variable `DD_DOGSTATSD_PORT` (dogstatsd_port): invalid integer `08.`"
-            ),
-            Err(error) => panic!("expected a base error, got {error}"),
-            Ok(_) => panic!("`08.` should be rejected"),
-        }
+    fn a_malformed_integer_outside_the_invalid_octal_family_reads_as_zero() {
+        let loaded = load_with_environment("invalid_integer", "{}\n", &[("DD_DOGSTATSD_PORT", "08.")])
+            .expect("an invalid integer loads");
+        assert_eq!(loaded.local().domains.dogstatsd.listeners.port, 0);
     }
 
     #[test]
@@ -1436,11 +1436,11 @@ mod tests {
     }
 
     #[test]
-    fn build_base_rejects_a_malformed_environment_value() {
+    fn build_base_rejects_an_out_of_range_environment_value() {
         let _guard = test_env_lock();
         let path = std::env::temp_dir().join(format!("adp_build_base_bad_{}.yaml", std::process::id()));
         std::fs::write(&path, "dogstatsd_port: 8125\n").unwrap();
-        std::env::set_var("DD_DOGSTATSD_PORT", "not-a-number");
+        std::env::set_var("DD_DOGSTATSD_PORT", "9223372036854775808");
 
         let text = std::fs::read_to_string(&path).unwrap();
         let result = build_base(&path, &text, EnvPrecedence::AfterFile, KeyReading::Datadog);
@@ -1528,17 +1528,17 @@ mod tests {
     }
 
     #[test]
-    fn build_base_from_rejects_a_malformed_environment_value_as_build_base_does() {
+    fn build_base_from_rejects_an_out_of_range_environment_value_as_build_base_does() {
         let _guard = test_env_lock();
         let path = std::env::temp_dir().join(format!("adp_build_base_from_bad_{}.yaml", std::process::id()));
         std::fs::write(&path, "dogstatsd_port: 8125\n").unwrap();
-        std::env::set_var("DD_DOGSTATSD_PORT", "not-a-number");
+        std::env::set_var("DD_DOGSTATSD_PORT", "9223372036854775808");
         let text = std::fs::read_to_string(&path).unwrap();
         let from_process = build_base(&path, &text, EnvPrecedence::AfterFile, KeyReading::Datadog);
         std::env::remove_var("DD_DOGSTATSD_PORT");
         std::fs::remove_file(&path).ok();
 
-        let vars = [("DD_DOGSTATSD_PORT".to_string(), "not-a-number".to_string())];
+        let vars = [("DD_DOGSTATSD_PORT".to_string(), "9223372036854775808".to_string())];
         let from_vars = build_base_from(
             "dogstatsd_port: 8125\n",
             &path,
@@ -1981,11 +1981,10 @@ mod tests {
         // them they cannot be translated, so every key is read as written, as for the last file,
         // whose valid respelling is ignored along with the invalid one.
         let cases = [
-            "Log_Level: [a]\n",
+            "Dogstatsd_Tags: {invalid: shape}\n",
             "DATA_PLANE: {standalone_mode: maybe}\n",
-            "data_plane.otlp.enabled: [true]\n",
             "Dogstatsd_Log_File_Max_Size: bogus\n",
-            "DogStatsD_Port: abc\nLog_Level: debug\n",
+            "DogStatsD_Port: 9223372036854775808\nLog_Level: debug\n",
         ];
         for (index, yaml) in cases.into_iter().enumerate() {
             let test = format!("fallback_{index}");
@@ -2131,8 +2130,18 @@ mod tests {
     }
 
     #[test]
+    fn respelled_scalar_keys_use_zero_fallback_without_discarding_other_settings() {
+        let yaml = "Log_Level: debug\nDogStatsD_Port: abc\ndata_plane.otlp.enabled: [true]\n";
+        let loaded = try_load("scalar_fallback", yaml).expect("Agent-style scalar fallback loads");
+        assert!(loaded.yaml_fallback_error.is_none());
+        assert_eq!(loaded.local().control.logging.level, "debug");
+        assert_eq!(loaded.local().domains.dogstatsd.listeners.port, 0);
+        assert!(!loaded.local().control.otlp);
+    }
+
+    #[test]
     fn a_former_setting_name_still_moves_when_keys_are_read_as_written() {
-        let yaml = "Log_Level: [a]\nmetric_filterlist: [b]\nstatsd_metric_blocklist: [a]\n";
+        let yaml = "Dogstatsd_Tags: {invalid: shape}\nmetric_filterlist: [b]\nstatsd_metric_blocklist: [a]\n";
         let loaded = try_load("renamed_fallback", yaml).expect("the keys-as-written reading loads");
 
         assert!(loaded.yaml_fallback_error.is_some());
@@ -2370,7 +2379,7 @@ mod tests {
         assert_eq!(reading.deprecated_names, both);
 
         // Only the keys-as-written reading translates.
-        let reading = read(&format!("{respelled}Log_Level: [a]\n"));
+        let reading = read(&format!("{respelled}Dogstatsd_Tags: {{invalid: shape}}\n"));
         assert!(reading.yaml_fallback_error.is_some());
         assert_eq!(
             reading.local.expect("translates").domains.dogstatsd.listeners.port,
