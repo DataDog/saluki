@@ -180,16 +180,18 @@ An integer that doesn't fit in an `i64` is an error. For a key whose translator 
 set `saturate_integer: true` on its overlay entry. The key then reads such a value as `i64::MAX` or `i64::MIN`, in the
 file and in the environment. The build rejects the option on a key that isn't an `integer`.
 
-A scalar setting reads a string that doesn't parse as its type's zero value, not the schema default.
-The zero values are `false`, `0`, `0.0`, or a zero duration. A map or list supplied to a scalar setting has the same
-fallback, including an empty string for string settings. Optional scalars read these values as `Some(zero)`, not `None`.
+When a scalar setting holds a string that doesn't parse, it reads as its type's zero value, not the schema default.
+The zero values are `false`, `0`, `0.0`, or a zero duration. A map or list in a scalar setting reads the same way.
+For a string setting, the zero value is an empty string. Optional scalars read these values as `Some(zero)`, not `None`.
 
 The source tree keeps the original value. Translation warns with the canonical setting name and omits the value to
 avoid exposing credentials. Downstream validation still applies: an `api_key` collection reads as an empty string,
 so an authoritative configuration rejects it as a missing API key. String-map values and Saluki-only settings keep
 their strict parsers. Non-finite floating-point values remain errors.
 
-Logging translation treats an empty `log_level` as the default level. Invalid non-empty log levels remain errors.
+ADP logging translation treats an exactly empty `log_level` as the default level at startup and during live updates.
+This compatibility rule keeps scalar collection coercion from preventing logging startup. Invalid non-empty log levels,
+including whitespace-only strings, remain errors.
 
 ### Invalid boolean strings
 
