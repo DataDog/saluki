@@ -1,0 +1,5 @@
+fixes:
+  - |
+    Accept non-string values in string-list-map configuration settings, including
+    ``additional_endpoints``, with the Datadog Agent's string conversions.
+    Keep scalar map values as one string instead of splitting them on whitespace.

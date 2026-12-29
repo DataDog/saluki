@@ -9,9 +9,8 @@ use std::fmt;
 
 use serde::de::{self, DeserializeOwned, Deserializer, SeqAccess, Visitor};
 use serde::Deserialize;
-use tracing::warn;
 
-use crate::cast_de::cast_to_string;
+use crate::cast_de::cast_to_string_or_default;
 
 /// Deserialize a `Vec<String>` from either a sequence or a string.
 ///
@@ -45,15 +44,7 @@ where
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<String>, A::Error> {
             let mut values = Vec::new();
             while let Some(item) = seq.next_element::<serde_json::Value>()? {
-                let value = cast_to_string(&item).unwrap_or_else(|_| {
-                    warn!(
-                        %item,
-                        "Reading a list item that is not a string, a number, or a boolean as an empty string. \
-                         Write the item as a string, such as `\"key:value\"`."
-                    );
-                    String::new()
-                });
-                values.push(value);
+                values.push(cast_to_string_or_default(&item));
             }
             Ok(values)
         }
@@ -98,8 +89,9 @@ where
     Ok(values.into_iter().map(Option::unwrap_or_default).collect())
 }
 
-/// Deserialize string-list map values from either scalar strings or sequences.
+/// Deserialize string-list map values from either scalars or sequences.
 ///
+/// Values and sequence items use the Agent's `cast.ToString`: scalars become strings, and compounds become empty strings.
 /// Scalar values are normalized into one-element vectors. Unlike standalone string-list fields,
 /// scalar map values are not split on whitespace because each scalar represents one complete value.
 /// The map may also arrive as a JSON-encoded string (see
@@ -110,20 +102,13 @@ pub(crate) fn deserialize_string_map_scalar_or_seq<'de, D>(
 where
     D: Deserializer<'de>,
 {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum ScalarOrSeq {
-        Scalar(String),
-        Seq(Vec<String>),
-    }
-
-    let values = crate::cast_de::deserialize_map_or_json_string::<_, HashMap<String, ScalarOrSeq>>(deserializer)?;
+    let values = crate::cast_de::deserialize_map_or_json_string::<_, HashMap<String, serde_json::Value>>(deserializer)?;
     Ok(values
         .into_iter()
         .map(|(key, value)| {
             let value = match value {
-                ScalarOrSeq::Scalar(value) => vec![value],
-                ScalarOrSeq::Seq(values) => values,
+                serde_json::Value::Array(values) => values.iter().map(cast_to_string_or_default).collect(),
+                value => vec![cast_to_string_or_default(&value)],
             };
             (key, value)
         })
@@ -230,8 +215,44 @@ mod tests {
     }
 
     #[test]
-    fn string_map_rejects_non_string_values() {
-        assert!(serde_json::from_str::<MapHolder>(r#"{"map":{"endpoint":5}}"#).is_err());
+    fn string_map_casts_values_without_splitting_scalar_strings() {
+        // DataDog/cast v1.8.0's ToStringMapStringSliceE casts map[string]interface{} values and items with ToString.
+        let map = serde_json::json!({
+            "integer": 5,
+            "negative": -7,
+            "float": 1.5,
+            "whole_float": 1.0,
+            "bool": true,
+            "null": null,
+            "string": "first second",
+            "json_string": "[\"first\",\"second\"]",
+            "empty_string": "",
+            "object": {"nested": [1]},
+            "sequence": [5, -7, 1.5, 1.0, true, false, null, "first second", {"nested": [1]}, [2]],
+            "empty_sequence": [],
+        });
+        for raw in [map.clone(), Value::String(map.to_string())] {
+            let parsed = parse_map(&serde_json::json!({"map": raw}).to_string());
+            for (key, expected) in [
+                ("integer", "5"),
+                ("negative", "-7"),
+                ("float", "1.5"),
+                ("whole_float", "1"),
+                ("bool", "true"),
+                ("null", ""),
+                ("string", "first second"),
+                ("json_string", "[\"first\",\"second\"]"),
+                ("empty_string", ""),
+                ("object", ""),
+            ] {
+                assert_eq!(parsed[key], [expected], "{key}");
+            }
+            assert_eq!(
+                parsed["sequence"],
+                ["5", "-7", "1.5", "1", "true", "false", "", "first second", "", ""]
+            );
+            assert!(parsed["empty_sequence"].is_empty());
+        }
     }
 
     #[test]
@@ -243,7 +264,7 @@ mod tests {
 
     #[test]
     fn string_map_rejects_a_string_that_is_not_a_json_map() {
-        for encoded in [r#""not json""#, r#""[\"api-key\"]""#, r#""{\"endpoint\":5}""#] {
+        for encoded in [r#""not json""#, r#""[\"api-key\"]""#] {
             let json = format!(r#"{{"map":{encoded}}}"#);
             assert!(serde_json::from_str::<MapHolder>(&json).is_err(), "{json}");
         }

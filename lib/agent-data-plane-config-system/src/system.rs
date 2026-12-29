@@ -794,6 +794,30 @@ mod tests {
         .await;
     }
 
+    #[tokio::test]
+    async fn additional_endpoint_values_are_stringified_locally_and_from_the_stream() {
+        let local = datadog_yaml::from_str("additional_endpoints: {cr_a: 1}\n").expect("YAML parses");
+        let (system, agent_tx) = connected_system(local).await;
+        assert_eq!(system.config().shared.endpoints.additional_endpoints["cr_a"], ["1"]);
+
+        agent_tx
+            .send(ConfigUpdate::Partial(ConfigSetting::explicit(
+                "additional_endpoints",
+                json!({ "cr_b": [2, 2.5, true, null] }),
+            )))
+            .await
+            .unwrap();
+        await_config(&system, "stringified streamed endpoint values", |config| {
+            config
+                .shared
+                .endpoints
+                .additional_endpoints
+                .get("cr_b")
+                .is_some_and(|values| values == &["2", "2.5", "true", ""])
+        })
+        .await;
+    }
+
     // Regression: the Agent streams `DD_ADDITIONAL_ENDPOINTS` as the raw JSON string it stores, and the
     // map deserializer rejected it, so the startup gate failed and ADP restarted in a loop.
     #[tokio::test]

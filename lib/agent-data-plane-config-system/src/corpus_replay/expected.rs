@@ -1456,15 +1456,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             cause: NUMERIC_MAP_REPRESENTATION,
         }),
         known_bug(Entry {
-            origin: "depth-yaml-map-int-values",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "GetStringMapStringSlice",
-            key: "additional_endpoints",
-            adp: Adp::error("data did not match any variant of untagged enum ScalarOrSeq"),
-            cause: NON_STRING_MAP_VALUE,
-        }),
-        known_bug(Entry {
             origin: "depth-yaml-mixed-string",
             tier: Leaf,
             at: "snapshot",
@@ -2162,15 +2153,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             ),
             cause: SCALAR_GIVEN_COLLECTION,
         }),
-        known_bug(Entry {
-            origin: "yaml-noncanonical-map-keys",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "GetStringMapStringSlice",
-            key: "additional_endpoints",
-            adp: Adp::error("data did not match any variant of untagged enum ScalarOrSeq"),
-            cause: NON_STRING_MAP_VALUE,
-        }),
     ]
 }
 const ABSENT_PROCESSING_RULES: Cause = Cause {
@@ -2209,12 +2191,6 @@ const MALFORMED_JSON_STRING: Cause = Cause {
 For `metric_filterlist_prefix` the getter returns the string, and the Agent's consumer logs an error and applies \
 no prefix rules",
     issue: Some(2756),
-};
-
-const NON_STRING_MAP_VALUE: Cause = Cause {
-    name: "non-string-map-value",
-    why: "a non-string value in a string map; the Agent's getter stringifies it, ADP rejects",
-    issue: Some(2752),
 };
 
 const NIL_MAP_ELEMENT: Cause = Cause {
