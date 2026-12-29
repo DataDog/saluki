@@ -199,11 +199,11 @@ impl fmt::Display for InvalidLogsEndpointReason {
 
 impl Endpoints {
     /// Returns the API key for the logs intake: `logs_config.api_key` when it isn't empty, and `api_key` otherwise.
-    pub fn logs_api_key(&self) -> String {
+    pub fn logs_api_key(&self) -> &str {
         if self.logs.api_key.is_empty() {
-            self.api_key.clone()
+            &self.api_key
         } else {
-            self.logs.api_key.clone()
+            &self.logs.api_key
         }
     }
 
