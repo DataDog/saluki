@@ -1877,7 +1877,8 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
             _ => {
                 warn!(
                     config_key = "logs_config.http_protocol",
-                    value = ?value, "Invalid HTTP protocol. Using `auto`."
+                    ?value,
+                    "Invalid HTTP protocol. Using `auto`."
                 );
                 ForwarderHttpProtocol::Auto
             }
