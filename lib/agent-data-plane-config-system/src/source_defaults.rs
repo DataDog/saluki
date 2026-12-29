@@ -69,6 +69,8 @@ fn defaults_with(is_present: impl Fn(&str) -> bool, exists: impl Fn(&str) -> boo
     let mut defaults = SourceTree::empty();
     defaults.insert("container_proc_root", json!(proc_root), Provenance::Default);
     defaults.insert("container_cgroup_root", json!(cgroup_root), Provenance::Default);
+    // The Agent checks non-empty environment markers here, not the parsed `eks_fargate` setting.
+    // https://github.com/DataDog/datadog-agent/blob/de2ef441d3bf5748ea01a25f08fbd5245f686bfd/pkg/config/setup/fixup_init.go#L65-L91
     if is_present("KUBERNETES") || is_present("KUBERNETES_SERVICE_PORT") || is_present("DD_EKS_FARGATE") {
         defaults.insert("apm_config.apm_non_local_traffic", json!(true), Provenance::Default);
     }
@@ -213,6 +215,33 @@ dogstatsd_log_file: $HOME/dogstatsd.log
                 defaults.remove("apm_config.apm_non_local_traffic"),
                 non_local.then_some((json!(true), Provenance::Default))
             );
+        }
+    }
+
+    #[test]
+    fn eks_fargate_apm_default_uses_the_environment_marker_not_the_boolean_setting() {
+        use crate::loaded::{read_local, EnvPrecedence};
+
+        for (yaml, vars, non_local) in [
+            ("eks_fargate: true", vec![], false),
+            ("{}", vec![("DD_EKS_FARGATE".into(), "false".into())], true),
+        ] {
+            let reading = read_local(
+                yaml,
+                Path::new("defaults.yaml"),
+                &vars,
+                EnvPrecedence::AfterFile,
+                datadog_agent_config::datadog_renamed_keys(),
+            )
+            .unwrap();
+            let config: DatadogConfiguration = serde_json::from_value(reading.base.to_value()).unwrap();
+            assert_eq!(config.apm_config.apm_non_local_traffic, non_local, "{yaml}: {vars:?}");
+            if non_local {
+                assert_eq!(
+                    reading.base.provenance("apm_config.apm_non_local_traffic"),
+                    Provenance::Default
+                );
+            }
         }
     }
 
