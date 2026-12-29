@@ -2117,16 +2117,17 @@ fn conditionally_map_otlp_attribute(
             // handled elsewhere
         }
         ANALYTICS_EVENT_KEY => {
-            if !attrs.contains_key(EVENT_EXTRACTION_METRIC_KEY) {
+            if !attribute_is_set(attrs, EVENT_EXTRACTION_METRIC_KEY) {
                 let parsed = match &value {
                     AttributeValue::Bool(b) => Some(*b),
                     AttributeValue::String(s) => parse_bool(s.as_ref()),
                     _ => None,
                 };
                 if let Some(parsed) = parsed {
-                    attrs
-                        .entry(MetaString::from_static(EVENT_EXTRACTION_METRIC_KEY))
-                        .or_insert(AttributeValue::Float(if parsed { 1.0 } else { 0.0 }));
+                    attrs.insert(
+                        MetaString::from_static(EVENT_EXTRACTION_METRIC_KEY),
+                        AttributeValue::Float(if parsed { 1.0 } else { 0.0 }),
+                    );
                 }
             }
         }
@@ -2918,6 +2919,7 @@ mod tests {
                 kv_str("http.url", "u"),
             ],
             vec![
+                kv_empty(EVENT_EXTRACTION_METRIC_KEY),
                 kv_str(ANALYTICS_EVENT_KEY, "true"),
                 kv_str(SEMCONV_HTTP_RESPONSE_STATUS_CODE, "200"),
                 kv_str("env", "prod"),

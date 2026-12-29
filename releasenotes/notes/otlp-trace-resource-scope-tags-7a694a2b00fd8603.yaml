@@ -9,3 +9,6 @@ fixes:
   - |
     OTLP resource and string-valued span attributes named ``sampling.priority`` keep that tag name.
     Only numeric span attributes with that name become the ``_sampling_priority_v1`` metric.
+  - |
+    An OTLP resource ``env`` or ``version`` without a value becomes an empty span tag. If the root span has an empty
+    ``env`` or ``version``, the trace payload no longer takes that value from another span.
