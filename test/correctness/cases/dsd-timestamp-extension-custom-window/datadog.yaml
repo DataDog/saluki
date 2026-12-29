@@ -25,3 +25,9 @@ dogstatsd_workers_count: 1
 # to its retry queue. The retry queue sends them out of order, and drops the oldest ones when it is full. A larger
 # queue holds the whole run, so payloads go to the retry queue only when a request fails.
 forwarder_high_prio_buffer_size: 4096
+
+# The Agent sends one request at a time over HTTP/1.1, so its payloads arrive in order. ADP sends up to
+# `forwarder_max_concurrent_requests` requests at a time, 10 by default, and the intake can receive concurrent requests
+# in any order. A gauge with two values at its latest timestamp, in payloads that are in flight together, then resolves
+# to either value. With one request at a time, ADP also delivers its payloads in order.
+forwarder_max_concurrent_requests: 1
