@@ -1,3 +1,10 @@
+// The numeric values, in one place. An `as` cast can't read them from the enum, because `Other` carries data.
+const NO_PRIORITY: i32 = -128;
+const USER_DROP: i32 = -1;
+const AUTO_DROP: i32 = 0;
+const AUTO_KEEP: i32 = 1;
+const USER_KEEP: i32 = 2;
+
 /// A sampling decision from a tracer or sampler.
 ///
 /// The priority does not always determine whether a later sampler forwards the trace.
@@ -5,15 +12,15 @@
 #[repr(i32)]
 pub enum SamplingPriority {
     /// An explicit marker for no sampling decision.
-    NoPriority = -128,
+    NoPriority = NO_PRIORITY,
     /// A manual decision to drop.
-    UserDrop = -1,
+    UserDrop = USER_DROP,
     /// An automatic decision to drop.
-    AutoDrop = 0,
+    AutoDrop = AUTO_DROP,
     /// An automatic decision to keep.
-    AutoKeep = 1,
+    AutoKeep = AUTO_KEEP,
     /// A manual decision to keep.
-    UserKeep = 2,
+    UserKeep = USER_KEEP,
     // Prevents other crates from constructing a second form of a named priority, such as `Other { value: 1 }`.
     /// A priority without a named variant.
     #[non_exhaustive]
@@ -36,11 +43,11 @@ impl SamplingPriority {
     /// Returns the numeric priority, including unrecognized values unchanged.
     pub const fn as_i32(self) -> i32 {
         match self {
-            Self::NoPriority => -128,
-            Self::UserDrop => -1,
-            Self::AutoDrop => 0,
-            Self::AutoKeep => 1,
-            Self::UserKeep => 2,
+            Self::NoPriority => NO_PRIORITY,
+            Self::UserDrop => USER_DROP,
+            Self::AutoDrop => AUTO_DROP,
+            Self::AutoKeep => AUTO_KEEP,
+            Self::UserKeep => USER_KEEP,
             Self::Other { value } => value,
         }
     }
@@ -54,11 +61,11 @@ impl SamplingPriority {
 impl From<i32> for SamplingPriority {
     fn from(value: i32) -> Self {
         match value {
-            -128 => Self::NoPriority,
-            -1 => Self::UserDrop,
-            0 => Self::AutoDrop,
-            1 => Self::AutoKeep,
-            2 => Self::UserKeep,
+            NO_PRIORITY => Self::NoPriority,
+            USER_DROP => Self::UserDrop,
+            AUTO_DROP => Self::AutoDrop,
+            AUTO_KEEP => Self::AutoKeep,
+            USER_KEEP => Self::UserKeep,
             value => Self::Other { value },
         }
     }
