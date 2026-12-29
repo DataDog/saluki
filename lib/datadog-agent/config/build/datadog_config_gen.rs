@@ -652,7 +652,7 @@ fn listize(file: &mut syn::File) {
             _ => None,
         })
         .collect();
-    let strict_maps: BTreeSet<_> = [
+    let mut strict_maps: BTreeSet<_> = [
         "experimental.metrics_endpoint_routing.metric_allowlist",
         "experimental.metrics_endpoint_routing.metric_prefix_allowlist",
     ]
@@ -671,7 +671,7 @@ fn listize(file: &mut syn::File) {
                     #[serde(deserialize_with = "crate::list_de::deserialize_space_separated_or_seq")]
                 ));
             } else if is_string_map_vec_string(&field.ty) {
-                let deserializer = if strict_maps.contains(&(
+                let deserializer = if strict_maps.remove(&(
                     s.ident.to_string(),
                     field.ident.as_ref().expect("named field").to_string(),
                 )) {
@@ -689,6 +689,7 @@ fn listize(file: &mut syn::File) {
             }
         }
     }
+    assert!(strict_maps.is_empty(), "unmatched strict routing maps: {strict_maps:?}");
 }
 
 /// Returns whether `ty` is exactly `Vec<String>` (the shape typify emits for a string-list leaf

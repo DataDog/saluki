@@ -2268,9 +2268,9 @@ while the stream carries the reverted one",
 
 const YAML_SCALAR_MAP_STRING: Cause = Cause {
     name: "yaml-scalar-map-string",
-    why: "DataDog/cast v1.8.0's ToStringMapStringSliceE splits whitespace for YAML v2 map[interface{}]interface{} \
-values through ToStringSliceE, but wraps map[string]interface{} scalar values with ToString; ADP keeps each scalar \
-map value whole in both cases",
+    why: "DataDog/cast v1.8.0's ToStringMapStringSliceE splits YAML v2 map[interface{}]interface{} values on whitespace through ToStringSliceE. \
+It wraps map[string]interface{} scalar values with ToString. \
+ADP treats each scalar as one complete API key, independent of Go map representation",
     issue: None,
 };
 

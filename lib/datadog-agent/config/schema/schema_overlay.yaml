@@ -53,6 +53,9 @@ inventory:
       ADP dual-ships metrics, events, and service checks to `additional_endpoints` as the core Agent
       does.
 
+      ADP treats each scalar API-key string as one complete key, including whitespace. The core Agent
+      can split a scalar string on whitespace when it reads YAML. Use a list for multiple keys.
+
       ADP also sends logs to these endpoints, which the core Agent never does: the Agent sends logs only
       to the endpoints configured under `logs_config`, including `logs_config.additional_endpoints`.
       Only the logs ADP handles itself are affected: native OTLP logs, when it doesn't relay them to the

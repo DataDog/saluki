@@ -91,7 +91,8 @@ where
 
 /// Deserialize string-list map values from either scalars or sequences.
 ///
-/// Values and sequence items use the Agent's `cast.ToString`: scalars become strings, and compounds become empty strings.
+/// Values and sequence items use the Agent's `cast.ToString`: scalars become strings, and compounds
+/// become empty strings.
 /// Scalar values are normalized into one-element vectors. Unlike standalone string-list fields,
 /// scalar map values are not split on whitespace because each scalar represents one complete value.
 /// The map may also arrive as a JSON-encoded string (see
