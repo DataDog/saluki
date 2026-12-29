@@ -544,6 +544,7 @@ impl Default for MetricTagValueAllowlistEntry {
 pub struct InvalidMetricTagValueAllowlist(InvalidMetricTagValueAllowlistRepr);
 
 #[derive(Clone, Debug, PartialEq, Eq, Snafu)]
+#[snafu(module)]
 enum InvalidMetricTagValueAllowlistRepr {
     #[snafu(display(
         "metric tag value allow-list rule {rule} has an empty `metric_prefix`; configure a non-empty metric-name prefix"

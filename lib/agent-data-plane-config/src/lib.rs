@@ -78,6 +78,7 @@ impl SalukiConfiguration {
 pub struct Error(ErrorRepr);
 
 #[derive(Debug, Snafu)]
+#[snafu(module)]
 enum ErrorRepr {
     #[snafu(display("{context}: {source}"))]
     WithSource { context: String, source: BoxError },
