@@ -15,6 +15,7 @@
 //! - `empty-tag-filters`: null and an empty map both mean no log tag filters.
 //! - `numeric-map-representation`: ADP reads numeric map values as floats instead of integers.
 //! - `schema-enforce-unsupported`: ADP does not revert values that fail schema validation.
+//! - `yaml-scalar-map-string`: ADP keeps scalar map strings whole, regardless of the Agent's Go map type.
 //!
 //! Other entries are `known_bug`: ADP should match the Agent. Fixing a bug makes its entry fail,
 //! so remove it. Causes link tracking issues; each expectation applies to one check.
@@ -2153,6 +2154,17 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             ),
             cause: SCALAR_GIVEN_COLLECTION,
         }),
+        intentional(Entry {
+            origin: "yaml-noncanonical-map-keys",
+            tier: Bootstrap,
+            at: "snapshot",
+            getter: "GetStringMapStringSlice",
+            key: "additional_endpoints",
+            adp: Adp::value(
+                r#"{"8": ["j"], "https://n.test": ["1", "2.5"], "https://s.test": ["a b"], "true": ["k"]}"#,
+            ),
+            cause: YAML_SCALAR_MAP_STRING,
+        }),
     ]
 }
 const ABSENT_PROCESSING_RULES: Cause = Cause {
@@ -2251,6 +2263,14 @@ const SCHEMA_ENFORCE_UNSUPPORTED: Cause = Cause {
     why: "with schema.enforce, the Agent reverts a file or env value that fails schema validation to its default at \
 load (nodetreemodel/validation.go revertToDefault); ADP does not support schema.enforce and keeps the value locally, \
 while the stream carries the reverted one",
+    issue: None,
+};
+
+const YAML_SCALAR_MAP_STRING: Cause = Cause {
+    name: "yaml-scalar-map-string",
+    why: "DataDog/cast v1.8.0's ToStringMapStringSliceE splits whitespace for YAML v2 map[interface{}]interface{} \
+values through ToStringSliceE, but wraps map[string]interface{} scalar values with ToString; ADP keeps each scalar \
+map value whole in both cases",
     issue: None,
 };
 
