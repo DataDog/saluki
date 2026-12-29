@@ -4,6 +4,9 @@ use metrics::Counter;
 use saluki_metrics::MetricsBuilder;
 
 /// Telemetry of the logs forwarder.
+///
+/// The destinations share these counters. Like the Agent's counters of sent logs and bytes, they count each copy of a
+/// payload, so a log that goes to two destinations counts twice.
 #[derive(Clone)]
 pub(super) struct LogsForwarderTelemetry {
     /// Logs in payloads that the intake accepted.
