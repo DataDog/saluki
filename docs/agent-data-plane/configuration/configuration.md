@@ -2724,9 +2724,9 @@ carry only the prefixed copy. Convention keys and already-prefixed keys are exem
 
 ### `otlp_config.traces.infra_attributes.enabled`
 
-Controls whether entity and global tags from the workload metadata store are enriched onto OTLP traces.
-The default `true` attaches the tags the local metadata store holds for the resource's container. When
-`false`, traces carry only the resource attributes the sender provided.
+Controls whether ADP uses workload metadata to enrich OTLP traces. By default (`true`), ADP detects a missing
+`container.id` from the resource's origin information and adds entity and global tags. Set this option to
+`false` to turn off container ID detection and tag enrichment.
 
 ### `otlp_config.traces.span_name_as_resource_name`
 
