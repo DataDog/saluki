@@ -9,7 +9,11 @@
 //! has no stop grace period of its own: the shutdown timeout of the topology halts it, as for any component. The
 //! Agent stops sending when `logs_config.stop_grace_period` ends instead. Issue #4077 tracks this difference.
 
-use std::{pin::pin, time::Duration};
+use std::{
+    pin::pin,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use async_trait::async_trait;
 use http::Uri;
@@ -32,9 +36,7 @@ use crate::common::datadog::{
     api_key::ApiKeyCell,
     config::{ForwarderConfiguration, ForwarderHttpProtocol},
     io::{intake_http_client_builder, IntakeHttpClientSettings, InvalidApiKeyReporter, RB_BUFFER_CHUNK_SIZE},
-    middleware::{system_clock, UnixMillisClock},
     retry::{SecretsGateRefresher, SecretsHttpClassifier},
-    LOGS_V1_PATH, LOGS_V2_PATH,
 };
 
 mod destination;
@@ -49,8 +51,27 @@ use self::retry::RetryState;
 mod telemetry;
 use self::telemetry::LogsForwarderTelemetry;
 
+/// Version 2 logs intake path.
+const LOGS_V2_PATH: &str = "/api/v2/logs";
+
+/// Version 1 logs intake path, the legacy logs intake path.
+const LOGS_V1_PATH: &str = "/v1/input";
+
 /// Name of the logs intake in the logs of the API key cell.
 const LOGS_ENDPOINT_SOURCE: &str = "logs intake";
+
+/// A source of the current time, in milliseconds since the Unix epoch.
+type UnixMillisClock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// Returns a clock that reads the system time.
+fn system_clock() -> UnixMillisClock {
+    Arc::new(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_millis() as u64)
+            .unwrap_or_default()
+    })
+}
 
 /// Datadog logs forwarder configuration.
 pub struct DatadogLogsForwarderConfiguration {

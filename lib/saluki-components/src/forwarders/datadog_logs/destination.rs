@@ -20,11 +20,11 @@ use tokio::{
 };
 use tracing::{debug, warn};
 
-use super::{retry::RetryState, telemetry::LogsForwarderTelemetry};
+use super::{retry::RetryState, telemetry::LogsForwarderTelemetry, UnixMillisClock};
 use crate::common::datadog::{
     api_key::ApiKeyCell,
     io::InvalidApiKeyReporter,
-    middleware::{with_version_info, UnixMillisClock, DD_API_KEY_HEADER, DD_CURRENT_TIMESTAMP_HEADER},
+    middleware::{with_version_info, DD_API_KEY_HEADER},
     retry::SecretsHttpClassifier,
 };
 
@@ -35,6 +35,9 @@ pub(super) const DESTINATION_QUEUE_CAPACITY: usize = 8;
 ///
 /// The rest of the body is read and discarded.
 pub(super) const MAX_RESPONSE_BODY_BYTES: usize = 64 * 1024;
+
+/// Header that holds the time of an attempt, in milliseconds since the Unix epoch.
+static DD_CURRENT_TIMESTAMP_HEADER: HeaderName = HeaderName::from_static("dd-current-timestamp");
 
 /// Headers of Version 2 of the logs intake API. A Version 1 request doesn't send them.
 static LOGS_V2_HEADERS: [HeaderName; 3] = [

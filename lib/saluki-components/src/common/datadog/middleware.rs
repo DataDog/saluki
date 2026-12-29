@@ -1,8 +1,3 @@
-use std::{
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
-
 use http::{
     uri::{Authority, PathAndQuery, Scheme},
     HeaderName, HeaderValue, Request, Uri,
@@ -13,7 +8,6 @@ use super::endpoints::{endpoint_base_path, ResolvedEndpoint};
 static ALLOW_ARBITRARY_TAG_VALUE_HEADER: HeaderName = HeaderName::from_static("allow-arbitrary-tag-value");
 static DD_AGENT_VERSION_HEADER: HeaderName = HeaderName::from_static("dd-agent-version");
 pub(crate) static DD_API_KEY_HEADER: HeaderName = HeaderName::from_static("dd-api-key");
-pub(crate) static DD_CURRENT_TIMESTAMP_HEADER: HeaderName = HeaderName::from_static("dd-current-timestamp");
 
 /// Builds a middleware function that will update the request's URI to use the resolved endpoint's URI, and add the API
 /// key as a header.
@@ -117,19 +111,6 @@ pub fn with_version_info<B>() -> impl Fn(Request<B>) -> Request<B> + Clone {
             .insert(http::header::USER_AGENT, user_agent_header_value.clone());
         request
     }
-}
-
-/// A source of the current time, in milliseconds since the Unix epoch.
-pub(crate) type UnixMillisClock = Arc<dyn Fn() -> u64 + Send + Sync>;
-
-/// Returns a clock that reads the system time.
-pub(crate) fn system_clock() -> UnixMillisClock {
-    Arc::new(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_millis() as u64)
-            .unwrap_or_default()
-    })
 }
 
 #[cfg(test)]
