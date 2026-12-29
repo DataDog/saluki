@@ -2,8 +2,8 @@ description: >-
   ADP's OTLP receiver and the Agent's each receive the same fixed OTLP traces over gRPC, with the trace filters, the tag
   replacement rules, a custom peer tag, the normalize-only SQL mode and the container tag promotion set, and with every
   obfuscator that has a switch turned off. Each side must hold the value that its settings give, so that two sides that
-  ignore a setting fail where a probe shows it. The Agent drops five traces by their root, and ADP keeps them. The Agent
-  also adds the tags of Azure App Service from its environment, and ADP does not.
+  ignore a setting fail where a probe shows it. The Agent drops five traces by their root, and ADP keeps them. Both sides
+  add the tags of Azure App Service from their environment.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -139,9 +139,8 @@ procedure:
         - {service: checkout-flt, name: flt.survivor.child_targets, meta: {probe.block: "yes", probe.user: bot-1, probe.region: us-east}}
         - {service: checkout-flt, name: flt.ignore.survivor}
         - {service: checkout-flt, name: flt.ignore.survivor_child, resource: GET /health}
-        # The Agent adds the tags of Azure App Service to every span. ADP does not know them yet.
-        - side: baseline
-          service: checkout-flt
+        # Both sides add the tags of Azure App Service to every span.
+        - service: checkout-flt
           name: flt.survivor
           meta:
             aas.environment.instance_id: probe-instance
@@ -203,23 +202,3 @@ procedure:
           when:
             name: [flt.require.target, flt.reject.target, flt.regex_require.target, flt.regex_reject.target, flt.ignore.target]
           reason: The Agent computes no stats for a trace that it drops. ADP computes the stats of the root.
-        # The tags of Azure App Service, which the Agent adds from its environment to every span.
-        - gap: gap/otlp-azure-app-service-tags
-          issue: 2399
-          paths: [span.meta.aas.**]
-          kinds: [missing]
-          when:
-            service:
-              - checkout-flt
-              - checkout-rpl
-              - checkout-peer
-              - checkout-sql
-              - probe-ssi
-              - probe-obf-redis-raw-command
-              - probe-obf-valkey-raw-command
-              - probe-obf-memcached-command
-              - probe-obf-mongodb-query
-              - probe-obf-elasticsearch-body
-              - probe-obf-opensearch-body
-              - probe-obf-card-sixteen
-          reason: The Agent adds the tags of Azure App Service to each span when `WEBSITE_STACK` is set. ADP does not read the variables.
