@@ -4,13 +4,14 @@
 //! paths are not inferred by splitting names. [`apply_datadog_env_vars`] decodes each key's first
 //! non-empty environment value using [`crate::env_decode`]. Callers choose precedence with `overwrite`.
 //! An invalid boolean stays a string, so the typed deserializer reads it as `false`.
+//! Malformed collection JSON uses the Agent's per-key empty or partial fallback.
 
 use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 use tracing::warn;
 
-use crate::env_decode::{decode, json_object_or_empty, EnvDecode};
+use crate::env_decode::{decode, json_array_or_empty, json_map_array_or_empty, json_object_or_empty, EnvDecode};
 use crate::generated::env_keys::{DATADOG_ENV_KEYS, DATADOG_RENAMED_KEYS};
 
 /// One modeled configuration key and how to read it from the environment.
@@ -44,8 +45,7 @@ pub struct RenamedKey {
 ///
 /// # Errors
 ///
-/// Returns a message naming the environment variable when its value is malformed for the key's
-/// declared shape, unless the key is a boolean.
+/// Returns a message naming the environment variable when its value is malformed and has no Agent-compatible fallback.
 // This function is in use by action-check-runner, do not delete
 pub fn apply_datadog_env(base: &mut Value, overwrite: bool) -> Result<(), String> {
     apply_env_snapshot(base, EnvSnapshot::capture(), overwrite).map(drop)
@@ -62,8 +62,8 @@ pub fn apply_datadog_env(base: &mut Value, overwrite: bool) -> Result<(), String
 ///
 /// # Errors
 ///
-/// Returns a message naming the environment variable when its value is malformed for the key's
-/// declared shape, unless the key is a boolean. At startup this aborts the boot rather than silently dropping the value.
+/// Returns a message naming the environment variable when its value is malformed and has no Agent-compatible fallback.
+/// At startup, this aborts the boot.
 pub fn apply_datadog_env_vars(
     base: &mut Value, vars: impl IntoIterator<Item = (String, String)>, overwrite: bool,
 ) -> Result<Vec<String>, String> {
@@ -175,28 +175,70 @@ fn apply_proxy_env(root: &mut Map<String, Value>, env: &EnvSnapshot, overwrite: 
 
 /// Reads, decodes, and writes one key, and returns the name of the variable read.
 ///
-/// `keep_invalid_booleans` writes an invalid boolean as its raw string instead of returning an error.
+/// `agent_fallbacks` applies Datadog-specific collection and boolean fallbacks without relaxing Saluki-only callers.
 fn apply_one(
     root: &mut Map<String, Value>, env: &EnvSnapshot, env_vars: &[&str], path: &[&str], how: EnvDecode,
-    overwrite: bool, keep_invalid_booleans: bool,
+    overwrite: bool, agent_fallbacks: bool,
 ) -> Result<Option<String>, String> {
     let Some((name, raw)) = env.lookup(env_vars) else {
         return Ok(None);
     };
     let value = match how {
-        // Like the Agent's `ParseEnvJSON`, a value that isn't a JSON object reads as an empty map, which still replaces
-        // a value from the configuration file.
+        // Preserve ParseEnvJSON's nil map for raw Get consumers, including explicit null and malformed input.
+        // It still replaces the file value; typed map consumers read null as an empty map.
+        EnvDecode::JsonObjectOrEmpty if raw.trim() == "null" => Value::Null,
         EnvDecode::JsonObjectOrEmpty => json_object_or_empty(raw).unwrap_or_else(|error| {
             warn!(
                 env_var = name,
                 key = %path.join("."),
                 %error,
-                "Environment variable isn't a JSON object. Reading it as an empty map, as the Datadog Agent does."
+                "Environment variable isn't a JSON object. Reading it as a nil map, as the Datadog Agent does."
             );
+            Value::Null
+        }),
+        EnvDecode::JsonArrayOrEmpty | EnvDecode::JsonMapArrayOrEmpty => {
+            let decoded = if how == EnvDecode::JsonMapArrayOrEmpty {
+                json_map_array_or_empty(raw)
+            } else {
+                json_array_or_empty(raw)
+            };
+            decoded.unwrap_or_else(|error| {
+                warn!(
+                    env_var = name,
+                    key = %path.join("."),
+                    %error,
+                    "Environment variable isn't a JSON array. Reading it as an empty list, as the Datadog Agent does."
+                );
+                Value::Array(Vec::new())
+            })
+        }
+        // Keep malformed JSON for the typed map/list getter's empty fallback. Generic Saluki JSON remains strict.
+        EnvDecode::Json | EnvDecode::JsonValue if agent_fallbacks => decode(raw, how).unwrap_or_else(|error| {
+            warn!(
+                env_var = name,
+                key = %path.join("."),
+                %error,
+                "Environment variable isn't valid JSON. Keeping the string for the Datadog Agent collection fallback."
+            );
+            Value::String(raw.to_owned())
+        }),
+        EnvDecode::JsonListOrCommaSeparated | EnvDecode::JsonListOrSpaceSeparated if agent_fallbacks => {
+            decode(raw, how).unwrap_or_else(|error| {
+                warn!(
+                    env_var = name,
+                    key = %path.join("."),
+                    %error,
+                    "Environment variable isn't a JSON string list. Reading it as an empty list, as the Datadog Agent does."
+                );
+                Value::Array(Vec::new())
+            })
+        }
+        EnvDecode::TracesSpan if agent_fallbacks => decode(raw, how).unwrap_or_else(|error| {
+            warn!(env_var = name, %error, "Cannot parse analyzed spans; using an empty map, as the Datadog Agent does.");
             Value::Object(Map::new())
         }),
         // The typed deserializer reads the kept string as `false`.
-        EnvDecode::Bool if keep_invalid_booleans => decode(raw, how).unwrap_or_else(|_| Value::String(raw.to_owned())),
+        EnvDecode::Bool if agent_fallbacks => decode(raw, how).unwrap_or_else(|_| Value::String(raw.to_owned())),
         _ => decode(raw, how).map_err(|msg| format!("environment variable `{name}` ({}): {msg}", path.join(".")))?,
     };
     write_at_path(root, path, value, overwrite);
@@ -356,6 +398,116 @@ mod tests {
         let mut base = json!({});
         apply_datadog_env_vars(&mut base, vars(&[("DD_LOGS_ENABLED", "T")]), true).unwrap();
         assert_eq!(base["logs_enabled"], json!(true));
+    }
+
+    #[test]
+    fn malformed_datadog_collection_json_keeps_the_string_for_the_typed_empty_fallback() {
+        for (name, path) in [
+            ("DD_ADDITIONAL_ENDPOINTS", &["additional_endpoints"][..]),
+            ("DD_METRIC_TAG_FILTERLIST", &["metric_tag_filterlist"][..]),
+        ] {
+            for raw in ["not json", "{bad", "[bad]"] {
+                for overwrite in [false, true] {
+                    let mut base = json!({});
+                    write_at_path(base.as_object_mut().unwrap(), path, json!([]), true);
+                    let read = apply_datadog_env_vars(&mut base, vars(&[(name, raw)]), overwrite).unwrap();
+                    assert_eq!(read, [name]);
+                    assert_eq!(at(&base, path), Some(&if overwrite { json!(raw) } else { json!([]) }));
+                    let config: crate::DatadogConfiguration = serde_json::from_value(base).unwrap();
+                    assert!(config.additional_endpoints.is_empty());
+                    assert!(config.metric_tag_filterlist.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn datadog_json_list_transform_errors_replace_the_file_list_with_an_empty_list() {
+        for raw in ["[bad]", r#"["env:prod",7]"#] {
+            for overwrite in [false, true] {
+                let mut base = json!({"apm_config": {"filter_tags": {"require": ["file:tag"]}}});
+                apply_datadog_env_vars(&mut base, vars(&[("DD_APM_FILTER_TAGS_REQUIRE", raw)]), overwrite).unwrap();
+                assert_eq!(
+                    base["apm_config"]["filter_tags"]["require"],
+                    if overwrite { json!([]) } else { json!(["file:tag"]) },
+                    "{raw}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn datadog_json_map_lists_preserve_nil_elements_from_parse_env_json() {
+        for (name, path) in [
+            ("DD_APM_REPLACE_TAGS", &["apm_config", "replace_tags"][..]),
+            ("DD_METRIC_FILTERLIST_PREFIX", &["metric_filterlist_prefix"][..]),
+        ] {
+            for (raw, expected) in [
+                (r#"["cr-a","cr-b"]"#, json!([null, null])),
+                (r#"[{},"bad",null,{}]"#, json!([{}, null, null, {}])),
+                ("not json", json!([])),
+                (r#"{"name":"not a list"}"#, json!([])),
+            ] {
+                let base = apply_vars(&[(name, raw)]).unwrap();
+                assert_eq!(at(&base, path), Some(&expected), "{name}: {raw}");
+            }
+        }
+    }
+
+    #[test]
+    fn datadog_json_string_lists_use_the_empty_parse_env_json_fallback() {
+        for raw in ["not json", "{bad", r#"{"tag":"not a list"}"#] {
+            for overwrite in [false, true] {
+                let mut base = json!({"apm_config": {"peer_tags": ["file-tag"]}});
+                apply_datadog_env_vars(&mut base, vars(&[("DD_APM_PEER_TAGS", raw)]), overwrite).unwrap();
+                assert_eq!(
+                    base["apm_config"]["peer_tags"],
+                    if overwrite { json!([]) } else { json!(["file-tag"]) },
+                    "{raw}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn malformed_analyzed_spans_use_the_agent_empty_map_without_changing_precedence() {
+        for raw in ["not json", "service.operation=bad", "valid.operation=0.5,invalid"] {
+            for overwrite in [false, true] {
+                let mut base = json!({"apm_config": {"analyzed_spans": {"file.operation": 0.25}}});
+                apply_datadog_env_vars(&mut base, vars(&[("DD_APM_ANALYZED_SPANS", raw)]), overwrite).unwrap();
+                assert_eq!(
+                    base["apm_config"]["analyzed_spans"],
+                    if overwrite {
+                        json!({})
+                    } else {
+                        json!({"file.operation": 0.25})
+                    },
+                    "{raw}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn saluki_collection_json_errors_stay_errors() {
+        for how in [
+            EnvDecode::Json,
+            EnvDecode::JsonValue,
+            EnvDecode::JsonListOrSpaceSeparated,
+            EnvDecode::TracesSpan,
+        ] {
+            let mut base = json!({"key": ["file"]});
+            let result = apply_env_at_path_vars(
+                &mut base,
+                vars(&[("SALUKI_KEY", "[bad]")]),
+                &["SALUKI_KEY"],
+                &["key"],
+                how,
+                true,
+            );
+            assert!(result.is_err(), "{how:?}");
+            assert_eq!(base, json!({"key": ["file"]}));
+        }
     }
 
     #[test]
@@ -637,14 +789,13 @@ mod tests {
     }
 
     #[test]
-    fn logs_tag_filters_that_are_not_a_json_object_replace_the_file_value_with_an_empty_map() {
-        // Like the Agent, a value that isn't a JSON object reads as an empty map, which replaces the filters from the
-        // configuration file.
+    fn logs_tag_filters_that_are_not_a_json_object_replace_the_file_value_with_a_nil_map() {
+        // Preserve the nil map visible to raw Get consumers, replacing filters from the file.
         for raw in ["not json", r#"["a:b"]"#, r#""a:b""#, "null"] {
             let mut base = json!({ "logs_config": { "tag_filters": { "exclude": ["file:*"] } } });
             apply_datadog_env_vars(&mut base, vars(&[("DD_LOGS_CONFIG_TAG_FILTERS", raw)]), true)
-                .expect("a value that isn't a JSON object is read as an empty map");
-            assert_eq!(base, json!({ "logs_config": { "tag_filters": {} } }), "{raw}");
+                .expect("a value that isn't a JSON object is read as a nil map");
+            assert_eq!(base, json!({ "logs_config": { "tag_filters": null } }), "{raw}");
         }
 
         let mut base = json!({ "logs_config": { "tag_filters": { "exclude": ["file:*"] } } });

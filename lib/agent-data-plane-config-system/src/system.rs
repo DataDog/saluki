@@ -2211,28 +2211,34 @@ mod tests {
     }
 
     #[test]
-    fn a_metric_filter_prefix_value_that_is_not_a_list_of_objects_is_rejected() {
-        // The Agent lifts a lone map into a list and runs with no rules for a string or a string entry.
-        // ADP rejects each of these instead.
-        let cases = [
-            json!({ "prefix": "a." }),
-            json!("a."),
-            json!([{ "prefix": "a." }, "b."]),
-        ];
-        for value in cases {
+    fn metric_filter_prefix_collection_shapes_follow_the_agent_consumer() {
+        // A lone map is lifted; an undecodable entry drops every rule, not the whole configuration.
+        for (value, prefixes) in [
+            (json!({ "prefix": "a." }), vec!["a."]),
+            (json!({}), vec![]),
+            (json!("a."), vec![]),
+            (json!(r#"[{"prefix":"a."}]"#), vec![]),
+            (json!([{ "prefix": "a." }, "b."]), vec![]),
+        ] {
             let sources = SourceTree::all_explicit(json!({ "metric_filterlist_prefix": value.clone() }));
-            assert!(
-                matches!(translate_strict(&sources), Err(Error::Deserialize { .. })),
-                "{value}"
-            );
+            let config = translate_strict(&sources).unwrap_or_else(|e| panic!("{value}: {e}"));
+            let actual: Vec<_> = config
+                .domains
+                .dogstatsd
+                .metric_filter
+                .prefix_rules
+                .iter()
+                .map(|rule| rule.prefix.as_str())
+                .collect();
+            assert_eq!(actual, prefixes, "{value}");
         }
     }
 
     #[test]
     fn a_null_metric_filter_prefix_entry_is_the_empty_prefix() {
-        // As in the Agent, a null entry is an empty one, whose empty prefix matches every metric. A
-        // string holding a JSON list, as an environment variable supplies it, reads as that list.
-        let cases = [json!([{ "prefix": "a." }, null]), json!(r#"[{"prefix": "a."}, null]"#)];
+        // As in the Agent, a null entry is an empty one, whose empty prefix matches every metric.
+        // Environment JSON is decoded before this boundary; a literal string is not a JSON list.
+        let cases = [json!([{ "prefix": "a." }, null])];
         for value in cases {
             let sources = SourceTree::all_explicit(json!({ "metric_filterlist_prefix": value.clone() }));
             let config = translate_strict(&sources).unwrap_or_else(|e| panic!("{value}: {e}"));

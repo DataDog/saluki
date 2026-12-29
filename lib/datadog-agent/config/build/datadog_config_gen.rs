@@ -657,6 +657,15 @@ fn listize(file: &mut syn::File) {
                 field.attrs.push(parse_quote!(
                     #[serde(deserialize_with = "crate::list_de::deserialize_string_map_scalar_or_seq")]
                 ));
+            } else if s.ident == "DatadogConfiguration"
+                && field
+                    .ident
+                    .as_ref()
+                    .is_some_and(|name| name == "metric_filterlist_prefix")
+            {
+                field.attrs.push(parse_quote!(
+                    #[serde(deserialize_with = "crate::list_de::deserialize_metric_prefix_entries")]
+                ));
             } else if is_vec_json_value(&field.ty) || is_vec_json_map(&field.ty) || is_vec_string_map(&field.ty) {
                 field.attrs.push(parse_quote!(
                     #[serde(deserialize_with = "crate::list_de::deserialize_json_array_or_string")]

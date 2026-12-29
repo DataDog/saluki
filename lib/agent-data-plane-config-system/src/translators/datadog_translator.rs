@@ -623,7 +623,8 @@ fn parse_metric_prefix_rules(entries: &[serde_json::Map<String, serde_json::Valu
 ///
 /// Like the Agent, a field value that does not convert drops every rule instead of failing the
 /// configuration: on a decode error the Agent logs it and discards the entries `mapstructure` did
-/// decode. A value that is not a list of objects never reaches this: it fails to deserialize.
+/// decode. The source adapter already lifts a lone map and discards undecodable top-level values
+/// or entries, matching that same consumer behavior.
 ///
 /// https://github.com/DataDog/datadog-agent/blob/a682da124ffbc9ec820c118e3b2daaadff97623c/comp/filterlist/impl/filterlist.go#L103-L108
 pub(crate) fn metric_prefix_rules(entries: &[serde_json::Map<String, serde_json::Value>]) -> Vec<MetricPrefixRule> {

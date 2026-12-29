@@ -1,0 +1,6 @@
+fixes:
+  - |
+    Match the Datadog Agent's empty-collection fallbacks for malformed JSON
+    strings and incompatible collection shapes in configuration, rather than
+    rejecting the entire configuration. Invalid typed collection entries
+    remain errors where the Agent's consumer requires them.

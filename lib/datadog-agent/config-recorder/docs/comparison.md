@@ -89,7 +89,7 @@ round, trim, fold case, reorder a list, or coerce between integer and float.
 | `F64Map`        | `GetStringMap`            | equal key sets, each value a Go float equal under the `F64` rule; `null` matches `{}` |
 | `I64`           | `GetInt`, `GetInt64`      | equal integers                                                                          |
 | `Json`          | `Get`                     | the generic rule below, including the top-level value; a JSON string does not match the list it encodes |
-| `JsonList`      | `Get`                     | a list of equal length, elements equal in order by the generic rule below; a top-level `null` matches `[]` (decision 6) |
+| `JsonList`      | `Get`                     | a list of equal length, elements equal in order by the generic rule below; top-level empty collection inputs match `[]` (decision 16) |
 | `JsonMap`       | `GetStringMap`            | equal key sets, values equal by the generic rule below; `null` matches `{}` (decision 6) |
 | `JsonMapList`   | `Get`                     | the prefix rules each side runs with are equal in order (decision 15): ADP's are the rules its translator stores; the Agent's are the result decoded as its consumer does, or none when that decode fails |
 | `OptionI64`     | `GetInt`                  | `Some(n)` matches `n`; `None` matches `0` (decision 5)                                  |
@@ -98,7 +98,7 @@ round, trim, fold case, reorder a list, or coerce between integer and float.
 | `StringList`    | `GetStringSlice`          | equal lists in order; `null` (nil slice) matches `[]` (decision 6)                      |
 | `StringListMap` | `GetStringMapStringSlice` | equal key sets, each value an equal list; a `null` value matches `[]` (decision 6)      |
 | `StringMap`     | `GetStringMapString`      | equal key sets and values; `null` (nil map) matches `{}` (decision 6)                   |
-| `StringMapList` | `Get`                     | a list of equal length, each element a map of equal keys whose values are Go strings; a top-level `null` matches `[]` |
+| `StringMapList` | `Get`                     | a list of equal length, each element a map of equal keys whose values are Go strings; top-level empty collection inputs match `[]` (decision 16) |
 
 The generic rule, for a `serde_json::Value` against a `Get` value:
 
@@ -193,7 +193,9 @@ can't show this difference, so these rules can't catch it.
 | 14 | Byte sizes                | compare the string leaf only; also compare the parsed size | both: the leaf here, the size in the derived tier | ADP parses the string itself, so equal strings can give different byte counts. |
 | 15 | Lists of objects (`JsonMapList`) | compare the raw lists by the generic rule; compare what each side's consumer decodes | what each consumer decodes | No Agent consumer uses the raw `Get` value. `metric_filterlist_prefix`, the only key of this kind, is read by `loadMetricFilterListConfig` (comp/filterlist/impl/filterlist.go) through `structure.UnmarshalKey`, which decodes weakly into prefix entries and runs with no rules when that fails. Raw values that this decode treats alike, such as a `null` entry and `{}`, or a comma-separated `except_prefix` string and a list, run the same rules. The rule is therefore specific to that key: a unit test fails when another supported key has this Rust type, which then needs its own rule. |
 
-No normalization is allowed beyond decisions 5, 6, 8, 11 and 15.
+| 16 | Empty collection inputs (`JsonList`, `StringMapList`) | compare raw `Get` shapes only; compare the empty collection boundary | `null`, an empty map, or a malformed JSON string matches an empty typed list | The Agent's structured consumers treat an empty map as an empty slice and cannot decode a malformed string into entries. ADP warns and reads no entries instead of rejecting the configuration. This rule covers only that collection boundary, not successful entry decoding: valid JSON strings, non-empty maps, scalar values, and list elements retain their exact comparisons. In particular, nil-map elements remain intentional differences. Structured field coercion for mapper profiles remains a separate follow-up. |
+
+No normalization is allowed beyond decisions 5, 6, 8, 11, 15 and 16.
 
 ## 9. Adding a leaf kind or a getter
 

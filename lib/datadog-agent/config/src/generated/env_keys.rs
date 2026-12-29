@@ -305,7 +305,7 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
     EnvKey {
         env_vars: &["DD_APM_PEER_TAGS"],
         path: &["apm_config", "peer_tags"],
-        decode: EnvDecode::Json,
+        decode: EnvDecode::JsonArrayOrEmpty,
     },
     EnvKey {
         env_vars: &["DD_APM_PEER_TAGS_AGGREGATION"],
@@ -345,7 +345,7 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
     EnvKey {
         env_vars: &["DD_APM_REPLACE_TAGS"],
         path: &["apm_config", "replace_tags"],
-        decode: EnvDecode::Json,
+        decode: EnvDecode::JsonMapArrayOrEmpty,
     },
     EnvKey {
         env_vars: &["DD_APM_SPAN_DERIVED_PRIMARY_TAGS"],
@@ -1050,7 +1050,7 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
     EnvKey {
         env_vars: &["DD_METRIC_FILTERLIST_PREFIX"],
         path: &["metric_filterlist_prefix"],
-        decode: EnvDecode::Json,
+        decode: EnvDecode::JsonMapArrayOrEmpty,
     },
     EnvKey {
         env_vars: &["DD_METRIC_TAG_FILTERLIST"],
