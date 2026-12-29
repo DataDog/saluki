@@ -14,8 +14,6 @@ use saluki_core::data_model::event::trace::{
 };
 use saluki_core::data_model::event::Event;
 use saluki_core::data_model::{origin::OriginTagCardinality, tags::TagSet};
-#[cfg(test)]
-use saluki_env::workload::providers::TestWorkloadProvider;
 use stringtheory::interning::GenericMapInterner;
 use stringtheory::MetaString;
 
@@ -912,45 +910,8 @@ pub(crate) fn custom_status_code_registry() -> String {
     )
 }
 
-/// Translates a single-span OTLP trace with the given resource attributes.
 #[cfg(test)]
-pub(crate) fn translate_trace_with_resource(
-    settings: OtlpTracesSettings, provider: TestWorkloadProvider, attributes: Vec<otlp_common::KeyValue>,
-) -> Trace {
-    use otlp_protos::opentelemetry::proto::trace::v1::{ScopeSpans, Span as OtlpSpan};
-
-    let resource_spans = ResourceSpans {
-        resource: Some(OtlpResource {
-            attributes,
-            ..Default::default()
-        }),
-        scope_spans: vec![ScopeSpans {
-            spans: vec![OtlpSpan {
-                trace_id: vec![1; 16],
-                span_id: vec![1; 8],
-                name: "span".to_owned(),
-                end_time_unix_nano: 2,
-                ..Default::default()
-            }],
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    let mut translator = OtlpTracesTranslator::new(
-        settings,
-        5000,
-        SemanticRegistryProvider::default(),
-        OtlpOriginTagResolver::new(Arc::new(provider)),
-    );
-    let metrics = Metrics::for_tests();
-    let mut events = translator.translate_spans(resource_spans, &metrics, false);
-    let trace = events.next().and_then(Event::try_into_trace).expect("one trace");
-    assert!(events.next().is_none());
-    trace
-}
-
-#[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use datadog_agent_apm::semantics::test_util::{registry_json, TestRegistryPublisher};
@@ -972,6 +933,40 @@ mod tests {
 
     /// Default maximum resource name length, in bytes.
     const MAX_RESOURCE_LEN: usize = 5000;
+
+    /// Translates a single-span OTLP trace with the given resource attributes.
+    pub(crate) fn translate_trace_with_resource(
+        settings: OtlpTracesSettings, provider: TestWorkloadProvider, attributes: Vec<KeyValue>,
+    ) -> Trace {
+        let resource_spans = ResourceSpans {
+            resource: Some(OtlpResource {
+                attributes,
+                ..Default::default()
+            }),
+            scope_spans: vec![ScopeSpans {
+                spans: vec![OtlpSpan {
+                    trace_id: vec![1; 16],
+                    span_id: vec![1; 8],
+                    name: "span".to_owned(),
+                    end_time_unix_nano: 2,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut translator = OtlpTracesTranslator::new(
+            settings,
+            MAX_RESOURCE_LEN,
+            SemanticRegistryProvider::default(),
+            OtlpOriginTagResolver::new(Arc::new(provider)),
+        );
+        let metrics = Metrics::for_tests();
+        let mut events = translator.translate_spans(resource_spans, &metrics, false);
+        let trace = events.next().and_then(Event::try_into_trace).expect("one trace");
+        assert!(events.next().is_none());
+        trace
+    }
 
     fn string_kv(key: &str, value: &str) -> KeyValue {
         KeyValue {

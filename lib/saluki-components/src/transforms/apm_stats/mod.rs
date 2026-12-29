@@ -2625,7 +2625,7 @@ mod tests {
         use opentelemetry_semantic_conventions::resource::PROCESS_PID;
         use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value, AnyValue, KeyValue};
 
-        use crate::common::otlp::traces::translator::{traces_settings, translate_trace_with_resource};
+        use crate::common::otlp::traces::translator::{tests::translate_trace_with_resource, traces_settings};
 
         let mut provider = TestWorkloadProvider::new();
         provider.add_process_container(42, "cid");

@@ -2516,7 +2516,7 @@ mod tests {
     ) -> Trace {
         use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value, AnyValue, KeyValue};
 
-        use crate::common::otlp::traces::translator::translate_trace_with_resource;
+        use crate::common::otlp::traces::translator::tests::translate_trace_with_resource;
 
         let attributes = resource_attrs
             .iter()
