@@ -180,7 +180,7 @@ An integer that doesn't fit in an `i64` is an error. For a key whose translator 
 set `saturate_integer: true` on its overlay entry. The key then reads such a value as `i64::MAX` or `i64::MIN`, in the
 file and in the environment. The build rejects the option on a key that isn't an `integer`.
 
-Unparseable scalar strings read as the type's zero value, not the schema default: `false`, `0`, `0.0`, or a zero
+Scalar strings that cannot be parsed read as the type's zero value, not the schema default: `false`, `0`, `0.0`, or a zero
 duration. A map or list supplied to a scalar setting has the same fallback, including an empty string for string
 settings. Optional scalars read these values as `Some(zero)`, not `None`. The adapters consume the full collection
 before deserialization continues.

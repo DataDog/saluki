@@ -9,7 +9,7 @@
 //! accept every spelling the Agent accepts while keeping the schema's type. [`crate::env_decode`]
 //! uses the same parsers for environment strings.
 //!
-//! Scalar leaves read unparseable strings and collections as their type's zero value, as the Agent's getters do.
+//! Scalar leaves read invalid strings and collections as their type's zero value, as the Agent's getters do.
 //! A leaf deserializer doesn't know its key, so the caller warns with [`invalid_scalar_keys`].
 //! String-map values keep the fallible `cast.To*E` behavior.
 //!
@@ -84,13 +84,13 @@ pub(crate) fn invalid_float_syntax(raw: &str) -> bool {
         && !unsigned.eq_ignore_ascii_case(".inf")
 }
 
-/// Consumes an entire sequence before returning the scalar's zero value.
+/// Consumes an entire sequence before returning the zero value for the scalar type.
 pub(crate) fn zero_from_seq<'de, T: Default, A: SeqAccess<'de>>(mut seq: A) -> Result<T, A::Error> {
     while seq.next_element::<IgnoredAny>()?.is_some() {}
     Ok(T::default())
 }
 
-/// Consumes an entire map before returning the scalar's zero value.
+/// Consumes an entire map before returning the zero value for the scalar type.
 pub(crate) fn zero_from_map<'de, T: Default, A: MapAccess<'de>>(mut map: A) -> Result<T, A::Error> {
     while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
     Ok(T::default())
@@ -606,7 +606,7 @@ where
 ///
 /// # Errors
 ///
-/// Unparseable strings and collections read as zero.
+/// Strings that cannot be parsed and collections read as zero.
 /// Returns an error for an out-of-range number or malformed input.
 pub(crate) fn deserialize_i64<'de, D>(deserializer: D) -> Result<i64, D::Error>
 where
@@ -620,7 +620,7 @@ where
 ///
 /// # Errors
 ///
-/// Unparseable strings and collections read as zero.
+/// Strings that cannot be parsed and collections read as zero.
 /// Returns an error for a non-finite float or malformed input.
 pub(crate) fn deserialize_i64_saturating<'de, D>(deserializer: D) -> Result<i64, D::Error>
 where
@@ -633,7 +633,7 @@ where
 ///
 /// # Errors
 ///
-/// Unparseable strings and collections read as zero.
+/// Strings that cannot be parsed and collections read as zero.
 /// Returns an error for a non-finite numeric string or malformed input.
 pub(crate) fn deserialize_f64<'de, D>(deserializer: D) -> Result<f64, D::Error>
 where

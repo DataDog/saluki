@@ -3,7 +3,7 @@
 //! [`DATADOG_ENV_KEYS`] maps the Agent's declared variable names to nested configuration paths;
 //! paths are not inferred by splitting names. [`apply_datadog_env_vars`] decodes each key's first
 //! non-empty environment value using [`crate::env_decode`]. Callers choose precedence with `overwrite`.
-//! An unparseable scalar stays a string, so the typed deserializer applies the zero-value fallback.
+//! An invalid scalar stays a string, so the typed deserializer applies the zero-value fallback.
 
 use std::collections::HashMap;
 
@@ -45,7 +45,7 @@ pub struct RenamedKey {
 /// # Errors
 ///
 /// Returns a message naming the environment variable when its value is malformed for the key's
-/// declared shape, except for unparseable scalar strings.
+/// declared shape, except for invalid scalar strings.
 // This function is in use by action-check-runner, do not delete
 pub fn apply_datadog_env(base: &mut Value, overwrite: bool) -> Result<(), String> {
     apply_env_snapshot(base, EnvSnapshot::capture(), overwrite).map(drop)
@@ -57,13 +57,13 @@ pub fn apply_datadog_env(base: &mut Value, overwrite: bool) -> Result<(), String
 /// Also applies `HTTP_PROXY`/`HTTPS_PROXY` as fallbacks for their `DD_` forms. When `overwrite` is
 /// true, environment values replace existing values; otherwise, only absent paths are filled. A
 /// variable that supplied a key is returned either way.
-/// Unparseable scalar strings stay as strings for the typed deserializer's zero-value fallback.
+/// Invalid scalar strings stay as strings for the typed deserializer's zero-value fallback.
 /// The caller uses [`invalid_scalar_keys`](crate::invalid_scalar_keys) to warn about them.
 ///
 /// # Errors
 ///
 /// Returns a message naming the environment variable when its value is malformed for the key's
-/// declared shape, except for unparseable scalar strings. At startup an error aborts the boot.
+/// declared shape, except for invalid scalar strings. At startup an error aborts the boot.
 pub fn apply_datadog_env_vars(
     base: &mut Value, vars: impl IntoIterator<Item = (String, String)>, overwrite: bool,
 ) -> Result<Vec<String>, String> {
@@ -175,7 +175,7 @@ fn apply_proxy_env(root: &mut Map<String, Value>, env: &EnvSnapshot, overwrite: 
 
 /// Reads, decodes, and writes one key, and returns the name of the variable read.
 ///
-/// `agent_scalars` keeps unparseable scalar strings for the Agent-facing typed adapters.
+/// `agent_scalars` keeps invalid scalar strings for the Agent-facing typed adapters.
 fn apply_one(
     root: &mut Map<String, Value>, env: &EnvSnapshot, env_vars: &[&str], path: &[&str], how: EnvDecode,
     overwrite: bool, agent_scalars: bool,

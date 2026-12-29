@@ -11,7 +11,7 @@
 //! value and substitutes an empty result, while this module propagates a hard error so the caller
 //! can reject the value instead of silently losing it. [`crate::cast_de`] describes the scalar exceptions,
 //! and [`EnvDecode::JsonArrayOrRawString`] is another.
-//! The Datadog environment reader keeps unparseable scalar strings for the leaf deserializer's zero-value fallback.
+//! The Datadog environment reader keeps invalid scalar strings for the leaf deserializer's zero-value fallback.
 //!
 //! The scalar type fallbacks are the string half of [`crate::cast_de`], which every configuration
 //! source shares, so an environment variable and a file accept the same spellings for a leaf.

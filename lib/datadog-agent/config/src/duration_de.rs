@@ -21,7 +21,7 @@ use crate::cast_de::{zero_from_map, zero_from_seq};
 /// A numeric value is nanoseconds (matching the wire encoding and the classifier's
 /// `duration_value_as_nanos`); a string is parsed with `go_duration::parse_duration_or_nanos`,
 /// which accepts a Go duration or a bare integer count of nanoseconds. Negative numeric values
-/// clamp to zero since `Duration` cannot represent them. Unparseable strings and collections read as zero.
+/// clamp to zero since `Duration` cannot represent them. Invalid strings and collections read as zero.
 pub(crate) fn deserialize_go_duration<'de, D>(deserializer: D) -> Result<Duration, D::Error>
 where
     D: Deserializer<'de>,
