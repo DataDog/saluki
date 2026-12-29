@@ -888,7 +888,9 @@ async fn add_baseline_traces_pipeline_to_blueprint(
 
     let global_tags = trace_global_tags();
     if global_tags.origin.is_some() || !global_tags.span_tags.is_empty() {
-        info!(origin = ?global_tags.origin, span_tags = ?global_tags.span_tags, "Applying global trace tags.");
+        // Span tag values have not passed through tag replacement, which can redact them.
+        let span_tag_names: Vec<_> = global_tags.span_tags.iter().map(|(name, _)| *name).collect();
+        info!(origin = ?global_tags.origin, ?span_tag_names, "Applying global trace tags.");
     }
 
     let trace_obfuscation_config = TraceObfuscationConfiguration::new(
