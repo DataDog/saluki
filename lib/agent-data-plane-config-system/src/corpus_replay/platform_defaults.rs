@@ -5,7 +5,7 @@
 //! may have been recorded on another operating system.
 //!
 //! A declaration is a setting's `platform_default` mapping or a `${log_path}` / `${run_path}` default
-//! in the schema. Path defaults use independent Agent defaultpaths rules for each OS. Like the Agent's
+//! in the schema. Path defaults use independent Agent default path rules for each OS. Like the Agent's
 //! `getPlatformDefault`, we use a declared Fargate entry when on ECS Fargate, then a container entry
 //! when containerized, then the operating system, then `other`, then the type's zero value.
 //! A platform context consists of the operating system and container/Fargate flags. Expected values
@@ -199,7 +199,7 @@ fn collect_declarations(properties: &Map<String, Value>, prefix: &str, out: &mut
     }
 }
 
-/// Independently models the Agent's defaultpaths rules, not ADP's production path resolver.
+/// Independently models the Agent's default path rules, not ADP's production path resolver.
 /// A recorded default must agree with these rules before it can justify a host-specific expectation.
 fn resolve_path_template(template: &str, goos: &str) -> String {
     let (root, suffix) = if let Some(suffix) = template.strip_prefix("${log_path}") {
