@@ -186,7 +186,7 @@ impl AdditionalLogsEndpoint {
             .api_key
             .trim()
             .bytes()
-            .any(|byte| byte.is_ascii_control() && byte != b'\t')
+            .any(|byte| !(byte.is_ascii_graphic() || byte == b' ' || byte == b'\t'))
         {
             return Err(InvalidLogsEndpointReason::InvalidApiKey);
         }
@@ -1432,6 +1432,7 @@ mod tests {
                 { "host": "a.example.com", "api_key": "DELA[org]" },
                 { "host": "{region}.example.com" },
                 { "host": "a.example.com", "api_key": "two\nlines" },
+                { "host": "a.example.com", "api_key": "clé" },
                 { "host": "b.example.com", "is_reliable": false, "connection_reset_interval": 0 },
             ]))
             .0,

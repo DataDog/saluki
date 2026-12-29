@@ -2467,6 +2467,10 @@ inventory:
       - ADP skips an entry that it can't read, with a warning, where the core Agent keeps the fields
         that it can read.
       - ADP sends every entry with the API version of `logs_config.use_v2_api`.
+      - ADP skips an entry whose `api_key` has a character that isn't ASCII, with a warning.
+      - When the number of entries changes at runtime, or anything other than the `api_key` of an
+        entry, ADP keeps sending to the affected entries with their settings and API keys from before
+        the change. The core Agent stops sending to them until a restart.
 
       This only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy
       mode, the core Agent processes OTLP logs and applies this key.

@@ -621,11 +621,17 @@ mod tests {
     }
 
     #[test]
-    fn logs_additional_endpoints_are_read_from_the_environment_as_a_string() {
-        for raw in [r#"[{"host":"logs.example.com"}]"#, "not JSON"] {
+    fn logs_additional_endpoints_that_are_not_a_json_array_stay_a_string() {
+        for (raw, expected) in [
+            (
+                r#"[{"host":"logs.example.com","Port":"443"}]"#,
+                json!([{ "host": "logs.example.com", "Port": "443" }]),
+            ),
+            ("not JSON", json!("not JSON")),
+        ] {
             let base = apply_vars(&[("DD_LOGS_CONFIG_ADDITIONAL_ENDPOINTS", raw)])
                 .unwrap_or_else(|error| panic!("`{raw}` should load: {error}"));
-            assert_eq!(base["logs_config"]["additional_endpoints"], json!(raw));
+            assert_eq!(base["logs_config"]["additional_endpoints"], expected);
         }
     }
 
