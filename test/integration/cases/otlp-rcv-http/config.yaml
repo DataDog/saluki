@@ -30,8 +30,9 @@ participants:
   intake-agent: {type: datadog-intake}
 
 procedure:
-  # ADP listens, and its Agent leaves OTLP to ADP. The independent Agent starts its own OTLP pipeline. No request goes
-  # out before all three hold.
+  # ADP listens, and its Agent leaves OTLP to ADP. The independent Agent starts its OTLP pipeline. Its collector
+  # waits for the trace-agent to accept traces before it replies. The trace-loader can bind the internal port before
+  # the trace-agent serves gRPC, so wait for the trace-agent's startup log.
   - parallel:
       - step: log_contains
         on: adp
@@ -47,6 +48,10 @@ procedure:
         on: agent
         process: agent
         pattern: "Everything is ready. Begin running and processing data."
+        timeout: 60s
+      - step: log_contains
+        on: agent
+        pattern: "trace-agent running..."
         timeout: 60s
   # Each scenario sends the same request to ADP and to the Agent. A step sends its request once, and judges the one
   # answer. The Agent must meet `expect`. ADP must meet `expect` or its `known` entry, which names the gap and the issue
