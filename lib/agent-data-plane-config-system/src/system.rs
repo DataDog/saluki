@@ -794,6 +794,38 @@ mod tests {
         .await;
     }
 
+    #[tokio::test]
+    async fn additional_endpoint_values_are_stringified_locally_and_from_the_stream() {
+        let local = datadog_yaml::from_str("additional_endpoints: {cr_a: 1}\n").expect("YAML parses");
+        let (system, agent_tx) = connected_system(local).await;
+        assert_eq!(system.config().shared.endpoints.additional_endpoints["cr_a"], ["1"]);
+
+        let env_system =
+            standalone_system_with_env(json!({}), &[("DD_ADDITIONAL_ENDPOINTS", r#"{"https://x.test":[5]}"#)])
+                .expect("JSON-decoded environment maps stringify values like the Agent");
+        assert_eq!(
+            env_system.config().shared.endpoints.additional_endpoints["https://x.test"],
+            ["5"]
+        );
+
+        agent_tx
+            .send(ConfigUpdate::Partial(ConfigSetting::explicit(
+                "additional_endpoints",
+                json!({ "cr_b": [2, 2.5, true, null] }),
+            )))
+            .await
+            .unwrap();
+        await_config(&system, "stringified streamed endpoint values", |config| {
+            config
+                .shared
+                .endpoints
+                .additional_endpoints
+                .get("cr_b")
+                .is_some_and(|values| values == &["2", "2.5", "true", ""])
+        })
+        .await;
+    }
+
     // Regression: the Agent streams `DD_ADDITIONAL_ENDPOINTS` as the raw JSON string it stores, and the
     // map deserializer rejected it, so the startup gate failed and ADP restarted in a loop.
     #[tokio::test]
@@ -1184,6 +1216,94 @@ mod tests {
                 prefixes,
                 "{source}"
             );
+        }
+    }
+
+    #[test]
+    fn experimental_metric_allowlists_reject_non_string_values() {
+        for (field, env) in [
+            (
+                "metric_allowlist",
+                "DD_EXPERIMENTAL_METRICS_ENDPOINT_ROUTING_METRIC_ALLOWLIST",
+            ),
+            (
+                "metric_prefix_allowlist",
+                "DD_EXPERIMENTAL_METRICS_ENDPOINT_ROUTING_METRIC_PREFIX_ALLOWLIST",
+            ),
+        ] {
+            for value in [
+                json!(null),
+                json!(5),
+                json!(true),
+                json!({ "nested": "billing." }),
+                json!(["billing.", null]),
+                json!(["billing.", 5]),
+                json!(["billing.", true]),
+                json!(["billing.", {}]),
+                json!(["billing.", []]),
+            ] {
+                let policies = json!({ "https://primary.example.com": value });
+                for (source, result) in [
+                    (
+                        "file",
+                        standalone_system(json!({
+                            "experimental": { "metrics_endpoint_routing": { (field): policies.clone() } }
+                        })),
+                    ),
+                    (
+                        "environment",
+                        standalone_system_with_env(json!({}), &[(env, &policies.to_string())]),
+                    ),
+                ] {
+                    assert!(result.is_err(), "{source} {field} must reject {value}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn experimental_metric_allowlists_preserve_explicit_string_values() {
+        let policies = json!({
+            "https://scalar.example.com": "billing. request.",
+            "https://all.example.com": "",
+            "https://list.example.com": ["billing.", ""],
+            "https://none.example.com": []
+        });
+        for (source, result) in [
+            (
+                "file",
+                standalone_system(json!({
+                    "experimental": { "metrics_endpoint_routing": {
+                        "metric_allowlist": policies.clone(),
+                        "metric_prefix_allowlist": policies.clone()
+                    } }
+                })),
+            ),
+            (
+                "environment",
+                standalone_system_with_env(
+                    json!({}),
+                    &[
+                        (
+                            "DD_EXPERIMENTAL_METRICS_ENDPOINT_ROUTING_METRIC_ALLOWLIST",
+                            &policies.to_string(),
+                        ),
+                        (
+                            "DD_EXPERIMENTAL_METRICS_ENDPOINT_ROUTING_METRIC_PREFIX_ALLOWLIST",
+                            &policies.to_string(),
+                        ),
+                    ],
+                ),
+            ),
+        ] {
+            let system = result.unwrap_or_else(|error| panic!("{source} boots: {error}"));
+            let routing = &system.config().domains.metrics_endpoint_routing;
+            for values in [&routing.metric_allowlists, &routing.metric_prefix_allowlists] {
+                assert_eq!(values["https://scalar.example.com"], ["billing. request."], "{source}");
+                assert_eq!(values["https://all.example.com"], [""], "{source}");
+                assert_eq!(values["https://list.example.com"], ["billing.", ""], "{source}");
+                assert!(values["https://none.example.com"].is_empty(), "{source}");
+            }
         }
     }
 

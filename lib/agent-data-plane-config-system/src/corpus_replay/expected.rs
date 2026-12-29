@@ -15,6 +15,7 @@
 //! - `empty-tag-filters`: null and an empty map both mean no log tag filters.
 //! - `numeric-map-representation`: ADP reads numeric map values as floats instead of integers.
 //! - `schema-enforce-unsupported`: ADP does not revert values that fail schema validation.
+//! - `yaml-scalar-map-string`: ADP keeps scalar map strings whole, regardless of the Agent's Go map type.
 //!
 //! Other entries are `known_bug`: ADP should match the Agent. Fixing a bug makes its entry fail,
 //! so remove it. Causes link tracking issues; each expectation applies to one check.
@@ -1456,15 +1457,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             cause: NUMERIC_MAP_REPRESENTATION,
         }),
         known_bug(Entry {
-            origin: "depth-yaml-map-int-values",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "GetStringMapStringSlice",
-            key: "additional_endpoints",
-            adp: Adp::error("data did not match any variant of untagged enum ScalarOrSeq"),
-            cause: NON_STRING_MAP_VALUE,
-        }),
-        known_bug(Entry {
             origin: "depth-yaml-mixed-string",
             tier: Leaf,
             at: "snapshot",
@@ -2162,14 +2154,16 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             ),
             cause: SCALAR_GIVEN_COLLECTION,
         }),
-        known_bug(Entry {
+        intentional(Entry {
             origin: "yaml-noncanonical-map-keys",
             tier: Bootstrap,
             at: "snapshot",
             getter: "GetStringMapStringSlice",
             key: "additional_endpoints",
-            adp: Adp::error("data did not match any variant of untagged enum ScalarOrSeq"),
-            cause: NON_STRING_MAP_VALUE,
+            adp: Adp::value(
+                r#"{"8": ["j"], "https://n.test": ["1", "2.5"], "https://s.test": ["a b"], "true": ["k"]}"#,
+            ),
+            cause: YAML_SCALAR_MAP_STRING,
         }),
     ]
 }
@@ -2209,12 +2203,6 @@ const MALFORMED_JSON_STRING: Cause = Cause {
 For `metric_filterlist_prefix` the getter returns the string, and the Agent's consumer logs an error and applies \
 no prefix rules",
     issue: Some(2756),
-};
-
-const NON_STRING_MAP_VALUE: Cause = Cause {
-    name: "non-string-map-value",
-    why: "a non-string value in a string map; the Agent's getter stringifies it, ADP rejects",
-    issue: Some(2752),
 };
 
 const NIL_MAP_ELEMENT: Cause = Cause {
@@ -2275,6 +2263,14 @@ const SCHEMA_ENFORCE_UNSUPPORTED: Cause = Cause {
     why: "with schema.enforce, the Agent reverts a file or env value that fails schema validation to its default at \
 load (nodetreemodel/validation.go revertToDefault); ADP does not support schema.enforce and keeps the value locally, \
 while the stream carries the reverted one",
+    issue: None,
+};
+
+const YAML_SCALAR_MAP_STRING: Cause = Cause {
+    name: "yaml-scalar-map-string",
+    why: "DataDog/cast v1.8.0's ToStringMapStringSliceE splits YAML v2 map[interface{}]interface{} values on whitespace through ToStringSliceE. \
+It wraps map[string]interface{} scalar values with ToString. \
+ADP treats each scalar as one complete API key, independent of Go map representation",
     issue: None,
 };
 

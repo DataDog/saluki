@@ -15,8 +15,8 @@
 //! Three deliberate divergences from `cast`:
 //!
 //! - A value `cast` cannot convert is a hard error here. `cast.To*` swallows its error and yields the
-//!   zero value. Invalid boolean strings, and integer strings with invalid octal digits (see
-//!   [`parse_i64`]), are exceptions. These read as the zero value.
+//!   zero value. String-list items, invalid boolean strings, and integer strings with invalid octal digits
+//!   (see [`parse_i64`]) are exceptions. These read as the zero value.
 //! - Surrounding whitespace is trimmed from a numeric string, which Go's parsers reject.
 //! - A float string must be finite. Go accepts `inf` and `nan`, which a JSON number cannot hold.
 
@@ -711,6 +711,16 @@ pub fn cast_to_string(value: &::serde_json::Value) -> Result<String, String> {
     value.deserialize_any(StringVisitor).map_err(|e| e.to_string())
 }
 
+/// Renders a collection value with `cast.ToString`, which keeps an empty string when the cast fails.
+pub(crate) fn cast_to_string_or_default(value: &Value) -> String {
+    cast_to_string(value).unwrap_or_else(|_| {
+        tracing::warn!(
+            "Reading a collection value that is not scalar as an empty string. Write the value as a string."
+        );
+        String::new()
+    })
+}
+
 /// Deserializes an optional `string` leaf, where an absent or null value stays `None`.
 ///
 /// # Errors
@@ -1364,9 +1374,12 @@ mod tests {
 
     #[test]
     fn string_map_coerces_scalar_values() {
+        // DataDog/cast v1.8.0's ToStringMapStringE casts each scalar with ToString.
         let values = serde_json::from_value::<StringMap>(json!({
             "bool": true,
             "integer": 3,
+            "float": 1.5,
+            "whole_float": 1.0,
             "null": null,
             "string": "datadog_only"
         }))
@@ -1375,6 +1388,8 @@ mod tests {
 
         assert_eq!(values["bool"], "true");
         assert_eq!(values["integer"], "3");
+        assert_eq!(values["float"], "1.5");
+        assert_eq!(values["whole_float"], "1");
         assert_eq!(values["null"], "");
         assert_eq!(values["string"], "datadog_only");
         assert!(serde_json::from_value::<StringMap>(json!({ "compound": [] })).is_err());

@@ -1,0 +1,6 @@
+fixes:
+  - |
+    Accept non-string API-key values in ``additional_endpoints`` and
+    ``apm_config.additional_endpoints`` with the Datadog Agent's string conversions.
+    Scalar map strings remain whole, including whitespace.
+    Experimental metric-routing allowlists still reject non-string values.
