@@ -82,6 +82,9 @@ pub struct AltLogsIntake {
 /// An entry of `logs_config.additional_endpoints`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AdditionalLogsEndpoint {
+    /// Position in the configured list, which also counts the entries that didn't decode.
+    pub position: usize,
+
     /// Host of the intake.
     pub host: String,
 
@@ -107,8 +110,8 @@ pub struct AdditionalLogsEndpoint {
 }
 
 impl AdditionalLogsEndpoint {
-    /// Decodes `logs_config.additional_endpoints` as the Agent's `getAdditionalEndpoints` does
-    /// (`comp/logs/agent/config/config_keys.go`), and returns the endpoints and the problems found.
+    /// Decodes `logs_config.additional_endpoints` as the Agent's [`getAdditionalEndpoints`](https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/comp/logs/agent/config/config_keys.go#L191-L199)
+    /// does, and returns the endpoints and the problems found.
     ///
     /// The Agent decodes a string with `encoding/json`, and another value with `mapstructure`, and logs a warning for a
     /// value that doesn't decode. This function leaves out an entry that doesn't decode, where the Agent keeps the
@@ -136,7 +139,7 @@ impl AdditionalLogsEndpoint {
         let mut endpoints = Vec::with_capacity(entries.len());
         let mut errors = Vec::new();
         for (index, entry) in entries.into_iter().enumerate() {
-            match Self::decode(&format!("additional_endpoints[{index}]"), entry, decoder) {
+            match Self::decode(index, entry, decoder) {
                 Ok(endpoint) => endpoints.push(endpoint),
                 Err(error) => errors.push(error),
             }
@@ -144,8 +147,9 @@ impl AdditionalLogsEndpoint {
         (endpoints, errors)
     }
 
-    fn decode(path: &str, value: &Value, decoder: Decoder) -> Result<Self, DecodeError> {
-        let entry = map(path, value)?;
+    fn decode(position: usize, value: &Value, decoder: Decoder) -> Result<Self, DecodeError> {
+        let path = format!("additional_endpoints[{position}]");
+        let entry = map(&path, value)?;
         let path_of = |name: &str| format!("{path}.{name}");
         let optional = |name: &'static str| Some(field(entry, name)).filter(|value| !value.is_null());
         let optional_boolean = |name| {
@@ -155,6 +159,7 @@ impl AdditionalLogsEndpoint {
         };
 
         Ok(Self {
+            position,
             host: string(&path_of("host"), field(entry, "host"), decoder)?,
             // The Agent's `Port` field has no tag, so the exact key is capitalized.
             port: integer(&path_of("port"), field(entry, "Port"), decoder)?,
@@ -178,12 +183,14 @@ impl AdditionalLogsEndpoint {
             return Err(InvalidLogsEndpointReason::NoHost);
         }
 
+        let use_ssl = self.use_ssl.unwrap_or(primary_use_ssl);
         let authority = match (self.port, self.host.contains(':')) {
             (0, _) => self.host.clone(),
             (port, true) => format!("[{}]:{port}", self.host),
             (port, false) => format!("{}:{port}", self.host),
         };
         validate_authority(&authority)?;
+        let authority = normalize_authority(&authority, use_ssl)?;
 
         // The URL parser escapes the path as Go's `URL.String` does.
         let path_prefix = if self.path_prefix.is_empty() {
@@ -199,7 +206,7 @@ impl AdditionalLogsEndpoint {
         };
 
         Ok(LogsEndpoint {
-            use_ssl: self.use_ssl.unwrap_or(primary_use_ssl),
+            use_ssl,
             authority,
             path_prefix,
             source: ADDITIONAL_ENDPOINTS_KEY,
@@ -210,6 +217,7 @@ impl AdditionalLogsEndpoint {
     /// Returns `true` if `other` differs from this endpoint only in its API key.
     fn same_route(&self, other: &Self) -> bool {
         let Self {
+            position: _,
             host,
             port,
             api_key: _,
@@ -281,10 +289,10 @@ pub enum LogsApiKey {
 
     /// The API key of an entry of `logs_config.additional_endpoints`.
     AdditionalEndpoint {
-        /// Position of the entry.
+        /// Position of the entry among the entries that decoded.
         index: usize,
 
-        /// Number of entries.
+        /// Number of entries that decoded.
         count: usize,
 
         /// The entry.
@@ -315,7 +323,7 @@ pub enum LogsEndpointWarning {
 
     /// An entry of `logs_config.additional_endpoints` can't give an endpoint. The resolution leaves it out.
     SkippedAdditionalEndpoint {
-        /// Position of the entry.
+        /// Position of the entry in the configured list.
         index: usize,
 
         /// Why the entry can't give an endpoint.
@@ -348,14 +356,13 @@ impl fmt::Display for LogsEndpointWarning {
             ),
             Self::DualShipWithoutIntake => write!(
                 f,
-                "`observability_pipelines_worker.logs.dual_ship` has no effect, because \
-                 `observability_pipelines_worker.logs.enabled` is false or \
-                 `observability_pipelines_worker.logs.url` is empty."
+                "`observability_pipelines_worker.logs.dual_ship` or `vector.logs.dual_ship` has no effect, \
+                 because no `logs.enabled` of these sections is true, or both `logs.url` are empty."
             ),
             Self::DualShipReliableWithoutDualShip => write!(
                 f,
-                "`observability_pipelines_worker.logs.dual_ship_reliable` has no effect, because \
-                 `observability_pipelines_worker.logs.dual_ship` is false."
+                "`observability_pipelines_worker.logs.dual_ship_reliable` or `vector.logs.dual_ship_reliable` has \
+                 no effect, because neither section has `logs.dual_ship` set to true."
             ),
         }
     }
@@ -563,7 +570,10 @@ impl Endpoints {
                     is_reliable: entry.is_reliable,
                     connection_reset_interval: entry.connection_reset_interval,
                 }),
-                Err(reason) => warnings.push(LogsEndpointWarning::SkippedAdditionalEndpoint { index, reason }),
+                Err(reason) => warnings.push(LogsEndpointWarning::SkippedAdditionalEndpoint {
+                    index: entry.position,
+                    reason,
+                }),
             }
         }
 
@@ -773,6 +783,20 @@ fn validate_authority(authority: &str) -> Result<(), InvalidLogsEndpointReason> 
         return Err(InvalidLogsEndpointReason::HostWithPath);
     }
     Ok(())
+}
+
+/// Returns `authority` with its host as a request URI can hold it.
+///
+/// The URL parser trims whitespace and writes an international host in Punycode, as Go's HTTP client does for such
+/// a host. It also leaves out the default port of the scheme.
+fn normalize_authority(authority: &str, use_ssl: bool) -> Result<String, InvalidLogsEndpointReason> {
+    let scheme = if use_ssl { "https" } else { "http" };
+    let url = Url::parse(&format!("{scheme}://{authority}")).map_err(InvalidLogsEndpointReason::InvalidUrl)?;
+    let host = url.host_str().ok_or(InvalidLogsEndpointReason::NoHost)?;
+    Ok(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    })
 }
 
 #[cfg(test)]
@@ -1210,6 +1234,7 @@ mod tests {
     #[test]
     fn additional_endpoints_decode_as_in_the_agent() {
         let full = AdditionalLogsEndpoint {
+            position: 0,
             host: "logs.example.com".to_string(),
             port: 8443,
             api_key: "key".to_string(),
@@ -1219,6 +1244,7 @@ mod tests {
             connection_reset_interval: Some(Duration::from_secs(30)),
         };
         let minimal = AdditionalLogsEndpoint {
+            position: 0,
             host: "logs.example.com".to_string(),
             port: 0,
             api_key: String::new(),
@@ -1267,7 +1293,7 @@ mod tests {
             (
                 "an entry that doesn't decode is left out",
                 json!([{ "host": "a", "port": "https" }, "b", { "host": "logs.example.com" }]),
-                vec![minimal],
+                vec![AdditionalLogsEndpoint { position: 2, ..minimal }],
                 2,
             ),
             ("a string that isn't JSON", json!("logs.example.com"), vec![], 1),
@@ -1316,6 +1342,19 @@ mod tests {
                 "https://a.example.com:8443",
             ),
             (json!({ "host": "::1", "port": 8443 }), false, "https://[::1]:8443"),
+            // Only the default port of the scheme is left out.
+            (
+                json!({ "host": "a.example.com", "port": 443 }),
+                true,
+                "http://a.example.com:443",
+            ),
+            // The host has to fit in a request URI.
+            (json!({ "host": "a.example.com " }), false, "https://a.example.com"),
+            (
+                json!({ "host": "exämple.com", "port": 8443 }),
+                false,
+                "https://xn--exmple-cua.com:8443",
+            ),
             (
                 json!({ "host": "a.example.com", "path_prefix": "/p" }),
                 false,
@@ -1352,14 +1391,16 @@ mod tests {
     #[test]
     fn additional_endpoints_that_cant_be_used_are_left_out() {
         let (destinations, warnings) = resolve_additional(LogsIntake {
-            additional_endpoints: additional(json!([
+            additional_endpoints: AdditionalLogsEndpoint::decode_list(&json!([
+                { "host": "undecodable.example.com", "port": "https" },
                 { "api_key": "no-host" },
                 { "host": "https://a.example.com" },
                 { "host": "a.example.com", "port": 70000 },
                 { "host": "a.example.com", "path_prefix": "/p?q" },
                 { "host": "a.example.com", "api_key": "DELA[org]" },
                 { "host": "b.example.com", "is_reliable": false, "connection_reset_interval": 0 },
-            ])),
+            ]))
+            .0,
             ..LogsIntake::default()
         });
 
@@ -1370,7 +1411,8 @@ mod tests {
                 other => panic!("unexpected warning: {other:?}"),
             })
             .collect::<Vec<_>>();
-        assert_eq!(vec![0, 1, 2, 3, 4], skipped);
+        // The positions also count the first entry, which didn't decode.
+        assert_eq!(vec![1, 2, 3, 4, 5], skipped);
         assert_eq!(1, destinations.len());
         assert_eq!("https://b.example.com", destinations[0].endpoint.base_url());
         assert!(!destinations[0].is_reliable);

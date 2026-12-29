@@ -108,7 +108,8 @@ pub fn integer(path: &str, value: &Value, decoder: Decoder) -> Result<i64, Decod
     let decoded = match (value, decoder) {
         (Value::Null, _) => Some(0),
         (Value::Number(value), Decoder::Json) => value.as_i64(),
-        (Value::Number(value), Decoder::Mapstructure) => value.as_i64().or(value.as_f64().map(|value| value as i64)),
+        (Value::Number(value), Decoder::Mapstructure) if value.is_f64() => value.as_f64().map(|value| value as i64),
+        (Value::Number(value), Decoder::Mapstructure) => value.as_i64(),
         (Value::Bool(value), Decoder::Mapstructure) => Some(i64::from(*value)),
         (Value::String(value), Decoder::Mapstructure) if value.is_empty() => Some(0),
         (Value::String(value), Decoder::Mapstructure) => value.parse().ok(),
@@ -244,6 +245,66 @@ mod tests {
                 Ok(expected.to_string()),
                 "{value}"
             );
+        }
+    }
+
+    #[test]
+    fn integers_decode_as_each_decoder_reads_them() {
+        // (value, expected with mapstructure, expected with JSON)
+        for (value, mapstructure, json) in [
+            (json!(null), Some(0), Some(0)),
+            (json!(-7), Some(-7), Some(-7)),
+            (json!(u64::MAX), None, None),
+            (json!(1.9), Some(1), None),
+            (json!(true), Some(1), None),
+            (json!(false), Some(0), None),
+            (json!(""), Some(0), None),
+            (json!("-7"), Some(-7), None),
+            (json!("1.5"), None, None),
+            (json!("text"), None, None),
+            (json!([7]), None, None),
+            (json!({}), None, None),
+        ] {
+            assert_eq!(
+                mapstructure,
+                integer("f", &value, Decoder::Mapstructure).ok(),
+                "{value}"
+            );
+            assert_eq!(json, integer("f", &value, Decoder::Json).ok(), "{value}");
+        }
+    }
+
+    #[test]
+    fn booleans_decode_as_each_decoder_reads_them() {
+        // (value, expected with mapstructure, expected with JSON)
+        for (value, mapstructure, json) in [
+            (json!(null), Some(false), Some(false)),
+            (json!(true), Some(true), Some(true)),
+            (json!(0), Some(false), None),
+            (json!(-2), Some(true), None),
+            (json!(0.5), Some(true), None),
+            (json!(""), Some(false), None),
+            (json!("yes"), None, None),
+            (json!("tRUE"), None, None),
+            (json!([true]), None, None),
+            (json!({}), None, None),
+        ] {
+            assert_eq!(
+                mapstructure,
+                boolean("f", &value, Decoder::Mapstructure).ok(),
+                "{value}"
+            );
+            assert_eq!(json, boolean("f", &value, Decoder::Json).ok(), "{value}");
+        }
+        // The spellings that Go's `strconv.ParseBool` accepts.
+        for (spellings, expected) in [
+            (["1", "t", "T", "true", "TRUE", "True"], true),
+            (["0", "f", "F", "false", "FALSE", "False"], false),
+        ] {
+            for spelling in spellings {
+                let decoded = boolean("f", &json!(spelling), Decoder::Mapstructure);
+                assert_eq!(Ok(expected), decoded, "{spelling}");
+            }
         }
     }
 
