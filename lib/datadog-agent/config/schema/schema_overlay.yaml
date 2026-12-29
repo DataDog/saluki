@@ -2467,7 +2467,6 @@ inventory:
       - ADP skips an entry that it can't read, with a warning, where the core Agent keeps the fields
         that it can read.
       - ADP sends every entry with the API version of `logs_config.use_v2_api`.
-      - ADP doesn't change the compression of logs when there are entries.
 
       This only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy
       mode, the core Agent processes OTLP logs and applies this key.
@@ -2540,7 +2539,7 @@ inventory:
       and applies this key.
 
   logs_config.compression_kind:
-    support: partial
+    support: full
     pipelines: [logs]
     description: "Payload compression algorithm (zstd or gzip)"
     documentation: |-
@@ -2548,10 +2547,8 @@ inventory:
       values warn and fall back to the default (zstd). If `additional_endpoints` are configured and this
       key is not explicitly configured, gzip is forced for compatibility.
 
-      ADP compresses logs payloads with this algorithm, and falls back to zstd with a warning on an
-      invalid value. ADP doesn't select gzip when `logs_config.additional_endpoints` is set and this key
-      isn't. This only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy
-      mode, the core Agent processes OTLP logs and applies this key.
+      ADP does the same. This only applies to the logs ADP handles itself: native OTLP logs and check
+      logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
 
   logs_config.compression_level:
     support: full
