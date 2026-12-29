@@ -91,10 +91,9 @@ impl TracerFlareProxy {
             site => site,
         };
         let endpoint = flare_endpoint(site, &flare_version_label(agent_version::version()))?;
-        let client_builder = intake_http_client_builder(&IntakeHttpClientSettings::from_forwarder_config(
-            &config.forwarder,
-            config.forwarder.effective_min_tls_version(),
-        ))?;
+        let client_builder = intake_http_client_builder(
+            &IntakeHttpClientSettings::from_forwarder_config_resolving_tls(&config.forwarder),
+        )?;
         Self::new(client_builder, endpoint, config.api_key.as_str())
     }
 

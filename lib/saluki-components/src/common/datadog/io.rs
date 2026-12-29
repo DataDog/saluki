@@ -413,6 +413,14 @@ impl IntakeHttpClientSettings {
             proxy: config.proxy.clone(),
         }
     }
+
+    /// Returns the HTTP client settings of the shared forwarder, with the minimum TLS version resolved from `config`.
+    ///
+    /// The resolution can log a warning, so a caller that builds several clients resolves the version once and calls
+    /// [`from_forwarder_config`](Self::from_forwarder_config) instead.
+    pub(crate) fn from_forwarder_config_resolving_tls(config: &ForwarderConfiguration) -> Self {
+        Self::from_forwarder_config(config, config.effective_min_tls_version())
+    }
 }
 
 /// Returns an HTTP client builder for Datadog intake traffic, with the given HTTP client settings.

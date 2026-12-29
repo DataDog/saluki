@@ -46,9 +46,8 @@ impl OrgPropagationMarkerFetcher {
     pub(super) fn new(
         forwarder: &ForwarderConfiguration, endpoint: String, api_key: ApiKeyCell,
     ) -> Result<Self, GenericError> {
-        let client = intake_http_client_builder(&IntakeHttpClientSettings::from_forwarder_config(
+        let client = intake_http_client_builder(&IntakeHttpClientSettings::from_forwarder_config_resolving_tls(
             forwarder,
-            forwarder.effective_min_tls_version(),
         ))?
         .build()?;
         Ok(Self::with_client(
