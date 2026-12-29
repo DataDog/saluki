@@ -324,7 +324,7 @@ fn positive_secs(key: &'static str, value: f64, default: f64) -> Duration {
         _ => {
             warn!(
                 config_key = key,
-                "Invalid value {value}: it should be more than 0. Using {default}."
+                value, default, "Value isn't greater than 0. Using the default."
             );
             Duration::from_secs_f64(default)
         }
@@ -1810,19 +1810,11 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     fn consume_logs_config_batch_max_concurrent_send(&mut self, value: i64) {
         // The Agent holds 0 in this key to mean `DefaultBatchMaxConcurrentSend`, and reads a negative value as 0 with a
         // warning.
-        let value = if value < 0 {
-            warn!(
-                config_key = "logs_config.batch_max_concurrent_send",
-                "Invalid value {value}: it should be 0 or more. Using 0."
-            );
-            0
-        } else {
-            value
-        };
-        self.config.domains.logs.sender.max_concurrent_sends = match usize::try_from(value) {
-            Ok(0) | Err(_) => DEFAULT_LOGS_MAX_CONCURRENT_SENDS,
-            Ok(sends) => sends,
-        };
+        self.config.domains.logs.sender.max_concurrent_sends =
+            match non_positive_as_zero("logs_config.batch_max_concurrent_send", value) {
+                0 => DEFAULT_LOGS_MAX_CONCURRENT_SENDS,
+                sends => sends as usize,
+            };
     }
 
     fn consume_logs_config_batch_max_content_size(&mut self, value: i64) {
@@ -1885,7 +1877,7 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
             _ => {
                 warn!(
                     config_key = "logs_config.http_protocol",
-                    "Invalid HTTP protocol {value:?}. Using \"auto\"."
+                    value, "Invalid HTTP protocol. Using `auto`."
                 );
                 ForwarderHttpProtocol::Auto
             }
@@ -1919,7 +1911,7 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
                 .sender_backoff_factor;
             warn!(
                 config_key = "logs_config.sender_backoff_factor",
-                "Invalid value {value}: it should be 2 or more. Using {default}."
+                value, default, "Value is less than 2. Using the default."
             );
             default
         };
@@ -1939,7 +1931,7 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
                 .sender_recovery_interval;
             warn!(
                 config_key = "logs_config.sender_recovery_interval",
-                "Invalid value {value}: it should be more than 0. Using {default}."
+                value, default, "Value isn't greater than 0. Using the default."
             );
             u32::try_from(default).unwrap_or(u32::MAX)
         };
