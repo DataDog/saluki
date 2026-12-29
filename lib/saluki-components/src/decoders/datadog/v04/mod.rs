@@ -279,7 +279,8 @@ fn decode_chunk<'a>(
     trace.trace_id_low = promoted.trace_id_low;
     trace.trace_id_high = promoted.trace_id_high;
     trace.sampling_mechanism = promoted.sampling_mechanism;
-    // The trace-agent sets the priority even when it is `NoPriority`. This prevents fallback to the span metric.
+    // The trace-agent keeps the chunk priority, including -128. This decoder always sets it, so the sampler does
+    // not read the span metric.
     trace.priority = Some(promoted.sampling_priority);
     trace.origin = std::mem::take(&mut promoted.origin);
     payload.apply(&mut promoted);

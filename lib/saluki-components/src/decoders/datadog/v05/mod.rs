@@ -267,7 +267,7 @@ fn decode_chunk(
     trace.trace_id_low = promoted.trace_id_low;
     trace.trace_id_high = promoted.trace_id_high;
     trace.sampling_mechanism = promoted.sampling_mechanism;
-    // An explicit sentinel prevents the sampler from reading priority from the spans.
+    // Always set the chunk priority so the sampler does not fall back to the span metric.
     trace.priority = Some(promoted.sampling_priority);
     trace.origin = dictionary.get(promoted.origin)?;
     payload.apply(&mut promoted);

@@ -940,7 +940,7 @@ impl TraceSampler {
         }
 
         // Neither SSS nor analytics events found, drop the trace
-        debug!("Dropping trace with priority {}", priority.as_i32());
+        debug!(priority = priority.as_i32(), "Dropping trace.");
         false
     }
 }

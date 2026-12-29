@@ -123,7 +123,7 @@ fn convert_chunk(chunk: TraceChunk, payload: &mut PayloadPromoted, converted_fro
     } else {
         promoted.sampling_priority
     };
-    // An explicit sentinel prevents the sampler from recovering a priority from the spans.
+    // Always set the chunk priority so the sampler does not fall back to the span metric.
     trace.priority = Some(priority);
     trace.sampling_mechanism = promoted.sampling_mechanism;
     if trace.sampling_mechanism == 0 {
