@@ -143,8 +143,8 @@ impl MemoryBounds for DatadogLogsForwarderConfiguration {
 
         // A payload is held from when the forwarder takes it from its input until its last attempt ends: while the
         // forwarder waits for room in the destination queue, in the destination queue, and in a send slot. A retry
-        // clones the request of a payload, but the clone shares its body. The topology accounts for the payloads in
-        // the input channel of the forwarder.
+        // clones the request of a payload, but the clone shares its body. The payloads in the input channel of the
+        // forwarder aren't counted: the topology doesn't count payload channels yet (#4154).
         //
         // Each send slot also keeps the start of a response body.
         let send_slots = UsageExpr::config(
