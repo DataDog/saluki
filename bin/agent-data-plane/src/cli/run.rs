@@ -267,11 +267,10 @@ async fn create_topology(
         // logs, so the global `dd_url` and `additional_endpoints` never affect them.
         let dd_logs_forwarder_config = resolve_logs_forwarder(config_system, &config)?;
         // The encoder keeps a second batch only when there is a failover region to send it to.
-        let failover_filter = dd_logs_forwarder_config.failover_destination.is_some().then(|| {
-            config_system
-                .live(|config| &config.domains.multi_region_failover.logs_failover)
-                .map(logs_failover_filter)
-        });
+        let failover_filter = dd_logs_forwarder_config
+            .failover_destination
+            .is_some()
+            .then(|| live_logs_failover_filter(config_system));
         add_baseline_logs_pipeline_to_blueprint(
             &mut blueprint,
             &config.domains.logs,
@@ -791,7 +790,11 @@ fn resolve_logs_failover(
     };
     // The forwarder doesn't build with such a key. The error doesn't show the key.
     if let Err(error) = HeaderValue::from_str(api_key.trim()) {
-        warn!(%error, "multi_region_failover.api_key can't go in an HTTP header. Logs can't fail over.");
+        warn!(
+            %error,
+            "The API key in multi_region_failover.api_key can't go in an HTTP header. Logs can't fail over. Correct the \
+             key, and restart ADP."
+        );
         return None;
     }
 
@@ -808,6 +811,13 @@ fn resolve_logs_failover(
         api_key: live_failover().map(|failover| failover.api_key.clone().unwrap_or_default()),
         state,
     })
+}
+
+/// Returns the live filter that selects the logs that can go to the failover region.
+fn live_logs_failover_filter(config_system: &ConfigurationSystem) -> Live<LogsFailoverFilter> {
+    config_system
+        .live(|config| &config.domains.multi_region_failover.logs_failover)
+        .map(logs_failover_filter)
 }
 
 /// Logs where an endpoint of the logs forwarder comes from, and the problems found while resolving it.
@@ -1665,14 +1675,22 @@ where
 mod tests {
     use std::path::{Path, PathBuf};
 
+    use agent_data_plane_config_system::EnvPrecedence;
+    use datadog_agent_runtime::agent_stream::config_event_to_update;
+    use datadog_protos::agent::{
+        config_event, ConfigEvent, ConfigSetting, ConfigSnapshot, ConfigUpdate as AgentConfigUpdate,
+    };
     use http::{Request, StatusCode};
     use http_body_util::{BodyExt as _, Empty};
     use hyper::body::Bytes;
+    use prost_types::value::Kind;
     use saluki_api::{response::Response, APIHandler as _};
     use saluki_components::transforms::{
         aggregate_context_snapshot_channel_for_test, AggregateContextSnapshotEntry, AggregateMetricType,
     };
+    use saluki_config::dynamic::ConfigUpdate;
     use saluki_core::data_model::event::metric::context::Context;
+    use tokio::{sync::mpsc, time::timeout};
     use tower::ServiceExt as _;
 
     use super::*;
@@ -1890,6 +1908,158 @@ mod tests {
         }
     }
 
+    /// A configuration system that follows the settings that the test streams as the core Agent.
+    struct AgentStream {
+        _config_dir: tempfile::TempDir,
+        agent_tx: mpsc::Sender<ConfigUpdate>,
+        config_system: ConfigurationSystem,
+    }
+
+    impl AgentStream {
+        /// Starts the system with the lines of `local` in the configuration file, and `initial` in the first snapshot.
+        async fn start(local: &str, initial: Vec<ConfigSetting>) -> Self {
+            let (config_dir, loaded) = load_configuration(local).await;
+            let (agent_tx, agent_rx) = mpsc::channel(8);
+            let snapshot = ConfigEvent {
+                event: Some(config_event::Event::Snapshot(ConfigSnapshot {
+                    settings: initial,
+                    ..Default::default()
+                })),
+            };
+            agent_tx
+                .send(config_event_to_update(snapshot).expect("a snapshot carries an update"))
+                .await
+                .expect("the configuration stream should be open");
+            let (config_system, updates) = loaded
+                .run(agent_rx)
+                .await
+                .expect("connected config system should start");
+            tokio::spawn(updates.run());
+
+            Self {
+                _config_dir: config_dir,
+                agent_tx,
+                config_system,
+            }
+        }
+
+        /// Streams an update of `setting`, as the core Agent sends it.
+        async fn publish(&self, setting: ConfigSetting) {
+            let event = ConfigEvent {
+                event: Some(config_event::Event::Update(AgentConfigUpdate {
+                    setting: Some(setting),
+                    ..Default::default()
+                })),
+            };
+            self.agent_tx
+                .send(config_event_to_update(event).expect("an update carries a setting"))
+                .await
+                .expect("the configuration stream should be open");
+        }
+    }
+
+    /// Loads a configuration file with an API key and the lines of `local`.
+    async fn load_configuration(local: &str) -> (tempfile::TempDir, LoadedConfiguration) {
+        let config_dir = tempfile::tempdir().expect("config directory should be created");
+        let path = config_dir.path().join("datadog.yaml");
+        std::fs::write(&path, format!("api_key: primary-api-key\n{local}")).expect("config should be written");
+        let loaded = LoadedConfiguration::load(&path, EnvPrecedence::Disabled)
+            .await
+            .expect("config should load");
+        (config_dir, loaded)
+    }
+
+    mod logs_failover {
+        use prost_types::ListValue;
+
+        use super::*;
+
+        const REGION: &str = "multi_region_failover:\n  enabled: true\n  api_key: failover-api-key\n  \
+                              dd_url: https://failover.example.com\n";
+
+        fn setting(key: &str, value: Kind) -> ConfigSetting {
+            ConfigSetting {
+                source: "remote-config".to_string(),
+                key: format!("multi_region_failover.{key}"),
+                value: Some(prost_types::Value { kind: Some(value) }),
+                unset_source: String::new(),
+            }
+        }
+
+        /// The forwarder gets the state, and the encoder gets the filter. Both have to follow each streamed change.
+        #[tokio::test]
+        async fn streamed_settings_reach_the_forwarder_and_the_encoder() {
+            let stream = AgentStream::start(REGION, vec![setting("failover_logs", Kind::BoolValue(false))]).await;
+            let config = stream.config_system.config();
+            let mut destination =
+                resolve_logs_failover(&stream.config_system, &config).expect("logs should be able to fail over");
+            let mut filter = live_logs_failover_filter(&stream.config_system);
+            assert_eq!("https://failover.example.com", destination.endpoint);
+            assert!(destination.state.enabled && !destination.state.failover_logs);
+            assert!(!filter.active);
+
+            stream.publish(setting("failover_logs", Kind::BoolValue(true))).await;
+            assert!(changed(&mut destination.state).await.failover_logs);
+            let current = changed(&mut filter).await;
+            assert!(current.active && current.service_allowlist.is_empty());
+
+            let web = prost_types::Value {
+                kind: Some(Kind::StringValue("web".to_string())),
+            };
+            let allowlist = Kind::ListValue(ListValue { values: vec![web] });
+            stream.publish(setting("logs_service_allowlist", allowlist)).await;
+            let current = changed(&mut filter).await;
+            assert!(current.active && current.service_allowlist.len() == 1);
+            assert!(current.service_allowlist.contains("web"));
+
+            stream.publish(setting("failover_logs", Kind::BoolValue(false))).await;
+            assert!(!changed(&mut destination.state).await.failover_logs);
+            assert!(!changed(&mut filter).await.active);
+        }
+
+        #[tokio::test]
+        async fn a_failover_region_that_cant_be_used_gets_no_destination() {
+            for region in [
+                "enabled: false, api_key: key, dd_url: 'https://failover.example.com'",
+                "enabled: true, dd_url: 'https://failover.example.com'",
+                "enabled: true, api_key: key",
+                "enabled: true, api_key: key, dd_url: 'https://failover .example.com'",
+                r#"enabled: true, api_key: "two\nlines", dd_url: 'https://failover.example.com'"#,
+            ] {
+                let local = format!("multi_region_failover: {{failover_logs: true, {region}}}\n");
+                let stream = AgentStream::start(&local, Vec::new()).await;
+                let config = stream.config_system.config();
+
+                let forwarder = resolve_logs_forwarder(&stream.config_system, &config)
+                    .unwrap_or_else(|error| panic!("{region}: logs should still have a primary intake: {error}"));
+
+                assert!(forwarder.failover_destination.is_none(), "{region}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_standalone_configuration_needs_failover_logs_at_startup() {
+            for failover_logs in [false, true] {
+                let (_config_dir, loaded) =
+                    load_configuration(&format!("{REGION}  failover_logs: {failover_logs}\n")).await;
+                let config_system = loaded
+                    .standalone()
+                    .await
+                    .expect("standalone config system should start");
+
+                let destination = resolve_logs_failover(&config_system, &config_system.config());
+
+                assert_eq!(failover_logs, destination.is_some());
+            }
+        }
+
+        async fn changed<T: Clone + PartialEq + Send + Sync + 'static>(live: &mut Live<T>) -> T {
+            timeout(Duration::from_secs(5), live.changed())
+                .await
+                .expect("the streamed change should arrive")
+        }
+    }
+
     /// Tests that the trace and APM stats connections to the failover region follow the `failover_apm` values that
     /// the core Agent streams.
     ///
@@ -1901,15 +2071,8 @@ mod tests {
     mod apm_failover {
         use std::sync::Mutex;
 
-        use agent_data_plane_config_system::EnvPrecedence;
         use async_trait::async_trait;
-        use datadog_agent_runtime::agent_stream::config_event_to_update;
-        use datadog_protos::agent::{
-            config_event, ConfigEvent, ConfigSetting, ConfigSnapshot, ConfigUpdate as AgentConfigUpdate,
-        };
-        use prost_types::value::Kind;
         use saluki_common::buf::FrozenChunkedBytesBuffer;
-        use saluki_config::dynamic::ConfigUpdate;
         use saluki_core::{
             accounting::{ComponentRegistry, MemoryBounds, MemoryBoundsBuilder, MemoryLimiter},
             components::{
@@ -1922,10 +2085,7 @@ mod tests {
             runtime::{state::ResourceRegistry, test_util::TestSupervisor},
             topology::OutputDefinition,
         };
-        use tokio::{
-            sync::{mpsc, oneshot},
-            time::timeout,
-        };
+        use tokio::sync::oneshot;
 
         use super::*;
 
@@ -1987,8 +2147,7 @@ mod tests {
         /// A fence relay sends to the failover forwarder unconditionally. A payload that the encoders dispatch before
         /// a fence reaches the failover forwarder before that fence, if it's sent there at all.
         struct GatedTopology {
-            _config_dir: tempfile::TempDir,
-            agent_tx: mpsc::Sender<ConfigUpdate>,
+            stream: AgentStream,
             traces: RelayHandle,
             stats: RelayHandle,
             fence: RelayHandle,
@@ -1999,28 +2158,7 @@ mod tests {
 
         impl GatedTopology {
             async fn start(local: &str, initial: ConfigSetting) -> Self {
-                let config_dir = tempfile::tempdir().expect("config directory should be created");
-                let path = config_dir.path().join("datadog.yaml");
-                std::fs::write(&path, format!("api_key: primary-api-key\n{local}")).expect("config should be written");
-
-                let (agent_tx, agent_rx) = mpsc::channel(8);
-                let snapshot = ConfigEvent {
-                    event: Some(config_event::Event::Snapshot(ConfigSnapshot {
-                        settings: vec![initial],
-                        ..Default::default()
-                    })),
-                };
-                agent_tx
-                    .send(config_event_to_update(snapshot).expect("a snapshot carries an update"))
-                    .await
-                    .expect("the configuration stream should be open");
-                let (config_system, updates) = LoadedConfiguration::load(&path, EnvPrecedence::Disabled)
-                    .await
-                    .expect("config should load")
-                    .run(agent_rx)
-                    .await
-                    .expect("connected config system should start");
-                tokio::spawn(updates.run());
+                let stream = AgentStream::start(local, vec![initial]).await;
 
                 let (traces, traces_relay) = RelayHandle::new();
                 let (stats, stats_relay) = RelayHandle::new();
@@ -2045,7 +2183,7 @@ mod tests {
                     .unwrap()
                     .connect_components("mrf_fence", "mrf_traces_out")
                     .unwrap();
-                connect_apm_encoders_to_mrf(&mut blueprint, &config_system).unwrap();
+                connect_apm_encoders_to_mrf(&mut blueprint, &stream.config_system).unwrap();
                 blueprint
                     .with_health_registry(HealthRegistry::new())
                     .with_memory_limiter(MemoryLimiter::noop())
@@ -2057,8 +2195,7 @@ mod tests {
                 .await;
 
                 Self {
-                    _config_dir: config_dir,
-                    agent_tx,
+                    stream,
                     traces,
                     stats,
                     fence,
@@ -2070,16 +2207,7 @@ mod tests {
 
             /// Streams an update of `multi_region_failover.failover_apm`, as the core Agent sends it.
             async fn publish(&self, value: bool, source: &str, unset_source: &str) {
-                let event = ConfigEvent {
-                    event: Some(config_event::Event::Update(AgentConfigUpdate {
-                        setting: Some(setting(value, source, unset_source)),
-                        ..Default::default()
-                    })),
-                };
-                self.agent_tx
-                    .send(config_event_to_update(event).expect("an update carries a setting"))
-                    .await
-                    .expect("the configuration stream should be open");
+                self.stream.publish(setting(value, source, unset_source)).await;
             }
 
             /// Waits until a new trace and stats payload reach the failover forwarder only if `mirrored`, and checks

@@ -2487,9 +2487,12 @@ endpoint derived from `site` or `logs_config.dd_url`, which `logs_config.dev_mod
 controls.
 
 ADP sends logs over plain HTTP to a `logs_config.logs_dd_url` or an Observability Pipelines
-Worker URL written as host:port. An `https://` URL keeps TLS, with a warning. This only
-applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the
-core Agent processes OTLP logs and applies this key.
+Worker URL written as host:port. This also applies to the failover region, when
+`multi_region_failover.dd_url` has no scheme, or when the endpoint comes from
+`multi_region_failover.site`: ADP then sends those logs, and the failover API key, without
+TLS. An `https://` URL keeps TLS, with a warning. This only applies to the logs ADP handles
+itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP logs and
+applies this key.
 
 ### `logs_config.use_compression`
 
@@ -2635,6 +2638,10 @@ configured, even if the value is `false`, so that sending can start later. This 
 the memory bounds that ADP declares. With `memory_mode: strict` and a memory limit, make sure that
 the limit covers this destination, or ADP doesn't start. In standalone mode, ADP reads this key
 only at startup.
+
+The limits of Remote Config failover decisions in `multi_region_failover.failover_apm` apply to
+this key too. To prevent these problems, set the `multi_region_failover.*` keys in the
+configuration that the core Agent reads.
 
 This only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy
 mode, the core Agent processes OTLP logs and applies this key.

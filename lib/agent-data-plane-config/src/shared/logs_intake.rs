@@ -48,7 +48,8 @@ pub struct LogsIntake {
 
     /// Whether a logs URL without a scheme uses plain HTTP (`logs_config.logs_no_ssl`).
     ///
-    /// This applies to [`logs_dd_url`](Self::logs_dd_url) and to the alternate intakes.
+    /// This applies to [`logs_dd_url`](Self::logs_dd_url), to the alternate intakes, and to the logs intake of the
+    /// failover region.
     pub logs_no_ssl: bool,
 
     /// Whether the site-derived logs intake, and a [`dd_url`](Self::dd_url) without a scheme, use plain HTTP
