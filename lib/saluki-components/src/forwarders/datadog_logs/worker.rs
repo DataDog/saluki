@@ -8,8 +8,9 @@
 //!   Otherwise, the destination loses that payload.
 //! - An unreliable destination gets a payload under the same condition, whatever its state.
 //!
-//! So an outage of one reliable destination never holds up the others, and the outage of all of them holds up the
-//! pipeline. The Agent's [`worker`][worker] and [`DestinationSender`][sender] implement these rules.
+//! So a reliable destination that is retrying doesn't hold up the others, and the pipeline waits while all of them
+//! retry. A reliable destination with a full queue holds up the others until it has room or starts to retry. The
+//! Agent's [`worker`][worker] and [`DestinationSender`][sender] implement these rules.
 //!
 //! [worker]: https://github.com/DataDog/datadog-agent/blob/3869c55a0f41f23837c6d28db24c8389a285d2be/comp/logs-library/sender/worker.go
 //! [sender]: https://github.com/DataDog/datadog-agent/blob/3869c55a0f41f23837c6d28db24c8389a285d2be/comp/logs-library/sender/destination_sender.go
