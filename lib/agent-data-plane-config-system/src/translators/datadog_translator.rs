@@ -1673,6 +1673,14 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     }
 
     fn consume_forwarder_storage_max_disk_ratio(&mut self, value: f64) {
+        // Non-finite ratios can evict every pending disk payload or bypass the volume usage cap.
+        if !value.is_finite() {
+            self.record_error(TranslateError::new_with_message(
+                "forwarder_storage_max_disk_ratio",
+                "must be finite to preserve the disk retry queue's storage limit",
+            ));
+            return;
+        }
         self.config.shared.endpoints.forwarder.storage_max_disk_ratio = value;
     }
 
@@ -4742,6 +4750,24 @@ mod tests {
             .expect("a maximum below the base should record an error")
             .to_string()
             .contains("forwarder_backoff_max"));
+    }
+
+    #[test]
+    fn non_finite_forwarder_storage_ratios_record_translation_errors() {
+        for value in ["NaN", "+Inf", "-Inf"] {
+            let (config, errors) = translate_explicit(json!({ "forwarder_storage_max_disk_ratio": value }));
+            let error = errors
+                .expect("a non-finite disk ratio should record an error")
+                .to_string();
+            assert!(error.contains("forwarder_storage_max_disk_ratio"), "{value}: {error}");
+            assert!(error.contains("must be finite"), "{value}: {error}");
+            assert!(config.shared.endpoints.forwarder.storage_max_disk_ratio.is_finite());
+        }
+        for value in [0.0, 0.5, 1.0] {
+            let (config, errors) = translate_explicit(json!({ "forwarder_storage_max_disk_ratio": value }));
+            assert!(errors.is_none(), "{value}: {errors:?}");
+            assert_eq!(config.shared.endpoints.forwarder.storage_max_disk_ratio, value);
+        }
     }
 
     #[test]

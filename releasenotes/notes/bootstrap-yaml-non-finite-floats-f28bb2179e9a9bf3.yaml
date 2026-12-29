@@ -2,3 +2,5 @@ fixes:
   - |
     Accept YAML non-finite numbers, such as ``forwarder_backoff_factor: .nan``,
     when loading ``datadog.yaml`` at startup.
+    Non-finite ``forwarder_storage_max_disk_ratio`` values remain invalid to
+    prevent disk retry queue data loss or bypassing the volume usage limit.
