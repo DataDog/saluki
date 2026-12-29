@@ -79,6 +79,8 @@ fn defaults_with(is_present: impl Fn(&str) -> bool, exists: impl Fn(&str) -> boo
 
 #[cfg(test)]
 mod tests {
+    use saluki_config::dynamic::{ConfigSetting, Provenance as StreamProvenance};
+
     use super::*;
 
     #[test]
@@ -119,9 +121,32 @@ mod tests {
     }
 
     #[test]
-    fn explicit_paths_are_not_expanded() {
-        use saluki_config::dynamic::ConfigSetting;
+    fn an_explicit_run_path_does_not_rebase_the_agent_storage_default() {
+        use crate::loaded::{read_local, EnvPrecedence};
 
+        let reading = read_local(
+            "run_path: custom/run",
+            Path::new("defaults.yaml"),
+            &[],
+            EnvPrecedence::AfterFile,
+            datadog_agent_config::datadog_renamed_keys(),
+        )
+        .unwrap();
+        let storage_path = PlatformSettings::get_run_dir_path().join("transactions_to_retry");
+        assert_eq!(reading.base.value("run_path"), Some(&json!("custom/run")));
+        assert_eq!(reading.base.provenance("run_path"), Provenance::Explicit);
+        assert_eq!(
+            reading.base.value("forwarder_storage_path"),
+            Some(&json!(storage_path.to_string_lossy()))
+        );
+        assert_eq!(reading.base.provenance("forwarder_storage_path"), Provenance::Default);
+        let config = reading.local.unwrap();
+        assert_eq!(config.shared.run_path.as_deref(), Some(Path::new("custom/run")));
+        assert_eq!(config.shared.endpoints.forwarder.storage_path, storage_path);
+    }
+
+    #[test]
+    fn explicit_paths_are_not_expanded() {
         use crate::loaded::{read_local, EnvPrecedence};
 
         let reading = read_local(
@@ -312,13 +337,7 @@ dogstatsd_log_file: $HOME/dogstatsd.log
         let streamed = SourceTree::from_settings(
             &values
                 .iter()
-                .map(|(key, value)| {
-                    saluki_config::dynamic::ConfigSetting::new(
-                        *key,
-                        value.clone(),
-                        saluki_config::dynamic::Provenance::Explicit,
-                    )
-                })
+                .map(|(key, value)| ConfigSetting::new(*key, value.clone(), StreamProvenance::Explicit))
                 .collect::<Vec<_>>(),
         );
         for explicit in [explicit, streamed] {

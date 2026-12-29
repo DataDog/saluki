@@ -2539,6 +2539,7 @@ mod tests {
     };
     use agent_data_plane_config::shared::{EcsDeploymentMode, V3SeriesMode};
     use agent_data_plane_config::{ConfigValue, SalukiConfiguration};
+    use datadog_agent_commons::platform::PlatformSettings;
     use datadog_agent_config::{apply_datadog_env_vars, DatadogConfiguration, TranslateErrors};
     use saluki_config::dynamic::{ConfigSetting, Provenance as StreamProvenance};
     use serde_json::{json, Value};
@@ -2547,6 +2548,7 @@ mod tests {
     use crate::compatibility::log_capture;
     use crate::saluki_only::SalukiOnly;
     use crate::source::SourceTree;
+    use crate::source_defaults::path_defaults;
 
     /// Translates `sources`, treating every value it supplies as one an input set explicitly.
     ///
@@ -2668,7 +2670,7 @@ mod tests {
 
     /// Applies local path defaults, deserializes the Datadog source, and drives the witness over it.
     fn translate_sources(sources: &SourceTree) -> (SalukiConfiguration, Option<TranslateErrors>) {
-        let sources = crate::source_defaults::path_defaults().overlay(sources);
+        let sources = path_defaults().overlay(sources);
         let datadog: DatadogConfiguration =
             serde_json::from_value(sources.to_value()).expect("datadog source deserializes");
 
@@ -3645,8 +3647,7 @@ mod tests {
             let ((config, errors), events) = log_capture::capture(|| translate_explicit(sources.clone()));
 
             assert!(errors.is_none(), "{sources}: {errors:?}");
-            let expected_path = (expected_warnings == 0)
-                .then(|| datadog_agent_commons::platform::PlatformSettings::get_run_dir_path().to_path_buf());
+            let expected_path = (expected_warnings == 0).then(|| PlatformSettings::get_run_dir_path().to_path_buf());
             assert_eq!(config.shared.run_path, expected_path, "{sources}");
             let warnings = events
                 .iter()

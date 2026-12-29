@@ -126,6 +126,7 @@ mod tests {
     use crate::corpus_replay::compare::Verdict;
     use crate::corpus_replay::corpus;
     use crate::corpus_replay::leaf_replay::RowResult;
+    use crate::source_defaults::local_defaults;
 
     /// A case's base is the key reading `LoadedConfiguration::load` selects: the Agent-style
     /// reading, or every key as written when only that translates.
@@ -134,7 +135,7 @@ mod tests {
         let mut inputs = corpus().cases[0].inputs.clone();
         inputs.env = None;
 
-        let defaults = crate::source_defaults::local_defaults(&[]);
+        let defaults = local_defaults(&[]);
         inputs.yaml = Some("Log_Level: debug\n".to_string());
         let mut expected = defaults.to_value();
         expected["log_level"] = json!("debug");
