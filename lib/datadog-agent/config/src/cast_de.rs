@@ -26,23 +26,6 @@ use serde_json::Value;
 
 use crate::{DatadogConfiguration, LeafValue, LEAVES};
 
-/// Returns the modeled boolean settings whose source strings do not parse.
-///
-/// These settings deserialize as `false` without a warning, so the caller warns about them.
-pub fn invalid_boolean_keys(value: &Value) -> impl Iterator<Item = &'static str> + '_ {
-    LEAVES.iter().filter_map(move |leaf| {
-        if !matches!((leaf.get)(DatadogConfiguration::schema_defaults()), LeafValue::Bool(_)) {
-            return None;
-        }
-        let raw = leaf
-            .key
-            .split('.')
-            .try_fold(value, |node, key| node.get(key))?
-            .as_str()?;
-        parse_bool(raw).is_err().then_some(leaf.key)
-    })
-}
-
 /// Returns the modeled scalar settings whose source values read as the zero-value fallback.
 ///
 /// The caller can warn with the setting's key without exposing its raw value.
@@ -1183,7 +1166,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_boolean_keys_only_reports_malformed_modeled_boolean_strings() {
+    fn invalid_scalar_keys_reports_malformed_modeled_boolean_strings() {
         let source = json!({
             "logs_enabled": "yes",
             "log_to_console": "True",
@@ -1194,7 +1177,7 @@ mod tests {
             "unknown_key": "yes",
         });
         assert_eq!(
-            invalid_boolean_keys(&source).collect::<Vec<_>>(),
+            invalid_scalar_keys(&source).collect::<Vec<_>>(),
             ["data_plane.otlp.enabled", "logs_enabled"]
         );
     }
@@ -1347,7 +1330,7 @@ mod tests {
         }
     }
 
-    // The primitive parser remains fallible; scalar adapters apply the Agent's zero-value fallback.
+    // The primitive parser is fallible. Scalar adapters apply the Agent's zero-value fallback.
     #[test]
     fn integer_string_rejects_other_strings_go_rejects() {
         for raw in [

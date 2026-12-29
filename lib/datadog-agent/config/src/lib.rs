@@ -30,7 +30,6 @@ mod translate_error;
 
 pub use cast_de::cast_to_f64;
 pub use cast_de::cast_to_string;
-pub use cast_de::invalid_boolean_keys;
 pub use cast_de::invalid_scalar_keys;
 pub use env_decode::EnvDecode;
 pub use env_reader::{

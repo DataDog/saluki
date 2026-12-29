@@ -13,6 +13,8 @@ use saluki_app::logging::{LogLevel, LoggingConfiguration};
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use tracing::warn;
 
+const DEFAULT_LOG_LEVEL: &str = "info";
+
 /// Log targets that a plain log level applies to, regardless of which remote agent is running.
 ///
 /// These cover the Saluki and Datadog crates that remote agents are built from. `tracing` targets use Rust crate and
@@ -34,7 +36,7 @@ pub struct LoggingSettings {
     /// Log level: either a plain level name (`trace`, `debug`, `info`, `warn`, `error`, or `off`) or a comma-separated
     /// list of filter directives.
     ///
-    /// A plain level name only applies to first-party log targets. Defaults to `info`.
+    /// A plain level name only applies to first-party log targets. An empty string selects the default. Defaults to `info`.
     pub level: String,
 
     /// Whether to emit log records as JSON. Defaults to `false`.
@@ -79,7 +81,7 @@ pub struct LoggingSettings {
 impl Default for LoggingSettings {
     fn default() -> Self {
         Self {
-            level: "info".to_string(),
+            level: DEFAULT_LOG_LEVEL.to_string(),
             format_json: false,
             format_rfc3339: false,
             to_console: true,
@@ -198,6 +200,10 @@ impl LoggingTranslator {
     ///
     /// Plain levels apply to first-party log targets; other values are `target=level` filter directives.
     fn parse_log_level(&self, value: &str) -> Result<LogLevel, GenericError> {
+        // Scalar collection coercion produces an empty string, which must not prevent logging startup.
+        if value.is_empty() {
+            return self.first_party_log_level_filter(DEFAULT_LOG_LEVEL);
+        }
         let trimmed = value.trim();
         if let Some(level) = plain_log_level(trimmed) {
             self.first_party_log_level_filter(level)
@@ -343,7 +349,7 @@ mod tests {
 
     #[test]
     fn unparseable_log_level_returns_error() {
-        for level in ["fakelevel", "example_remote_agent=verbose", ""] {
+        for level in ["fakelevel", "example_remote_agent=verbose", " "] {
             assert!(
                 translate_level(level).is_err(),
                 "log level `{level}` should be rejected"
@@ -369,12 +375,13 @@ mod tests {
 
     #[tokio::test]
     async fn translated_log_levels_match_the_startup_translation() {
-        let translated = translate_levels(&["debug", "warn,example_remote_agent=trace"]).await;
+        let translated = translate_levels(&["debug", "", "warn,example_remote_agent=trace"]).await;
 
         assert_eq!(
             translated,
             vec![
                 translate_level("debug").expect("translate logging config"),
+                translate_level(&LoggingSettings::default().level).expect("translate default logging config"),
                 translate_level("warn,example_remote_agent=trace").expect("translate logging config"),
             ]
         );
@@ -382,7 +389,7 @@ mod tests {
 
     #[tokio::test]
     async fn unparseable_log_levels_are_skipped() {
-        let translated = translate_levels(&["example_remote_agent=verbose", "", "info"]).await;
+        let translated = translate_levels(&["example_remote_agent=verbose", " ", "info"]).await;
 
         assert_eq!(
             translated,

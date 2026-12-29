@@ -215,6 +215,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn empty_and_collection_log_levels_use_the_default_at_bootstrap() {
+        for (name, value) in [("empty", "\"\""), ("list", "[a]"), ("map", "{invalid: shape}")] {
+            let yaml = format!("Log_Level: {value}\nLog_Format_Json: true\n");
+            let config = logging_config_from_yaml(name, &yaml).await;
+            let targets = config.log_level.as_targets();
+
+            assert!(targets.would_enable("agent_data_plane", &Level::INFO), "{yaml}");
+            assert!(!targets.would_enable("agent_data_plane", &Level::DEBUG), "{yaml}");
+            assert!(config.log_format_json, "canonical settings reach logging bootstrap");
+        }
+    }
+
+    #[tokio::test]
     async fn configured_log_file_max_size_reaches_the_logging_stack_in_binary_units() {
         let config = logging_config_from_yaml("unset", "{}\n").await;
         assert_eq!(config.log_file_max_size, ByteSize::mib(10));

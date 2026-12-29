@@ -137,7 +137,7 @@ mod tests {
         inputs.yaml = Some("Log_Level: debug\n".to_string());
         assert_eq!(case_base(&inputs).expect("base builds"), json!({"log_level": "debug"}));
 
-        // A scalar collection now coerces successfully, so the canonical key reading wins.
+        // A scalar setting accepts a collection, so the canonical key reading wins.
         inputs.yaml = Some("Log_Level: [a]\n".to_string());
         assert_eq!(case_base(&inputs).expect("base builds"), json!({"log_level": ["a"]}));
 
