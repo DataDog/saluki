@@ -40,9 +40,7 @@ pub fn for_resolved_endpoint<B>(endpoint: ResolvedEndpoint) -> impl Fn(Request<B
 
         // Select the authority from the request path alone. A derived intake authority is used only for official
         // Datadog endpoints.
-        let intake_authority = if path_and_query.as_str().starts_with("/api/v2/logs") {
-            endpoint.logs_authority()
-        } else if path_and_query.as_str().starts_with("/api/v0.2/traces")
+        let intake_authority = if path_and_query.as_str().starts_with("/api/v0.2/traces")
             || path_and_query.as_str().starts_with("/api/v0.2/stats")
         {
             endpoint.traces_authority()
@@ -192,17 +190,16 @@ mod tests {
     }
 
     #[test]
-    fn for_resolved_endpoint_routes_by_path_to_intake_authorities() {
-        // A resolved Datadog endpoint carries pre-computed logs/traces intake authorities (its host gains
-        // the `.agent.` marker via version-prefixing). Logs go to the logs intake host, traces and APM
-        // stats go to the traces intake host, and everything else goes to the endpoint's own authority.
+    fn for_resolved_endpoint_routes_by_path_to_the_traces_intake_authority() {
+        // A resolved Datadog endpoint carries a pre-computed traces intake authority (its host gains the
+        // `.agent.` marker via version-prefixing). Traces and APM stats go to the traces intake host, and
+        // everything else goes to the endpoint's own authority.
         let endpoint = ResolvedEndpoint::from_raw_endpoint("https://app.datadoghq.com", "fake-api-key")
             .expect("endpoint should resolve");
         let default_authority = endpoint.endpoint().authority().to_string();
         let middleware = for_resolved_endpoint(endpoint);
 
         let cases = [
-            ("/api/v2/logs", "agent-http-intake.logs.datadoghq.com"),
             ("/api/v0.2/traces", "trace.agent.datadoghq.com"),
             ("/api/v0.2/stats", "trace.agent.datadoghq.com"),
             ("/api/v2/series", default_authority.as_str()),
@@ -224,13 +221,13 @@ mod tests {
 
     #[test]
     fn for_resolved_endpoint_falls_back_to_endpoint_authority_without_intake_markers() {
-        // A custom endpoint has no logs/traces intake authorities, so logs and traces paths fall back to
-        // the endpoint's own authority instead of a derived intake host.
+        // A custom endpoint has no traces intake authority, so traces and APM stats paths fall back to the
+        // endpoint's own authority instead of a derived intake host.
         let endpoint = ResolvedEndpoint::from_raw_endpoint("https://custom.example.com", "fake-api-key")
             .expect("endpoint should resolve");
         let middleware = for_resolved_endpoint(endpoint);
 
-        for path in ["/api/v2/logs", "/api/v0.2/traces"] {
+        for path in ["/api/v0.2/traces", "/api/v0.2/stats"] {
             let request = Request::builder().uri(path).body(()).expect("request should build");
             let request = middleware(request);
 
@@ -251,7 +248,7 @@ mod tests {
                 ResolvedEndpoint::from_raw_endpoint(raw_endpoint, "fake-api-key").expect("endpoint should resolve");
             let middleware = for_resolved_endpoint(endpoint);
 
-            for path in ["/api/v2/series", "/api/v2/logs", "/api/v0.2/traces"] {
+            for path in ["/api/v2/series", "/api/v0.2/traces"] {
                 let request = Request::builder().uri(path).body(()).expect("request should build");
                 let request = middleware(request);
 
@@ -303,10 +300,10 @@ mod tests {
     }
 
     #[test]
-    fn for_resolved_endpoint_with_base_path_routes_to_intake_authorities_without_base_path() {
+    fn for_resolved_endpoint_with_base_path_routes_to_the_traces_intake_without_base_path() {
         // The authority is selected from the request path, so a base path on an official Datadog endpoint doesn't
-        // prevent routing to the logs and traces intake hosts. The base path belongs to the configured endpoint, so it
-        // isn't added to the path on a derived intake host. Other requests keep the base path.
+        // prevent routing to the traces intake host. The base path belongs to the configured endpoint, so it isn't
+        // added to the path on a derived intake host. Other requests keep the base path.
         let endpoint = ResolvedEndpoint::from_raw_endpoint("https://app.datadoghq.com/prefix", "fake-api-key")
             .expect("endpoint should resolve");
         let endpoint_authority = endpoint.endpoint().authority().to_string();
@@ -314,7 +311,6 @@ mod tests {
 
         let default_authority = endpoint_authority.as_str();
         let cases = [
-            ("/api/v2/logs", "agent-http-intake.logs.datadoghq.com", "/api/v2/logs"),
             ("/api/v0.2/traces", "trace.agent.datadoghq.com", "/api/v0.2/traces"),
             ("/api/v2/series", default_authority, "/prefix/api/v2/series"),
         ];

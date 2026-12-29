@@ -3725,8 +3725,8 @@ mod tests {
 
     fn build_test_transaction() -> Transaction<FrozenChunkedBytesBuffer> {
         // The endpoint middleware rewrites the authority to point at our `dd_url`, but preserves the path. Use a path
-        // that is not the special-cased `/api/v2/logs` or `/api/v0.2/{traces,stats}` routes, so the request is
-        // dispatched to the configured `dd_url` host directly.
+        // that is not one of the special-cased `/api/v0.2/{traces,stats}` routes, so the request is dispatched to
+        // the configured `dd_url` host directly.
         build_test_transaction_for("http://placeholder/api/v2/series")
     }
 
