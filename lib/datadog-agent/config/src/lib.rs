@@ -208,11 +208,7 @@ mod scalar_shape_tests {
 
             // These raw keys read their environment value as a string, but they keep any value as written, so they have
             // no coercion.
-            let raw_keys: [&[&str]; 3] = [
-                &["apm_config", "mode"],
-                &["logs_config", "additional_endpoints"],
-                &["otelcollector", "gateway", "mode"],
-            ];
+            let raw_keys: [&[&str]; 2] = [&["apm_config", "mode"], &["otelcollector", "gateway", "mode"]];
             if raw_keys.contains(&key.path) {
                 continue;
             }

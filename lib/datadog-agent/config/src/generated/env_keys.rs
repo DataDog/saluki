@@ -987,7 +987,7 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
     EnvKey {
         env_vars: &["DD_LOGS_CONFIG_ADDITIONAL_ENDPOINTS"],
         path: &["logs_config", "additional_endpoints"],
-        decode: EnvDecode::RawString,
+        decode: EnvDecode::JsonArrayOrRawString,
     },
     EnvKey {
         env_vars: &["DD_LOGS_CONFIG_API_KEY"],
