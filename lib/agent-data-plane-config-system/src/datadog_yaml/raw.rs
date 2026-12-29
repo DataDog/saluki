@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use super::Key;
 
+/// A YAML value before key resolution, with every mapping entry retained.
 pub(super) enum RawNode {
     Scalar(Value),
     Seq(Vec<RawNode>),
@@ -27,13 +28,14 @@ impl From<Value> for RawNode {
     }
 }
 
+/// A mapping key's string spelling and merge marker.
 #[derive(Clone, Default)]
 pub(super) struct WrittenKey {
     text: String,
     merge: bool,
 }
 
-/// Presentation only. Shared layouts keep whole-map and sequence aliases at their definition site.
+/// The key spellings and merge markers from parser events. An alias shares its anchor's layout.
 enum Layout {
     Scalar(WrittenKey),
     Seq(Vec<Rc<Layout>>),
@@ -42,6 +44,7 @@ enum Layout {
 
 type Entry<'a> = (Option<Key>, &'a str, &'a RawNode);
 
+/// A bounded YAML tree with key presentation and validated merge values.
 pub(super) struct Document {
     pub(super) root: RawNode,
 }
@@ -150,8 +153,12 @@ impl RawNode {
                 }
             }
             (Self::Map(entries), Layout::Map(layouts)) if entries.len() == layouts.len() => {
-                for ((_, written, value), (key, layout)) in entries.iter_mut().zip(layouts) {
-                    *written = key.clone();
+                for ((key, written, value), (presentation, layout)) in entries.iter_mut().zip(layouts) {
+                    *written = presentation.clone();
+                    // String deserialization decodes !!binary keys; parser events retain base64 text.
+                    if let Some(Key::Written(text)) = key {
+                        written.text.clone_from(text);
+                    }
                     value.apply_layout(layout)?;
                 }
             }

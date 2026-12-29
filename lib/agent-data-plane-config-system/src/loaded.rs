@@ -1952,6 +1952,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn binary_yaml_keys_reach_the_model() {
+        let loaded = load_from_file("binary_yaml_keys", "log_level: warn\n!!binary bG9nX2xldmVs: debug").await;
+        assert!(loaded.yaml_fallback_error.is_none());
+        assert_eq!(loaded.local().control.logging.level, "debug");
+    }
+
+    #[tokio::test]
+    async fn saluki_only_yaml_keys_follow_agent_merge_order() {
+        for (index, (yaml, expected)) in [
+            (
+                "data_plane: {standalone_mode: true, <<: {standalone_mode: false}}",
+                false,
+            ),
+            (
+                "data_plane: {<<: {standalone_mode: false}, standalone_mode: true}",
+                true,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let loaded = load_from_file(&format!("saluki_only_merge_order_{index}"), yaml).await;
+            assert!(loaded.yaml_fallback_error.is_none(), "{yaml}");
+            assert_eq!(loaded.local().control.standalone_mode, expected, "{yaml}");
+        }
+    }
+
+    #[tokio::test]
     async fn merged_boolean_keys_preserve_explicit_mapper_tags() {
         let cases = [
             (

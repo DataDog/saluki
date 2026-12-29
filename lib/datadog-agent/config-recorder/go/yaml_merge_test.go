@@ -47,6 +47,47 @@ func TestAgentYAMLMergePrecedence(t *testing.T) {
 	}
 }
 
+func TestAgentYAMLMergeOrderInADPKeys(t *testing.T) {
+	for _, tc := range []struct {
+		yaml string
+		want bool
+	}{
+		{"data_plane: {standalone_mode: true, <<: {standalone_mode: false}}", false},
+		{"data_plane: {<<: {standalone_mode: false}, standalone_mode: true}", true},
+	} {
+		var config map[string]interface{}
+		if err := yaml.UnmarshalStrict([]byte(tc.yaml), &config); err != nil {
+			if err := yaml.Unmarshal([]byte(tc.yaml), &config); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := config["data_plane"].(map[interface{}]interface{})["standalone_mode"]; got != tc.want {
+			t.Errorf("standalone_mode = %#v, want %v for %s", got, tc.want, tc.yaml)
+		}
+	}
+}
+
+func TestAgentYAMLBinaryKeys(t *testing.T) {
+	for _, tc := range []struct {
+		yaml string
+		want string
+	}{
+		{"!!binary bG9nX2xldmVs: debug", "debug"},
+		{"!!binary bG9nX2xldmVs: debug\nlog_level: warn", "warn"},
+		{"log_level: warn\n!!binary bG9nX2xldmVs: debug", "debug"},
+	} {
+		var config map[string]interface{}
+		if err := yaml.UnmarshalStrict([]byte(tc.yaml), &config); err != nil {
+			if err := yaml.Unmarshal([]byte(tc.yaml), &config); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := config["log_level"]; got != tc.want {
+			t.Errorf("log_level = %#v, want %q for %s", got, tc.want, tc.yaml)
+		}
+	}
+}
+
 func TestAgentYAMLDiscardsReplacedSections(t *testing.T) {
 	var config map[string]interface{}
 	input := []byte("additional_endpoints: {~: [invalid]}\nadditional_endpoints: {}\n")

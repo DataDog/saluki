@@ -62,8 +62,8 @@ use serde_json::{Map, Value};
 
 /// Parses `text` into the base value, resolving Datadog keys the way the Agent does.
 ///
-/// Parser options, limits, merge keys and the secret-free error text come from
-/// `saluki_config::yaml::options`, except that repeated keys keep their last value.
+/// Limits and secret-free error text come from `saluki_config::yaml::options`. Repeated keys keep
+/// their last value, and YAML merges apply in document order, as in Go YAML v2.
 ///
 /// # Errors
 ///
@@ -934,6 +934,36 @@ mod tests {
         ] {
             let actual = from_str_in(yaml, &paths).unwrap();
             assert_eq!(actual["new_map"], expected, "{yaml}");
+        }
+    }
+
+    #[test]
+    fn binary_mapping_keys_keep_decoded_text() {
+        for (yaml, expected) in [
+            ("!!binary bG9nX2xldmVs: debug", json!({"log_level": "debug"})),
+            (
+                "!!binary bG9nX2xldmVs: debug\nlog_level: warn",
+                json!({"log_level": "warn"}),
+            ),
+            (
+                "log_level: warn\n!!binary bG9nX2xldmVs: debug",
+                json!({"log_level": "debug"}),
+            ),
+            (
+                "proxy: {!!binary aHR0cA==: endpoint}",
+                json!({"proxy": {"http": "endpoint"}}),
+            ),
+            (
+                "additional_endpoints: {!!binary dHJ1ZQ==: [key]}",
+                json!({"additional_endpoints": {"true": ["key"]}}),
+            ),
+            (
+                "unknown: {!!binary PDw=: literal}",
+                json!({"unknown": {"<<": "literal"}}),
+            ),
+        ] {
+            assert_eq!(from_str(yaml).unwrap(), expected, "{yaml}");
+            assert_eq!(from_str_as_written(yaml).unwrap(), expected, "{yaml}");
         }
     }
 
