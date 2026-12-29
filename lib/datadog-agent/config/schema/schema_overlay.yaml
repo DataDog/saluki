@@ -2919,9 +2919,12 @@ inventory:
     support: partial
     issue: "#4111"
     pipelines: [logs]
-    description: "Retry backoff growth factor"
+    description: "Retry backoff jitter divisor"
     documentation: |-
-      In the core Agent's OTLP logs path: backoff growth factor (must be >= 2, else default).
+      In the core Agent's OTLP logs path: jitter divisor of the retry backoff (must be >= 2, else
+      default). A backoff is a random time between the computed backoff divided by this value and the
+      computed backoff, and the computed backoff doubles with each error. A larger value shortens the
+      shortest backoff, and doesn't change how fast the backoff grows.
 
       ADP reads this key for its logs requests. A value below 2 reads as the default, with a
       warning.

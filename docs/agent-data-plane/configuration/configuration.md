@@ -636,7 +636,7 @@ default values.
 | `logs_config.logs_dd_url`                                       | Logs intake URL override (proxy or custom intake) |
 | `logs_config.processing_rules`                                  | Global logs processing rules                      |
 | `logs_config.sender_backoff_base`                               | Retry backoff base (seconds)                      |
-| `logs_config.sender_backoff_factor`                             | Retry backoff growth factor                       |
+| `logs_config.sender_backoff_factor`                             | Retry backoff jitter divisor                      |
 | `logs_config.sender_backoff_max`                                | Retry backoff cap (seconds)                       |
 | `logs_config.sender_recovery_interval`                          | Backoff error decrease per success                |
 | `logs_config.sender_recovery_reset`                             | Reset backoff errors on success                   |
@@ -1216,7 +1216,10 @@ processes OTLP logs and applies this key.
 
 ### `logs_config.sender_backoff_factor`
 
-In the core Agent's OTLP logs path: backoff growth factor (must be >= 2, else default).
+In the core Agent's OTLP logs path: jitter divisor of the retry backoff (must be >= 2, else
+default). A backoff is a random time between the computed backoff divided by this value and the
+computed backoff, and the computed backoff doubles with each error. A larger value shortens the
+shortest backoff, and doesn't change how fast the backoff grows.
 
 ADP reads this key for its logs requests. A value below 2 reads as the default, with a
 warning.
