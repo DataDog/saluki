@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"enum":["CompressionKind","EffectiveCompression","ProcessingRule","ProcessingRules"],"struct":["Batcher","Compression","Domain","InvalidProcessingRules","InvalidTagFilters","ProcessingRuleEntry","SourceMatch","TagFilterPatterns"]};
+window.SIDEBAR_ITEMS = {"enum":["CompressionKind","EffectiveCompression","ProcessingRule","ProcessingRules"],"struct":["Batcher","Compression","Domain","InvalidProcessingRules","InvalidTagFilters","ProcessingRuleEntry","Sender","SenderBackoff","SourceMatch","TagFilterPatterns"]};

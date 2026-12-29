@@ -106,49 +106,55 @@
 <a href=#106 id=106 data-nosnippet>106</a>/// Unlike [`DEFAULT_ZSTD_COMPRESSOR_LEVEL`], this is the Agent's default for logs.
 <a href=#107 id=107 data-nosnippet>107</a></span><span class="kw">pub const </span>DEFAULT_LOGS_ZSTD_COMPRESSION_LEVEL: i32 = <span class="number">1</span>;
 <a href=#108 id=108 data-nosnippet>108</a>
-<a href=#109 id=109 data-nosnippet>109</a><span class="doccomment">/// Default zstd compression level for payloads ADP sends.
+<a href=#109 id=109 data-nosnippet>109</a><span class="doccomment">/// Default number of logs requests in flight at the same time.
 <a href=#110 id=110 data-nosnippet>110</a>///
-<a href=#111 id=111 data-nosnippet>111</a>/// Higher than the Agent's default of `1` because ADP compresses more efficiently and can afford
-<a href=#112 id=112 data-nosnippet>112</a>/// better compression: level 3 yields ~6% smaller payloads without a net CPU increase.
-<a href=#113 id=113 data-nosnippet>113</a></span><span class="kw">pub const </span>DEFAULT_ZSTD_COMPRESSOR_LEVEL: i32 = <span class="number">3</span>;
+<a href=#111 id=111 data-nosnippet>111</a>/// The Agent's `logs_config.batch_max_concurrent_send` holds `0` to mean this value (`DefaultBatchMaxConcurrentSend` in
+<a href=#112 id=112 data-nosnippet>112</a>/// `comp/logs/agent/config`), so the schema default doesn't carry it.
+<a href=#113 id=113 data-nosnippet>113</a></span><span class="kw">pub const </span>DEFAULT_LOGS_MAX_CONCURRENT_SENDS: usize = <span class="number">10</span>;
 <a href=#114 id=114 data-nosnippet>114</a>
-<a href=#115 id=115 data-nosnippet>115</a><span class="doccomment">/// Default maximum number of metrics packed into a single encoder payload.
-<a href=#116 id=116 data-nosnippet>116</a></span><span class="kw">pub const </span>DEFAULT_MAX_METRICS_PER_PAYLOAD: usize = <span class="number">10_000</span>;
-<a href=#117 id=117 data-nosnippet>117</a>
-<a href=#118 id=118 data-nosnippet>118</a><span class="doccomment">/// Default maximum length of a span's resource name, in bytes (`apm_config.max_resource_len`).
-<a href=#119 id=119 data-nosnippet>119</a></span><span class="kw">pub const </span>DEFAULT_MAX_RESOURCE_LEN: usize = <span class="number">5000</span>;
+<a href=#115 id=115 data-nosnippet>115</a><span class="doccomment">/// Default zstd compression level for payloads ADP sends.
+<a href=#116 id=116 data-nosnippet>116</a>///
+<a href=#117 id=117 data-nosnippet>117</a>/// Higher than the Agent's default of `1` because ADP compresses more efficiently and can afford
+<a href=#118 id=118 data-nosnippet>118</a>/// better compression: level 3 yields ~6% smaller payloads without a net CPU increase.
+<a href=#119 id=119 data-nosnippet>119</a></span><span class="kw">pub const </span>DEFAULT_ZSTD_COMPRESSOR_LEVEL: i32 = <span class="number">3</span>;
 <a href=#120 id=120 data-nosnippet>120</a>
-<a href=#121 id=121 data-nosnippet>121</a><span class="doccomment">/// Whether error traces are sampled independently of the base sampler by default.
-<a href=#122 id=122 data-nosnippet>122</a></span><span class="kw">pub const </span>DEFAULT_ERROR_SAMPLING_ENABLED: bool = <span class="bool-val">true</span>;
+<a href=#121 id=121 data-nosnippet>121</a><span class="doccomment">/// Default maximum number of metrics packed into a single encoder payload.
+<a href=#122 id=122 data-nosnippet>122</a></span><span class="kw">pub const </span>DEFAULT_MAX_METRICS_PER_PAYLOAD: usize = <span class="number">10_000</span>;
 <a href=#123 id=123 data-nosnippet>123</a>
-<a href=#124 id=124 data-nosnippet>124</a><span class="doccomment">/// Default rare-sampler traces-per-second budget.
-<a href=#125 id=125 data-nosnippet>125</a></span><span class="kw">pub const </span>DEFAULT_RARE_SAMPLER_TPS: f64 = <span class="number">5.0</span>;
+<a href=#124 id=124 data-nosnippet>124</a><span class="doccomment">/// Default maximum length of a span's resource name, in bytes (`apm_config.max_resource_len`).
+<a href=#125 id=125 data-nosnippet>125</a></span><span class="kw">pub const </span>DEFAULT_MAX_RESOURCE_LEN: usize = <span class="number">5000</span>;
 <a href=#126 id=126 data-nosnippet>126</a>
-<a href=#127 id=127 data-nosnippet>127</a><span class="doccomment">/// Default rare-sampler cooldown, in seconds.
-<a href=#128 id=128 data-nosnippet>128</a></span><span class="kw">pub const </span>DEFAULT_RARE_SAMPLER_COOLDOWN_SECS: f64 = <span class="number">300.0</span>;
+<a href=#127 id=127 data-nosnippet>127</a><span class="doccomment">/// Whether error traces are sampled independently of the base sampler by default.
+<a href=#128 id=128 data-nosnippet>128</a></span><span class="kw">pub const </span>DEFAULT_ERROR_SAMPLING_ENABLED: bool = <span class="bool-val">true</span>;
 <a href=#129 id=129 data-nosnippet>129</a>
-<a href=#130 id=130 data-nosnippet>130</a><span class="doccomment">/// Default rare-sampler signature cardinality.
-<a href=#131 id=131 data-nosnippet>131</a></span><span class="kw">pub const </span>DEFAULT_RARE_SAMPLER_CARDINALITY: usize = <span class="number">200</span>;
+<a href=#130 id=130 data-nosnippet>130</a><span class="doccomment">/// Default rare-sampler traces-per-second budget.
+<a href=#131 id=131 data-nosnippet>131</a></span><span class="kw">pub const </span>DEFAULT_RARE_SAMPLER_TPS: f64 = <span class="number">5.0</span>;
 <a href=#132 id=132 data-nosnippet>132</a>
-<a href=#133 id=133 data-nosnippet>133</a><span class="doccomment">/// Default OTLP trace string interner capacity: 512 KiB.
-<a href=#134 id=134 data-nosnippet>134</a></span><span class="kw">pub const </span>DEFAULT_STRING_INTERNER_SIZE_BYTES: NonZeroUsize = NonZeroUsize::new(<span class="number">512 </span>* <span class="number">1024</span>).unwrap();
+<a href=#133 id=133 data-nosnippet>133</a><span class="doccomment">/// Default rare-sampler cooldown, in seconds.
+<a href=#134 id=134 data-nosnippet>134</a></span><span class="kw">pub const </span>DEFAULT_RARE_SAMPLER_COOLDOWN_SECS: f64 = <span class="number">300.0</span>;
 <a href=#135 id=135 data-nosnippet>135</a>
-<a href=#136 id=136 data-nosnippet>136</a><span class="doccomment">/// Maximum string interner capacity: 1 GiB. Arbitrary to stop @blt from blowing us up.
-<a href=#137 id=137 data-nosnippet>137</a></span><span class="kw">pub const </span>MAX_STRING_INTERNER_SIZE_BYTES: NonZeroUsize = NonZeroUsize::new(<span class="number">1024 </span>* <span class="number">1024 </span>* <span class="number">1024</span>).unwrap();
+<a href=#136 id=136 data-nosnippet>136</a><span class="doccomment">/// Default rare-sampler signature cardinality.
+<a href=#137 id=137 data-nosnippet>137</a></span><span class="kw">pub const </span>DEFAULT_RARE_SAMPLER_CARDINALITY: usize = <span class="number">200</span>;
 <a href=#138 id=138 data-nosnippet>138</a>
-<a href=#139 id=139 data-nosnippet>139</a><span class="doccomment">/// Default address of the relocated trace-agent that the APM proxy forwards to.
-<a href=#140 id=140 data-nosnippet>140</a>///
-<a href=#141 id=141 data-nosnippet>141</a>/// A literal loopback address rather than `localhost`, so the proxy and the trace-agent cannot resolve the name to
-<a href=#142 id=142 data-nosnippet>142</a>/// different address families. The Datadog Agent must move the trace-agent's receiver to the same address.
-<a href=#143 id=143 data-nosnippet>143</a></span><span class="kw">pub const </span>DEFAULT_APM_PROXY_DESTINATION: <span class="kw-2">&amp;</span>str = <span class="string">"http://127.0.0.1:8127"</span>;
+<a href=#139 id=139 data-nosnippet>139</a><span class="doccomment">/// Default OTLP trace string interner capacity: 512 KiB.
+<a href=#140 id=140 data-nosnippet>140</a></span><span class="kw">pub const </span>DEFAULT_STRING_INTERNER_SIZE_BYTES: NonZeroUsize = NonZeroUsize::new(<span class="number">512 </span>* <span class="number">1024</span>).unwrap();
+<a href=#141 id=141 data-nosnippet>141</a>
+<a href=#142 id=142 data-nosnippet>142</a><span class="doccomment">/// Maximum string interner capacity: 1 GiB. Arbitrary to stop @blt from blowing us up.
+<a href=#143 id=143 data-nosnippet>143</a></span><span class="kw">pub const </span>MAX_STRING_INTERNER_SIZE_BYTES: NonZeroUsize = NonZeroUsize::new(<span class="number">1024 </span>* <span class="number">1024 </span>* <span class="number">1024</span>).unwrap();
 <a href=#144 id=144 data-nosnippet>144</a>
-<a href=#145 id=145 data-nosnippet>145</a><span class="doccomment">/// Default for serving the trace intake endpoints natively: off, so the APM relay proxies them to the trace-agent.
-<a href=#146 id=146 data-nosnippet>146</a></span><span class="kw">pub const </span>DEFAULT_APM_NATIVE_TRACE_INTAKE: bool = <span class="bool-val">false</span>;
-<a href=#147 id=147 data-nosnippet>147</a>
-<a href=#148 id=148 data-nosnippet>148</a><span class="doccomment">/// Default bytes the string references of a v0.5 or v1.0 trace payload may resolve to, per byte of the payload.
-<a href=#149 id=149 data-nosnippet>149</a>///
-<a href=#150 id=150 data-nosnippet>150</a>/// A typical span has a ratio near 4. A batch of database spans that share a 5 KB query as resource and tag has a
-<a href=#151 id=151 data-nosnippet>151</a>/// ratio near 200. With this default and the 25 MiB maximum request size, a hostile payload resolves to at most about
-<a href=#152 id=152 data-nosnippet>152</a>/// 13 GB of strings.
-<a href=#153 id=153 data-nosnippet>153</a></span><span class="kw">pub const </span>DEFAULT_APM_RESOLVED_BYTES_PER_PAYLOAD_BYTE: usize = <span class="number">512</span>;
+<a href=#145 id=145 data-nosnippet>145</a><span class="doccomment">/// Default address of the relocated trace-agent that the APM proxy forwards to.
+<a href=#146 id=146 data-nosnippet>146</a>///
+<a href=#147 id=147 data-nosnippet>147</a>/// A literal loopback address rather than `localhost`, so the proxy and the trace-agent cannot resolve the name to
+<a href=#148 id=148 data-nosnippet>148</a>/// different address families. The Datadog Agent must move the trace-agent's receiver to the same address.
+<a href=#149 id=149 data-nosnippet>149</a></span><span class="kw">pub const </span>DEFAULT_APM_PROXY_DESTINATION: <span class="kw-2">&amp;</span>str = <span class="string">"http://127.0.0.1:8127"</span>;
+<a href=#150 id=150 data-nosnippet>150</a>
+<a href=#151 id=151 data-nosnippet>151</a><span class="doccomment">/// Default for serving the trace intake endpoints natively: off, so the APM relay proxies them to the trace-agent.
+<a href=#152 id=152 data-nosnippet>152</a></span><span class="kw">pub const </span>DEFAULT_APM_NATIVE_TRACE_INTAKE: bool = <span class="bool-val">false</span>;
+<a href=#153 id=153 data-nosnippet>153</a>
+<a href=#154 id=154 data-nosnippet>154</a><span class="doccomment">/// Default bytes the string references of a v0.5 or v1.0 trace payload may resolve to, per byte of the payload.
+<a href=#155 id=155 data-nosnippet>155</a>///
+<a href=#156 id=156 data-nosnippet>156</a>/// A typical span has a ratio near 4. A batch of database spans that share a 5 KB query as resource and tag has a
+<a href=#157 id=157 data-nosnippet>157</a>/// ratio near 200. With this default and the 25 MiB maximum request size, a hostile payload resolves to at most about
+<a href=#158 id=158 data-nosnippet>158</a>/// 13 GB of strings.
+<a href=#159 id=159 data-nosnippet>159</a></span><span class="kw">pub const </span>DEFAULT_APM_RESOLVED_BYTES_PER_PAYLOAD_BYTE: usize = <span class="number">512</span>;
 </code></pre></div></section></main></body></html>
