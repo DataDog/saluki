@@ -2,8 +2,8 @@
 //!
 //! The worker follows the Agent's rules for logs with several destinations:
 //!
-//! - It waits until at least one reliable destination accepts a payload before it takes the next one. A destination
-//!   that isn't retrying accepts a payload once its queue has room.
+//! - It waits until at least one reliable destination accepts a payload before it takes the next one, except as described
+//!   below for the failover region. A destination that isn't retrying accepts a payload once its queue has room.
 //! - A reliable destination that is retrying gets a payload only if its queue has room, once another one accepted it.
 //!   Otherwise, the destination loses that payload.
 //! - An unreliable destination gets a payload under the same condition, whatever its state.
@@ -64,6 +64,9 @@ impl Worker {
     }
 
     /// Sends `payload` to the destinations, and returns once at least one reliable destination accepted it.
+    ///
+    /// While `failover_logs` is on, a payload that can't go to the failover region doesn't wait for a destination that is
+    /// retrying.
     ///
     /// # Errors
     ///
