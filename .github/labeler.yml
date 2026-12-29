@@ -14,8 +14,17 @@
 "area/config":
   - changed-files:
       - any-glob-to-any-file:
+          - "lib/agent-data-plane-config/**/*"
+          - "lib/agent-data-plane-config-system/**/*"
+          - "lib/datadog-agent/config/**/*"
+          - "lib/datadog-agent/config-corpus/**/*"
+          - "lib/datadog-agent/config-docs/**/*"
+          - "lib/datadog-agent/config-overlay-model/**/*"
+          - "lib/datadog-agent/config-recorder/**/*"
           - "lib/saluki-config/**/*"
           - "lib/saluki-env/**/*"
+          - "docs/agent-data-plane/configuration/**/*"
+          - "docs/development/configuration-system.md"
 
 "area/ci":
   - changed-files:
