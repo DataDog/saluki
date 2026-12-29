@@ -1130,7 +1130,7 @@ log_level: warn,agent_data_plane=debug,hyper=warn
 
 In the core Agent's OTLP logs path: each entry becomes an additional destination that receives
 every payload (reliable unless `is_reliable`:false, which makes it best effort). Its presence also
-selects TCP over HTTP unless `force_use_http` or an http(s) `logs_dd_url` is set, and makes
+selects TCP over HTTP unless `force_use_http` or an HTTP or HTTPS `logs_dd_url` is set, and makes
 compression default to gzip unless `compression_kind` is configured. Entries may hold DELA[...]
 delegated-auth keys (HTTP only; skipped over TCP).
 
@@ -2604,7 +2604,7 @@ In standalone mode, ADP reads this key only at startup.
 
 ### `observability_pipelines_worker.logs.dual_ship`
 
-In the core Agent's OTLP logs path: with OPW enabled and a url set, Datadog stays the main
+In the core Agent's OTLP logs path: with OPW enabled and a URL set, Datadog stays the main
 endpoint and OPW is appended as an additional (best-effort unless `dual_ship_reliable`) endpoint
 inheriting main's v2 API and compression settings.
 
@@ -2844,7 +2844,7 @@ also aborting an in-progress TCP connect.
 
 ### `vector.logs.dual_ship`
 
-In the core Agent's OTLP logs path: with OPW enabled and a url set, Datadog stays the main
+In the core Agent's OTLP logs path: with OPW enabled and a URL set, Datadog stays the main
 endpoint and OPW is appended as an additional (best-effort unless `dual_ship_reliable`) endpoint
 inheriting main's v2 API and compression settings.
 
