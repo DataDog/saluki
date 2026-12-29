@@ -10,6 +10,11 @@ use serde::Serialize;
 use crate::defaults::{DEFAULT_ENCODER_FLUSH_TIMEOUT, DEFAULT_MAX_METRICS_PER_PAYLOAD, DEFAULT_ZSTD_COMPRESSOR_LEVEL};
 use crate::{ConfigValue, Error};
 
+mod logs_intake;
+pub use self::logs_intake::{
+    AltLogsIntake, InvalidLogsEndpoint, InvalidLogsEndpointReason, LogsEndpoint, LogsEndpointWarning, LogsIntake,
+};
+
 /// Assumed maximum size, in bytes, of a single payload in the retry queue.
 ///
 /// The deprecated `forwarder_retry_queue_max_size` setting bounds the retry queue by payload count,
@@ -275,6 +280,9 @@ pub struct Endpoints {
 
     /// Where trace and APM stats payloads go, which is independent of the endpoints above.
     pub traces: TracesIntake,
+
+    /// Where logs payloads go, which is independent of the endpoints above.
+    pub logs: LogsIntake,
 }
 
 impl Endpoints {
