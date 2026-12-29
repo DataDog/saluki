@@ -336,6 +336,30 @@ overflow-checks = false
 lto = "fat"
 codegen-units = 1
 
+# These crates parse configuration and YAML. That code runs at startup and when the configuration changes, never per
+# event, but most of its pages stay resident in an idle process. Optimizing them for size keeps the resident binary
+# smaller without slowing the data path.
+[profile.optimized-release.package.agent-data-plane-config]
+opt-level = "s"
+
+[profile.optimized-release.package.agent-data-plane-config-system]
+opt-level = "s"
+
+[profile.optimized-release.package.annotate-snippets]
+opt-level = "s"
+
+[profile.optimized-release.package.datadog-agent-config]
+opt-level = "s"
+
+[profile.optimized-release.package.granit-parser]
+opt-level = "s"
+
+[profile.optimized-release.package.saluki-config]
+opt-level = "s"
+
+[profile.optimized-release.package.serde-saphyr]
+opt-level = "s"
+
 [profile.aix-optimized-release]
 inherits = "optimized-release"
 # IBM Open SDK for Rust 1.92 on AIX fails LTO during final linking with `Can't find section .ipa`,
