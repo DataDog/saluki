@@ -985,6 +985,16 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_API_KEY"],
+        path: &["logs_config", "api_key"],
+        decode: EnvDecode::RawString,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_BATCH_MAX_CONCURRENT_SEND"],
+        path: &["logs_config", "batch_max_concurrent_send"],
+        decode: EnvDecode::Integer,
+    },
+    EnvKey {
         env_vars: &["DD_LOGS_CONFIG_BATCH_MAX_CONTENT_SIZE"],
         path: &["logs_config", "batch_max_content_size"],
         decode: EnvDecode::Integer,
@@ -1010,9 +1020,69 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Integer,
     },
     EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_CONNECTION_RESET_INTERVAL"],
+        path: &["logs_config", "connection_reset_interval"],
+        decode: EnvDecode::Integer,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_DD_URL"],
+        path: &["logs_config", "dd_url"],
+        decode: EnvDecode::RawString,
+    },
+    EnvKey {
+        env_vars: &[],
+        path: &["logs_config", "dev_mode_no_ssl"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_HTTP_PROTOCOL"],
+        path: &["logs_config", "http_protocol"],
+        decode: EnvDecode::RawString,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_HTTP_TIMEOUT"],
+        path: &["logs_config", "http_timeout"],
+        decode: EnvDecode::Integer,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_LOGS_DD_URL"],
+        path: &["logs_config", "logs_dd_url"],
+        decode: EnvDecode::RawString,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_LOGS_NO_SSL"],
+        path: &["logs_config", "logs_no_ssl"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
         env_vars: &["DD_LOGS_CONFIG_PROCESSING_RULES"],
         path: &["logs_config", "processing_rules"],
         decode: EnvDecode::JsonArrayOrRawString,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_SENDER_BACKOFF_BASE"],
+        path: &["logs_config", "sender_backoff_base"],
+        decode: EnvDecode::Float,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_SENDER_BACKOFF_FACTOR"],
+        path: &["logs_config", "sender_backoff_factor"],
+        decode: EnvDecode::Float,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_SENDER_BACKOFF_MAX"],
+        path: &["logs_config", "sender_backoff_max"],
+        decode: EnvDecode::Float,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_SENDER_RECOVERY_INTERVAL"],
+        path: &["logs_config", "sender_recovery_interval"],
+        decode: EnvDecode::Integer,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_SENDER_RECOVERY_RESET"],
+        path: &["logs_config", "sender_recovery_reset"],
+        decode: EnvDecode::Bool,
     },
     EnvKey {
         env_vars: &["DD_LOGS_CONFIG_TAG_FILTERS"],
@@ -1022,6 +1092,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
     EnvKey {
         env_vars: &["DD_LOGS_CONFIG_USE_COMPRESSION"],
         path: &["logs_config", "use_compression"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_USE_V2_API"],
+        path: &["logs_config", "use_v2_api"],
         decode: EnvDecode::Bool,
     },
     EnvKey {
@@ -1101,6 +1176,16 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         env_vars: &["DD_NO_PROXY_NONEXACT_MATCH"],
         path: &["no_proxy_nonexact_match"],
         decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_OBSERVABILITY_PIPELINES_WORKER_LOGS_ENABLED"],
+        path: &["observability_pipelines_worker", "logs", "enabled"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_OBSERVABILITY_PIPELINES_WORKER_LOGS_URL"],
+        path: &["observability_pipelines_worker", "logs", "url"],
+        decode: EnvDecode::RawString,
     },
     EnvKey {
         env_vars: &["DD_OBSERVABILITY_PIPELINES_WORKER_METRICS_ENABLED"],
@@ -1646,6 +1731,16 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         env_vars: &["DD_USE_V3_API_SERIES_ENDPOINTS"],
         path: &["use_v3_api", "series", "endpoints"],
         decode: EnvDecode::JsonValue,
+    },
+    EnvKey {
+        env_vars: &["DD_VECTOR_LOGS_ENABLED"],
+        path: &["vector", "logs", "enabled"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_VECTOR_LOGS_URL"],
+        path: &["vector", "logs", "url"],
+        decode: EnvDecode::RawString,
     },
     EnvKey {
         env_vars: &["DD_VECTOR_METRICS_ENABLED"],

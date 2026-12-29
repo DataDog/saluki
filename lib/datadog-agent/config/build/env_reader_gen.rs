@@ -35,10 +35,10 @@ use indexmap::IndexMap;
 
 /// The `no-env` keys that the Agent reads from its configuration only, and that must not read an environment variable.
 ///
-/// The Agent declares `serverless.enabled` with `SetDefault`, and serverless-init sets it in code, so
-/// `DD_SERVERLESS_ENABLED` has no effect on the Agent. A derived variable would also make a value such as `yes` abort
-/// the load.
-const NO_ENV_KEYS: &[&str] = &["serverless.enabled"];
+/// The Agent declares these keys with `SetDefault`, so their derived variables, such as `DD_SERVERLESS_ENABLED`, have
+/// no effect on the Agent. serverless-init also sets `serverless.enabled` in code. A derived variable would also make a
+/// value such as `yes` abort the load.
+const NO_ENV_KEYS: &[&str] = &["logs_config.dev_mode_no_ssl", "serverless.enabled"];
 
 pub fn generate(overlay: &SchemaOverlay, schema_map: &IndexMap<String, FieldInfo>, manifest_dir: &Path) {
     let mut keys: Vec<&String> = overlay

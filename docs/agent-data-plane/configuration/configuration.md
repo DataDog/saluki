@@ -51,31 +51,17 @@ tracking.
 | `intake_routing.refresh_interval`                               | Intake routing refresh interval                   | [#3090] |
 | `intake_routing.startup_grace_period`                           | Intake routing startup grace period               | [#3090] |
 | `logs_config.additional_endpoints`                              | Extra logs intake endpoints (host, key, options)  | [#2973] |
-| `logs_config.api_key`                                           | API key for logs intake (falls back to `api_key`) | [#2973] |
-| `logs_config.batch_max_concurrent_send`                         | Concurrent HTTP sends per pipeline                | [#2973] |
-| `logs_config.connection_reset_interval`                         | Seconds before recycling intake connections       | [#2973] |
 | `logs_config.dd_port`                                           | TCP intake port override                          | [#2976] |
-| `logs_config.dd_url`                                            | Override logs intake URL or host                  | [#2973] |
 | `logs_config.dd_url_443`                                        | TCP intake host for port 443                      | [#2976] |
-| `logs_config.dev_mode_no_ssl`                                   | Disable TLS on the default intake (for testing)   | [#2973] |
 | `logs_config.dev_mode_use_proto`                                | Send TCP logs as protobuf (for testing)           | [#2976] |
 | `logs_config.force_use_http`                                    | Force the HTTP transport                          | [#2976] |
 | `logs_config.force_use_tcp`                                     | Force the TCP transport                           | [#2976] |
 | `logs_config.http_connectivity_retry_interval_max`              | Max retry interval for HTTP check after TCP       | [#2976] |
-| `logs_config.http_protocol`                                     | HTTP version negotiation (auto or http1)          | [#2973] |
-| `logs_config.http_timeout`                                      | HTTP request timeout in seconds                   | [#2973] |
-| `logs_config.logs_dd_url`                                       | Logs intake URL override (proxy or custom intake) | [#2973] |
-| `logs_config.logs_no_ssl`                                       | Disable TLS for logs intake                       | [#2973] |
-| `logs_config.sender_backoff_base`                               | Retry backoff base (seconds)                      | [#2974] |
-| `logs_config.sender_backoff_factor`                             | Retry backoff growth factor                       | [#2974] |
-| `logs_config.sender_backoff_max`                                | Retry backoff cap (seconds)                       | [#2974] |
-| `logs_config.sender_recovery_interval`                          | Backoff error decrease per success                | [#2974] |
-| `logs_config.sender_recovery_reset`                             | Reset backoff errors on success                   | [#2974] |
 | `logs_config.socks5_proxy_address`                              | SOCKS5 proxy address for TCP logs                 | [#2976] |
+| `logs_config.stop_grace_period`                                 | Seconds to wait for pipeline flush on stop        | [#4077] |
 | `logs_config.use_http`                                          | Force the HTTP transport                          | [#2976] |
 | `logs_config.use_port_443`                                      | Send TCP logs to the 443 intake                   | [#2976] |
 | `logs_config.use_tcp`                                           | Force the TCP transport                           | [#2976] |
-| `logs_config.use_v2_api`                                        | Use the v2 logs intake API                        | [#2973] |
 | `metric_lookback.capacity`                                      | Metric lookback ring capacity                     | [#2558] |
 | `metric_lookback.dogstatsd.metric_names`                        | DogStatsD metric lookback selection               | [#2558] |
 | `metric_lookback.egress.post_recovery_window`                   | Lookback post-recovery replay window              | [#2558] |
@@ -91,14 +77,10 @@ tracking.
 | `multi_region_failover.logs_service_allowlist`                  | Services whose logs fail over to MRF              | [#2973] |
 | `observability_pipelines_worker.logs.dual_ship`                 | Also send logs to OPW, keep Datadog primary       | [#2973] |
 | `observability_pipelines_worker.logs.dual_ship_reliable`        | Make the OPW dual-ship endpoint reliable          | [#2973] |
-| `observability_pipelines_worker.logs.enabled`                   | Route logs to Observability Pipelines Worker      | [#2973] |
-| `observability_pipelines_worker.logs.url`                       | Observability Pipelines Worker URL                | [#2973] |
 | `use_v3_api.distributions.enabled`                              | Send sketches using the V3 API                    | [#3091] |
 | `use_v3_api.distributions.endpoints`                            | Per-endpoint V3 sketches mode                     | [#3091] |
 | `vector.logs.dual_ship`                                         | Also send logs to OPW, keep Datadog primary       | [#2973] |
 | `vector.logs.dual_ship_reliable`                                | Make the OPW dual-ship endpoint reliable          | [#2973] |
-| `vector.logs.enabled`                                           | Route logs to Observability Pipelines Worker      | [#2973] |
-| `vector.logs.url`                                               | Observability Pipelines Worker URL                | [#2973] |
 
 <!-- section:unsupported-not-planned -->
 ### Not Planned
@@ -157,7 +139,6 @@ architecture is fundamentally different or the feature is platform-specific.
 | `logs_config.pipeline_failover.enabled`                                                  | Fail over between pipelines when blocked           | See below                                                                                                                                                                                                                                                                     |
 | `logs_config.pipeline_failover.router_channel_size`                                      | Router channel size when failover is on            | See below                                                                                                                                                                                                                                                                     |
 | `logs_config.pipelines`                                                                  | Number of parallel logs pipelines                  | See below                                                                                                                                                                                                                                                                     |
-| `logs_config.stop_grace_period`                                                          | Seconds to wait for pipeline flush on stop         | See below                                                                                                                                                                                                                                                                     |
 | `otlp_config.metrics.batch.flush_timeout`                                                | OTLP metrics batch flush timeout                   | See below                                                                                                                                                                                                                                                                     |
 | `otlp_config.metrics.batch.max_size`                                                     | Maximum OTLP metrics batch size                    | See below                                                                                                                                                                                                                                                                     |
 | `otlp_config.metrics.batch.min_size`                                                     | Minimum OTLP metrics batch size                    | See below                                                                                                                                                                                                                                                                     |
@@ -386,18 +367,20 @@ delegated-auth instance for `logs_config.api_key`. The instance gets the key fro
 provider and writes it back to the configuration, and the logs endpoint picks it up through the
 key-rotation callback.
 
-ADP ignores this key: it sends logs through its shared forwarder, to the logs intake derived from
-`site` or `dd_url`. This only matters for the logs ADP handles itself: native OTLP logs and check
-logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+ADP ignores this key: its logs forwarder authenticates with `logs_config.api_key`, or with
+`api_key` when `logs_config.api_key` is unset. This only matters for the logs ADP
+handles itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP
+logs and applies this key.
 
 ### `logs_config.delegated_auth.refresh_interval_mins`
 
 In the core Agent's OTLP logs path: refresh interval of the delegated-auth instance registered for
 `logs_config.api_key`; only meaningful when `logs_config.delegated_auth.org_uuid` is set.
 
-ADP ignores this key: it sends logs through its shared forwarder, to the logs intake derived from
-`site` or `dd_url`. This only matters for the logs ADP handles itself: native OTLP logs and check
-logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+ADP ignores this key: its logs forwarder authenticates with `logs_config.api_key`, or with
+`api_key` when `logs_config.api_key` is unset. This only matters for the logs ADP
+handles itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP
+logs and applies this key.
 
 ### `logs_config.disable_distributed_senders`
 
@@ -451,16 +434,6 @@ proxy mode, the core Agent processes OTLP logs and applies this key.
 
 In the core Agent's OTLP logs path: number of processor/strategy pipelines built by the provider;
 it also scales default HTTP sender concurrency (pipelines * 10) and the sync sender concurrency.
-
-ADP ignores this key: its logs pipeline is part of its own topology, which this key doesn't
-configure. This only matters for the logs ADP handles itself: native OTLP logs and check logs. In
-proxy mode, the core Agent processes OTLP logs and applies this key.
-
-### `logs_config.stop_grace_period`
-
-In the core Agent's OTLP logs path: on shutdown, the Agent stops the pipeline components one at a
-time. After this many seconds, it makes destinations flush without sending, then waits 5 more
-seconds and closes them.
 
 ADP ignores this key: its logs pipeline is part of its own topology, which this key doesn't
 configure. This only matters for the logs ADP handles itself: native OTLP logs and check logs. In
@@ -622,72 +595,70 @@ translate, such as a port above 65535.
 The following settings are recognized by both ADP and the core agent, but with different behavior or
 default values.
 
-| Config Key                                                      | Description                                      |
-| --------------------------------------------------------------- | ------------------------------------------------ |
-| `additional_endpoints`                                          | Dual-ship to extra endpoints                     |
-| `aggregator_stop_timeout`                                       | Timeout (s) for aggregator flush on stop         |
-| `apm_config.connection_limit`                                   | APM receiver connection limit                    |
-| `apm_config.connection_reset_interval`                          | Traces and stats connection reset period (secs)  |
-| `apm_config.decoder_timeout`                                    | Trace decoder wait timeout, in milliseconds      |
-| `apm_config.decoders`                                           | Number of concurrent trace decoders              |
-| `apm_config.enable_container_tags_buffer`                       | Hold traces and stats for container tags         |
-| `apm_config.features`                                           | Beta APM feature flags                           |
-| `apm_config.filter_tags.reject`                                 | Tags that drop a trace                           |
-| `apm_config.filter_tags.require`                                | Tags a trace must have to be kept                |
-| `apm_config.filter_tags_regex.reject`                           | Tag patterns that drop a trace                   |
-| `apm_config.filter_tags_regex.require`                          | Tag patterns a trace must match to be kept       |
-| `apm_config.ignore_resources`                                   | Resource patterns whose traces are dropped       |
-| `apm_config.max_cpu_percent`                                    | trace-agent CPU target, in percent               |
-| `apm_config.max_memory`                                         | trace-agent memory target, in bytes              |
-| `apm_config.max_payload_size`                                   | Maximum trace payload size, in bytes             |
-| `apm_config.obfuscation.sql_exec_plan.enabled`                  | Obfuscate SQL execution plans                    |
-| `apm_config.obfuscation.sql_exec_plan_normalize.enabled`        | Normalize SQL execution plans                    |
-| `apm_config.receiver_timeout`                                   | APM receiver request timeout, in seconds         |
-| `apm_config.span_derived_primary_tags`                          | Span tags that become extra APM stats dimensions |
-| `apm_config.sql_obfuscation_mode`                               | SQL obfuscator mode                              |
-| `apm_config.telemetry.enabled`                                  | Enable the tracer telemetry proxy                |
-| `cri_socket_path`                                               | containerd/CRI socket path                       |
-| `data_plane.stop_timeout`                                       | ADP graceful shutdown timeout                    |
-| `dd_url`                                                        | Override intake endpoint URL                     |
-| `dogstatsd_mapper_cache_size`                                   | Mapper result LRU cache size                     |
-| `dogstatsd_queue_size`                                          | Packet channel buffer size                       |
-| `dogstatsd_workers_count`                                       | Number of DSD processing workers                 |
-| `ecs_deployment_mode`                                           | ECS Managed Instances sidecar mode               |
-| `env`                                                           | Agent environment name                           |
-| `experimental.metrics_endpoint_routing.metric_allowlist`        | Per-endpoint metric allow lists                  |
-| `experimental.metrics_endpoint_routing.metric_prefix_allowlist` | Per-endpoint metric-prefix allow lists           |
-| `forwarder_apikey_validation_interval`                          | API key check interval (minutes)                 |
-| `forwarder_high_prio_buffer_size`                               | High-priority request queue size                 |
-| `forwarder_stop_timeout`                                        | Timeout (s) for forwarder graceful stop          |
-| `log_level`                                                     | Log verbosity directives                         |
-| `logs_config.compression_kind`                                  | Payload compression algorithm (zstd or gzip)     |
-| `logs_config.processing_rules`                                  | Global logs processing rules                     |
-| `logs_config.tag_filters`                                       | Include/exclude filters on log tags              |
-| `min_tls_version`                                               | Minimum TLS version for HTTPS connections        |
-| `multi_region_failover.enabled`                                 | Enable multi-region failover mode                |
-| `otlp_config.debug.verbosity`                                   | Verbosity of OTLP debug logging                  |
-| `otlp_config.logs.batch.flush_timeout`                          | OTLP logs exporter batch flush timeout           |
-| `otlp_config.receiver.protocols.grpc.tls.ca_file`               | gRPC TLS CA file path                            |
-| `otlp_config.receiver.protocols.http.tls.ca_file`               | HTTP TLS CA file path                            |
-| `secret_backend_command`                                        | Path to the Agent secret-fetch executable        |
-| `secret_refresh_on_api_key_failure_interval`                    | Minutes between secret refreshes after a 403     |
-| `serializer_zstd_compressor_level`                              | Zstd compression level (Agent)                   |
-| `serverless.enabled`                                            | Run in a serverless context                      |
-| `skip_ssl_validation`                                           | Skip TLS cert validation                         |
-| `statsd_forward_host`                                           | UDP packet forwarding destination host           |
-| `telemetry.dogstatsd_origin`                                    | Per-origin processed metrics and context counts  |
-| `telemetry.offlinereporter.enabled`                             | Report DogStatsD offline time after a restart    |
-
-### `additional_endpoints`
-
-ADP dual-ships metrics, events, and service checks to `additional_endpoints` as the core Agent
-does.
-
-ADP also sends logs to these endpoints, which the core Agent never does: the Agent sends logs only
-to the endpoints configured under `logs_config`, including `logs_config.additional_endpoints`.
-Only the logs ADP handles itself are affected: native OTLP logs, when it doesn't relay them to the
-core Agent, and check logs. ADP doesn't send traces to these endpoints: native traces go to
-`apm_config.additional_endpoints` instead.
+| Config Key                                                      | Description                                       |
+| --------------------------------------------------------------- | ------------------------------------------------- |
+| `aggregator_stop_timeout`                                       | Timeout (s) for aggregator flush on stop          |
+| `apm_config.connection_limit`                                   | APM receiver connection limit                     |
+| `apm_config.connection_reset_interval`                          | Traces and stats connection reset period (secs)   |
+| `apm_config.decoder_timeout`                                    | Trace decoder wait timeout, in milliseconds       |
+| `apm_config.decoders`                                           | Number of concurrent trace decoders               |
+| `apm_config.enable_container_tags_buffer`                       | Hold traces and stats for container tags          |
+| `apm_config.features`                                           | Beta APM feature flags                            |
+| `apm_config.filter_tags.reject`                                 | Tags that drop a trace                            |
+| `apm_config.filter_tags.require`                                | Tags a trace must have to be kept                 |
+| `apm_config.filter_tags_regex.reject`                           | Tag patterns that drop a trace                    |
+| `apm_config.filter_tags_regex.require`                          | Tag patterns a trace must match to be kept        |
+| `apm_config.ignore_resources`                                   | Resource patterns whose traces are dropped        |
+| `apm_config.max_cpu_percent`                                    | trace-agent CPU target, in percent                |
+| `apm_config.max_memory`                                         | trace-agent memory target, in bytes               |
+| `apm_config.max_payload_size`                                   | Maximum trace payload size, in bytes              |
+| `apm_config.obfuscation.sql_exec_plan.enabled`                  | Obfuscate SQL execution plans                     |
+| `apm_config.obfuscation.sql_exec_plan_normalize.enabled`        | Normalize SQL execution plans                     |
+| `apm_config.receiver_timeout`                                   | APM receiver request timeout, in seconds          |
+| `apm_config.span_derived_primary_tags`                          | Span tags that become extra APM stats dimensions  |
+| `apm_config.sql_obfuscation_mode`                               | SQL obfuscator mode                               |
+| `apm_config.telemetry.enabled`                                  | Enable the tracer telemetry proxy                 |
+| `cri_socket_path`                                               | containerd/CRI socket path                        |
+| `data_plane.stop_timeout`                                       | ADP graceful shutdown timeout                     |
+| `dogstatsd_mapper_cache_size`                                   | Mapper result LRU cache size                      |
+| `dogstatsd_queue_size`                                          | Packet channel buffer size                        |
+| `dogstatsd_workers_count`                                       | Number of DSD processing workers                  |
+| `ecs_deployment_mode`                                           | ECS Managed Instances sidecar mode                |
+| `env`                                                           | Agent environment name                            |
+| `experimental.metrics_endpoint_routing.metric_allowlist`        | Per-endpoint metric allow lists                   |
+| `experimental.metrics_endpoint_routing.metric_prefix_allowlist` | Per-endpoint metric-prefix allow lists            |
+| `forwarder_apikey_validation_interval`                          | API key check interval (minutes)                  |
+| `forwarder_high_prio_buffer_size`                               | High-priority request queue size                  |
+| `forwarder_stop_timeout`                                        | Timeout (s) for forwarder graceful stop           |
+| `log_level`                                                     | Log verbosity directives                          |
+| `logs_config.batch_max_concurrent_send`                         | Concurrent HTTP sends per pipeline                |
+| `logs_config.compression_kind`                                  | Payload compression algorithm (zstd or gzip)      |
+| `logs_config.logs_dd_url`                                       | Logs intake URL override (proxy or custom intake) |
+| `logs_config.processing_rules`                                  | Global logs processing rules                      |
+| `logs_config.sender_backoff_base`                               | Retry backoff base (seconds)                      |
+| `logs_config.sender_backoff_factor`                             | Retry backoff jitter divisor                      |
+| `logs_config.sender_backoff_max`                                | Retry backoff cap (seconds)                       |
+| `logs_config.sender_recovery_interval`                          | Backoff error decrease per success                |
+| `logs_config.sender_recovery_reset`                             | Reset backoff errors on success                   |
+| `logs_config.tag_filters`                                       | Include/exclude filters on log tags               |
+| `min_tls_version`                                               | Minimum TLS version for HTTPS connections         |
+| `multi_region_failover.enabled`                                 | Enable multi-region failover mode                 |
+| `observability_pipelines_worker.logs.enabled`                   | Route logs to Observability Pipelines Worker      |
+| `observability_pipelines_worker.logs.url`                       | Observability Pipelines Worker URL                |
+| `otlp_config.debug.verbosity`                                   | Verbosity of OTLP debug logging                   |
+| `otlp_config.logs.batch.flush_timeout`                          | OTLP logs exporter batch flush timeout            |
+| `otlp_config.receiver.protocols.grpc.tls.ca_file`               | gRPC TLS CA file path                             |
+| `otlp_config.receiver.protocols.http.tls.ca_file`               | HTTP TLS CA file path                             |
+| `secret_backend_command`                                        | Path to the Agent secret-fetch executable         |
+| `secret_refresh_on_api_key_failure_interval`                    | Minutes between secret refreshes after a 403      |
+| `serializer_zstd_compressor_level`                              | Zstd compression level (Agent)                    |
+| `serverless.enabled`                                            | Run in a serverless context                       |
+| `skip_ssl_validation`                                           | Skip TLS cert validation                          |
+| `statsd_forward_host`                                           | UDP packet forwarding destination host            |
+| `telemetry.dogstatsd_origin`                                    | Per-origin processed metrics and context counts   |
+| `telemetry.offlinereporter.enabled`                             | Report DogStatsD offline time after a restart     |
+| `vector.logs.enabled`                                           | Route logs to Observability Pipelines Worker      |
+| `vector.logs.url`                                               | Observability Pipelines Worker URL                |
 
 ### `aggregator_stop_timeout`
 
@@ -944,19 +915,6 @@ Support is partial because the core Agent derives this key from that sum when it
 and uses the value as written, as its own budget for ADP to stop. ADP ignores the derived
 value, and applies the 10-second floor instead.
 
-### `dd_url`
-
-ADP sends metrics, events, and service checks to `dd_url` as the core Agent does.
-
-ADP also derives where logs go from `dd_url`, which the core Agent never does: the Agent resolves
-the logs intake from `site` and the `logs_config` endpoint settings. With a Datadog `dd_url`, ADP
-sends logs to the matching logs intake host; with any other `dd_url`, it sends logs to that host.
-Only the logs ADP handles itself are affected: native OTLP logs, when it doesn't relay them to the
-core Agent, and check logs.
-
-`dd_url` doesn't apply to traces and APM stats. Without a traces intake
-setting, such as `apm_config.apm_dd_url`, they go to `https://trace.agent.<site>`.
-
 ### `dogstatsd_mapper_cache_size`
 
 ADP and the core agent both cache mapper results to skip regex evaluation on repeat
@@ -1173,6 +1131,17 @@ under it. ADP applies those directive strings as configured:
 log_level: warn,agent_data_plane=debug,hyper=warn
 ```
 
+### `logs_config.batch_max_concurrent_send`
+
+In the core Agent's OTLP logs path: when different from the default (0), the sender concurrency is
+pipelines * this value instead of pipelines * 10; in legacy mode it is the per-sender concurrency.
+
+ADP sends logs through one logs pipeline, so up to this many logs requests are in flight at
+the same time, or 10 when the value is 0. The core Agent multiplies the value by its number of
+pipelines. A negative value reads as 0, with a warning, as in the core Agent. This only
+applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the
+core Agent processes OTLP logs and applies this key.
+
 ### `logs_config.compression_kind`
 
 In the core Agent's OTLP logs path: selects the compressor of the HTTP batch strategy. Invalid
@@ -1182,6 +1151,22 @@ key is not explicitly configured, gzip is forced for compatibility.
 ADP compresses logs payloads with this algorithm, and falls back to zstd with a warning on an
 invalid value. ADP doesn't select gzip when `logs_config.additional_endpoints` is set and this key
 isn't, because it doesn't send logs to `logs_config.additional_endpoints` yet. This only applies
+to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core Agent
+processes OTLP logs and applies this key.
+
+### `logs_config.logs_dd_url`
+
+In the core Agent's OTLP logs path: takes precedence over `dd_url` and site. An `http://` or
+`https://` prefix forces the HTTP transport (never falls back to TCP) and is parsed for scheme,
+host, port and path prefix (legacy `/v1/input` and `/api/v2/logs` prefixes are dropped).
+Without a scheme it is host:port, required in that form for TCP.
+
+ADP sends logs to this URL instead of the site-derived logs intake, with the same parsing: a
+URL with an `http` or `https` scheme keeps its path as a prefix of the intake path, except for
+the legacy `/v1/input` and `/api/v2/logs`, and a value without a scheme must be host:port. A
+value that ADP can't parse stops ADP at startup, because it can't send logs. ADP always sends
+logs over HTTP, where the core Agent can send to a host:port value over TCP. ADP doesn't follow
+HTTP redirects from the intake, where the core Agent does (issue #4136). This only applies
 to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core Agent
 processes OTLP logs and applies this key.
 
@@ -1213,6 +1198,83 @@ follow Go's `regexp` syntax and expansion rules. ADP differs in these ways:
 - The Agent accepts an OTTL expression in `ottl` instead of a regular expression in `pattern` for
   `exclude_at_match`, `include_at_match`, and `mask_sequences`. ADP doesn't support OTTL rules: it
   reports a rule without a `pattern` as invalid, so its logs pipeline doesn't start.
+
+### `logs_config.sender_backoff_base`
+
+In the core Agent's OTLP logs path: base delay of the destination exponential backoff after
+errors worth a retry (must be > 0, else default).
+
+ADP reads this key for its logs requests. A value of 0 or less reads as the default, with a
+warning.
+
+ADP's logs forwarder backs off as its other forwarders do, not exactly as the core Agent does
+(issue #4111): the error count has no cap, the jitter applies before the clamp to
+`logs_config.sender_backoff_max`, and only the request that failed waits, after its failure,
+where the core Agent waits before every request of a destination with errors. This only applies
+to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core Agent
+processes OTLP logs and applies this key.
+
+### `logs_config.sender_backoff_factor`
+
+In the core Agent's OTLP logs path: jitter divisor of the retry backoff (must be >= 2, else
+default). A backoff is a random time between the computed backoff divided by this value and the
+computed backoff, and the computed backoff doubles with each error. A larger value shortens the
+shortest backoff, and doesn't change how fast the backoff grows.
+
+ADP reads this key for its logs requests. A value below 2 reads as the default, with a
+warning.
+
+ADP's logs forwarder backs off as its other forwarders do, not exactly as the core Agent does
+(issue #4111): the error count has no cap, the jitter applies before the clamp to
+`logs_config.sender_backoff_max`, and only the request that failed waits, after its failure,
+where the core Agent waits before every request of a destination with errors. This only applies
+to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core Agent
+processes OTLP logs and applies this key.
+
+### `logs_config.sender_backoff_max`
+
+In the core Agent's OTLP logs path: upper bound of the destination backoff (must be > 0, else
+default).
+
+ADP reads this key for its logs requests. A value of 0 or less reads as the default, with a
+warning. A value below `logs_config.sender_backoff_base` reads as the base, where the core Agent
+turns the backoff off.
+
+ADP's logs forwarder backs off as its other forwarders do, not exactly as the core Agent does
+(issue #4111): the error count has no cap, the jitter applies before the clamp to
+`logs_config.sender_backoff_max`, and only the request that failed waits, after its failure,
+where the core Agent waits before every request of a destination with errors. This only applies
+to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core Agent
+processes OTLP logs and applies this key.
+
+### `logs_config.sender_recovery_interval`
+
+In the core Agent's OTLP logs path: number of backoff error steps removed per successful send
+(must be > 0, else default).
+
+ADP reads this key for its logs requests. A value of 0 or less reads as the default, with a
+warning.
+
+ADP's logs forwarder backs off as its other forwarders do, not exactly as the core Agent does
+(issue #4111): the error count has no cap, the jitter applies before the clamp to
+`logs_config.sender_backoff_max`, and only the request that failed waits, after its failure,
+where the core Agent waits before every request of a destination with errors. This only applies
+to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core Agent
+processes OTLP logs and applies this key.
+
+### `logs_config.sender_recovery_reset`
+
+In the core Agent's OTLP logs path: when true a successful send resets the backoff error count to
+zero instead of decrementing it.
+
+ADP reads this key for its logs requests.
+
+ADP's logs forwarder backs off as its other forwarders do, not exactly as the core Agent does
+(issue #4111): the error count has no cap, the jitter applies before the clamp to
+`logs_config.sender_backoff_max`, and only the request that failed waits, after its failure,
+where the core Agent waits before every request of a destination with errors. This only applies
+to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core Agent
+processes OTLP logs and applies this key.
 
 ### `logs_config.tag_filters`
 
@@ -1275,6 +1337,29 @@ doesn't build the MRF branch of a signal whose failover setting is `false` at st
 With only `multi_region_failover.site`, ADP sends metrics to `https://app.mrf.<site>`, and
 traces and APM stats to `https://trace.agent.mrf.<site>`. ADP sends traces and APM stats to
 `multi_region_failover.dd_url` as provided, as the trace-agent does.
+
+### `observability_pipelines_worker.logs.enabled`
+
+In the core Agent's OTLP logs path: with a non-empty URL, the OPW endpoint replaces the Datadog
+main endpoint (or is dual-shipped), forces the HTTP transport and parses the URL as
+`http://host[:port]`, `https://host[:port]` or `host:port`.
+
+With a non-empty URL, ADP sends logs to the Observability Pipelines Worker instead of the
+Datadog logs intake. `vector.logs.enabled` has the same effect. ADP doesn't read
+`observability_pipelines_worker.logs.dual_ship` yet, so it sends logs only to the
+Observability Pipelines Worker, even when dual shipping is on. This only applies to the logs
+ADP handles itself: native OTLP logs and check logs. In proxy mode, the core Agent processes
+OTLP logs and applies this key.
+
+### `observability_pipelines_worker.logs.url`
+
+In the core Agent's OTLP logs path: host/URL of the OPW endpoint; a URL that can't be parsed makes
+endpoint building fail, so the logs agent does not start.
+
+ADP parses the URL as the core Agent does, and drops its path. When it is empty, ADP uses
+`vector.logs.url`. A URL that ADP can't parse stops ADP at startup, because it can't send
+logs. This only applies to the logs ADP handles itself: native OTLP logs and check logs. In
+proxy mode, the core Agent processes OTLP logs and applies this key.
 
 ### `otlp_config.debug.verbosity`
 
@@ -1367,7 +1452,8 @@ effect.
 ADP supports `skip_ssl_validation` for Datadog intake forwarding through the shared
 Datadog forwarder. The default is `false`, which preserves normal server certificate
 validation. When enabled, this setting affects the Datadog intake clients used by metrics,
-logs, traces, events, and service checks that flow through the shared forwarder.
+traces, events, and service checks that flow through the shared forwarder, and the client of
+the logs forwarder.
 
 This setting does not affect ADP IPC, local privileged APIs, ADP control-plane clients,
 OTLP proxying to the core agent, or unrelated HTTP clients.
@@ -1418,6 +1504,28 @@ processes don't overwrite each other's heartbeat when they share `run_path`.
 
 ADP reports nothing when `run_path` is unset, when DogStatsD is disabled, or when the previous value is
 later than the current time.
+
+### `vector.logs.enabled`
+
+In the core Agent's OTLP logs path: with a non-empty URL, the legacy vector endpoint replaces the
+Datadog main endpoint (or is dual-shipped), forces the HTTP transport and parses the URL as
+`http://host[:port]`, `https://host[:port]` or `host:port`.
+
+With a non-empty URL, ADP sends logs to the Observability Pipelines Worker instead of the
+Datadog logs intake, as for `observability_pipelines_worker.logs.enabled`. ADP doesn't read
+`vector.logs.dual_ship` yet, so it sends logs only to the Observability Pipelines Worker, even
+when dual shipping is on. This only applies to the logs ADP handles itself: native OTLP logs
+and check logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+
+### `vector.logs.url`
+
+In the core Agent's OTLP logs path: host/URL of the legacy vector endpoint; a URL that can't be
+parsed makes endpoint building fail, so the logs agent does not start.
+
+ADP uses this URL when `observability_pipelines_worker.logs.url` is empty, parses it as the
+core Agent does, and drops its path. A URL that ADP can't parse stops ADP at startup, because
+it can't send logs. This only applies to the logs ADP handles itself: native OTLP logs and
+check logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
 
 
 
@@ -1608,6 +1716,7 @@ The following settings work in ADP with the same behavior as the core agent.
 
 | Config Key                                                                                 | Description                                        |
 | ------------------------------------------------------------------------------------------ | -------------------------------------------------- |
+| `additional_endpoints`                                                                     | Dual-ship to extra endpoints                       |
 | `agent_ipc.grpc_max_message_size`                                                          | Max inbound gRPC message size for IPC client       |
 | `allow_arbitrary_tags`                                                                     | Relax backend tag validation via HTTP header       |
 | `api_key`                                                                                  | API key for endpoint auth                          |
@@ -1691,6 +1800,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `data_plane.secure_api_listen_address`                                                     | mTLS-authenticated privileged API address          |
 | `data_plane.serializer_zstd_compressor_level`                                              | ADP zstd compression level                         |
 | `data_plane.use_new_config_stream_endpoint`                                                | Use new config stream endpoint                     |
+| `dd_url`                                                                                   | Override intake endpoint URL                       |
 | `disable_file_logging`                                                                     | Disable writing logs to a file                     |
 | `dogstatsd_buffer_size`                                                                    | Receive buffer size (bytes)                        |
 | `dogstatsd_capture_depth`                                                                  | Traffic capture channel depth                      |
@@ -1765,11 +1875,19 @@ The following settings work in ADP with the same behavior as the core agent.
 | `log_payloads`                                                                             | Debug-log decoded payload contents before encoding |
 | `log_to_console`                                                                           | Write logs to the console                          |
 | `log_to_syslog`                                                                            | Write logs to syslog                               |
+| `logs_config.api_key`                                                                      | API key for logs intake (falls back to `api_key`)  |
 | `logs_config.batch_max_content_size`                                                       | Max bytes per HTTP payload                         |
 | `logs_config.batch_max_size`                                                               | Max logs per HTTP payload                          |
 | `logs_config.batch_wait`                                                                   | Max seconds to wait to fill a batch                |
 | `logs_config.compression_level`                                                            | Gzip compression level                             |
+| `logs_config.connection_reset_interval`                                                    | Seconds before recycling intake connections        |
+| `logs_config.dd_url`                                                                       | Override logs intake URL or host                   |
+| `logs_config.dev_mode_no_ssl`                                                              | Disable TLS on the default intake (for testing)    |
+| `logs_config.http_protocol`                                                                | HTTP version negotiation (auto or http1)           |
+| `logs_config.http_timeout`                                                                 | HTTP request timeout in seconds                    |
+| `logs_config.logs_no_ssl`                                                                  | Disable TLS for logs intake                        |
 | `logs_config.use_compression`                                                              | Enable payload compression                         |
+| `logs_config.use_v2_api`                                                                   | Use the v2 logs intake API                         |
 | `logs_config.zstd_compression_level`                                                       | Zstd compression level                             |
 | `logs_enabled`                                                                             | Enable the logs agent                              |
 | `metric_filterlist`                                                                        | Metric name blocklist                              |
@@ -1876,6 +1994,12 @@ The following settings work in ADP with the same behavior as the core agent.
 
 
 ## Additional Notes
+
+### `additional_endpoints`
+
+ADP dual-ships metrics, events, and service checks to `additional_endpoints` as the core Agent
+does. Like the Agent, ADP doesn't send logs or traces to these endpoints: logs follow the
+`logs_config` endpoint settings, and native traces go to `apm_config.additional_endpoints`.
 
 ### `apm_config.bucket_size_seconds`
 
@@ -2078,6 +2202,12 @@ or with `DD_DATA_PLANE_SERIALIZER_ZSTD_COMPRESSOR_LEVEL`.
 
 See `data_plane.remote_agent_enabled` above.
 
+### `dd_url`
+
+ADP sends metrics, events, and service checks to `dd_url` as the core Agent does. Like the
+Agent, ADP never sends logs there: it resolves the logs intake from `site` and the `logs_config`
+endpoint settings.
+
 ### DogStatsD metric debug log
 
 ADP supports the core agent's DogStatsD metric debug log. To write this file, set
@@ -2206,6 +2336,16 @@ empty while syslog logging is enabled, ADP uses the platform default local syslo
 `unixgram:///dev/log` on Linux and `unixgram:///var/run/syslog` on macOS. Set
 `syslog_rfc: true` when the receiving syslog daemon expects the Agent's RFC-style header.
 
+### `logs_config.api_key`
+
+In the core Agent's OTLP logs path: used as the main endpoint API key when non-empty, otherwise
+the top-level `api_key`. Runtime changes rotate the key of the main endpoint (OnUpdate callback).
+
+ADP sends logs with this key when it is not empty, and with `api_key` otherwise. A change at
+runtime reaches the next request. This only applies to the logs ADP handles itself: native
+OTLP logs and check logs. In proxy mode, the core Agent processes OTLP logs and applies this
+key.
+
 ### `logs_config.batch_max_content_size`
 
 In the core Agent's OTLP logs path: maximum uncompressed payload content size; a single message
@@ -2246,6 +2386,69 @@ ADP compresses gzip logs payloads at this level. Like the core Agent, ADP reads 
 0 and a level over 9 as 9. This only applies to the logs ADP handles itself: native OTLP logs and
 check logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
 
+### `logs_config.connection_reset_interval`
+
+In the core Agent's OTLP logs path: HTTP: the client resets its connections after this interval;
+TCP: the connection manager closes and reconnects after it. 0 disables.
+
+ADP closes a connection to the logs intake when it is older than this many seconds. 0 or less
+keeps connections open. This only applies to the logs ADP handles itself: native OTLP logs and
+check logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+
+### `logs_config.dd_url`
+
+In the core Agent's OTLP logs path: when set (and non-empty) it replaces the site-derived intake
+host (`agent-http-intake.logs.<site>` for HTTP, `agent-intake.logs.<site>` for TCP). The top-level
+`dd_url` is NOT consulted for logs. `logs_config.logs_dd_url`, when set, takes precedence over this
+key.
+
+ADP sends logs to this host instead of the site-derived logs intake. A value without a scheme
+is the host, with the `https` scheme unless `logs_config.dev_mode_no_ssl` is true. A value
+with an `http` or `https` scheme gives the scheme, the host, and the port, and ADP drops its
+path, as the core Agent does. This only applies to the logs ADP handles itself: native OTLP
+logs and check logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+
+### `logs_config.dev_mode_no_ssl`
+
+In the core Agent's OTLP logs path: makes the site/`dd_url`-derived main endpoint plain HTTP (HTTP
+path) or non-SSL (TCP path) and logs a warning that the setting is illegal outside development.
+
+ADP sends logs over plain HTTP to the site-derived logs intake, or to a `logs_config.dd_url`
+without a scheme. This only applies to the logs ADP handles itself: native OTLP logs and check
+logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+
+### `logs_config.http_protocol`
+
+In the core Agent's OTLP logs path: auto negotiates HTTP/2 via ALPN with fallback; http1 restricts
+to HTTP/1.1; any other value warns and uses auto.
+
+ADP negotiates HTTP/2 with the logs intake for `auto`, and uses HTTP/1.1 only for `http1`. Any
+other value logs a warning and reads as `auto`. This only applies to the logs ADP handles
+itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP logs and
+applies this key.
+
+### `logs_config.http_timeout`
+
+In the core Agent's OTLP logs path: timeout of the HTTP client used for log payload requests. The
+startup connectivity check uses a fixed timeout of 5 seconds instead.
+
+ADP bounds each request to the logs intake with this timeout. 0 or less means no timeout. This
+only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode,
+the core Agent processes OTLP logs and applies this key.
+
+### `logs_config.logs_no_ssl`
+
+In the core Agent's OTLP logs path: disables TLS for a `logs_dd_url`, Observability Pipelines
+Worker, or multi-region failover endpoint written without a scheme, and for TCP endpoints. An
+`https://` URL stays TLS, with a warning about the conflict. It doesn't affect the default
+endpoint derived from `site` or `logs_config.dd_url`, which `logs_config.dev_mode_no_ssl`
+controls.
+
+ADP sends logs over plain HTTP to a `logs_config.logs_dd_url` or an Observability Pipelines
+Worker URL written as host:port. An `https://` URL keeps TLS, with a warning. This only
+applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the
+core Agent processes OTLP logs and applies this key.
+
 ### `logs_config.use_compression`
 
 In the core Agent's OTLP logs path: when false the batch strategy uses the no-op compressor and
@@ -2254,6 +2457,16 @@ payloads are sent uncompressed (no Content-Encoding).
 When this is false, ADP sends logs payloads uncompressed, with no `Content-Encoding` header. This
 only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core
 Agent processes OTLP logs and applies this key.
+
+### `logs_config.use_v2_api`
+
+In the core Agent's OTLP logs path: when true (default) the HTTP endpoint is Version 2: path
+/api/v2/logs with the DD-PROTOCOL (agent-json) and DD-EVP-ORIGIN headers. When false the endpoint
+is Version 1: path /v1/input.
+
+ADP sends to the same path, with the same headers. This only applies to the logs ADP handles
+itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP logs and
+applies this key.
 
 ### `logs_config.zstd_compression_level`
 
@@ -2617,7 +2830,6 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#2557]: https://github.com/DataDog/saluki/issues/2557
 [#2558]: https://github.com/DataDog/saluki/issues/2558
 [#2973]: https://github.com/DataDog/saluki/issues/2973
-[#2974]: https://github.com/DataDog/saluki/issues/2974
 [#2976]: https://github.com/DataDog/saluki/issues/2976
 [#3088]: https://github.com/DataDog/saluki/issues/3088
 [#3089]: https://github.com/DataDog/saluki/issues/3089
@@ -2625,5 +2837,7 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#3091]: https://github.com/DataDog/saluki/issues/3091
 [#3092]: https://github.com/DataDog/saluki/issues/3092
 [#3860]: https://github.com/DataDog/saluki/issues/3860
+[#4077]: https://github.com/DataDog/saluki/issues/4077
 [#4081]: https://github.com/DataDog/saluki/issues/4081
 [#4083]: https://github.com/DataDog/saluki/issues/4083
+[#4111]: https://github.com/DataDog/saluki/issues/4111

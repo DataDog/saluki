@@ -40,7 +40,10 @@ use saluki_components::{
         BufferedIncrementalConfiguration, DatadogApmStatsEncoderConfiguration, DatadogEventsConfiguration,
         DatadogLogsConfiguration, DatadogServiceChecksConfiguration,
     },
-    forwarders::{ClusterAgentForwarderConfiguration, DatadogForwarderConfiguration, RoutingTargetCatalog},
+    forwarders::{
+        ClusterAgentForwarderConfiguration, DatadogForwarderConfiguration, DatadogLogsForwarderConfiguration,
+        RoutingTargetCatalog,
+    },
     sources::{
         ChecksIPCConfiguration, DogStatsDCaptureAPIHandler, DogStatsDCaptureControl, DogStatsDConfiguration,
         DogStatsDListening, DogStatsDReplayAPIHandler, DogStatsDReplayControl, EnablePayloadsConfiguration,
@@ -72,11 +75,12 @@ use crate::{
     component_inputs::{
         apm_source_configuration, apm_stats_configuration, container_tags_buffer, datadog_metrics_configuration,
         dogstatsd_mapper_profiles, effective_max_resource_len, forwarder_configuration, logs_compression,
-        logs_processing_rules, logs_tag_filters, metric_mirroring, metric_name_filter, mrf_configuration,
-        obfuscation_configuration, origin_tag_cardinality, otlp_context_settings, otlp_debug_verbosity,
-        otlp_logs_batch_settings, otlp_logs_settings, otlp_metrics_settings, otlp_receiver, otlp_traces_settings,
-        ottl_error_mode, resolve_static_tags, tag_filter_entries, tag_value_allowlist, trace_configuration,
-        trace_sampler_configuration, trace_tag_replacer_configuration, traces_forwarder_configuration, EcsEnvironment,
+        logs_forwarder_configuration, logs_processing_rules, logs_tag_filters, metric_mirroring, metric_name_filter,
+        mrf_configuration, obfuscation_configuration, origin_tag_cardinality, otlp_context_settings,
+        otlp_debug_verbosity, otlp_logs_batch_settings, otlp_logs_settings, otlp_metrics_settings, otlp_receiver,
+        otlp_traces_settings, ottl_error_mode, resolve_static_tags, tag_filter_entries, tag_value_allowlist,
+        trace_configuration, trace_sampler_configuration, trace_tag_replacer_configuration,
+        traces_forwarder_configuration, EcsEnvironment,
     },
     components::{
         apm_onboarding::ApmOnboardingConfiguration, dogstatsd_no_agg_split::DogStatsDNoAggSplitConfiguration,
@@ -203,19 +207,16 @@ async fn create_topology(
 
     // Create our baseline pipelines if necessary.
     //
-    // We check if the "metrics" or "logs" pipeline is required, which represent the basic components necessary to
-    // forward metrics and logs to Datadog. This means that if either are enabled, we always create the forwarder, but
-    // we additionally create metrics- and logs-specific components connected to that forwarder depending on which of
-    // the baseline pipelines are required.
+    // We check if the "metrics", "events", or "service checks" pipeline is required, which represent the basic
+    // components necessary to forward those signals to Datadog. This means that if any are enabled, we always create
+    // the forwarder, but we additionally create signal-specific components connected to that forwarder depending on
+    // which of the baseline pipelines are required. Logs have a forwarder of their own.
     //
     // Notably, we _don't_ need either of these if all we're doing is running the OTLP pipeline with every signal
     // proxied to the Agent, which is the only reason we're differentiating here. Connected mode is the exception:
     // liveness deliberately provisions metric and service-check output paths even for proxy-only topologies.
     let mut routing_targets = None;
-    if dp.metrics_pipeline_required(otlp)
-        || dp.logs_pipeline_required(otlp)
-        || dp.events_pipeline_required()
-        || dp.service_checks_pipeline_required(otlp)
+    if dp.metrics_pipeline_required(otlp) || dp.events_pipeline_required() || dp.service_checks_pipeline_required(otlp)
     {
         // The forwarder and every metrics encoder that addresses its payloads to specific endpoints share one catalog,
         // so that both sides agree on what each routing target identifier means.
@@ -261,7 +262,32 @@ async fn create_topology(
     }
 
     if dp.logs_pipeline_required(otlp) {
-        add_baseline_logs_pipeline_to_blueprint(&mut blueprint, &config.domains.logs, env_provider).await?;
+        // Logs don't share `dd_out`: the logs forwarder follows the Agent's rules for logs, and `logs_config` routes
+        // logs, so the global `dd_url` and `additional_endpoints` never affect them.
+        let endpoint = shared
+            .endpoints
+            .logs_primary_endpoint()
+            .error_context("Invalid logs intake endpoint.")?;
+        for warning in &endpoint.warnings {
+            warn!(%warning, "Logs intake endpoint configuration conflict.");
+        }
+        debug!(endpoint = %endpoint.base_url(), source = endpoint.source, "Sending logs to the logs intake.");
+        let dd_logs_forwarder_config = logs_forwarder_configuration(
+            &shared,
+            &config.domains.logs,
+            &endpoint,
+            config_system
+                .live(|config| &config.shared.endpoints)
+                .map(|endpoints| endpoints.logs_api_key().to_string()),
+            config_system.live(|config| &config.shared.secrets).map(Secrets::in_use),
+        );
+        add_baseline_logs_pipeline_to_blueprint(
+            &mut blueprint,
+            &config.domains.logs,
+            dd_logs_forwarder_config,
+            env_provider,
+        )
+        .await?;
     }
 
     if dp.events_pipeline_required() {
@@ -685,6 +711,9 @@ fn add_autoscaling_failover_metrics_pipeline_to_blueprint(
 /// The component that applies the logs processing rules.
 const LOGS_PROCESS: &str = "logs_process";
 
+/// The forwarder that sends logs to the logs intake.
+const LOGS_OUT: &str = "dd_logs_out";
+
 /// Returns the component that check and OTLP logs enter the logs pipeline through.
 ///
 /// Logs go through `logs_process` only when there are processing rules that apply to them, so that they don't pay for
@@ -698,7 +727,8 @@ fn logs_pipeline_input(logs: &logs::Domain) -> &'static str {
 }
 
 async fn add_baseline_logs_pipeline_to_blueprint(
-    blueprint: &mut TopologyBlueprint, logs: &logs::Domain, env_provider: &RemoteAgentEnvironmentProvider,
+    blueprint: &mut TopologyBlueprint, logs: &logs::Domain, forwarder: DatadogLogsForwarderConfiguration,
+    env_provider: &RemoteAgentEnvironmentProvider,
 ) -> Result<(), GenericError> {
     // Like the Agent's logs agent, fail to start on invalid processing rules. Only the logs pipeline uses them, so the
     // other pipelines don't depend on them being valid.
@@ -737,8 +767,9 @@ async fn add_baseline_logs_pipeline_to_blueprint(
     blueprint
         // Components.
         .add_encoder("dd_logs_encode", dd_logs_config)?
+        .add_forwarder(LOGS_OUT, forwarder)?
         // Logs.
-        .connect_components("dd_logs_encode", "dd_out")?;
+        .connect_components("dd_logs_encode", LOGS_OUT)?;
 
     if !processing_rules.is_empty() {
         let processing_rules = LogsProcessingRulesConfiguration::new(processing_rules);
