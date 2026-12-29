@@ -246,7 +246,10 @@ pub fn extract_trace_container_tags(
 /// `container.image.tags` array, only its first element can supply that string.
 ///
 /// `last_semantic_wins` selects the Agent's V1 rule for semantic conventions: the last valid value wins at that rank.
-/// Do not align the default rule with [`extract_container_tags_from_resource_attributes`], which serves metrics and logs.
+///
+/// The metrics and logs extractor, [`extract_container_tags_from_resource_attributes`], keeps the last semantic value.
+/// The Agent function that it follows reads an unordered map, so the Agent defines no order there. The two rules are
+/// meant to differ.
 ///
 /// `enriched` lists the enrichment writes in order. Each write replaces the first occurrence of its key or appends
 /// a new attribute.
