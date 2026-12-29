@@ -1952,6 +1952,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn merged_boolean_keys_preserve_explicit_mapper_tags() {
+        let cases = [
+            (
+                "inline_merge",
+                "dogstatsd_mapper_profiles: [{name: p, prefix: 'p.', mappings: [{match: 'p.*', name: m, tags: {<<: {yes: ~}, true: enabled}}]}]\n",
+            ),
+            (
+                "aliased_merge_source",
+                concat!(
+                    "mapper_tags_base: &base {yes: ~}\n",
+                    "dogstatsd_mapper_profiles: [{name: p, prefix: 'p.', mappings: [{match: 'p.*', name: m, tags: {<<: *base, true: enabled}}]}]\n",
+                ),
+            ),
+            (
+                "aliased_tag_map",
+                concat!(
+                    "mapper_tags: &tags {<<: {yes: ~}, true: enabled}\n",
+                    "dogstatsd_mapper_profiles: [{name: p, prefix: 'p.', mappings: [{match: 'p.*', name: m, tags: *tags}]}]\n",
+                ),
+            ),
+            (
+                "merge_sequence",
+                "dogstatsd_mapper_profiles: [{name: p, prefix: 'p.', mappings: [{match: 'p.*', name: m, tags: {<<: [{yes: ~}, {true: ignored}], true: enabled}}]}]\n",
+            ),
+        ];
+        for (name, yaml) in cases {
+            let loaded = load_from_file(&format!("merged_boolean_mapper_tags_{name}"), yaml).await;
+            assert!(loaded.yaml_fallback_error.is_none(), "{name}: {yaml:?}");
+            let profiles = &loaded.local().domains.dogstatsd.mapper.profiles;
+            assert_eq!(profiles.len(), 1, "{name}: {yaml:?}");
+            let profile = &profiles[0];
+            assert_eq!(profile.name, "p", "{name}");
+            assert_eq!(profile.prefix, "p.", "{name}");
+            assert_eq!(profile.mappings.len(), 1, "{name}");
+            let mapping = &profile.mappings[0];
+            assert_eq!(mapping.metric_match, "p.*", "{name}");
+            assert_eq!(mapping.name, "m", "{name}");
+            assert_eq!(
+                mapping.tags,
+                HashMap::from([("true".to_owned(), "enabled".to_owned())]),
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn repeated_yaml_keys_keep_the_last_value_in_the_fallback_reading() {
         let yaml = "DogStatsD_Port: abc\nLog_Level: info\nLog_Level: debug\nlog_level: warn\n";
         let base = datadog_yaml::from_str_as_written(yaml).expect("fallback builds");

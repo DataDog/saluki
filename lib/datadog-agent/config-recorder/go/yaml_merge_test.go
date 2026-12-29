@@ -1,0 +1,71 @@
+// Unless explicitly stated otherwise all files in this repository are licensed
+// under the Apache License Version 2.0.
+// This product includes software developed at Datadog (https://www.datadoghq.com/).
+// Copyright 2026-present Datadog, Inc.
+
+package main
+
+import (
+	"reflect"
+	"testing"
+
+	yaml "go.yaml.in/yaml/v2"
+)
+
+// TestAgentYAMLMergePrecedence pins the Agent loader's strict-then-nonstrict YAML v2 read.
+// Keep these cases outside the recorded corpus so the oracle checks the installed Agent dependency.
+func TestAgentYAMLMergePrecedence(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		yaml string
+		want map[interface{}]interface{}
+	}{
+		{"explicit_boolean_after_merge", "tags: {<<: {yes: ~}, true: enabled}", map[interface{}]interface{}{true: "enabled"}},
+		{"merge_after_explicit_boolean", "tags: {true: enabled, <<: {yes: ~}}", map[interface{}]interface{}{true: nil}},
+		{"first_merge_source_wins", "tags: {<<: [{yes: first}, {true: second}]}", map[interface{}]interface{}{true: "first"}},
+		{"duplicates_inside_merge_source", "tags: {<<: [{yes: first, true: last}, {true: second}]}", map[interface{}]interface{}{true: "last"}},
+		{"whole_map_alias", "base: &base {<<: {yes: ~}, true: enabled}\ntags: *base", map[interface{}]interface{}{true: "enabled"}},
+		{"scalar_alias_in_merge", "value: &value inherited\ntags: {<<: {yes: *value}, true: enabled}", map[interface{}]interface{}{true: "enabled"}},
+		{"sequence_alias", "base: &base [{<<: {yes: ~}, true: enabled}]\ntags: {values: *base}", map[interface{}]interface{}{"values": []interface{}{map[interface{}]interface{}{true: "enabled"}}}},
+		{"quoted_key_is_not_merge", "tags: {'<<': literal}", map[interface{}]interface{}{"<<": "literal"}},
+		{"string_tag_is_not_merge", "tags: {!!str <<: literal}", map[interface{}]interface{}{"<<": "literal"}},
+		{"explicit_merge_tag", "tags: {!!merge '<<': {yes: enabled}}", map[interface{}]interface{}{true: "enabled"}},
+		{"integer_identity", "tags: {<<: {010: inherited}, 8: explicit}", map[interface{}]interface{}{8: "explicit"}},
+		{"repeated_merges", "tags: {<<: {yes: first}, <<: {true: last}}", map[interface{}]interface{}{true: "last"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var config map[string]interface{}
+			if err := yaml.UnmarshalStrict([]byte(tc.yaml), &config); err != nil {
+				if err := yaml.Unmarshal([]byte(tc.yaml), &config); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !reflect.DeepEqual(config["tags"], tc.want) {
+				t.Fatalf("tags = %#v, want %#v", config["tags"], tc.want)
+			}
+		})
+	}
+}
+
+func TestAgentYAMLDiscardsReplacedSections(t *testing.T) {
+	var config map[string]interface{}
+	input := []byte("additional_endpoints: {~: [invalid]}\nadditional_endpoints: {}\n")
+	if err := yaml.UnmarshalStrict(input, &config); err == nil {
+		t.Fatal("strict loading accepted duplicate sections")
+	}
+	if err := yaml.Unmarshal(input, &config); err != nil {
+		t.Fatal(err)
+	}
+	if got := config["additional_endpoints"]; !reflect.DeepEqual(got, map[interface{}]interface{}{}) {
+		t.Fatalf("additional_endpoints = %#v, want an empty map", got)
+	}
+}
+
+func TestAgentYAMLRejectsInvalidMergeValues(t *testing.T) {
+	for _, value := range []string{"null", "scalar", "[{} , scalar]", "[[{}]]"} {
+		var config map[string]interface{}
+		if err := yaml.Unmarshal([]byte("tags: {<<: "+value+"}"), &config); err == nil {
+			t.Errorf("accepted merge value %s", value)
+		}
+	}
+}

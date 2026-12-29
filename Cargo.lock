@@ -98,6 +98,7 @@ dependencies = [
  "datadog-protos",
  "futures",
  "go-duration",
+ "granit-parser",
  "prost-types",
  "saluki-antithesis",
  "saluki-common",

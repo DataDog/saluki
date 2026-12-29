@@ -264,6 +264,7 @@ lading-payload = { git = "https://github.com/DataDog/lading", rev = "769bdf9e32d
 # `comments` is enabled explicitly (and turned off at runtime with `emit_comments: false`) because kube-client enables
 # it through feature unification in workspace builds; doing so keeps our YAML parsing identical in every build.
 serde-saphyr = { version = "2.0", default-features = false, features = ["comments","deserialize", "serialize"] }
+granit-parser = { version = "2.2", default-features = false }
 serde_with = { version = "3.18.0", default-features = false, features = [
   "macros",
 ] }
