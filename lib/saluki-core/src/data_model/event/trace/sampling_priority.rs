@@ -2,17 +2,18 @@
 ///
 /// The priority does not always determine whether a later sampler forwards the trace.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[repr(i32)]
 pub enum SamplingPriority {
-    /// An explicit marker for no sampling decision (`-128`).
-    NoPriority,
-    /// A manual decision to drop (`-1`).
-    UserDrop,
-    /// An automatic decision to drop (`0`).
-    AutoDrop,
-    /// An automatic decision to keep (`1`).
-    AutoKeep,
-    /// A manual decision to keep (`2`).
-    UserKeep,
+    /// An explicit marker for no sampling decision.
+    NoPriority = -128,
+    /// A manual decision to drop.
+    UserDrop = -1,
+    /// An automatic decision to drop.
+    AutoDrop = 0,
+    /// An automatic decision to keep.
+    AutoKeep = 1,
+    /// A manual decision to keep.
+    UserKeep = 2,
     // Prevents other crates from constructing a second form of a named priority, such as `Other { value: 1 }`.
     /// A priority without a named variant.
     #[non_exhaustive]
