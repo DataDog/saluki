@@ -789,29 +789,27 @@ async fn the_failover_region_follows_the_live_failover_settings() {
     };
     let forwarder = TestComponentDriver::forwarder(config).await.unwrap();
 
-    // Each step waits for the primary intake, so that the worker is done with a payload before the settings change.
-    let steps = [
-        (inactive.clone(), mrf_payload(&numbered_body(0))),
-        (active.clone(), mrf_payload(&numbered_body(1))),
-        (active.clone(), logs_payload(&numbered_body(2))),
-        (inactive, mrf_payload(&numbered_body(3))),
-        (active, mrf_payload(&numbered_body(4))),
-    ];
-    let count = steps.len();
-    for (index, (state, payload)) in steps.into_iter().enumerate() {
-        publisher.publish(state);
-        forwarder.send(payload).await;
-        forwarder
-            .wait_until(|| primary.count() == index + 1, || format!("payload {index}"))
-            .await;
-        // The primary destination comes first, so let the worker offer the payload to the failover region too.
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    // The worker is done with the first payload when the primary intake gets the second one.
+    forwarder.send(mrf_payload(&numbered_body(0))).await;
+    forwarder.send(logs_payload(&numbered_body(1))).await;
+    forwarder
+        .wait_until(|| primary.count() == 2, || "two requests to the primary intake".into())
+        .await;
+
+    publisher.publish(active);
+    forwarder.send(logs_payload(&numbered_body(2))).await;
+    forwarder.send(mrf_payload(&numbered_body(3))).await;
+    forwarder
+        .wait_until(|| failover.count() == 1, || "a request to the failover region".into())
+        .await;
+
+    publisher.publish(inactive);
+    forwarder.send(mrf_payload(&numbered_body(4))).await;
     forwarder.shutdown().await.unwrap();
 
-    assert_eq!(count, primary.bodies().len());
-    let expected = [1, 4].map(|number| Bytes::from(numbered_body(number)));
-    assert_eq!(BTreeSet::from(expected), failover.bodies());
+    assert_eq!(5, primary.bodies().len());
+    let expected = Bytes::from(numbered_body(3));
+    assert_eq!(BTreeSet::from([expected]), failover.bodies());
     for request in failover.received() {
         assert_eq!(Some("failover-api-key"), request.header("dd-api-key"));
     }

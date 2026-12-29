@@ -9,8 +9,8 @@
 //! end, or is lost when the forwarder stops.
 //!
 //! Each payload goes to the primary intake, and to every additional destination. A payload that can go to the failover
-//! region also goes there while the failover is active. The `worker` module describes when a
-//! destination holds up the pipeline, and when it loses payloads instead.
+//! region also goes there while the failover is active. The `worker` module describes when a destination holds up the
+//! pipeline, and when it loses payloads instead.
 //!
 //! After its input closes, the forwarder keeps sending until it delivers or drops every payload that it accepted. It
 //! has no stop grace period of its own: the shutdown timeout of the topology halts it, as for any component. The
@@ -150,7 +150,8 @@ pub struct DatadogLogsForwarderConfiguration {
     /// HTTP protocol of the connections to the intake.
     pub http_protocol: ForwarderHttpProtocol,
 
-    /// Age at which a connection to the primary intake, or to the failover region, closes. [`Duration::ZERO`] keeps connections open.
+    /// Age at which a connection to the primary intake, or to the failover region, closes. [`Duration::ZERO`] keeps
+    /// connections open.
     pub connection_reset_interval: Duration,
 
     /// Backoff between attempts.

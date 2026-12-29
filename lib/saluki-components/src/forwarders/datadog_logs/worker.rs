@@ -13,7 +13,12 @@
 //! - It gets only the payloads that can go to the failover region. While `failover_logs` is on, the worker doesn't wait
 //!   for another destination to accept the other payloads: the primary region can be down for good, and the payloads for
 //!   the failover region wait behind them.
-//! - It accepts a payload without sending it while the failover isn't active.
+//!   Only `failover_logs` decides this, even while `enabled` is off.
+//! - It accepts a payload without sending it while the failover isn't active. So a payload that can go to the failover
+//!   region doesn't wait for a primary region that is down.
+//!
+//! The retry state comes before the state of the failover. So if the failover stops while the failover region is
+//! retrying, that region still gets the payloads that its queue has room for, until it recovers.
 //!
 //! So a reliable destination that is retrying doesn't hold up the others, and the pipeline waits while all of them
 //! retry. A reliable destination with a full queue holds up the others until it has room or starts to retry. The
@@ -190,6 +195,7 @@ impl DestinationSender {
     /// isn't active, the destination of the failover region returns `true` without taking the payload.
     async fn send(&mut self, payload: &Arc<LogsPayload>) -> Result<bool, GenericError> {
         self.accepted_last = false;
+        // Like the Agent, check this before the state of the failover.
         if *self.is_retrying.borrow() {
             return Ok(false);
         }
@@ -506,6 +512,41 @@ mod tests {
         assert_ready!(dispatch.poll()).unwrap();
         drop(dispatch);
         assert_eq!(vec![1], failover.drain());
+    }
+
+    /// Like the Agent, a failover region that is retrying keeps getting payloads after the failover stops.
+    #[tokio::test]
+    async fn a_retrying_failover_region_gets_payloads_after_the_failover_stops() {
+        let (mut primary, primary_tx) = TestDestination::new(8);
+        let (mut failover, failover_tx) = TestDestination::new(8);
+        let failover_tx = failover_tx.with_failover(Live::new_fixed(failover_state(true, false)));
+        failover.is_retrying.send_replace(true);
+        let mut worker = worker(vec![primary_tx, failover_tx], vec![]);
+
+        worker.dispatch(mrf_payload(1)).await.unwrap();
+        failover.is_retrying.send_replace(false);
+        worker.dispatch(mrf_payload(2)).await.unwrap();
+
+        assert_eq!(vec![1, 2], primary.drain());
+        assert_eq!(vec![1], failover.drain());
+    }
+
+    /// Like the Agent, a payload for the failover region doesn't wait for the primary region while the failover isn't
+    /// active.
+    #[tokio::test]
+    async fn a_payload_for_the_failover_region_does_not_wait_while_the_failover_is_not_active() {
+        let (mut primary, primary_tx) = TestDestination::new(1);
+        let (mut failover, failover_tx) = TestDestination::new(8);
+        let failover_tx = failover_tx.with_failover(Live::new_fixed(failover_state(true, false)));
+        primary.is_retrying.send_replace(true);
+        let mut worker = worker(vec![primary_tx, failover_tx], vec![]);
+
+        for number in 1..=2 {
+            worker.dispatch(mrf_payload(number)).await.unwrap();
+        }
+
+        assert_eq!(vec![1], primary.drain(), "the full queue loses the second payload");
+        assert!(failover.drain().is_empty());
     }
 
     #[tokio::test]
