@@ -14,7 +14,7 @@ logs_config:
   # The key is a synthetic one.
   additional_endpoints:
     - host: "{{ self.connections.extra.host }}"
-      port: {{ self.connections.extra.port }}
+      port: "{{ self.connections.extra.port }}"
       use_ssl: false
       api_key: "11111111111111111111111111111111"
 
