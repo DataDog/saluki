@@ -33,29 +33,6 @@ The reviewer can read the files of the PR, but it treats them as untrusted input
 them. That includes this page. So each guideline file **MUST** stay self-contained, rather than pointing to other
 pages.
 
-#### Run a review locally
-
-From the repository root, run `ci/tooling/dd-review-local` to review committed changes in `HEAD` against `origin/main`.
-The script runs Claude and Codex by default. Pass `claude` or `codex` to run one reviewer. Use `--base` and `--head`
-to select commits in your checkout. Review commits you trust, because the reviewer tools can read files on your machine.
-If a partial clone is missing files needed for the review, use a checkout with the required Git objects.
-
-You need `uv`, Node.js, and a local login for each reviewer you run. The script uses `gh` with access to
-`DataDog/code-review-action` to download the pinned workflow if it is missing from the local cache.
-
-If your organization deploys `managed-mcp.json`, select `codex`. Claude Code rejects strict MCP filtering when a managed
-file is present. See [managed MCP configuration][managed-mcp].
-
-The script prefers a cached Codex login in `auth.json` to an exported `CODEX_API_KEY`. If your Codex login is stored
-only in the OS keyring, select `claude`. See [Codex credential storage][codex-credentials].
-
-The pin comes from `origin/main` by default. The script prints the review and writes it with the logs to the directory
-shown in its output. On POSIX systems, use owner-only permissions for an existing directory passed to `--out`.
-Use `--help` to see the available options.
-
-[managed-mcp]: https://code.claude.com/docs/en/managed-mcp#servers-passed-with---mcp-config-or---strict-mcp-config
-[codex-credentials]: https://learn.chatgpt.com/docs/auth#credential-storage
-
 ### Edit the guidelines
 
 The guideline files are generated: don't edit them by hand. Their text lives in the pages under `docs/development/`,
@@ -171,9 +148,6 @@ flags these comments, and the skill reads them first. It ignores the prefix in t
 6. **Choose.** A maintainer decides which edits land.
 
 ### Replay
-
-Use `review_gaps.py` to test guideline changes against past reviews and score the results. To review a range of local
-commits, see [Run a review locally](#run-a-review-locally).
 
 `review_gaps.py prepare` and `review_gaps.py run` repeat a `/dd-review` run locally. The guidelines come from a git ref,
 `HEAD` by default, or from the working tree, so you can test an edit before you commit it. `review_gaps.py score`
