@@ -2316,7 +2316,9 @@ mod tests {
             url: "https://opw.example.com".to_string(),
             use_v3_series: true,
         };
-        let v2_only = all_v3.clone().with_v2_only();
+        let mut v2_only = all_v3.clone();
+        v2_only.v3_api.sketches.endpoints = vec![v2_only.primary_endpoint.clone()];
+        let v2_only = v2_only.with_v2_only();
 
         for (name, config, expects_v2, expects_v3) in [
             ("default", default, false, true),
@@ -2488,7 +2490,7 @@ mod tests {
     }
 
     #[test]
-    fn v2_series_only_override_requires_only_v2_series() {
+    fn v2_only_override_requires_only_v2_series() {
         let mut config = datadog_metrics_configuration();
         config.use_v3_api.series.enabled = V3Mode::Enabled;
         let config = config.with_v2_only();
