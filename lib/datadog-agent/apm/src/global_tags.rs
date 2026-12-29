@@ -212,7 +212,9 @@ mod tests {
 
     use super::*;
 
-    fn tags_for(vars: &[(&str, &str)], goos: &str) -> BTreeMap<String, String> {
+    type EnvVars<'a> = &'a [(&'a str, &'a str)];
+
+    fn tags_for(vars: EnvVars<'_>, goos: &str) -> BTreeMap<String, String> {
         let env: HashMap<String, String> = vars.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
         trace_global_tags_from(|key| env.get(key).cloned(), goos)
     }
@@ -286,7 +288,7 @@ mod tests {
         );
         assert_eq!(sidecar, owned([(ORIGIN_KEY, ECS_MANAGED_INSTANCES_ORIGIN)]));
 
-        let no_origin: [&[(&str, &str)]; 5] = [
+        let no_origin: [EnvVars<'_>; 5] = [
             &[
                 ("DD_ECS_DEPLOYMENT_MODE", "SIDECAR"),
                 ("AWS_EXECUTION_ENV", "AWS_ECS_MANAGED_INSTANCES"),
@@ -387,7 +389,7 @@ mod tests {
     // https://github.com/DataDog/datadog-agent/blob/8c16757707054a5c6611510798a0588aba1b6723/pkg/trace/traceutil/azure_test.go#L55-L104.
     #[test]
     fn runtime_follows_the_operating_system_and_stack() {
-        let cases: [(&str, &[(&str, &str)], &str); 18] = [
+        let cases: [(&str, EnvVars<'_>, &str); 18] = [
             ("linux", &[("WEBSITE_STACK", "DOCKER")], "Container"),
             (
                 "linux",
@@ -428,7 +430,7 @@ mod tests {
 
     #[test]
     fn extension_version_is_the_first_non_empty_variable_on_windows_only() {
-        let cases: [(&[(&str, &str)], Option<&str>); 5] = [
+        let cases: [(EnvVars<'_>, Option<&str>); 5] = [
             (
                 &[
                     ("DD_AAS_EXTENSION_VERSION", "1"),
