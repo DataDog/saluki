@@ -86,6 +86,10 @@ impl LogsCompression {
 }
 
 /// Which logs can go to the failover region.
+///
+/// Like the Agent's [`filterMRFMessages`][filter], the filter compares the exact service of a log.
+///
+/// [filter]: https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/comp/logs-library/processor/processor.go#L354-L372
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LogsFailoverFilter {
     /// Whether the logs failover is active. No log goes to the failover region while it isn't.
@@ -211,8 +215,8 @@ impl DatadogLogsConfiguration {
 
     /// Batches the logs that can go to the failover region apart from the other logs.
     ///
-    /// The logs forwarder sends the payloads of these logs to the failover region too. A change to `filter` applies to
-    /// the next log. Without this, the encoder has one batch, and no payload can go to the failover region.
+    /// The encoder marks the payloads of these logs. A change to `filter` applies to the next log. Without this, the
+    /// encoder has one batch, and marks no payload.
     pub fn with_failover(mut self, filter: Live<LogsFailoverFilter>) -> Self {
         self.failover = Some(filter);
         self

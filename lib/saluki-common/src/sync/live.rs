@@ -88,7 +88,7 @@ impl<S> LivePublisher<S> {
     /// Replaces the root value with `next` and notifies the views.
     ///
     /// This method does not validate `next`. New views read the current root; existing views refresh through
-    /// [`Live::changed`]. A later publication can replace `next` before a view reads it.
+    /// [`Live::changed`] or [`Live::refresh`]. A later publication can replace `next` before a view reads it.
     ///
     /// # Panics
     ///
@@ -172,8 +172,8 @@ impl<S> Clone for LiveSource<S> {
 /// A typed view of one projection of a shared value.
 ///
 /// Consumers use the same API for fixed values and for dynamic views of a [`channel`]. `Deref` returns this view's
-/// cached snapshot, not a fresh source read. Only [`changed`](Self::changed) refreshes the snapshot; source updates
-/// alone do not.
+/// cached snapshot, not a fresh source read. Only [`changed`](Self::changed) and [`refresh`](Self::refresh) refresh the
+/// snapshot; source updates alone do not.
 ///
 /// Cloning copies the snapshot and the record of which notifications this view has processed. Each view then
 /// processes updates independently.
@@ -248,8 +248,16 @@ impl<T: Clone + PartialEq + 'static> Live<T> {
     /// Updates the snapshot if the selected value differs from it, without waiting. Returns `true` if it did.
     ///
     /// Unlike a single poll of [`changed`](Self::changed), this never misses a notification because the task used up its
-    /// cooperative scheduling budget.
+    /// cooperative scheduling budget. It takes no lock when there is no notification, so a caller can use it for each
+    /// event.
     pub fn refresh(&mut self) -> bool {
+        match &self.inner {
+            Inner::Fixed(_) => return false,
+            // Polling `changed` would register a waiter under a lock.
+            Inner::Dynamic { tick, .. } if matches!(tick.has_changed(), Ok(false)) => return false,
+            // A closed channel gives an error, and can still have an unseen notification.
+            Inner::Dynamic { .. } => {}
+        }
         tokio::task::unconstrained(self.changed()).now_or_never().is_some()
     }
 
@@ -420,6 +428,18 @@ mod tests {
         assert!(!view.refresh());
 
         assert!(!Live::new_fixed(true).refresh());
+    }
+
+    #[test]
+    fn refresh_takes_the_last_change_of_a_publisher_that_is_gone() {
+        let (mut publisher, source) = channel(0);
+        let mut view = source.live(|value| value);
+        publisher.publish(1);
+        drop(publisher);
+
+        assert!(view.refresh());
+        assert_eq!(1, *view);
+        assert!(!view.refresh());
     }
 
     #[tokio::test]
