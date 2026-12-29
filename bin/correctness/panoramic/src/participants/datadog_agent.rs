@@ -572,6 +572,22 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_runs_without_the_data_plane() {
+        for realization in ["{enclosure: linux-container}", "{enclosure: kubernetes-pod}"] {
+            plan_agent(realization, "", |agent| {
+                assert_eq!(
+                    agent
+                        .env
+                        .get("DD_DATA_PLANE_ENABLED")
+                        .map(ToString::to_string)
+                        .as_deref(),
+                    Some("false")
+                );
+            });
+        }
+    }
+
+    #[test]
     #[cfg(target_os = "linux")]
     fn adp_socket_script_records_the_process_that_holds_a_port() {
         use std::fs;

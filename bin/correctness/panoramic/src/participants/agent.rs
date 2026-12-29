@@ -2,8 +2,9 @@
 //! it as the baseline.
 //!
 //! It takes the Agent's default environment and the rules that withdraw it from [`super::datadog_agent`], without the
-//! entries only ADP reads, so both sides of a comparison set the same Agent keys. It keeps the Agent's own ports for
-//! DogStatsD and APM, because it runs only in a container or pod of its own.
+//! entries only ADP reads, so both sides of a comparison set the same Agent keys. It turns the data plane off, because
+//! the image's entrypoint turns it on by default, and ADP then serves DogStatsD in place of the Agent. It keeps the
+//! Agent's own ports for DogStatsD and APM, because it runs only in a container or pod of its own.
 
 use std::collections::BTreeMap;
 
@@ -141,6 +142,8 @@ impl ParticipantType for Agent {
         };
         spec.wiring.insert(OTEL_OTLP_GRPC.to_string(), wiring);
         datadog_agent::set_defaults(cx, false, &mut spec)?;
+        spec.env
+            .insert("DD_DATA_PLANE_ENABLED".to_string(), Template::parse("false")?);
         Ok(spec)
     }
 }
