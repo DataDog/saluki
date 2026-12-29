@@ -12,17 +12,16 @@
 //!
 //! - It gets only the payloads that can go to the failover region. While `failover_logs` is on, the worker doesn't wait
 //!   for another destination to accept the other payloads: the primary region can be down for good, and the payloads for
-//!   the failover region wait behind them.
-//!   Only `failover_logs` decides this, even while `enabled` is off.
+//!   the failover region wait behind them. Only `failover_logs` decides this, even while `enabled` is off.
 //! - It accepts a payload without sending it while the failover isn't active. So a payload that can go to the failover
 //!   region doesn't wait for a primary region that is down.
 //!
 //! The retry state comes before the state of the failover. So if the failover stops while the failover region is
 //! retrying, that region still gets the payloads that its queue has room for, until it recovers.
 //!
-//! So a reliable destination that is retrying doesn't hold up the others, and the pipeline waits while all of them
-//! retry. A reliable destination with a full queue holds up the others until it has room or starts to retry. The
-//! Agent's [`worker`][worker] and [`DestinationSender`][sender] implement these rules.
+//! So a reliable destination that is retrying doesn't hold up the others. Without a failover region, the pipeline waits
+//! while all of them retry. A reliable destination with a full queue holds up the others until it has room or starts to
+//! retry. The Agent's [`worker`][worker] and [`DestinationSender`][sender] implement these rules.
 //!
 //! [worker]: https://github.com/DataDog/datadog-agent/blob/3869c55a0f41f23837c6d28db24c8389a285d2be/comp/logs-library/sender/worker.go
 //! [sender]: https://github.com/DataDog/datadog-agent/blob/3869c55a0f41f23837c6d28db24c8389a285d2be/comp/logs-library/sender/destination_sender.go
@@ -137,7 +136,7 @@ pub(super) struct DestinationSender {
 struct FailoverGate {
     state: Live<LogsFailoverState>,
 
-    /// Whether the last payload was sent.
+    /// Whether the failover was active at the last check.
     open: bool,
 }
 
@@ -171,8 +170,7 @@ impl DestinationSender {
 
     /// Makes this the sender of the destination of the failover region.
     pub(super) fn with_failover(mut self, state: Live<LogsFailoverState>) -> Self {
-        // Like the Agent, start open, so that the first payload logs that the failover isn't active.
-        self.failover = Some(FailoverGate { state, open: true });
+        self.failover = Some(FailoverGate { state, open: false });
         self
     }
 
@@ -184,7 +182,8 @@ impl DestinationSender {
     /// Returns whether this is the destination of the failover region, and `failover_logs` is on.
     fn failover_logs(&mut self) -> bool {
         self.failover.as_mut().is_some_and(|failover| {
-            failover.state.refresh();
+            // The encoder marks no payload while the failover isn't active, so this is where a stop gets logged.
+            failover.is_open();
             failover.state.failover_logs
         })
     }
@@ -494,6 +493,23 @@ mod tests {
         worker.dispatch(mrf_payload(3)).await.unwrap();
         assert_eq!(vec![3], failover.drain());
         assert_eq!(vec![3], primary.drain());
+    }
+
+    /// Like the Agent, only `failover_logs` decides whether a payload waits for the primary region.
+    #[tokio::test]
+    async fn a_payload_for_the_primary_region_does_not_wait_while_only_failover_logs_is_on() {
+        let (mut primary, primary_tx) = TestDestination::new(1);
+        let (mut failover, failover_tx) = TestDestination::new(8);
+        let failover_tx = failover_tx.with_failover(Live::new_fixed(failover_state(false, true)));
+        primary.is_retrying.send_replace(true);
+        let mut worker = worker(vec![primary_tx, failover_tx], vec![]);
+
+        for number in 1..=2 {
+            worker.dispatch(payload(number)).await.unwrap();
+        }
+
+        assert_eq!(vec![1], primary.drain(), "the full queue loses the second payload");
+        assert!(failover.drain().is_empty());
     }
 
     #[tokio::test]

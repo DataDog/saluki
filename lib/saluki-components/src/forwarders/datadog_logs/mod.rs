@@ -82,6 +82,9 @@ pub struct LogsFailoverState {
     pub enabled: bool,
 
     /// Whether logs fail over.
+    ///
+    /// While this is on, even if `enabled` is off, a payload that can't go to the failover region doesn't wait for a
+    /// primary intake that is retrying. The primary intake loses that payload if its queue is full.
     pub failover_logs: bool,
 }
 
