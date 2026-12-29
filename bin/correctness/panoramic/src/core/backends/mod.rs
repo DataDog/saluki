@@ -232,6 +232,13 @@ pub(crate) struct Exec {
     pub(crate) stdin: Option<Bytes>,
 }
 
+/// Why an exit record could not be read.
+#[derive(Debug)]
+pub(crate) enum ExitRecordReadError {
+    CopyTimedOut(String),
+    Unreadable(String),
+}
+
 /// A started participant, as its backend realized it: what steps, readiness gates and output capture act on. Each
 /// failure says whether it is the software's or the harness's.
 #[async_trait]
@@ -258,6 +265,13 @@ pub(crate) trait Realized: fmt::Debug + Send + Sync {
     ///
     /// Returns a harness error if the file cannot be read, or `deadline` passes first.
     async fn read_file(&self, path: &str, deadline: Instant) -> Result<Option<Vec<u8>>, HandleError>;
+
+    /// Reads an exit record, or returns `None` if it does not exist.
+    async fn read_exit_record(&self, path: &str, deadline: Instant) -> Result<Option<Vec<u8>>, ExitRecordReadError> {
+        self.read_file(path, deadline)
+            .await
+            .map_err(|e| ExitRecordReadError::Unreadable(e.to_string()))
+    }
 
     /// The exit of `process` as the realization reports it apart from the participant's own, as each program of a host
     /// process group has. `None` where the realization reports one exit, the participant's, which is its only
