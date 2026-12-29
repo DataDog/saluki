@@ -627,7 +627,6 @@ default values.
 | `log_level`                                                     | Log verbosity directives                          |
 | `logs_config.additional_endpoints`                              | Extra logs intake endpoints (host, key, options)  |
 | `logs_config.batch_max_concurrent_send`                         | Concurrent HTTP sends per pipeline                |
-| `logs_config.compression_kind`                                  | Payload compression algorithm (zstd or gzip)      |
 | `logs_config.logs_dd_url`                                       | Logs intake URL override (proxy or custom intake) |
 | `logs_config.processing_rules`                                  | Global logs processing rules                      |
 | `logs_config.sender_backoff_base`                               | Retry backoff base (seconds)                      |
@@ -1143,7 +1142,6 @@ ADP differs from the core Agent in these ways:
 - ADP skips an entry that it can't read, with a warning, where the core Agent keeps the fields
   that it can read.
 - ADP sends every entry with the API version of `logs_config.use_v2_api`.
-- ADP doesn't change the compression of logs when there are entries.
 
 This only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy
 mode, the core Agent processes OTLP logs and applies this key.
@@ -1158,17 +1156,6 @@ the same time, or 10 when the value is 0. The core Agent multiplies the value by
 pipelines. A negative value reads as 0, with a warning, as in the core Agent. This only
 applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the
 core Agent processes OTLP logs and applies this key.
-
-### `logs_config.compression_kind`
-
-In the core Agent's OTLP logs path: selects the compressor of the HTTP batch strategy. Invalid
-values warn and fall back to the default (zstd). If `additional_endpoints` are configured and this
-key is not explicitly configured, gzip is forced for compatibility.
-
-ADP compresses logs payloads with this algorithm, and falls back to zstd with a warning on an
-invalid value. ADP doesn't select gzip when `logs_config.additional_endpoints` is set and this key
-isn't. This only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy
-mode, the core Agent processes OTLP logs and applies this key.
 
 ### `logs_config.logs_dd_url`
 
@@ -1895,6 +1882,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `logs_config.batch_max_content_size`                                                       | Max bytes per HTTP payload                         |
 | `logs_config.batch_max_size`                                                               | Max logs per HTTP payload                          |
 | `logs_config.batch_wait`                                                                   | Max seconds to wait to fill a batch                |
+| `logs_config.compression_kind`                                                             | Payload compression algorithm (zstd or gzip)       |
 | `logs_config.compression_level`                                                            | Gzip compression level                             |
 | `logs_config.connection_reset_interval`                                                    | Seconds before recycling intake connections        |
 | `logs_config.dd_url`                                                                       | Override logs intake URL or host                   |
@@ -2396,6 +2384,15 @@ ADP sends the logs it holds at this interval, as the core Agent's batch strategy
 outside 0.1 to 10 seconds selects the default, with a warning. This only applies to the logs ADP
 handles itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP logs
 and applies this key.
+
+### `logs_config.compression_kind`
+
+In the core Agent's OTLP logs path: selects the compressor of the HTTP batch strategy. Invalid
+values warn and fall back to the default (zstd). If `additional_endpoints` are configured and this
+key is not explicitly configured, gzip is forced for compatibility.
+
+ADP does the same. This only applies to the logs ADP handles itself: native OTLP logs and check
+logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
 
 ### `logs_config.compression_level`
 
