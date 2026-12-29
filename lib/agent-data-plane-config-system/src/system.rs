@@ -800,6 +800,14 @@ mod tests {
         let (system, agent_tx) = connected_system(local).await;
         assert_eq!(system.config().shared.endpoints.additional_endpoints["cr_a"], ["1"]);
 
+        let env_system =
+            standalone_system_with_env(json!({}), &[("DD_ADDITIONAL_ENDPOINTS", r#"{"https://x.test":[5]}"#)])
+                .expect("JSON-decoded environment maps stringify values like the Agent");
+        assert_eq!(
+            env_system.config().shared.endpoints.additional_endpoints["https://x.test"],
+            ["5"]
+        );
+
         agent_tx
             .send(ConfigUpdate::Partial(ConfigSetting::explicit(
                 "additional_endpoints",

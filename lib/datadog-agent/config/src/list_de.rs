@@ -10,7 +10,7 @@ use std::fmt;
 use serde::de::{self, DeserializeOwned, Deserializer, SeqAccess, Visitor};
 use serde::Deserialize;
 
-use crate::cast_de::cast_to_string_or_default;
+use crate::cast_de::{cast_to_string_or_default, deserialize_map_or_json_string};
 
 /// Deserialize a `Vec<String>` from either a sequence or a string.
 ///
@@ -103,7 +103,7 @@ pub(crate) fn deserialize_string_map_scalar_or_seq<'de, D>(
 where
     D: Deserializer<'de>,
 {
-    let values = crate::cast_de::deserialize_map_or_json_string::<_, HashMap<String, serde_json::Value>>(deserializer)?;
+    let values = deserialize_map_or_json_string::<_, HashMap<String, serde_json::Value>>(deserializer)?;
     Ok(values
         .into_iter()
         .map(|(key, value)| {
@@ -133,7 +133,7 @@ where
         Seq(Vec<String>),
     }
 
-    let values = crate::cast_de::deserialize_map_or_json_string::<_, HashMap<String, ScalarOrSeq>>(deserializer)?;
+    let values = deserialize_map_or_json_string::<_, HashMap<String, ScalarOrSeq>>(deserializer)?;
     Ok(values
         .into_iter()
         .map(|(key, value)| {
