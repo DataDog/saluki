@@ -174,7 +174,7 @@ fn json_array_or_single_string(raw: &str) -> Result<Value, String> {
 /// # Errors
 ///
 /// Returns a message for invalid JSON or a value other than an array or `null`.
-/// The caller logs the message and reads an empty array.
+/// The environment reader logs the message and reads an empty array.
 pub(crate) fn json_array_or_empty(raw: &str) -> Result<Value, String> {
     match parse_json(raw)? {
         array @ Value::Array(_) => Ok(array),

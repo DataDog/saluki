@@ -112,6 +112,11 @@ where
 /// A non-empty map is lifted into a one-entry list. A string is not JSON-decoded: the consumer
 /// rejects string entries, discards every rule, and continues with an empty list. Null entries keep
 /// the existing empty-map representation; other consumers' typed element validation is unchanged.
+///
+/// The [Agent consumer] calls `UnmarshalKey` without `EnableStringUnmarshal`, which [gates JSON string decoding].
+///
+/// [Agent consumer]: https://github.com/DataDog/datadog-agent/blob/a682da124ffbc9ec820c118e3b2daaadff97623c/comp/filterlist/impl/filterlist.go#L103-L108
+/// [gates JSON string decoding]: https://github.com/DataDog/datadog-agent/blob/a682da124ffbc9ec820c118e3b2daaadff97623c/pkg/config/structure/unmarshal.go#L103-L125
 pub(crate) fn deserialize_metric_prefix_entries<'de, D>(
     deserializer: D,
 ) -> Result<Vec<serde_json::Map<String, serde_json::Value>>, D::Error>
