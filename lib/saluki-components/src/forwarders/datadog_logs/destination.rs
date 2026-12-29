@@ -334,7 +334,6 @@ enum AttemptFailure {
 }
 
 impl AttemptFailure {
-    /// Returns the attempt in the shape that the retry classifier reads.
     /// Returns whether the intake answered a status above 599.
     ///
     /// The Agent retries every status above 400 that it doesn't drop. The shared classifier only knows the statuses
@@ -343,6 +342,7 @@ impl AttemptFailure {
         matches!(self, Self::Status { status, .. } if status.as_u16() >= 600)
     }
 
+    /// Returns the attempt in the shape that the retry classifier reads.
     fn classifier_input(&self) -> Result<Response<()>, ()> {
         match self {
             Self::Status { status, .. } => {
@@ -361,7 +361,8 @@ impl fmt::Display for AttemptFailure {
             Self::Status { status, body } => {
                 write!(f, "the intake answered {status}: {:?}", String::from_utf8_lossy(body))
             }
-            Self::Transport(error) => write!(f, "the request failed: {error}"),
+            // The alternate form shows the causes of the error, such as a DNS, TLS, or connection failure.
+            Self::Transport(error) => write!(f, "the request failed: {error:#}"),
         }
     }
 }

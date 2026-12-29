@@ -49,7 +49,7 @@ use self::retry::RetryState;
 mod telemetry;
 use self::telemetry::LogsForwarderTelemetry;
 
-/// What the API key cell logs name the logs intake.
+/// Name of the logs intake in the logs of the API key cell.
 const LOGS_ENDPOINT_SOURCE: &str = "logs intake";
 
 /// Datadog logs forwarder configuration.
