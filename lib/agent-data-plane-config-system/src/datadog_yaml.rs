@@ -49,7 +49,8 @@
 //! The other spellings are dropped.
 //!
 //! Numeric non-finite floats in Datadog leaves use the strings `NaN`, `+Inf`, and `-Inf` in the JSON source tree.
-//! Typed float consumers recover these values. Quoted strings keep their spelling, so `'.nan'` stays invalid as a float.
+//! Typed float consumers recover these values. Quoted YAML spellings such as `'.nan'` stay invalid as floats, while
+//! quoted canonical strings such as `'NaN'` are accepted by typed float consumers.
 //! Outside Datadog leaves, numeric non-finites keep the generic YAML loader's `.nan`, `.inf`, and `-.inf` strings.
 
 use std::collections::HashMap;
@@ -273,7 +274,8 @@ impl<'de> Visitor<'de> for SectionVisitor<'_> {
     }
 }
 
-/// Reads a value, rendering map keys and non-finite floats for Datadog leaves only.
+/// Reads a value. Datadog leaves render map keys like Go's `%v` and non-finite floats as Go spells them.
+/// Other values keep the YAML spelling of non-finite floats.
 #[derive(Clone, Copy)]
 struct LeafValue {
     datadog: bool,
