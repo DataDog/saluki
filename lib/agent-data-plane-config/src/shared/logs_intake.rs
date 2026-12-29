@@ -790,7 +790,7 @@ fn validate_authority(authority: &str) -> Result<(), InvalidLogsEndpointReason> 
 
 /// Returns `authority` with its host as a request URI can hold it.
 ///
-/// The URL parser trims whitespace and writes an international host in Punycode, as Go's HTTP client does for such
+/// The URL parser trims whitespace and writes an international host in ASCII form, as Go's HTTP client does for such
 /// a host. It also leaves out the default port of the scheme.
 fn normalize_authority(authority: &str, use_ssl: bool) -> Result<String, InvalidLogsEndpointReason> {
     let scheme = if use_ssl { "https" } else { "http" };
