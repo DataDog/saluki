@@ -232,10 +232,10 @@ impl AdditionalLogsEndpoint {
         })
     }
 
-    /// Returns `true` if `other` differs from this endpoint only in its API key.
+    /// Returns `true` if `other` is at the same position, and differs from this endpoint only in its API key.
     fn same_route(&self, other: &Self) -> bool {
         let Self {
-            position: _,
+            position,
             host,
             port,
             api_key: _,
@@ -244,7 +244,8 @@ impl AdditionalLogsEndpoint {
             is_reliable,
             connection_reset_interval,
         } = self;
-        *host == other.host
+        *position == other.position
+            && *host == other.host
             && *port == other.port
             && *path_prefix == other.path_prefix
             && *use_ssl == other.use_ssl
@@ -313,7 +314,7 @@ pub enum LogsApiKey {
         /// Number of entries that decoded.
         count: usize,
 
-        /// The entry.
+        /// The entry, without its API key.
         entry: AdditionalLogsEndpoint,
     },
 }
@@ -543,8 +544,9 @@ impl Endpoints {
     /// primary logs intake that [`logs_primary_endpoint`](Self::logs_primary_endpoint) gave.
     ///
     /// The first one is the alternate intake when dual shipping is on. The entries of
-    /// [`additional_endpoints`](LogsIntake::additional_endpoints) follow, in order. This function also returns the
-    /// problems that it worked around, and leaves out an entry that can't give an endpoint. The caller logs them.
+    /// [`additional_endpoints`](LogsIntake::additional_endpoints) follow, in order. This function leaves out an entry
+    /// that can't give an endpoint. It also returns the problems that don't belong to an endpoint that it returns. The
+    /// caller logs them, and the [`warnings`](LogsEndpoint::warnings) of each endpoint.
     ///
     /// # Errors
     ///
@@ -579,7 +581,10 @@ impl Endpoints {
                     api_key: LogsApiKey::AdditionalEndpoint {
                         index,
                         count: logs.additional_endpoints.len(),
-                        entry: entry.clone(),
+                        entry: AdditionalLogsEndpoint {
+                            api_key: String::new(),
+                            ..entry.clone()
+                        },
                     },
                     is_reliable: entry.is_reliable,
                     connection_reset_interval: entry.connection_reset_interval,
@@ -1581,7 +1586,7 @@ mod tests {
     fn the_api_key_of_an_additional_endpoint_follows_its_entry() {
         let with_entries = |entries| {
             endpoints(LogsIntake {
-                additional_endpoints: additional(entries),
+                additional_endpoints: AdditionalLogsEndpoint::decode_list(&entries).0,
                 ..LogsIntake::default()
             })
         };
@@ -1611,6 +1616,11 @@ mod tests {
             (
                 "another number of entries",
                 json!([{ "host": "a" }, { "host": "b.example.com", "api_key": "other" }, { "host": "c" }]),
+                "",
+            ),
+            (
+                "another position, after an entry that doesn't decode",
+                json!([{ "host": "a.example.com" }, { "port": "x" }, { "host": "b.example.com", "api_key": "other" }]),
                 "",
             ),
             ("no entries", json!([]), ""),

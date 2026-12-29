@@ -108,7 +108,10 @@ pub fn integer(path: &str, value: &Value, decoder: Decoder) -> Result<i64, Decod
     let decoded = match (value, decoder) {
         (Value::Null, _) => Some(0),
         (Value::Number(value), Decoder::Json) => value.as_i64(),
-        (Value::Number(value), Decoder::Mapstructure) if value.is_f64() => value.as_f64().map(|value| value as i64),
+        (Value::Number(value), Decoder::Mapstructure) if value.is_f64() => value
+            .as_f64()
+            .filter(|value| (i64::MIN as f64..-(i64::MIN as f64)).contains(value))
+            .map(|value| value as i64),
         (Value::Number(value), Decoder::Mapstructure) => value.as_i64(),
         (Value::Bool(value), Decoder::Mapstructure) => Some(i64::from(*value)),
         (Value::String(value), Decoder::Mapstructure) if value.is_empty() => Some(0),
@@ -256,6 +259,8 @@ mod tests {
             (json!(-7), Some(-7), Some(-7)),
             (json!(u64::MAX), None, None),
             (json!(1.9), Some(1), None),
+            (json!(1e20), None, None),
+            (json!(-1e20), None, None),
             (json!(true), Some(1), None),
             (json!(false), Some(0), None),
             (json!(""), Some(0), None),
