@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 use tokio::time::Instant;
 
 use super::tools;
+use crate::core::backends::NETWORK_ADMIN;
 use crate::core::handle::{Handle, HandleError};
 use crate::core::participant::{Enclosure, Os, ParticipantType, SpecContext};
 use crate::core::spec::{Address, EndpointSpec, Evidence, ParticipantSpec, Protocol, DEFAULT_PROCESS};
@@ -52,6 +53,9 @@ struct With {
     /// such endpoint, so the cases that never ask for it plan as they always did.
     #[serde(default)]
     grpc: Grpc,
+    /// Reserves enough receive queue space for the burst forwarding case.
+    #[serde(default)]
+    dogstatsd_forwarding_burst: bool,
 }
 
 /// How the case asks for gRPC: `true` or `false`, or a table that says which protocols the intake decodes.
@@ -118,7 +122,10 @@ impl ParticipantType for DatadogIntake {
     }
 
     fn spec(&self, cx: &SpecContext<'_>) -> Result<ParticipantSpec, String> {
-        let With { grpc } = cx.with()?;
+        let With {
+            grpc,
+            dogstatsd_forwarding_burst,
+        } = cx.with()?;
         if let Some(name) = grpc.methods().iter().find(|name| !is_protocol_name(name)) {
             return Err(format!(
                 "with.grpc.methods: '{}' is not the name of a protocol, which is lowercase letters, digits and '_'",
@@ -153,6 +160,16 @@ impl ParticipantType for DatadogIntake {
                 Template::parse(format!("{}:{{{{ self.endpoints.dogstatsd_forward.port }}}}", host))?,
             ),
         ]);
+        let mut options = BTreeMap::new();
+        if dogstatsd_forwarding_burst {
+            if cx.realization.enclosure != Enclosure::LinuxContainer || cx.options.get(NETWORK_ADMIN) == Some(&false) {
+                return Err(
+                    "with.dogstatsd_forwarding_burst requires a Linux container with network_admin".to_string(),
+                );
+            }
+            options.insert(NETWORK_ADMIN, true);
+            env.insert("INTAKE_DOGSTATSD_FORWARDING_BURST".to_string(), Template::parse("1")?);
+        }
         let mut endpoints = BTreeMap::from([
             ("api".to_string(), endpoint(Protocol::Http, 2049)),
             ("dogstatsd_forward".to_string(), endpoint(Protocol::Udp, 9125)),
@@ -192,6 +209,7 @@ impl ParticipantType for DatadogIntake {
         }
         Ok(ParticipantSpec {
             env,
+            options,
             endpoints,
             ready,
             operations: &[&Dump],
@@ -304,6 +322,19 @@ mod tests {
         // Asking for it to be off is the same as not asking.
         let plans = plan_intake("    with: {grpc: false}\n").unwrap();
         assert!(!plans[&Os::Linux].endpoints.contains_key("grpc"));
+    }
+
+    #[test]
+    fn only_the_burst_intake_requests_network_admin_for_its_receive_buffer() {
+        let normal = plan_intake("").unwrap();
+        let burst = plan_intake("    with: {dogstatsd_forwarding_burst: true}\n").unwrap();
+        assert!(!normal[&Os::Linux].options.contains_key(NETWORK_ADMIN));
+        assert!(!normal[&Os::Linux].env.contains_key("INTAKE_DOGSTATSD_FORWARDING_BURST"));
+        assert_eq!(burst[&Os::Linux].options.get(NETWORK_ADMIN), Some(&true));
+        assert_eq!(
+            burst[&Os::Linux].env["INTAKE_DOGSTATSD_FORWARDING_BURST"].to_string(),
+            "1"
+        );
     }
 
     #[test]

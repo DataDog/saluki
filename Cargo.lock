@@ -1614,6 +1614,7 @@ dependencies = [
  "datadog-protos",
  "http",
  "http-body-util",
+ "libc",
  "prost",
  "protobuf",
  "rmp-serde",

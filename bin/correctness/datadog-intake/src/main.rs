@@ -32,6 +32,8 @@ const HTTP_LISTEN_ADDR_VAR: &str = "INTAKE_HTTP_LISTEN_ADDR";
 /// The address of the DogStatsD forwarding capture socket, and the variable that overrides it.
 const DOGSTATSD_FORWARDING_LISTEN_ADDR: &str = "0.0.0.0:9125";
 const DOGSTATSD_FORWARDING_LISTEN_ADDR_VAR: &str = "INTAKE_DOGSTATSD_LISTEN_ADDR";
+const DOGSTATSD_FORWARDING_BURST_VAR: &str = "INTAKE_DOGSTATSD_FORWARDING_BURST";
+const DOGSTATSD_RECEIVE_BUFFER_SIZE: usize = 1_677_720;
 const MAX_UDP_PACKET_SIZE: usize = 65535;
 
 /// The variable that gives the address of the gRPC listener. The intake serves no gRPC when it is unset.
@@ -79,7 +81,11 @@ async fn run() -> Result<(), GenericError> {
             )
         })?;
 
-    if let Err(e) = SockRef::from(&dogstatsd_forwarding_socket).set_recv_buffer_size(1_677_720) {
+    let forwarding_socket = SockRef::from(&dogstatsd_forwarding_socket);
+    if env::var_os(DOGSTATSD_FORWARDING_BURST_VAR).is_some() {
+        reserve_burst_buffer(&forwarding_socket)
+            .error_context("Failed to reserve the DogStatsD burst receive buffer.")?;
+    } else if let Err(e) = forwarding_socket.set_recv_buffer_size(DOGSTATSD_RECEIVE_BUFFER_SIZE) {
         warn!(error = %e, "Failed to set UDP receive buffer size for forwarding capture socket.");
     }
     let _dogstatsd_forwarding_task = tokio::spawn(capture_dogstatsd_forwarded_packets(
@@ -120,6 +126,48 @@ async fn run() -> Result<(), GenericError> {
         .with_graceful_shutdown(async move { shutdown_rx.recv().await.unwrap_or(()) })
         .await
         .map_err(Into::into)
+}
+
+#[cfg(target_os = "linux")]
+fn reserve_burst_buffer(socket: &SockRef<'_>) -> Result<(), GenericError> {
+    use std::{io, mem::size_of_val, os::fd::AsRawFd};
+
+    socket.set_recv_buffer_size(DOGSTATSD_RECEIVE_BUFFER_SIZE)?;
+    // Linux doubles the request for packet overhead, but silently clamps it to net.core.rmem_max first.
+    // One short message still costs a full UDP packet in the queue, so a clamped socket can drop the burst.
+    let required = 2 * DOGSTATSD_RECEIVE_BUFFER_SIZE;
+    if socket.recv_buffer_size()? < required {
+        let requested = DOGSTATSD_RECEIVE_BUFFER_SIZE as libc::c_int;
+        // SAFETY: SockRef keeps the descriptor live. The option reads one initialized c_int.
+        let result = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_RCVBUFFORCE,
+                std::ptr::from_ref(&requested).cast(),
+                size_of_val(&requested) as libc::socklen_t,
+            )
+        };
+        if result != 0 {
+            return Err(io::Error::last_os_error()).error_context("SO_RCVBUFFORCE requires CAP_NET_ADMIN.");
+        }
+    }
+    let actual = socket.recv_buffer_size()?;
+    if actual < required {
+        return Err(generic_error!(
+            "Expected {required} receive buffer bytes, got {actual}."
+        ));
+    }
+    info!(
+        receive_buffer_bytes = actual,
+        "Reserved the DogStatsD burst receive buffer."
+    );
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn reserve_burst_buffer(_socket: &SockRef<'_>) -> Result<(), GenericError> {
+    Err(generic_error!("The DogStatsD burst receive buffer requires Linux."))
 }
 
 /// Reads a listen address from the environment variable `var`, or returns `default` when it is unset.

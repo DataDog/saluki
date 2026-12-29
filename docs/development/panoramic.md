@@ -189,7 +189,8 @@ that would fail without a message:
 - A case that makes a connection must not set the environment variable that the connection delivers. The case's value
   would win over the delivered one.
 
-`realization.options` are booleans. A Linux container takes `host_pid` and `host_cgroup_namespace`. A pod takes
+`realization.options` are booleans. A Linux container takes `host_pid`, `host_cgroup_namespace` and `network_admin`.
+`network_admin` gives the container `CAP_NET_ADMIN` in its case network. A pod takes
 `host_pid`, `cri_socket` and `kubelet`. With `kubelet`, the pod runs as a service account that may read the kubelet API
 of the kind node, and the node, namespace, service and endpoint metadata of the cluster. This is the access that the
 Datadog Helm chart gives a node Agent with no Cluster Agent. A participant type can turn an option on, and a case that

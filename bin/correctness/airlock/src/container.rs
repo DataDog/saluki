@@ -43,6 +43,7 @@ pub struct ContainerSpec {
     published_ports: Vec<u16>,
     mounts: Vec<Mount>,
     sysctls: HashMap<String, String>,
+    network_admin: bool,
     host_pid: bool,
     host_cgroup_namespace: bool,
 }
@@ -95,6 +96,12 @@ impl ContainerSpec {
     /// Sets a kernel parameter in the container's namespaces, such as `net.ipv4.ip_local_port_range`.
     pub fn with_sysctl(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         self.sysctls.insert(key.into(), value.into());
+        self
+    }
+
+    /// Grants the container CAP_NET_ADMIN in the case network.
+    pub fn with_network_admin(mut self) -> Self {
+        self.network_admin = true;
         self
     }
 
@@ -216,6 +223,7 @@ impl CaseScope {
                 network_mode: Some(network.clone()),
                 port_bindings: Some(port_bindings),
                 sysctls: (!spec.sysctls.is_empty()).then_some(spec.sysctls),
+                cap_add: spec.network_admin.then(|| vec!["NET_ADMIN".to_string()]),
                 pid_mode: spec.host_pid.then(|| "host".to_string()),
                 cgroupns_mode: spec.host_cgroup_namespace.then_some(HostConfigCgroupnsModeEnum::HOST),
                 ..Default::default()

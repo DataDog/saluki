@@ -35,7 +35,7 @@ use tokio_util::sync::CancellationToken;
 use super::fill;
 use crate::core::backends::{
     Backend, Created, Exec, Facts, Identities, Preparing, Realized, Running, Scope, EXIT_DIR_ENV,
-    HOST_CGROUP_NAMESPACE, HOST_PID, LINUX_SYSCTLS, LOG_DIR_ENV,
+    HOST_CGROUP_NAMESPACE, HOST_PID, LINUX_SYSCTLS, LOG_DIR_ENV, NETWORK_ADMIN,
 };
 use crate::core::handle::HandleError;
 use crate::core::ledger::{random_id, ResourceLedger};
@@ -234,6 +234,9 @@ impl CaseContainers {
         }
         if planned.options.get(HOST_CGROUP_NAMESPACE) == Some(&true) {
             spec = spec.with_host_cgroup_namespace();
+        }
+        if planned.options.get(NETWORK_ADMIN) == Some(&true) {
+            spec = spec.with_network_admin();
         }
         Ok((spec, published))
     }

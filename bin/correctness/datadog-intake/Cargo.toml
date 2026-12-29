@@ -49,6 +49,9 @@ tracing-subscriber = { workspace = true, features = [
   "tracing-log",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }
+
 [build-dependencies]
 tonic-prost-build = { workspace = true }
 

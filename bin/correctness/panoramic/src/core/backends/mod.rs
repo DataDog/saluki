@@ -52,6 +52,8 @@ pub(crate) const LOG_DIR_ENV: &str = "PANORAMIC_LOG_DIR";
 pub(crate) const HOST_PID: &str = "host_pid";
 /// The realization option that puts a Linux container in the host's cgroup namespace.
 pub(crate) const HOST_CGROUP_NAMESPACE: &str = "host_cgroup_namespace";
+/// The realization option that grants CAP_NET_ADMIN to a Linux container.
+pub(crate) const NETWORK_ADMIN: &str = "network_admin";
 /// The realization option that mounts the container runtime's socket of the kind node in a pod.
 pub(crate) const CRI_SOCKET: &str = "cri_socket";
 /// The realization option that lets a pod's service account read the kubelet API of the kind node, and the cluster
@@ -155,7 +157,7 @@ const LINUX_CONTAINER: Facts = Facts {
     exec_input_ends: true,
     // `host_pid`: the container shares the host's PID namespace. `host_cgroup_namespace`: it shares the host's cgroup
     // namespace.
-    options: &[HOST_PID, HOST_CGROUP_NAMESPACE],
+    options: &[HOST_PID, HOST_CGROUP_NAMESPACE, NETWORK_ADMIN],
 };
 
 const WINDOWS_CONTAINER: Facts = Facts {

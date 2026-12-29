@@ -28,7 +28,10 @@ participants:
     files:
       datadog.yaml: {from: datadog.yaml, template: true}
     connect: {intake: intake-agent.api, dogstatsd_forward: intake-agent.dogstatsd_forward}
-  intake-adp: {type: datadog-intake}
+  intake-adp:
+    type: datadog-intake
+    # ADP sends a datagram for each message. Reserve space for the burst even if the intake is not scheduled.
+    with: {dogstatsd_forwarding_burst: true}
   intake-agent: {type: datadog-intake}
   load:
     type: millstone
