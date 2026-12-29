@@ -28,6 +28,18 @@ const FAKE_API_KEY: &str = "00000000000000000000000000000000";
 static DATADOG_API_DOMAIN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"([a-z]{2,}\d{1,2}\.)?(datadoghq\.[a-z]+|ddog-gov\.com)\.?$").unwrap());
 
+/// Time limit of a whole validation pass, as in the Core Agent's `forwarderHealth`.
+const VALIDATION_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Returns the time limit of each validation request for `endpoints`.
+///
+/// The requests of a pass run one after the other, so they share the time limit of the pass equally. As in the Core
+/// Agent, each endpoint has a share, even if it has the same key as another one. Thus, the limit of the pass stays
+/// correct when a key rotation changes which keys are duplicates.
+pub(super) fn validation_request_timeout(endpoints: &[RoutableEndpoint]) -> Duration {
+    VALIDATION_TIMEOUT / u32::try_from(endpoints.len().max(1)).unwrap_or(u32::MAX)
+}
+
 /// Readiness decision produced by API key validation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ValidationReadiness {
@@ -406,6 +418,24 @@ mod tests {
         for (case_name, raw_endpoint, expected_url) in cases {
             assert_eq!(validation_url_for(raw_endpoint), expected_url, "{case_name}");
         }
+    }
+
+    #[test]
+    fn validation_requests_share_the_time_limit_of_the_pass() {
+        let timeout_with = |additional_keys: &[&str]| {
+            let keys = additional_keys.iter().map(|key| key.to_string()).collect();
+            let config = forwarder_configuration_for(
+                "http://primary.example.com",
+                HashMap::from([("http://additional.example.com".to_string(), keys)]),
+            );
+            validation_request_timeout(&config.build_routable_endpoints().expect("endpoints should resolve"))
+        };
+
+        assert_eq!(timeout_with(&[]), Duration::from_secs(10));
+        assert_eq!(timeout_with(&["a", "b", "c"]), Duration::from_millis(2500));
+        // A rotation can make this key differ from the primary one, so it has its own share.
+        assert_eq!(timeout_with(&["primary-key"]), Duration::from_secs(5));
+        assert_eq!(validation_request_timeout(&[]), Duration::from_secs(10));
     }
 
     #[test]

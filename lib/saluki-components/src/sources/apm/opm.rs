@@ -23,6 +23,9 @@ use crate::common::datadog::io::intake_http_client_builder;
 /// Header the API key is sent in.
 const DD_API_KEY_HEADER: &str = "DD-API-KEY";
 
+/// Time limit of each attempt, response body included, as in the trace-agent.
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Number of retries after the first attempt, as in the trace-agent.
 const MAX_RETRIES: u32 = 3;
 
@@ -31,14 +34,14 @@ pub(super) struct OrgPropagationMarkerFetcher {
     client: HttpClient,
     endpoint: String,
     api_key: ApiKeyCell,
-    request_timeout: Duration,
+    attempt_timeout: Duration,
 }
 
 impl OrgPropagationMarkerFetcher {
     /// Creates a fetcher that queries `endpoint`, the URL of `/api/v2/validate`, with the current key of `api_key`.
     ///
-    /// The HTTP client uses the forwarder's settings, as the trace-agent's client does, and the forwarder's request
-    /// timeout bounds each attempt, response body included.
+    /// The HTTP client uses the forwarder's settings, as the trace-agent's client does, except for the request timeout:
+    /// each attempt has a fixed time limit.
     ///
     /// # Errors
     ///
@@ -46,21 +49,19 @@ impl OrgPropagationMarkerFetcher {
     pub(super) fn new(
         forwarder: &ForwarderConfiguration, endpoint: String, api_key: ApiKeyCell,
     ) -> Result<Self, GenericError> {
-        let client = intake_http_client_builder(forwarder, forwarder.effective_min_tls_version())?.build()?;
-        Ok(Self::with_client(
-            client,
-            endpoint,
-            api_key,
-            forwarder.request_timeout(),
-        ))
+        // `fetch_marker` limits the whole attempt instead.
+        let client = intake_http_client_builder(forwarder, forwarder.effective_min_tls_version())?
+            .without_request_timeout()
+            .build()?;
+        Ok(Self::with_client(client, endpoint, api_key, ATTEMPT_TIMEOUT))
     }
 
-    fn with_client(client: HttpClient, endpoint: String, api_key: ApiKeyCell, request_timeout: Duration) -> Self {
+    fn with_client(client: HttpClient, endpoint: String, api_key: ApiKeyCell, attempt_timeout: Duration) -> Self {
         Self {
             client,
             endpoint,
             api_key,
-            request_timeout,
+            attempt_timeout,
         }
     }
 
@@ -73,11 +74,11 @@ impl OrgPropagationMarkerFetcher {
             client,
             endpoint,
             api_key,
-            request_timeout,
+            attempt_timeout,
         } = self;
         let (endpoint, api_key) = (endpoint.as_str(), &api_key);
         // The closure owns the client, as a borrowed one would keep the future from being `Send`.
-        let fetch = move || fetch_marker(client.clone(), endpoint, api_key, request_timeout);
+        let fetch = move || fetch_marker(client.clone(), endpoint, api_key, attempt_timeout);
         let result = fetch
             .retry(
                 ExponentialBuilder::default()
@@ -106,9 +107,9 @@ impl OrgPropagationMarkerFetcher {
     }
 }
 
-/// Fetches the marker of the key in `api_key` from `endpoint`, once, within `request_timeout`.
+/// Fetches the marker of the key in `api_key` from `endpoint`, once, within `attempt_timeout`.
 async fn fetch_marker(
-    mut client: HttpClient, endpoint: &str, api_key: &ApiKeyCell, request_timeout: Duration,
+    mut client: HttpClient, endpoint: &str, api_key: &ApiKeyCell, attempt_timeout: Duration,
 ) -> Result<String, GenericError> {
     let uri: Uri = endpoint
         .parse()
@@ -118,8 +119,8 @@ async fn fetch_marker(
         .body(Empty::<Bytes>::new())
         .error_context("Failed to build the validate request.")?;
 
-    // The client's timeout ends once the headers arrive, whereas the trace-agent's also bounds the body.
-    let (status, body) = tokio::time::timeout(request_timeout, async {
+    // As in the trace-agent, the time limit also bounds the response body, which a client's own timeout doesn't.
+    let (status, body) = tokio::time::timeout(attempt_timeout, async {
         let response = client.send(request).await?;
         let status = response.status();
         let body = response
@@ -131,7 +132,7 @@ async fn fetch_marker(
         Ok::<_, GenericError>((status, body))
     })
     .await
-    .map_err(|_| generic_error!("timed out after {:?}", request_timeout))??;
+    .map_err(|_| generic_error!("timed out after {:?}", attempt_timeout))??;
     let org_uuid = parse_validate_response(status, &body)?;
     Ok(compute_marker(&org_uuid))
 }
@@ -181,6 +182,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::common::datadog::test_util::forwarder_configuration;
 
     #[test]
     fn the_marker_matches_the_trace_agent() {
@@ -225,9 +227,9 @@ mod tests {
         (format!("http://{addr}/api/v2/validate"), seen)
     }
 
-    fn fetcher(endpoint: String, api_key: &ApiKeyCell, request_timeout: Duration) -> OrgPropagationMarkerFetcher {
+    fn fetcher(endpoint: String, api_key: &ApiKeyCell, attempt_timeout: Duration) -> OrgPropagationMarkerFetcher {
         let client = HttpClient::builder().build().unwrap();
-        OrgPropagationMarkerFetcher::with_client(client, endpoint, api_key.clone(), request_timeout)
+        OrgPropagationMarkerFetcher::with_client(client, endpoint, api_key.clone(), attempt_timeout)
     }
 
     #[tokio::test]
@@ -263,6 +265,31 @@ mod tests {
 
         assert_eq!(marker, None);
         assert_eq!(*attempts.lock().unwrap(), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn each_attempt_has_ten_seconds_whatever_the_forwarder_timeout_is() {
+        crate::common::datadog::test_util::init_tls();
+        // The listener accepts connections in its backlog, and never answers.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/api/v2/validate", listener.local_addr().unwrap());
+
+        for request_timeout_secs in [1, 60] {
+            let forwarder = ForwarderConfiguration {
+                request_timeout_secs,
+                skip_ssl_validation: true,
+                ..forwarder_configuration()
+            };
+            let fetcher =
+                OrgPropagationMarkerFetcher::new(&forwarder, endpoint.clone(), ApiKeyCell::new("key").unwrap())
+                    .unwrap();
+
+            let start = tokio::time::Instant::now();
+            assert_eq!(fetcher.fetch_with_retries(Duration::from_millis(1)).await, None);
+
+            // Four attempts, and less than a second of retry delays.
+            assert_eq!(start.elapsed().as_secs(), 40, "{request_timeout_secs}");
+        }
     }
 
     #[tokio::test]

@@ -1,0 +1,4 @@
+fixes:
+  - |
+    Limit API key validation to 10 seconds in total, shared equally between the API keys, as the Datadog Agent does.
+    Previously, each validation request used ``forwarder_timeout`` as its time limit.
