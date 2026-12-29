@@ -2178,7 +2178,7 @@ const AGENT_LOAD_WRITE: Cause = Cause {
 
 const BOOTSTRAP_YAML_LOADING: Cause = Cause {
     name: "bootstrap-yaml-loading",
-    why: "ADP's own datadog.yaml reader rejects duplicate keys and NaN",
+    why: "ADP's own datadog.yaml reader rejects duplicate keys",
     issue: Some(2754),
 };
 
