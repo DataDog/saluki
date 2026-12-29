@@ -293,14 +293,8 @@ enum InvalidTagFiltersRepr {
     #[snafu(display("`tag_filters` has invalid keys: {}", keys.join(", ")))]
     InvalidKeys { keys: Vec<String> },
 
-    #[snafu(display("{source}"))]
+    #[snafu(transparent)]
     Decode { source: DecodeError },
-}
-
-impl From<DecodeError> for InvalidTagFilters {
-    fn from(source: DecodeError) -> Self {
-        Self(InvalidTagFiltersRepr::Decode { source })
-    }
 }
 
 /// Logs processing rules as configured.
@@ -541,14 +535,8 @@ enum InvalidProcessingRulesRepr {
     #[snafu(display("type {rule_type} is not supported for processing rule `{name}`"))]
     UnsupportedType { rule_type: String, name: String },
 
-    #[snafu(display("{source}"))]
+    #[snafu(transparent)]
     Decode { source: DecodeError },
-}
-
-impl From<DecodeError> for InvalidProcessingRules {
-    fn from(source: DecodeError) -> Self {
-        Self(InvalidProcessingRulesRepr::Decode { source })
-    }
 }
 
 #[cfg(test)]
@@ -1019,5 +1007,25 @@ mod tests {
         ] {
             assert_eq!(tag_filters(value.clone()), Err(error.to_string()), "{value}");
         }
+    }
+
+    #[test]
+    fn decode_backed_errors_are_transparent_in_error_chains() {
+        use std::error::Error as _;
+
+        use serde_json::json;
+
+        let tag_filter_error = Domain {
+            tag_filters: json!(["a:b"]),
+            ..Default::default()
+        }
+        .validate_tag_filters()
+        .unwrap_err();
+        assert_eq!(tag_filter_error.to_string(), "`tag_filters` expected a map, got a list");
+        assert!(tag_filter_error.source().is_none());
+
+        let rule_error = ProcessingRuleEntry::from_sequence_value(&json!("not a map")).unwrap_err();
+        assert_eq!(rule_error.to_string(), "`rule` expected a map, got a string");
+        assert!(rule_error.source().is_none());
     }
 }
