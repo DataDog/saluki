@@ -26,6 +26,7 @@ use saluki_core::{
     runtime::state::{DataspaceRegistry, DataspaceUpdate, IdentifierFilter},
     support::SubsystemIdentifier,
 };
+use saluki_metrics::test::TestRecorder;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     net::TcpListener,
@@ -654,6 +655,8 @@ async fn a_reliable_intake_gets_every_payload_during_an_outage_of_the_primary_in
 async fn an_unreliable_intake_gets_no_retries() {
     const PAYLOADS: usize = 5;
 
+    let recorder = TestRecorder::default();
+    let _recorder_guard = metrics::set_default_local_recorder(&recorder);
     let primary = Intake::failing(StatusCode::OK, 0).await;
     let unreliable = Intake::failing(StatusCode::SERVICE_UNAVAILABLE, usize::MAX).await;
     let config = DatadogLogsForwarderConfiguration {
@@ -672,6 +675,16 @@ async fn an_unreliable_intake_gets_no_retries() {
     assert_eq!(PAYLOADS, primary.count());
     assert_eq!(PAYLOADS, unreliable.count(), "one attempt for each payload");
     assert_eq!(PAYLOADS, unreliable.bodies().len());
+    let dropped = recorder.counter((
+        "component_events_dropped_total",
+        &[
+            ("component_id", "test"),
+            ("component_type", "forwarder"),
+            ("intentional", "false"),
+            ("drop_reason", "http_failure"),
+        ],
+    ));
+    assert_eq!(Some(PAYLOADS as u64), dropped);
 }
 
 /// While the only reliable intake fails, the forwarder stops taking payloads, and an unreliable intake that works gets

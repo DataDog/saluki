@@ -65,8 +65,9 @@ pub struct AdditionalLogsDestination {
 
     /// Whether the destination is reliable.
     ///
-    /// A reliable destination retries, and holds up the pipeline when no other reliable destination accepts payloads.
-    /// An unreliable destination sends each payload once, and only after a reliable destination accepted it.
+    /// A reliable destination retries. It holds up the pipeline while its queue is full and it isn't retrying, or while
+    /// every reliable destination is retrying. An unreliable destination sends each payload once, and only after a
+    /// reliable destination accepted it.
     pub is_reliable: bool,
 
     /// Age at which a connection to the intake closes. [`Duration::ZERO`] keeps connections open.
