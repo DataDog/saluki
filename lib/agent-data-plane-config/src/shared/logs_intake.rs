@@ -617,7 +617,7 @@ impl Endpoints {
     pub fn logs_failover_endpoint(
         &self, failover: &multi_region_failover::Domain,
     ) -> Result<Option<LogsEndpoint>, InvalidLogsEndpoint> {
-        let (key, address) = match (&failover.dd_url, &failover.site) {
+        let (key, value) = match (&failover.dd_url, &failover.site) {
             (Some(url), _) => ("multi_region_failover.dd_url", url.clone()),
             (None, Some(site)) => (
                 "multi_region_failover.site",
@@ -629,14 +629,16 @@ impl Endpoints {
         let mut warnings = Vec::new();
         let address = parse_address(
             key,
-            &address,
+            &value,
             NoSsl::new("logs_config.logs_no_ssl", self.logs.logs_no_ssl),
             SchemelessForm::Host,
             &mut warnings,
         )?;
+        let authority = normalize_authority(&address.authority, address.use_ssl)
+            .map_err(|reason| InvalidLogsEndpoint { key, value, reason })?;
         Ok(Some(LogsEndpoint {
             use_ssl: address.use_ssl,
-            authority: address.authority,
+            authority,
             path_prefix: address.path_prefix,
             source: key,
             warnings,
@@ -1534,6 +1536,7 @@ mod tests {
                 Some("https://mrf.example.com"),
             ),
             (Some("mrf.example.com"), None, false, Some("https://mrf.example.com")),
+            (Some("mrf.example.com "), None, false, Some("https://mrf.example.com")),
         ];
 
         for (dd_url, site, logs_no_ssl, expected) in cases {
