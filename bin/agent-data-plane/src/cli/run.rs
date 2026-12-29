@@ -235,7 +235,8 @@ async fn create_topology(
         routing_targets = Some(catalog);
     }
 
-    // Traces and APM stats don't share `dd_out`, so routing them elsewhere never affects metrics, logs, or events.
+    // Traces and APM stats don't share `dd_out`, so routing them elsewhere never affects metrics, events, or service
+    // checks.
     if dp.traces_forwarder_required(otlp) {
         let dd_traces_forwarder_config = DatadogForwarderConfiguration::new(
             traces_forwarder_configuration(&shared),
