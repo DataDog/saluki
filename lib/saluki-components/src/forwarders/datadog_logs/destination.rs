@@ -10,7 +10,7 @@ use bytes::{Bytes, BytesMut};
 use http::{header::HeaderName, HeaderValue, Request, Response, StatusCode, Uri};
 use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
-use saluki_common::buf::FrozenChunkedBytesBuffer;
+use saluki_common::{buf::FrozenChunkedBytesBuffer, task::JoinSetExt as _};
 use saluki_error::GenericError;
 use saluki_io::net::{client::http::HttpClient, util::retry::RetryClassifier as _};
 use tokio::{
@@ -162,7 +162,7 @@ impl HttpLogsDestination {
 
             let sender = Arc::clone(&sender);
             let mut client = client.clone();
-            in_flight.spawn(async move {
+            in_flight.spawn_traced(async move {
                 let _permit = permit;
                 sender.send_payload(&mut client, payload).await
             });
