@@ -61,8 +61,8 @@ procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   - parallel:
-      - {step: intake_settled, on: intake-adp, telemetry: spans, sender: adp, timeout: 2m}
-      - {step: intake_settled, on: intake-agent, telemetry: spans, sender: trace-agent, timeout: 2m}
+      - {step: intake_settled, on: intake-adp, telemetry: traces, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: traces, sender: trace-agent, timeout: 2m}
       - step: intake_from
         on: intake-adp
         telemetry: spans
@@ -75,17 +75,23 @@ procedure:
         select: {service: probe-k8s-origin}
         sender: trace-agent
         timeout: 1m
+      - step: intake_from
+        on: intake-adp
+        telemetry: trace_stats
+        select: {service: probe-k8s-origin}
+        sender: adp
+        timeout: 1m
   - {step: process_stable_for, on: load, duration: 1s}
   - step: compare
     telemetry: traces
     comparison: intake-adp
     baseline: intake-agent
-    otlp_direct_analysis_mode: true
     traces:
       min_traces: 10
       min_spans: 10
-      # The comparison must also fail if neither side adds the container ID.
+      # The load sends a top-level gRPC span for OriginService/Get.
+      min_stats_groups: 1
       spans:
         - service: probe-k8s-origin
           resource: OriginService/Get
-          meta: {container.id: {not_contains: unresolved}}
+          meta: {container.id: "{{ load.container_id }}"}

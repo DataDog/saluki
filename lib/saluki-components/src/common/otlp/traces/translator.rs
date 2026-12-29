@@ -14,6 +14,8 @@ use saluki_core::data_model::event::trace::{
 };
 use saluki_core::data_model::event::Event;
 use saluki_core::data_model::{origin::OriginTagCardinality, tags::TagSet};
+#[cfg(test)]
+use saluki_env::workload::providers::TestWorkloadProvider;
 use stringtheory::interning::GenericMapInterner;
 use stringtheory::MetaString;
 
@@ -635,7 +637,8 @@ impl OtlpTracesTranslator {
             string_builder,
         );
 
-        // V1 takes the payload values from the resource before tag enrichment, and then from the first span that has them.
+        // V1 takes the payload values from the resource before tag enrichment,
+        // and then from the first span that has them.
         let mut v1_payload = receive_v1.then(|| V1PayloadValues::from_resource(&resource.attributes));
 
         // Datadog-convention container tag keys, such as `kube_namespace`, are consumed as container tags before span
@@ -912,8 +915,7 @@ pub(crate) fn custom_status_code_registry() -> String {
 /// Translates a single-span OTLP trace with the given resource attributes.
 #[cfg(test)]
 pub(crate) fn translate_trace_with_resource(
-    settings: OtlpTracesSettings, provider: saluki_env::workload::providers::TestWorkloadProvider,
-    attributes: Vec<otlp_common::KeyValue>,
+    settings: OtlpTracesSettings, provider: TestWorkloadProvider, attributes: Vec<otlp_common::KeyValue>,
 ) -> Trace {
     use otlp_protos::opentelemetry::proto::trace::v1::{ScopeSpans, Span as OtlpSpan};
 
@@ -2558,8 +2560,8 @@ mod tests {
 
     #[test]
     fn translate_spans_injects_the_detected_container_id() {
-        // Port the Agent's origin detection cases. Tag lookup alone leaves the payload and spans without an ID (#3637).
-        // https://github.com/DataDog/datadog-agent/blob/8c16757707054a5c6611510798a0588aba1b6723/comp/otelcol/otlp/components/processor/infraattributesprocessor/traces_test.go#L103-L163
+        // These origin cases match the Agent's infraattributesprocessor/traces_test.go, lines 103–163, at
+        // https://github.com/DataDog/datadog-agent/tree/8c16757707054a5c6611510798a0588aba1b6723
         for (mode, settings) in container_detection_settings() {
             for attributes in origin_resources() {
                 let mut provider = origin_provider();

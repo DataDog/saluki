@@ -135,7 +135,7 @@ pub struct TracesOptions {
     /// entry can also set `metrics`, each a number that the metric must equal or `{absent: true}`, and the `priority`,
     /// the `dropped_trace` mark and the `chunk_tags` of the trace chunk that holds each selected span, and the `env` of
     /// the Agent payload that holds it. An entry applies to both sides, unless it sets `side` to `baseline` or
-    /// `comparison`.
+    /// `comparison`. The string values of `meta` can hold references.
     #[serde(default)]
     pub spans: Vec<ExpectedSpan>,
 
@@ -164,6 +164,15 @@ pub struct TracesOptions {
 }
 
 impl TracesOptions {
+    /// Fills in the references in span `meta` values with `fill`.
+    ///
+    /// # Errors
+    ///
+    /// If `fill` fails for a value, its error is returned.
+    pub fn fill<E>(&mut self, mut fill: impl FnMut(&str) -> Result<String, E>) -> Result<(), E> {
+        self.spans.iter_mut().try_for_each(|span| span.fill_meta(&mut fill))
+    }
+
     /// Checks the options against the other options of the step.
     ///
     /// # Errors
