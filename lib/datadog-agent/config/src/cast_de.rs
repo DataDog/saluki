@@ -18,7 +18,8 @@
 //!   zero value. Invalid boolean strings, and integer strings with invalid octal digits (see
 //!   [`parse_i64`]), are exceptions. These read as the zero value.
 //! - Surrounding whitespace is trimmed from a numeric string, which Go's parsers reject.
-//! - A float string must be finite. Go accepts `inf` and `nan`, which a JSON number cannot hold.
+//! - General float string parsing requires a finite value. Typed float leaves also accept the exact strings `NaN`,
+//!   `+Inf`, and `-Inf`, which preserve numeric YAML non-finites across the JSON source tree.
 
 use std::{collections::HashMap, fmt, marker::PhantomData};
 
@@ -849,7 +850,12 @@ impl Visitor<'_> for F64Visitor {
     }
 
     fn visit_str<E: de::Error>(self, value: &str) -> Result<f64, E> {
-        parse_f64(value).map_err(|_| E::invalid_value(Unexpected::Str(value), &self))
+        match value {
+            "NaN" => Ok(f64::NAN),
+            "+Inf" => Ok(f64::INFINITY),
+            "-Inf" => Ok(f64::NEG_INFINITY),
+            _ => parse_f64(value).map_err(|_| E::invalid_value(Unexpected::Str(value), &self)),
+        }
     }
 
     fn visit_unit<E: de::Error>(self) -> Result<f64, E> {
@@ -1268,6 +1274,24 @@ mod tests {
             assert_eq!(parse_decimal_f64(raw), Err(format!("invalid number `{raw}`")), "{raw}");
         }
         assert_eq!(parse_decimal_f64("inf"), Err("non-finite number `inf`".to_owned()));
+    }
+
+    #[test]
+    fn typed_floats_recover_canonical_non_finites_but_general_parsers_stay_strict() {
+        for raw in ["NaN", "+Inf", "-Inf"] {
+            let actual = as_float(json!(raw)).unwrap();
+            match raw {
+                "NaN" => assert!(actual.is_nan()),
+                "+Inf" => assert_eq!(actual, f64::INFINITY),
+                "-Inf" => assert_eq!(actual, f64::NEG_INFINITY),
+                _ => unreachable!(),
+            }
+            assert!(parse_f64(raw).is_err(), "{raw}");
+            assert!(parse_decimal_f64(raw).is_err(), "{raw}");
+        }
+        for raw in [".nan", ".NaN", ".inf", "+.inf", "-.inf", "nan", "inf", " NaN ", "1e999"] {
+            assert!(as_float(json!(raw)).is_err(), "{raw}");
+        }
     }
 
     // Each pair is the result of Go's `cast.ToFloat64E` for that string.

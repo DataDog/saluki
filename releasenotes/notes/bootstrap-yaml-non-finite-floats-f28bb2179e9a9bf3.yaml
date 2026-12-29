@@ -1,0 +1,4 @@
+fixes:
+  - |
+    Accept YAML non-finite numbers, such as ``forwarder_backoff_factor: .nan``,
+    when loading ``datadog.yaml`` at startup.
