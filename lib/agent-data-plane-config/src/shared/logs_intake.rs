@@ -2,6 +2,7 @@
 
 use std::{fmt, time::Duration};
 
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde::Serialize;
 use serde_json::Value;
 use url::Url;
@@ -17,6 +18,22 @@ const LEGACY_PATH_PREFIXES: [&str; 2] = ["/v1/input", "/api/v2/logs"];
 
 /// Key of the additional logs endpoints.
 const ADDITIONAL_ENDPOINTS_KEY: &str = "logs_config.additional_endpoints";
+
+/// Characters that Go's `URL.String` escapes in a path.
+const GO_PATH_ESCAPES: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'$')
+    .remove(b'&')
+    .remove(b'+')
+    .remove(b',')
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'/')
+    .remove(b':')
+    .remove(b';')
+    .remove(b'=')
+    .remove(b'@')
+    .remove(b'_')
+    .remove(b'~');
 
 /// Start of an API key that stands for a key that the Agent gets through delegated authentication.
 const DELEGATED_AUTH_PREFIX: &str = "DELA[";
@@ -184,26 +201,27 @@ impl AdditionalLogsEndpoint {
         }
 
         let use_ssl = self.use_ssl.unwrap_or(primary_use_ssl);
-        let authority = match (self.port, self.host.contains(':')) {
+        // An IPv6 address can already have its brackets.
+        let bare_host = self
+            .host
+            .strip_prefix('[')
+            .and_then(|host| host.strip_suffix(']'))
+            .unwrap_or(&self.host);
+        let authority = match (self.port, bare_host.contains(':')) {
             (0, _) => self.host.clone(),
-            (port, true) => format!("[{}]:{port}", self.host),
-            (port, false) => format!("{}:{port}", self.host),
+            (port, true) => format!("[{bare_host}]:{port}"),
+            (port, false) => format!("{bare_host}:{port}"),
         };
         validate_authority(&authority)?;
         let authority = normalize_authority(&authority, use_ssl)?;
 
-        // The URL parser escapes the path as Go's `URL.String` does.
-        let path_prefix = if self.path_prefix.is_empty() {
-            String::new()
+        // The Agent takes the prefix as a path without escapes, so a `%`, a `?`, or a `#` is part of the path.
+        let separator = if self.path_prefix.is_empty() || self.path_prefix.starts_with('/') {
+            ""
         } else {
-            let separator = if self.path_prefix.starts_with('/') { "" } else { "/" };
-            let url = Url::parse(&format!("https://{authority}{separator}{}", self.path_prefix))
-                .map_err(InvalidLogsEndpointReason::InvalidUrl)?;
-            if url.query().is_some() || url.fragment().is_some() {
-                return Err(InvalidLogsEndpointReason::PathPrefixWithQuery);
-            }
-            url.path().to_string()
+            "/"
         };
+        let path_prefix = format!("{separator}{}", utf8_percent_encode(&self.path_prefix, GO_PATH_ESCAPES));
 
         Ok(LogsEndpoint {
             use_ssl,
@@ -422,9 +440,6 @@ pub enum InvalidLogsEndpointReason {
     /// The host has a path, a query, or a fragment.
     HostWithPath,
 
-    /// The path prefix has a query or a fragment.
-    PathPrefixWithQuery,
-
     /// The API key comes from delegated authentication, which ADP doesn't support.
     DelegatedApiKey,
 }
@@ -439,7 +454,6 @@ impl fmt::Display for InvalidLogsEndpointReason {
             Self::TooManyColons => f.write_str("too many colons in address"),
             Self::InvalidPort(port) => write!(f, "invalid port {port:?}"),
             Self::HostWithPath => f.write_str("the host can't have a path"),
-            Self::PathPrefixWithQuery => f.write_str("the path prefix can't have a query or a fragment"),
             Self::DelegatedApiKey => f.write_str("API keys from delegated authentication are not supported"),
         }
     }
@@ -583,7 +597,9 @@ impl Endpoints {
     /// Returns the current API key of a logs destination, or an empty string when it no longer has a usable one.
     ///
     /// An additional endpoint has no usable key after a runtime change to the number of entries, or to anything else
-    /// than the API key of its entry: the key at its position might then belong to another intake.
+    /// than the API key of its entry: the key at its position might then belong to another intake. The Agent's
+    /// [`onConfigUpdateAdditionalEndpoints`](https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/comp/logs/agent/config/endpoints.go#L475-L553)
+    /// has the same rule.
     pub fn logs_destination_api_key(&self, api_key: &LogsApiKey) -> &str {
         match api_key {
             LogsApiKey::Primary => self.logs_api_key(),
@@ -1342,6 +1358,8 @@ mod tests {
                 "https://a.example.com:8443",
             ),
             (json!({ "host": "::1", "port": 8443 }), false, "https://[::1]:8443"),
+            (json!({ "host": "[::1]", "port": 8443 }), false, "https://[::1]:8443"),
+            (json!({ "host": "[::1]" }), false, "https://[::1]"),
             // Only the default port of the scheme is left out.
             (
                 json!({ "host": "a.example.com", "port": 443 }),
@@ -1364,6 +1382,16 @@ mod tests {
                 json!({ "host": "a.example.com", "path_prefix": "p q" }),
                 false,
                 "https://a.example.com/p%20q",
+            ),
+            (
+                json!({ "host": "a.example.com", "path_prefix": "/tenant%2Fblue" }),
+                false,
+                "https://a.example.com/tenant%252Fblue",
+            ),
+            (
+                json!({ "host": "a.example.com", "path_prefix": "/a/../é[1]?q#r" }),
+                false,
+                "https://a.example.com/a/../%C3%A9%5B1%5D%3Fq%23r",
             ),
             // Unlike `logs_dd_url`, an entry keeps a legacy intake path.
             (
@@ -1396,7 +1424,6 @@ mod tests {
                 { "api_key": "no-host" },
                 { "host": "https://a.example.com" },
                 { "host": "a.example.com", "port": 70000 },
-                { "host": "a.example.com", "path_prefix": "/p?q" },
                 { "host": "a.example.com", "api_key": "DELA[org]" },
                 { "host": "b.example.com", "is_reliable": false, "connection_reset_interval": 0 },
             ]))
@@ -1412,7 +1439,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         // The positions also count the first entry, which didn't decode.
-        assert_eq!(vec![1, 2, 3, 4, 5], skipped);
+        assert_eq!(vec![1, 2, 3, 4], skipped);
         assert_eq!(1, destinations.len());
         assert_eq!("https://b.example.com", destinations[0].endpoint.base_url());
         assert!(!destinations[0].is_reliable);
