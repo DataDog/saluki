@@ -69,10 +69,7 @@ impl SecretsGateRefresher {
         Self { secrets_in_use, gate }
     }
 
-    /// Brings the gate up to date, then spawns the supervised child that follows the view.
-    ///
-    /// The update happens before the spawn, so that the first response reads the setting that is current now, even if it
-    /// changed since [`new`](Self::new).
+    /// Spawns the supervised child that follows the view.
     ///
     /// The child follows its view forever and has no terminal condition, so it is spawned as a
     /// [`Brutal`][ShutdownStrategy::Brutal] child: waiting for it at shutdown would hold the drain open until the
@@ -83,9 +80,6 @@ impl SecretsGateRefresher {
     /// Panics if called outside of a supervision tree.
     pub(crate) fn spawn(self) {
         let Self { secrets_in_use, gate } = self;
-        // A view only refreshes its snapshot when it waits for a change, so read the current setting through a new view.
-        let secrets_in_use = secrets_in_use.project(|in_use| in_use);
-        gate.store(*secrets_in_use);
 
         runtime::worker("secrets_gate_refresher", follow_secrets(secrets_in_use, gate))
             .with_shutdown_strategy(ShutdownStrategy::Brutal)
@@ -465,28 +459,6 @@ mod tests {
         live_config.publisher.publish(LiveRoot::default());
         await_gate(&gate, false).await;
         assert!(!would_retry(&mut policy, ok_response(StatusCode::FORBIDDEN)));
-    }
-
-    #[tokio::test]
-    async fn the_403_gate_reads_the_current_setting_when_the_refresher_spawns() {
-        let mut live_config = LiveConfiguration::new(LiveRoot::default());
-        let refresher = SecretsGateRefresher::new(live_config.source.live(|root| &root.secrets_in_use));
-        let gate = refresher.gate.clone();
-        live_config.publisher.publish(LiveRoot {
-            secrets_in_use: true,
-            ..LiveRoot::default()
-        });
-
-        let supervisor = TestSupervisor::start("test_forwarder").await;
-        // Read the gate before the child can run.
-        let is_open = supervisor
-            .scope(async move {
-                refresher.spawn();
-                gate.is_open()
-            })
-            .await;
-
-        assert!(is_open);
     }
 
     /// Waits for the refresher to bring `gate` to `expected`, failing if it never does.
