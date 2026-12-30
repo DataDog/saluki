@@ -29,6 +29,15 @@ impl CollectedData {
         }
     }
 
+    /// Creates collected data holding only the given metrics.
+    #[cfg(test)]
+    pub fn with_metrics(metrics: Vec<Metric>) -> Self {
+        Self {
+            metrics,
+            ..Self::default()
+        }
+    }
+
     /// Returns a reference to the collected events.
     pub fn events(&self) -> &[Event] {
         &self.events

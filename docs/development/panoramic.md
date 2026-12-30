@@ -1104,6 +1104,8 @@ declares a known difference or `absent`:
   `points`. See [Check the exact points of a series](#check-the-exact-points-of-a-series).
 - `absent`: series that neither side may hold, by `name` or `name_prefix`. See
   [Check that a side drops a series](#check-that-a-side-drops-a-series).
+- `origins`: the origin metadata that the metrics of a name must have on each side. See
+  [Check the origins of a metric](#check-the-origins-of-a-metric).
 
 For traces, set expectations under `traces`:
 
@@ -1259,6 +1261,32 @@ metrics:
 
 The check runs after the filter that removes internal telemetry, so a name or a prefix that the filter removes is an
 error. If a side holds a matching series, the failure names the side and lists up to three such series.
+
+#### Check the origins of a metric
+
+The origin metadata of a metric is three numbers that the intake uses to attribute usage: the product, the category and
+the service. `compare` doesn't look at them unless the case sets `origins`. One series can arrive with more than one
+origin for a reason that the case isn't about, so the check applies only to the names that you list.
+
+Each entry has the exact `name` of a metric, and `expected`, the list of its origins in any order. On each side, the
+metrics with that name must have every listed origin, and no other. A metric without origin metadata fails the entry.
+V1 series never have origin metadata.
+
+In `test/correctness/cases/otlp-metrics-origin`, two instrumentation scopes send points of one gauge, and each point
+keeps the origin of its scope:
+
+```yaml
+metrics:
+  min_series: 13
+  origins:
+    - {name: otlpprobe.origin.series.known, expected: [{product: 19, category: 0, service: 224}]}
+    - name: otlpprobe.origin.series.shared
+      expected: [{product: 19, category: 0, service: 224}, {product: 19, category: 0, service: 240}]
+```
+
+The entry pins the numbers of both sides, so it also fails when both sides send the same wrong origin. Like `absent`,
+an entry can't name a metric that the filter for internal telemetry removes. Each failure names the side, the origins
+that the side holds, and the expected ones. `origins` can't replace `min_series` or `series`.
 
 #### Check span tags at each intake
 
