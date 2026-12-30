@@ -2059,6 +2059,7 @@ mod tests {
                 "enabled: true, dd_url: 'https://failover.example.com'",
                 "enabled: true, api_key: key",
                 "enabled: true, api_key: key, dd_url: 'https://failover .example.com'",
+                "enabled: true, api_key: key, dd_url: 'https://{region}.example.com'",
                 r#"enabled: true, api_key: "two\nlines", dd_url: 'https://failover.example.com'"#,
             ] {
                 let local = format!("multi_region_failover: {{failover_logs: true, {region}}}\n");
