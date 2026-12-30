@@ -781,18 +781,19 @@ fn resolve_logs_failover(
     };
     let (Some(endpoint), Some(api_key)) = (endpoint, &failover.api_key) else {
         warn!(
-            "Multi-Region Failover is enabled, but multi_region_failover.api_key and one of \
-             multi_region_failover.dd_url or multi_region_failover.site are required for logs forwarding. Logs can't \
-             fail over, and primary forwarding will continue. Restart ADP after configuring the static MRF endpoint \
-             settings."
+            required_keys =
+                "multi_region_failover.api_key, and multi_region_failover.dd_url or multi_region_failover.site",
+            "Logs can't fail over, because the failover region isn't fully configured. Logs still go to the other \
+             destinations. Set the required keys, and restart ADP."
         );
         return None;
     };
     // The forwarder doesn't build with such a key. The error doesn't show the key.
     if let Err(error) = HeaderValue::from_str(api_key.trim()) {
         warn!(
+            config_key = "multi_region_failover.api_key",
             %error,
-            "The API key in multi_region_failover.api_key can't go in an HTTP header. Logs can't fail over. Correct the \
+            "Logs can't fail over, because the API key of the failover region can't go in an HTTP header. Correct the \
              key, and restart ADP."
         );
         return None;

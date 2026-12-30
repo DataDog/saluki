@@ -86,6 +86,11 @@ pub(crate) fn logs_failover_state(failover: &multi_region_failover::Domain) -> L
 }
 
 /// Builds the live filter that selects the logs that can go to the failover region.
+///
+/// Like the Agent's [`isFailoverActive`][active], this follows only `multi_region_failover.failover_logs`. The forwarder
+/// also checks `multi_region_failover.enabled`, as the Agent's sender does.
+///
+/// [active]: https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/comp/logs-library/processor/processor.go#L144
 pub(crate) fn logs_failover_filter(failover: &multi_region_failover::LogsFailover) -> LogsFailoverFilter {
     LogsFailoverFilter {
         active: failover.enabled,
