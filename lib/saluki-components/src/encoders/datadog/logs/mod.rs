@@ -308,7 +308,8 @@ impl MemoryBounds for DatadogLogsConfiguration {
             .with_fixed_amount("tags buffer", TAGS_BUFFER_RETENTION_LIMIT_BYTES);
         builder
             .firm()
-            .with_array::<Log>("logs buffer", self.max_logs_per_payload);
+            .with_array::<Log>("logs buffer", self.max_logs_per_payload)
+            .with_fixed_amount("payload buffer", self.max_uncompressed_len());
 
         if self.failover.is_some() {
             builder
@@ -317,7 +318,8 @@ impl MemoryBounds for DatadogLogsConfiguration {
                 .with_fixed_amount("failover tags buffer", TAGS_BUFFER_RETENTION_LIMIT_BYTES);
             builder
                 .firm()
-                .with_array::<Log>("failover logs buffer", self.max_logs_per_payload);
+                .with_array::<Log>("failover logs buffer", self.max_logs_per_payload)
+                .with_fixed_amount("failover payload buffer", self.max_uncompressed_len());
         }
     }
 }
