@@ -68,7 +68,13 @@ pub struct LogsFailoverDestination {
     /// URL of the logs intake, without the intake path: the scheme, the authority, and an optional path prefix.
     pub endpoint: String,
 
-    /// The API key of the logs intake. A change reaches the next attempt.
+    /// The API key that `endpoint` was resolved with.
+    ///
+    /// The forwarder builds with this key, so that a change of the configuration before the build can't make it fail.
+    pub startup_api_key: String,
+
+    /// The API key of the logs intake. A change reaches the next attempt, unless the new key is blank or can't go in an
+    /// HTTP header.
     pub api_key: Live<String>,
 
     /// Whether the failover is active. A change reaches the next payload.
@@ -320,6 +326,7 @@ impl ForwarderBuilder for DatadogLogsForwarderConfiguration {
         if let Some(failover) = &self.failover_destination {
             let mut destination = self.build_destination(
                 &failover.endpoint,
+                &failover.startup_api_key,
                 &failover.api_key,
                 true,
                 self.connection_reset_interval,

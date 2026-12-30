@@ -212,6 +212,7 @@ fn additional_destination(endpoint: &str, is_reliable: bool) -> AdditionalLogsDe
 fn failover_destination(endpoint: &str, state: Live<LogsFailoverState>) -> LogsFailoverDestination {
     LogsFailoverDestination {
         endpoint: endpoint.to_string(),
+        startup_api_key: "failover-api-key".to_string(),
         api_key: Live::new_fixed("failover-api-key".to_string()),
         state,
     }
@@ -578,6 +579,33 @@ async fn an_additional_intake_keeps_its_startup_key_when_the_live_key_is_unusabl
         assert_eq!(1, received.len(), "{unusable:?}");
         assert_eq!(Some("startup-key"), received[0].header("dd-api-key"), "{unusable:?}");
     }
+}
+
+/// A bad live key must not fail the build, which would also stop the primary intake.
+#[tokio::test]
+async fn the_failover_region_keeps_its_startup_key_when_the_live_key_is_unusable() {
+    let primary = Intake::failing(StatusCode::OK, 0).await;
+    let failover = Intake::failing(StatusCode::OK, 0).await;
+    let state = LogsFailoverState {
+        enabled: true,
+        failover_logs: true,
+    };
+    let config = DatadogLogsForwarderConfiguration {
+        failover_destination: Some(LogsFailoverDestination {
+            startup_api_key: "startup-key".to_string(),
+            api_key: Live::new_fixed("two\nlines".to_string()),
+            ..failover_destination(&failover.endpoint, Live::new_fixed(state))
+        }),
+        ..logs_configuration(primary.endpoint.clone())
+    };
+    let forwarder = TestComponentDriver::forwarder(config).await.unwrap();
+
+    forwarder.send(mrf_payload("[{\"message\":\"startup\"}]")).await;
+    forwarder.shutdown().await.unwrap();
+
+    let received = failover.received();
+    assert_eq!(1, received.len());
+    assert_eq!(Some("startup-key"), received[0].header("dd-api-key"));
 }
 
 /// A payload that the forwarder accepted before the shutdown is delivered.
