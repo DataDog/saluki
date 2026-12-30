@@ -1,4 +1,4 @@
-//! Tests for the v1.0 APM trace decoder.
+//! Tests for the Datadog trace decoders, with most cases covering v1.0.
 //!
 //! The primary test is a table-driven run over `testdata/v1_decoder_cases.json`, which pairs
 //! base64-encoded payloads with the values they must decode to. Every payload in that file was
@@ -13,7 +13,7 @@ use base64::{engine::general_purpose, Engine as _};
 use proptest::prelude::*;
 use rmp::encode;
 use saluki_common::collections::FastHashMap;
-use saluki_core::data_model::event::trace::{AttributeValue, Span, Trace, TraceIngestInfo};
+use saluki_core::data_model::event::trace::{AttributeValue, SamplingPriority, Span, Trace, TraceIngestInfo};
 use serde::Deserialize;
 use stringtheory::MetaString;
 
@@ -29,6 +29,87 @@ pub(super) const RESOLVED_BYTES_PER_PAYLOAD_BYTE: usize = 512;
 
 /// Fixture cases, each pairing a base64-encoded payload with the value it must decode to.
 const FIXTURE_CASES_JSON: &str = include_str!("testdata/v1_decoder_cases.json");
+
+#[test]
+fn unusual_priorities_survive_each_wire_format() {
+    use super::v04::tests::{encode_value, s, V};
+    use super::{decode_v01_json, decode_v04_json, decode_v04_payload, decode_v05_payload, decode_v07_payload};
+    use crate::common::datadog::SAMPLING_PRIORITY_METRIC_KEY;
+
+    let mp_span_fields = vec![
+        (s("trace_id"), V::Uint(1)),
+        (s("span_id"), V::Uint(1)),
+        (s("service"), s("svc")),
+        (s("name"), s("op")),
+    ];
+    for priority in [3, -5, 257, -128] {
+        let json_span = serde_json::json!({
+            "trace_id": 1, "span_id": 1, "service": "svc", "name": "op",
+            "metrics": {SAMPLING_PRIORITY_METRIC_KEY: priority},
+        });
+        let v01 = decode_v01_json(format!("[{json_span}]").as_bytes());
+        let v04_json = decode_v04_json(format!("[[{json_span}]]").as_bytes());
+
+        let mut span = mp_span_fields.clone();
+        span.push((
+            s("metrics"),
+            V::Map(vec![(s(SAMPLING_PRIORITY_METRIC_KEY), V::F64(priority.into()))]),
+        ));
+        let v04 = decode_v04_payload(&encode_value(&V::Arr(vec![V::Arr(vec![V::Map(span)])])));
+
+        // v0.5 stores string references and the span fields in a fixed order.
+        let v05_span = V::Arr(vec![
+            V::Uint(1),
+            V::Uint(2),
+            V::Uint(0), // service, name, resource
+            V::Uint(1),
+            V::Uint(1),
+            V::Uint(0), // trace, span, parent IDs
+            V::Uint(1),
+            V::Uint(1),
+            V::Uint(0),     // start, duration, error
+            V::Map(vec![]), // meta
+            V::Map(vec![(V::Uint(3), V::F64(priority.into()))]),
+            V::Uint(0), // type
+        ]);
+        let v05 = decode_v05_payload(
+            &encode_value(&V::Arr(vec![
+                V::Arr(vec![s(""), s("svc"), s("op"), s(SAMPLING_PRIORITY_METRIC_KEY)]),
+                V::Arr(vec![V::Arr(vec![v05_span])]),
+            ])),
+            RESOLVED_BYTES_PER_PAYLOAD_BYTE,
+        );
+
+        let v07 = decode_v07_payload(&encode_value(&V::Map(vec![(
+            s("chunks"),
+            V::Arr(vec![V::Map(vec![
+                (s("priority"), V::Int(priority.into())),
+                (s("spans"), V::Arr(vec![V::Map(mp_span_fields.clone())])),
+            ])]),
+        )])));
+        let v1 = decode_v1_payload(
+            &table_payload(&["svc", "op"], priority.into(), 1, 2),
+            RESOLVED_BYTES_PER_PAYLOAD_BYTE,
+        );
+
+        for (format, result) in [
+            ("v0.1 JSON", v01),
+            ("v0.4 JSON", v04_json),
+            ("v0.4 MessagePack", v04),
+            ("v0.5", v05),
+            ("v0.7", v07),
+            ("v1.0", v1),
+        ] {
+            let decoded = result.unwrap_or_else(|error| panic!("{format} should decode priority {priority}: {error}"));
+            assert_eq!(decoded.traces.len(), 1, "{format}, priority {priority}");
+            assert_eq!(
+                decoded.traces[0].priority,
+                Some(SamplingPriority::from(priority)),
+                "{format}"
+            );
+        }
+    }
+}
 
 fn ms(s: &str) -> MetaString {
     MetaString::from(s)
@@ -273,7 +354,7 @@ fn check_case(case: &Case) {
 
         check!(ctx, trace.ingest_info(), TraceIngestInfo::Datadog);
         check!(ctx, trace.origin.as_ref(), chunk.origin);
-        check!(ctx, trace.priority, Some(chunk.priority));
+        check!(ctx, trace.priority.map(SamplingPriority::as_i32), Some(chunk.priority));
         check!(ctx, trace.dropped_trace, chunk.dropped_trace);
         check!(ctx, trace.sampling_mechanism, chunk.sampling_mechanism);
 
@@ -1071,7 +1152,7 @@ fn a_chunk_without_a_priority_has_priority_zero() {
     encode::write_str(&mut buf, "synthetics").unwrap();
 
     let decoded = decode_v1_payload(&buf, RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap();
-    assert_eq!(decoded.traces[0].priority, Some(0));
+    assert_eq!(decoded.traces[0].priority, Some(SamplingPriority::AutoDrop));
 }
 
 #[test]
@@ -1347,9 +1428,9 @@ fn a_valid_literal_after_its_repaired_copy_is_accepted_once() {
 fn a_chunk_of_priority_none_keeps_its_priority() {
     // The reference keeps -128 on the chunk. Its samplers, and ours, read it as no priority.
     let decoded = decode_v1_payload(&table_payload(&["svc"], -128, 1, 1), RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap();
-    assert_eq!(decoded.traces[0].priority, Some(-128));
+    assert_eq!(decoded.traces[0].priority, Some(SamplingPriority::NoPriority));
     let decoded = decode_v1_payload(&table_payload(&["svc"], 2, 1, 1), RESOLVED_BYTES_PER_PAYLOAD_BYTE).unwrap();
-    assert_eq!(decoded.traces[0].priority, Some(2));
+    assert_eq!(decoded.traces[0].priority, Some(SamplingPriority::UserKeep));
 }
 
 #[test]

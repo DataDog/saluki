@@ -8,6 +8,9 @@ use stringtheory::MetaString;
 mod model_traits;
 pub use self::model_traits::{AttributeValue, AttributeValueExt, KeyValueList, SalukiValues};
 
+mod sampling_priority;
+pub use self::sampling_priority::SamplingPriority;
+
 /// Payload-level metadata promoted from the tracer payload or OTLP resource.
 ///
 /// These fields are common to all chunks within a single tracer payload and describe
@@ -175,7 +178,9 @@ pub struct Trace {
     /// Trace chunk-level or resource-level attributes.
     pub attributes: Arc<FastHashMap<MetaString, AttributeValue>>,
     /// Sampling priority set by the tracer or a sampler.
-    pub priority: Option<i32>,
+    ///
+    /// `None` leaves the priority unset. [`SamplingPriority::NoPriority`] records an explicit sentinel.
+    pub priority: Option<SamplingPriority>,
     /// Whether this trace was dropped during sampling.
     pub dropped_trace: bool,
     /// The mechanism by which the sampling decision was made.

@@ -17,7 +17,7 @@ use saluki_core::data_model::event::trace::AttributeValueExt;
 use saluki_core::{
     components::{transforms::*, BuildContext},
     data_model::event::{
-        trace::{AttributeValue, Span, Trace, TraceIngestInfo},
+        trace::{AttributeValue, SamplingPriority, Span, Trace, TraceIngestInfo},
         EventType,
     },
     topology::{EventsBuffer, OutputDefinition},
@@ -52,13 +52,6 @@ use crate::common::datadog::{
 };
 use crate::config::AgentEnv;
 use crate::transforms::ServiceRates;
-
-// Sampling priority constants (matching datadog-agent)
-/// The priority that the Agent reads as no priority at all (`PriorityNone`).
-const PRIORITY_NONE: i32 = -128;
-const PRIORITY_AUTO_DROP: i32 = 0;
-const PRIORITY_AUTO_KEEP: i32 = 1;
-const PRIORITY_USER_KEEP: i32 = 2;
 
 // Single Span Sampling key
 const KEY_SPAN_SAMPLING_MECHANISM: &str = "_dd.span_sampling.mechanism";
@@ -294,7 +287,7 @@ struct SamplerOutcome {
     /// Whether the trace should be kept.
     keep: bool,
     /// The final sampling priority.
-    priority: i32,
+    priority: SamplingPriority,
     /// The decision maker that the trace gets, if any.
     ///
     /// For an OTLP trace with the APM probabilistic sampler off, it is the decision maker of the OTLP receiver. The
@@ -312,7 +305,8 @@ struct SamplerOutcome {
 impl SamplerOutcome {
     /// Creates an outcome without a decision maker.
     const fn new(
-        keep: bool, priority: i32, root_span_idx: Option<usize>, sampler: telemetry::SamplerName, extract_events: bool,
+        keep: bool, priority: SamplingPriority, root_span_idx: Option<usize>, sampler: telemetry::SamplerName,
+        extract_events: bool,
     ) -> Self {
         Self {
             keep,
@@ -327,18 +321,17 @@ impl SamplerOutcome {
 
 /// The priority and the decision maker that the OTLP receiver of the Agent gives a trace before its samplers run.
 struct ReceiverDecision {
-    priority: i32,
+    priority: SamplingPriority,
     /// The decision maker that the receiver writes, only for the priorities 1 and 2.
     decision_maker: Option<MetaString>,
 }
 
 impl ReceiverDecision {
-    /// Creates a decision with the given priority, and with a decision maker if the priority keeps the trace.
-    fn new(priority: i32, decision_maker: impl FnOnce() -> MetaString) -> Self {
-        let keep = priority == PRIORITY_AUTO_KEEP || priority == PRIORITY_USER_KEEP;
+    /// Creates a decision with a decision maker only for a keep priority.
+    fn new(priority: SamplingPriority, decision_maker: impl FnOnce() -> MetaString) -> Self {
         Self {
             priority,
-            decision_maker: keep.then(decision_maker),
+            decision_maker: priority.is_keep().then(decision_maker),
         }
     }
 }
@@ -390,7 +383,7 @@ impl TraceSampler {
     }
 
     /// Check for user-set sampling priority in trace
-    fn get_user_priority(&self, trace: &Trace, root_span_idx: usize) -> Option<i32> {
+    fn get_user_priority(&self, trace: &Trace, root_span_idx: usize) -> Option<SamplingPriority> {
         // First check trace-level sampling priority (last-seen priority from OTLP ingest)
         if let Some(priority) = trace.priority {
             return Some(priority);
@@ -403,12 +396,12 @@ impl TraceSampler {
         // Fall back to checking spans (for compatibility with non-OTLP traces)
         // Prefer the root span (common case), but fall back to scanning all spans to be robust to ordering.
         if let Some(root) = trace.spans().get(root_span_idx) {
-            if let Some(p) = root
+            if let Some(priority_metric) = root
                 .attributes
                 .get(SAMPLING_PRIORITY_METRIC_KEY)
                 .and_then(AttributeValue::as_f64)
             {
-                return Some(p as i32);
+                return Some(SamplingPriority::from_f64(priority_metric));
             }
         }
         let spans = trace.spans();
@@ -416,7 +409,7 @@ impl TraceSampler {
             span.attributes
                 .get(SAMPLING_PRIORITY_METRIC_KEY)
                 .and_then(AttributeValue::as_f64)
-                .map(|p| p as i32)
+                .map(SamplingPriority::from_f64)
         })
     }
 
@@ -461,7 +454,7 @@ impl TraceSampler {
     ///
     /// See `OTLPReceiver.createChunks`:
     /// <https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/trace/api/otlp.go#L593-L641>
-    fn otlp_pre_sample(&self, trace: &Trace, user_priority: Option<i32>) -> Option<ReceiverDecision> {
+    fn otlp_pre_sample(&self, trace: &Trace, user_priority: Option<SamplingPriority>) -> Option<ReceiverDecision> {
         let TraceIngestInfo::Otlp { receiver_sampling_rate } = trace.ingest_info() else {
             return None;
         };
@@ -475,9 +468,9 @@ impl TraceSampler {
             }),
             None => {
                 let priority = if sample_by_rate(trace.trace_id_low, receiver_sampling_rate) {
-                    PRIORITY_AUTO_KEEP
+                    SamplingPriority::AutoKeep
                 } else {
-                    PRIORITY_AUTO_DROP
+                    SamplingPriority::AutoDrop
                 };
                 ReceiverDecision::new(priority, || MetaString::from_static(DECISION_MAKER_PROBABILISTIC))
             }
@@ -489,7 +482,9 @@ impl TraceSampler {
     ///
     /// The Agent forwards the spans that its event processor returns. It does not read `_dd.analyzed` from the spans,
     /// so a span that a client marked is not an event.
-    fn forward_analyzed_spans(&self, trace: &mut Trace, priority: i32, event_span_indices: &[usize]) -> bool {
+    fn forward_analyzed_spans(
+        &self, trace: &mut Trace, priority: SamplingPriority, event_span_indices: &[usize],
+    ) -> bool {
         let events: Vec<_> = event_span_indices
             .iter()
             .filter_map(|&index| trace.spans().get(index).cloned())
@@ -509,11 +504,12 @@ impl TraceSampler {
     ///
     /// The Agent reads the priority of the chunk, or -128 when the chunk has none. With the probabilistic sampler on,
     /// its OTLP receiver sets -128 on every OTLP chunk and leaves the decision to the samplers.
-    fn incoming_priority(&self, trace: &Trace, root_span_idx: usize) -> i32 {
+    fn incoming_priority(&self, trace: &Trace, root_span_idx: usize) -> SamplingPriority {
         if self.probabilistic_sampler_enabled && matches!(trace.ingest_info(), TraceIngestInfo::Otlp { .. }) {
-            return PRIORITY_NONE;
+            return SamplingPriority::NoPriority;
         }
-        self.get_user_priority(trace, root_span_idx).unwrap_or(PRIORITY_NONE)
+        self.get_user_priority(trace, root_span_idx)
+            .unwrap_or(SamplingPriority::NoPriority)
     }
 
     /// Apply Single Span Sampling to the trace
@@ -540,7 +536,7 @@ impl TraceSampler {
 
         trace.retain_spans(|_, span| is_sampled(span));
         trace.dropped_trace = false;
-        trace.priority = Some(PRIORITY_USER_KEEP);
+        trace.priority = Some(SamplingPriority::UserKeep);
         true
     }
 
@@ -584,11 +580,11 @@ impl TraceSampler {
         // logic taken from: https://github.com/DataDog/datadog-agent/blob/main/pkg/trace/agent/agent.go#L1066
         // Empty trace check
         if trace.spans().is_empty() {
-            return SamplerOutcome::new(false, PRIORITY_AUTO_DROP, None, sampler_name, false);
+            return SamplerOutcome::new(false, SamplingPriority::AutoDrop, None, sampler_name, false);
         }
 
         let Some(root_span_idx) = get_root_span_index(trace.spans()) else {
-            return SamplerOutcome::new(false, PRIORITY_AUTO_DROP, None, sampler_name, false);
+            return SamplerOutcome::new(false, SamplingPriority::AutoDrop, None, sampler_name, false);
         };
 
         // The two modes below decide without counting the priority. The trace-agent still reports a zero
@@ -652,9 +648,9 @@ impl TraceSampler {
             }
 
             let priority = if prob_keep {
-                PRIORITY_AUTO_KEEP
+                SamplingPriority::AutoKeep
             } else {
-                PRIORITY_AUTO_DROP
+                SamplingPriority::AutoDrop
             };
 
             return SamplerOutcome {
@@ -665,10 +661,7 @@ impl TraceSampler {
 
         let user_priority = self.get_user_priority(trace, root_span_idx);
         // The trace-agent counts the priority of each trace that reaches this point, -128 as no priority.
-        self.priority_telemetry.record(
-            &trace.payload,
-            user_priority.filter(|priority| *priority != PRIORITY_NONE),
-        );
+        self.priority_telemetry.record(&trace.payload, user_priority);
         // The OTLP receiver of the Agent decides before any sampler runs. It keeps the priority of the client, and
         // gives a trace without one the priority of its rate. Its decision maker stays on the trace, whichever
         // sampler decides it.
@@ -686,24 +679,24 @@ impl TraceSampler {
     /// `rare` is the verdict of the rare sampler, and `receiver_priority` is the priority that the OTLP receiver gave
     /// the trace, if any.
     fn run_priority_samplers(
-        &mut self, trace: &mut Trace, root_span_idx: usize, rare: bool, user_priority: Option<i32>,
-        receiver_priority: Option<i32>,
+        &mut self, trace: &mut Trace, root_span_idx: usize, rare: bool, user_priority: Option<SamplingPriority>,
+        receiver_priority: Option<SamplingPriority>,
     ) -> SamplerOutcome {
         let now = std::time::SystemTime::now();
         let mut sampler_name;
         // The Agent does not change the priority of a chunk in this mode. Whichever sampler keeps or drops the trace,
         // it leaves the priority that the trace arrived with. A trace without a priority holds -128.
-        let mut chunk_priority = user_priority.unwrap_or(PRIORITY_NONE);
+        let mut chunk_priority = user_priority.unwrap_or(SamplingPriority::NoPriority);
         // The Agent reads the priority -128 as no priority. A trace with it skips the manual drop and the
         // priority sampler, and goes to the sampler for traces without a priority.
-        if let Some(priority) = user_priority.filter(|priority| *priority != PRIORITY_NONE) {
+        if let Some(priority) = user_priority.filter(|priority| *priority != SamplingPriority::NoPriority) {
             sampler_name = telemetry::SamplerName::Priority;
             if Self::trace_chunk_contains_probability_sampling(trace) {
                 // Traces already sampled probabilistically upstream count under the probabilistic
                 // sampler; the priority sampler still decides them.
                 sampler_name = telemetry::SamplerName::Probabilistic;
             }
-            if priority < PRIORITY_AUTO_DROP {
+            if priority.as_i32() < 0 {
                 // Manual drop: short-circuit and skip other samplers.
                 return SamplerOutcome::new(false, priority, Some(root_span_idx), sampler_name, false);
             }
@@ -724,7 +717,7 @@ impl TraceSampler {
             // Only an OTLP trace without any priority gets the receiver rate. The Agent does not apply that rate to a
             // trace with a client priority of -128, because it has found a priority for it.
             // The rare sampler keeps the trace with the priority and the decision maker that the receiver gave it.
-            let receiver_keeps = receiver_priority == PRIORITY_AUTO_KEEP;
+            let receiver_keeps = receiver_priority == SamplingPriority::AutoKeep;
             chunk_priority = receiver_priority;
 
             // Rare check mirrors agent behavior: https://github.com/DataDog/datadog-agent/blob/main/pkg/trace/agent/agent.go#L1129-L1140
@@ -862,10 +855,10 @@ impl TraceSampler {
     ///
     /// The chunk keeps the decision maker of the trace only for a priority above 0. That decision maker comes from the
     /// sampling, or else from the spans of the trace.
-    fn apply_sampling_metadata(&self, trace: &mut Trace, keep: bool, priority: i32) {
+    fn apply_sampling_metadata(&self, trace: &mut Trace, keep: bool, priority: SamplingPriority) {
         trace.dropped_trace = !keep;
         trace.priority = Some(priority);
-        if priority <= 0 {
+        if priority.as_i32() <= 0 {
             trace.decision_maker = None;
         }
     }
@@ -947,7 +940,7 @@ impl TraceSampler {
         }
 
         // Neither SSS nor analytics events found, drop the trace
-        debug!("Dropping trace with priority {}", priority);
+        debug!(priority = priority.as_i32(), "Dropping trace.");
         false
     }
 }
@@ -1048,8 +1041,6 @@ mod tests {
     use super::*;
     use crate::common::datadog::OTEL_TRACE_ID_META_KEY;
     use crate::common::otlp::traces::transform::W3C_TRACESTATE_META_KEY;
-
-    const PRIORITY_USER_DROP: i32 = -1;
 
     // Deterministic receiver sampling decisions at a rate of 0.5, from the Go trace agent's `TestCreateChunks`:
     // https://github.com/DataDog/datadog-agent/blob/c6f7e0bc2d5744601a10f231751948ac7a4ee781/pkg/trace/api/otlp_test.go#L740-L810
@@ -1165,7 +1156,7 @@ mod tests {
         let child = create_span_with_parent_and_service(2, 1, "svc", &[(TAG_DECISION_MAKER, "-8")]);
         let root = create_span_with_parent_and_service(1, 0, "svc", &[(TAG_DECISION_MAKER, "-3")]);
         let mut trace = create_test_trace(vec![child, root]);
-        trace.priority = Some(PRIORITY_USER_KEEP);
+        trace.priority = Some(SamplingPriority::UserKeep);
 
         assert!(sampler.process_trace(&mut trace));
         assert_eq!(
@@ -1202,10 +1193,10 @@ mod tests {
             AttributeValue::String(MetaString::from("-8")),
         );
         let mut trace = create_test_trace(vec![root]);
-        trace.priority = Some(PRIORITY_AUTO_DROP);
+        trace.priority = Some(SamplingPriority::AutoDrop);
 
         assert!(sampler.process_trace(&mut trace));
-        assert_eq!(trace.priority, Some(PRIORITY_AUTO_DROP));
+        assert_eq!(trace.priority, Some(SamplingPriority::AutoDrop));
         assert_eq!(trace.decision_maker, None);
         assert_eq!(
             trace.spans()[0]
@@ -1482,7 +1473,11 @@ mod tests {
             assert_eq!(outcome.sampler, expected, "trace {trace_id}");
             assert_eq!(
                 outcome.priority,
-                if kept { PRIORITY_AUTO_KEEP } else { PRIORITY_AUTO_DROP }
+                if kept {
+                    SamplingPriority::AutoKeep
+                } else {
+                    SamplingPriority::AutoDrop
+                }
             );
             assert_eq!(
                 sampler.priority_sampler.test_total_seen_weight(),
@@ -1527,7 +1522,7 @@ mod tests {
             Some(1.0),
             "the span that enters another service is marked"
         );
-        assert_eq!(first.priority, Some(PRIORITY_AUTO_DROP));
+        assert_eq!(first.priority, Some(SamplingPriority::AutoDrop));
 
         let mut second = unmarked_otlp_trace(11);
         assert!(
@@ -1564,14 +1559,14 @@ mod tests {
         let mut root = create_span_with_parent_and_service(1, 0, "svc-a", &[]);
         root.attributes.insert(
             MetaString::from(SAMPLING_PRIORITY_METRIC_KEY),
-            AttributeValue::Float(PRIORITY_USER_KEEP as f64),
+            AttributeValue::Float(f64::from(SamplingPriority::UserKeep.as_i32())),
         );
         let child = create_span_with_parent_and_service(2, 1, "svc-b", &[]);
         let mut trace = create_test_trace(vec![root, child]);
 
         assert!(sampler.process_trace(&mut trace));
         assert!(!trace.dropped_trace);
-        assert_eq!(trace.priority, Some(PRIORITY_USER_KEEP));
+        assert_eq!(trace.priority, Some(SamplingPriority::UserKeep));
         assert!(!has_rare_mark(&trace));
         assert_eq!(top_level_mark(&trace, 1), Some(1.0));
         assert_eq!(top_level_mark(&trace, 2), Some(1.0));
@@ -1579,7 +1574,7 @@ mod tests {
         let mut root = create_span_with_parent_and_service(3, 0, "svc-a", &[]);
         root.attributes.insert(
             MetaString::from(SAMPLING_PRIORITY_METRIC_KEY),
-            AttributeValue::Float(PRIORITY_AUTO_DROP as f64),
+            AttributeValue::Float(f64::from(SamplingPriority::AutoDrop.as_i32())),
         );
         let mut dropped = create_test_trace(vec![root]);
         assert!(!sampler.process_trace(&mut dropped), "a client drop stays dropped");
@@ -1592,7 +1587,10 @@ mod tests {
             ..create_test_sampler()
         };
         let mut metrics = HashMap::new();
-        metrics.insert(SAMPLING_PRIORITY_METRIC_KEY.to_string(), PRIORITY_AUTO_KEEP as f64);
+        metrics.insert(
+            SAMPLING_PRIORITY_METRIC_KEY.to_string(),
+            f64::from(SamplingPriority::AutoKeep.as_i32()),
+        );
         let mut trace = with_receiver(
             create_test_trace(vec![create_test_span_with_metrics(1, metrics)]),
             ReceiverMetadata {
@@ -1666,7 +1664,10 @@ mod tests {
         let trace = create_test_trace(vec![span]);
         let root_idx = get_root_span_index(trace.spans()).unwrap();
 
-        assert_eq!(sampler.get_user_priority(&trace, root_idx), Some(2));
+        assert_eq!(
+            sampler.get_user_priority(&trace, root_idx),
+            Some(SamplingPriority::UserKeep)
+        );
 
         // Test trace with user-set priority = -1 (UserDrop)
         let mut metrics = HashMap::new();
@@ -1675,7 +1676,10 @@ mod tests {
         let trace = create_test_trace(vec![span]);
         let root_idx = get_root_span_index(trace.spans()).unwrap();
 
-        assert_eq!(sampler.get_user_priority(&trace, root_idx), Some(-1));
+        assert_eq!(
+            sampler.get_user_priority(&trace, root_idx),
+            Some(SamplingPriority::UserDrop)
+        );
 
         // Test trace without user priority
         let span = create_test_span(1, 0);
@@ -1689,8 +1693,6 @@ mod tests {
     fn trace_level_priority_takes_precedence() {
         let sampler = create_test_sampler();
 
-        // Test trace-level priority overrides span priorities (last-seen priority)
-        // Create spans with different priorities - root has 0, later span has 2
         let mut metrics_root = HashMap::new();
         metrics_root.insert(SAMPLING_PRIORITY_METRIC_KEY.to_string(), 0.0);
         let root_span = create_test_span_with_metrics(1, metrics_root);
@@ -1702,22 +1704,38 @@ mod tests {
         let mut trace = create_test_trace(vec![root_span, later_span]);
         let root_idx = get_root_span_index(trace.spans()).unwrap();
 
-        // Without trace-level priority, should get priority from root (0)
-        assert_eq!(sampler.get_user_priority(&trace, root_idx), Some(0));
+        assert_eq!(
+            sampler.get_user_priority(&trace, root_idx),
+            Some(SamplingPriority::AutoDrop),
+            "the root takes precedence over other spans"
+        );
 
-        // Now set trace-level priority to 2 (simulating last-seen priority from OTLP translator)
-        trace.priority = Some(2);
+        trace.spans_mut()[root_idx]
+            .attributes
+            .remove(SAMPLING_PRIORITY_METRIC_KEY);
+        assert_eq!(
+            sampler.get_user_priority(&trace, root_idx),
+            Some(SamplingPriority::AutoKeep),
+            "a missing root priority leaves the child as a fallback"
+        );
 
-        // Trace-level priority should take precedence
-        assert_eq!(sampler.get_user_priority(&trace, root_idx), Some(2));
+        trace.priority = Some(SamplingPriority::UserKeep);
+        assert_eq!(
+            sampler.get_user_priority(&trace, root_idx),
+            Some(SamplingPriority::UserKeep),
+            "the trace priority takes precedence over span metrics"
+        );
 
         // Test that trace-level priority is used even when no span has priority
         let span_no_priority = create_test_span(3, 0);
         let mut trace_only_trace_level = create_test_trace(vec![span_no_priority]);
-        trace_only_trace_level.priority = Some(1);
+        trace_only_trace_level.priority = Some(SamplingPriority::AutoKeep);
         let root_idx = get_root_span_index(trace_only_trace_level.spans()).unwrap();
 
-        assert_eq!(sampler.get_user_priority(&trace_only_trace_level, root_idx), Some(1));
+        assert_eq!(
+            sampler.get_user_priority(&trace_only_trace_level, root_idx),
+            Some(SamplingPriority::AutoKeep)
+        );
     }
 
     #[test]
@@ -1728,7 +1746,7 @@ mod tests {
         // Test that manual keep (priority = 2) works via trace-level priority
         let span = create_test_span(1, 0);
         let mut trace = create_test_trace(vec![span]);
-        trace.priority = Some(PRIORITY_USER_KEEP);
+        trace.priority = Some(SamplingPriority::UserKeep);
 
         let SamplerOutcome {
             keep,
@@ -1737,22 +1755,22 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut trace);
         assert!(keep);
-        assert_eq!(priority, PRIORITY_USER_KEEP);
+        assert_eq!(priority, SamplingPriority::UserKeep);
         assert_eq!(decision_maker, None);
 
         // Test manual drop (priority = -1) via trace-level priority
         let span = create_test_span(1, 0);
         let mut trace = create_test_trace(vec![span]);
-        trace.priority = Some(PRIORITY_USER_DROP);
+        trace.priority = Some(SamplingPriority::UserDrop);
 
         let SamplerOutcome { keep, priority, .. } = sampler.run_samplers(&mut trace);
         assert!(!keep); // Should not keep when user drops
-        assert_eq!(priority, PRIORITY_USER_DROP);
+        assert_eq!(priority, SamplingPriority::UserDrop);
 
         // Test that priority = 1 (auto keep) via trace-level is also respected
         let span = create_test_span(1, 0);
         let mut trace = create_test_trace(vec![span]);
-        trace.priority = Some(PRIORITY_AUTO_KEEP);
+        trace.priority = Some(SamplingPriority::AutoKeep);
 
         let SamplerOutcome {
             keep,
@@ -1761,7 +1779,7 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut trace);
         assert!(keep);
-        assert_eq!(priority, PRIORITY_AUTO_KEEP);
+        assert_eq!(priority, SamplingPriority::AutoKeep);
         assert_eq!(decision_maker, None);
     }
 
@@ -1949,7 +1967,7 @@ mod tests {
         assert_eq!(decisions.len(), 1);
         let (key, counts) = decisions.iter().next().unwrap();
         assert_eq!(key.sampler, telemetry::SamplerName::Priority);
-        assert_eq!(key.priority, Some(telemetry::Priority::ManualKeep));
+        assert_eq!(key.priority, Some(SamplingPriority::UserKeep));
         assert_eq!(counts.seen, 1);
         assert_eq!(counts.kept, 1);
     }
@@ -2026,7 +2044,7 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut trace);
         assert!(keep);
-        assert_eq!(priority, PRIORITY_AUTO_KEEP);
+        assert_eq!(priority, SamplingPriority::AutoKeep);
         assert_eq!(decision_maker, None); // Error sampler doesn't set decision_maker
 
         // Test legacy path: user priority is respected
@@ -2045,7 +2063,7 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut trace);
         assert!(keep);
-        assert_eq!(priority, 2); // UserKeep
+        assert_eq!(priority, SamplingPriority::UserKeep);
         assert_eq!(decision_maker, None);
     }
 
@@ -2056,7 +2074,7 @@ mod tests {
 
         let SamplerOutcome { keep, priority, .. } = sampler.run_samplers(&mut trace);
         assert!(!keep);
-        assert_eq!(priority, PRIORITY_AUTO_DROP);
+        assert_eq!(priority, SamplingPriority::AutoDrop);
     }
 
     #[test]
@@ -2142,7 +2160,7 @@ mod tests {
         assert_eq!(trace.spans()[0].span_id(), 1); // It's the SSS span
 
         // Check that trace has been marked as kept with high priority
-        assert_eq!(trace.priority, Some(PRIORITY_USER_KEEP));
+        assert_eq!(trace.priority, Some(SamplingPriority::UserKeep));
 
         // Test 2: Trace without SSS tags should not be modified
         let trace_without_sss = create_test_trace(vec![create_test_span(3, 0)]);
@@ -2184,7 +2202,7 @@ mod tests {
 
         if keep && decision_maker.as_deref() == Some(DECISION_MAKER_PROBABILISTIC) {
             // If sampled probabilistically, check that probRateKey was already added
-            assert_eq!(priority, PRIORITY_AUTO_KEEP);
+            assert_eq!(priority, SamplingPriority::AutoKeep);
             assert_eq!(decision_maker.as_deref(), Some(DECISION_MAKER_PROBABILISTIC)); // probabilistic sampling marker
 
             // Check that the root span already has the probRateKey (it should have been added in run_samplers)
@@ -2265,7 +2283,7 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut trace);
         assert!(keep, "rare sampler should catch first occurrence");
-        assert_eq!(priority, PRIORITY_AUTO_KEEP);
+        assert_eq!(priority, SamplingPriority::AutoKeep);
         assert_eq!(decision_maker, None, "rare sampler does not set _dd.p.dm");
     }
 
@@ -2323,7 +2341,7 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut trace2);
         assert!(!keep2, "second occurrence within TTL should be dropped");
-        assert_eq!(priority2, PRIORITY_AUTO_DROP);
+        assert_eq!(priority2, SamplingPriority::AutoDrop);
     }
 
     /// Adapted from Go "rare-sampler-disabled":
@@ -2340,7 +2358,7 @@ mod tests {
 
         let SamplerOutcome { keep, priority, .. } = sampler.run_samplers(&mut trace);
         assert!(!keep, "rare disabled should not catch the trace");
-        assert_eq!(priority, PRIORITY_AUTO_DROP);
+        assert_eq!(priority, SamplingPriority::AutoDrop);
     }
 
     /// Rare + non-probabilistic path (priority path): rare catches `PriorityAutoDrop` on first
@@ -2354,7 +2372,7 @@ mod tests {
         attrs.insert(MetaString::from("_top_level"), AttributeValue::Float(1.0));
         attrs.insert(
             MetaString::from(SAMPLING_PRIORITY_METRIC_KEY),
-            AttributeValue::Float(PRIORITY_AUTO_DROP as f64),
+            AttributeValue::Float(f64::from(SamplingPriority::AutoDrop.as_i32())),
         );
         let span = create_test_span(1, 0).with_attributes(attrs);
         let mut trace = create_test_trace(vec![span]);
@@ -2366,7 +2384,11 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut trace);
         assert!(keep, "rare sampler should catch PriorityAutoDrop on first occurrence");
-        assert_eq!(priority, PRIORITY_AUTO_DROP, "tracer-set priority should be preserved");
+        assert_eq!(
+            priority,
+            SamplingPriority::AutoDrop,
+            "tracer-set priority should be preserved"
+        );
         assert_eq!(decision_maker, None);
     }
 
@@ -2388,7 +2410,11 @@ mod tests {
 
         let SamplerOutcome { keep, priority, .. } = sampler.run_samplers(&mut trace);
         assert!(keep);
-        assert_eq!(priority, 2, "UserKeep priority must not be downgraded to AutoKeep");
+        assert_eq!(
+            priority,
+            SamplingPriority::UserKeep,
+            "UserKeep priority must not be downgraded to AutoKeep"
+        );
     }
 
     /// Probabilistic path with 100% rate and rare disabled: keep with `_dd.p.dm = "-9"`.
@@ -2408,7 +2434,7 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut trace);
         assert!(keep);
-        assert_eq!(priority, PRIORITY_AUTO_KEEP);
+        assert_eq!(priority, SamplingPriority::AutoKeep);
         assert_eq!(decision_maker.as_deref(), Some(DECISION_MAKER_PROBABILISTIC));
     }
 
@@ -2425,7 +2451,7 @@ mod tests {
 
         let SamplerOutcome { keep, priority, .. } = sampler.run_samplers(&mut trace);
         assert!(!keep);
-        assert_eq!(priority, PRIORITY_AUTO_DROP);
+        assert_eq!(priority, SamplingPriority::AutoDrop);
     }
 
     #[test]
@@ -2444,7 +2470,7 @@ mod tests {
 
         let SamplerOutcome { keep, priority, .. } = sampler.run_samplers(&mut trace);
         assert!(!keep);
-        assert_eq!(priority, PRIORITY_AUTO_DROP);
+        assert_eq!(priority, SamplingPriority::AutoDrop);
 
         let decisions = sampler.telemetry.snapshot_decisions();
         let (key, counts) = decisions.iter().next().unwrap();
@@ -2480,7 +2506,7 @@ mod tests {
         );
         // The receiver dropped the trace and gave it the priority 0. The Agent leaves it there when the rare sampler
         // keeps the trace.
-        assert_eq!(priority, PRIORITY_AUTO_DROP);
+        assert_eq!(priority, SamplingPriority::AutoDrop);
         assert_eq!(decision_maker, None);
         assert_eq!(
             trace.spans()[root_idx.unwrap()]
@@ -2500,7 +2526,7 @@ mod tests {
         sampler.probabilistic_sampler_enabled = false;
 
         let mut trace = create_test_trace(vec![create_top_level_span(1)]);
-        trace.priority = Some(PRIORITY_NONE);
+        trace.priority = Some(SamplingPriority::NoPriority);
 
         let SamplerOutcome { keep, priority, .. } = sampler.run_samplers(&mut trace);
         assert!(
@@ -2508,7 +2534,7 @@ mod tests {
             "the sampler for traces without a priority should keep the first trace"
         );
         // The Agent leaves the priority of the chunk alone, so the kept trace still holds -128.
-        assert_eq!(priority, PRIORITY_NONE);
+        assert_eq!(priority, SamplingPriority::NoPriority);
 
         let decisions = sampler.telemetry.snapshot_decisions();
         let (key, _) = decisions.iter().next().unwrap();
@@ -2523,12 +2549,15 @@ mod tests {
         sampler.probabilistic_sampler_enabled = false;
 
         let mut metrics = HashMap::new();
-        metrics.insert(SAMPLING_PRIORITY_METRIC_KEY.to_string(), PRIORITY_USER_KEEP as f64);
+        metrics.insert(
+            SAMPLING_PRIORITY_METRIC_KEY.to_string(),
+            f64::from(SamplingPriority::UserKeep.as_i32()),
+        );
         let mut trace = create_test_trace(vec![create_test_span_with_metrics(1, metrics)]);
-        trace.priority = Some(PRIORITY_NONE);
+        trace.priority = Some(SamplingPriority::NoPriority);
 
         let SamplerOutcome { priority, .. } = sampler.run_samplers(&mut trace);
-        assert_eq!(priority, PRIORITY_NONE);
+        assert_eq!(priority, SamplingPriority::NoPriority);
 
         let decisions = sampler.telemetry.snapshot_decisions();
         let (key, _) = decisions.iter().next().unwrap();
@@ -2548,7 +2577,7 @@ mod tests {
             OTLP_TEST_RECEIVER_SAMPLING_RATE,
             OTLP_RECEIVER_DROPPED_TRACE_ID,
         );
-        trace.priority = Some(PRIORITY_NONE);
+        trace.priority = Some(SamplingPriority::NoPriority);
 
         let SamplerOutcome {
             keep, decision_maker, ..
@@ -2561,18 +2590,20 @@ mod tests {
         assert_eq!(key.sampler, telemetry::SamplerName::NoPriority);
     }
 
-    /// Only the priority -128 reads as no priority. The priority below 0 that is next to it is still a manual drop.
     #[test]
-    fn priority_next_to_none_is_a_manual_drop() {
-        let mut sampler = create_test_sampler();
-        sampler.probabilistic_sampler_enabled = false;
+    fn unknown_negative_priorities_are_manual_drops() {
+        for priority in [SamplingPriority::from(-127), SamplingPriority::from(-5)] {
+            let mut sampler = create_sampler_with_rare_enabled();
+            sampler.probabilistic_sampler_enabled = false;
 
-        let mut trace = create_test_trace(vec![create_top_level_span(1)]);
-        trace.priority = Some(PRIORITY_NONE + 1);
+            let mut trace = create_test_trace(vec![create_top_level_span(1)]);
+            trace.priority = Some(priority);
 
-        let SamplerOutcome { keep, priority, .. } = sampler.run_samplers(&mut trace);
-        assert!(!keep);
-        assert_eq!(priority, PRIORITY_NONE + 1);
+            let outcome = sampler.run_samplers(&mut trace);
+            assert!(!outcome.keep, "manual drop takes precedence over the rare sampler");
+            assert!(!outcome.extract_events, "manual drop skips event extraction");
+            assert_eq!(outcome.priority, priority);
+        }
     }
 
     /// The Agent's receiver decides first and gives the trace its priority and decision maker. The rare sampler keeps
@@ -2592,7 +2623,7 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut trace);
         assert!(keep);
-        assert_eq!(priority, PRIORITY_AUTO_KEEP);
+        assert_eq!(priority, SamplingPriority::AutoKeep);
         assert_eq!(decision_maker.as_deref(), Some(DECISION_MAKER_PROBABILISTIC));
     }
 
@@ -2603,9 +2634,9 @@ mod tests {
         let mut sampler = create_sampler_with_ets_legacy();
 
         for (priority, error) in [
-            (PRIORITY_AUTO_DROP, 0),
-            (PRIORITY_AUTO_KEEP, 1),
-            (PRIORITY_USER_KEEP, 0),
+            (SamplingPriority::AutoDrop, 0),
+            (SamplingPriority::AutoKeep, 1),
+            (SamplingPriority::UserKeep, 0),
         ] {
             let mut trace = create_test_trace(vec![create_test_span(1, error)]);
             trace.priority = Some(priority);
@@ -2615,7 +2646,7 @@ mod tests {
                 decision_maker,
                 ..
             } = sampler.run_samplers(&mut trace);
-            assert_eq!(held, priority, "priority {priority} should stay");
+            assert_eq!(held, priority, "priority {priority:?} should stay");
             assert_eq!(decision_maker, None);
         }
     }
@@ -2628,11 +2659,11 @@ mod tests {
         sampler.probabilistic_sampler_enabled = true;
 
         let mut trace = create_receiver_kept_otlp_test_trace(vec![create_test_span(1, 1)]);
-        trace.priority = Some(PRIORITY_USER_KEEP);
+        trace.priority = Some(SamplingPriority::UserKeep);
 
         let SamplerOutcome { keep, priority, .. } = sampler.run_samplers(&mut trace);
         assert!(keep);
-        assert_eq!(priority, PRIORITY_NONE);
+        assert_eq!(priority, SamplingPriority::NoPriority);
     }
 
     /// Adapted from Go "probabilistic-rare-100":
@@ -2655,7 +2686,7 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut trace);
         assert!(keep);
-        assert_eq!(priority, PRIORITY_AUTO_KEEP);
+        assert_eq!(priority, SamplingPriority::AutoKeep);
         assert_eq!(decision_maker, None, "rare takes precedence—_dd.p.dm must not be set");
     }
 
@@ -2681,7 +2712,7 @@ mod tests {
         } = sampler.run_samplers(&mut trace);
         assert!(keep, "rare should catch the trace before the error sampler");
         // A trace without a priority keeps holding none, as the Agent leaves the chunk alone.
-        assert_eq!(priority, PRIORITY_NONE);
+        assert_eq!(priority, SamplingPriority::NoPriority);
         assert_eq!(decision_maker, None);
     }
 
@@ -2714,7 +2745,7 @@ mod tests {
         assert!(forwarded, "the error sampler should keep the error trace");
         assert!(!trace.dropped_trace);
         // The Agent leaves the priority 0 that the receiver gave the trace.
-        assert_eq!(trace.priority, Some(PRIORITY_AUTO_DROP));
+        assert_eq!(trace.priority, Some(SamplingPriority::AutoDrop));
         assert_eq!(trace.decision_maker, None);
         assert!(
             trace.spans()[0].attributes.contains_key(score_sampler::ERRORS_RATE_KEY),
@@ -2732,14 +2763,14 @@ mod tests {
         sampler.probabilistic_sampler_enabled = false;
 
         let mut trace = create_test_trace(vec![create_test_span(1, 1)]);
-        trace.priority = Some(PRIORITY_AUTO_DROP);
+        trace.priority = Some(SamplingPriority::AutoDrop);
 
         assert!(
             sampler.process_trace(&mut trace),
             "the error sampler should keep the error trace"
         );
         assert!(!trace.dropped_trace);
-        assert_eq!(trace.priority, Some(PRIORITY_AUTO_DROP));
+        assert_eq!(trace.priority, Some(SamplingPriority::AutoDrop));
         assert_eq!(trace.decision_maker, None);
     }
 
@@ -2759,7 +2790,7 @@ mod tests {
 
         let (forwarded, trace) = process_error_trace(true);
         assert!(forwarded, "the error sampler should keep the error trace");
-        assert_eq!(trace.priority, Some(PRIORITY_AUTO_KEEP));
+        assert_eq!(trace.priority, Some(SamplingPriority::AutoKeep));
 
         let (forwarded, _) = process_error_trace(false);
         assert!(!forwarded, "no sampler should keep the trace");
@@ -2776,7 +2807,7 @@ mod tests {
 
         assert!(keep, "ETS should keep an error trace whatever the switch says");
         // The Agent does not change the priority of a chunk in this mode.
-        assert_eq!(priority, PRIORITY_NONE);
+        assert_eq!(priority, SamplingPriority::NoPriority);
     }
 
     /// Adapted from Go manual-drop short-circuit behavior:
@@ -2799,7 +2830,7 @@ mod tests {
 
         let SamplerOutcome { keep, priority, .. } = sampler.run_samplers(&mut trace);
         assert!(!keep, "UserDrop must be dropped even when rare would match");
-        assert_eq!(priority, -1);
+        assert_eq!(priority, SamplingPriority::UserDrop);
     }
 
     // ── Error Tracking Standalone tests ─────────────────────────────────────────
@@ -2828,7 +2859,7 @@ mod tests {
         } = sampler.run_samplers(&mut trace);
         assert!(keep, "ETS should keep traces with errors");
         // The Agent does not change the priority of a chunk in this mode.
-        assert_eq!(priority, PRIORITY_NONE);
+        assert_eq!(priority, SamplingPriority::NoPriority);
         assert_eq!(decision_maker, None, "ETS does not set a decision maker");
     }
 
@@ -2843,7 +2874,7 @@ mod tests {
         let SamplerOutcome { keep, priority, .. } = sampler.run_samplers(&mut trace);
         assert!(!keep, "ETS should drop traces without errors");
         // The Agent does not change the priority of a chunk in this mode.
-        assert_eq!(priority, PRIORITY_NONE);
+        assert_eq!(priority, SamplingPriority::NoPriority);
     }
 
     /// ETS enabled + non-error trace → forwarded with DroppedTrace=true; SSS/analytics suppressed.
@@ -2934,7 +2965,8 @@ mod tests {
         } = sampler.run_samplers(&mut trace);
         assert!(!keep, "ETS should drop non-error OTLP traces");
         assert_eq!(
-            priority, PRIORITY_AUTO_KEEP,
+            priority,
+            SamplingPriority::AutoKeep,
             "OTLP pre-sampling sets priority=AutoKeep even for ETS-dropped traces"
         );
         assert_eq!(
@@ -2959,7 +2991,11 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut trace);
         assert!(keep, "ETS should keep error OTLP traces");
-        assert_eq!(priority, PRIORITY_AUTO_KEEP, "OTLP pre-sampling sets priority=AutoKeep");
+        assert_eq!(
+            priority,
+            SamplingPriority::AutoKeep,
+            "OTLP pre-sampling sets priority=AutoKeep"
+        );
         assert_eq!(
             dm.as_deref(),
             Some(DECISION_MAKER_PROBABILISTIC),
@@ -2980,7 +3016,7 @@ mod tests {
 
         assert!(sampler.process_trace(&mut trace), "ETS forwards non-error traces");
         assert!(trace.dropped_trace);
-        assert_eq!(trace.priority, Some(PRIORITY_AUTO_DROP));
+        assert_eq!(trace.priority, Some(SamplingPriority::AutoDrop));
         assert_eq!(trace.decision_maker, None);
     }
 
@@ -3037,7 +3073,7 @@ mod tests {
             root_span_idx,
             ..
         } = sampler.run_samplers(&mut trace);
-        assert_eq!(priority, PRIORITY_AUTO_KEEP);
+        assert_eq!(priority, SamplingPriority::AutoKeep);
         assert_eq!(
             trace.spans()[root_span_idx.unwrap()]
                 .attributes
@@ -3067,7 +3103,8 @@ mod tests {
         // The Agent's receiver sets -128 on the chunk when the probabilistic sampler is on, and its error tracking
         // standalone mode does not change it.
         assert_eq!(
-            priority, PRIORITY_NONE,
+            priority,
+            SamplingPriority::NoPriority,
             "no pre-sampling when probabilistic path active"
         );
         assert_eq!(dm, None, "no dm when probabilistic path active");
@@ -3089,7 +3126,8 @@ mod tests {
         } = sampler.run_samplers(&mut trace);
         assert!(!keep, "ETS should drop non-error non-OTLP traces");
         assert_eq!(
-            priority, PRIORITY_NONE,
+            priority,
+            SamplingPriority::NoPriority,
             "non-OTLP traces keep the priority of the chunk"
         );
         assert_eq!(dm, None, "non-OTLP traces get no dm");
@@ -3114,7 +3152,7 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut trace);
         assert!(!keep, "ETS drops non-error traces regardless of user priority");
-        assert_eq!(priority, PRIORITY_USER_KEEP, "user priority is preserved");
+        assert_eq!(priority, SamplingPriority::UserKeep, "user priority is preserved");
         assert_eq!(
             dm.as_deref(),
             Some(DECISION_MAKER_MANUAL),
@@ -3170,7 +3208,7 @@ mod tests {
         );
 
         assert!(sampler.process_trace(&mut trace));
-        assert_eq!(trace.priority, Some(PRIORITY_AUTO_KEEP));
+        assert_eq!(trace.priority, Some(SamplingPriority::AutoKeep));
         assert_eq!(decision_maker_of(&trace.spans()[0]), Some(DECISION_MAKER_PROBABILISTIC));
         assert_eq!(
             decision_maker_of(&trace.spans()[1]),
@@ -3184,25 +3222,25 @@ mod tests {
     fn client_keep_gets_the_upstream_or_the_manual_decision_maker() {
         // The receiver rate drops these traces, so only the client priority keeps them.
         let cases = [
-            ("auto keep", PRIORITY_AUTO_KEEP, vec![], vec![], "-4"),
-            ("user keep", PRIORITY_USER_KEEP, vec![], vec![], "-4"),
+            ("auto keep", SamplingPriority::AutoKeep, vec![], vec![], "-4"),
+            ("user keep", SamplingPriority::UserKeep, vec![], vec![], "-4"),
             (
                 "an upstream tag on another span",
-                PRIORITY_USER_KEEP,
+                SamplingPriority::UserKeep,
                 vec![],
                 vec![(TAG_DECISION_MAKER, string_value("-3"))],
                 "-3",
             ),
             (
                 "a tracestate over a tag of mechanism 0 on the first span",
-                PRIORITY_USER_KEEP,
+                SamplingPriority::UserKeep,
                 vec![(TAG_DECISION_MAKER, string_value("-0"))],
                 vec![(W3C_TRACESTATE_META_KEY, string_value("dd=s:2;t.dm:-5"))],
                 "-5",
             ),
             (
                 "an invalid upstream tag",
-                PRIORITY_AUTO_KEEP,
+                SamplingPriority::AutoKeep,
                 vec![(TAG_DECISION_MAKER, string_value("5"))],
                 vec![],
                 "-4",
@@ -3237,12 +3275,12 @@ mod tests {
     #[test]
     fn ets_writes_the_receiver_decision_maker_only_for_a_keep_priority() {
         let cases = [
-            (PRIORITY_AUTO_KEEP, Some(DECISION_MAKER_MANUAL)),
-            (PRIORITY_USER_KEEP, Some(DECISION_MAKER_MANUAL)),
-            (PRIORITY_AUTO_DROP, None),
-            (PRIORITY_USER_DROP, None),
-            (3, None),
-            (PRIORITY_NONE, None),
+            (SamplingPriority::AutoKeep, Some(DECISION_MAKER_MANUAL)),
+            (SamplingPriority::UserKeep, Some(DECISION_MAKER_MANUAL)),
+            (SamplingPriority::AutoDrop, None),
+            (SamplingPriority::UserDrop, None),
+            (SamplingPriority::from(3), None),
+            (SamplingPriority::NoPriority, None),
         ];
         for (priority, expected) in cases {
             let mut sampler = create_sampler_with_ets_legacy();
@@ -3256,9 +3294,9 @@ mod tests {
             assert!(sampler.process_trace(&mut trace), "ETS forwards every trace");
             assert!(trace.dropped_trace);
             assert_eq!(trace.priority, Some(priority));
-            assert_eq!(decision_maker_of(&trace.spans()[0]), expected, "priority {priority}");
-            assert_eq!(decision_maker_of(&trace.spans()[1]), None, "priority {priority}");
-            assert_eq!(trace.decision_maker.as_deref(), expected, "priority {priority}");
+            assert_eq!(decision_maker_of(&trace.spans()[0]), expected, "priority {priority:?}");
+            assert_eq!(decision_maker_of(&trace.spans()[1]), None, "priority {priority:?}");
+            assert_eq!(trace.decision_maker.as_deref(), expected, "priority {priority:?}");
         }
     }
 
@@ -3431,10 +3469,10 @@ mod tests {
             (
                 OTLP_RECEIVER_KEPT_TRACE_ID,
                 true,
-                PRIORITY_AUTO_KEEP,
+                SamplingPriority::AutoKeep,
                 Some(DECISION_MAKER_PROBABILISTIC),
             ),
-            (OTLP_RECEIVER_DROPPED_TRACE_ID, false, PRIORITY_AUTO_DROP, None),
+            (OTLP_RECEIVER_DROPPED_TRACE_ID, false, SamplingPriority::AutoDrop, None),
         ];
         for (name, spans) in &span_sets {
             for (trace_id, want_keep, want_priority, want_dm) in cases {
@@ -3484,7 +3522,7 @@ mod tests {
             ..
         } = sampler.run_samplers(&mut spoofed_trace());
         assert!(!keep);
-        assert_eq!(priority, PRIORITY_NONE);
+        assert_eq!(priority, SamplingPriority::NoPriority);
         assert_eq!(decision_maker, None);
     }
 
@@ -3526,7 +3564,7 @@ mod tests {
         // backend indexes them as standalone events, carrying the sampling priority.
         assert_eq!(trace.spans().len(), 1);
         assert!(trace.dropped_trace);
-        assert_eq!(trace.priority, Some(PRIORITY_AUTO_DROP));
+        assert_eq!(trace.priority, Some(SamplingPriority::AutoDrop));
         let event_span = &trace.spans()[0];
         assert!(event_span.attributes.contains_key(KEY_ANALYZED_SPANS));
         // Extraction rates of 1.0 are not written; the backend assumes 1.0.
@@ -3666,7 +3704,7 @@ mod tests {
         assert!(sampler.single_span_sampling(&mut trace));
         let kept: Vec<u64> = trace.spans().iter().map(|span| span.span_id()).collect();
         assert_eq!(kept, vec![1, 2]);
-        assert_eq!(trace.priority, Some(PRIORITY_USER_KEEP));
+        assert_eq!(trace.priority, Some(SamplingPriority::UserKeep));
 
         // Spans that only carry a string or a bool do not modify the trace.
         let mut trace = create_test_trace(vec![
@@ -3697,7 +3735,7 @@ mod tests {
         // The trace is forwarded as kept by single span sampling, not as dropped events.
         assert_eq!(trace.spans().len(), 1);
         assert!(!trace.dropped_trace);
-        assert_eq!(trace.priority, Some(PRIORITY_USER_KEEP));
+        assert_eq!(trace.priority, Some(SamplingPriority::UserKeep));
     }
 
     /// The APM stats transform reads the chunk origin only, so the sampler must copy the origin of the root span
@@ -3825,7 +3863,7 @@ mod tests {
             ]);
 
             assert_eq!(
-                sampler.forward_analyzed_spans(&mut trace, PRIORITY_AUTO_DROP, &event_span_indices),
+                sampler.forward_analyzed_spans(&mut trace, SamplingPriority::AutoDrop, &event_span_indices),
                 forwarded,
                 "{name}"
             );
@@ -3845,7 +3883,7 @@ mod tests {
         // Manual drop short-circuits the samplers, and the trace is not promoted to events.
         let root = create_test_span(1, 0);
         let mut trace = create_test_trace(vec![root]);
-        trace.priority = Some(PRIORITY_USER_DROP);
+        trace.priority = Some(SamplingPriority::UserDrop);
 
         assert!(!sampler.process_trace(&mut trace));
         assert!(!trace.spans()[0].attributes.contains_key(KEY_ANALYZED_SPANS));
@@ -4055,7 +4093,7 @@ mod tests {
                 let mut trace = create_test_trace(vec![create_test_span(trace_id, 0)]);
                 sampler
                     .priority_sampler
-                    .sample(now, &mut trace, 0, PRIORITY_AUTO_KEEP, 0.0);
+                    .sample(now, &mut trace, 0, SamplingPriority::AutoKeep, 0.0);
             }
         }
         let learned: Vec<_> = sampler
@@ -4292,7 +4330,7 @@ mod tests {
                 let mut trace = create_test_trace(vec![create_test_span(trace_id, 1)]);
                 sampler
                     .priority_sampler
-                    .sample(now, &mut trace, 0, PRIORITY_AUTO_KEEP, 0.0);
+                    .sample(now, &mut trace, 0, SamplingPriority::AutoKeep, 0.0);
                 sampler.error_sampler.sample_error(now, &mut trace, 0);
             }
         }
@@ -4343,7 +4381,7 @@ mod tests {
                 let mut trace = create_test_trace(vec![create_test_span(trace_id, 1)]);
                 sampler
                     .priority_sampler
-                    .sample(now, &mut trace, 0, PRIORITY_AUTO_KEEP, 0.0);
+                    .sample(now, &mut trace, 0, SamplingPriority::AutoKeep, 0.0);
                 sampler.error_sampler.sample_error(now, &mut trace, 0);
             }
         }
@@ -4421,9 +4459,12 @@ mod tests {
         let mut sampler = create_test_sampler();
         sampler.probabilistic_sampler_enabled = false;
         for priority in [
-            Some(PRIORITY_AUTO_KEEP),
-            Some(PRIORITY_USER_KEEP),
-            Some(PRIORITY_NONE),
+            Some(SamplingPriority::AutoKeep),
+            Some(SamplingPriority::UserKeep),
+            Some(SamplingPriority::NoPriority),
+            Some(SamplingPriority::from(-5)),
+            Some(SamplingPriority::from(3)),
+            Some(SamplingPriority::from(257)),
             None,
         ] {
             let mut trace = with_receiver(create_test_trace(vec![create_test_span(1, 0)]), receiver.clone());
@@ -4439,7 +4480,13 @@ mod tests {
         };
         assert_eq!(
             traces_priority(&mut sampler),
-            [(tags("1"), 1.0), (tags("2"), 1.0), (tags("none"), 2.0)]
+            [
+                (tags("-5"), 1.0),
+                (tags("1"), 1.0),
+                (tags("2"), 1.0),
+                (tags("3"), 1.0),
+                (tags("none"), 2.0)
+            ]
         );
 
         // The probabilistic sampler and Error Tracking standalone mode decide without reading the priority, so only
@@ -4448,7 +4495,7 @@ mod tests {
             let mut sampler = create_test_sampler();
             sampler.error_tracking_standalone = error_tracking_standalone;
             let mut trace = with_receiver(create_test_trace(vec![create_test_span(1, 0)]), receiver.clone());
-            trace.priority = Some(PRIORITY_AUTO_KEEP);
+            trace.priority = Some(SamplingPriority::AutoKeep);
             sampler.run_samplers(&mut trace);
             assert_eq!(traces_priority(&mut sampler), [(tags("none"), 0.0)]);
         }

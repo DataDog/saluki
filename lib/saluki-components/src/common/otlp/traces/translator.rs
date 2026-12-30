@@ -10,7 +10,7 @@ use otlp_protos::opentelemetry::proto::trace::v1::ResourceSpans;
 use saluki_common::collections::FastHashMap;
 use saluki_common::strings::StringBuilder;
 use saluki_core::data_model::event::trace::{
-    AttributeValue, AttributeValueExt, ReceiverMetadata, Span as DdSpan, Trace, TraceIngestInfo,
+    AttributeValue, AttributeValueExt, ReceiverMetadata, SamplingPriority, Span as DdSpan, Trace, TraceIngestInfo,
 };
 use saluki_core::data_model::event::Event;
 use saluki_core::data_model::{origin::OriginTagCardinality, tags::TagSet};
@@ -350,7 +350,7 @@ struct TraceEntry {
     /// High 8 bytes of the trace ID: the first non-zero high half of the trace's spans, or zero if none has one.
     trace_id_high: u64,
     spans: Vec<DdSpan>,
-    priority: Option<i32>,
+    priority: Option<SamplingPriority>,
     /// The hex form of the trace ID, for the spans with a zero high half (first) and for the spans with a non-zero one
     /// (second). A trace has at most one non-zero high half, so these two cover all of its spans.
     trace_id_hex: [Option<MetaString>; 2],
@@ -740,12 +740,12 @@ impl OtlpTracesTranslator {
                 }
 
                 // Track last-seen priority for this trace (overwrites previous values)
-                if let Some(priority) = dd_span
+                if let Some(priority_metric) = dd_span
                     .attributes
                     .get(SAMPLING_PRIORITY_METRIC_KEY)
                     .and_then(AttributeValue::as_f64)
                 {
-                    entry.priority = Some(priority as i32);
+                    entry.priority = Some(SamplingPriority::from_f64(priority_metric));
                 }
 
                 // A span ID of zero is malformed: drop the span and, like the reference normalizer,
@@ -1873,7 +1873,11 @@ pub(crate) mod tests {
 
         let traces = translate(rs);
         assert_eq!(traces.len(), 1);
-        assert_eq!(traces[0].priority, Some(2), "the last span's sampling priority wins");
+        assert_eq!(
+            traces[0].priority,
+            Some(SamplingPriority::UserKeep),
+            "the last span's sampling priority wins"
+        );
     }
 
     #[test]

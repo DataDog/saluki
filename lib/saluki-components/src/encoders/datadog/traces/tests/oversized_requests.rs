@@ -13,7 +13,7 @@ use datadog_protos::traces::AgentPayload;
 use http_body_util::BodyExt as _;
 use protobuf::Message as _;
 use saluki_common::collections::FastHashMap;
-use saluki_core::data_model::event::trace::{AttributeValue, Span, Trace, TraceIngestInfo};
+use saluki_core::data_model::event::trace::{AttributeValue, SamplingPriority, Span, Trace, TraceIngestInfo};
 use saluki_core::topology::PayloadsBuffer;
 use saluki_io::compression::CompressionScheme;
 use saluki_metrics::test::TestRecorder;
@@ -64,7 +64,7 @@ fn trace(trace_id: u64, language: &str, large: bool) -> Trace {
     }
     let mut trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
     trace.trace_id_low = trace_id;
-    trace.priority = Some(1);
+    trace.priority = Some(SamplingPriority::AutoKeep);
     trace.payload.language_name = MetaString::from(language);
     trace
 }

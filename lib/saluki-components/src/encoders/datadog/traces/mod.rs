@@ -13,7 +13,7 @@ use saluki_core::{
     components::{encoders::*, BuildContext},
     data_model::{
         event::{
-            trace::{AttributeValue, Trace, TraceIngestInfo},
+            trace::{AttributeValue, SamplingPriority, Trace, TraceIngestInfo},
             EventType,
         },
         payload::{HttpPayload, Payload, PayloadMetadata, PayloadType},
@@ -73,7 +73,6 @@ const MAX_REPORTED_LANGUAGES_BYTES: usize = 1024;
 
 // Sampling metadata keys / values.
 const TAG_OTLP_SAMPLING_RATE: &str = "_dd.otlp_sr";
-const DEFAULT_CHUNK_PRIORITY: i32 = 1; // PRIORITY_AUTO_KEEP
 
 // ETS chunk-level attribute keys / values.
 const TAG_ETS_STANDALONE_ERROR_KEY: &str = "_dd.error_tracking_standalone.error";
@@ -935,7 +934,7 @@ impl TraceEndpointEncoder {
                 .unwrap_or_default()
         };
         let decision_maker = trace.decision_maker.as_deref();
-        let priority = trace.priority.unwrap_or(DEFAULT_CHUNK_PRIORITY);
+        let priority = trace.priority.unwrap_or(SamplingPriority::AutoKeep);
         let dropped_trace = trace.dropped_trace;
 
         // Build 128-bit big-endian trace ID bytes for the chunk.
@@ -1026,7 +1025,7 @@ impl TraceEndpointEncoder {
 
             // Single TraceChunk containing all spans.
             tp.add_chunks(|chunk| {
-                chunk.priority(priority)?;
+                chunk.priority(priority.as_i32())?;
 
                 if !trace.origin.is_empty() {
                     chunk.origin_ref(self.string_table.intern(&trace.origin))?;
@@ -1576,7 +1575,7 @@ mod tests {
             0,    // error
         );
         let mut trace = Trace::new(vec![span], ingest_info);
-        trace.priority = Some(1);
+        trace.priority = Some(SamplingPriority::AutoKeep);
         trace
     }
 
@@ -1593,7 +1592,7 @@ mod tests {
             1,    // error
         );
         let mut trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
-        trace.priority = Some(1);
+        trace.priority = Some(SamplingPriority::AutoKeep);
         trace
     }
 
@@ -1670,7 +1669,7 @@ mod tests {
             .with_span_links(otlp_links_to_span_links(&[link], &interner))
             .with_span_events(otlp_events_to_span_events(&[event], &interner));
         let mut trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
-        trace.priority = Some(1);
+        trace.priority = Some(SamplingPriority::AutoKeep);
 
         let mut buf = Vec::new();
         make_encoder(false)
@@ -1933,6 +1932,19 @@ mod tests {
                 expected,
                 "for {languages:?}"
             );
+        }
+    }
+
+    #[test]
+    fn encoder_defaults_only_an_absent_priority_to_auto_keep() {
+        let mut encoder = make_encoder(false);
+        let mut trace = make_trace(TraceIngestInfo::Datadog);
+        for (priority, expected) in [(None, 1), (Some(SamplingPriority::NoPriority), -128)] {
+            trace.priority = priority;
+            let mut buf = Vec::new();
+            encoder.encode(&trace, &mut buf).expect("encode should succeed");
+            let payload = AgentPayload::parse_from_bytes(&buf).expect("AgentPayload should decode");
+            assert_eq!(payload.idxTracerPayloads[0].chunks()[0].priority(), expected);
         }
     }
 
@@ -2264,7 +2276,7 @@ mod tests {
                     receiver_sampling_rate: 1.0,
                 },
             );
-            trace.priority = Some(1);
+            trace.priority = Some(SamplingPriority::AutoKeep);
             trace.payload.hostname = MetaString::from(payload_hostname);
             trace
         };
@@ -3059,7 +3071,7 @@ mod tests {
 
     fn make_sampled_trace(spans: Vec<DdSpan>, dropped_trace: bool) -> Trace {
         let mut trace = Trace::new(spans, TraceIngestInfo::Datadog);
-        trace.priority = Some(1);
+        trace.priority = Some(SamplingPriority::AutoKeep);
         trace.dropped_trace = dropped_trace;
         trace
     }

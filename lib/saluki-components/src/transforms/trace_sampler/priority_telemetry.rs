@@ -17,7 +17,7 @@ use saluki_common::collections::FastHashMap;
 use saluki_common::time::get_unix_timestamp;
 use saluki_core::data_model::event::metric::context::Context;
 use saluki_core::data_model::event::metric::{Metric, MetricMetadata, MetricValues};
-use saluki_core::data_model::event::trace::PayloadFields;
+use saluki_core::data_model::event::trace::{PayloadFields, SamplingPriority};
 use saluki_core::data_model::event::Event;
 use saluki_core::data_model::tags::TagSet;
 use stringtheory::MetaString;
@@ -46,13 +46,15 @@ pub(super) struct PriorityCounts {
 }
 
 impl PriorityCounts {
-    fn record(&mut self, priority: Option<i32>) {
+    fn record(&mut self, priority: Option<SamplingPriority>) {
         match priority {
-            None => self.none += 1,
-            Some(priority) if (-MAX_ABS_PRIORITY..=MAX_ABS_PRIORITY).contains(&priority) => {
-                self.by_priority[(MAX_ABS_PRIORITY + priority) as usize] += 1;
+            None | Some(SamplingPriority::NoPriority) => self.none += 1,
+            Some(priority) => {
+                let priority = priority.as_i32();
+                if (-MAX_ABS_PRIORITY..=MAX_ABS_PRIORITY).contains(&priority) {
+                    self.by_priority[(MAX_ABS_PRIORITY + priority) as usize] += 1;
+                }
             }
-            Some(_) => {}
         }
     }
 }
@@ -76,7 +78,7 @@ impl PriorityWindow {
     /// Counts a trace of `payload` with the sampling priority `priority`, or no priority.
     ///
     /// Traces without receiver tags, such as OTLP traces, don't count.
-    pub(super) fn record(&mut self, payload: &PayloadFields, priority: Option<i32>) {
+    pub(super) fn record(&mut self, payload: &PayloadFields, priority: Option<SamplingPriority>) {
         if let Some(counts) = self.counts_mut(payload) {
             counts.record(priority);
         }
@@ -189,16 +191,16 @@ mod tests {
     fn window_reports_priorities_with_receiver_tags() {
         let mut window = PriorityWindow::new(Some(MetaString::from_static(HOST)));
         let checkout = payload("v0.4", "checkout");
-        window.record(&checkout, Some(1));
-        window.record(&checkout, Some(1));
-        window.record(&checkout, Some(-1));
-        window.record(&checkout, Some(2));
+        window.record(&checkout, Some(SamplingPriority::AutoKeep));
+        window.record(&checkout, Some(SamplingPriority::AutoKeep));
+        window.record(&checkout, Some(SamplingPriority::UserDrop));
+        window.record(&checkout, Some(SamplingPriority::UserKeep));
         // Outside the range the trace-agent counts.
-        window.record(&checkout, Some(11));
+        window.record(&checkout, Some(SamplingPriority::from(11)));
         // Without a priority.
         window.record(&payload("v0.4", "cart"), None);
         // Without receiver tags, as an OTLP trace.
-        window.record(&PayloadFields::default(), Some(1));
+        window.record(&PayloadFields::default(), Some(SamplingPriority::AutoKeep));
         window.register(&PayloadFields::default());
         // Seen, but without a counted priority.
         window.register(&payload("v0.4", "search"));
@@ -235,7 +237,7 @@ mod tests {
     fn window_overflow_counts_untagged() {
         let mut window = PriorityWindow::new(None);
         for i in 0..=MAX_TAG_KEYS {
-            window.record(&payload("v0.4", &i.to_string()), Some(1));
+            window.record(&payload("v0.4", &i.to_string()), Some(SamplingPriority::AutoKeep));
         }
         assert_eq!(window.counts.len(), MAX_TAG_KEYS + 1);
         assert_eq!(window.counts[&TracerTags::default()].by_priority[11], 1);

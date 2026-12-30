@@ -65,7 +65,7 @@ use std::sync::Arc;
 
 use saluki_common::collections::FastHashMap;
 use saluki_core::data_model::event::trace::{
-    AttributeValue, PayloadFields, Span, SpanEvent, SpanLink, Trace, TraceIngestInfo,
+    AttributeValue, PayloadFields, SamplingPriority, Span, SpanEvent, SpanLink, Trace, TraceIngestInfo,
 };
 use stringtheory::MetaString;
 
@@ -75,9 +75,6 @@ use super::DecodedV1;
 
 #[cfg(test)]
 pub(super) mod tests;
-
-/// No sampling priority, as the trace-agent marks it.
-pub(super) const PRIORITY_NONE: i32 = i8::MIN as i32;
 
 /// The OTel span kinds, as `Span::kind` stores them.
 const SPAN_KIND_INTERNAL: u32 = 1;
@@ -208,7 +205,7 @@ pub(super) struct ChunkPromoted<S = MetaString> {
     pub(super) origin: S,
     pub(super) apm_mode: S,
     pub(super) sampling_mechanism: u32,
-    pub(super) sampling_priority: i32,
+    pub(super) sampling_priority: SamplingPriority,
 }
 
 impl<S: Default> Default for ChunkPromoted<S> {
@@ -223,7 +220,7 @@ impl<S: Default> Default for ChunkPromoted<S> {
             origin: S::default(),
             apm_mode: S::default(),
             sampling_mechanism: 0,
-            sampling_priority: PRIORITY_NONE,
+            sampling_priority: SamplingPriority::NoPriority,
         }
     }
 }
@@ -258,12 +255,12 @@ impl<S: Promoted> PayloadPromoted<S> {
 /// Root sampling state: once a root span has a priority, it overrides the later spans'.
 #[derive(Default)]
 pub(super) struct RootPriority {
-    priority: Option<i32>,
+    priority: Option<SamplingPriority>,
 }
 
 impl RootPriority {
     pub(super) fn reconcile<S>(&mut self, promoted: &mut ChunkPromoted<S>, parent_id: u64) {
-        if parent_id == 0 && promoted.sampling_priority != PRIORITY_NONE {
+        if parent_id == 0 && promoted.sampling_priority != SamplingPriority::NoPriority {
             self.priority = Some(promoted.sampling_priority);
         } else if let Some(priority) = self.priority {
             promoted.sampling_priority = priority;
@@ -282,9 +279,8 @@ fn decode_chunk<'a>(
     trace.trace_id_low = promoted.trace_id_low;
     trace.trace_id_high = promoted.trace_id_high;
     trace.sampling_mechanism = promoted.sampling_mechanism;
-    // The trace-agent stores the chunk priority as it is, `PRIORITY_NONE` included, and its samplers read that as no
-    // priority. The priority is always set so that the sampler does not fall back to the `_sampling_priority_v1`
-    // metric of the spans, as the v1.0 decoder does.
+    // The trace-agent keeps the chunk priority, including -128. This decoder always sets it, so the sampler does
+    // not read the span metric.
     trace.priority = Some(promoted.sampling_priority);
     trace.origin = std::mem::take(&mut promoted.origin);
     payload.apply(&mut promoted);
@@ -481,8 +477,7 @@ fn decode_metrics<'a>(
         let key_bytes = read::v0_read_str_bytes(r, "span metrics key")?;
         let value = read::v0_parse_f64(r, "span metrics value")?;
         if key_bytes == KEY_SAMPLING_PRIORITY {
-            // Out-of-range values saturate here, where the trace-agent's conversion is platform-dependent.
-            promoted.sampling_priority = value as i32;
+            promoted.sampling_priority = SamplingPriority::from_f64(value);
         }
         attributes.insert(strings.get(key_bytes), AttributeValue::Float(value));
     }
