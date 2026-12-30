@@ -62,7 +62,7 @@ pub struct FullSupport {
     #[serde(default)]
     pub saturate_integer: bool,
     /// What ADP does when the key's value fails translation. Without it, ADP rejects the configuration.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_recovery")]
     pub recovery: Option<Recovery>,
 }
 
@@ -87,7 +87,7 @@ pub struct PartialSupport {
     #[serde(default)]
     pub saturate_integer: bool,
     /// What ADP does when the key's value fails translation. Without it, ADP rejects the configuration.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present_recovery")]
     pub recovery: Option<Recovery>,
 }
 
@@ -164,6 +164,11 @@ pub struct Recovery {
     pub initial: InitialRecovery,
     /// The action for each update after the first snapshot.
     pub update: UpdateRecovery,
+}
+
+/// Deserializes a `recovery` field that is present, so that a blank one fails instead of reading as no policy.
+fn present_recovery<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<Recovery>, D::Error> {
+    Recovery::deserialize(deserializer).map(Some)
 }
 
 /// The recovery actions for a load of the local configuration.
@@ -1465,6 +1470,8 @@ properties:
                 "{ local: reject, initial: reject, update: reject_update, reconnect: reject }",
                 "reconnect",
             ),
+            ("full", SUPPORTED_FIELDS, "", "Recovery"),
+            ("partial", SUPPORTED_FIELDS, "null", "Recovery"),
             ("none", unsupported, VALID, "recovery"),
             ("unknown", "", VALID, "recovery"),
         ] {

@@ -75,7 +75,7 @@ fn generated_leaves_carry_the_declared_recovery_policy() {
     let leaves = compact(&std::fs::read_to_string(dir.path().join("leaves.rs")).expect("the leaves are generated"));
     for (constant, policy) in [
         (
-            r#"DEFERS: Leaf = Leaf { key: "defers", get: |config| LeafValue::I64(config.defers)"#,
+            "DEFERS",
             policy_source!(RecoveryPolicy {
                 local: LocalRecovery::Defer,
                 initial: InitialRecovery::UseLocalOrDefault,
@@ -83,7 +83,7 @@ fn generated_leaves_carry_the_declared_recovery_policy() {
             }),
         ),
         (
-            r#"REJECTS: Leaf = Leaf { key: "rejects", get: |config| LeafValue::I64(config.rejects)"#,
+            "REJECTS",
             policy_source!(RecoveryPolicy {
                 local: LocalRecovery::Reject,
                 initial: InitialRecovery::Reject,
@@ -91,20 +91,21 @@ fn generated_leaves_carry_the_declared_recovery_policy() {
             }),
         ),
         (
-            r#"SECTION_FALLS_BACK: Leaf = Leaf { key: "section.falls_back",
-               get: |config| LeafValue::Str(config.section.falls_back.as_str())"#,
+            "SECTION_FALLS_BACK",
             policy_source!(RecoveryPolicy {
                 local: LocalRecovery::UseSchemaDefault,
                 initial: InitialRecovery::UseLocalOrDefault,
                 update: UpdateRecovery::UseLocalOrDefault
             }),
         ),
-        (
-            r#"UNDECLARED: Leaf = Leaf { key: "undeclared", get: |config| LeafValue::I64(config.undeclared)"#,
-            policy_source!(RecoveryPolicy::REJECT),
-        ),
+        ("UNDECLARED", policy_source!(RecoveryPolicy::REJECT)),
     ] {
-        let expected = compact(&format!("pub const {constant}, recovery: {policy} }};"));
-        assert!(leaves.contains(&expected), "missing `{expected}` in:\n{leaves}");
+        let start = format!("pubconst{constant}:Leaf=");
+        let leaf = leaves
+            .split(';')
+            .find(|item| item.contains(&start))
+            .unwrap_or_else(|| panic!("no `{constant}` in:\n{leaves}"));
+        let expected = format!("recovery:{}", compact(policy));
+        assert!(leaf.contains(&expected), "missing `{expected}` in `{leaf}`");
     }
 }

@@ -1678,7 +1678,10 @@ mod tests {
 
         let error = GenericError::from(error);
         let printed = format!("{error:?}");
-        assert!(printed.contains("`log_file_max_size`, invalid size"), "{printed}");
+        assert!(
+            printed.contains("`log_file_max_size`, expected a size, such as `10MB`"),
+            "{printed}"
+        );
         assert!(printed.contains("Caused by:"), "{printed}");
         assert!(!printed.contains(MARKER), "{printed}");
     }

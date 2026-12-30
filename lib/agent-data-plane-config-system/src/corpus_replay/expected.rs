@@ -145,7 +145,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "dogstatsd_log_file_max_size",
             adp: Adp::error(
-                "error translating config key `dogstatsd_log_file_max_size`, invalid size",
+                "error translating config key `dogstatsd_log_file_max_size`, expected a size, such as `10MB`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -156,7 +156,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "log_file_max_size",
             adp: Adp::error(
-                "error translating config key `log_file_max_size`, invalid size",
+                "error translating config key `log_file_max_size`, expected a size, such as `10MB`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -242,7 +242,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "dogstatsd_log_file_max_size",
             adp: Adp::error(
-                "error translating config key `dogstatsd_log_file_max_size`, invalid size",
+                "error translating config key `dogstatsd_log_file_max_size`, expected a size, such as `10MB`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -253,7 +253,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "log_file_max_size",
             adp: Adp::error(
-                "error translating config key `log_file_max_size`, invalid size",
+                "error translating config key `log_file_max_size`, expected a size, such as `10MB`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -264,7 +264,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "metric_tag_filterlist",
             adp: Adp::error(
-                "error translating config key `metric_tag_filterlist`, entry 0, invalid tag filter entry\nerror translating config key `metric_tag_filterlist`, entry 1, invalid tag filter entry",
+                "error translating config key `metric_tag_filterlist`, entry 0, expected a map with `metric_name`, and optionally `action` and a list of `tags`\nerror translating config key `metric_tag_filterlist`, entry 1, expected a map with `metric_name`, and optionally `action` and a list of `tags`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -341,7 +341,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "dogstatsd_log_file_max_size",
             adp: Adp::error(
-                "error translating config key `dogstatsd_log_file_max_size`, invalid size",
+                "error translating config key `dogstatsd_log_file_max_size`, expected a size, such as `10MB`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -352,7 +352,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "log_file_max_size",
             adp: Adp::error(
-                "error translating config key `log_file_max_size`, invalid size",
+                "error translating config key `log_file_max_size`, expected a size, such as `10MB`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -363,7 +363,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "metric_tag_filterlist",
             adp: Adp::error(
-                "error translating config key `metric_tag_filterlist`, entry 0, invalid tag filter entry",
+                "error translating config key `metric_tag_filterlist`, entry 0, expected a map with `metric_name`, and optionally `action` and a list of `tags`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -556,7 +556,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "metric_tag_filterlist",
             adp: Adp::error(
-                "error translating config key `metric_tag_filterlist`, entry 0, invalid tag filter entry\nerror translating config key `metric_tag_filterlist`, entry 1, invalid tag filter entry",
+                "error translating config key `metric_tag_filterlist`, entry 0, expected a map with `metric_name`, and optionally `action` and a list of `tags`\nerror translating config key `metric_tag_filterlist`, entry 1, expected a map with `metric_name`, and optionally `action` and a list of `tags`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),

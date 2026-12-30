@@ -442,7 +442,7 @@ fn parse_byte_size(leaf: &'static Leaf, value: &str) -> Result<u64> {
         None => value
             .parse::<ByteSize>()
             .map(|size| size.as_u64())
-            .map_err(|cause| TranslateError::new_with_context(leaf, "invalid size", cause)),
+            .map_err(|cause| TranslateError::new_with_context(leaf, "expected a size, such as `10MB`", cause)),
     }
 }
 
@@ -531,7 +531,7 @@ fn parse_processing_rules(leaf: &'static Leaf, raw: serde_json::Value) -> Result
         .enumerate()
         .map(|(index, rule)| {
             ProcessingRuleEntry::from_sequence_value(rule).map_err(|error| {
-                TranslateError::new_with_context(leaf, "invalid processing rule", error).with_entry(index)
+                TranslateError::new_with_context(leaf, "expected a map with text in `type`, `name`, `pattern`, and `replace_placeholder`, and a list in `matching`", error).with_entry(index)
             })
         })
         .collect::<Result<_>>()
@@ -563,8 +563,13 @@ fn parse_mapper_profile(leaf: &'static Leaf, raw: serde_json::Value) -> Result<M
         mappings: Vec<RawMapping>,
     }
 
-    let parsed: RawProfile = serde_json::from_value(raw)
-        .map_err(|error| TranslateError::new_with_context(leaf, "invalid mapper profile", error))?;
+    let parsed: RawProfile = serde_json::from_value(raw).map_err(|error| {
+        TranslateError::new_with_context(
+            leaf,
+            "expected a map with `name` and `prefix`, and optionally a list of `mappings`",
+            error,
+        )
+    })?;
     Ok(MapperProfile {
         name: parsed.name,
         prefix: parsed.prefix,
@@ -597,8 +602,13 @@ fn parse_tag_filter_entry(leaf: &'static Leaf, raw: serde_json::Value) -> Result
         tags: Vec<String>,
     }
 
-    let parsed: RawEntry = serde_json::from_value(raw)
-        .map_err(|error| TranslateError::new_with_context(leaf, "invalid tag filter entry", error))?;
+    let parsed: RawEntry = serde_json::from_value(raw).map_err(|error| {
+        TranslateError::new_with_context(
+            leaf,
+            "expected a map with `metric_name`, and optionally `action` and a list of `tags`",
+            error,
+        )
+    })?;
     let action = match parsed.action.as_deref() {
         Some("include") => FilterAction::Include,
         None | Some("") | Some("exclude") => FilterAction::Exclude,
@@ -645,9 +655,11 @@ fn parse_metric_prefix_rules(entries: &[serde_json::Map<String, serde_json::Valu
             };
             Ok(MetricPrefixRule {
                 prefix: string(&format!("{path}.prefix"), field(entry, "prefix"), Decoder::Mapstructure)
-                    .map_err(invalid("`prefix` must be a string"))?,
-                except_prefix: list("except_prefix").map_err(invalid("`except_prefix` must be a list of strings"))?,
-                except_exact: list("except_exact").map_err(invalid("`except_exact` must be a list of strings"))?,
+                    .map_err(invalid("`prefix` can't be read as a string"))?,
+                except_prefix: list("except_prefix")
+                    .map_err(invalid("`except_prefix` can't be read as a list of strings"))?,
+                except_exact: list("except_exact")
+                    .map_err(invalid("`except_exact` can't be read as a list of strings"))?,
             })
         })
         .collect()
@@ -4340,7 +4352,7 @@ mod tests {
         let errors = errors.expect("an undecodable rule should fail");
         let text = errors.to_string();
         assert!(
-            text.contains("`logs_config.processing_rules`, entry 1, invalid processing rule"),
+            text.contains("`logs_config.processing_rules`, entry 1, expected a map with text in `type`, `name`, `pattern`, and `replace_placeholder`, and a list in `matching`"),
             "unexpected error: {text}"
         );
         let cause = only_cause(&errors);
@@ -5281,7 +5293,9 @@ mod tests {
                 let (_, errors) = translate_explicit(json!({ key: raw }));
                 let errors = errors.unwrap_or_else(|| panic!("`{raw}` for {key} should record an error"));
                 assert!(
-                    errors.to_string().contains(&format!("`{key}`, invalid size")),
+                    errors
+                        .to_string()
+                        .contains(&format!("`{key}`, expected a size, such as `10MB`")),
                     "{errors}"
                 );
                 let cause = only_cause(&errors);
@@ -5790,15 +5804,15 @@ mod tests {
         for (sources, expected) in [
             (
                 json!({ "dogstatsd_mapper_profiles": [{ "name": "valid", "prefix": "valid." }, "secret-api-key"] }),
-                "`dogstatsd_mapper_profiles`, entry 1, invalid mapper profile",
+                "`dogstatsd_mapper_profiles`, entry 1, expected a map with `name` and `prefix`, and optionally a list of `mappings`",
             ),
             (
                 json!({ "metric_filterlist_prefix": [{ "prefix": "valid." }, { "prefix": ["secret-api-key"] }] }),
-                "`metric_filterlist_prefix`, entry 1, `prefix` must be a string",
+                "`metric_filterlist_prefix`, entry 1, `prefix` can't be read as a string",
             ),
             (
                 json!({ "metric_filterlist_prefix": [{ "except_exact": [["secret-api-key"]] }] }),
-                "`metric_filterlist_prefix`, entry 0, `except_exact` must be a list of strings",
+                "`metric_filterlist_prefix`, entry 0, `except_exact` can't be read as a list of strings",
             ),
         ] {
             let ((_, errors), events) = log_capture::capture(|| translate_explicit(sources));
