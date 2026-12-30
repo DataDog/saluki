@@ -9,7 +9,8 @@ pub use self::metrics::{DatadogMetricsConfiguration, MetricsRouting};
 
 mod logs;
 pub use self::logs::{
-    DatadogLogsConfiguration, LogsCompression, LogsTagFilters, RejectedTagFilterPattern, TagFiltersReport,
+    DatadogLogsConfiguration, LogsCompression, LogsFailoverFilter, LogsTagFilters, RejectedTagFilterPattern,
+    TagFiltersReport,
 };
 
 mod stats;

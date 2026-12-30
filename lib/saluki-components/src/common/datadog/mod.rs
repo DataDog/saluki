@@ -5,6 +5,7 @@ pub mod dogstatsd;
 pub mod endpoints;
 pub(crate) mod headers;
 pub mod io;
+pub(crate) mod logs;
 pub mod middleware;
 pub mod protocol;
 pub(crate) mod proxy;

@@ -7,7 +7,7 @@ mod datadog;
 pub use self::datadog::{
     ApmMode, DatadogApmStatsEncoderConfiguration, DatadogEventsConfiguration, DatadogLogsConfiguration,
     DatadogMetricsConfiguration, DatadogServiceChecksConfiguration, DatadogTraceConfiguration, LogsCompression,
-    LogsTagFilters, MetricsRouting, RejectedTagFilterPattern, TagFiltersReport,
+    LogsFailoverFilter, LogsTagFilters, MetricsRouting, RejectedTagFilterPattern, TagFiltersReport,
 };
 pub use crate::common::datadog::protocol::{
     UseV3ApiConfig, UseV3ApiSeriesConfig, V3ApiConfig, V3ApiSettings, V3SeriesMode,

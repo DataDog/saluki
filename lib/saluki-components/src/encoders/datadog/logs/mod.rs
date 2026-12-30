@@ -3,7 +3,9 @@ use std::mem;
 use async_trait::async_trait;
 use http::{uri::PathAndQuery, HeaderMap, HeaderName, HeaderValue, Method, Uri};
 use metrics::Counter;
+use saluki_common::collections::FastHashSet;
 use saluki_common::iter::ReusableDeduplicator;
+use saluki_common::sync::live::Live;
 use saluki_common::time::Timestamp;
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
@@ -23,7 +25,8 @@ use stringtheory::MetaString;
 use tracing::{error, warn};
 
 use crate::common::datadog::{
-    io::RB_BUFFER_CHUNK_SIZE,
+    io::{payload_buffer_size, RB_BUFFER_CHUNK_SIZE},
+    logs::MrfLogsPayload,
     middleware::formatted_app_name,
     request_builder::{EndpointEncoder, FlushedRequest, RequestBuilder, RequestBuilderError},
     telemetry::ComponentTelemetry,
@@ -82,6 +85,27 @@ impl LogsCompression {
     }
 }
 
+/// Which logs can go to the failover region.
+///
+/// Like the Agent's [`filterMRFMessages`][filter], the filter compares the exact service of a log.
+///
+/// [filter]: https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/comp/logs-library/processor/processor.go#L354-L372
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LogsFailoverFilter {
+    /// Whether the logs failover is active. No log goes to the failover region while it isn't.
+    pub active: bool,
+
+    /// Services whose logs can go to the failover region. Empty means every service.
+    pub service_allowlist: FastHashSet<String>,
+}
+
+impl LogsFailoverFilter {
+    /// Returns `true` if `log` can go to the failover region.
+    fn allows(&self, log: &Log) -> bool {
+        self.active && (self.service_allowlist.is_empty() || self.service_allowlist.contains(log.service()))
+    }
+}
+
 /// Datadog Logs incremental encoder.
 ///
 /// The encoder fills payloads as the Agent's logs batch strategy does. A payload holds at most a given number of logs,
@@ -122,6 +146,9 @@ pub struct DatadogLogsConfiguration {
 
     /// Size, in bytes, of the encoded logs that one payload holds before compression.
     max_content_size: usize,
+
+    /// Which logs can go to the failover region, or `None` without a failover region.
+    failover: Option<Live<LogsFailoverFilter>>,
 }
 
 impl DatadogLogsConfiguration {
@@ -142,6 +169,7 @@ impl DatadogLogsConfiguration {
             tag_filters: LogsTagFilters::default(),
             max_logs_per_payload,
             max_content_size,
+            failover: None,
         }
     }
 
@@ -185,30 +213,17 @@ impl DatadogLogsConfiguration {
         self
     }
 
-    /// Sets the source of the current time, so tests can pin the envelope `timestamp`.
-    #[cfg(test)]
-    pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
-        self.clock = clock;
+    /// Batches the logs that can go to the failover region apart from the other logs.
+    ///
+    /// The encoder marks the payloads of these logs. A change to `filter` applies to the next log. Without this, the
+    /// encoder has one batch, and marks no payload.
+    pub fn with_failover(mut self, filter: Live<LogsFailoverFilter>) -> Self {
+        self.failover = Some(filter);
         self
     }
-}
 
-#[async_trait]
-impl IncrementalEncoderBuilder for DatadogLogsConfiguration {
-    type Output = DatadogLogs;
-
-    fn input_event_type(&self) -> EventType {
-        EventType::Log
-    }
-
-    fn output_payload_type(&self) -> PayloadType {
-        PayloadType::Http
-    }
-
-    async fn build(&self, context: BuildContext) -> Result<Self::Output, GenericError> {
-        let metrics_builder = MetricsBuilder::from_component_context(context.component_context());
-        let telemetry = ComponentTelemetry::from_builder(&metrics_builder);
-
+    /// Creates the request builder of a batch.
+    async fn build_request_builder(&self) -> Result<RequestBuilder<LogsEndpointEncoder>, GenericError> {
         let origin =
             HeaderValue::from_str(&self.origin).error_context("Invalid origin for the `DD-EVP-ORIGIN` header.")?;
         let origin_version = HeaderValue::from_str(&self.origin_version)
@@ -234,9 +249,46 @@ impl IncrementalEncoderBuilder for DatadogLogsConfiguration {
             .with_max_inputs_per_payload(self.max_logs_per_payload)
             .with_max_content_len_per_payload(self.max_content_size)
             .with_len_limits(self.max_uncompressed_len(), usize::MAX)?;
+        Ok(request_builder)
+    }
+
+    /// Sets the source of the current time, so tests can pin the envelope `timestamp`.
+    #[cfg(test)]
+    pub(crate) fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
+    }
+}
+
+#[async_trait]
+impl IncrementalEncoderBuilder for DatadogLogsConfiguration {
+    type Output = DatadogLogs;
+
+    fn input_event_type(&self) -> EventType {
+        EventType::Log
+    }
+
+    fn output_payload_type(&self) -> PayloadType {
+        PayloadType::Http
+    }
+
+    async fn build(&self, context: BuildContext) -> Result<Self::Output, GenericError> {
+        let metrics_builder = MetricsBuilder::from_component_context(context.component_context());
+        let telemetry = ComponentTelemetry::from_builder(&metrics_builder);
+
+        let failover = match &self.failover {
+            Some(filter) => Some(Box::new(FailoverBatch {
+                request_builder: self.build_request_builder().await?,
+                filter: filter.clone(),
+            })),
+            None => None,
+        };
 
         Ok(DatadogLogs {
-            request_builder,
+            request_builder: self.build_request_builder().await?,
+            failover,
+            flush_only: None,
+            retry_in: None,
             telemetry,
             events_dropped_too_large: metrics_builder.register_counter_with_tags(
                 "component_events_dropped_total",
@@ -256,15 +308,77 @@ impl MemoryBounds for DatadogLogsConfiguration {
             .with_fixed_amount("tags buffer", TAGS_BUFFER_RETENTION_LIMIT_BYTES);
         builder
             .firm()
-            .with_array::<Log>("logs buffer", self.max_logs_per_payload);
+            .with_array::<Log>("logs buffer", self.max_logs_per_payload)
+            .with_fixed_amount("payload buffer", payload_buffer_size(self.max_uncompressed_len()));
+
+        if self.failover.is_some() {
+            builder
+                .minimum()
+                .with_single_value::<FailoverBatch>("failover batch")
+                .with_fixed_amount("failover tags buffer", TAGS_BUFFER_RETENTION_LIMIT_BYTES);
+            builder
+                .firm()
+                .with_array::<Log>("failover logs buffer", self.max_logs_per_payload)
+                .with_fixed_amount(
+                    "failover payload buffer",
+                    payload_buffer_size(self.max_uncompressed_len()),
+                );
+        }
     }
+}
+
+/// A batch of the encoder.
+#[derive(Clone, Copy, PartialEq)]
+enum Batch {
+    /// The logs that go only to the primary region.
+    Main,
+
+    /// The logs that can also go to the failover region.
+    Failover,
+}
+
+/// The batch of the logs that can go to the failover region.
+struct FailoverBatch {
+    request_builder: RequestBuilder<LogsEndpointEncoder>,
+    filter: Live<LogsFailoverFilter>,
 }
 
 pub struct DatadogLogs {
     request_builder: RequestBuilder<LogsEndpointEncoder>,
+    failover: Option<Box<FailoverBatch>>,
+
+    /// The full batch that the next flush sends on its own, so that the other batch keeps filling.
+    flush_only: Option<Batch>,
+
+    /// The batch that had no room for the last log.
+    ///
+    /// The log goes to this batch after the flush, even if the failover settings changed in between.
+    retry_in: Option<Batch>,
     telemetry: ComponentTelemetry,
     /// Logs dropped because they are larger than one payload on their own.
     events_dropped_too_large: Counter,
+}
+
+impl DatadogLogs {
+    /// Returns the batch that `log` goes to, and the request builder of that batch.
+    fn select_batch(&mut self, log: &Log) -> (Batch, &mut RequestBuilder<LogsEndpointEncoder>) {
+        let retry_in = self.retry_in.take();
+        let Some(failover) = self.failover.as_deref_mut() else {
+            return (Batch::Main, &mut self.request_builder);
+        };
+
+        failover.filter.refresh();
+        let batch = retry_in.unwrap_or(if failover.filter.allows(log) {
+            Batch::Failover
+        } else {
+            Batch::Main
+        });
+        let request_builder = match batch {
+            Batch::Main => &mut self.request_builder,
+            Batch::Failover => &mut failover.request_builder,
+        };
+        (batch, request_builder)
+    }
 }
 
 #[async_trait]
@@ -274,11 +388,19 @@ impl IncrementalEncoder for DatadogLogs {
             Event::Log(log) => log,
             _ => return Ok(ProcessResult::Continue),
         };
-        match self.request_builder.encode(log).await {
+        let (batch, request_builder) = self.select_batch(&log);
+        match request_builder.encode(log).await {
             // Like the Agent's batch strategy, send a payload as soon as it is full.
-            Ok(None) if self.request_builder.is_full() => Ok(ProcessResult::FlushNow),
+            Ok(None) if request_builder.is_full() => {
+                self.flush_only = Some(batch);
+                Ok(ProcessResult::FlushNow)
+            }
             Ok(None) => Ok(ProcessResult::Continue),
-            Ok(Some(log)) => Ok(ProcessResult::FlushRequired(Event::Log(log))),
+            Ok(Some(log)) => {
+                self.flush_only = Some(batch);
+                self.retry_in = Some(batch);
+                Ok(ProcessResult::FlushRequired(Event::Log(log)))
+            }
             // Like the Agent's batch strategy, drop a log that never fits in a payload.
             Err(RequestBuilderError::InputExceedsContentLimit {
                 encoded_len,
@@ -309,35 +431,70 @@ impl IncrementalEncoder for DatadogLogs {
     }
 
     async fn flush(&mut self, dispatcher: &PayloadsDispatcher) -> Result<usize, FlushError> {
+        let flush_only = self.flush_only.take();
         let mut dispatched_events = 0;
-        let pending_events = self.request_builder.pending_inputs();
-
-        let maybe_requests = self.request_builder.flush().await;
-        for maybe_request in maybe_requests {
-            match maybe_request {
-                Ok(FlushedRequest { inputs, request, .. }) => {
-                    let payload_meta = PayloadMetadata::from_event_count(inputs);
-                    let http_payload = HttpPayload::new(payload_meta, request);
-                    let payload = Payload::Http(http_payload);
-                    dispatcher
-                        .dispatch(payload)
-                        .await
-                        .map_err(|source| FlushError::new(dispatched_events, source))?;
-                    dispatched_events += inputs;
-                }
-                Err(e) => error!(error = %e, "Failed to build Datadog logs payload. Continuing..."),
+        if flush_only != Some(Batch::Failover) {
+            flush_batch(
+                Batch::Main,
+                &mut self.request_builder,
+                dispatcher,
+                &self.telemetry,
+                &mut dispatched_events,
+            )
+            .await?;
+        }
+        if let Some(failover) = &mut self.failover {
+            if flush_only != Some(Batch::Main) {
+                flush_batch(
+                    Batch::Failover,
+                    &mut failover.request_builder,
+                    dispatcher,
+                    &self.telemetry,
+                    &mut dispatched_events,
+                )
+                .await?;
             }
         }
-
-        // Events that were queued but not dispatched were in a payload that couldn't be built, such as one that exceeded
-        // the size limit and couldn't be split. They're gone, so report them as dropped.
-        let dropped_events = pending_events.saturating_sub(dispatched_events);
-        if dropped_events > 0 {
-            self.telemetry.events_dropped_encoder().increment(dropped_events as u64);
-        }
-
         Ok(dispatched_events)
     }
+}
+
+/// Dispatches the payloads of a batch, and adds the number of dispatched events to `dispatched_events`.
+async fn flush_batch(
+    batch: Batch, request_builder: &mut RequestBuilder<LogsEndpointEncoder>, dispatcher: &PayloadsDispatcher,
+    telemetry: &ComponentTelemetry, dispatched_events: &mut usize,
+) -> Result<(), FlushError> {
+    let pending_events = request_builder.pending_inputs();
+    let already_dispatched = *dispatched_events;
+
+    let maybe_requests = request_builder.flush().await;
+    for maybe_request in maybe_requests {
+        match maybe_request {
+            Ok(FlushedRequest { inputs, request, .. }) => {
+                let mut payload_meta = PayloadMetadata::from_event_count(inputs);
+                if batch == Batch::Failover {
+                    payload_meta.set(MrfLogsPayload);
+                }
+                let http_payload = HttpPayload::new(payload_meta, request);
+                let payload = Payload::Http(http_payload);
+                dispatcher
+                    .dispatch(payload)
+                    .await
+                    .map_err(|source| FlushError::new(*dispatched_events, source))?;
+                *dispatched_events += inputs;
+            }
+            Err(e) => error!(error = %e, "Failed to build Datadog logs payload. Continuing..."),
+        }
+    }
+
+    // Events that were queued but not dispatched were in a payload that couldn't be built, such as one that exceeded
+    // the size limit and couldn't be split. They're gone, so report them as dropped.
+    let dropped_events = pending_events.saturating_sub(*dispatched_events - already_dispatched);
+    if dropped_events > 0 {
+        telemetry.events_dropped_encoder().increment(dropped_events as u64);
+    }
+
+    Ok(())
 }
 
 /// Source of the current time, which fails when the system clock is out of range.
@@ -509,6 +666,7 @@ impl EndpointEncoder for LogsEndpointEncoder {
 
 #[cfg(test)]
 mod tests {
+    mod failover;
     mod requests;
 
     use std::collections::HashMap;
