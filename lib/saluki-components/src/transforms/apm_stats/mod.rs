@@ -1260,10 +1260,11 @@ mod tests {
         // stats read the chunk origin only. A span `_dd.origin` never counts.
         // (name, chunk origin, [(span_id, parent_id, span has a synthetics `_dd.origin`)], expected synthetics)
         #[allow(clippy::type_complexity)]
-        let cases: [(&str, &str, &[(u64, u64, bool)], bool); 5] = [
+        let cases: [(&str, &str, &[(u64, u64, bool)], bool); 6] = [
             ("no origin", "", &[(1, 0, false)], false),
             ("chunk origin", "synthetics-browser", &[(1, 0, false)], true),
             ("span origin is ignored", "", &[(1, 0, true)], false),
+            ("ECS sidecar origin", "ecs_managed_instances", &[(1, 0, true)], false),
             // Single-span sampling dropped the root and kept a child.
             (
                 "chunk origin of a dropped root",

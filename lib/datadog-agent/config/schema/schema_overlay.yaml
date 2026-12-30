@@ -1748,14 +1748,9 @@ inventory:
     issue: "#2079"
 
   ecs_deployment_mode:
-    support: partial
+    support: full
     pipelines: [dogstatsd, otlp, traces]
     description: "ECS Managed Instances sidecar mode"
-    documentation: |-
-      In an ECS Managed Instances sidecar, ADP adds the configured `tags` and `extra_tags` to
-      DogStatsD data and OTLP metrics, as the core Agent does. ADP doesn't set the
-      `ecs_managed_instances` origin on traces, which the trace-agent does.
-    issue: "#2398"
 
   eks_fargate:
     support: full

@@ -623,7 +623,6 @@ default values.
 | `dogstatsd_mapper_cache_size`                                   | Mapper result LRU cache size                      |
 | `dogstatsd_queue_size`                                          | Packet channel buffer size                        |
 | `dogstatsd_workers_count`                                       | Number of DSD processing workers                  |
-| `ecs_deployment_mode`                                           | ECS Managed Instances sidecar mode                |
 | `env`                                                           | Agent environment name                            |
 | `experimental.metrics_endpoint_routing.metric_allowlist`        | Per-endpoint metric allow lists                   |
 | `experimental.metrics_endpoint_routing.metric_prefix_allowlist` | Per-endpoint metric-prefix allow lists            |
@@ -947,12 +946,6 @@ ADP uses the same explicit override for one decoder worker pool shared by all co
 UDP and UDS datagram listeners. When this setting is `0`, ADP matches the core Agent's default
 pipeline settings: one listener worker, one aggregation pipeline, and at least two decoder
 workers. Connection-oriented listeners continue to use one decoder per connection.
-
-### `ecs_deployment_mode`
-
-In an ECS Managed Instances sidecar, ADP adds the configured `tags` and `extra_tags` to
-DogStatsD data and OTLP metrics, as the core Agent does. ADP doesn't set the
-`ecs_managed_instances` origin on traces, which the trace-agent does.
 
 ### `env`
 
@@ -1833,6 +1826,7 @@ The following settings work in ADP with the same behavior as the core agent.
 | `dogstatsd_tag_cardinality`                                                                | Default tag cardinality level                      |
 | `dogstatsd_tags`                                                                           | Extra tags added to all DSD data                   |
 | `dogstatsd_windows_pipe_security_descriptor`                                               | Windows named pipe ACL descriptor                  |
+| `ecs_deployment_mode`                                                                      | ECS Managed Instances sidecar mode                 |
 | `eks_fargate`                                                                              | Enable EKS Fargate static tags                     |
 | `enable_payloads.events`                                                                   | Allow sending event payloads                       |
 | `enable_payloads.series`                                                                   | Allow sending series payloads                      |
@@ -2825,7 +2819,6 @@ Both commands scrub recognized secret values before writing JSON to standard out
 [#1754]: https://github.com/DataDog/saluki/issues/1754
 [#1755]: https://github.com/DataDog/saluki/issues/1755
 [#2079]: https://github.com/DataDog/saluki/issues/2079
-[#2398]: https://github.com/DataDog/saluki/issues/2398
 [#2425]: https://github.com/DataDog/saluki/issues/2425
 [#2557]: https://github.com/DataDog/saluki/issues/2557
 [#2558]: https://github.com/DataDog/saluki/issues/2558
