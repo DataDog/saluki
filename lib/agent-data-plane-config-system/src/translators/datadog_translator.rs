@@ -218,6 +218,8 @@ impl<'a> DatadogTranslator<'a> {
     /// The Agent's [`compressionKind`](https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/comp/logs/agent/config/config_keys.go#L124-L142)
     /// does the same, because an additional intake might not accept zstd. Dual shipping to the Observability Pipelines
     /// Worker or Vector doesn't change the compression.
+    ///
+    /// The Agent also counts an entry that it can't fully read. ADP doesn't, because it sends no logs to such an entry.
     fn compress_logs_with_gzip_for_additional_endpoints(&mut self) {
         if !self.config.shared.endpoints.logs.additional_endpoints.is_empty()
             && self.sources.provenance("logs_config.compression_kind") != Provenance::Explicit
