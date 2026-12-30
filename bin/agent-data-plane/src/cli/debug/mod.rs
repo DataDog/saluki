@@ -194,7 +194,6 @@ mod tests {
     fn structured_output_suppresses_console_logs() {
         assert!(suppresses(&["workload", "tags", "--json"]));
         assert!(suppresses(&["workload", "external-data", "--json"]));
-        assert!(suppresses(&["explain-metric-plan", "--json"]));
         assert!(suppresses(&["runtime", "show-processes", "--json"]));
         assert!(suppresses(&["runtime", "show-processes", "--format", "json"]));
         assert!(suppresses(&["runtime", "show-processes", "--format", "dot"]));
@@ -202,5 +201,11 @@ mod tests {
         assert!(!suppresses(&["workload", "external-data"]));
         assert!(!suppresses(&["runtime", "show-processes"]));
         assert!(!suppresses(&["runtime", "show-processes", "--format", "tree"]));
+    }
+
+    #[cfg(feature = "programmable-metrics")]
+    #[test]
+    fn explain_metric_plan_json_suppresses_console_logs() {
+        assert!(suppresses(&["explain-metric-plan", "--json"]));
     }
 }
