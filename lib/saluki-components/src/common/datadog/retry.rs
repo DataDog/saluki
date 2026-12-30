@@ -58,18 +58,19 @@ pub(crate) struct SecretsGateRefresher {
 }
 
 impl SecretsGateRefresher {
-    /// Creates a refresher whose gate reports what `secrets_in_use` holds now.
+    /// Creates a refresher whose gate reports the snapshot that `secrets_in_use` holds.
     ///
-    /// Seeding here rather than in the task closes the same gap `ApiKeyRefresher` closes: a configuration
-    /// store between view creation and the first `changed` would otherwise leave the gate reporting the
-    /// older setting.
+    /// Configuration can already be newer than the snapshot. [`spawn`][Self::spawn] brings the gate up to date.
     pub(crate) fn new(secrets_in_use: Live<bool>) -> Self {
         let gate = SecretsGate::new_fixed(*secrets_in_use);
 
         Self { secrets_in_use, gate }
     }
 
-    /// Spawns the supervised child that follows the view.
+    /// Stores the current setting in the gate, then spawns the supervised child that follows the view.
+    ///
+    /// The gate is current when this returns, so a request that is sent before the child first runs reads the correct
+    /// setting.
     ///
     /// The child follows its view forever and has no terminal condition, so it is spawned as a
     /// [`Brutal`][ShutdownStrategy::Brutal] child: waiting for it at shutdown would hold the drain open until the
@@ -80,6 +81,10 @@ impl SecretsGateRefresher {
     /// Panics if called outside of a supervision tree.
     pub(crate) fn spawn(self) {
         let Self { secrets_in_use, gate } = self;
+
+        // A new view reads the current setting. The existing view can hold an older snapshot.
+        let secrets_in_use = secrets_in_use.project(|in_use| in_use);
+        gate.store(*secrets_in_use);
 
         runtime::worker("secrets_gate_refresher", follow_secrets(secrets_in_use, gate))
             .with_shutdown_strategy(ShutdownStrategy::Brutal)
@@ -459,6 +464,29 @@ mod tests {
         live_config.publisher.publish(LiveRoot::default());
         await_gate(&gate, false).await;
         assert!(!would_retry(&mut policy, ok_response(StatusCode::FORBIDDEN)));
+    }
+
+    #[tokio::test]
+    async fn spawning_the_refresher_opens_the_403_gate_for_an_earlier_change() {
+        let mut live_config = LiveConfiguration::new(LiveRoot::default());
+        let refresher = SecretsGateRefresher::new(live_config.source.live(|root| &root.secrets_in_use));
+        let gate = refresher.gate.clone();
+
+        live_config.publisher.publish(LiveRoot {
+            secrets_in_use: true,
+            ..LiveRoot::default()
+        });
+
+        // Read the gate before the first await point, because the refresher's task cannot run before it.
+        let supervisor = TestSupervisor::start("test_forwarder").await;
+        let is_open = supervisor
+            .scope(async move {
+                refresher.spawn();
+                gate.is_open()
+            })
+            .await;
+
+        assert!(is_open);
     }
 
     /// Waits for the refresher to bring `gate` to `expected`, failing if it never does.
