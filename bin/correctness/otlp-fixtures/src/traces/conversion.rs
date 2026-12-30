@@ -57,6 +57,9 @@ const HIGH_SERVICE: &str = "probe-conv-high";
 /// The service of the spans that both sides drop for a zero trace ID or span ID, and of their controls.
 const ZERO_SERVICE: &str = "probe-conv-zero";
 
+/// The service of the resource with repeated container attributes.
+const REPEATED_SERVICE: &str = "probe-conv-repeated";
+
 /// The service that a `service.name` span attribute gives a span of `SERVICE`.
 const SPAN_ATTRIBUTE_SERVICE: &str = "probe-conv-span-service";
 
@@ -664,6 +667,20 @@ fn resources() -> Vec<ProbeResource> {
         ProbeResource::new(EKS_PREMAPPED_SERVICE).with_attribute("eks_cluster_arn", string(EKS_CLUSTER_ARN)),
         ProbeResource::new(HIGH_SERVICE),
         ProbeResource::new(ZERO_SERVICE),
+        ProbeResource::new(REPEATED_SERVICE)
+            .with_attribute("k8s.pod.name", string("conv-pod-first"))
+            .with_attribute("k8s.pod.name", string("conv-pod-second"))
+            .with_attribute("aws.ecs.cluster.arn", string("conv-cluster"))
+            .with_attribute(
+                "aws.ecs.cluster.arn",
+                string("arn:aws:ecs:us-east-1:123456789012:cluster/conv-cluster-arn"),
+            )
+            .with_attribute("container.image.tags", array(vec![string("v1"), string("latest")]))
+            .with_attribute("container.image.tags", array(vec![string("v2")]))
+            .with_attribute("datadog.container.tag.team", string("conv-team-first"))
+            .with_attribute("datadog.container.tag.team", string("conv-team-second"))
+            .with_attribute("kube_namespace", string("conv-ns-first"))
+            .with_attribute("kube_namespace", string("conv-ns-second")),
     ]
 }
 
@@ -685,6 +702,11 @@ pub fn conversion_fixture() -> Vec<u8> {
         kind_traces(),
         high_traces(),
         zero_traces(),
+        vec![vec![ProbeSpan::new(
+            REPEATED_SERVICE,
+            "otlpprobe.conv.resource.repeated_container_attributes",
+            SpanKind::Internal,
+        )]],
     ]
     .into_iter()
     .flatten()
@@ -752,7 +774,7 @@ mod tests {
     #[test]
     fn every_span_has_a_distinct_name_of_the_conversion_family() {
         let spans = spans();
-        assert_eq!(spans.len(), 94);
+        assert_eq!(spans.len(), 95);
 
         let names: HashSet<&str> = spans.iter().map(|(_, span)| span.name.as_str()).collect();
         assert_eq!(names.len(), spans.len(), "a span name is not unique");
