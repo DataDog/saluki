@@ -1,8 +1,9 @@
 //! Datadog logs forwarder.
 //!
 //! Sends logs to the logs intakes with the Agent's rules for logs. A bounded queue in front of each destination lets
-//! backpressure reach the encoder. Each destination keeps a fixed number of requests in flight. Retries go on until the
-//! intake accepts a request or rejects it for good.
+//! backpressure reach the encoder. Each destination keeps a fixed number of requests in flight. A reliable destination
+//! retries a request until the intake accepts it or rejects it for good. An unreliable destination sends each request
+//! once.
 //!
 //! The forwarder keeps no retry storage of its own. An accepted payload reaches the intake, is dropped where its retries
 //! end, or is lost when the forwarder stops.
@@ -262,8 +263,7 @@ impl ForwarderBuilder for DatadogLogsForwarderConfiguration {
     async fn build(&self, context: BuildContext) -> Result<Box<dyn Forwarder + Send>, GenericError> {
         let metrics_builder = MetricsBuilder::from_component_context(context.component_context());
         let telemetry = LogsForwarderTelemetry::from_builder(&metrics_builder);
-        // Start the gate from the current setting, not from the snapshot of the view.
-        let secrets_refresher = SecretsGateRefresher::new(self.secrets_in_use.project(|in_use| in_use));
+        let secrets_refresher = SecretsGateRefresher::new(self.secrets_in_use.clone());
         let shared = DestinationContext {
             emitter: DiagnosticsEmitter::from_current(context.identity())
                 .error_context("Failed to create the diagnostics emitter of the logs forwarder.")?,

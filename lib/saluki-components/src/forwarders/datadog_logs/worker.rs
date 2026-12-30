@@ -132,6 +132,9 @@ impl DestinationSender {
             return Ok(false);
         }
 
+        // If the queue gets room just as the destination starts to retry, the payload can still go in the queue. The
+        // Agent has the same race, and the destination doesn't lose the payload:
+        // https://github.com/DataDog/datadog-agent/blob/3869c55a0f41f23837c6d28db24c8389a285d2be/comp/logs-library/sender/destination_sender.go#L122-L126
         let permit = select! {
             biased;
             permit = self.payloads.reserve() => permit.map_err(|_| destination_stopped())?,
