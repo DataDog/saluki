@@ -35,7 +35,6 @@ pub enum UpdateRecovery {
 ///
 /// The schema overlay declares the policy in an entry's `recovery` field, and the build copies it to
 /// [`Leaf::recovery`][crate::Leaf::recovery].
-// TODO: No code acts on a policy. The configuration system rejects every translation error.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RecoveryPolicy {
     /// The action for a load of the local configuration.

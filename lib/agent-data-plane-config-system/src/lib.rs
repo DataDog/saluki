@@ -26,6 +26,7 @@ mod compatibility;
 mod datadog_yaml;
 mod deferred_warnings;
 mod loaded;
+mod recovery;
 mod saluki_env_overlay;
 mod saluki_only;
 mod source;

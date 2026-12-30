@@ -9,13 +9,14 @@
 use std::path::Path;
 
 use agent_data_plane_config::SalukiConfiguration;
-use datadog_agent_config::{apply_datadog_env_vars, datadog_renamed_keys, RenamedKey};
+use datadog_agent_config::{apply_datadog_env_vars, datadog_renamed_keys, LocalRecovery, RenamedKey, TranslateErrors};
 use saluki_config::dynamic::ConfigUpdate;
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tracing::warn;
 
 use crate::deferred_warnings::{self, DeferredWarning};
+use crate::recovery::{self, PolicyLookup, RecoveredSetting, DECLARED_POLICY};
 use crate::source::SourceTree;
 use crate::system::{translate_strict, validate, ConfigurationSystem, ConfigurationUpdates, Error};
 use crate::{datadog_yaml, saluki_env_overlay};
@@ -36,11 +37,14 @@ pub enum EnvPrecedence {
 
 /// Local configuration prepared before a runtime authority is selected.
 pub struct LoadedConfiguration {
-    // Nested local base used for typed translation and Agent-layer merges.
+    // Nested local base used for Agent-layer merges. It still holds each deferred value.
     base: SourceTree,
-    // Strictly translated local snapshot exposed before authority selection and used by standalone
-    // mode.
+    // Translated local snapshot exposed before authority selection and used by standalone mode. Each
+    // deferred setting holds its schema default.
     local: SalukiConfiguration,
+    // The errors of the deferred settings. Standalone mode fails with them, because no Agent snapshot
+    // follows to override the bad values.
+    deferred: Option<TranslateErrors>,
     /// The error that caused the whole file to be read with every key as written.
     ///
     /// `None` when Datadog-style key resolution succeeded. Callers should report this after logging
@@ -59,6 +63,15 @@ pub(crate) struct LoadWarnings {
     pub(crate) sources: Vec<DeferredWarning>,
     /// Warnings from translating the sources into the typed model.
     pub(crate) translation: Vec<DeferredWarning>,
+    /// Each setting that a recovery replaced or deferred. The corrected base doesn't show that anything was
+    /// wrong, so no later translation can repeat these.
+    pub(crate) recovered: Vec<RecoveredSetting>,
+}
+
+impl LoadWarnings {
+    fn log_recovered(&self) {
+        self.recovered.iter().for_each(|setting| setting.log("load"));
+    }
 }
 
 /// A former setting name that a local source used.
@@ -81,15 +94,16 @@ impl From<&RenamedKey> for DeprecatedName {
 }
 
 impl LoadedConfiguration {
-    /// Loads and strictly translates the local file and environment using the requested precedence.
+    /// Loads and translates the local file and environment using the requested precedence.
     ///
     /// The snapshot is translated but not validated: it is not yet authoritative. Under the Datadog
     /// Agent the stream still has settings to contribute, so a local snapshot that could not run on
     /// its own is normal here. Whichever authority [`run`](Self::run) or
     /// [`standalone`](Self::standalone) selects applies validation.
     ///
-    /// The file's Datadog keys are read as the Datadog Agent reads them (see [`datadog_yaml`]). If
-    /// that reading cannot be built or translated but the file read with every key as written can,
+    /// The file's Datadog keys are read as the Datadog Agent reads them (see [`datadog_yaml`]). A value
+    /// in that reading that cannot be translated is replaced or deferred if its setting's recovery policy
+    /// allows it. If the reading still cannot be built or translated but the file read with every key as written can,
     /// the second reading is used: a respelled key whose value cannot be translated is ignored rather
     /// than failing the load. [`yaml_fallback_error`](Self::yaml_fallback_error) retains the cause.
     /// Both readings use the same file contents. A value that translates is kept, even if a component
@@ -103,10 +117,21 @@ impl LoadedConfiguration {
         let text = std::fs::read_to_string(path).map_err(|e| Error::Base {
             message: format!("read `{}`: {e}", path.display()),
         })?;
-        let reading = read_local(&text, path, &env_vars(env), env, datadog_renamed_keys())?;
+        Self::from_reading(read_local(
+            &text,
+            path,
+            &env_vars(env),
+            env,
+            datadog_renamed_keys(),
+            DECLARED_POLICY,
+        )?)
+    }
+
+    fn from_reading(reading: LocalReading) -> Result<Self, Error> {
         Ok(Self {
             local: reading.local?,
             base: reading.base,
+            deferred: reading.deferred,
             yaml_fallback_error: reading.yaml_fallback_error,
             deprecated_names: reading.deprecated_names,
             warnings: reading.warnings,
@@ -127,22 +152,24 @@ impl LoadedConfiguration {
 
     /// Returns the typed snapshot of the local file and environment.
     ///
-    /// Values from the Datadog Agent stream have not been applied to this snapshot.
+    /// Values from the Datadog Agent stream have not been applied to this snapshot. A setting whose bad
+    /// value waits for the first Agent snapshot shows its schema default.
     pub fn local(&self) -> &SalukiConfiguration {
         &self.local
     }
 
     /// Uses the Datadog Agent's configuration stream as the runtime authority.
     ///
-    /// Waits for the initial Agent snapshot, layers it over the local sources, and strictly
-    /// translates the result. Returns the system together with the [`ConfigurationUpdates`] that
-    /// apply each later update. The caller must run them.
+    /// Waits for the initial Agent snapshot, layers it over the local sources, and translates the
+    /// result. A deferred local value fails startup unless the Agent overrides it. Returns the system
+    /// together with the [`ConfigurationUpdates`] that apply each later update. The caller must run them.
     ///
     /// This logs the warnings that reading the local sources emitted, such as for an environment
     /// variable that can't be decoded: the merged sources reuse what was read, so nothing reads them
     /// again. The warnings from translating the local snapshot are dropped, because translating the
-    /// merged sources runs after logging is initialized and logs its own warnings. Call this once
-    /// logging is initialized.
+    /// merged sources runs after logging is initialized and logs its own warnings. The recoveries of the
+    /// local load are logged only after the merged configuration is accepted. Call this once logging is
+    /// initialized.
     ///
     /// # Errors
     ///
@@ -152,7 +179,9 @@ impl LoadedConfiguration {
         self, config_stream: mpsc::Receiver<ConfigUpdate>,
     ) -> Result<(ConfigurationSystem, ConfigurationUpdates), Error> {
         self.warnings.sources.iter().for_each(DeferredWarning::log);
-        ConfigurationSystem::connected(config_stream, self.base).await
+        let connected = ConfigurationSystem::connected(config_stream, self.base, DECLARED_POLICY).await?;
+        self.warnings.log_recovered();
+        Ok(connected)
     }
 
     /// Uses the translated local configuration as the runtime authority.
@@ -162,27 +191,37 @@ impl LoadedConfiguration {
     /// result of the Agent's initial snapshot.
     ///
     /// The local sources were read and translated before logging was initialized. This logs the
-    /// warnings that both steps emitted, such as a value that ADP replaced with its default. Call this
-    /// once logging is initialized.
+    /// warnings that both steps emitted, such as a value that ADP replaced with its default. It logs the
+    /// recoveries of the load only if it accepts the configuration. Call this once logging is initialized.
     ///
     /// # Errors
     ///
-    /// Returns an error if the local configuration fails validation.
+    /// Returns an error if the load deferred a value that cannot be translated, or if the local
+    /// configuration fails validation.
     pub async fn standalone(self) -> Result<ConfigurationSystem, Error> {
-        let LoadWarnings { sources, translation } = &self.warnings;
+        let LoadWarnings {
+            sources, translation, ..
+        } = &self.warnings;
         sources.iter().chain(translation).for_each(DeferredWarning::log);
+        if let Some(source) = self.deferred {
+            return Err(Error::Translate { source });
+        }
         validate(&self.local)?;
+        self.warnings.log_recovered();
         Ok(ConfigurationSystem::standalone(self.local, self.base))
     }
 }
 
 /// The local sources as [`LoadedConfiguration::load`] reads them.
 pub(crate) struct LocalReading {
-    /// The base of the selected key reading.
+    /// The base of the selected key reading, without each bad value that a recovery replaced with the
+    /// schema default.
     pub(crate) base: SourceTree,
-    /// The strict translation of `base`, or the Agent-style reading's error when neither reading
-    /// translates.
+    /// The translation of `base` with each deferred setting at its schema default, or the Agent-style
+    /// reading's error when neither reading translates.
     pub(crate) local: Result<SalukiConfiguration, Error>,
+    /// The errors of the settings whose bad value is still in `base`; `None` when nothing was deferred.
+    pub(crate) deferred: Option<TranslateErrors>,
     /// The error that caused every key to be read as written; `None` when the Agent-style reading
     /// is used.
     pub(crate) yaml_fallback_error: Option<Error>,
@@ -197,9 +236,12 @@ pub(crate) struct LocalReading {
 ///
 /// `renamed` lists the former setting names to move and report (see [`build_base_from`]).
 ///
-/// The Agent-style reading is used unless only the keys-as-written reading translates. When neither
-/// translates, the Agent-style base is kept with its translation error, so a caller that only needs
-/// the base can still use it.
+/// `policy_of` says how to recover a setting that fails translation in the Agent-style reading. The
+/// keys-as-written reading is never corrected.
+///
+/// The Agent-style reading, corrected if needed, is used unless only the keys-as-written reading
+/// translates. When neither translates, the Agent-style base is kept with its translation error, so a
+/// caller that only needs the base can still use it.
 ///
 /// This runs before logging is initialized, so the warnings that reading and translating emit are
 /// kept in the reading instead of logged. Only the selected reading's warnings are kept.
@@ -210,6 +252,7 @@ pub(crate) struct LocalReading {
 /// reading does not translate.
 pub(crate) fn read_local(
     text: &str, origin: &Path, vars: &[(String, String)], env: EnvPrecedence, renamed: &[RenamedKey],
+    policy_of: PolicyLookup,
 ) -> Result<LocalReading, Error> {
     // Every value the local sources supply was set explicitly: the file set it or an environment
     // variable supplied it.
@@ -222,7 +265,12 @@ pub(crate) fn read_local(
         built.map(|(base, names)| {
             let base = SourceTree::all_explicit(base);
             let (local, translation) = deferred_warnings::capture(|| translate_strict(&base));
-            (base, names, local, LoadWarnings { sources, translation })
+            let warnings = LoadWarnings {
+                sources,
+                translation,
+                recovered: Vec::new(),
+            };
+            (base, names, local, warnings)
         })
     };
     let (error, base) = match attempt(KeyReading::Datadog) {
@@ -230,12 +278,29 @@ pub(crate) fn read_local(
             return Ok(LocalReading {
                 base,
                 local: Ok(local),
+                deferred: None,
                 yaml_fallback_error: None,
                 deprecated_names,
                 warnings,
             })
         }
-        Ok((base, deprecated_names, Err(error), _)) => (error, Some((base, deprecated_names))),
+        Ok((base, deprecated_names, Err(error), warnings)) => match RecoveredLocal::recover(&base, error, policy_of) {
+            Ok(recovery) => {
+                return Ok(LocalReading {
+                    base: recovery.base,
+                    local: Ok(recovery.local),
+                    deferred: recovery.deferred,
+                    yaml_fallback_error: None,
+                    deprecated_names,
+                    warnings: LoadWarnings {
+                        sources: warnings.sources,
+                        translation: recovery.translation_warnings,
+                        recovered: recovery.recovered,
+                    },
+                })
+            }
+            Err(error) => (error, Some((base, deprecated_names))),
+        },
         Err(error) => (error, None),
     };
 
@@ -249,6 +314,7 @@ pub(crate) fn read_local(
         (Some((plain, deprecated_names, local, warnings)), _) => Ok(LocalReading {
             base: plain,
             local: Ok(local),
+            deferred: None,
             yaml_fallback_error: Some(error),
             deprecated_names,
             warnings,
@@ -256,11 +322,49 @@ pub(crate) fn read_local(
         (None, Some((base, deprecated_names))) => Ok(LocalReading {
             base,
             local: Err(error),
+            deferred: None,
             yaml_fallback_error: None,
             deprecated_names,
             warnings: LoadWarnings::default(),
         }),
         (None, None) => Err(error),
+    }
+}
+
+/// The Agent-style reading after a recovery.
+struct RecoveredLocal {
+    base: SourceTree,
+    local: SalukiConfiguration,
+    deferred: Option<TranslateErrors>,
+    translation_warnings: Vec<DeferredWarning>,
+    recovered: Vec<RecoveredSetting>,
+}
+
+impl RecoveredLocal {
+    /// Corrects `base`, which failed with `error`, and translates it once more.
+    ///
+    /// # Errors
+    ///
+    /// Returns `error` if it isn't a translation error, if a setting's policy doesn't allow a recovery, or
+    /// if the corrected sources fail translation too.
+    fn recover(base: &SourceTree, error: Error, policy_of: PolicyLookup) -> Result<Self, Error> {
+        let Error::Translate { source: errors } = error else {
+            return Err(error);
+        };
+        let Some(correction) = recovery::correct_local(base, &errors, policy_of) else {
+            return Err(Error::Translate { source: errors });
+        };
+        let (local, translation_warnings) = deferred_warnings::capture(|| translate_strict(&correction.snapshot));
+        let Ok(local) = local else {
+            return Err(Error::Translate { source: errors });
+        };
+        Ok(Self {
+            base: correction.base,
+            local,
+            deferred: errors.filter(|error| policy_of(error.leaf()).local == LocalRecovery::Defer),
+            translation_warnings,
+            recovered: correction.recovered,
+        })
     }
 }
 
@@ -367,12 +471,13 @@ mod tests {
     use std::collections::HashMap;
 
     use bytesize::ByteSize;
-    use saluki_config::dynamic::ConfigSetting;
+    use datadog_agent_config::{leaves, InitialRecovery, RecoveryPolicy, UpdateRecovery};
+    use saluki_config::dynamic::{ConfigSetting, Provenance as StreamProvenance};
     use saluki_config::test_env_lock;
     use serde_json::json;
 
     use super::*;
-    use crate::compatibility::log_capture;
+    use crate::compatibility::log_capture::{self, CapturedEvent};
 
     /// Builds the typed base from `text` and the process environment.
     fn build_base(path: &Path, text: &str, env: EnvPrecedence, reading: KeyReading) -> Result<Value, Error> {
@@ -583,6 +688,7 @@ mod tests {
             &vars,
             EnvPrecedence::AfterFile,
             datadog_renamed_keys(),
+            DECLARED_POLICY,
         )
         .expect("local sources read");
 
@@ -606,6 +712,7 @@ mod tests {
         loaded.warnings = LoadWarnings {
             sources: warning("from the sources"),
             translation: warning("from translation"),
+            recovered: Vec::new(),
         };
         let (_agent_tx, agent_rx) = mpsc::channel(1);
 
@@ -625,6 +732,7 @@ mod tests {
             &[],
             EnvPrecedence::AfterFile,
             datadog_renamed_keys(),
+            DECLARED_POLICY,
         )
         .expect("local sources read");
 
@@ -1119,6 +1227,7 @@ mod tests {
                 &vars,
                 EnvPrecedence::AfterFile,
                 datadog_renamed_keys(),
+                DECLARED_POLICY,
             )
             .and_then(|reading| reading.local)
             .unwrap_or_else(|e| panic!("{file:?} {environment:?} should load: {e}"));
@@ -2354,6 +2463,7 @@ mod tests {
                 &[],
                 EnvPrecedence::Disabled,
                 RENAMED_SETTINGS,
+                DECLARED_POLICY,
             )
             .expect("local sources read")
         };
@@ -2423,5 +2533,300 @@ mod tests {
             .map(|rule| rule.prefix.as_str())
             .collect();
         assert_eq!(prefixes, ["a.", ""]);
+    }
+
+    const RECOVERY_YAML: &str = "recovery.yaml";
+
+    /// Every setting starts with its schema default.
+    const USE_SCHEMA_DEFAULT: PolicyLookup = |_| RecoveryPolicy {
+        local: LocalRecovery::UseSchemaDefault,
+        ..RecoveryPolicy::REJECT
+    };
+
+    /// `dogstatsd_port` rejects. Every other setting waits for the first snapshot, whose bad values it replaces.
+    const DEFER_ALL_BUT_PORT: PolicyLookup = |leaf| {
+        if leaf.key == leaves::DOGSTATSD_PORT.key {
+            return RecoveryPolicy::REJECT;
+        }
+        RecoveryPolicy {
+            local: LocalRecovery::Defer,
+            initial: InitialRecovery::UseLocalOrDefault,
+            update: UpdateRecovery::KeepPrevious,
+        }
+    };
+
+    fn read_with_policy(yaml: &str, policy_of: PolicyLookup) -> LocalReading {
+        read_local(
+            yaml,
+            Path::new(RECOVERY_YAML),
+            &[],
+            EnvPrecedence::Disabled,
+            datadog_renamed_keys(),
+            policy_of,
+        )
+        .expect("the base builds")
+    }
+
+    fn load_with_policy(yaml: &str, policy_of: PolicyLookup) -> LoadedConfiguration {
+        LoadedConfiguration::from_reading(read_with_policy(yaml, policy_of)).expect("the local sources load")
+    }
+
+    /// Runs `loaded` in standalone mode, and returns the warnings that it logs.
+    fn run_standalone(loaded: LoadedConfiguration) -> (Result<ConfigurationSystem, Error>, Vec<CapturedEvent>) {
+        log_capture::capture(|| block_on(loaded.standalone()))
+    }
+
+    /// Runs `loaded` with `settings` as the first Agent snapshot, and returns the warnings that it logs.
+    fn run_connected(
+        loaded: LoadedConfiguration, settings: impl IntoIterator<Item = ConfigSetting>,
+    ) -> (Result<ConfigurationSystem, Error>, Vec<CapturedEvent>) {
+        let (agent_tx, agent_rx) = mpsc::channel(1);
+        agent_tx
+            .try_send(ConfigUpdate::snapshot(settings))
+            .expect("the stream has room");
+        let (result, events) = log_capture::capture(|| block_on(loaded.run(agent_rx)));
+        (result.map(|(system, _)| system), events)
+    }
+
+    /// The fields of each recovery warning in `events`.
+    fn recovery_warnings(events: Vec<CapturedEvent>) -> Vec<HashMap<String, String>> {
+        events
+            .into_iter()
+            .filter(|event| event.fields["message"].ends_with("accepted with recovery."))
+            .map(|event| event.fields)
+            .collect()
+    }
+
+    fn fields(expected: &[(&str, &str)]) -> HashMap<String, String> {
+        expected
+            .iter()
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn a_local_schema_default_starts_both_modes_and_leaves_the_base() {
+        let load = || {
+            load_with_policy(
+                "api_key: test\ndogstatsd_workers_count: -8675309\ndogstatsd_buffer_count: 7\n",
+                USE_SCHEMA_DEFAULT,
+            )
+        };
+        assert!(load().yaml_fallback_error.is_none());
+        assert_eq!(load().local().domains.dogstatsd.listeners.workers_count, 0);
+
+        for (mode, (result, events)) in [
+            ("standalone", run_standalone(load())),
+            ("connected", run_connected(load(), [])),
+        ] {
+            let system = result.unwrap_or_else(|error| panic!("{mode}: {error}"));
+            assert_eq!(system.config().domains.dogstatsd.listeners.workers_count, 0, "{mode}");
+            assert_eq!(
+                system.sources().to_value(),
+                json!({ "api_key": "test", "dogstatsd_buffer_count": 7 }),
+                "{mode}"
+            );
+            assert_eq!(
+                recovery_warnings(events),
+                [fields(&[
+                    ("message", "Local configuration accepted with recovery."),
+                    ("key", "dogstatsd_workers_count"),
+                    ("reason", "worker count must be greater than or equal to 0"),
+                    ("errors", "1"),
+                    ("event", "load"),
+                    ("context", "local"),
+                    ("action", "use_schema_default"),
+                    ("provenance", "explicit"),
+                    ("effective_source", "schema_default"),
+                ])],
+                "{mode}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_local_recovery_is_not_logged_when_startup_fails() {
+        // The file has no API key, so validation rejects it in both modes.
+        let load = || load_with_policy("dogstatsd_workers_count: -1\n", USE_SCHEMA_DEFAULT);
+
+        for (result, events) in [run_standalone(load()), run_connected(load(), [])] {
+            assert!(matches!(result, Err(Error::MissingApiKey)));
+            assert!(recovery_warnings(events).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_deferred_local_value_fails_standalone_startup() {
+        // Without an API key, validation fails too. The translation error takes priority.
+        // As the Agent does, the first reading finds the respelled key.
+        for yaml in [
+            "dogstatsd_workers_count: -8675309\n",
+            "DogStatsD_Workers_Count: -8675309\n",
+        ] {
+            let loaded = load_with_policy(yaml, DEFER_ALL_BUT_PORT);
+            assert!(loaded.yaml_fallback_error.is_none(), "{yaml:?}");
+            assert_eq!(loaded.local().domains.dogstatsd.listeners.workers_count, 0, "{yaml:?}");
+
+            let (result, events) = run_standalone(loaded);
+
+            let Err(error) = result else {
+                panic!("{yaml:?} should fail standalone startup");
+            };
+            assert_eq!(
+                error.to_string(),
+                "1 config translation error(s):\n  - error translating config key `dogstatsd_workers_count`, worker \
+                 count must be greater than or equal to 0"
+            );
+            assert!(recovery_warnings(events).is_empty(), "{yaml:?}");
+        }
+    }
+
+    #[test]
+    fn standalone_startup_fails_with_the_deferred_errors_only() {
+        const POLICY: PolicyLookup = |leaf| {
+            if leaf.key == leaves::LOG_FILE_MAX_SIZE.key {
+                USE_SCHEMA_DEFAULT(leaf)
+            } else {
+                DEFER_ALL_BUT_PORT(leaf)
+            }
+        };
+        let loaded = load_with_policy("dogstatsd_workers_count: -1\nlog_file_max_size: bogus\n", POLICY);
+        assert_eq!(loaded.base.to_value(), json!({ "dogstatsd_workers_count": -1 }));
+
+        let Err(Error::Translate { source }) = run_standalone(loaded).0 else {
+            panic!("the deferred value should fail standalone startup");
+        };
+        let keys: Vec<_> = source.into_iter().map(|error| error.key()).collect();
+        assert_eq!(keys, ["dogstatsd_workers_count"]);
+    }
+
+    #[test]
+    fn a_deferred_local_value_starts_when_the_agent_overrides_it() {
+        let loaded = load_with_policy("api_key: test\ndogstatsd_workers_count: -1\n", DEFER_ALL_BUT_PORT);
+
+        let (result, events) = run_connected(loaded, [ConfigSetting::explicit("dogstatsd_workers_count", json!(6))]);
+
+        let system = result.expect("the Agent's value wins");
+        assert_eq!(system.config().domains.dogstatsd.listeners.workers_count, 6);
+        // A deferral picks no value, so the warning names no effective source.
+        assert_eq!(
+            recovery_warnings(events),
+            [fields(&[
+                ("message", "Local configuration accepted with recovery."),
+                ("key", "dogstatsd_workers_count"),
+                ("reason", "worker count must be greater than or equal to 0"),
+                ("errors", "1"),
+                ("event", "load"),
+                ("context", "local"),
+                ("action", "defer"),
+                ("provenance", "explicit"),
+            ])]
+        );
+    }
+
+    #[test]
+    fn a_deferred_local_value_fails_startup_when_the_agent_does_not_override_it() {
+        let workers = |value, provenance| ConfigSetting::new("dogstatsd_workers_count", json!(value), provenance);
+        for settings in [
+            vec![],
+            // An Agent default doesn't override a local value.
+            vec![workers(0, StreamProvenance::Default)],
+            // The first snapshot has the same bad value, as when the Agent reads the same file.
+            vec![workers(-1, StreamProvenance::Explicit)],
+        ] {
+            let loaded = load_with_policy("api_key: test\ndogstatsd_workers_count: -1\n", DEFER_ALL_BUT_PORT);
+            let (agent_tx, agent_rx) = mpsc::channel(1);
+            agent_tx
+                .try_send(ConfigUpdate::snapshot(settings.clone()))
+                .expect("the stream has room");
+
+            // `run` uses the declared policies, so connect with the test's policy, which could recover an Agent value.
+            let result = block_on(ConfigurationSystem::connected(
+                agent_rx,
+                loaded.base,
+                DEFER_ALL_BUT_PORT,
+            ));
+
+            let Err(Error::Translate { source }) = result else {
+                panic!("{settings:?} should fail startup");
+            };
+            // The error of the bad value that both layers have is reported once.
+            assert_eq!(source.into_iter().count(), 1, "{settings:?}: {source}");
+        }
+    }
+
+    #[test]
+    fn a_local_setting_that_rejects_or_has_no_policy_leads_to_the_second_reading() {
+        // The second reading ignores the respelled keys, so it translates.
+        let respelled = "DogStatsD_Workers_Count: -1\nDogStatsD_Port: -1\n";
+        // Only the default `forwarder_backoff_max` is too small, and the base doesn't hold it.
+        let not_in_base = "Forwarder_Backoff_Base: 1000\n";
+        for (yaml, policy_of) in [
+            (respelled, DEFER_ALL_BUT_PORT),
+            (respelled, DECLARED_POLICY),
+            (not_in_base, USE_SCHEMA_DEFAULT),
+        ] {
+            let reading = read_with_policy(yaml, policy_of);
+            assert!(reading.yaml_fallback_error.is_some(), "{yaml:?}");
+            assert!(reading.local.is_ok(), "{yaml:?}");
+            assert!(reading.deferred.is_none(), "{yaml:?}");
+            assert!(reading.warnings.recovered.is_empty(), "{yaml:?}");
+            assert_eq!(
+                reading.base,
+                SourceTree::all_explicit(saluki_config::yaml::from_str(yaml).expect("the YAML parses")),
+                "{yaml:?}"
+            );
+        }
+
+        // The second reading is strict: it fails on the same value, whatever the policy says.
+        let reading = read_with_policy("dogstatsd_workers_count: -1\ndogstatsd_port: -1\n", DEFER_ALL_BUT_PORT);
+        let error = reading.local.expect_err("neither reading translates").to_string();
+        assert!(
+            error.contains("dogstatsd_workers_count") && error.contains("dogstatsd_port"),
+            "{error}"
+        );
+        assert_eq!(
+            reading.base.to_value(),
+            json!({ "dogstatsd_workers_count": -1, "dogstatsd_port": -1 })
+        );
+    }
+
+    #[test]
+    fn a_failed_local_second_pass_leads_to_the_second_reading() {
+        // The maximum doesn't fit in a duration. Its schema default is then too small for the base.
+        let yaml = "Forwarder_Backoff_Base: 1000\nForwarder_Backoff_Max: 1.0e+100\n";
+
+        let reading = read_with_policy(yaml, USE_SCHEMA_DEFAULT);
+
+        let error = reading
+            .yaml_fallback_error
+            .expect("the second reading is used")
+            .to_string();
+        assert!(error.contains("fits in a duration"), "{error}");
+        assert!(reading.warnings.recovered.is_empty());
+        assert_eq!(
+            reading.base.to_value(),
+            json!({ "Forwarder_Backoff_Base": 1000, "Forwarder_Backoff_Max": 1e100 })
+        );
+    }
+
+    #[test]
+    fn a_translation_warning_is_kept_once_when_a_local_second_pass_runs() {
+        let loaded = load_with_policy(
+            "api_key: test\ndogstatsd_workers_count: -1\necs_deployment_mode: bogus\n",
+            USE_SCHEMA_DEFAULT,
+        );
+
+        let (result, events) = run_standalone(loaded);
+
+        result.expect("the recovered configuration starts");
+        let count = |text: &str| {
+            events
+                .iter()
+                .filter(|event| event.fields["message"].contains(text))
+                .count()
+        };
+        assert_eq!(count("ecs_deployment_mode"), 1);
+        assert_eq!(count("accepted with recovery"), 1);
     }
 }

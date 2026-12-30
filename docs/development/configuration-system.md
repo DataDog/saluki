@@ -50,6 +50,7 @@ A generated witness trait creates a compile-time obligation to translate every s
 | Saluki-only defaults | `lib/agent-data-plane-config/src/defaults.rs` |
 | Runtime loading and authority selection | `lib/agent-data-plane-config-system/src/loaded.rs` |
 | Translation gate and update loop | `lib/agent-data-plane-config-system/src/system.rs` |
+| Correction of sources that fail translation | `lib/agent-data-plane-config-system/src/recovery.rs` |
 | Datadog environment reader | `lib/datadog-agent/config/src/env_reader.rs` |
 | Saluki-only environment reader (by convention, with no table) | `lib/agent-data-plane-config-system/src/saluki_env_overlay.rs` |
 | Merged sources with per-value provenance | `lib/agent-data-plane-config-system/src/source.rs` |
@@ -228,8 +229,37 @@ The field names one action for each context:
 An entry without `recovery` rejects in every context. The build fails if a context is missing, if a context names an
 action that it doesn't offer, or if an entry with `none` or `unknown` support has the field.
 
-Code generation copies the policy to `Leaf::recovery`. The configuration system doesn't act on a policy yet, and no entry
-declares one: every translation error rejects.
+Code generation copies the policy to `Leaf::recovery`. No entry declares a policy, so every setting rejects.
+
+### How recovery works
+
+Recovery corrects the sources and translates them again. It never writes to `SalukiConfiguration`, so the result is the
+configuration that ADP builds without the bad value. There are at most two passes, and one bad setting that can't be
+corrected rejects everything:
+
+1. ADP translates the sources. If any setting that fails has a policy that rejects, ADP stops here.
+2. ADP replaces every bad setting in the sources at once, and translates them again.
+3. If the second pass or validation fails, ADP rejects the candidate. Otherwise, it commits the corrected sources and the
+   model together.
+
+A list or a map is one setting, so ADP replaces all of it even if only one entry is bad.
+
+The merged sources don't record which layer supplied a value, so ADP finds it from the two layers. The `initial` and
+`update` actions apply only to a value that the Agent supplied. If the bad value is local, or if neither layer holds the
+setting, ADP rejects. A schema default that doesn't fit another setting is an example of the second case.
+`metric_filterlist` and `metric_filterlist_match_prefix` always reject an Agent value that fails, because an older Agent
+can supply them under two names.
+
+`keep_previous` restores the value and the provenance from the last accepted Agent layer. If the Agent had not supplied
+the setting, `keep_previous` does the same as `use_local_or_default`.
+
+For the local sources, recovery applies to the reading that resolves keys as the Agent does. If it fails, ADP reads the
+file with every key as written, without recovery.
+
+- `use_schema_default` removes the bad value from the local sources for good.
+- `defer` leaves the bad value in the local sources. `LoadedConfiguration::local` shows the schema default instead.
+  Standalone mode fails with the deferred errors. With an Agent, startup fails unless the Agent overrides the value. If a
+  later snapshot drops that override, ADP rejects the snapshot.
 
 ### Translation errors
 
@@ -259,6 +289,28 @@ keeps the warnings and errors that these steps emit, and logs them again later w
 - `LoadedConfiguration::run` logs only the warnings from reading the local sources, such as for an environment variable
   that can't be decoded. The merged sources reuse what was read, so nothing reads it again. Translating the merged
   sources runs after logging starts and logs its own warnings, so the kept translation warnings are dropped.
+
+If a recovery translates the sources twice, ADP logs the warnings of the second pass only.
+
+### Recovery warnings
+
+ADP logs one warning for each recovered setting, after it accepts the configuration. If it rejects the configuration, it
+reports only the rejection. The message ends with `accepted with recovery.`, and starts with `Local configuration`,
+`Initial configuration`, or `Configuration update`. The warning never contains the bad value. Its fields are:
+
+| Field | Value |
+|---|---|
+| `key` | The setting |
+| `reason`, `entry` | The reason of the setting's first error, and the index of the bad entry for a list |
+| `errors` | How many errors the setting had |
+| `event` | `load`, `snapshot`, or `partial` |
+| `context` | `local`, `initial`, or `update` |
+| `action` | The action from the policy |
+| `provenance` | The provenance of the bad value: `explicit` or `default` |
+| `effective_source` | Where the value now comes from: `previous`, `local`, or `schema_default`. Absent for `defer` |
+| `retained_provenance` | The provenance of the restored value, if `effective_source` is `previous` |
+
+`run` and `standalone` both log the recoveries of the local load, because the corrected sources no longer show them.
 
 Don't warn about a value that an input didn't set explicitly, such as a schema default: in standalone mode, the warning
 appears at every startup.
@@ -298,11 +350,14 @@ that the typed model doesn't carry, so they read the sources rather than the mod
 
 ### Runtime updates
 
-Startup translation is strict. Live updates are translated against tentative state. On success, the update task
-replaces the retained sources and publishes the typed model before releasing the sources lock. Separate reads of the
-model and the sources can still observe different versions; they don't form a combined snapshot. On failure, the task
-keeps the last-known-good model and leaves the sources as they were. It logs one warning for the rejected update, with
-its `context`, its `event` (`snapshot` or `partial`), and the `error`.
+The first snapshot and each live update are translated against tentative state. If translation fails and each bad
+setting's [recovery policy](#recovery-policies) allows it, `evaluate` corrects the Agent layer and translates once more.
+A first snapshot that still fails stops ADP.
+
+For a live update that succeeds, the update task replaces the retained sources and publishes the typed model before
+releasing the sources lock. Separate reads of the model and the sources can still observe different versions; they don't
+form a combined snapshot. On failure, the task keeps the last-known-good model and leaves the sources as they were. It
+logs one warning for the rejected update, with its `context`, its `event` (`snapshot` or `partial`), and the `error`.
 
 `ConfigurationSystem` holds the read-only `LiveSource` of a `live::channel`, and the update task owns its only
 `LivePublisher`. Tests that need a changing value create their own channel and publish replacements through it.
