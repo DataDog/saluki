@@ -15,8 +15,11 @@ CI workspaces:
   extract and scan the review.
 - `post`: validates and scans the review a second time. The script prints the review instead of posting it.
 
-The script runs each provider with your local login, and doesn't load your user-level settings, plugins, hooks, or MCP
-servers, because CI has none of them. The model is the CLI default, as in CI, unless you set one.
+The script uses your local provider credentials. Claude follows its normal credential selection. An exported
+ANTHROPIC_API_KEY can take precedence over a saved Claude login.
+
+The script skips user-level settings, plugins, hooks, and MCP servers, because CI has none of them. The model is the
+CLI default, as in CI, unless you set one.
 
 Run it from a checkout of the repository to review.
 
