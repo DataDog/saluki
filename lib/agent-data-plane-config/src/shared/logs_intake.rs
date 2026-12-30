@@ -168,6 +168,8 @@ impl AdditionalLogsEndpoint {
             path_prefix: string(&path_of("path_prefix"), field(entry, "path_prefix"), decoder)?,
             use_ssl: optional_boolean("use_ssl")?,
             is_reliable: optional_boolean("is_reliable")?.unwrap_or(true),
+            // The Agent also reads a number of seconds:
+            // https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/comp/logs/agent/config/endpoints.go#L261-L262
             connection_reset_interval: optional("connection_reset_interval")
                 .map(|value| integer(&path_of("connection_reset_interval"), value, decoder))
                 .transpose()?
