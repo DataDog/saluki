@@ -170,12 +170,18 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, Vec<DeferredWarning>) {
     let layer = CaptureLayer::default();
     let subscriber = tracing_subscriber::registry().with(layer.clone());
     let result = tracing::subscriber::with_default(subscriber, f);
+    // `tracing` caches which events are enabled when a subscriber registers, but not when one drops. Without this, the
+    // process keeps the capturing subscriber's level, and each disabled `debug!` and `trace!` asks the log filter.
+    tracing::callsite::rebuild_interest_cache();
     let warnings = std::mem::take(&mut *layer.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
     (result, warnings)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
+    use tracing::level_filters::LevelFilter;
     use tracing::{error, info, warn, Level};
 
     use super::*;
@@ -260,5 +266,27 @@ mod tests {
             kinds.0,
             ["config_key: str", "count: i64", "enabled: bool", "message: debug"]
         );
+    }
+
+    #[test]
+    fn capture_does_not_leave_every_log_level_enabled() {
+        // Regression: a capture left the process-wide level at `TRACE`, so each disabled `debug!` and `trace!` on a hot
+        // path asked the log filter. Another test's subscriber can raise the level too, so try until it is gone.
+        let subscriber = tracing_subscriber::registry().with(LevelFilter::WARN);
+        tracing::subscriber::with_default(subscriber, || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                capture(|| ());
+                if LevelFilter::current() == LevelFilter::WARN {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "the level stays at {}",
+                    LevelFilter::current()
+                );
+                std::thread::yield_now();
+            }
+        });
     }
 }
