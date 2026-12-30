@@ -60,7 +60,13 @@ pub struct AdditionalLogsDestination {
     /// URL of the logs intake, without the intake path: the scheme, the authority, and an optional path prefix.
     pub endpoint: String,
 
-    /// The API key of the logs intake. A change reaches the next attempt.
+    /// The API key that `endpoint` was resolved with.
+    ///
+    /// The forwarder builds with this key, so that a change of the configuration before the build can't make it fail.
+    pub startup_api_key: String,
+
+    /// The API key of the logs intake. A change reaches the next attempt, unless the new key is blank or can't go in an
+    /// HTTP header.
     pub api_key: Live<String>,
 
     /// Whether the destination is reliable.
@@ -160,15 +166,14 @@ impl DatadogLogsForwarderConfiguration {
 
     /// Builds a destination that sends to `endpoint`.
     fn build_destination(
-        &self, endpoint: &str, api_key: &Live<String>, is_reliable: bool, connection_reset_interval: Duration,
-        shared: &DestinationContext,
+        &self, endpoint: &str, startup_api_key: &str, api_key: &Live<String>, is_reliable: bool,
+        connection_reset_interval: Duration, shared: &DestinationContext,
     ) -> Result<Destination, GenericError> {
         let uri = self.intake_uri(endpoint)?;
         let client = intake_http_client_builder(&self.http_client_settings(connection_reset_interval))?
             .build()
             .error_context("Failed to build the logs HTTP client.")?;
-        // A view only refreshes its snapshot when it waits for a change, so read the current key through a new view.
-        let api_key_cell = ApiKeyCell::new(api_key.project(|key| key).as_str())
+        let api_key_cell = ApiKeyCell::new(startup_api_key)
             .with_error_context(|| format!("Invalid API key for the logs intake '{endpoint}'."))?;
 
         Ok(Destination {
@@ -266,6 +271,8 @@ impl ForwarderBuilder for DatadogLogsForwarderConfiguration {
 
         let mut destinations = vec![self.build_destination(
             &self.endpoint,
+            // A view only refreshes its snapshot when it waits for a change, so read the current key through a new view.
+            self.api_key.project(|key| key).as_str(),
             &self.api_key,
             true,
             self.connection_reset_interval,
@@ -274,6 +281,7 @@ impl ForwarderBuilder for DatadogLogsForwarderConfiguration {
         for additional in &self.additional_destinations {
             destinations.push(self.build_destination(
                 &additional.endpoint,
+                &additional.startup_api_key,
                 &additional.api_key,
                 additional.is_reliable,
                 additional.connection_reset_interval,
