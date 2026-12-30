@@ -670,20 +670,6 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         presence_matters: false,
     },
     ClassifierEntry {
-        yaml_path: "multi_region_failover.failover_logs",
-        support_level: SupportLevel::Incompatible(Severity::Medium),
-        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Logs]),
-        default: DefaultValue::Json("false"),
-        presence_matters: false,
-    },
-    ClassifierEntry {
-        yaml_path: "multi_region_failover.logs_service_allowlist",
-        support_level: SupportLevel::Incompatible(Severity::Medium),
-        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Logs]),
-        default: DefaultValue::Json("[]"),
-        presence_matters: false,
-    },
-    ClassifierEntry {
         yaml_path: "otlp_config.metrics.batch.flush_timeout",
         support_level: SupportLevel::Incompatible(Severity::Low),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Otlp]),

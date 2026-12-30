@@ -26,8 +26,8 @@ pub(crate) use self::dogstatsd::{
     dogstatsd_mapper_profiles, metric_mirroring, metric_name_filter, tag_filter_entries, tag_value_allowlist,
 };
 pub(crate) use self::logs::{
-    additional_logs_destination, logs_compression, logs_forwarder_configuration, logs_processing_rules,
-    logs_tag_filters,
+    additional_logs_destination, logs_compression, logs_failover_filter, logs_failover_state,
+    logs_forwarder_configuration, logs_processing_rules, logs_tag_filters,
 };
 pub(crate) use self::otlp::{
     otlp_context_settings, otlp_debug_verbosity, otlp_logs_batch_settings, otlp_logs_settings, otlp_metrics_settings,

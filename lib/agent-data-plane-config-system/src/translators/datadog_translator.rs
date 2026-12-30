@@ -2058,8 +2058,20 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.multi_region_failover.apm_failover = value;
     }
 
+    fn consume_multi_region_failover_failover_logs(&mut self, value: bool) {
+        self.config.domains.multi_region_failover.logs_failover.enabled = value;
+    }
+
     fn consume_multi_region_failover_failover_metrics(&mut self, value: bool) {
         self.config.domains.multi_region_failover.metric_mirroring.enabled = value;
+    }
+
+    fn consume_multi_region_failover_logs_service_allowlist(&mut self, value: Vec<String>) {
+        self.config
+            .domains
+            .multi_region_failover
+            .logs_failover
+            .service_allowlist = value;
     }
 
     fn consume_multi_region_failover_metric_allowlist(&mut self, value: Vec<String>) {
@@ -4739,6 +4751,23 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(expected, destinations, "{name}");
         }
+    }
+
+    #[test]
+    fn the_logs_failover_reads_its_keys() {
+        let (config, errors) = translate_explicit(json!({}));
+        assert!(errors.is_none());
+        let failover = &config.domains.multi_region_failover.logs_failover;
+        assert!(!failover.enabled);
+        assert!(failover.service_allowlist.is_empty());
+
+        let (config, errors) = translate_explicit(json!({
+            "multi_region_failover": { "failover_logs": true, "logs_service_allowlist": ["web", "db"] },
+        }));
+        assert!(errors.is_none());
+        let failover = &config.domains.multi_region_failover.logs_failover;
+        assert!(failover.enabled);
+        assert_eq!(vec!["web".to_string(), "db".to_string()], failover.service_allowlist);
     }
 
     #[test]
