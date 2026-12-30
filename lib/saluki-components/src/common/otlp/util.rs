@@ -1,13 +1,10 @@
 //! Shared OTLP utility functions and types.
-//!
-//! This module contains helpers used by both the OTLP source (translator) and the Datadog trace encoder.
 
 use std::{borrow::Cow, collections::hash_map::Entry, sync::LazyLock};
 
 use opentelemetry_semantic_conventions::resource::*;
 use otlp_protos::opentelemetry::proto::common::v1::{self as otlp_common, any_value::Value};
 use saluki_common::collections::{FastHashMap, FastHashSet};
-use saluki_core::data_model::event::trace::AttributeValueExt;
 use saluki_core::data_model::{event::trace::AttributeValue, tags::SharedTagSet, tags::TagSet};
 use stringtheory::interning::Interner;
 use stringtheory::MetaString;
@@ -16,7 +13,7 @@ use crate::common::otlp::infra_attributes::ContainerTagPromotion;
 use crate::common::otlp::value::otlp_value_as_string;
 
 // ============================================================================
-// Datadog attribute key constants shared across the encoder and translator
+// Datadog attribute key constants
 // ============================================================================
 
 pub const KEY_DATADOG_CONTAINER_CGROUP_INODE: &str = "datadog.container.cgroup_inode";
@@ -162,10 +159,8 @@ fn extract_non_consuming_container_tags(attributes: &[otlp_common::KeyValue], ta
     for kv in attributes {
         let value = kv.value.as_ref().and_then(|v| v.value.as_ref());
 
-        // Semantic conventions. `container.image.tags` is mapped here rather than in
-        // `CONTAINER_MAPPINGS`, which traces also use: the typed trace attributes stringify arrays,
-        // so traces resolve this key from the raw attributes in
-        // [`resolve_otlp_trace_container_tags`] instead.
+        // Semantic conventions. `CONTAINER_MAPPINGS` holds the keys that need a string, so it leaves out
+        // `container.image.tags`, which can hold an array.
         let mapped = match CONTAINER_MAPPINGS.get(kv.key.as_str()) {
             Some(datadog_key) => non_empty_string(value).map(|s_val| (*datadog_key, s_val)),
             None if kv.key == CONTAINER_IMAGE_TAGS => first_element_or_string(value).map(|s_val| ("image_tag", s_val)),
@@ -205,37 +200,6 @@ fn extract_non_consuming_container_tags(attributes: &[otlp_common::KeyValue], ta
 
     for (tag_key, (_, value)) in resolved {
         tags.insert_tag(format!("{}:{}", tag_key, value));
-    }
-}
-
-/// Extracts container tags from a typed attributes map and inserts them into the provided TagSet.
-///
-/// Tags come from three sources, ranked by the `TAG_SOURCE_*` precedences; empty values produce no
-/// tag. A winning semantic-convention ECS cluster ARN gives the cluster name on `ecs_cluster_name` and
-/// the ARN on `cluster_arn`.
-pub fn extract_container_tags_from_attributes_map(
-    attributes: &FastHashMap<MetaString, AttributeValue>, tags: &mut TagSet,
-) {
-    let mut resolved = resolve_container_tags_from_attributes_map(attributes);
-    split_resolved_ecs_cluster_arn(&mut resolved);
-    for (tag_key, (_, value)) in resolved {
-        tags.insert_tag(format!("{}:{}", tag_key, value));
-    }
-}
-
-/// Inserts the container tags of a trace into the provided TagSet.
-///
-/// A trace whose source already resolved its container tags carries them in `resolved`. Any other trace derives them
-/// from its attributes.
-pub fn extract_trace_container_tags(
-    resolved: &[MetaString], attributes: &FastHashMap<MetaString, AttributeValue>, tags: &mut TagSet,
-) {
-    if resolved.is_empty() {
-        extract_container_tags_from_attributes_map(attributes, tags);
-        return;
-    }
-    for tag in resolved {
-        tags.insert_tag(tag.as_ref());
     }
 }
 
@@ -331,52 +295,6 @@ fn resolve_trace_container_tag<'a>(
     resolved.insert(tag_key, (source, value));
 }
 
-/// Resolves the winning source and value of every container tag in a typed attributes map.
-fn resolve_container_tags_from_attributes_map(
-    attributes: &FastHashMap<MetaString, AttributeValue>,
-) -> FastHashMap<&str, (u8, &str)> {
-    // One entry per resolved tag key: its source precedence and value.
-    let mut resolved: FastHashMap<&str, (u8, &str)> = FastHashMap::default();
-
-    for (key, value) in attributes {
-        let Some(str_val) = value.as_string() else { continue };
-        if str_val.is_empty() {
-            continue;
-        }
-
-        // Semantic Conventions
-        if let Some(datadog_key) = CONTAINER_MAPPINGS.get(key.as_ref()) {
-            insert_winning_tag(
-                &mut resolved,
-                datadog_key,
-                TAG_SOURCE_SEMANTIC_CONVENTION,
-                str_val.as_ref(),
-                false,
-            );
-        }
-
-        // Pre-mapped Datadog-convention tag name
-        if CONTAINER_DD_TAG_KEYS.contains(key.as_ref()) {
-            insert_winning_tag(
-                &mut resolved,
-                key.as_ref(),
-                TAG_SOURCE_DATADOG_CONVENTION,
-                str_val.as_ref(),
-                false,
-            );
-        }
-
-        // Custom (datadog.container.tag namespace)
-        if let Some(custom_key) = key.strip_prefix(CUSTOM_CONTAINER_TAG_PREFIX) {
-            if !custom_key.is_empty() {
-                insert_winning_tag(&mut resolved, custom_key, TAG_SOURCE_CUSTOM, str_val.as_ref(), false);
-            }
-        }
-    }
-
-    resolved
-}
-
 /// Returns a non-empty string value.
 fn non_empty_string(value: Option<&Value>) -> Option<&str> {
     match value? {
@@ -397,18 +315,6 @@ fn ecs_cluster_name_from_arn<'a>(datadog_key: &str, value: &'a str) -> Option<&'
         .split_once(":cluster/")
         .map(|(_, name)| name)
         .filter(|name| !name.is_empty())
-}
-
-/// Replaces a semantic-convention ECS cluster ARN on `ecs_cluster_name` with the cluster name, and records the ARN on
-/// `cluster_arn` with semantic-convention precedence.
-fn split_resolved_ecs_cluster_arn<'a>(resolved: &mut FastHashMap<&'a str, (u8, &'a str)>) {
-    let Some(&(TAG_SOURCE_SEMANTIC_CONVENTION, arn)) = resolved.get(ECS_CLUSTER_NAME_TAG) else {
-        return;
-    };
-    if let Some(name) = ecs_cluster_name_from_arn(ECS_CLUSTER_NAME_TAG, arn) {
-        resolved.insert(ECS_CLUSTER_NAME_TAG, (TAG_SOURCE_SEMANTIC_CONVENTION, name));
-        resolved.insert(ECS_CLUSTER_ARN_TAG, (TAG_SOURCE_SEMANTIC_CONVENTION, arn));
-    }
 }
 
 /// Returns the first element of an array value, or else the value itself, as a non-empty string.
@@ -738,6 +644,7 @@ pub(super) fn hostname_from_attributes(attributes: &[otlp_common::KeyValue]) -> 
 #[cfg(test)]
 mod tests {
     use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value, AnyValue, ArrayValue, KeyValue};
+    use saluki_core::data_model::event::trace::AttributeValueExt;
     use stringtheory::interning::GenericMapInterner;
 
     use super::*;
@@ -771,75 +678,6 @@ mod tests {
                 value: Some(Value::StringValue(value.to_string())),
             }),
         }
-    }
-
-    #[test]
-    fn map_extraction_promotes_all_three_tag_sources() {
-        let mut attributes = FastHashMap::default();
-        attributes.insert(
-            MetaString::from("container.id"),
-            AttributeValue::String(MetaString::from("abc123")),
-        );
-        attributes.insert(
-            MetaString::from("datadog.container.tag.team"),
-            AttributeValue::String(MetaString::from("checkout")),
-        );
-        attributes.insert(
-            MetaString::from("kube_namespace"),
-            AttributeValue::String(MetaString::from("payments")),
-        );
-
-        let mut tags = TagSet::default();
-        extract_container_tags_from_attributes_map(&attributes, &mut tags);
-
-        let mut got: Vec<String> = tags.into_iter().map(|tag| tag.as_str().to_string()).collect();
-        got.sort();
-        assert_eq!(
-            got,
-            vec!["container_id:abc123", "kube_namespace:payments", "team:checkout"]
-        );
-    }
-
-    #[test]
-    fn map_extraction_resolves_source_collisions_by_precedence() {
-        let mut attributes = FastHashMap::default();
-        attributes.insert(
-            MetaString::from("container.id"),
-            AttributeValue::String(MetaString::from("from-semconv")),
-        );
-        attributes.insert(
-            MetaString::from("datadog.container.tag.container_id"),
-            AttributeValue::String(MetaString::from("from-custom")),
-        );
-        attributes.insert(
-            MetaString::from("kube_namespace"),
-            AttributeValue::String(MetaString::from("from-convention")),
-        );
-        attributes.insert(
-            MetaString::from("datadog.container.tag.kube_namespace"),
-            AttributeValue::String(MetaString::from("from-custom")),
-        );
-
-        let mut tags = TagSet::default();
-        extract_container_tags_from_attributes_map(&attributes, &mut tags);
-
-        let mut got: Vec<String> = tags.into_iter().map(|tag| tag.as_str().to_string()).collect();
-        got.sort();
-        assert_eq!(got, vec!["container_id:from-semconv", "kube_namespace:from-custom"]);
-    }
-
-    #[test]
-    fn map_extraction_ignores_empty_values() {
-        let mut attributes = FastHashMap::default();
-        attributes.insert(
-            MetaString::from("datadog.container.tag.team"),
-            AttributeValue::String(MetaString::from("")),
-        );
-
-        let mut tags = TagSet::default();
-        extract_container_tags_from_attributes_map(&attributes, &mut tags);
-
-        assert_eq!(tags.into_iter().count(), 0);
     }
 
     fn test_interner() -> GenericMapInterner {

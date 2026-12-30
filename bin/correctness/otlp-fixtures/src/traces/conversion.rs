@@ -60,6 +60,9 @@ const ZERO_SERVICE: &str = "probe-conv-zero";
 /// The service of the resource with repeated container attributes.
 const REPEATED_SERVICE: &str = "probe-conv-repeated";
 
+/// The service of the resource whose container attributes hold no valid container tag.
+const JSON_TAGS_SERVICE: &str = "probe-conv-json-tags";
+
 /// The service that a `service.name` span attribute gives a span of `SERVICE`.
 const SPAN_ATTRIBUTE_SERVICE: &str = "probe-conv-span-service";
 
@@ -681,6 +684,17 @@ fn resources() -> Vec<ProbeResource> {
             .with_attribute("datadog.container.tag.team", string("conv-team-second"))
             .with_attribute("kube_namespace", string("conv-ns-first"))
             .with_attribute("kube_namespace", string("conv-ns-second")),
+        // No `datadog.container.tag.` attribute is here: ADP drops one that holds an array from the span
+        // (DataDog/saluki#4169).
+        ProbeResource::new(JSON_TAGS_SERVICE)
+            .with_attribute("k8s.pod.name", array(vec![string("a")]))
+            .with_attribute("k8s.pod.name", string(""))
+            .with_attribute("container.name", array(vec![string("a")]))
+            .with_attribute("container.name", int(7))
+            .with_attribute("container.runtime", map(vec![kv("k", string("v"))]))
+            .with_attribute("container.id", array(vec![string("a")]))
+            .with_attribute("kube_namespace", array(vec![string("a")]))
+            .with_attribute("container.image.tags", array(vec![int(7), string("v1")])),
     ]
 }
 
@@ -705,6 +719,11 @@ pub fn conversion_fixture() -> Vec<u8> {
         vec![vec![ProbeSpan::new(
             REPEATED_SERVICE,
             "otlpprobe.conv.resource.repeated_container_attributes",
+            SpanKind::Internal,
+        )]],
+        vec![vec![ProbeSpan::new(
+            JSON_TAGS_SERVICE,
+            "otlpprobe.conv.resource.json_container_values",
             SpanKind::Internal,
         )]],
     ]
@@ -774,7 +793,7 @@ mod tests {
     #[test]
     fn every_span_has_a_distinct_name_of_the_conversion_family() {
         let spans = spans();
-        assert_eq!(spans.len(), 95);
+        assert_eq!(spans.len(), 96);
 
         let names: HashSet<&str> = spans.iter().map(|(_, span)| span.name.as_str()).collect();
         assert_eq!(names.len(), spans.len(), "a span name is not unique");

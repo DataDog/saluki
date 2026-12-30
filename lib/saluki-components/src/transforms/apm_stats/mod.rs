@@ -21,7 +21,7 @@ use saluki_core::{
             Event, EventType,
         },
         origin::OriginTagCardinality,
-        tags::TagSet,
+        tags::{Tag, TagSet},
     },
     observability::ComponentMetricsExt as _,
     topology::OutputDefinition,
@@ -42,7 +42,6 @@ use crate::common::datadog::container_tags::{self, ContainerTagsResolver, Releas
 use crate::common::datadog::version_data::ContainerVersionData;
 use crate::common::datadog::{get_root_span, get_tracer_hostname};
 use crate::common::otlp::semantics::DdSpanAccessor;
-use crate::common::otlp::util::extract_trace_container_tags;
 use crate::common::traces::normalize::normalized_tag_value;
 use crate::common::traces::TAG_PROCESS_TAGS;
 use crate::config::{AgentEnv, ContainerTagsBuffer};
@@ -385,9 +384,13 @@ impl ApmStats {
         let mut container_tags = if container_id.is_empty() {
             TagSet::default()
         } else {
-            let mut tags = TagSet::default();
-            extract_trace_container_tags(trace.payload.resolved_container_tags(), &trace.attributes, &mut tags);
-            tags
+            trace
+                .payload
+                .resolved_container_tags()
+                .iter()
+                .cloned()
+                .map(Tag::from)
+                .collect()
         };
 
         if !container_id.is_empty() {
@@ -850,7 +853,7 @@ mod tests {
     use saluki_core::data_model::event::trace::{AttributeValue, ReceiverMetadata, Span, TraceIngestInfo};
     use saluki_core::data_model::event::trace_stats::ClientGroupedStats;
     use saluki_core::data_model::event::trace_stats::ClientStatsBucket;
-    use saluki_core::data_model::tags::{SharedTagSet, Tag};
+    use saluki_core::data_model::tags::SharedTagSet;
     use saluki_env::workload::providers::TestWorkloadProvider;
     use saluki_metrics::test::TestRecorder;
     use tokio::time::Instant;
@@ -2651,6 +2654,51 @@ mod tests {
         assert_eq!(infra_tags.container_id, "cid");
         assert!(infra_tags.container_tags.has_tag("container_id:cid"));
         assert_eq!(key.container_id, "cid");
+    }
+
+    #[test]
+    fn otlp_arrays_are_not_stats_container_tags() {
+        use crate::common::otlp::traces::translator::tests::{
+            string_array_kv, string_kv, translate_trace_with_resource, v1_settings,
+        };
+        use crate::common::otlp::traces::translator::traces_settings;
+
+        let transform = transform_with_workload_provider(None);
+        let infra_tags = |settings, attributes| {
+            let trace = translate_trace_with_resource(settings, TestWorkloadProvider::new(), attributes);
+            let infra_tags = transform.build_infra_tags(&trace, "");
+            let tags: Vec<String> = infra_tags
+                .container_tags
+                .into_iter()
+                .map(|tag| tag.as_str().to_owned())
+                .collect();
+            (infra_tags.container_id.as_ref().to_owned(), tags)
+        };
+        let pod_name = || string_array_kv("k8s.pod.name", &["a"]);
+
+        // On the V1 path, a trace can have a container ID and no `container_id` tag.
+        assert_eq!(
+            [
+                infra_tags(v1_settings(), vec![string_array_kv("container.id", &["a"])]),
+                infra_tags(v1_settings(), vec![string_kv("k8s.pod.uid", "uid"), pod_name()]),
+            ],
+            [(r#"["a"]"#.to_owned(), vec![]), ("uid".to_owned(), vec![])]
+        );
+        assert_eq!(
+            infra_tags(traces_settings(), vec![string_kv("container.id", "cid"), pod_name()]),
+            ("cid".to_owned(), vec!["container_id:cid".to_owned()])
+        );
+    }
+
+    #[test]
+    fn chunk_attributes_of_a_native_trace_are_not_container_tags() {
+        let mut trace = Trace::new(vec![make_test_span("svc", "op", "res")], TraceIngestInfo::Datadog);
+        trace.payload.container_id = MetaString::from("cid");
+        trace.attributes = Arc::new(string_attributes(&[("kube_namespace", "ns")]));
+
+        let infra_tags = transform_with_workload_provider(None).build_infra_tags(&trace, "");
+        assert_eq!(infra_tags.container_id, "cid");
+        assert!(infra_tags.container_tags.is_empty(), "{:?}", infra_tags.container_tags);
     }
 
     fn string_attributes(pairs: &[(&str, &str)]) -> FastHashMap<MetaString, AttributeValue> {

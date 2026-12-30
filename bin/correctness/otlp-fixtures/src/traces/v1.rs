@@ -15,7 +15,7 @@
 use otlp_protos::opentelemetry::proto::trace::v1::span::SpanKind;
 
 use super::{probe_request, span_in, ProbeResource, ProbeSpan};
-use crate::common::string;
+use crate::common::{array, string};
 
 /// The seed of the traces of `v1_fixture`: trace `n`, counted from 1, has the seed `V1_SEED + n`.
 const V1_SEED: u32 = 0x1500;
@@ -26,10 +26,13 @@ const REMAP_SERVICE: &str = "probe-v1-remap";
 /// The service of the span whose instrumentation scope the older receive path writes.
 const SCOPE_SERVICE: &str = "probe-v1-scope";
 
+/// The service of the resource whose container attributes hold arrays only.
+const JSON_TAGS_SERVICE: &str = "probe-v1-json-tags";
+
 /// The name and the version of the instrumentation scope of `REMAP_SERVICE`.
 const REMAP_SCOPE: (&str, &str) = ("io.opentelemetry.javaagent.http", "2.1.0");
 
-/// The name and the version of the instrumentation scope of `SCOPE_SERVICE`.
+/// The name and the version of the instrumentation scope of `SCOPE_SERVICE` and `JSON_TAGS_SERVICE`.
 const SCOPE: (&str, &str) = ("probe.v1.scope", "1.2.3");
 
 /// The operation name that the remapping of the case replaces: the name of the instrumentation scope of
@@ -56,13 +59,15 @@ fn v1_traces() -> Vec<Vec<ProbeSpan>> {
         ],
         // An internal span in a resource that has an instrumentation scope. Its name is not a key of the remapping.
         vec![span_in(SCOPE_SERVICE, "v1.scope", SpanKind::Internal)],
+        // An internal span in a resource with a container ID and no valid container tag. The older receive path takes
+        // the container ID from an array, and the other receive path does not.
+        vec![span_in(JSON_TAGS_SERVICE, "v1.json_tags", SpanKind::Internal)],
     ]
 }
 
-/// Spans of the services `probe-v1-remap` and `probe-v1-scope`, which show the settings of the `otlp-traces-v1` case.
+/// Spans of the services `probe-v1-*`, which show the settings of the `otlp-traces-v1` case.
 ///
-/// There are 3 traces and 3 spans. The two spans of `probe-v1-remap` have the OTLP names `v1 remap` and `v1 explicit`,
-/// and the span of `probe-v1-scope` has the name `v1.scope`.
+/// Each span is a trace of its own. See `v1_traces` for what each one shows.
 pub fn v1_fixture() -> Vec<u8> {
     let resource = |service, scope: (&str, &str)| {
         ProbeResource::new(service)
@@ -70,7 +75,14 @@ pub fn v1_fixture() -> Vec<u8> {
             .with_scope(scope.0, scope.1)
     };
     probe_request(
-        &[resource(REMAP_SERVICE, REMAP_SCOPE), resource(SCOPE_SERVICE, SCOPE)],
+        &[
+            resource(REMAP_SERVICE, REMAP_SCOPE),
+            resource(SCOPE_SERVICE, SCOPE),
+            resource(JSON_TAGS_SERVICE, SCOPE)
+                .with_attribute("container.id", array(vec![string("a")]))
+                .with_attribute("k8s.pod.name", array(vec![string("a")]))
+                .with_attribute("datadog.container.tag.team", array(vec![string("a")])),
+        ],
         V1_SEED,
         &v1_traces(),
     )
@@ -138,11 +150,12 @@ mod tests {
         let spans = spans();
 
         let traces: HashSet<Vec<u8>> = spans.iter().map(|(_, _, span)| span.trace_id.clone()).collect();
-        assert_eq!(traces.len(), 3);
-        assert_eq!(spans.len(), 3);
+        assert_eq!(traces.len(), 4);
+        assert_eq!(spans.len(), 4);
         let in_service = |service: &str| spans.iter().filter(|(name, _, _)| name == service).count();
         assert_eq!(in_service(REMAP_SERVICE), 2);
         assert_eq!(in_service(SCOPE_SERVICE), 1);
+        assert_eq!(in_service(JSON_TAGS_SERVICE), 1);
     }
 
     #[test]
@@ -150,7 +163,10 @@ mod tests {
         let spans = spans();
         let names: HashSet<&str> = spans.iter().map(|(_, _, span)| span.name.as_str()).collect();
 
-        assert_eq!(names, HashSet::from(["v1 remap", "v1 explicit", "v1.scope"]));
+        assert_eq!(
+            names,
+            HashSet::from(["v1 remap", "v1 explicit", "v1.scope", "v1.json_tags"])
+        );
         assert!(spans.iter().all(|(_, _, span)| span.parent_span_id.is_empty()));
     }
 
