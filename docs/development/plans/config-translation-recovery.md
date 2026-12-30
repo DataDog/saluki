@@ -290,7 +290,7 @@ values and arbitrary parser messages out of logs. For the worker-count update in
 warning might read:
 
 ```text
-Configuration update accepted with recovery
+Configuration update accepted with recovery.
 key=dogstatsd_workers_count reason="worker count must be greater than or equal to 0"
 event=snapshot context=update action=keep_previous retained_provenance=explicit
 ```
