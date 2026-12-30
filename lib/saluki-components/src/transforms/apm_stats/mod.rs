@@ -21,7 +21,7 @@ use saluki_core::{
             Event, EventType,
         },
         origin::OriginTagCardinality,
-        tags::{Tag, TagSet},
+        tags::TagSet,
     },
     observability::ComponentMetricsExt as _,
     topology::OutputDefinition,
@@ -384,13 +384,12 @@ impl ApmStats {
         let mut container_tags = if container_id.is_empty() {
             TagSet::default()
         } else {
-            trace
-                .payload
-                .resolved_container_tags()
-                .iter()
-                .cloned()
-                .map(Tag::from)
-                .collect()
+            // Two resolved tags can be equal, because a tag key can contain a colon. `insert_tag` keeps one of them.
+            let mut tags = TagSet::default();
+            for tag in trace.payload.resolved_container_tags() {
+                tags.insert_tag(tag.clone());
+            }
+            tags
         };
 
         if !container_id.is_empty() {
@@ -853,7 +852,7 @@ mod tests {
     use saluki_core::data_model::event::trace::{AttributeValue, ReceiverMetadata, Span, TraceIngestInfo};
     use saluki_core::data_model::event::trace_stats::ClientGroupedStats;
     use saluki_core::data_model::event::trace_stats::ClientStatsBucket;
-    use saluki_core::data_model::tags::SharedTagSet;
+    use saluki_core::data_model::tags::{SharedTagSet, Tag};
     use saluki_env::workload::providers::TestWorkloadProvider;
     use saluki_metrics::test::TestRecorder;
     use tokio::time::Instant;
@@ -2688,6 +2687,32 @@ mod tests {
             infra_tags(traces_settings(), vec![string_kv("container.id", "cid"), pod_name()]),
             ("cid".to_owned(), vec!["container_id:cid".to_owned()])
         );
+    }
+
+    #[test]
+    fn otlp_attributes_that_give_the_same_container_tag_add_it_to_the_stats_once() {
+        use crate::common::otlp::traces::translator::tests::{string_kv, translate_trace_with_resource};
+        use crate::common::otlp::traces::translator::traces_settings;
+
+        // The two custom attributes have different tag keys, and both give the tag `team:api:blue`.
+        let trace = translate_trace_with_resource(
+            traces_settings(),
+            TestWorkloadProvider::new(),
+            vec![
+                string_kv("container.id", "cid"),
+                string_kv("datadog.container.tag.team", "api:blue"),
+                string_kv("datadog.container.tag.team:api", "blue"),
+            ],
+        );
+
+        let infra_tags = transform_with_workload_provider(None).build_infra_tags(&trace, "");
+        let mut tags: Vec<String> = infra_tags
+            .container_tags
+            .into_iter()
+            .map(|tag| tag.as_str().to_owned())
+            .collect();
+        tags.sort_unstable();
+        assert_eq!(tags, ["container_id:cid", "team:api:blue"]);
     }
 
     #[test]

@@ -3,5 +3,6 @@ fixes:
     An array or map on an OTLP resource attribute such as ``k8s.pod.name`` no longer becomes a JSON container tag in
     trace payloads or APM stats when the resource has no valid container tag. The core Agent does not send such a tag.
   - |
-    Chunk attributes of traces from Datadog tracers, such as ``kube_namespace``, no longer supply container tags for APM
-    stats or an application version. As in the core Agent, these come from the workload metadata of the container.
+    Container attributes on the chunks of traces from Datadog tracers, such as ``kube_namespace`` and
+    ``datadog.container.tag.version``, no longer supply container tags for APM stats or an application version. As in
+    the core Agent, the container tags come only from the workload metadata of the container.
