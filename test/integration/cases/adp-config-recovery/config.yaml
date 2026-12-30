@@ -2,7 +2,7 @@
 # and in the first snapshot from the Agent. ADP replaces the value both times, and then applies later updates.
 
 description: "Verifies ADP starts with a bad value that has a recovery policy, and still applies a later update"
-timeout: 180s
+timeout: 240s
 subject_os: [linux, macos, windows]
 
 participants:
@@ -37,6 +37,12 @@ procedure:
     pattern: 'DATAPLANE.*key:"dogstatsd_log_file_max_size".*Initial configuration accepted with recovery\.'
     regex: true
     timeout: 30s
+  # Startup logs many debug records if the filter lets them through, so this shows that the filter starts at `info`.
+  - step: log_not_contains
+    on: adp
+    pattern: "DATAPLANE \\| DEBUG \\|"
+    regex: true
+    during: 5s
   # The bad value must not block a later update.
   - step: config_set
     on: adp
@@ -49,8 +55,8 @@ procedure:
     key: control.logging.level
     value: debug
     timeout: 60s
-  # The running log filter changed too. ADP refreshes its registration with the Agent every 30 seconds, and logs that at
-  # the debug level.
+  # The running log filter changed too. ADP logs each refresh of its registration with the Agent at the debug level. The
+  # Agent recommends a refresh every 10 seconds.
   - step: log_contains
     on: adp
     pattern: "DATAPLANE \\| DEBUG \\|.*Refreshing registration with Datadog Agent"
@@ -64,7 +70,7 @@ procedure:
       # The warning must not contain the bad value, because a misplaced credential can be there.
       - step: log_not_contains
         on: adp
-        pattern: "bogus.*accepted with recovery"
+        pattern: "DATAPLANE.*(bogus.*accepted with recovery|accepted with recovery.*bogus)"
         regex: true
         during: 10s
       - step: log_not_contains

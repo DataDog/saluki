@@ -2841,6 +2841,8 @@ mod tests {
         let events = connected.apply(partial(WORKERS, json!(6)));
         assert!(recoveries(&events).is_empty());
         assert_accepted(&connected, 6, "error");
+        assert_eq!(connected.system.config().domains.dogstatsd.listeners.port, 9125);
+        assert_eq!(connected.system.raw_snapshot()()["dogstatsd_port"], json!(9125));
 
         // A bad port has no recovery, so ADP keeps nothing from this snapshot.
         let error = connected.assert_rejects(ConfigUpdate::snapshot([

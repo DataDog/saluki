@@ -240,7 +240,11 @@ Recovery corrects the sources and translates them again. It never writes to `Sal
 configuration that ADP builds without the bad value. If recovery changed only the model, the bad value would stay in
 the sources. It would then fail again on every later update, and its explicit provenance would still hide the local value.
 
-There are at most two passes, and one bad setting that can't be corrected rejects everything:
+Recovery handles only the errors that the translator records for a setting. It doesn't change what happens when the
+sources fail to deserialize, when validation or the check for incompatible settings fails, or when a component can't be
+built. It also doesn't apply when the translator only logs a problem, such as a bad DogStatsD mapper profile.
+
+There are at most two passes, and one recorded error that can't be corrected rejects everything:
 
 1. ADP translates the sources. If any setting that fails has a policy that rejects, ADP stops here.
 2. ADP replaces every bad setting in the sources at once, and translates them again.
