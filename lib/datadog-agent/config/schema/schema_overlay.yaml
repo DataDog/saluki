@@ -2806,9 +2806,9 @@ inventory:
       controls.
 
       ADP sends logs over plain HTTP to a `logs_config.logs_dd_url` or an Observability Pipelines
-      Worker URL written as host:port. This also applies to the failover region, when
+      Worker URL written as host:port. This also applies to the failover region when
       `multi_region_failover.dd_url` has no scheme, or when the endpoint comes from
-      `multi_region_failover.site`: ADP then sends those logs, and the failover API key, without
+      `multi_region_failover.site`. ADP then sends those logs, and the failover API key, without
       TLS. An `https://` URL keeps TLS, with a warning. This only applies to the logs ADP handles
       itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP logs and
       applies this key.
