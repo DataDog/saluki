@@ -40,8 +40,8 @@ use agent_data_plane_config::shared::{EcsDeploymentMode, ForwarderHttpProtocol, 
 use agent_data_plane_config::{ConfigValue, Provenance, SalukiConfiguration};
 use bytesize::ByteSize;
 use datadog_agent_config::{
-    drive, env_decode::decode, parse_size_in_bytes, DatadogConfigWitness, DatadogConfiguration, EnvDecode,
-    TranslateError, TranslateErrors,
+    drive, env_decode::decode, leaves, parse_size_in_bytes, DatadogConfigWitness, DatadogConfiguration, EnvDecode,
+    Leaf, TranslateError, TranslateErrors,
 };
 use tracing::warn;
 
@@ -130,7 +130,7 @@ impl<'a> DatadogTranslator<'a> {
     /// value supplies the target. Both keys default to 10, so inputs setting neither are
     /// unaffected.
     fn apply_deprecated_max_tps_alias(&mut self) {
-        if self.sources.provenance("apm_config.target_traces_per_second") == Provenance::Explicit {
+        if self.sources.provenance(&leaves::APM_CONFIG_TARGET_TRACES_PER_SECOND) == Provenance::Explicit {
             return;
         }
         self.config.domains.traces.target_traces_per_second = self.max_traces_per_second;
@@ -181,16 +181,25 @@ impl<'a> DatadogTranslator<'a> {
         let endpoints = &self.config.shared.endpoints;
         let traces = &endpoints.traces;
         let enabled = [
-            ("observability_pipelines_worker", &traces.opw_intake),
-            ("vector", &traces.vector_intake),
+            (
+                &leaves::OBSERVABILITY_PIPELINES_WORKER_TRACES_ENABLED,
+                &leaves::OBSERVABILITY_PIPELINES_WORKER_TRACES_URL,
+                &traces.opw_intake,
+            ),
+            (
+                &leaves::VECTOR_TRACES_ENABLED,
+                &leaves::VECTOR_TRACES_URL,
+                &traces.vector_intake,
+            ),
         ]
         .into_iter()
-        .find(|(_, intake)| intake.enabled);
-        if let Some((prefix, _)) = enabled.filter(|(_, intake)| intake.url.is_empty()) {
+        .find(|(_, _, intake)| intake.enabled);
+        if let Some((enabled, url, _)) = enabled.filter(|(_, _, intake)| intake.url.is_empty()) {
             warn!(
                 endpoint = endpoints.traces_primary_endpoint(),
-                "`{prefix}.traces.enabled` is set but `{prefix}.traces.url` is empty: sending traces to the endpoint \
-                 that applies without it."
+                "`{}` is set but `{}` is empty: sending traces to the endpoint that applies without it.",
+                enabled.key,
+                url.key
             );
         }
     }
@@ -203,9 +212,9 @@ impl<'a> DatadogTranslator<'a> {
         let metrics = &mut self.config.domains.otlp.metrics;
         if metrics.infra_attributes_as_tags && metrics.resource_attributes_as_tags {
             warn!(
-                "Both `otlp_config.metrics.infra_attributes.as_tags` and \
-                 `otlp_config.metrics.resource_attributes_as_tags` are `true`. Ignoring \
-                 `otlp_config.metrics.infra_attributes.as_tags`."
+                "Both `{infra_attributes}` and `{resource_attributes}` are `true`. Ignoring `{infra_attributes}`.",
+                infra_attributes = leaves::OTLP_CONFIG_METRICS_INFRA_ATTRIBUTES_AS_TAGS.key,
+                resource_attributes = leaves::OTLP_CONFIG_METRICS_RESOURCE_ATTRIBUTES_AS_TAGS.key,
             );
             metrics.infra_attributes_as_tags = false;
         }
@@ -272,12 +281,12 @@ impl<'a> DatadogTranslator<'a> {
     /// A port is not a quantity that can be clamped: the low end (`0`) means "do not listen" for the
     /// DogStatsD listeners, and the high end would silently move a listener to a port nobody
     /// configured.
-    fn parse_port(&mut self, key: &'static str, value: i64) -> Option<u16> {
+    fn parse_port(&mut self, leaf: &'static Leaf, value: i64) -> Option<u16> {
         match u16::try_from(value) {
             Ok(port) => Some(port),
             Err(_) => {
                 self.record_error(TranslateError::new_with_message(
-                    key,
+                    leaf,
                     "port must be between 0 and 65535",
                 ));
                 None
@@ -285,11 +294,11 @@ impl<'a> DatadogTranslator<'a> {
         }
     }
 
-    fn parse_timeout_secs(&mut self, key: &'static str, value: i64) -> Option<Duration> {
+    fn parse_timeout_secs(&mut self, leaf: &'static Leaf, value: i64) -> Option<Duration> {
         match u64::try_from(value) {
             Ok(secs) => Some(Duration::from_secs(secs)),
             Err(_) => {
-                self.record_error(TranslateError::new_with_message(key, "timeout must not be negative"));
+                self.record_error(TranslateError::new_with_message(leaf, "timeout must not be negative"));
                 None
             }
         }
@@ -302,9 +311,9 @@ const MAX_STATS_BUCKET_SECS: u64 = (i64::MAX / 1_000_000_000) as u64;
 /// Narrows a trace-agent count or duration for which `0` and negative values mean the same thing, such as no limit.
 ///
 /// A negative value reads as `0`, with a warning, and a value above `u32::MAX` saturates.
-fn non_positive_as_zero(key: &'static str, value: i64) -> u32 {
+fn non_positive_as_zero(leaf: &Leaf, value: i64) -> u32 {
     if value < 0 {
-        warn!(config_key = key, "Negative value {value} reads as 0.");
+        warn!(config_key = leaf.key, "Negative value {value} reads as 0.");
         return 0;
     }
     u32::try_from(value).unwrap_or(u32::MAX)
@@ -318,12 +327,12 @@ fn non_negative_secs(value: i64) -> Duration {
 /// Reads float seconds as a duration when they are more than 0, and as `default` seconds with a warning otherwise.
 ///
 /// A value that is too large for a duration reads as `default` too.
-fn positive_secs(key: &'static str, value: f64, default: f64) -> Duration {
+fn positive_secs(leaf: &Leaf, value: f64, default: f64) -> Duration {
     match Duration::try_from_secs_f64(value) {
         Ok(duration) if value > 0.0 => duration,
         _ => {
             warn!(
-                config_key = key,
+                config_key = leaf.key,
                 value, default, "Value isn't greater than 0. Using the default."
             );
             Duration::from_secs_f64(default)
@@ -343,7 +352,7 @@ fn stats_bucket_duration(value: i64) -> Duration {
         _ => {
             let default = DatadogConfiguration::default().apm_config.bucket_size_seconds;
             warn!(
-                config_key = "apm_config.bucket_size_seconds",
+                config_key = leaves::APM_CONFIG_BUCKET_SIZE_SECONDS.key,
                 value,
                 max = MAX_STATS_BUCKET_SECS,
                 default,
@@ -408,10 +417,10 @@ fn resolve_keepalive_timeout(value: Duration) -> Duration {
 /// The Agent's evaluator defines this setting's recovery rather than leaving it to a default: it warns
 /// and routes series to the older intake. Recovering the same way keeps a typo from failing the strict
 /// startup gate on a configuration the Agent runs with.
-fn parse_v3_series_mode(key: &'static str, value: &str) -> V3SeriesMode {
+fn parse_v3_series_mode(leaf: &Leaf, value: &str) -> V3SeriesMode {
     value.parse().unwrap_or_else(|_| {
         warn!(
-            config_key = key,
+            config_key = leaf.key,
             value, "Invalid V3 series mode value. Expected true, false, or datadog_only; treating as false."
         );
         V3SeriesMode::Disabled
@@ -425,13 +434,13 @@ fn parse_v3_series_mode(key: &'static str, value: &str) -> V3SeriesMode {
 /// which reads spellings such as `10MiB` and `1.5MB` in its own units and rejects the rest.
 // TODO: revisit the `bytesize` fallback once ADP decides how to treat values the Agent cannot cast
 // (https://github.com/DataDog/saluki/issues/2755).
-fn parse_byte_size(key: &str, value: &str) -> Result<u64> {
+fn parse_byte_size(leaf: &'static Leaf, value: &str) -> Result<u64> {
     match parse_size_in_bytes(value) {
         Some(size) => Ok(size),
         None => value
             .parse::<ByteSize>()
             .map(|size| size.as_u64())
-            .map_err(|reason| TranslateError::new_with_message(key, reason)),
+            .map_err(|reason| TranslateError::new_with_message(leaf, reason)),
     }
 }
 
@@ -480,12 +489,12 @@ fn non_empty_trimmed(s: String) -> Option<String> {
 }
 
 /// Reads a value that must be greater than 0. A value of 0 or less selects the default, with a warning.
-fn greater_than_zero_or_default(key: &str, value: i64, default: usize) -> usize {
+fn greater_than_zero_or_default(leaf: &Leaf, value: i64, default: usize) -> usize {
     match usize::try_from(value) {
         Ok(limit) if limit > 0 => limit,
         _ => {
             warn!(
-                config_key = key,
+                config_key = leaf.key,
                 value, default, "Value isn't greater than 0. Using the default."
             );
             default
@@ -500,7 +509,7 @@ fn greater_than_zero_or_default(key: &str, value: i64, default: usize) -> usize 
 /// shape of each rule is checked. Like `mapstructure`, a single map is read as a sequence of that rule, and an empty
 /// map as no rules. A string is kept as it is: like the Agent, ADP decodes and validates the rules when it starts the
 /// logs pipeline, so that invalid rules don't affect the other pipelines.
-fn parse_processing_rules(key: &str, raw: serde_json::Value) -> Result<ProcessingRules> {
+fn parse_processing_rules(leaf: &'static Leaf, raw: serde_json::Value) -> Result<ProcessingRules> {
     use serde_json::Value;
     let rules = match raw {
         Value::Null => return Ok(ProcessingRules::default()),
@@ -510,7 +519,7 @@ fn parse_processing_rules(key: &str, raw: serde_json::Value) -> Result<Processin
         rule @ Value::Object(_) => vec![rule],
         other => {
             return Err(TranslateError::new(
-                key,
+                leaf,
                 format!("Invalid processing rules: expected a sequence or a JSON string, got `{other}`"),
             ))
         }
@@ -521,7 +530,7 @@ fn parse_processing_rules(key: &str, raw: serde_json::Value) -> Result<Processin
         .map(|(index, rule)| {
             ProcessingRuleEntry::from_sequence_value(rule).map_err(|error| {
                 TranslateError::new_with_context(
-                    key,
+                    leaf,
                     format!("Invalid processing rules: processing rule {index}"),
                     error,
                 )
@@ -537,7 +546,7 @@ fn parse_processing_rules(key: &str, raw: serde_json::Value) -> Result<Processin
 /// as arrays of free-form objects, so the generated witness can only surface them as
 /// `Vec<serde_json::Value>`. This parser imposes the typed model shape at the configuration
 /// boundary via a local `#[derive(Deserialize)]` shim.
-fn parse_mapper_profile(key: &str, raw: serde_json::Value) -> Result<MapperProfile> {
+fn parse_mapper_profile(leaf: &'static Leaf, raw: serde_json::Value) -> Result<MapperProfile> {
     #[derive(serde::Deserialize)]
     struct RawMapping {
         #[serde(rename = "match")]
@@ -556,7 +565,7 @@ fn parse_mapper_profile(key: &str, raw: serde_json::Value) -> Result<MapperProfi
         mappings: Vec<RawMapping>,
     }
 
-    let parsed: RawProfile = serde_json::from_value(raw).map_err(|error| TranslateError::new(key, error))?;
+    let parsed: RawProfile = serde_json::from_value(raw).map_err(|error| TranslateError::new(leaf, error))?;
     Ok(MapperProfile {
         name: parsed.name,
         prefix: parsed.prefix,
@@ -577,7 +586,7 @@ fn parse_mapper_profile(key: &str, raw: serde_json::Value) -> Result<MapperProfi
 ///
 /// Like `parse_mapper_profile`, this imposes the typed model shape on a free-form schema object via
 /// a local `#[derive(Deserialize)]` shim.
-fn parse_tag_filter_entry(key: &str, raw: serde_json::Value) -> Result<MetricTagFilterEntry> {
+fn parse_tag_filter_entry(leaf: &'static Leaf, raw: serde_json::Value) -> Result<MetricTagFilterEntry> {
     #[derive(serde::Deserialize)]
     struct RawEntry {
         metric_name: String,
@@ -589,14 +598,14 @@ fn parse_tag_filter_entry(key: &str, raw: serde_json::Value) -> Result<MetricTag
         tags: Vec<String>,
     }
 
-    let parsed: RawEntry = serde_json::from_value(raw).map_err(|error| TranslateError::new(key, error))?;
+    let parsed: RawEntry = serde_json::from_value(raw).map_err(|error| TranslateError::new(leaf, error))?;
     let action = match parsed.action.as_deref() {
         Some("include") => FilterAction::Include,
         None | Some("") | Some("exclude") => FilterAction::Exclude,
         Some(other) => {
             warn!(
                 action = %other,
-                "`metric_tag_filterlist.*.action` should be either `include` or `exclude`; defaulting to `exclude`."
+                "`{}.*.action` should be either `include` or `exclude`; defaulting to `exclude`.", leaf.key
             );
             FilterAction::Exclude
         }
@@ -624,12 +633,13 @@ fn parse_tag_filter_entry(key: &str, raw: serde_json::Value) -> Result<MetricTag
 fn parse_metric_prefix_rules(entries: &[serde_json::Map<String, serde_json::Value>]) -> Result<Vec<MetricPrefixRule>> {
     use agent_data_plane_config::agent_decode::{field, string, string_list, DecodeError, Decoder};
 
-    let invalid = |error: DecodeError| TranslateError::new_with_message("metric_filterlist_prefix", error.to_string());
+    let leaf = &leaves::METRIC_FILTERLIST_PREFIX;
+    let invalid = |error: DecodeError| TranslateError::new_with_message(leaf, error.to_string());
     entries
         .iter()
         .enumerate()
         .map(|(index, entry)| {
-            let path = format!("metric_filterlist_prefix[{index}]");
+            let path = format!("{}[{index}]", leaf.key);
             let list = |name| string_list(&format!("{path}.{name}"), field(entry, name));
             Ok(MetricPrefixRule {
                 prefix: string(&format!("{path}.prefix"), field(entry, "prefix"), Decoder::Mapstructure)
@@ -650,52 +660,54 @@ fn parse_metric_prefix_rules(entries: &[serde_json::Map<String, serde_json::Valu
 /// https://github.com/DataDog/datadog-agent/blob/a682da124ffbc9ec820c118e3b2daaadff97623c/comp/filterlist/impl/filterlist.go#L103-L108
 pub(crate) fn metric_prefix_rules(entries: &[serde_json::Map<String, serde_json::Value>]) -> Vec<MetricPrefixRule> {
     parse_metric_prefix_rules(entries).unwrap_or_else(|error| {
-        warn!(%error, "Failed to load `metric_filterlist_prefix`; using no prefix rules.");
+        warn!(%error, "Failed to load `{}`; using no prefix rules.", leaves::METRIC_FILTERLIST_PREFIX.key);
         Vec::new()
     })
 }
 
 impl DatadogConfigWitness for DatadogTranslator<'_> {
-    fn consume_additional_endpoints(&mut self, value: HashMap<String, Vec<String>>) {
+    fn consume_additional_endpoints(&mut self, _leaf: &'static Leaf, value: HashMap<String, Vec<String>>) {
         self.config.shared.endpoints.additional_endpoints = value;
     }
 
-    fn consume_agent_ipc_grpc_max_message_size(&mut self, value: i64) {
+    fn consume_agent_ipc_grpc_max_message_size(&mut self, leaf: &'static Leaf, value: i64) {
         match usize::try_from(value) {
             Ok(max_message_size) => self.config.control.ipc.grpc_max_message_size = max_message_size,
             Err(_) => self.record_error(TranslateError::new_with_message(
-                "agent_ipc.grpc_max_message_size",
+                leaf,
                 "maximum message size must be greater than or equal to 0",
             )),
         }
     }
 
-    fn consume_aggregator_stop_timeout(&mut self, value: i64) {
+    fn consume_aggregator_stop_timeout(&mut self, leaf: &'static Leaf, value: i64) {
         // The schema explicitly says this value is denominated in seconds. We disambiguate here at
         // the earliest possible opportunity.
-        match parse_seconds("aggregator_stop_timeout", value) {
+        match parse_seconds(leaf, value) {
             Ok(duration) => self.config.control.aggregator_stop_timeout = duration,
             Err(e) => self.record_error(e),
         }
     }
 
-    fn consume_allow_arbitrary_tags(&mut self, value: bool) {
+    fn consume_allow_arbitrary_tags(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.endpoints.allow_arbitrary_tags = value;
     }
 
-    fn consume_api_key(&mut self, value: String) {
+    fn consume_api_key(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.endpoints.api_key = value;
     }
 
-    fn consume_apm_config_additional_endpoints(&mut self, value: HashMap<String, Vec<String>>) {
+    fn consume_apm_config_additional_endpoints(&mut self, _leaf: &'static Leaf, value: HashMap<String, Vec<String>>) {
         self.config.shared.endpoints.traces.additional_endpoints = value;
     }
 
-    fn consume_apm_config_analyzed_rate_by_service(&mut self, value: HashMap<String, f64>) {
+    fn consume_apm_config_analyzed_rate_by_service(&mut self, _leaf: &'static Leaf, value: HashMap<String, f64>) {
         self.config.domains.traces.analyzed_rate_by_service = value;
     }
 
-    fn consume_apm_config_analyzed_spans(&mut self, value: serde_json::Map<String, serde_json::Value>) {
+    fn consume_apm_config_analyzed_spans(
+        &mut self, leaf: &'static Leaf, value: serde_json::Map<String, serde_json::Value>,
+    ) {
         // Malformed entries recover at translation: each bad key or rate is dropped with a
         // warning so one entry does not reject the whole configuration.
         let mut rates_by_service: HashMap<String, HashMap<String, f64>> = HashMap::with_capacity(value.len());
@@ -703,7 +715,7 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
             let rate = match datadog_agent_config::cast_to_f64(&rate) {
                 Ok(rate) => rate,
                 Err(error) => {
-                    warn!("invalid rate for `apm_config.analyzed_spans` key `{key}`: {error}; skipping");
+                    warn!("invalid rate for `{}` key `{key}`: {error}; skipping", leaf.key);
                     continue;
                 }
             };
@@ -712,7 +724,8 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
                 (Some(service), Some(operation), None) => (service, operation),
                 _ => {
                     warn!(
-                        "`apm_config.analyzed_spans` key `{key}` is malformed; expected `service|operation`; skipping"
+                        "`{}` key `{key}` is malformed; expected `service|operation`; skipping",
+                        leaf.key
                     );
                     continue;
                 }
@@ -725,81 +738,79 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.traces.analyzed_spans_by_service = rates_by_service;
     }
 
-    fn consume_apm_config_apm_dd_url(&mut self, value: String) {
+    fn consume_apm_config_apm_dd_url(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.endpoints.traces.apm_dd_url = value.trim().to_string();
     }
 
-    fn consume_apm_config_apm_non_local_traffic(&mut self, value: bool) {
-        let provenance = self.sources.provenance("apm_config.apm_non_local_traffic");
+    fn consume_apm_config_apm_non_local_traffic(&mut self, leaf: &'static Leaf, value: bool) {
+        let provenance = self.sources.provenance(leaf);
         self.config.domains.apm.non_local_traffic = ConfigValue::new(value, provenance);
     }
 
-    fn consume_apm_config_connection_reset_interval(&mut self, value: i64) {
-        self.config.shared.endpoints.traces.connection_reset_interval = Duration::from_secs(u64::from(
-            non_positive_as_zero("apm_config.connection_reset_interval", value),
-        ));
+    fn consume_apm_config_connection_reset_interval(&mut self, leaf: &'static Leaf, value: i64) {
+        self.config.shared.endpoints.traces.connection_reset_interval =
+            Duration::from_secs(u64::from(non_positive_as_zero(leaf, value)));
     }
 
-    fn consume_apm_config_bucket_size_seconds(&mut self, value: i64) {
+    fn consume_apm_config_bucket_size_seconds(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.domains.traces.stats_bucket_duration = stats_bucket_duration(value);
     }
 
-    fn consume_apm_config_compute_stats_by_span_kind(&mut self, value: bool) {
+    fn consume_apm_config_compute_stats_by_span_kind(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.compute_stats_by_span_kind = value;
     }
 
-    fn consume_apm_config_connection_limit(&mut self, value: i64) {
+    fn consume_apm_config_connection_limit(&mut self, leaf: &'static Leaf, value: i64) {
         // The trace-agent reads the key only when it is set, so the schema default of 2000 never applies.
-        self.config.domains.apm.connection_limit =
-            if self.sources.provenance("apm_config.connection_limit") == Provenance::Explicit {
-                non_positive_as_zero("apm_config.connection_limit", value)
-            } else {
-                0
-            };
+        self.config.domains.apm.connection_limit = if self.sources.provenance(leaf) == Provenance::Explicit {
+            non_positive_as_zero(leaf, value)
+        } else {
+            0
+        };
     }
 
-    fn consume_apm_config_decoder_timeout(&mut self, value: i64) {
-        self.config.domains.apm.decoder_timeout = non_positive_as_zero("apm_config.decoder_timeout", value);
+    fn consume_apm_config_decoder_timeout(&mut self, leaf: &'static Leaf, value: i64) {
+        self.config.domains.apm.decoder_timeout = non_positive_as_zero(leaf, value);
     }
 
-    fn consume_apm_config_decoders(&mut self, value: i64) {
+    fn consume_apm_config_decoders(&mut self, leaf: &'static Leaf, value: i64) {
         // The trace-agent panics on a negative count, but only when it builds the receiver: a translation error here
         // would stop every pipeline, so a negative count reads as `0`, the automatic size, instead.
-        self.config.domains.apm.decoders = non_positive_as_zero("apm_config.decoders", value);
+        self.config.domains.apm.decoders = non_positive_as_zero(leaf, value);
     }
 
-    fn consume_apm_config_enable_container_tags_buffer(&mut self, value: bool) {
+    fn consume_apm_config_enable_container_tags_buffer(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.enable_container_tags_buffer = value;
     }
 
-    fn consume_apm_config_enable_rare_sampler(&mut self, value: bool) {
+    fn consume_apm_config_enable_rare_sampler(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.enable_rare_sampler = value;
     }
 
-    fn consume_apm_config_enabled(&mut self, value: bool) {
+    fn consume_apm_config_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.apm_enabled = value;
     }
 
-    fn consume_apm_config_env(&mut self, value: String) {
+    fn consume_apm_config_env(&mut self, leaf: &'static Leaf, value: String) {
         // The trace environment falls back to `env` only when this key is unset, so an explicit empty
         // value must stay distinguishable from the schema default.
-        let configured = self.sources.provenance("apm_config.env") == Provenance::Explicit;
+        let configured = self.sources.provenance(leaf) == Provenance::Explicit;
         self.config.domains.traces.apm_env = configured.then_some(value);
     }
 
-    fn consume_apm_config_error_tracking_standalone_enabled(&mut self, value: bool) {
+    fn consume_apm_config_error_tracking_standalone_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.error_tracking_standalone_enabled = value;
     }
 
-    fn consume_apm_config_errors_per_second(&mut self, value: f64) {
+    fn consume_apm_config_errors_per_second(&mut self, _leaf: &'static Leaf, value: f64) {
         self.config.domains.traces.errors_per_second = value;
     }
 
-    fn consume_apm_config_extra_sample_rate(&mut self, value: f64) {
+    fn consume_apm_config_extra_sample_rate(&mut self, leaf: &'static Leaf, value: f64) {
         // The schema default is 0, which would keep nothing from the adaptive samplers; the
         // effective default is 1.0. Only a value an input actually set passes through, so an
         // explicit 0 keeps its meaning.
-        let extra_sample_rate = if self.sources.provenance("apm_config.extra_sample_rate") == Provenance::Explicit {
+        let extra_sample_rate = if self.sources.provenance(leaf) == Provenance::Explicit {
             value
         } else {
             1.0
@@ -807,68 +818,65 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.traces.extra_sample_rate = extra_sample_rate;
     }
 
-    fn consume_apm_config_features(&mut self, value: Vec<String>) {
+    fn consume_apm_config_features(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.domains.traces.features = value.iter().map(|feature| ApmFeature::from(feature.as_str())).collect();
     }
 
-    fn consume_apm_config_filter_tags_reject(&mut self, value: Vec<String>) {
+    fn consume_apm_config_filter_tags_reject(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.domains.traces.filter_tags.reject = value.iter().map(|tag| split_tag(tag)).collect();
     }
 
-    fn consume_apm_config_filter_tags_require(&mut self, value: Vec<String>) {
+    fn consume_apm_config_filter_tags_require(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.domains.traces.filter_tags.require = value.iter().map(|tag| split_tag(tag)).collect();
     }
 
-    fn consume_apm_config_filter_tags_regex_reject(&mut self, value: Vec<String>) {
+    fn consume_apm_config_filter_tags_regex_reject(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.domains.traces.filter_tags_regex.reject = value.iter().map(|tag| split_tag_regex(tag)).collect();
     }
 
-    fn consume_apm_config_filter_tags_regex_require(&mut self, value: Vec<String>) {
+    fn consume_apm_config_filter_tags_regex_require(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.domains.traces.filter_tags_regex.require = value.iter().map(|tag| split_tag_regex(tag)).collect();
     }
 
-    fn consume_apm_config_ignore_resources(&mut self, value: Vec<String>) {
+    fn consume_apm_config_ignore_resources(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.domains.traces.ignore_resources = value;
     }
 
-    fn consume_apm_config_max_catalog_entries(&mut self, value: i64) {
+    fn consume_apm_config_max_catalog_entries(&mut self, leaf: &'static Leaf, value: i64) {
         match usize::try_from(value) {
             Ok(entries) => self.config.domains.traces.max_catalog_entries = entries,
-            Err(error) => self.record_error(TranslateError::new("apm_config.max_catalog_entries", error)),
+            Err(error) => self.record_error(TranslateError::new(leaf, error)),
         }
     }
 
-    fn consume_apm_config_max_cpu_percent(&mut self, value: f64) {
-        let provenance = self.sources.provenance("apm_config.max_cpu_percent");
+    fn consume_apm_config_max_cpu_percent(&mut self, leaf: &'static Leaf, value: f64) {
+        let provenance = self.sources.provenance(leaf);
         self.config.domains.apm.max_cpu_percent = ConfigValue::new(value, provenance);
     }
 
-    fn consume_apm_config_max_events_per_second(&mut self, value: f64) {
+    fn consume_apm_config_max_events_per_second(&mut self, _leaf: &'static Leaf, value: f64) {
         self.config.domains.traces.max_events_per_second = value;
     }
 
-    fn consume_apm_config_max_memory(&mut self, value: f64) {
-        let provenance = self.sources.provenance("apm_config.max_memory");
+    fn consume_apm_config_max_memory(&mut self, leaf: &'static Leaf, value: f64) {
+        let provenance = self.sources.provenance(leaf);
         self.config.domains.apm.max_memory = ConfigValue::new(value, provenance);
     }
 
-    fn consume_apm_config_max_payload_size(&mut self, value: i64) {
+    fn consume_apm_config_max_payload_size(&mut self, leaf: &'static Leaf, value: i64) {
         match u64::try_from(value) {
             Ok(bytes) => self.config.domains.apm.max_payload_size = bytes,
-            Err(_) => self.record_error(TranslateError::new_with_message(
-                "apm_config.max_payload_size",
-                "size must not be negative",
-            )),
+            Err(_) => self.record_error(TranslateError::new_with_message(leaf, "size must not be negative")),
         }
     }
 
-    fn consume_apm_config_max_traces_per_second(&mut self, value: f64) {
+    fn consume_apm_config_max_traces_per_second(&mut self, _leaf: &'static Leaf, value: f64) {
         // Applied to the target rate after the drive completes; see
         // `apply_deprecated_max_tps_alias`.
         self.max_traces_per_second = value;
     }
 
-    fn consume_apm_config_mode(&mut self, value: serde_json::Value) {
+    fn consume_apm_config_mode(&mut self, leaf: &'static Leaf, value: serde_json::Value) {
         // An empty value is the schema default, which an unset key can't be told from. A value that isn't a string must
         // not fail the load, so the key is read as written and dropped here with the other unsupported values.
         let mode = match &value {
@@ -878,34 +886,36 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         // The warning leaves out the value: it can be any structure, and a misplaced section could hold secrets.
         if mode.is_none() && !matches!(value.as_str(), Some("")) && !value.is_null() {
             warn!(
-                config_key = "apm_config.mode",
-                "Invalid value for `apm_config.mode`. Expected `edge`; dropping the value."
+                config_key = leaf.key,
+                "Invalid value for `{}`. Expected `edge`; dropping the value.", leaf.key
             );
         }
         self.config.domains.traces.mode = mode;
     }
 
-    fn consume_apm_config_obfuscation_credit_cards_enabled(&mut self, value: bool) {
+    fn consume_apm_config_obfuscation_credit_cards_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.obfuscation.credit_cards.enabled = value;
     }
 
-    fn consume_apm_config_obfuscation_credit_cards_keep_values(&mut self, value: Vec<String>) {
+    fn consume_apm_config_obfuscation_credit_cards_keep_values(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.domains.traces.obfuscation.credit_cards.keep_values = value;
     }
 
-    fn consume_apm_config_obfuscation_credit_cards_luhn(&mut self, value: bool) {
+    fn consume_apm_config_obfuscation_credit_cards_luhn(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.obfuscation.credit_cards.luhn = value;
     }
 
-    fn consume_apm_config_obfuscation_elasticsearch_enabled(&mut self, value: bool) {
+    fn consume_apm_config_obfuscation_elasticsearch_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.obfuscation.elasticsearch.enabled = value;
     }
 
-    fn consume_apm_config_obfuscation_elasticsearch_keep_values(&mut self, value: Vec<String>) {
+    fn consume_apm_config_obfuscation_elasticsearch_keep_values(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.domains.traces.obfuscation.elasticsearch.keep_values = value;
     }
 
-    fn consume_apm_config_obfuscation_elasticsearch_obfuscate_sql_values(&mut self, value: Vec<String>) {
+    fn consume_apm_config_obfuscation_elasticsearch_obfuscate_sql_values(
+        &mut self, _leaf: &'static Leaf, value: Vec<String>,
+    ) {
         self.config
             .domains
             .traces
@@ -914,114 +924,118 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
             .obfuscate_sql_values = value;
     }
 
-    fn consume_apm_config_obfuscation_http_remove_paths_with_digits(&mut self, value: bool) {
+    fn consume_apm_config_obfuscation_http_remove_paths_with_digits(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.obfuscation.http.remove_paths_with_digits = value;
     }
 
-    fn consume_apm_config_obfuscation_http_remove_query_string(&mut self, value: bool) {
+    fn consume_apm_config_obfuscation_http_remove_query_string(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.obfuscation.http.remove_query_string = value;
     }
 
-    fn consume_apm_config_obfuscation_memcached_enabled(&mut self, value: bool) {
+    fn consume_apm_config_obfuscation_memcached_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.obfuscation.memcached.enabled = value;
     }
 
-    fn consume_apm_config_obfuscation_memcached_keep_command(&mut self, value: bool) {
+    fn consume_apm_config_obfuscation_memcached_keep_command(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.obfuscation.memcached.keep_command = value;
     }
 
-    fn consume_apm_config_obfuscation_mongodb_enabled(&mut self, value: bool) {
+    fn consume_apm_config_obfuscation_mongodb_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.obfuscation.mongodb.enabled = value;
     }
 
-    fn consume_apm_config_obfuscation_mongodb_keep_values(&mut self, value: Vec<String>) {
+    fn consume_apm_config_obfuscation_mongodb_keep_values(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.domains.traces.obfuscation.mongodb.keep_values = value;
     }
 
-    fn consume_apm_config_obfuscation_mongodb_obfuscate_sql_values(&mut self, value: Vec<String>) {
+    fn consume_apm_config_obfuscation_mongodb_obfuscate_sql_values(
+        &mut self, _leaf: &'static Leaf, value: Vec<String>,
+    ) {
         self.config.domains.traces.obfuscation.mongodb.obfuscate_sql_values = value;
     }
 
-    fn consume_apm_config_obfuscation_opensearch_enabled(&mut self, value: bool) {
+    fn consume_apm_config_obfuscation_opensearch_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.obfuscation.opensearch.enabled = value;
     }
 
-    fn consume_apm_config_obfuscation_opensearch_keep_values(&mut self, value: Vec<String>) {
+    fn consume_apm_config_obfuscation_opensearch_keep_values(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.domains.traces.obfuscation.opensearch.keep_values = value;
     }
 
-    fn consume_apm_config_obfuscation_opensearch_obfuscate_sql_values(&mut self, value: Vec<String>) {
+    fn consume_apm_config_obfuscation_opensearch_obfuscate_sql_values(
+        &mut self, _leaf: &'static Leaf, value: Vec<String>,
+    ) {
         self.config.domains.traces.obfuscation.opensearch.obfuscate_sql_values = value;
     }
 
-    fn consume_apm_config_obfuscation_redis_enabled(&mut self, value: bool) {
+    fn consume_apm_config_obfuscation_redis_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.obfuscation.redis.enabled = value;
     }
 
-    fn consume_apm_config_obfuscation_redis_remove_all_args(&mut self, value: bool) {
+    fn consume_apm_config_obfuscation_redis_remove_all_args(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.obfuscation.redis.remove_all_args = value;
     }
 
-    fn consume_apm_config_obfuscation_remove_stack_traces(&mut self, value: bool) {
+    fn consume_apm_config_obfuscation_remove_stack_traces(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.obfuscation.remove_stack_traces = value;
     }
 
-    fn consume_apm_config_obfuscation_sql_exec_plan_enabled(&mut self, value: bool) {
+    fn consume_apm_config_obfuscation_sql_exec_plan_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.obfuscation.sql_exec_plan_enabled = value;
     }
 
-    fn consume_apm_config_obfuscation_sql_exec_plan_normalize_enabled(&mut self, value: bool) {
+    fn consume_apm_config_obfuscation_sql_exec_plan_normalize_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.obfuscation.sql_exec_plan_normalize_enabled = value;
     }
 
-    fn consume_apm_config_obfuscation_valkey_enabled(&mut self, value: bool) {
+    fn consume_apm_config_obfuscation_valkey_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.obfuscation.valkey.enabled = value;
     }
 
-    fn consume_apm_config_obfuscation_valkey_remove_all_args(&mut self, value: bool) {
+    fn consume_apm_config_obfuscation_valkey_remove_all_args(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.obfuscation.valkey.remove_all_args = value;
     }
 
-    fn consume_apm_config_peer_tags(&mut self, value: Vec<String>) {
+    fn consume_apm_config_peer_tags(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.domains.traces.peer_tags = value;
     }
 
-    fn consume_apm_config_peer_tags_aggregation(&mut self, value: bool) {
+    fn consume_apm_config_peer_tags_aggregation(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.peer_tags_aggregation = value;
     }
 
-    fn consume_apm_config_probabilistic_sampler_enabled(&mut self, value: bool) {
+    fn consume_apm_config_probabilistic_sampler_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.probabilistic_sampler.enabled = value;
     }
 
-    fn consume_apm_config_probabilistic_sampler_hash_seed(&mut self, value: i64) {
+    fn consume_apm_config_probabilistic_sampler_hash_seed(&mut self, leaf: &'static Leaf, value: i64) {
         match u32::try_from(value) {
             Ok(hash_seed) => self.config.domains.traces.probabilistic_sampler.hash_seed = hash_seed,
-            Err(error) => self.record_error(TranslateError::new("apm_config.probabilistic_sampler.hash_seed", error)),
+            Err(error) => self.record_error(TranslateError::new(leaf, error)),
         }
     }
 
-    fn consume_apm_config_probabilistic_sampler_sampling_percentage(&mut self, value: f64) {
+    fn consume_apm_config_probabilistic_sampler_sampling_percentage(&mut self, _leaf: &'static Leaf, value: f64) {
         self.config.domains.traces.probabilistic_sampler.sampling_percentage = value;
     }
 
-    fn consume_apm_config_receiver_port(&mut self, value: i64) {
-        if let Some(port) = self.parse_port("apm_config.receiver_port", value) {
+    fn consume_apm_config_receiver_port(&mut self, leaf: &'static Leaf, value: i64) {
+        if let Some(port) = self.parse_port(leaf, value) {
             self.config.domains.apm.receiver_port = port;
         }
     }
 
-    fn consume_apm_config_receiver_socket(&mut self, value: String) {
+    fn consume_apm_config_receiver_socket(&mut self, _leaf: &'static Leaf, value: String) {
         // The schema's platform default is applied by the generated model; an explicit empty string disables the
         // socket.
         self.config.domains.apm.receiver_socket = non_empty(value);
     }
 
-    fn consume_apm_config_receiver_timeout(&mut self, value: i64) {
-        self.config.domains.apm.receiver_timeout = non_positive_as_zero("apm_config.receiver_timeout", value);
+    fn consume_apm_config_receiver_timeout(&mut self, leaf: &'static Leaf, value: i64) {
+        self.config.domains.apm.receiver_timeout = non_positive_as_zero(leaf, value);
     }
 
-    fn consume_apm_config_replace_tags(&mut self, value: Vec<HashMap<String, String>>) {
+    fn consume_apm_config_replace_tags(&mut self, leaf: &'static Leaf, value: Vec<HashMap<String, String>>) {
         // The schema models each rule as a free string map; this gives it the typed
         // `name`/`pattern`/`repl` shape the replacer consumes.
         let rules: Vec<ReplaceRule> = value
@@ -1046,7 +1060,7 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
                 continue;
             };
             warn!(
-                config_key = "apm_config.replace_tags",
+                config_key = leaf.key,
                 "Invalid replace rule: {message}. Ignoring all replace rules."
             );
             return;
@@ -1055,7 +1069,7 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.traces.replace_tags = rules;
     }
 
-    fn consume_apm_config_span_derived_primary_tags(&mut self, value: serde_json::Value) {
+    fn consume_apm_config_span_derived_primary_tags(&mut self, _leaf: &'static Leaf, value: serde_json::Value) {
         // The trace-agent reads this setting as a string list only in a serverless context, so a value that isn't a
         // list of strings must not fail translation outside it. Like the Agent's string-slice cast, a string is a JSON
         // array of strings or else a list of its whitespace-separated words, and any other value is an empty list.
@@ -1075,119 +1089,119 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         };
     }
 
-    fn consume_apm_config_sql_obfuscation_mode(&mut self, value: String) {
+    fn consume_apm_config_sql_obfuscation_mode(&mut self, leaf: &'static Leaf, value: String) {
         // The trace-agent defines the recovery: it warns and falls back to the default obfuscator.
         self.config.domains.traces.obfuscation.sql_obfuscation_mode = value.parse().unwrap_or_else(|error| {
             warn!(
-                config_key = "apm_config.sql_obfuscation_mode",
+                config_key = leaf.key,
                 "{error}; falling back to the default obfuscator."
             );
             SqlObfuscationMode::Legacy
         });
     }
 
-    fn consume_apm_config_target_traces_per_second(&mut self, value: f64) {
+    fn consume_apm_config_target_traces_per_second(&mut self, _leaf: &'static Leaf, value: f64) {
         self.config.domains.traces.target_traces_per_second = value;
     }
 
-    fn consume_apm_config_telemetry_enabled(&mut self, value: bool) {
+    fn consume_apm_config_telemetry_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.apm.telemetry_enabled = value;
     }
 
-    fn consume_apm_config_traces_send_to_main_endpoint(&mut self, value: bool) {
+    fn consume_apm_config_traces_send_to_main_endpoint(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.endpoints.traces.skip_main_endpoint = !value;
     }
 
-    fn consume_auth_token_file_path(&mut self, value: String) {
+    fn consume_auth_token_file_path(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.control.ipc.auth_token_file_path = PathBuf::from(value);
     }
 
-    fn consume_autoscaling_failover_enabled(&mut self, value: bool) {
+    fn consume_autoscaling_failover_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.autoscaling_failover.enabled = value;
     }
 
-    fn consume_autoscaling_failover_metrics(&mut self, value: Vec<String>) {
+    fn consume_autoscaling_failover_metrics(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.shared.autoscaling_failover.metrics = value;
     }
 
-    fn consume_basic_telemetry_add_container_tags(&mut self, value: bool) {
+    fn consume_basic_telemetry_add_container_tags(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.basic_telemetry.add_container_tags = value;
     }
 
-    fn consume_bind_host(&mut self, value: String) {
-        let provenance = self.sources.provenance("bind_host");
+    fn consume_bind_host(&mut self, leaf: &'static Leaf, value: String) {
+        let provenance = self.sources.provenance(leaf);
         self.config.shared.bind_host = ConfigValue::new(non_empty(value), provenance);
     }
 
-    fn consume_cluster_agent_auth_token(&mut self, value: String) {
+    fn consume_cluster_agent_auth_token(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.cluster_agent.auth_token = non_empty_trimmed(value);
     }
 
-    fn consume_cluster_agent_enabled(&mut self, value: bool) {
+    fn consume_cluster_agent_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.cluster_agent.enabled = value;
     }
 
-    fn consume_cluster_agent_kubernetes_service_name(&mut self, value: String) {
+    fn consume_cluster_agent_kubernetes_service_name(&mut self, _leaf: &'static Leaf, value: String) {
         // An empty name is meaningful here: it turns Kubernetes service discovery off, so the value is trimmed but
         // kept rather than collapsed into the schema default.
         self.config.shared.cluster_agent.kubernetes_service_name = value.trim().to_string();
     }
 
-    fn consume_cluster_agent_url(&mut self, value: String) {
+    fn consume_cluster_agent_url(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.cluster_agent.url = non_empty_trimmed(value);
     }
 
-    fn consume_cluster_name(&mut self, value: String) {
+    fn consume_cluster_name(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.static_tags.cluster_name = value;
     }
 
-    fn consume_cmd_host(&mut self, value: String) {
+    fn consume_cmd_host(&mut self, _leaf: &'static Leaf, value: String) {
         // Like the Datadog Agent, an explicitly set `ipc_address` (the deprecated name for `cmd_host`) takes
         // precedence; `consume_ipc_address` writes the host in that case. Checking provenance on both sides, rather
         // than relying on the order the two keys are consumed in, keeps the result the same either way.
-        if self.sources.provenance("ipc_address") != Provenance::Explicit {
+        if self.sources.provenance(&leaves::IPC_ADDRESS) != Provenance::Explicit {
             self.config.control.ipc.cmd_host = value;
         }
     }
 
-    fn consume_cmd_port(&mut self, value: i64) {
-        if let Some(port) = self.parse_port("cmd_port", value) {
+    fn consume_cmd_port(&mut self, leaf: &'static Leaf, value: i64) {
+        if let Some(port) = self.parse_port(leaf, value) {
             self.config.control.ipc.cmd_port = port;
         }
     }
 
-    fn consume_container_cgroup_root(&mut self, value: String) {
-        let provenance = self.sources.provenance("container_cgroup_root");
+    fn consume_container_cgroup_root(&mut self, leaf: &'static Leaf, value: String) {
+        let provenance = self.sources.provenance(leaf);
         self.config.shared.environment.container_roots.cgroup_root = ConfigValue::new(PathBuf::from(value), provenance);
     }
 
-    fn consume_container_proc_root(&mut self, value: String) {
-        let provenance = self.sources.provenance("container_proc_root");
+    fn consume_container_proc_root(&mut self, leaf: &'static Leaf, value: String) {
+        let provenance = self.sources.provenance(leaf);
         self.config.shared.environment.container_roots.proc_root = ConfigValue::new(PathBuf::from(value), provenance);
     }
 
-    fn consume_cri_connection_timeout(&mut self, value: i64) {
-        if let Some(timeout) = self.parse_timeout_secs("cri_connection_timeout", value) {
+    fn consume_cri_connection_timeout(&mut self, leaf: &'static Leaf, value: i64) {
+        if let Some(timeout) = self.parse_timeout_secs(leaf, value) {
             self.config.shared.environment.containerd.connection_timeout = timeout;
         }
     }
 
-    fn consume_cri_query_timeout(&mut self, value: i64) {
-        if let Some(timeout) = self.parse_timeout_secs("cri_query_timeout", value) {
+    fn consume_cri_query_timeout(&mut self, leaf: &'static Leaf, value: i64) {
+        if let Some(timeout) = self.parse_timeout_secs(leaf, value) {
             self.config.shared.environment.containerd.query_timeout = timeout;
         }
     }
 
-    fn consume_cri_socket_path(&mut self, value: String) {
-        let provenance = self.sources.provenance("cri_socket_path");
+    fn consume_cri_socket_path(&mut self, leaf: &'static Leaf, value: String) {
+        let provenance = self.sources.provenance(leaf);
         self.config.shared.environment.containerd.socket_path = ConfigValue::new(PathBuf::from(value), provenance);
     }
 
-    fn consume_data_plane_api_listen_address(&mut self, value: String) {
+    fn consume_data_plane_api_listen_address(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.control.api_listen_address = value;
     }
 
-    fn consume_data_plane_dogstatsd_aggregator_tag_filter_cache_capacity(&mut self, value: i64) {
+    fn consume_data_plane_dogstatsd_aggregator_tag_filter_cache_capacity(&mut self, leaf: &'static Leaf, value: i64) {
         match usize::try_from(value) {
             Ok(capacity) => {
                 self.config
@@ -1197,158 +1211,158 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
                     .aggregator_tag_filter_cache_capacity = capacity;
             }
             Err(_) => self.record_error(TranslateError::new_with_message(
-                "data_plane.dogstatsd.aggregator_tag_filter_cache_capacity",
+                leaf,
                 format!("tag filter cache capacity must be greater than or equal to 0, got {value}"),
             )),
         }
     }
 
-    fn consume_data_plane_dogstatsd_enabled(&mut self, value: bool) {
+    fn consume_data_plane_dogstatsd_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.control.dogstatsd = value;
     }
 
-    fn consume_data_plane_enabled(&mut self, value: bool) {
+    fn consume_data_plane_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.control.enabled = value;
     }
 
-    fn consume_data_plane_experimental_otlp_proxy_agent_receiver_grpc_endpoint(&mut self, value: String) {
+    fn consume_data_plane_experimental_otlp_proxy_agent_receiver_grpc_endpoint(
+        &mut self, _leaf: &'static Leaf, value: String,
+    ) {
         self.config.domains.otlp.proxy.grpc_endpoint = value;
     }
 
-    fn consume_data_plane_experimental_otlp_proxy_agent_receiver_http_endpoint(&mut self, value: String) {
+    fn consume_data_plane_experimental_otlp_proxy_agent_receiver_http_endpoint(
+        &mut self, _leaf: &'static Leaf, value: String,
+    ) {
         self.config.domains.otlp.proxy.http_endpoint = value;
     }
 
-    fn consume_data_plane_experimental_otlp_proxy_logs(&mut self, value: bool) {
+    fn consume_data_plane_experimental_otlp_proxy_logs(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.otlp.proxy.logs_enabled = value;
     }
 
-    fn consume_data_plane_experimental_otlp_proxy_metrics(&mut self, value: bool) {
+    fn consume_data_plane_experimental_otlp_proxy_metrics(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.otlp.proxy.metrics_enabled = value;
     }
 
-    fn consume_data_plane_experimental_otlp_proxy_traces(&mut self, value: bool) {
+    fn consume_data_plane_experimental_otlp_proxy_traces(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.otlp.proxy.traces_enabled = value;
     }
 
-    fn consume_data_plane_forwarder_max_idle_connections_per_host(&mut self, value: i64) {
-        let key = "data_plane.forwarder.max_idle_connections_per_host";
-        if self.sources.provenance(key) == Provenance::Explicit {
+    fn consume_data_plane_forwarder_max_idle_connections_per_host(&mut self, leaf: &'static Leaf, value: i64) {
+        if self.sources.provenance(leaf) == Provenance::Explicit {
             match usize::try_from(value) {
                 Ok(value) => self.config.shared.endpoints.forwarder.max_idle_connections_per_host = Some(value),
-                Err(error) => self.record_error(TranslateError::new(key, error)),
+                Err(error) => self.record_error(TranslateError::new(leaf, error)),
             }
         }
     }
 
-    fn consume_data_plane_log_file(&mut self, value: String) {
-        let provenance = self.sources.provenance("data_plane.log_file");
+    fn consume_data_plane_log_file(&mut self, leaf: &'static Leaf, value: String) {
+        let provenance = self.sources.provenance(leaf);
         self.config.control.logging.file = ConfigValue::new(value, provenance);
     }
 
-    fn consume_data_plane_otlp_enabled(&mut self, value: bool) {
+    fn consume_data_plane_otlp_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.control.otlp = value;
     }
 
-    fn consume_data_plane_remote_agent_enabled(&mut self, value: bool) {
+    fn consume_data_plane_remote_agent_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.control.remote_agent_enabled = value;
     }
 
-    fn consume_data_plane_secure_api_listen_address(&mut self, value: String) {
+    fn consume_data_plane_secure_api_listen_address(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.control.secure_api_listen_address = value;
     }
 
-    fn consume_data_plane_serializer_zstd_compressor_level(&mut self, value: i64) {
-        let provenance = self.sources.provenance("data_plane.serializer_zstd_compressor_level");
+    fn consume_data_plane_serializer_zstd_compressor_level(&mut self, leaf: &'static Leaf, value: i64) {
+        let provenance = self.sources.provenance(leaf);
         match i32::try_from(value) {
             Ok(value) => {
                 self.config.shared.endpoints.compression.adp_zstd_level = ConfigValue::new(value, provenance);
             }
-            Err(error) => self.record_error(TranslateError::new(
-                "data_plane.serializer_zstd_compressor_level",
-                error,
-            )),
+            Err(error) => self.record_error(TranslateError::new(leaf, error)),
         }
     }
 
-    fn consume_data_plane_stop_timeout(&mut self, value: i64) {
-        if self.sources.provenance("data_plane.stop_timeout") == Provenance::Explicit {
-            match parse_seconds("data_plane.stop_timeout", value) {
+    fn consume_data_plane_stop_timeout(&mut self, leaf: &'static Leaf, value: i64) {
+        if self.sources.provenance(leaf) == Provenance::Explicit {
+            match parse_seconds(leaf, value) {
                 Ok(duration) => self.config.control.stop_timeout = Some(duration),
                 Err(error) => self.record_error(error),
             }
         }
     }
 
-    fn consume_data_plane_use_new_config_stream_endpoint(&mut self, value: bool) {
+    fn consume_data_plane_use_new_config_stream_endpoint(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.control.use_new_config_stream_endpoint = value;
     }
 
-    fn consume_dd_url(&mut self, value: String) {
+    fn consume_dd_url(&mut self, leaf: &'static Leaf, value: String) {
         // The Agent may send its default URL even when the operator configured only `site`; retain
         // the value and use provenance to decide whether it overrides `site`. Callers that choose
         // an endpoint independently of the translated configuration can pass it to
         // `EndpointConfiguration::new` without going through this translator.
-        let provenance = self.sources.provenance("dd_url");
+        let provenance = self.sources.provenance(leaf);
         self.config.shared.endpoints.dd_url = ConfigValue::new(value, provenance);
     }
 
-    fn consume_disable_file_logging(&mut self, value: bool) {
+    fn consume_disable_file_logging(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.control.logging.disable_file_logging = value;
     }
 
-    fn consume_dogstatsd_buffer_size(&mut self, value: i64) {
+    fn consume_dogstatsd_buffer_size(&mut self, leaf: &'static Leaf, value: i64) {
         // A negative buffer size is invalid and must be rejected.
         match usize::try_from(value) {
             Ok(buffer_size) => self.config.domains.dogstatsd.listeners.buffer_size = buffer_size,
             Err(_) => self.record_error(TranslateError::new_with_message(
-                "dogstatsd_buffer_size",
+                leaf,
                 "buffer size must be greater than or equal to 0",
             )),
         }
     }
 
-    fn consume_dogstatsd_capture_depth(&mut self, value: i64) {
+    fn consume_dogstatsd_capture_depth(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.domains.dogstatsd.listeners.capture_depth = value.max(0) as usize;
     }
 
-    fn consume_dogstatsd_capture_path(&mut self, value: String) {
+    fn consume_dogstatsd_capture_path(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.domains.dogstatsd.listeners.capture_path = PathBuf::from(value);
     }
 
-    fn consume_dogstatsd_context_expiry_seconds(&mut self, value: i64) {
+    fn consume_dogstatsd_context_expiry_seconds(&mut self, leaf: &'static Leaf, value: i64) {
         // A negative expiry is invalid and must be rejected.
         match u64::try_from(value) {
             Ok(expiry_seconds) => self.config.domains.dogstatsd.aggregation.context_expiry_seconds = expiry_seconds,
             Err(_) => self.record_error(TranslateError::new_with_message(
-                "dogstatsd_context_expiry_seconds",
+                leaf,
                 "context expiry seconds must be greater than or equal to 0",
             )),
         }
     }
 
-    fn consume_dogstatsd_disable_verbose_logs(&mut self, value: bool) {
+    fn consume_dogstatsd_disable_verbose_logs(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.debug_log.disable_verbose_logs = value;
     }
 
-    fn consume_dogstatsd_entity_id_precedence(&mut self, value: bool) {
+    fn consume_dogstatsd_entity_id_precedence(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.origin.entity_id_precedence = value;
     }
 
-    fn consume_dogstatsd_eol_required(&mut self, value: Vec<String>) {
+    fn consume_dogstatsd_eol_required(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.domains.dogstatsd.listeners.eol_required = value;
     }
 
-    fn consume_dogstatsd_expiry_seconds(&mut self, value: i64) {
+    fn consume_dogstatsd_expiry_seconds(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.domains.dogstatsd.aggregation.counter_expiry_seconds = Some(value.max(0) as u64);
     }
 
-    fn consume_dogstatsd_flush_incomplete_buckets(&mut self, value: bool) {
+    fn consume_dogstatsd_flush_incomplete_buckets(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.aggregation.flush_open_windows = value;
     }
 
-    fn consume_dogstatsd_log_file(&mut self, value: String) {
-        if self.sources.provenance("dogstatsd_log_file") == Provenance::Explicit
+    fn consume_dogstatsd_log_file(&mut self, leaf: &'static Leaf, value: String) {
+        if self.sources.provenance(leaf) == Provenance::Explicit
             && !value.is_empty()
             && value != "${log_path}/dogstatsd_info/dogstatsd-stats.log"
         {
@@ -1356,47 +1370,47 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         }
     }
 
-    fn consume_dogstatsd_log_file_max_rolls(&mut self, value: i64) {
+    fn consume_dogstatsd_log_file_max_rolls(&mut self, leaf: &'static Leaf, value: i64) {
         match usize::try_from(value) {
             Ok(max_rolls) => self.config.domains.dogstatsd.debug_log.log_file_max_rolls = max_rolls,
             Err(_) => self.record_error(TranslateError::new_with_message(
-                "dogstatsd_log_file_max_rolls",
+                leaf,
                 "log file max rolls must be greater than or equal to 0",
             )),
         }
     }
 
-    fn consume_dogstatsd_log_file_max_size(&mut self, value: String) {
-        match parse_byte_size("dogstatsd_log_file_max_size", &value) {
+    fn consume_dogstatsd_log_file_max_size(&mut self, leaf: &'static Leaf, value: String) {
+        match parse_byte_size(leaf, &value) {
             Ok(size) => self.config.domains.dogstatsd.debug_log.log_file_max_size = size,
             Err(error) => self.record_error(error),
         }
     }
 
-    fn consume_dogstatsd_logging_enabled(&mut self, value: bool) {
+    fn consume_dogstatsd_logging_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.debug_log.logging_enabled = value;
     }
 
-    fn consume_dogstatsd_mapper_cache_size(&mut self, value: i64) {
+    fn consume_dogstatsd_mapper_cache_size(&mut self, leaf: &'static Leaf, value: i64) {
         match usize::try_from(value) {
             Ok(cache_size) => self.config.domains.dogstatsd.mapper.cache_size = cache_size,
             Err(_) => self.record_error(TranslateError::new_with_message(
-                "dogstatsd_mapper_cache_size",
+                leaf,
                 "mapper cache size must be greater than or equal to 0",
             )),
         }
     }
 
-    fn consume_dogstatsd_mapper_profiles(&mut self, value: Vec<serde_json::Value>) {
+    fn consume_dogstatsd_mapper_profiles(&mut self, leaf: &'static Leaf, value: Vec<serde_json::Value>) {
         let mut profiles = Vec::with_capacity(value.len());
         for raw in value {
-            match parse_mapper_profile("dogstatsd_mapper_profiles", raw) {
+            match parse_mapper_profile(leaf, raw) {
                 Ok(profile) => profiles.push(profile),
                 Err(error) => {
                     // Like the Datadog Agent, profiles that can't be parsed disable metric mapping, rather than
                     // failing the configuration: DogStatsD keeps running, with metrics passing through unmapped.
                     // https://github.com/DataDog/datadog-agent/blob/e02f16838240688a60db91d6b99cd8fbecbd9750/comp/dogstatsd/server/impl/server.go#L915-L924
-                    warn!("Could not parse dogstatsd_mapper_profiles: {}", error);
+                    warn!("Could not parse {}: {}", leaf.key, error);
                     self.config.domains.dogstatsd.mapper.profiles = Vec::new();
                     return;
                 }
@@ -1405,173 +1419,175 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.dogstatsd.mapper.profiles = profiles;
     }
 
-    fn consume_dogstatsd_metrics_stats_enable(&mut self, value: bool) {
+    fn consume_dogstatsd_metrics_stats_enable(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.debug_log.metrics_stats_enable = value;
     }
 
-    fn consume_dogstatsd_no_aggregation_pipeline(&mut self, value: bool) {
+    fn consume_dogstatsd_no_aggregation_pipeline(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.aggregation.no_aggregation_pipeline = value;
     }
 
-    fn consume_dogstatsd_non_local_traffic(&mut self, value: bool) {
+    fn consume_dogstatsd_non_local_traffic(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.listeners.non_local_traffic = value;
     }
 
-    fn consume_dogstatsd_origin_detection(&mut self, value: bool) {
+    fn consume_dogstatsd_origin_detection(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.origin.detection = value;
     }
 
-    fn consume_dogstatsd_origin_detection_client(&mut self, value: bool) {
+    fn consume_dogstatsd_origin_detection_client(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.origin.detection_client = value;
     }
 
-    fn consume_dogstatsd_pipe_name(&mut self, value: String) {
+    fn consume_dogstatsd_pipe_name(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.domains.dogstatsd.listeners.pipe_name = non_empty(value);
     }
 
-    fn consume_dogstatsd_port(&mut self, value: i64) {
-        if let Some(port) = self.parse_port("dogstatsd_port", value) {
+    fn consume_dogstatsd_port(&mut self, leaf: &'static Leaf, value: i64) {
+        if let Some(port) = self.parse_port(leaf, value) {
             self.config.domains.dogstatsd.listeners.port = port;
         }
     }
 
-    fn consume_dogstatsd_queue_size(&mut self, value: i64) {
+    fn consume_dogstatsd_queue_size(&mut self, leaf: &'static Leaf, value: i64) {
         match usize::try_from(value) {
             Ok(queue_size) => self.config.domains.dogstatsd.listeners.queue_size = queue_size,
             Err(_) => self.record_error(TranslateError::new_with_message(
-                "dogstatsd_queue_size",
+                leaf,
                 "queue size must be greater than or equal to 0",
             )),
         }
     }
 
-    fn consume_dogstatsd_set_timing_unit(&mut self, value: bool) {
+    fn consume_dogstatsd_set_timing_unit(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.listeners.set_timing_unit = value;
     }
 
-    fn consume_dogstatsd_so_rcvbuf(&mut self, value: i64) {
+    fn consume_dogstatsd_so_rcvbuf(&mut self, leaf: &'static Leaf, value: i64) {
         // A negative receive buffer size is invalid and must be rejected.
         match usize::try_from(value) {
             Ok(so_rcvbuf) => self.config.domains.dogstatsd.listeners.so_rcvbuf = so_rcvbuf,
             Err(_) => self.record_error(TranslateError::new_with_message(
-                "dogstatsd_so_rcvbuf",
+                leaf,
                 "socket receive buffer size must be greater than or equal to 0",
             )),
         }
     }
 
-    fn consume_dogstatsd_socket(&mut self, value: String) {
+    fn consume_dogstatsd_socket(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.domains.dogstatsd.listeners.socket = non_empty(value);
     }
 
-    fn consume_dogstatsd_stream_log_too_big(&mut self, value: bool) {
+    fn consume_dogstatsd_stream_log_too_big(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.listeners.stream_log_too_big = value;
     }
 
-    fn consume_dogstatsd_require_listener(&mut self, value: bool) {
+    fn consume_dogstatsd_require_listener(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.listeners.require_listener = value;
     }
 
-    fn consume_dogstatsd_stream_socket(&mut self, value: String) {
+    fn consume_dogstatsd_stream_socket(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.domains.dogstatsd.listeners.stream_socket = non_empty(value);
     }
 
-    fn consume_dogstatsd_string_interner_size(&mut self, value: i64) {
+    fn consume_dogstatsd_string_interner_size(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.domains.dogstatsd.contexts.string_interner_size = value.max(0) as u64;
     }
 
-    fn consume_dogstatsd_tag_cardinality(&mut self, value: String) {
+    fn consume_dogstatsd_tag_cardinality(&mut self, leaf: &'static Leaf, value: String) {
         // The Agent's tagger doesn't reject an unknown value. It logs a warning and uses `low`.
         self.config.domains.dogstatsd.origin.tag_cardinality = value.parse().unwrap_or_else(|error| {
             warn!(
-                config_key = "dogstatsd_tag_cardinality",
+                config_key = leaf.key,
                 "Failed to parse dogstatsd tag cardinality, defaulting to low: {error}"
             );
             OriginTagCardinality::Low
         });
     }
 
-    fn consume_dogstatsd_tags(&mut self, value: Vec<String>) {
+    fn consume_dogstatsd_tags(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.domains.dogstatsd.tags = value;
     }
 
-    fn consume_dogstatsd_windows_pipe_security_descriptor(&mut self, value: String) {
+    fn consume_dogstatsd_windows_pipe_security_descriptor(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.domains.dogstatsd.listeners.windows_pipe_security_descriptor = value;
     }
 
-    fn consume_dogstatsd_workers_count(&mut self, value: i64) {
+    fn consume_dogstatsd_workers_count(&mut self, leaf: &'static Leaf, value: i64) {
         match usize::try_from(value) {
             Ok(worker_count) => self.config.domains.dogstatsd.listeners.workers_count = worker_count,
             Err(_) => self.record_error(TranslateError::new_with_message(
-                "dogstatsd_workers_count",
+                leaf,
                 "worker count must be greater than or equal to 0",
             )),
         }
     }
 
-    fn consume_ecs_deployment_mode(&mut self, value: String) {
+    fn consume_ecs_deployment_mode(&mut self, leaf: &'static Leaf, value: String) {
         // The Agent doesn't reject an unknown value. It reads it as no sidecar, as it reads `auto`.
         self.config.shared.static_tags.ecs_deployment_mode = value.parse().unwrap_or_else(|error| {
-            warn!(%error, "Invalid `ecs_deployment_mode`; using `auto`.");
+            warn!(%error, "Invalid `{}`; using `auto`.", leaf.key);
             EcsDeploymentMode::Auto
         });
     }
 
-    fn consume_enable_payloads_events(&mut self, value: bool) {
+    fn consume_enable_payloads_events(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.enable_payloads.events = value;
     }
 
-    fn consume_enable_payloads_series(&mut self, value: bool) {
+    fn consume_enable_payloads_series(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.enable_payloads.series = value;
     }
 
-    fn consume_enable_payloads_service_checks(&mut self, value: bool) {
+    fn consume_enable_payloads_service_checks(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.enable_payloads.service_checks = value;
     }
 
-    fn consume_enable_payloads_sketches(&mut self, value: bool) {
+    fn consume_enable_payloads_sketches(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.enable_payloads.sketches = value;
     }
 
-    fn consume_env(&mut self, value: String) {
+    fn consume_env(&mut self, leaf: &'static Leaf, value: String) {
         // The trace environment falls back to the `env:` global tags only when this key is unset, so
         // an explicit empty value must stay distinguishable from the schema default.
-        let configured = self.sources.provenance("env") == Provenance::Explicit;
+        let configured = self.sources.provenance(leaf) == Provenance::Explicit;
         self.config.domains.traces.env = configured.then_some(value);
     }
 
-    fn consume_eks_fargate(&mut self, value: bool) {
+    fn consume_eks_fargate(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.static_tags.eks_fargate = value;
     }
 
-    fn consume_expected_tags_duration(&mut self, value: Duration) {
+    fn consume_expected_tags_duration(&mut self, _leaf: &'static Leaf, value: Duration) {
         self.config.shared.tags.expected_tags_duration = value;
     }
 
-    fn consume_experimental_metrics_endpoint_routing_metric_allowlist(&mut self, value: HashMap<String, Vec<String>>) {
+    fn consume_experimental_metrics_endpoint_routing_metric_allowlist(
+        &mut self, _leaf: &'static Leaf, value: HashMap<String, Vec<String>>,
+    ) {
         self.config.domains.metrics_endpoint_routing.metric_allowlists = value;
     }
 
     fn consume_experimental_metrics_endpoint_routing_metric_prefix_allowlist(
-        &mut self, value: HashMap<String, Vec<String>>,
+        &mut self, _leaf: &'static Leaf, value: HashMap<String, Vec<String>>,
     ) {
         self.config.domains.metrics_endpoint_routing.metric_prefix_allowlists = value;
     }
 
-    fn consume_extra_tags(&mut self, value: Vec<String>) {
+    fn consume_extra_tags(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.shared.tags.extra_tags = value;
     }
 
-    fn consume_forwarder_apikey_validation_interval(&mut self, value: i64) {
+    fn consume_forwarder_apikey_validation_interval(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.shared.endpoints.forwarder.apikey_validation_interval = value;
     }
 
-    fn consume_forwarder_backoff_base(&mut self, value: f64) {
+    fn consume_forwarder_backoff_base(&mut self, leaf: &'static Leaf, value: f64) {
         // TODO(#2580): the minimum is a literal here; the schema should carry it, ideally as a
         // mechanical validation
         let value = if value <= 0.0 {
             let default = DatadogConfiguration::schema_defaults().forwarder_backoff_base;
-            warn!("`forwarder_backoff_base` is not positive ({value}); using {default}.");
+            warn!("`{}` is not positive ({value}); using {default}.", leaf.key);
             default
         } else {
             value
@@ -1579,85 +1595,88 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
         match Duration::try_from_secs_f64(value) {
             Ok(_) => self.config.shared.endpoints.forwarder.backoff_base = value,
-            Err(error) => self.record_error(TranslateError::new("forwarder_backoff_base", error)),
+            Err(error) => self.record_error(TranslateError::new(leaf, error)),
         }
     }
 
-    fn consume_forwarder_backoff_factor(&mut self, value: f64) {
+    fn consume_forwarder_backoff_factor(&mut self, leaf: &'static Leaf, value: f64) {
         // TODO(#2580): the minimum is a literal here; the schema should carry it, ideally as a
         // mechanical validation
         if value < 2.0 {
             let default = DatadogConfiguration::schema_defaults().forwarder_backoff_factor;
-            warn!("`forwarder_backoff_factor` is less than 2 ({value}); using {default}.");
+            warn!("`{}` is less than 2 ({value}); using {default}.", leaf.key);
             self.config.shared.endpoints.forwarder.backoff_factor = default;
         } else {
             self.config.shared.endpoints.forwarder.backoff_factor = value;
         }
     }
 
-    fn consume_forwarder_backoff_max(&mut self, value: f64) {
+    fn consume_forwarder_backoff_max(&mut self, leaf: &'static Leaf, value: f64) {
         // TODO(#2580): the minimum is a literal here; the schema should carry it, ideally as a
         // mechanical validation
         let value = if value <= 0.0 {
             let default = DatadogConfiguration::schema_defaults().forwarder_backoff_max;
-            warn!("`forwarder_backoff_max` is not positive ({value}); using {default}.");
+            warn!("`{}` is not positive ({value}); using {default}.", leaf.key);
             default
         } else {
             value
         };
 
         if let Err(error) = Duration::try_from_secs_f64(value) {
-            self.record_error(TranslateError::new("forwarder_backoff_max", error));
+            self.record_error(TranslateError::new(leaf, error));
         } else if value < self.config.shared.endpoints.forwarder.backoff_base {
             self.record_error(TranslateError::new_with_message(
-                "forwarder_backoff_max",
-                "must be greater than or equal to `forwarder_backoff_base`",
+                leaf,
+                format!(
+                    "must be greater than or equal to `{}`",
+                    leaves::FORWARDER_BACKOFF_BASE.key
+                ),
             ));
         } else {
             self.config.shared.endpoints.forwarder.backoff_max = value;
         }
     }
 
-    fn consume_forwarder_connection_reset_interval(&mut self, value: i64) {
+    fn consume_forwarder_connection_reset_interval(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.shared.endpoints.forwarder.connection_reset_interval = value.max(0) as u64;
     }
 
-    fn consume_forwarder_flush_to_disk_mem_ratio(&mut self, value: f64) {
+    fn consume_forwarder_flush_to_disk_mem_ratio(&mut self, _leaf: &'static Leaf, value: f64) {
         self.config.shared.endpoints.forwarder.flush_to_disk_mem_ratio = value;
     }
 
-    fn consume_forwarder_high_prio_buffer_size(&mut self, value: i64) {
+    fn consume_forwarder_high_prio_buffer_size(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.shared.endpoints.forwarder.high_prio_buffer_size = value.max(0) as usize;
     }
 
-    fn consume_forwarder_http_protocol(&mut self, value: String) {
+    fn consume_forwarder_http_protocol(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.endpoints.forwarder.http_protocol = match value.as_str() {
             "http1" => ForwarderHttpProtocol::Http1,
             _ => ForwarderHttpProtocol::Auto,
         };
     }
 
-    fn consume_forwarder_max_concurrent_requests(&mut self, value: i64) {
+    fn consume_forwarder_max_concurrent_requests(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.shared.endpoints.forwarder.max_concurrent_requests = value.max(0) as usize;
     }
 
-    fn consume_forwarder_num_workers(&mut self, value: i64) {
+    fn consume_forwarder_num_workers(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.shared.endpoints.forwarder.num_workers = value.max(0) as usize;
     }
 
-    fn consume_forwarder_outdated_file_in_days(&mut self, value: i64) {
+    fn consume_forwarder_outdated_file_in_days(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.shared.endpoints.forwarder.outdated_file_in_days = value.max(0) as u32;
     }
 
-    fn consume_forwarder_recovery_interval(&mut self, value: i64) {
+    fn consume_forwarder_recovery_interval(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.shared.endpoints.forwarder.recovery_interval = value.max(0) as u32;
     }
 
-    fn consume_forwarder_recovery_reset(&mut self, value: bool) {
+    fn consume_forwarder_recovery_reset(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.endpoints.forwarder.recovery_reset = value;
     }
 
-    fn consume_forwarder_retry_queue_capacity_time_interval_sec(&mut self, value: i64) {
+    fn consume_forwarder_retry_queue_capacity_time_interval_sec(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config
             .shared
             .endpoints
@@ -1665,62 +1684,62 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
             .retry_queue_capacity_time_interval_sec = value.max(0) as u64;
     }
 
-    fn consume_forwarder_retry_queue_max_size(&mut self, value: i64) {
+    fn consume_forwarder_retry_queue_max_size(&mut self, leaf: &'static Leaf, value: i64) {
         // This deprecated key's schema default is `0`, which is also a value an operator can set, so
         // only provenance distinguishes the two.
-        let provenance = self.sources.provenance("forwarder_retry_queue_max_size");
+        let provenance = self.sources.provenance(leaf);
         self.config.shared.endpoints.forwarder.retry_queue_max_size = ConfigValue::new(value.max(0) as u64, provenance);
     }
 
-    fn consume_forwarder_retry_queue_payloads_max_size(&mut self, value: i64) {
-        let provenance = self.sources.provenance("forwarder_retry_queue_payloads_max_size");
+    fn consume_forwarder_retry_queue_payloads_max_size(&mut self, leaf: &'static Leaf, value: i64) {
+        let provenance = self.sources.provenance(leaf);
         self.config.shared.endpoints.forwarder.retry_queue_payloads_max_size =
             ConfigValue::new(value.max(0) as u64, provenance);
     }
 
-    fn consume_forwarder_stop_timeout(&mut self, value: i64) {
+    fn consume_forwarder_stop_timeout(&mut self, leaf: &'static Leaf, value: i64) {
         // The schema explicitly says this value is denominated in seconds. We disambiguate here at
         // the earliest possible opportunity.
-        match parse_seconds("forwarder_stop_timeout", value) {
+        match parse_seconds(leaf, value) {
             Ok(duration) => self.config.shared.endpoints.forwarder.stop_timeout = duration,
             Err(e) => self.record_error(e),
         }
     }
 
-    fn consume_forwarder_stop_wait_for_inflight(&mut self, value: bool) {
+    fn consume_forwarder_stop_wait_for_inflight(&mut self, leaf: &'static Leaf, value: bool) {
         // Unless the key is set, ADP waits, as datadog-agent #59666 proposes for the Agent. Otherwise the shutdown
         // cancels a final flush that is already in flight.
-        let explicit = self.sources.provenance("forwarder_stop_wait_for_inflight") == Provenance::Explicit;
+        let explicit = self.sources.provenance(leaf) == Provenance::Explicit;
         self.config.shared.endpoints.forwarder.stop_wait_for_inflight = !explicit || value;
     }
 
-    fn consume_forwarder_storage_max_disk_ratio(&mut self, value: f64) {
+    fn consume_forwarder_storage_max_disk_ratio(&mut self, _leaf: &'static Leaf, value: f64) {
         self.config.shared.endpoints.forwarder.storage_max_disk_ratio = value;
     }
 
-    fn consume_forwarder_storage_max_size_in_bytes(&mut self, value: i64) {
+    fn consume_forwarder_storage_max_size_in_bytes(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.shared.endpoints.forwarder.storage_max_size_in_bytes = value.max(0) as u64;
     }
 
-    fn consume_forwarder_storage_path(&mut self, value: String) {
+    fn consume_forwarder_storage_path(&mut self, _leaf: &'static Leaf, value: String) {
         if !value.is_empty() && value != "${run_path}/transactions_to_retry" {
             self.config.shared.endpoints.forwarder.storage_path = PathBuf::from(value);
         }
     }
 
-    fn consume_forwarder_timeout(&mut self, value: i64) {
+    fn consume_forwarder_timeout(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.shared.endpoints.forwarder.timeout = value.max(0) as u64;
     }
 
-    fn consume_histogram_aggregates(&mut self, value: Vec<String>) {
+    fn consume_histogram_aggregates(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.shared.metrics_encoding.histogram.aggregates = value;
     }
 
-    fn consume_histogram_copy_to_distribution(&mut self, value: bool) {
+    fn consume_histogram_copy_to_distribution(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.metrics_encoding.histogram.copy_to_distribution = value;
     }
 
-    fn consume_histogram_copy_to_distribution_prefix(&mut self, value: String) {
+    fn consume_histogram_copy_to_distribution_prefix(&mut self, _leaf: &'static Leaf, value: String) {
         self.config
             .shared
             .metrics_encoding
@@ -1728,115 +1747,111 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
             .copy_to_distribution_prefix = value;
     }
 
-    fn consume_histogram_percentiles(&mut self, value: Vec<String>) {
+    fn consume_histogram_percentiles(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.shared.metrics_encoding.histogram.percentiles = value;
     }
 
-    fn consume_hostname(&mut self, value: String) {
-        let provenance = self.sources.provenance("hostname");
+    fn consume_hostname(&mut self, leaf: &'static Leaf, value: String) {
+        let provenance = self.sources.provenance(leaf);
         self.config.shared.environment.hostname = ConfigValue::new(value, provenance);
     }
 
-    fn consume_ipc_address(&mut self, value: String) {
+    fn consume_ipc_address(&mut self, leaf: &'static Leaf, value: String) {
         // The deprecated `ipc_address` only takes precedence over `cmd_host` when it's explicitly set: the Core Agent
         // streams it at its default even when only `cmd_host` is configured. See `consume_cmd_host`.
-        if self.sources.provenance("ipc_address") == Provenance::Explicit {
+        if self.sources.provenance(leaf) == Provenance::Explicit {
             // Matches the warning the Datadog Agent logs when it uses `ipc_address`.
-            warn!("ipc_address is deprecated, use cmd_host instead");
+            warn!("{} is deprecated, use {} instead", leaf.key, leaves::CMD_HOST.key);
             self.config.control.ipc.cmd_host = value;
         }
     }
 
-    fn consume_ipc_cert_file_path(&mut self, value: String) {
+    fn consume_ipc_cert_file_path(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.control.ipc.ipc_cert_file_path = PathBuf::from(value);
     }
 
-    fn consume_kubernetes_kubelet_nodename(&mut self, value: String) {
+    fn consume_kubernetes_kubelet_nodename(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.static_tags.kubernetes_kubelet_nodename = value;
     }
 
-    fn consume_log_enabled(&mut self, value: bool) {
+    fn consume_log_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         // Like the Datadog Agent, the deprecated `log_enabled` enables the logs agent alongside `logs_enabled`, so
         // either key being `true` is enough, whichever order they're read in.
         self.config.control.logs_enabled |= value;
     }
 
-    fn consume_log_file_max_rolls(&mut self, value: i64) {
+    fn consume_log_file_max_rolls(&mut self, leaf: &'static Leaf, value: i64) {
         match usize::try_from(value) {
             Ok(max_rolls) => self.config.control.logging.file_max_rolls = max_rolls,
             Err(_) => self.record_error(TranslateError::new_with_message(
-                "log_file_max_rolls",
+                leaf,
                 "log file max rolls must be greater than or equal to 0",
             )),
         }
     }
 
-    fn consume_log_file_max_size(&mut self, value: String) {
-        let provenance = self.sources.provenance("log_file_max_size");
-        match parse_byte_size("log_file_max_size", &value) {
+    fn consume_log_file_max_size(&mut self, leaf: &'static Leaf, value: String) {
+        let provenance = self.sources.provenance(leaf);
+        match parse_byte_size(leaf, &value) {
             Ok(size) => self.config.control.logging.file_max_size = ConfigValue::new(size, provenance),
             Err(error) => self.record_error(error),
         }
     }
 
-    fn consume_log_format_json(&mut self, value: bool) {
+    fn consume_log_format_json(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.control.logging.format_json = value;
     }
 
-    fn consume_log_format_rfc3339(&mut self, value: bool) {
+    fn consume_log_format_rfc3339(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.control.logging.format_rfc3339 = value;
     }
 
-    fn consume_log_level(&mut self, value: String) {
+    fn consume_log_level(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.control.logging.level = value;
     }
 
-    fn consume_log_payloads(&mut self, value: bool) {
+    fn consume_log_payloads(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.metrics_encoding.log_payloads = value;
     }
 
-    fn consume_log_to_console(&mut self, value: bool) {
+    fn consume_log_to_console(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.control.logging.to_console = value;
     }
 
-    fn consume_log_to_syslog(&mut self, value: bool) {
+    fn consume_log_to_syslog(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.control.logging.to_syslog = value;
     }
 
-    fn consume_logs_config_api_key(&mut self, value: String) {
+    fn consume_logs_config_api_key(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.endpoints.logs.api_key = value;
     }
 
-    fn consume_logs_config_batch_max_concurrent_send(&mut self, value: i64) {
+    fn consume_logs_config_batch_max_concurrent_send(&mut self, leaf: &'static Leaf, value: i64) {
         // The Agent holds 0 in this key to mean `DefaultBatchMaxConcurrentSend`, and reads a negative value as 0 with a
         // warning.
-        self.config.domains.logs.sender.max_concurrent_sends =
-            match non_positive_as_zero("logs_config.batch_max_concurrent_send", value) {
-                0 => DEFAULT_LOGS_MAX_CONCURRENT_SENDS,
-                sends => sends as usize,
-            };
+        self.config.domains.logs.sender.max_concurrent_sends = match non_positive_as_zero(leaf, value) {
+            0 => DEFAULT_LOGS_MAX_CONCURRENT_SENDS,
+            sends => sends as usize,
+        };
     }
 
-    fn consume_logs_config_batch_max_content_size(&mut self, value: i64) {
-        self.config.domains.logs.batcher.max_content_size = greater_than_zero_or_default(
-            "logs_config.batch_max_content_size",
-            value,
-            DEFAULT_LOGS_BATCH_MAX_CONTENT_SIZE,
-        );
+    fn consume_logs_config_batch_max_content_size(&mut self, leaf: &'static Leaf, value: i64) {
+        self.config.domains.logs.batcher.max_content_size =
+            greater_than_zero_or_default(leaf, value, DEFAULT_LOGS_BATCH_MAX_CONTENT_SIZE);
     }
 
-    fn consume_logs_config_batch_max_size(&mut self, value: i64) {
+    fn consume_logs_config_batch_max_size(&mut self, leaf: &'static Leaf, value: i64) {
         self.config.domains.logs.batcher.max_size =
-            greater_than_zero_or_default("logs_config.batch_max_size", value, DEFAULT_LOGS_BATCH_MAX_SIZE);
+            greater_than_zero_or_default(leaf, value, DEFAULT_LOGS_BATCH_MAX_SIZE);
     }
 
-    fn consume_logs_config_batch_wait(&mut self, value: f64) {
+    fn consume_logs_config_batch_wait(&mut self, leaf: &'static Leaf, value: f64) {
         // Like the Agent's `batchWait`, read a value outside 0.1 to 10 seconds as the default.
         self.config.domains.logs.batcher.wait = if (0.1..=10.0).contains(&value) {
             Duration::from_secs_f64(value)
         } else {
             warn!(
-                config_key = "logs_config.batch_wait",
+                config_key = leaf.key,
                 value,
                 default = DEFAULT_LOGS_BATCH_WAIT.as_secs_f64(),
                 "Value is outside 0.1 to 10 seconds. Using the default."
@@ -1845,65 +1860,61 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         };
     }
 
-    fn consume_logs_config_compression_kind(&mut self, value: String) {
+    fn consume_logs_config_compression_kind(&mut self, leaf: &'static Leaf, value: String) {
         // Like the Agent's `compressionKind`, read an unknown kind as the default.
         self.config.domains.logs.compression.kind = value.parse().unwrap_or_else(|error| {
-            warn!(config_key = "logs_config.compression_kind", %error, "Using the default of `zstd`.");
+            warn!(config_key = leaf.key, %error, "Using the default of `zstd`.");
             CompressionKind::default()
         });
     }
 
-    fn consume_logs_config_compression_level(&mut self, value: i64) {
+    fn consume_logs_config_compression_level(&mut self, _leaf: &'static Leaf, value: i64) {
         // The Agent's gzip compressor reads a level under 0 as 0, and a level over 9 as 9.
         self.config.domains.logs.compression.gzip_level = value.clamp(0, 9) as i32;
     }
 
-    fn consume_logs_config_connection_reset_interval(&mut self, value: i64) {
+    fn consume_logs_config_connection_reset_interval(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.domains.logs.sender.connection_reset_interval = non_negative_secs(value);
     }
 
-    fn consume_logs_config_dd_url(&mut self, value: String) {
+    fn consume_logs_config_dd_url(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.endpoints.logs.dd_url = value;
     }
 
-    fn consume_logs_config_dev_mode_no_ssl(&mut self, value: bool) {
+    fn consume_logs_config_dev_mode_no_ssl(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.endpoints.logs.dev_mode_no_ssl = value;
     }
 
-    fn consume_logs_config_http_protocol(&mut self, value: String) {
+    fn consume_logs_config_http_protocol(&mut self, leaf: &'static Leaf, value: String) {
         self.config.domains.logs.sender.http_protocol = match value.as_str() {
             "http1" => ForwarderHttpProtocol::Http1,
             "auto" => ForwarderHttpProtocol::Auto,
             _ => {
-                warn!(
-                    config_key = "logs_config.http_protocol",
-                    ?value,
-                    "Invalid HTTP protocol. Using `auto`."
-                );
+                warn!(config_key = leaf.key, ?value, "Invalid HTTP protocol. Using `auto`.");
                 ForwarderHttpProtocol::Auto
             }
         };
     }
 
-    fn consume_logs_config_http_timeout(&mut self, value: i64) {
+    fn consume_logs_config_http_timeout(&mut self, _leaf: &'static Leaf, value: i64) {
         // Like Go's `http.Client`, a timeout of 0 or less means no timeout.
         self.config.domains.logs.sender.http_timeout = non_negative_secs(value);
     }
 
-    fn consume_logs_config_logs_dd_url(&mut self, value: String) {
+    fn consume_logs_config_logs_dd_url(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.endpoints.logs.logs_dd_url = value;
     }
 
-    fn consume_logs_config_logs_no_ssl(&mut self, value: bool) {
+    fn consume_logs_config_logs_no_ssl(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.endpoints.logs.logs_no_ssl = value;
     }
 
-    fn consume_logs_config_sender_backoff_base(&mut self, value: f64) {
+    fn consume_logs_config_sender_backoff_base(&mut self, leaf: &'static Leaf, value: f64) {
         let default = DatadogConfiguration::schema_defaults().logs_config.sender_backoff_base;
-        self.config.domains.logs.sender.backoff.base = positive_secs("logs_config.sender_backoff_base", value, default);
+        self.config.domains.logs.sender.backoff.base = positive_secs(leaf, value, default);
     }
 
-    fn consume_logs_config_sender_backoff_factor(&mut self, value: f64) {
+    fn consume_logs_config_sender_backoff_factor(&mut self, leaf: &'static Leaf, value: f64) {
         self.config.domains.logs.sender.backoff.factor = if value >= 2.0 {
             value
         } else {
@@ -1911,19 +1922,19 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
                 .logs_config
                 .sender_backoff_factor;
             warn!(
-                config_key = "logs_config.sender_backoff_factor",
+                config_key = leaf.key,
                 value, default, "Value is less than 2. Using the default."
             );
             default
         };
     }
 
-    fn consume_logs_config_sender_backoff_max(&mut self, value: f64) {
+    fn consume_logs_config_sender_backoff_max(&mut self, leaf: &'static Leaf, value: f64) {
         let default = DatadogConfiguration::schema_defaults().logs_config.sender_backoff_max;
-        self.config.domains.logs.sender.backoff.max = positive_secs("logs_config.sender_backoff_max", value, default);
+        self.config.domains.logs.sender.backoff.max = positive_secs(leaf, value, default);
     }
 
-    fn consume_logs_config_sender_recovery_interval(&mut self, value: i64) {
+    fn consume_logs_config_sender_recovery_interval(&mut self, leaf: &'static Leaf, value: i64) {
         self.config.domains.logs.sender.backoff.recovery_interval = if value > 0 {
             u32::try_from(value).unwrap_or(u32::MAX)
         } else {
@@ -1931,43 +1942,43 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
                 .logs_config
                 .sender_recovery_interval;
             warn!(
-                config_key = "logs_config.sender_recovery_interval",
+                config_key = leaf.key,
                 value, default, "Value isn't greater than 0. Using the default."
             );
             u32::try_from(default).unwrap_or(u32::MAX)
         };
     }
 
-    fn consume_logs_config_sender_recovery_reset(&mut self, value: bool) {
+    fn consume_logs_config_sender_recovery_reset(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.logs.sender.backoff.recovery_reset = value;
     }
 
-    fn consume_logs_config_use_compression(&mut self, value: bool) {
+    fn consume_logs_config_use_compression(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.logs.compression.enabled = value;
     }
 
-    fn consume_logs_config_use_v2_api(&mut self, value: bool) {
+    fn consume_logs_config_use_v2_api(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.logs.sender.use_v2_api = value;
     }
 
-    fn consume_logs_config_zstd_compression_level(&mut self, value: i64) {
+    fn consume_logs_config_zstd_compression_level(&mut self, _leaf: &'static Leaf, value: i64) {
         // The zstd library clamps the level to the range it supports.
         self.config.domains.logs.compression.zstd_level = value.clamp(i32::MIN.into(), i32::MAX.into()) as i32;
     }
 
-    fn consume_logs_config_processing_rules(&mut self, value: serde_json::Value) {
+    fn consume_logs_config_processing_rules(&mut self, leaf: &'static Leaf, value: serde_json::Value) {
         // The Agent only reads the rules when its logs agent runs. `control.logs_enabled` may not be set yet, since
         // `logs_enabled` is consumed after this key, so read the keys that enable the logs agent directly.
         if !(self.datadog.logs_enabled || self.datadog.log_enabled) {
             return;
         }
-        match parse_processing_rules("logs_config.processing_rules", value) {
+        match parse_processing_rules(leaf, value) {
             Ok(rules) => self.config.domains.logs.processing_rules = rules,
             Err(error) => self.record_error(error),
         }
     }
 
-    fn consume_logs_config_tag_filters(&mut self, value: serde_json::Value) {
+    fn consume_logs_config_tag_filters(&mut self, _leaf: &'static Leaf, value: serde_json::Value) {
         // Like the processing rules, the Agent only reads the filters when its logs agent runs. ADP decodes them when it
         // starts the logs pipeline, so that a value that doesn't decode is logged rather than failing translation.
         if self.datadog.logs_enabled || self.datadog.log_enabled {
@@ -1975,27 +1986,29 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         }
     }
 
-    fn consume_logs_enabled(&mut self, value: bool) {
+    fn consume_logs_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         // See `consume_log_enabled`.
         self.config.control.logs_enabled |= value;
     }
 
-    fn consume_metric_filterlist(&mut self, value: Vec<String>) {
+    fn consume_metric_filterlist(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.domains.dogstatsd.metric_filter.values = value;
     }
 
-    fn consume_metric_filterlist_match_prefix(&mut self, value: bool) {
+    fn consume_metric_filterlist_match_prefix(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.metric_filter.match_prefix = value;
     }
 
-    fn consume_metric_filterlist_prefix(&mut self, value: Vec<serde_json::Map<String, serde_json::Value>>) {
+    fn consume_metric_filterlist_prefix(
+        &mut self, _leaf: &'static Leaf, value: Vec<serde_json::Map<String, serde_json::Value>>,
+    ) {
         self.config.domains.dogstatsd.metric_filter.prefix_rules = metric_prefix_rules(&value);
     }
 
-    fn consume_metric_tag_filterlist(&mut self, value: Vec<serde_json::Value>) {
+    fn consume_metric_tag_filterlist(&mut self, leaf: &'static Leaf, value: Vec<serde_json::Value>) {
         let mut entries = Vec::with_capacity(value.len());
         for raw in value {
-            match parse_tag_filter_entry("metric_tag_filterlist", raw) {
+            match parse_tag_filter_entry(leaf, raw) {
                 Ok(entry) => entries.push(entry),
                 Err(error) => self.record_error(error),
             }
@@ -2003,96 +2016,96 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.domains.dogstatsd.tag_filterlist = entries;
     }
 
-    fn consume_min_tls_version(&mut self, value: String) {
+    fn consume_min_tls_version(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.endpoints.tls.min_tls_version = value;
     }
 
-    fn consume_tls_handshake_timeout(&mut self, value: Duration) {
+    fn consume_tls_handshake_timeout(&mut self, _leaf: &'static Leaf, value: Duration) {
         self.config.shared.endpoints.tls.handshake_timeout = value;
     }
 
-    fn consume_multi_region_failover_api_key(&mut self, value: String) {
+    fn consume_multi_region_failover_api_key(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.domains.multi_region_failover.api_key = non_empty_trimmed(value);
     }
 
-    fn consume_multi_region_failover_dd_url(&mut self, value: String) {
+    fn consume_multi_region_failover_dd_url(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.domains.multi_region_failover.dd_url = non_empty_trimmed(value);
     }
 
-    fn consume_multi_region_failover_enabled(&mut self, value: bool) {
+    fn consume_multi_region_failover_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.multi_region_failover.enabled = value;
     }
 
-    fn consume_multi_region_failover_failover_apm(&mut self, value: bool) {
+    fn consume_multi_region_failover_failover_apm(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.multi_region_failover.apm_failover = value;
     }
 
-    fn consume_multi_region_failover_failover_metrics(&mut self, value: bool) {
+    fn consume_multi_region_failover_failover_metrics(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.multi_region_failover.metric_mirroring.enabled = value;
     }
 
-    fn consume_multi_region_failover_metric_allowlist(&mut self, value: Vec<String>) {
+    fn consume_multi_region_failover_metric_allowlist(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.domains.multi_region_failover.metric_mirroring.allowlist = value;
     }
 
-    fn consume_multi_region_failover_site(&mut self, value: String) {
+    fn consume_multi_region_failover_site(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.domains.multi_region_failover.site = non_empty_trimmed(value);
     }
 
-    fn consume_no_proxy_nonexact_match(&mut self, value: bool) {
+    fn consume_no_proxy_nonexact_match(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.endpoints.proxy.no_proxy_nonexact_match = value;
     }
 
-    fn consume_observability_pipelines_worker_metrics_enabled(&mut self, value: bool) {
+    fn consume_observability_pipelines_worker_metrics_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.endpoints.opw_intake.enabled = value;
     }
 
-    fn consume_observability_pipelines_worker_logs_enabled(&mut self, value: bool) {
+    fn consume_observability_pipelines_worker_logs_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.endpoints.logs.opw_intake.enabled = value;
     }
 
-    fn consume_observability_pipelines_worker_logs_url(&mut self, value: String) {
+    fn consume_observability_pipelines_worker_logs_url(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.endpoints.logs.opw_intake.url = value;
     }
 
-    fn consume_observability_pipelines_worker_metrics_url(&mut self, value: String) {
+    fn consume_observability_pipelines_worker_metrics_url(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.endpoints.opw_intake.url = value;
     }
 
-    fn consume_observability_pipelines_worker_metrics_use_v3_api_series(&mut self, value: bool) {
+    fn consume_observability_pipelines_worker_metrics_use_v3_api_series(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.endpoints.opw_intake.use_v3_series = value;
     }
 
-    fn consume_observability_pipelines_worker_traces_enabled(&mut self, value: bool) {
+    fn consume_observability_pipelines_worker_traces_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.endpoints.traces.opw_intake.enabled = value;
     }
 
-    fn consume_observability_pipelines_worker_traces_url(&mut self, value: String) {
+    fn consume_observability_pipelines_worker_traces_url(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.endpoints.traces.opw_intake.url = value.trim().to_string();
     }
 
-    fn consume_origin_detection_unified(&mut self, value: bool) {
+    fn consume_origin_detection_unified(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.origin.unified = value;
     }
 
-    fn consume_otelcollector_gateway_mode(&mut self, value: serde_json::Value) {
+    fn consume_otelcollector_gateway_mode(&mut self, leaf: &'static Leaf, value: serde_json::Value) {
         // A value that isn't a boolean must not stop ADP at startup, so the key is read as written and cast here: a
         // value that can't be cast to a boolean reads as `false`. The warning leaves out the value: it can be any
         // structure, and a misplaced section could hold secrets.
         let mode = cast_to_bool(&value).unwrap_or_else(|| {
             warn!(
-                config_key = "otelcollector.gateway.mode",
-                "Invalid value for `otelcollector.gateway.mode`. Expected a boolean; using `false`."
+                config_key = leaf.key,
+                "Invalid value for `{}`. Expected a boolean; using `false`.", leaf.key
             );
             false
         });
         self.config.domains.traces.otel_gateway_mode = mode;
     }
 
-    fn consume_otlp_config_debug_verbosity(&mut self, value: String) {
+    fn consume_otlp_config_debug_verbosity(&mut self, leaf: &'static Leaf, value: String) {
         // The schema default is `basic`, which would turn the output on for every user, so only a configured value
         // counts. A section declared without a `verbosity` is indistinguishable from an unset one, and stays off.
-        if self.sources.provenance("otlp_config.debug.verbosity") != Provenance::Explicit {
+        if self.sources.provenance(leaf) != Provenance::Explicit {
             return;
         }
 
@@ -2100,119 +2113,117 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         // diagnostic setting, and a translation error would fail the whole configuration.
         match value.parse::<DebugVerbosity>() {
             Ok(verbosity) => self.config.domains.otlp.debug.verbosity = verbosity,
-            Err(error) => warn!(%error, "Invalid `otlp_config.debug.verbosity`; OTLP debug output stays off."),
+            Err(error) => warn!(%error, "Invalid `{}`; OTLP debug output stays off.", leaf.key),
         }
     }
 
-    fn consume_otlp_config_logs_batch_flush_timeout(&mut self, value: String) {
+    fn consume_otlp_config_logs_batch_flush_timeout(&mut self, _leaf: &'static Leaf, value: String) {
         self.otlp_logs_batch.flush_timeout = value;
     }
 
-    fn consume_otlp_config_logs_batch_max_size(&mut self, value: i64) {
+    fn consume_otlp_config_logs_batch_max_size(&mut self, _leaf: &'static Leaf, value: i64) {
         self.otlp_logs_batch.max_size = value;
     }
 
-    fn consume_otlp_config_logs_batch_min_size(&mut self, value: i64) {
+    fn consume_otlp_config_logs_batch_min_size(&mut self, _leaf: &'static Leaf, value: i64) {
         self.otlp_logs_batch.min_size = value;
     }
 
-    fn consume_otlp_config_logs_enabled(&mut self, value: bool) {
+    fn consume_otlp_config_logs_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.otlp.receiver.logs_enabled = value;
     }
 
-    fn consume_otlp_config_logs_infra_attributes_tags_as_ddtags(&mut self, value: bool) {
+    fn consume_otlp_config_logs_infra_attributes_tags_as_ddtags(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.otlp.logs.tags_as_ddtags = value;
     }
 
-    fn consume_otlp_config_metrics_delta_ttl(&mut self, value: i64) {
+    fn consume_otlp_config_metrics_delta_ttl(&mut self, leaf: &'static Leaf, value: i64) {
         if value <= 0 {
             self.record_error(TranslateError::new_with_message(
-                "otlp_config.metrics.delta_ttl",
+                leaf,
                 format!("time to live must be positive: {value}"),
             ));
             return;
         }
-        match parse_seconds("otlp_config.metrics.delta_ttl", value) {
+        match parse_seconds(leaf, value) {
             Ok(ttl) => self.config.domains.otlp.metrics.delta_ttl = ttl,
             Err(error) => self.record_error(error),
         }
     }
 
-    fn consume_otlp_config_metrics_enabled(&mut self, value: bool) {
+    fn consume_otlp_config_metrics_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.otlp.receiver.metrics_enabled = value;
     }
 
-    fn consume_otlp_config_metrics_histograms_mode(&mut self, value: String) {
+    fn consume_otlp_config_metrics_histograms_mode(&mut self, leaf: &'static Leaf, value: String) {
         match value.parse::<HistogramMode>() {
             Ok(mode) => self.config.domains.otlp.metrics.histogram_mode = mode,
-            Err(error) => self.record_error(TranslateError::new("otlp_config.metrics.histograms.mode", error)),
+            Err(error) => self.record_error(TranslateError::new(leaf, error)),
         }
     }
 
-    fn consume_otlp_config_metrics_histograms_send_aggregation_metrics(&mut self, value: bool) {
+    fn consume_otlp_config_metrics_histograms_send_aggregation_metrics(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.otlp.metrics.send_histogram_aggregations = value;
     }
 
-    fn consume_otlp_config_metrics_infra_attributes_as_tags(&mut self, value: bool) {
+    fn consume_otlp_config_metrics_infra_attributes_as_tags(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.otlp.metrics.infra_attributes_as_tags = value;
     }
 
-    fn consume_otlp_config_metrics_resource_attributes_as_tags(&mut self, value: bool) {
+    fn consume_otlp_config_metrics_resource_attributes_as_tags(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.otlp.metrics.resource_attributes_as_tags = value;
     }
 
-    fn consume_otlp_config_metrics_instrumentation_scope_metadata_as_tags(&mut self, value: bool) {
+    fn consume_otlp_config_metrics_instrumentation_scope_metadata_as_tags(
+        &mut self, _leaf: &'static Leaf, value: bool,
+    ) {
         self.config.domains.otlp.metrics.instrumentation_scope_metadata_as_tags = value;
     }
 
-    fn consume_otlp_config_metrics_sums_cumulative_monotonic_mode(&mut self, value: String) {
+    fn consume_otlp_config_metrics_sums_cumulative_monotonic_mode(&mut self, leaf: &'static Leaf, value: String) {
         match value.parse::<CumulativeMonotonicMode>() {
             Ok(mode) => self.config.domains.otlp.metrics.sums.cumulative_monotonic_mode = mode,
-            Err(error) => self.record_error(TranslateError::new(
-                "otlp_config.metrics.sums.cumulative_monotonic_mode",
-                error,
-            )),
+            Err(error) => self.record_error(TranslateError::new(leaf, error)),
         }
     }
 
-    fn consume_otlp_config_metrics_sums_initial_cumulative_monotonic_value(&mut self, value: String) {
+    fn consume_otlp_config_metrics_sums_initial_cumulative_monotonic_value(
+        &mut self, leaf: &'static Leaf, value: String,
+    ) {
         match value.parse::<InitialCumulativeMonotonicValue>() {
             Ok(mode) => self.config.domains.otlp.metrics.sums.initial_cumulative_monotonic_value = mode,
-            Err(error) => self.record_error(TranslateError::new(
-                "otlp_config.metrics.sums.initial_cumulative_monotonic_value",
-                error,
-            )),
+            Err(error) => self.record_error(TranslateError::new(leaf, error)),
         }
     }
 
-    fn consume_otlp_config_metrics_summaries_mode(&mut self, value: String) {
+    fn consume_otlp_config_metrics_summaries_mode(&mut self, leaf: &'static Leaf, value: String) {
         match value.parse::<SummaryMode>() {
             Ok(mode) => self.config.domains.otlp.metrics.summaries.mode = mode,
-            Err(error) => self.record_error(TranslateError::new("otlp_config.metrics.summaries.mode", error)),
+            Err(error) => self.record_error(TranslateError::new(leaf, error)),
         }
     }
 
-    fn consume_otlp_config_metrics_tag_cardinality(&mut self, value: String) {
+    fn consume_otlp_config_metrics_tag_cardinality(&mut self, leaf: &'static Leaf, value: String) {
         // The Agent's OTLP ingest never rejects this key: it uses `low` for a value it can't parse. Do the same, rather
         // than fail the whole configuration.
         self.config.domains.otlp.metrics.tag_cardinality = value.parse().unwrap_or_else(|error| {
             warn!(
-                config_key = "otlp_config.metrics.tag_cardinality",
+                config_key = leaf.key,
                 "Failed to parse OTLP metrics tag cardinality, defaulting to low: {error}"
             );
             OriginTagCardinality::Low
         });
     }
 
-    fn consume_otlp_config_metrics_tags(&mut self, value: String) {
+    fn consume_otlp_config_metrics_tags(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.domains.otlp.metrics.tags = value;
     }
 
-    fn consume_otlp_config_receiver_protocols_grpc_endpoint(&mut self, value: String) {
+    fn consume_otlp_config_receiver_protocols_grpc_endpoint(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.domains.otlp.receiver.grpc.endpoint = value;
     }
 
-    fn consume_otlp_config_receiver_protocols_grpc_max_recv_msg_size_mib(&mut self, value: i64) {
+    fn consume_otlp_config_receiver_protocols_grpc_max_recv_msg_size_mib(&mut self, _leaf: &'static Leaf, value: i64) {
         // A configured `0` selects grpc-go's built-in limit; carry the effective value in the model.
         let mib = value.max(0) as u64;
         self.config.domains.otlp.receiver.grpc.max_recv_msg_size_mib = if mib == 0 {
@@ -2222,34 +2233,31 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         };
     }
 
-    fn consume_otlp_config_receiver_protocols_grpc_transport(&mut self, value: String) {
+    fn consume_otlp_config_receiver_protocols_grpc_transport(&mut self, leaf: &'static Leaf, value: String) {
         match value.parse::<GrpcTransport>() {
             Ok(transport) => self.config.domains.otlp.receiver.grpc.transport = transport,
-            Err(error) => self.record_error(TranslateError::new(
-                "otlp_config.receiver.protocols.grpc.transport",
-                error,
-            )),
+            Err(error) => self.record_error(TranslateError::new(leaf, error)),
         }
     }
 
-    fn consume_otlp_config_receiver_protocols_grpc_max_concurrent_streams(&mut self, value: i64) {
+    fn consume_otlp_config_receiver_protocols_grpc_max_concurrent_streams(&mut self, leaf: &'static Leaf, value: i64) {
         match u32::try_from(value) {
             Ok(v) => self.config.domains.otlp.receiver.grpc.max_concurrent_streams = v,
             Err(_) => self.record_error(TranslateError::new_with_message(
-                "otlp_config.receiver.protocols.grpc.max_concurrent_streams",
+                leaf,
                 "max concurrent streams must be between 0 and 4294967295",
             )),
         }
     }
 
     fn consume_otlp_config_receiver_protocols_grpc_keepalive_server_parameters_max_connection_age(
-        &mut self, value: std::time::Duration,
+        &mut self, _leaf: &'static Leaf, value: std::time::Duration,
     ) {
         self.config.domains.otlp.receiver.grpc.keepalive.max_connection_age = value;
     }
 
     fn consume_otlp_config_receiver_protocols_grpc_keepalive_server_parameters_max_connection_age_grace(
-        &mut self, value: std::time::Duration,
+        &mut self, _leaf: &'static Leaf, value: std::time::Duration,
     ) {
         self.config
             .domains
@@ -2261,61 +2269,68 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     }
 
     fn consume_otlp_config_receiver_protocols_grpc_keepalive_server_parameters_time(
-        &mut self, value: std::time::Duration,
+        &mut self, _leaf: &'static Leaf, value: std::time::Duration,
     ) {
         self.config.domains.otlp.receiver.grpc.keepalive.time = resolve_keepalive_time(value);
     }
 
     fn consume_otlp_config_receiver_protocols_grpc_keepalive_server_parameters_timeout(
-        &mut self, value: std::time::Duration,
+        &mut self, _leaf: &'static Leaf, value: std::time::Duration,
     ) {
         self.config.domains.otlp.receiver.grpc.keepalive.timeout = resolve_keepalive_timeout(value);
     }
 
-    fn consume_otlp_config_receiver_protocols_grpc_tls_ca_file(&mut self, value: Option<String>) {
+    fn consume_otlp_config_receiver_protocols_grpc_tls_ca_file(&mut self, _leaf: &'static Leaf, value: Option<String>) {
         self.config.domains.otlp.receiver.grpc.tls.ca_file = value.unwrap_or_default();
     }
 
-    fn consume_otlp_config_receiver_protocols_grpc_tls_cert_file(&mut self, value: Option<String>) {
+    fn consume_otlp_config_receiver_protocols_grpc_tls_cert_file(
+        &mut self, _leaf: &'static Leaf, value: Option<String>,
+    ) {
         self.config.domains.otlp.receiver.grpc.tls.cert_file = value.unwrap_or_default();
     }
 
-    fn consume_otlp_config_receiver_protocols_grpc_tls_key_file(&mut self, value: Option<String>) {
+    fn consume_otlp_config_receiver_protocols_grpc_tls_key_file(
+        &mut self, _leaf: &'static Leaf, value: Option<String>,
+    ) {
         self.config.domains.otlp.receiver.grpc.tls.key_file = value.unwrap_or_default();
     }
 
-    fn consume_otlp_config_receiver_protocols_http_endpoint(&mut self, value: String) {
+    fn consume_otlp_config_receiver_protocols_http_endpoint(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.domains.otlp.receiver.http.endpoint = value;
     }
 
-    fn consume_otlp_config_receiver_protocols_http_cors_allowed_headers(&mut self, value: Vec<String>) {
+    fn consume_otlp_config_receiver_protocols_http_cors_allowed_headers(
+        &mut self, _leaf: &'static Leaf, value: Vec<String>,
+    ) {
         self.config.domains.otlp.receiver.http.cors.allowed_headers = value;
     }
 
-    fn consume_otlp_config_receiver_protocols_http_cors_allowed_origins(&mut self, value: Vec<String>) {
+    fn consume_otlp_config_receiver_protocols_http_cors_allowed_origins(
+        &mut self, _leaf: &'static Leaf, value: Vec<String>,
+    ) {
         self.config.domains.otlp.receiver.http.cors.allowed_origins = value;
     }
 
-    fn consume_otlp_config_receiver_protocols_http_cors_exposed_headers(&mut self, value: Vec<String>) {
+    fn consume_otlp_config_receiver_protocols_http_cors_exposed_headers(
+        &mut self, _leaf: &'static Leaf, value: Vec<String>,
+    ) {
         self.config.domains.otlp.receiver.http.cors.exposed_headers = value;
     }
 
-    fn consume_otlp_config_receiver_protocols_http_cors_max_age(&mut self, value: Option<i64>) {
+    fn consume_otlp_config_receiver_protocols_http_cors_max_age(&mut self, leaf: &'static Leaf, value: Option<i64>) {
         if let Some(v) = value {
             match u64::try_from(v) {
                 Ok(max_age) => self.config.domains.otlp.receiver.http.cors.max_age = max_age,
-                Err(error) => self.record_error(TranslateError::new(
-                    "otlp_config.receiver.protocols.http.cors.max_age",
-                    error,
-                )),
+                Err(error) => self.record_error(TranslateError::new(leaf, error)),
             }
         }
     }
 
-    fn consume_otlp_config_receiver_protocols_http_max_request_body_size(&mut self, value: i64) {
+    fn consume_otlp_config_receiver_protocols_http_max_request_body_size(&mut self, leaf: &'static Leaf, value: i64) {
         if value < 0 {
             self.record_error(TranslateError::new_with_message(
-                "otlp_config.receiver.protocols.http.max_request_body_size",
+                leaf,
                 "max request body size must be greater than or equal to 0",
             ));
         } else {
@@ -2323,46 +2338,51 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         }
     }
 
-    fn consume_otlp_config_receiver_protocols_http_tls_ca_file(&mut self, value: Option<String>) {
+    fn consume_otlp_config_receiver_protocols_http_tls_ca_file(&mut self, _leaf: &'static Leaf, value: Option<String>) {
         self.config.domains.otlp.receiver.http.tls.ca_file = value.unwrap_or_default();
     }
 
-    fn consume_otlp_config_receiver_protocols_http_tls_cert_file(&mut self, value: Option<String>) {
+    fn consume_otlp_config_receiver_protocols_http_tls_cert_file(
+        &mut self, _leaf: &'static Leaf, value: Option<String>,
+    ) {
         self.config.domains.otlp.receiver.http.tls.cert_file = value.unwrap_or_default();
     }
 
-    fn consume_otlp_config_receiver_protocols_http_tls_key_file(&mut self, value: Option<String>) {
+    fn consume_otlp_config_receiver_protocols_http_tls_key_file(
+        &mut self, _leaf: &'static Leaf, value: Option<String>,
+    ) {
         self.config.domains.otlp.receiver.http.tls.key_file = value.unwrap_or_default();
     }
 
-    fn consume_otlp_config_traces_enabled(&mut self, value: bool) {
+    fn consume_otlp_config_traces_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.otlp.traces.enabled = value;
     }
 
-    fn consume_otlp_config_traces_infra_attributes_container_tag_promotion(&mut self, value: String) {
+    fn consume_otlp_config_traces_infra_attributes_container_tag_promotion(
+        &mut self, leaf: &'static Leaf, value: String,
+    ) {
         match value.parse::<ContainerTagPromotion>() {
             Ok(mode) => self.config.domains.otlp.traces.container_tag_promotion = mode,
             Err(error) => {
-                self.record_error(TranslateError::new(
-                    "otlp_config.traces.infra_attributes.container_tag_promotion",
-                    error,
-                ));
+                self.record_error(TranslateError::new(leaf, error));
             }
         }
     }
 
-    fn consume_otlp_config_traces_infra_attributes_enabled(&mut self, value: bool) {
+    fn consume_otlp_config_traces_infra_attributes_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.otlp.traces.infra_attributes_enabled = value;
     }
 
-    fn consume_otlp_config_traces_internal_port(&mut self, value: i64) {
+    fn consume_otlp_config_traces_internal_port(&mut self, leaf: &'static Leaf, value: i64) {
         match u16::try_from(value) {
             Ok(port) => self.config.domains.otlp.traces.internal_port = port,
-            Err(error) => self.record_error(TranslateError::new("otlp_config.traces.internal_port", error)),
+            Err(error) => self.record_error(TranslateError::new(leaf, error)),
         }
     }
 
-    fn consume_otlp_config_traces_probabilistic_sampler_sampling_percentage(&mut self, value: f64) {
+    fn consume_otlp_config_traces_probabilistic_sampler_sampling_percentage(
+        &mut self, _leaf: &'static Leaf, value: f64,
+    ) {
         self.config
             .domains
             .otlp
@@ -2370,54 +2390,59 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
             .probabilistic_sampler_sampling_percentage = value;
     }
 
-    fn consume_otlp_config_traces_span_name_as_resource_name(&mut self, value: bool) {
+    fn consume_otlp_config_traces_span_name_as_resource_name(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.otlp.traces.span_name_as_resource_name = value;
     }
 
-    fn consume_otlp_config_traces_span_name_remappings(&mut self, value: HashMap<String, String>) {
+    fn consume_otlp_config_traces_span_name_remappings(
+        &mut self, _leaf: &'static Leaf, value: HashMap<String, String>,
+    ) {
         self.config.domains.otlp.traces.span_name_remappings = value;
     }
 
-    fn consume_provider_kind(&mut self, value: String) {
+    fn consume_provider_kind(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.static_tags.provider_kind = value;
     }
 
-    fn consume_tags(&mut self, value: Vec<String>) {
+    fn consume_tags(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.shared.tags.tags = value;
     }
 
-    fn consume_proxy_http(&mut self, value: String) {
+    fn consume_proxy_http(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.endpoints.proxy.http = value;
     }
 
-    fn consume_proxy_https(&mut self, value: String) {
+    fn consume_proxy_https(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.endpoints.proxy.https = value;
     }
 
-    fn consume_proxy_no_proxy(&mut self, value: Vec<String>) {
+    fn consume_proxy_no_proxy(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.shared.endpoints.proxy.no_proxy = value;
     }
 
-    fn consume_remote_configuration_apm_sampling_enabled(&mut self, value: bool) {
+    fn consume_remote_configuration_apm_sampling_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.remote_configuration.apm_sampling_enabled = value;
     }
 
-    fn consume_remote_configuration_apm_semantics_enabled(&mut self, value: bool) {
+    fn consume_remote_configuration_apm_semantics_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.remote_configuration.apm_semantics_enabled = value;
     }
 
-    fn consume_remote_configuration_enabled(&mut self, value: bool) {
+    fn consume_remote_configuration_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.remote_configuration.enabled = value;
     }
 
-    fn consume_run_path(&mut self, value: String) {
+    fn consume_run_path(&mut self, leaf: &'static Leaf, value: String) {
         // In the vendored schema, run_path is defaulted to the placeholder ${run_path}. ADP treats the
         // placeholder as unset. The schema default is the placeholder whenever no input sets
         // `run_path`, which is normal, so only a placeholder that an input set explicitly is worth a
         // warning.
         if value == "${run_path}" {
-            if self.sources.provenance("run_path") == Provenance::Explicit {
-                warn!("`run_path` contains the unresolved schema placeholder '${{run_path}}'. Treating it as unset.");
+            if self.sources.provenance(leaf) == Provenance::Explicit {
+                warn!(
+                    "`{}` contains the unresolved schema placeholder '${{run_path}}'. Treating it as unset.",
+                    leaf.key
+                );
             }
             self.config.shared.run_path = None;
         } else if value.is_empty() {
@@ -2427,54 +2452,59 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         }
     }
 
-    fn consume_secret_backend_command(&mut self, value: String) {
+    fn consume_secret_backend_command(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.secrets.backend_command = non_empty_trimmed(value);
     }
 
-    fn consume_secret_refresh_on_api_key_failure_interval(&mut self, value: i64) {
+    fn consume_secret_refresh_on_api_key_failure_interval(&mut self, leaf: &'static Leaf, value: i64) {
         // A negative interval is not an error the Core Agent reports, and it means the same thing as
         // no interval at all, so clamp rather than reporting an error.
         if value < 0 {
-            warn!("`secret_refresh_on_api_key_failure_interval` is negative ({value}). Treating it as 0 (disabled).");
+            warn!("`{}` is negative ({value}). Treating it as 0 (disabled).", leaf.key);
         }
 
         self.config.shared.secrets.refresh_on_api_key_failure_interval = value.max(0) as u64;
     }
 
-    fn consume_serializer_compressor_kind(&mut self, value: String) {
+    fn consume_serializer_compressor_kind(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.endpoints.compression.compressor_kind = value;
     }
 
-    fn consume_serializer_experimental_use_v3_api_compression_level(&mut self, value: i64) {
+    fn consume_serializer_experimental_use_v3_api_compression_level(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.shared.metrics_encoding.v3_api.compression_level = value as i32;
     }
 
-    fn consume_serializer_experimental_use_v3_api_sketches_beta_route(&mut self, value: String) {
+    fn consume_serializer_experimental_use_v3_api_sketches_beta_route(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.metrics_encoding.v3_api.sketches.beta_route = value;
     }
 
-    fn consume_serializer_experimental_use_v3_api_sketches_shadow_sample_rate(&mut self, value: f64) {
+    fn consume_serializer_experimental_use_v3_api_sketches_shadow_sample_rate(
+        &mut self, leaf: &'static Leaf, value: f64,
+    ) {
         // Core defaults to disabled; ADP samples validation traffic unless an input sets the rate explicitly.
-        self.config.shared.metrics_encoding.v3_api.sketches.shadow_sample_rate = if self
-            .sources
-            .provenance("serializer_experimental_use_v3_api.sketches.shadow_sample_rate")
-            == Provenance::Explicit
-        {
-            value
-        } else {
-            DEFAULT_SKETCH_SHADOW_SAMPLE_RATE
-        };
+        self.config.shared.metrics_encoding.v3_api.sketches.shadow_sample_rate =
+            if self.sources.provenance(leaf) == Provenance::Explicit {
+                value
+            } else {
+                DEFAULT_SKETCH_SHADOW_SAMPLE_RATE
+            };
     }
 
-    fn consume_serializer_experimental_use_v3_api_sketches_shadow_sites(&mut self, value: Vec<String>) {
+    fn consume_serializer_experimental_use_v3_api_sketches_shadow_sites(
+        &mut self, _leaf: &'static Leaf, value: Vec<String>,
+    ) {
         self.config.shared.metrics_encoding.v3_api.sketches.shadow_sites = value;
     }
 
-    fn consume_serializer_experimental_use_v3_api_sketches_endpoints(&mut self, value: Vec<String>) {
+    fn consume_serializer_experimental_use_v3_api_sketches_endpoints(
+        &mut self, _leaf: &'static Leaf, value: Vec<String>,
+    ) {
         self.config.shared.metrics_encoding.v3_api.sketches.endpoints = value;
     }
 
-    fn consume_serializer_experimental_use_v3_api_sketches_max_compressed_payload_size(&mut self, value: i64) {
+    fn consume_serializer_experimental_use_v3_api_sketches_max_compressed_payload_size(
+        &mut self, _leaf: &'static Leaf, value: i64,
+    ) {
         self.config
             .shared
             .metrics_encoding
@@ -2483,7 +2513,9 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
             .max_compressed_payload_size = value.max(0) as usize;
     }
 
-    fn consume_serializer_experimental_use_v3_api_sketches_max_points_per_payload(&mut self, value: i64) {
+    fn consume_serializer_experimental_use_v3_api_sketches_max_points_per_payload(
+        &mut self, _leaf: &'static Leaf, value: i64,
+    ) {
         self.config
             .shared
             .metrics_encoding
@@ -2492,7 +2524,9 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
             .max_points_per_payload = value.max(0) as usize;
     }
 
-    fn consume_serializer_experimental_use_v3_api_sketches_max_uncompressed_payload_size(&mut self, value: i64) {
+    fn consume_serializer_experimental_use_v3_api_sketches_max_uncompressed_payload_size(
+        &mut self, _leaf: &'static Leaf, value: i64,
+    ) {
         self.config
             .shared
             .metrics_encoding
@@ -2501,91 +2535,91 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
             .max_uncompressed_payload_size = value.max(0) as usize;
     }
 
-    fn consume_serializer_max_payload_size(&mut self, value: i64) {
+    fn consume_serializer_max_payload_size(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.shared.metrics_encoding.max_payload_size = value.max(0) as usize;
     }
 
-    fn consume_serializer_max_series_payload_size(&mut self, value: i64) {
+    fn consume_serializer_max_series_payload_size(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.shared.metrics_encoding.max_series_payload_size = value.max(0) as usize;
     }
 
-    fn consume_serializer_max_series_points_per_payload(&mut self, value: i64) {
+    fn consume_serializer_max_series_points_per_payload(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.shared.metrics_encoding.max_series_points_per_payload = value.max(0) as usize;
     }
 
-    fn consume_serializer_max_series_uncompressed_payload_size(&mut self, value: i64) {
+    fn consume_serializer_max_series_uncompressed_payload_size(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.shared.metrics_encoding.max_series_uncompressed_payload_size = value.max(0) as usize;
     }
 
-    fn consume_serializer_max_uncompressed_payload_size(&mut self, value: i64) {
+    fn consume_serializer_max_uncompressed_payload_size(&mut self, _leaf: &'static Leaf, value: i64) {
         self.config.shared.metrics_encoding.max_uncompressed_payload_size = value.max(0) as usize;
     }
 
-    fn consume_serializer_zstd_compressor_level(&mut self, value: i64) {
+    fn consume_serializer_zstd_compressor_level(&mut self, leaf: &'static Leaf, value: i64) {
         // ADP keeps its own default of 3 unless an operator asked for the Agent's level, and only
         // provenance separates a configured 1 from the schema default of 1, because drive delivers the
         // key either way. `Compression::effective_zstd_level` applies the precedence.
-        let provenance = self.sources.provenance("serializer_zstd_compressor_level");
+        let provenance = self.sources.provenance(leaf);
         match i32::try_from(value) {
             Ok(value) => {
                 self.config.shared.endpoints.compression.agent_zstd_level = ConfigValue::new(value, provenance);
             }
-            Err(error) => self.record_error(TranslateError::new("serializer_zstd_compressor_level", error)),
+            Err(error) => self.record_error(TranslateError::new(leaf, error)),
         }
     }
 
-    fn consume_serverless_enabled(&mut self, value: bool) {
+    fn consume_serverless_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.traces.serverless_enabled = value;
     }
 
-    fn consume_site(&mut self, value: String) {
-        let provenance = self.sources.provenance("site");
+    fn consume_site(&mut self, leaf: &'static Leaf, value: String) {
+        let provenance = self.sources.provenance(leaf);
         self.config.shared.endpoints.site = ConfigValue::new(value, provenance);
     }
 
-    fn consume_skip_ssl_validation(&mut self, value: bool) {
+    fn consume_skip_ssl_validation(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.endpoints.tls.skip_ssl_validation = value;
     }
 
-    fn consume_sslkeylogfile(&mut self, value: String) {
+    fn consume_sslkeylogfile(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.endpoints.tls.sslkeylogfile = value;
     }
 
-    fn consume_statsd_forward_host(&mut self, value: String) {
+    fn consume_statsd_forward_host(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.domains.dogstatsd.listeners.forward_host = non_empty(value);
     }
 
-    fn consume_statsd_forward_port(&mut self, value: i64) {
-        if let Some(port) = self.parse_port("statsd_forward_port", value) {
+    fn consume_statsd_forward_port(&mut self, leaf: &'static Leaf, value: i64) {
+        if let Some(port) = self.parse_port(leaf, value) {
             self.config.domains.dogstatsd.listeners.forward_port = port;
         }
     }
 
-    fn consume_statsd_metric_namespace(&mut self, value: String) {
+    fn consume_statsd_metric_namespace(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.domains.dogstatsd.prefix_filter.metric_namespace = value;
     }
 
-    fn consume_statsd_metric_namespace_blacklist(&mut self, value: Vec<String>) {
+    fn consume_statsd_metric_namespace_blacklist(&mut self, _leaf: &'static Leaf, value: Vec<String>) {
         self.config.domains.dogstatsd.prefix_filter.metric_namespace_blocklist = value;
     }
 
-    fn consume_syslog_rfc(&mut self, value: bool) {
+    fn consume_syslog_rfc(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.control.logging.syslog_rfc = value;
     }
 
-    fn consume_syslog_uri(&mut self, value: String) {
+    fn consume_syslog_uri(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.control.logging.syslog_uri = value;
     }
 
-    fn consume_telemetry_dogstatsd_origin(&mut self, value: bool) {
+    fn consume_telemetry_dogstatsd_origin(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.telemetry.origin_breakdown = value;
     }
 
-    fn consume_telemetry_offlinereporter_enabled(&mut self, value: bool) {
+    fn consume_telemetry_offlinereporter_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.domains.dogstatsd.telemetry.offline_reporter.enabled = value;
     }
 
-    fn consume_telemetry_offlinereporter_heartbeat_interval(&mut self, value: Duration) {
+    fn consume_telemetry_offlinereporter_heartbeat_interval(&mut self, _leaf: &'static Leaf, value: Duration) {
         // A zero interval turns the offline reporter off.
         self.config
             .domains
@@ -2595,54 +2629,54 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
             .heartbeat_interval = value;
     }
 
-    fn consume_use_proxy_for_cloud_metadata(&mut self, value: bool) {
+    fn consume_use_proxy_for_cloud_metadata(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.endpoints.proxy.use_proxy_for_cloud_metadata = value;
     }
 
-    fn consume_use_v2_api_series(&mut self, value: bool) {
+    fn consume_use_v2_api_series(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.metrics_encoding.use_v2_series_api = value;
     }
 
-    fn consume_use_v3_api_series_enabled(&mut self, value: String) {
-        self.config.shared.metrics_encoding.v3_series_mode = parse_v3_series_mode("use_v3_api.series.enabled", &value);
+    fn consume_use_v3_api_series_enabled(&mut self, leaf: &'static Leaf, value: String) {
+        self.config.shared.metrics_encoding.v3_series_mode = parse_v3_series_mode(leaf, &value);
     }
 
-    fn consume_use_v3_api_series_endpoints(&mut self, value: HashMap<String, String>) {
+    fn consume_use_v3_api_series_endpoints(&mut self, leaf: &'static Leaf, value: HashMap<String, String>) {
         self.config.shared.metrics_encoding.v3_series_endpoint_modes = value
             .into_iter()
-            .map(|(endpoint, mode)| (endpoint, parse_v3_series_mode("use_v3_api.series.endpoints", &mode)))
+            .map(|(endpoint, mode)| (endpoint, parse_v3_series_mode(leaf, &mode)))
             .collect();
     }
 
-    fn consume_vector_metrics_enabled(&mut self, value: bool) {
+    fn consume_vector_metrics_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.endpoints.vector_intake.enabled = value;
     }
 
-    fn consume_vector_logs_enabled(&mut self, value: bool) {
+    fn consume_vector_logs_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.endpoints.logs.vector_intake.enabled = value;
     }
 
-    fn consume_vector_logs_url(&mut self, value: String) {
+    fn consume_vector_logs_url(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.endpoints.logs.vector_intake.url = value;
     }
 
-    fn consume_vector_metrics_url(&mut self, value: String) {
+    fn consume_vector_metrics_url(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.endpoints.vector_intake.url = value;
     }
 
-    fn consume_vector_metrics_use_v3_api_series(&mut self, value: bool) {
+    fn consume_vector_metrics_use_v3_api_series(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.endpoints.vector_intake.use_v3_series = value;
     }
 
-    fn consume_vector_traces_enabled(&mut self, value: bool) {
+    fn consume_vector_traces_enabled(&mut self, _leaf: &'static Leaf, value: bool) {
         self.config.shared.endpoints.traces.vector_intake.enabled = value;
     }
 
-    fn consume_vector_traces_url(&mut self, value: String) {
+    fn consume_vector_traces_url(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.shared.endpoints.traces.vector_intake.url = value.trim().to_string();
     }
 
-    fn consume_vsock_addr(&mut self, value: String) {
+    fn consume_vsock_addr(&mut self, _leaf: &'static Leaf, value: String) {
         self.config.control.ipc.vsock_addr = value;
     }
 
@@ -2653,9 +2687,9 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
 /// A helper to parse values in the schema that are denominated in seconds (per documentation) but
 /// represented as i64 values.
-fn parse_seconds(key: &str, value: i64) -> Result<Duration> {
-    let seconds =
-        u64::try_from(value).map_err(|e| TranslateError::new_with_context(key, "invalid duration seconds value", e))?;
+fn parse_seconds(leaf: &'static Leaf, value: i64) -> Result<Duration> {
+    let seconds = u64::try_from(value)
+        .map_err(|e| TranslateError::new_with_context(leaf, "invalid duration seconds value", e))?;
     Ok(Duration::from_secs(seconds))
 }
 

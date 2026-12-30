@@ -6,7 +6,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use agent_data_plane_config::{Provenance, SalukiConfiguration};
-use datadog_agent_config::{invalid_boolean_keys, DatadogConfiguration, TranslateErrors};
+use datadog_agent_config::{invalid_boolean_keys, leaves, DatadogConfiguration, Leaf, TranslateErrors};
 use saluki_common::sync::live::{self, Live, LivePublisher, LiveSource};
 use saluki_config::dynamic::ConfigUpdate;
 use serde::Deserialize;
@@ -375,10 +375,13 @@ pub(crate) fn fold(agent: &mut SourceTree, update: &ConfigUpdate) {
 }
 
 /// Settings that an Agent that predates the rename (before 7.87) streams under a former name too,
-/// as a key of its own: each current name and its former name.
-const STREAMED_FORMER_NAMES: [(&str, &str); 2] = [
-    ("metric_filterlist", "statsd_metric_blocklist"),
-    ("metric_filterlist_match_prefix", "statsd_metric_blocklist_match_prefix"),
+/// as a key of its own: each setting's leaf and its former name.
+const STREAMED_FORMER_NAMES: [(&Leaf, &str); 2] = [
+    (&leaves::METRIC_FILTERLIST, "statsd_metric_blocklist"),
+    (
+        &leaves::METRIC_FILTERLIST_MATCH_PREFIX,
+        "statsd_metric_blocklist_match_prefix",
+    ),
 ];
 
 /// Overlays the Agent layer `agent` on `base`, resolving the former names an Agent that predates
@@ -401,10 +404,10 @@ fn overlay_agent_layer(base: &SourceTree, agent: &SourceTree) -> SourceTree {
     } else {
         base
     };
-    match winner.value(match_prefix) {
-        Some(value) => merged.insert(match_prefix, value.clone(), winner.provenance(match_prefix)),
+    match winner.value(match_prefix.key) {
+        Some(value) => merged.insert(match_prefix.key, value.clone(), winner.provenance(match_prefix)),
         None => {
-            merged.remove(match_prefix);
+            merged.remove(match_prefix.key);
         }
     }
 
@@ -432,7 +435,7 @@ fn resolve_streamed_former_names(agent: &SourceTree) -> Option<SourceTree> {
     let mut resolved = agent.clone();
     let formers = STREAMED_FORMER_NAMES.map(|(current, former)| (current, resolved.remove(former)));
     let [(filterlist, _), _] = STREAMED_FORMER_NAMES;
-    let filterlist_is_empty = match resolved.value(filterlist) {
+    let filterlist_is_empty = match resolved.value(filterlist.key) {
         None | Some(Value::Null) => true,
         Some(Value::Array(names)) => names.is_empty(),
         Some(Value::String(names)) => names.split_whitespace().next().is_none(),
@@ -441,13 +444,13 @@ fn resolve_streamed_former_names(agent: &SourceTree) -> Option<SourceTree> {
     if filterlist_is_empty {
         let clears = resolved.provenance(filterlist) == Provenance::Explicit;
         for (current, former) in formers {
-            let clearing_list = clears && current == filterlist;
+            let clearing_list = clears && current.key == filterlist.key;
             match former {
-                Some((value, _)) if clearing_list => resolved.insert(current, value, Provenance::Explicit),
-                Some((value, provenance)) => resolved.insert(current, value, provenance),
+                Some((value, _)) if clearing_list => resolved.insert(current.key, value, Provenance::Explicit),
+                Some((value, provenance)) => resolved.insert(current.key, value, provenance),
                 None if clearing_list => {}
                 None => {
-                    resolved.remove(current);
+                    resolved.remove(current.key);
                 }
             }
         }
@@ -579,7 +582,7 @@ mod tests {
     use agent_data_plane_config::Provenance;
     use agent_data_plane_config::SalukiConfiguration;
     use datadog_agent_config::classifier::Pipeline;
-    use datadog_agent_config::{apply_datadog_env_vars, DatadogConfiguration};
+    use datadog_agent_config::{apply_datadog_env_vars, leaves, DatadogConfiguration};
     use futures::StreamExt as _;
     use saluki_config::dynamic::{ConfigSetting, ConfigUpdate, Provenance as StreamProvenance};
     use serde_json::{json, Value};
@@ -1967,9 +1970,9 @@ mod tests {
         );
 
         assert_eq!(filter, metric_filter(&["former"], true));
-        assert_eq!(merged.provenance("metric_filterlist"), Provenance::Explicit);
+        assert_eq!(merged.provenance(&leaves::METRIC_FILTERLIST), Provenance::Explicit);
         assert_eq!(
-            merged.provenance("metric_filterlist_match_prefix"),
+            merged.provenance(&leaves::METRIC_FILTERLIST_MATCH_PREFIX),
             Provenance::Explicit
         );
         // The merged sources, which compatibility checks and the raw view read, hold current names only.
@@ -2051,7 +2054,7 @@ mod tests {
         );
 
         assert_eq!(filter, metric_filter(&["local"], true));
-        assert_eq!(merged.provenance("metric_filterlist"), Provenance::Explicit);
+        assert_eq!(merged.provenance(&leaves::METRIC_FILTERLIST), Provenance::Explicit);
     }
 
     #[test]
@@ -2075,7 +2078,7 @@ mod tests {
             ])],
         );
         assert_eq!(filter, metric_filter(&[], false));
-        assert_eq!(merged.provenance("metric_filterlist"), Provenance::Explicit);
+        assert_eq!(merged.provenance(&leaves::METRIC_FILTERLIST), Provenance::Explicit);
 
         // Without a former list in the layer, the explicit empty current list still clears.
         let (_, filter) = streamed_metric_filter(
@@ -2115,7 +2118,10 @@ mod tests {
             &[filterlist_snapshot((json!(["request"]), false), (json!([]), true))],
         );
         assert_eq!(filter, metric_filter(&["request"], false));
-        assert_eq!(merged.provenance("metric_filterlist_match_prefix"), Provenance::Default);
+        assert_eq!(
+            merged.provenance(&leaves::METRIC_FILTERLIST_MATCH_PREFIX),
+            Provenance::Default
+        );
 
         // The Agent picks the former list with its default exact match.
         let (_, filter) = streamed_metric_filter(
@@ -2146,7 +2152,7 @@ mod tests {
 
         assert_eq!(filter, metric_filter(&["local"], true));
         assert_eq!(
-            merged.provenance("metric_filterlist_match_prefix"),
+            merged.provenance(&leaves::METRIC_FILTERLIST_MATCH_PREFIX),
             Provenance::Explicit
         );
     }
@@ -2171,7 +2177,7 @@ mod tests {
             .collect();
         let handled: Vec<(String, String)> = STREAMED_FORMER_NAMES
             .iter()
-            .map(|(current, former)| (current.to_string(), former.to_string()))
+            .map(|(current, former)| (current.key.to_string(), former.to_string()))
             .collect();
 
         assert_eq!(renamed, handled);

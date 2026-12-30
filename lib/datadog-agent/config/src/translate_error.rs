@@ -2,12 +2,14 @@
 
 use std::fmt;
 
+use crate::Leaf;
+
 /// An error produced while translating a witnessed Datadog configuration value into the
-/// ADP-native model. Names the offending Datadog key, and optionally a human-readable note
+/// ADP-native model. Names the offending setting by its [`Leaf`], and optionally a human-readable note
 /// and/or the underlying error object.
 #[derive(Debug)]
 pub struct TranslateError {
-    key: String,
+    leaf: &'static Leaf,
     context: Option<String>,
     error: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
 }
@@ -16,20 +18,24 @@ pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
 impl TranslateError {
     /// Returns the Datadog key whose value failed to translate.
-    pub fn key(&self) -> &str {
-        &self.key
+    pub fn key(&self) -> &'static str {
+        self.leaf.key
+    }
+
+    /// Returns the leaf of the setting whose value failed to translate.
+    pub fn leaf(&self) -> &'static Leaf {
+        self.leaf
     }
 
     /// Create a translation error wrapping an underlying error.
     ///
     /// Produces `error translating config key `{key}`: {error}`.
-    pub fn new<S, E>(key: S, error: E) -> Self
+    pub fn new<E>(leaf: &'static Leaf, error: E) -> Self
     where
-        S: Into<String>,
         E: Into<BoxError>,
     {
         Self {
-            key: key.into(),
+            leaf,
             context: None,
             error: Some(error.into()),
         }
@@ -38,14 +44,13 @@ impl TranslateError {
     /// Create a translation error wrapping an underlying error and adding a contextual message.
     ///
     /// Produces `error translating config key `{key}`, {context}: {error}`.
-    pub fn new_with_context<S1, S2, E>(key: S1, context: S2, error: E) -> Self
+    pub fn new_with_context<S, E>(leaf: &'static Leaf, context: S, error: E) -> Self
     where
-        S1: Into<String>,
-        S2: Into<String>,
+        S: Into<String>,
         E: Into<BoxError>,
     {
         Self {
-            key: key.into(),
+            leaf,
             context: Some(context.into()),
             error: Some(error.into()),
         }
@@ -54,13 +59,12 @@ impl TranslateError {
     /// Create a translation error when no underlying error object exists.
     ///
     /// Produces `error translating config key `{key}`, {message}`.
-    pub fn new_with_message<S1, S2>(key: S1, message: S2) -> Self
+    pub fn new_with_message<S>(leaf: &'static Leaf, message: S) -> Self
     where
-        S1: Into<String>,
-        S2: Into<String>,
+        S: Into<String>,
     {
         Self {
-            key: key.into(),
+            leaf,
             context: Some(message.into()),
             error: None,
         }
@@ -69,7 +73,7 @@ impl TranslateError {
 
 impl fmt::Display for TranslateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "error translating config key `{}`", self.key)?;
+        write!(f, "error translating config key `{}`", self.leaf.key)?;
         if let Some(context) = &self.context {
             write!(f, ", {context}")?;
         }
@@ -121,3 +125,27 @@ impl fmt::Display for TranslateErrors {
 }
 
 impl std::error::Error for TranslateErrors {}
+
+#[cfg(test)]
+mod tests {
+    use super::TranslateError;
+    use crate::leaves;
+
+    #[test]
+    fn an_error_names_the_setting_of_its_leaf() {
+        const KEY: &str = "apm_config.obfuscation.credit_cards.enabled";
+        let leaf = &leaves::APM_CONFIG_OBFUSCATION_CREDIT_CARDS_ENABLED;
+        for (error, text) in [
+            (TranslateError::new(leaf, "cause"), ": cause"),
+            (
+                TranslateError::new_with_context(leaf, "context", "cause"),
+                ", context: cause",
+            ),
+            (TranslateError::new_with_message(leaf, "message"), ", message"),
+        ] {
+            assert_eq!(error.key(), KEY);
+            assert_eq!(error.leaf().key, KEY);
+            assert_eq!(error.to_string(), format!("error translating config key `{KEY}`{text}"));
+        }
+    }
+}

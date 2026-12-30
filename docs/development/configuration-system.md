@@ -272,7 +272,9 @@ For changes to the configuration system, read `docs/development/configuration-sy
 2. Add or refine its destination in `control`, `shared`, or `domains`, based on who consumes it.
 3. Run `make build-schema-overlay`.
 4. Implement the generated `consume_<key>` in `DatadogTranslator`, and find the right home for it in
-   `SalukiConfiguration`.
+   `SalukiConfiguration`. The method receives the setting's generated `Leaf`. Pass that leaf to every `TranslateError`
+   and provenance lookup, and take the key in a warning from `leaf.key`. To refer to another setting, use its constant
+   in `datadog_agent_config::leaves`. Don't write a key as a string.
 
 A support change needs only these steps. Do not record the corpus or add replay bookkeeping for
 it: the corpus decides which replay checks exist, and a newly supported key gets value comparisons

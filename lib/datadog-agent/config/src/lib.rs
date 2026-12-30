@@ -36,7 +36,7 @@ pub use env_reader::{
     apply_datadog_env, apply_datadog_env_vars, apply_env_at_path, datadog_leaf_paths, datadog_renamed_keys, EnvKey,
     RenamedKey,
 };
-pub use generated::{drive, DatadogConfigWitness, DatadogConfiguration, Leaf, LeafValue, LEAVES};
+pub use generated::{drive, leaves, DatadogConfigWitness, DatadogConfiguration, Leaf, LeafValue, LEAVES};
 pub use platform_default::is_containerized;
 pub use size_in_bytes::parse_size_in_bytes;
 pub use translate_error::{TranslateError, TranslateErrors};
@@ -402,6 +402,34 @@ mod leaves_tests {
                 pair[0].key,
                 pair[1].key
             );
+        }
+    }
+
+    // The generator writes each setting's constant, trait method, and `drive` call separately. If they disagree, a
+    // setting's errors and provenance lookups name another setting, and only a value that fails would show it. So this
+    // reads the generated source and checks every setting, nested or not.
+    #[test]
+    fn each_constant_method_and_drive_call_names_the_same_setting() {
+        let compact = |source: &str| source.split_whitespace().collect::<String>();
+        let leaves = compact(include_str!(concat!(env!("OUT_DIR"), "/leaves.rs")));
+        let witness = compact(include_str!("generated/witness.rs"));
+
+        assert!(LEAVES.iter().any(|leaf| leaf.key.contains('.')), "no nested key");
+        for leaf in LEAVES {
+            let key = leaf.key;
+            let name = key.replace('.', "_");
+            let constant = name.to_uppercase();
+
+            for (source, expected) in [
+                (&leaves, format!(r#"pubconst{constant}:Leaf=Leaf{{key:"{key}","#)),
+                (&witness, format!("fnconsume_{name}(&mutself,leaf:&'staticLeaf,value:")),
+                (
+                    &witness,
+                    format!("consumer.consume_{name}(&leaves::{constant},config.{key}.clone()"),
+                ),
+            ] {
+                assert_eq!(source.matches(&expected).count(), 1, "`{key}`: `{expected}`");
+            }
         }
     }
 

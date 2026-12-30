@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use super::datadog_configuration::*;
+use super::leaves::{self, Leaf};
 use crate::translate_error::{TranslateError, TranslateErrors};
 
 /// Witness trait over every supported Datadog configuration key.
@@ -12,354 +13,393 @@ use crate::translate_error::{TranslateError, TranslateErrors};
 /// One `consume_<key>` method per `support: full` / `support: partial` key from the Datadog
 /// schema overlay. This trait must be implemented by hand to ensure that each supported value
 /// from Datadog configuration finds a home in Saluki configuration.
+///
+/// Each method receives the [`Leaf`] of its setting. Use it to name the setting in errors, warnings,
+/// and provenance lookups.
 pub trait DatadogConfigWitness {
-    fn consume_additional_endpoints(&mut self, value: HashMap<String, Vec<String>>);
-    fn consume_agent_ipc_grpc_max_message_size(&mut self, value: i64);
-    fn consume_aggregator_stop_timeout(&mut self, value: i64);
-    fn consume_allow_arbitrary_tags(&mut self, value: bool);
-    fn consume_api_key(&mut self, value: String);
-    fn consume_apm_config_additional_endpoints(&mut self, value: HashMap<String, Vec<String>>);
-    fn consume_apm_config_analyzed_rate_by_service(&mut self, value: HashMap<String, f64>);
-    fn consume_apm_config_analyzed_spans(&mut self, value: ::serde_json::Map<String, ::serde_json::Value>);
-    fn consume_apm_config_apm_dd_url(&mut self, value: String);
-    fn consume_apm_config_apm_non_local_traffic(&mut self, value: bool);
-    fn consume_apm_config_bucket_size_seconds(&mut self, value: i64);
-    fn consume_apm_config_compute_stats_by_span_kind(&mut self, value: bool);
-    fn consume_apm_config_connection_limit(&mut self, value: i64);
-    fn consume_apm_config_connection_reset_interval(&mut self, value: i64);
-    fn consume_apm_config_decoder_timeout(&mut self, value: i64);
-    fn consume_apm_config_decoders(&mut self, value: i64);
-    fn consume_apm_config_enable_container_tags_buffer(&mut self, value: bool);
-    fn consume_apm_config_enable_rare_sampler(&mut self, value: bool);
-    fn consume_apm_config_enabled(&mut self, value: bool);
-    fn consume_apm_config_env(&mut self, value: String);
-    fn consume_apm_config_error_tracking_standalone_enabled(&mut self, value: bool);
-    fn consume_apm_config_errors_per_second(&mut self, value: f64);
-    fn consume_apm_config_extra_sample_rate(&mut self, value: f64);
-    fn consume_apm_config_features(&mut self, value: Vec<String>);
-    fn consume_apm_config_filter_tags_reject(&mut self, value: Vec<String>);
-    fn consume_apm_config_filter_tags_require(&mut self, value: Vec<String>);
-    fn consume_apm_config_filter_tags_regex_reject(&mut self, value: Vec<String>);
-    fn consume_apm_config_filter_tags_regex_require(&mut self, value: Vec<String>);
-    fn consume_apm_config_ignore_resources(&mut self, value: Vec<String>);
-    fn consume_apm_config_max_catalog_entries(&mut self, value: i64);
-    fn consume_apm_config_max_cpu_percent(&mut self, value: f64);
-    fn consume_apm_config_max_events_per_second(&mut self, value: f64);
-    fn consume_apm_config_max_memory(&mut self, value: f64);
-    fn consume_apm_config_max_payload_size(&mut self, value: i64);
-    fn consume_apm_config_max_traces_per_second(&mut self, value: f64);
-    fn consume_apm_config_mode(&mut self, value: ::serde_json::Value);
-    fn consume_apm_config_obfuscation_credit_cards_enabled(&mut self, value: bool);
-    fn consume_apm_config_obfuscation_credit_cards_keep_values(&mut self, value: Vec<String>);
-    fn consume_apm_config_obfuscation_credit_cards_luhn(&mut self, value: bool);
-    fn consume_apm_config_obfuscation_elasticsearch_enabled(&mut self, value: bool);
-    fn consume_apm_config_obfuscation_elasticsearch_keep_values(&mut self, value: Vec<String>);
-    fn consume_apm_config_obfuscation_elasticsearch_obfuscate_sql_values(&mut self, value: Vec<String>);
-    fn consume_apm_config_obfuscation_http_remove_paths_with_digits(&mut self, value: bool);
-    fn consume_apm_config_obfuscation_http_remove_query_string(&mut self, value: bool);
-    fn consume_apm_config_obfuscation_memcached_enabled(&mut self, value: bool);
-    fn consume_apm_config_obfuscation_memcached_keep_command(&mut self, value: bool);
-    fn consume_apm_config_obfuscation_mongodb_enabled(&mut self, value: bool);
-    fn consume_apm_config_obfuscation_mongodb_keep_values(&mut self, value: Vec<String>);
-    fn consume_apm_config_obfuscation_mongodb_obfuscate_sql_values(&mut self, value: Vec<String>);
-    fn consume_apm_config_obfuscation_opensearch_enabled(&mut self, value: bool);
-    fn consume_apm_config_obfuscation_opensearch_keep_values(&mut self, value: Vec<String>);
-    fn consume_apm_config_obfuscation_opensearch_obfuscate_sql_values(&mut self, value: Vec<String>);
-    fn consume_apm_config_obfuscation_redis_enabled(&mut self, value: bool);
-    fn consume_apm_config_obfuscation_redis_remove_all_args(&mut self, value: bool);
-    fn consume_apm_config_obfuscation_remove_stack_traces(&mut self, value: bool);
-    fn consume_apm_config_obfuscation_sql_exec_plan_enabled(&mut self, value: bool);
-    fn consume_apm_config_obfuscation_sql_exec_plan_normalize_enabled(&mut self, value: bool);
-    fn consume_apm_config_obfuscation_valkey_enabled(&mut self, value: bool);
-    fn consume_apm_config_obfuscation_valkey_remove_all_args(&mut self, value: bool);
-    fn consume_apm_config_peer_tags(&mut self, value: Vec<String>);
-    fn consume_apm_config_peer_tags_aggregation(&mut self, value: bool);
-    fn consume_apm_config_probabilistic_sampler_enabled(&mut self, value: bool);
-    fn consume_apm_config_probabilistic_sampler_hash_seed(&mut self, value: i64);
-    fn consume_apm_config_probabilistic_sampler_sampling_percentage(&mut self, value: f64);
-    fn consume_apm_config_receiver_port(&mut self, value: i64);
-    fn consume_apm_config_receiver_socket(&mut self, value: String);
-    fn consume_apm_config_receiver_timeout(&mut self, value: i64);
-    fn consume_apm_config_replace_tags(&mut self, value: Vec<HashMap<String, String>>);
-    fn consume_apm_config_span_derived_primary_tags(&mut self, value: ::serde_json::Value);
-    fn consume_apm_config_sql_obfuscation_mode(&mut self, value: String);
-    fn consume_apm_config_target_traces_per_second(&mut self, value: f64);
-    fn consume_apm_config_telemetry_enabled(&mut self, value: bool);
-    fn consume_apm_config_traces_send_to_main_endpoint(&mut self, value: bool);
-    fn consume_auth_token_file_path(&mut self, value: String);
-    fn consume_autoscaling_failover_enabled(&mut self, value: bool);
-    fn consume_autoscaling_failover_metrics(&mut self, value: Vec<String>);
-    fn consume_basic_telemetry_add_container_tags(&mut self, value: bool);
-    fn consume_bind_host(&mut self, value: String);
-    fn consume_cluster_agent_auth_token(&mut self, value: String);
-    fn consume_cluster_agent_enabled(&mut self, value: bool);
-    fn consume_cluster_agent_kubernetes_service_name(&mut self, value: String);
-    fn consume_cluster_agent_url(&mut self, value: String);
-    fn consume_cluster_name(&mut self, value: String);
-    fn consume_cmd_host(&mut self, value: String);
-    fn consume_cmd_port(&mut self, value: i64);
-    fn consume_container_cgroup_root(&mut self, value: String);
-    fn consume_container_proc_root(&mut self, value: String);
-    fn consume_cri_connection_timeout(&mut self, value: i64);
-    fn consume_cri_query_timeout(&mut self, value: i64);
-    fn consume_cri_socket_path(&mut self, value: String);
-    fn consume_data_plane_api_listen_address(&mut self, value: String);
-    fn consume_data_plane_dogstatsd_aggregator_tag_filter_cache_capacity(&mut self, value: i64);
-    fn consume_data_plane_dogstatsd_enabled(&mut self, value: bool);
-    fn consume_data_plane_enabled(&mut self, value: bool);
-    fn consume_data_plane_experimental_otlp_proxy_agent_receiver_grpc_endpoint(&mut self, value: String);
-    fn consume_data_plane_experimental_otlp_proxy_agent_receiver_http_endpoint(&mut self, value: String);
-    fn consume_data_plane_experimental_otlp_proxy_logs(&mut self, value: bool);
-    fn consume_data_plane_experimental_otlp_proxy_metrics(&mut self, value: bool);
-    fn consume_data_plane_experimental_otlp_proxy_traces(&mut self, value: bool);
-    fn consume_data_plane_forwarder_max_idle_connections_per_host(&mut self, value: i64);
-    fn consume_data_plane_log_file(&mut self, value: String);
-    fn consume_data_plane_otlp_enabled(&mut self, value: bool);
-    fn consume_data_plane_remote_agent_enabled(&mut self, value: bool);
-    fn consume_data_plane_secure_api_listen_address(&mut self, value: String);
-    fn consume_data_plane_serializer_zstd_compressor_level(&mut self, value: i64);
-    fn consume_data_plane_stop_timeout(&mut self, value: i64);
-    fn consume_data_plane_use_new_config_stream_endpoint(&mut self, value: bool);
-    fn consume_dd_url(&mut self, value: String);
-    fn consume_disable_file_logging(&mut self, value: bool);
-    fn consume_dogstatsd_buffer_size(&mut self, value: i64);
-    fn consume_dogstatsd_capture_depth(&mut self, value: i64);
-    fn consume_dogstatsd_capture_path(&mut self, value: String);
-    fn consume_dogstatsd_context_expiry_seconds(&mut self, value: i64);
-    fn consume_dogstatsd_disable_verbose_logs(&mut self, value: bool);
-    fn consume_dogstatsd_entity_id_precedence(&mut self, value: bool);
-    fn consume_dogstatsd_eol_required(&mut self, value: Vec<String>);
-    fn consume_dogstatsd_expiry_seconds(&mut self, value: i64);
-    fn consume_dogstatsd_flush_incomplete_buckets(&mut self, value: bool);
-    fn consume_dogstatsd_log_file(&mut self, value: String);
-    fn consume_dogstatsd_log_file_max_rolls(&mut self, value: i64);
-    fn consume_dogstatsd_log_file_max_size(&mut self, value: String);
-    fn consume_dogstatsd_logging_enabled(&mut self, value: bool);
-    fn consume_dogstatsd_mapper_cache_size(&mut self, value: i64);
-    fn consume_dogstatsd_mapper_profiles(&mut self, value: Vec<::serde_json::Value>);
-    fn consume_dogstatsd_metrics_stats_enable(&mut self, value: bool);
-    fn consume_dogstatsd_no_aggregation_pipeline(&mut self, value: bool);
-    fn consume_dogstatsd_non_local_traffic(&mut self, value: bool);
-    fn consume_dogstatsd_origin_detection(&mut self, value: bool);
-    fn consume_dogstatsd_origin_detection_client(&mut self, value: bool);
-    fn consume_dogstatsd_pipe_name(&mut self, value: String);
-    fn consume_dogstatsd_port(&mut self, value: i64);
-    fn consume_dogstatsd_queue_size(&mut self, value: i64);
-    fn consume_dogstatsd_require_listener(&mut self, value: bool);
-    fn consume_dogstatsd_set_timing_unit(&mut self, value: bool);
-    fn consume_dogstatsd_so_rcvbuf(&mut self, value: i64);
-    fn consume_dogstatsd_socket(&mut self, value: String);
-    fn consume_dogstatsd_stream_log_too_big(&mut self, value: bool);
-    fn consume_dogstatsd_stream_socket(&mut self, value: String);
-    fn consume_dogstatsd_string_interner_size(&mut self, value: i64);
-    fn consume_dogstatsd_tag_cardinality(&mut self, value: String);
-    fn consume_dogstatsd_tags(&mut self, value: Vec<String>);
-    fn consume_dogstatsd_windows_pipe_security_descriptor(&mut self, value: String);
-    fn consume_dogstatsd_workers_count(&mut self, value: i64);
-    fn consume_ecs_deployment_mode(&mut self, value: String);
-    fn consume_eks_fargate(&mut self, value: bool);
-    fn consume_enable_payloads_events(&mut self, value: bool);
-    fn consume_enable_payloads_series(&mut self, value: bool);
-    fn consume_enable_payloads_service_checks(&mut self, value: bool);
-    fn consume_enable_payloads_sketches(&mut self, value: bool);
-    fn consume_env(&mut self, value: String);
-    fn consume_expected_tags_duration(&mut self, value: std::time::Duration);
-    fn consume_experimental_metrics_endpoint_routing_metric_allowlist(&mut self, value: HashMap<String, Vec<String>>);
-    fn consume_experimental_metrics_endpoint_routing_metric_prefix_allowlist(
-        &mut self, value: HashMap<String, Vec<String>>,
+    fn consume_additional_endpoints(&mut self, leaf: &'static Leaf, value: HashMap<String, Vec<String>>);
+    fn consume_agent_ipc_grpc_max_message_size(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_aggregator_stop_timeout(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_allow_arbitrary_tags(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_api_key(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_apm_config_additional_endpoints(&mut self, leaf: &'static Leaf, value: HashMap<String, Vec<String>>);
+    fn consume_apm_config_analyzed_rate_by_service(&mut self, leaf: &'static Leaf, value: HashMap<String, f64>);
+    fn consume_apm_config_analyzed_spans(
+        &mut self, leaf: &'static Leaf, value: ::serde_json::Map<String, ::serde_json::Value>,
     );
-    fn consume_extra_tags(&mut self, value: Vec<String>);
-    fn consume_forwarder_apikey_validation_interval(&mut self, value: i64);
-    fn consume_forwarder_backoff_base(&mut self, value: f64);
-    fn consume_forwarder_backoff_factor(&mut self, value: f64);
-    fn consume_forwarder_backoff_max(&mut self, value: f64);
-    fn consume_forwarder_connection_reset_interval(&mut self, value: i64);
-    fn consume_forwarder_flush_to_disk_mem_ratio(&mut self, value: f64);
-    fn consume_forwarder_high_prio_buffer_size(&mut self, value: i64);
-    fn consume_forwarder_http_protocol(&mut self, value: String);
-    fn consume_forwarder_max_concurrent_requests(&mut self, value: i64);
-    fn consume_forwarder_num_workers(&mut self, value: i64);
-    fn consume_forwarder_outdated_file_in_days(&mut self, value: i64);
-    fn consume_forwarder_recovery_interval(&mut self, value: i64);
-    fn consume_forwarder_recovery_reset(&mut self, value: bool);
-    fn consume_forwarder_retry_queue_capacity_time_interval_sec(&mut self, value: i64);
-    fn consume_forwarder_retry_queue_max_size(&mut self, value: i64);
-    fn consume_forwarder_retry_queue_payloads_max_size(&mut self, value: i64);
-    fn consume_forwarder_stop_timeout(&mut self, value: i64);
-    fn consume_forwarder_stop_wait_for_inflight(&mut self, value: bool);
-    fn consume_forwarder_storage_max_disk_ratio(&mut self, value: f64);
-    fn consume_forwarder_storage_max_size_in_bytes(&mut self, value: i64);
-    fn consume_forwarder_storage_path(&mut self, value: String);
-    fn consume_forwarder_timeout(&mut self, value: i64);
-    fn consume_histogram_aggregates(&mut self, value: Vec<String>);
-    fn consume_histogram_copy_to_distribution(&mut self, value: bool);
-    fn consume_histogram_copy_to_distribution_prefix(&mut self, value: String);
-    fn consume_histogram_percentiles(&mut self, value: Vec<String>);
-    fn consume_hostname(&mut self, value: String);
-    fn consume_ipc_address(&mut self, value: String);
-    fn consume_ipc_cert_file_path(&mut self, value: String);
-    fn consume_kubernetes_kubelet_nodename(&mut self, value: String);
-    fn consume_log_enabled(&mut self, value: bool);
-    fn consume_log_file_max_rolls(&mut self, value: i64);
-    fn consume_log_file_max_size(&mut self, value: String);
-    fn consume_log_format_json(&mut self, value: bool);
-    fn consume_log_format_rfc3339(&mut self, value: bool);
-    fn consume_log_level(&mut self, value: String);
-    fn consume_log_payloads(&mut self, value: bool);
-    fn consume_log_to_console(&mut self, value: bool);
-    fn consume_log_to_syslog(&mut self, value: bool);
-    fn consume_logs_config_api_key(&mut self, value: String);
-    fn consume_logs_config_batch_max_concurrent_send(&mut self, value: i64);
-    fn consume_logs_config_batch_max_content_size(&mut self, value: i64);
-    fn consume_logs_config_batch_max_size(&mut self, value: i64);
-    fn consume_logs_config_batch_wait(&mut self, value: f64);
-    fn consume_logs_config_compression_kind(&mut self, value: String);
-    fn consume_logs_config_compression_level(&mut self, value: i64);
-    fn consume_logs_config_connection_reset_interval(&mut self, value: i64);
-    fn consume_logs_config_dd_url(&mut self, value: String);
-    fn consume_logs_config_dev_mode_no_ssl(&mut self, value: bool);
-    fn consume_logs_config_http_protocol(&mut self, value: String);
-    fn consume_logs_config_http_timeout(&mut self, value: i64);
-    fn consume_logs_config_logs_dd_url(&mut self, value: String);
-    fn consume_logs_config_logs_no_ssl(&mut self, value: bool);
-    fn consume_logs_config_processing_rules(&mut self, value: ::serde_json::Value);
-    fn consume_logs_config_sender_backoff_base(&mut self, value: f64);
-    fn consume_logs_config_sender_backoff_factor(&mut self, value: f64);
-    fn consume_logs_config_sender_backoff_max(&mut self, value: f64);
-    fn consume_logs_config_sender_recovery_interval(&mut self, value: i64);
-    fn consume_logs_config_sender_recovery_reset(&mut self, value: bool);
-    fn consume_logs_config_tag_filters(&mut self, value: ::serde_json::Value);
-    fn consume_logs_config_use_compression(&mut self, value: bool);
-    fn consume_logs_config_use_v2_api(&mut self, value: bool);
-    fn consume_logs_config_zstd_compression_level(&mut self, value: i64);
-    fn consume_logs_enabled(&mut self, value: bool);
-    fn consume_metric_filterlist(&mut self, value: Vec<String>);
-    fn consume_metric_filterlist_match_prefix(&mut self, value: bool);
-    fn consume_metric_filterlist_prefix(&mut self, value: Vec<::serde_json::Map<String, ::serde_json::Value>>);
-    fn consume_metric_tag_filterlist(&mut self, value: Vec<::serde_json::Value>);
-    fn consume_min_tls_version(&mut self, value: String);
-    fn consume_multi_region_failover_api_key(&mut self, value: String);
-    fn consume_multi_region_failover_dd_url(&mut self, value: String);
-    fn consume_multi_region_failover_enabled(&mut self, value: bool);
-    fn consume_multi_region_failover_failover_apm(&mut self, value: bool);
-    fn consume_multi_region_failover_failover_metrics(&mut self, value: bool);
-    fn consume_multi_region_failover_metric_allowlist(&mut self, value: Vec<String>);
-    fn consume_multi_region_failover_site(&mut self, value: String);
-    fn consume_no_proxy_nonexact_match(&mut self, value: bool);
-    fn consume_observability_pipelines_worker_logs_enabled(&mut self, value: bool);
-    fn consume_observability_pipelines_worker_logs_url(&mut self, value: String);
-    fn consume_observability_pipelines_worker_metrics_enabled(&mut self, value: bool);
-    fn consume_observability_pipelines_worker_metrics_url(&mut self, value: String);
-    fn consume_observability_pipelines_worker_metrics_use_v3_api_series(&mut self, value: bool);
-    fn consume_observability_pipelines_worker_traces_enabled(&mut self, value: bool);
-    fn consume_observability_pipelines_worker_traces_url(&mut self, value: String);
-    fn consume_origin_detection_unified(&mut self, value: bool);
-    fn consume_otelcollector_gateway_mode(&mut self, value: ::serde_json::Value);
-    fn consume_otlp_config_debug_verbosity(&mut self, value: String);
-    fn consume_otlp_config_logs_batch_flush_timeout(&mut self, value: String);
-    fn consume_otlp_config_logs_batch_max_size(&mut self, value: i64);
-    fn consume_otlp_config_logs_batch_min_size(&mut self, value: i64);
-    fn consume_otlp_config_logs_enabled(&mut self, value: bool);
-    fn consume_otlp_config_logs_infra_attributes_tags_as_ddtags(&mut self, value: bool);
-    fn consume_otlp_config_metrics_delta_ttl(&mut self, value: i64);
-    fn consume_otlp_config_metrics_enabled(&mut self, value: bool);
-    fn consume_otlp_config_metrics_histograms_mode(&mut self, value: String);
-    fn consume_otlp_config_metrics_histograms_send_aggregation_metrics(&mut self, value: bool);
-    fn consume_otlp_config_metrics_infra_attributes_as_tags(&mut self, value: bool);
-    fn consume_otlp_config_metrics_instrumentation_scope_metadata_as_tags(&mut self, value: bool);
-    fn consume_otlp_config_metrics_resource_attributes_as_tags(&mut self, value: bool);
-    fn consume_otlp_config_metrics_summaries_mode(&mut self, value: String);
-    fn consume_otlp_config_metrics_sums_cumulative_monotonic_mode(&mut self, value: String);
-    fn consume_otlp_config_metrics_sums_initial_cumulative_monotonic_value(&mut self, value: String);
-    fn consume_otlp_config_metrics_tag_cardinality(&mut self, value: String);
-    fn consume_otlp_config_metrics_tags(&mut self, value: String);
-    fn consume_otlp_config_receiver_protocols_grpc_endpoint(&mut self, value: String);
+    fn consume_apm_config_apm_dd_url(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_apm_config_apm_non_local_traffic(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_bucket_size_seconds(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_apm_config_compute_stats_by_span_kind(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_connection_limit(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_apm_config_connection_reset_interval(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_apm_config_decoder_timeout(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_apm_config_decoders(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_apm_config_enable_container_tags_buffer(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_enable_rare_sampler(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_env(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_apm_config_error_tracking_standalone_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_errors_per_second(&mut self, leaf: &'static Leaf, value: f64);
+    fn consume_apm_config_extra_sample_rate(&mut self, leaf: &'static Leaf, value: f64);
+    fn consume_apm_config_features(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_apm_config_filter_tags_reject(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_apm_config_filter_tags_require(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_apm_config_filter_tags_regex_reject(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_apm_config_filter_tags_regex_require(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_apm_config_ignore_resources(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_apm_config_max_catalog_entries(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_apm_config_max_cpu_percent(&mut self, leaf: &'static Leaf, value: f64);
+    fn consume_apm_config_max_events_per_second(&mut self, leaf: &'static Leaf, value: f64);
+    fn consume_apm_config_max_memory(&mut self, leaf: &'static Leaf, value: f64);
+    fn consume_apm_config_max_payload_size(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_apm_config_max_traces_per_second(&mut self, leaf: &'static Leaf, value: f64);
+    fn consume_apm_config_mode(&mut self, leaf: &'static Leaf, value: ::serde_json::Value);
+    fn consume_apm_config_obfuscation_credit_cards_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_obfuscation_credit_cards_keep_values(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_apm_config_obfuscation_credit_cards_luhn(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_obfuscation_elasticsearch_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_obfuscation_elasticsearch_keep_values(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_apm_config_obfuscation_elasticsearch_obfuscate_sql_values(
+        &mut self, leaf: &'static Leaf, value: Vec<String>,
+    );
+    fn consume_apm_config_obfuscation_http_remove_paths_with_digits(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_obfuscation_http_remove_query_string(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_obfuscation_memcached_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_obfuscation_memcached_keep_command(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_obfuscation_mongodb_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_obfuscation_mongodb_keep_values(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_apm_config_obfuscation_mongodb_obfuscate_sql_values(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_apm_config_obfuscation_opensearch_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_obfuscation_opensearch_keep_values(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_apm_config_obfuscation_opensearch_obfuscate_sql_values(
+        &mut self, leaf: &'static Leaf, value: Vec<String>,
+    );
+    fn consume_apm_config_obfuscation_redis_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_obfuscation_redis_remove_all_args(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_obfuscation_remove_stack_traces(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_obfuscation_sql_exec_plan_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_obfuscation_sql_exec_plan_normalize_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_obfuscation_valkey_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_obfuscation_valkey_remove_all_args(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_peer_tags(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_apm_config_peer_tags_aggregation(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_probabilistic_sampler_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_probabilistic_sampler_hash_seed(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_apm_config_probabilistic_sampler_sampling_percentage(&mut self, leaf: &'static Leaf, value: f64);
+    fn consume_apm_config_receiver_port(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_apm_config_receiver_socket(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_apm_config_receiver_timeout(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_apm_config_replace_tags(&mut self, leaf: &'static Leaf, value: Vec<HashMap<String, String>>);
+    fn consume_apm_config_span_derived_primary_tags(&mut self, leaf: &'static Leaf, value: ::serde_json::Value);
+    fn consume_apm_config_sql_obfuscation_mode(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_apm_config_target_traces_per_second(&mut self, leaf: &'static Leaf, value: f64);
+    fn consume_apm_config_telemetry_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_apm_config_traces_send_to_main_endpoint(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_auth_token_file_path(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_autoscaling_failover_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_autoscaling_failover_metrics(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_basic_telemetry_add_container_tags(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_bind_host(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_cluster_agent_auth_token(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_cluster_agent_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_cluster_agent_kubernetes_service_name(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_cluster_agent_url(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_cluster_name(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_cmd_host(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_cmd_port(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_container_cgroup_root(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_container_proc_root(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_cri_connection_timeout(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_cri_query_timeout(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_cri_socket_path(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_data_plane_api_listen_address(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_data_plane_dogstatsd_aggregator_tag_filter_cache_capacity(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_data_plane_dogstatsd_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_data_plane_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_data_plane_experimental_otlp_proxy_agent_receiver_grpc_endpoint(
+        &mut self, leaf: &'static Leaf, value: String,
+    );
+    fn consume_data_plane_experimental_otlp_proxy_agent_receiver_http_endpoint(
+        &mut self, leaf: &'static Leaf, value: String,
+    );
+    fn consume_data_plane_experimental_otlp_proxy_logs(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_data_plane_experimental_otlp_proxy_metrics(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_data_plane_experimental_otlp_proxy_traces(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_data_plane_forwarder_max_idle_connections_per_host(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_data_plane_log_file(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_data_plane_otlp_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_data_plane_remote_agent_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_data_plane_secure_api_listen_address(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_data_plane_serializer_zstd_compressor_level(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_data_plane_stop_timeout(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_data_plane_use_new_config_stream_endpoint(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_dd_url(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_disable_file_logging(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_dogstatsd_buffer_size(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_dogstatsd_capture_depth(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_dogstatsd_capture_path(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_dogstatsd_context_expiry_seconds(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_dogstatsd_disable_verbose_logs(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_dogstatsd_entity_id_precedence(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_dogstatsd_eol_required(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_dogstatsd_expiry_seconds(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_dogstatsd_flush_incomplete_buckets(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_dogstatsd_log_file(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_dogstatsd_log_file_max_rolls(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_dogstatsd_log_file_max_size(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_dogstatsd_logging_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_dogstatsd_mapper_cache_size(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_dogstatsd_mapper_profiles(&mut self, leaf: &'static Leaf, value: Vec<::serde_json::Value>);
+    fn consume_dogstatsd_metrics_stats_enable(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_dogstatsd_no_aggregation_pipeline(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_dogstatsd_non_local_traffic(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_dogstatsd_origin_detection(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_dogstatsd_origin_detection_client(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_dogstatsd_pipe_name(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_dogstatsd_port(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_dogstatsd_queue_size(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_dogstatsd_require_listener(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_dogstatsd_set_timing_unit(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_dogstatsd_so_rcvbuf(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_dogstatsd_socket(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_dogstatsd_stream_log_too_big(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_dogstatsd_stream_socket(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_dogstatsd_string_interner_size(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_dogstatsd_tag_cardinality(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_dogstatsd_tags(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_dogstatsd_windows_pipe_security_descriptor(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_dogstatsd_workers_count(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_ecs_deployment_mode(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_eks_fargate(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_enable_payloads_events(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_enable_payloads_series(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_enable_payloads_service_checks(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_enable_payloads_sketches(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_env(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_expected_tags_duration(&mut self, leaf: &'static Leaf, value: std::time::Duration);
+    fn consume_experimental_metrics_endpoint_routing_metric_allowlist(
+        &mut self, leaf: &'static Leaf, value: HashMap<String, Vec<String>>,
+    );
+    fn consume_experimental_metrics_endpoint_routing_metric_prefix_allowlist(
+        &mut self, leaf: &'static Leaf, value: HashMap<String, Vec<String>>,
+    );
+    fn consume_extra_tags(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_forwarder_apikey_validation_interval(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_forwarder_backoff_base(&mut self, leaf: &'static Leaf, value: f64);
+    fn consume_forwarder_backoff_factor(&mut self, leaf: &'static Leaf, value: f64);
+    fn consume_forwarder_backoff_max(&mut self, leaf: &'static Leaf, value: f64);
+    fn consume_forwarder_connection_reset_interval(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_forwarder_flush_to_disk_mem_ratio(&mut self, leaf: &'static Leaf, value: f64);
+    fn consume_forwarder_high_prio_buffer_size(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_forwarder_http_protocol(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_forwarder_max_concurrent_requests(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_forwarder_num_workers(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_forwarder_outdated_file_in_days(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_forwarder_recovery_interval(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_forwarder_recovery_reset(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_forwarder_retry_queue_capacity_time_interval_sec(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_forwarder_retry_queue_max_size(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_forwarder_retry_queue_payloads_max_size(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_forwarder_stop_timeout(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_forwarder_stop_wait_for_inflight(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_forwarder_storage_max_disk_ratio(&mut self, leaf: &'static Leaf, value: f64);
+    fn consume_forwarder_storage_max_size_in_bytes(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_forwarder_storage_path(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_forwarder_timeout(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_histogram_aggregates(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_histogram_copy_to_distribution(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_histogram_copy_to_distribution_prefix(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_histogram_percentiles(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_hostname(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_ipc_address(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_ipc_cert_file_path(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_kubernetes_kubelet_nodename(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_log_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_log_file_max_rolls(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_log_file_max_size(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_log_format_json(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_log_format_rfc3339(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_log_level(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_log_payloads(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_log_to_console(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_log_to_syslog(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_logs_config_api_key(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_logs_config_batch_max_concurrent_send(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_logs_config_batch_max_content_size(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_logs_config_batch_max_size(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_logs_config_batch_wait(&mut self, leaf: &'static Leaf, value: f64);
+    fn consume_logs_config_compression_kind(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_logs_config_compression_level(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_logs_config_connection_reset_interval(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_logs_config_dd_url(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_logs_config_dev_mode_no_ssl(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_logs_config_http_protocol(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_logs_config_http_timeout(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_logs_config_logs_dd_url(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_logs_config_logs_no_ssl(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_logs_config_processing_rules(&mut self, leaf: &'static Leaf, value: ::serde_json::Value);
+    fn consume_logs_config_sender_backoff_base(&mut self, leaf: &'static Leaf, value: f64);
+    fn consume_logs_config_sender_backoff_factor(&mut self, leaf: &'static Leaf, value: f64);
+    fn consume_logs_config_sender_backoff_max(&mut self, leaf: &'static Leaf, value: f64);
+    fn consume_logs_config_sender_recovery_interval(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_logs_config_sender_recovery_reset(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_logs_config_tag_filters(&mut self, leaf: &'static Leaf, value: ::serde_json::Value);
+    fn consume_logs_config_use_compression(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_logs_config_use_v2_api(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_logs_config_zstd_compression_level(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_logs_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_metric_filterlist(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_metric_filterlist_match_prefix(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_metric_filterlist_prefix(
+        &mut self, leaf: &'static Leaf, value: Vec<::serde_json::Map<String, ::serde_json::Value>>,
+    );
+    fn consume_metric_tag_filterlist(&mut self, leaf: &'static Leaf, value: Vec<::serde_json::Value>);
+    fn consume_min_tls_version(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_multi_region_failover_api_key(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_multi_region_failover_dd_url(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_multi_region_failover_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_multi_region_failover_failover_apm(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_multi_region_failover_failover_metrics(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_multi_region_failover_metric_allowlist(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_multi_region_failover_site(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_no_proxy_nonexact_match(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_observability_pipelines_worker_logs_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_observability_pipelines_worker_logs_url(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_observability_pipelines_worker_metrics_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_observability_pipelines_worker_metrics_url(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_observability_pipelines_worker_metrics_use_v3_api_series(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_observability_pipelines_worker_traces_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_observability_pipelines_worker_traces_url(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_origin_detection_unified(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_otelcollector_gateway_mode(&mut self, leaf: &'static Leaf, value: ::serde_json::Value);
+    fn consume_otlp_config_debug_verbosity(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_otlp_config_logs_batch_flush_timeout(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_otlp_config_logs_batch_max_size(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_otlp_config_logs_batch_min_size(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_otlp_config_logs_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_otlp_config_logs_infra_attributes_tags_as_ddtags(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_otlp_config_metrics_delta_ttl(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_otlp_config_metrics_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_otlp_config_metrics_histograms_mode(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_otlp_config_metrics_histograms_send_aggregation_metrics(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_otlp_config_metrics_infra_attributes_as_tags(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_otlp_config_metrics_instrumentation_scope_metadata_as_tags(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_otlp_config_metrics_resource_attributes_as_tags(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_otlp_config_metrics_summaries_mode(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_otlp_config_metrics_sums_cumulative_monotonic_mode(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_otlp_config_metrics_sums_initial_cumulative_monotonic_value(
+        &mut self, leaf: &'static Leaf, value: String,
+    );
+    fn consume_otlp_config_metrics_tag_cardinality(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_otlp_config_metrics_tags(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_otlp_config_receiver_protocols_grpc_endpoint(&mut self, leaf: &'static Leaf, value: String);
     fn consume_otlp_config_receiver_protocols_grpc_keepalive_server_parameters_max_connection_age(
-        &mut self, value: std::time::Duration,
+        &mut self, leaf: &'static Leaf, value: std::time::Duration,
     );
     fn consume_otlp_config_receiver_protocols_grpc_keepalive_server_parameters_max_connection_age_grace(
-        &mut self, value: std::time::Duration,
+        &mut self, leaf: &'static Leaf, value: std::time::Duration,
     );
     fn consume_otlp_config_receiver_protocols_grpc_keepalive_server_parameters_time(
-        &mut self, value: std::time::Duration,
+        &mut self, leaf: &'static Leaf, value: std::time::Duration,
     );
     fn consume_otlp_config_receiver_protocols_grpc_keepalive_server_parameters_timeout(
-        &mut self, value: std::time::Duration,
+        &mut self, leaf: &'static Leaf, value: std::time::Duration,
     );
-    fn consume_otlp_config_receiver_protocols_grpc_max_concurrent_streams(&mut self, value: i64);
-    fn consume_otlp_config_receiver_protocols_grpc_max_recv_msg_size_mib(&mut self, value: i64);
-    fn consume_otlp_config_receiver_protocols_grpc_tls_ca_file(&mut self, value: Option<String>);
-    fn consume_otlp_config_receiver_protocols_grpc_tls_cert_file(&mut self, value: Option<String>);
-    fn consume_otlp_config_receiver_protocols_grpc_tls_key_file(&mut self, value: Option<String>);
-    fn consume_otlp_config_receiver_protocols_grpc_transport(&mut self, value: String);
-    fn consume_otlp_config_receiver_protocols_http_cors_allowed_headers(&mut self, value: Vec<String>);
-    fn consume_otlp_config_receiver_protocols_http_cors_allowed_origins(&mut self, value: Vec<String>);
-    fn consume_otlp_config_receiver_protocols_http_cors_exposed_headers(&mut self, value: Vec<String>);
-    fn consume_otlp_config_receiver_protocols_http_cors_max_age(&mut self, value: Option<i64>);
-    fn consume_otlp_config_receiver_protocols_http_endpoint(&mut self, value: String);
-    fn consume_otlp_config_receiver_protocols_http_max_request_body_size(&mut self, value: i64);
-    fn consume_otlp_config_receiver_protocols_http_tls_ca_file(&mut self, value: Option<String>);
-    fn consume_otlp_config_receiver_protocols_http_tls_cert_file(&mut self, value: Option<String>);
-    fn consume_otlp_config_receiver_protocols_http_tls_key_file(&mut self, value: Option<String>);
-    fn consume_otlp_config_traces_enabled(&mut self, value: bool);
-    fn consume_otlp_config_traces_infra_attributes_container_tag_promotion(&mut self, value: String);
-    fn consume_otlp_config_traces_infra_attributes_enabled(&mut self, value: bool);
-    fn consume_otlp_config_traces_internal_port(&mut self, value: i64);
-    fn consume_otlp_config_traces_probabilistic_sampler_sampling_percentage(&mut self, value: f64);
-    fn consume_otlp_config_traces_span_name_as_resource_name(&mut self, value: bool);
-    fn consume_otlp_config_traces_span_name_remappings(&mut self, value: HashMap<String, String>);
-    fn consume_provider_kind(&mut self, value: String);
-    fn consume_proxy_http(&mut self, value: String);
-    fn consume_proxy_https(&mut self, value: String);
-    fn consume_proxy_no_proxy(&mut self, value: Vec<String>);
-    fn consume_remote_configuration_apm_sampling_enabled(&mut self, value: bool);
-    fn consume_remote_configuration_apm_semantics_enabled(&mut self, value: bool);
-    fn consume_remote_configuration_enabled(&mut self, value: bool);
-    fn consume_run_path(&mut self, value: String);
-    fn consume_secret_backend_command(&mut self, value: String);
-    fn consume_secret_refresh_on_api_key_failure_interval(&mut self, value: i64);
-    fn consume_serializer_compressor_kind(&mut self, value: String);
-    fn consume_serializer_experimental_use_v3_api_compression_level(&mut self, value: i64);
-    fn consume_serializer_experimental_use_v3_api_sketches_beta_route(&mut self, value: String);
-    fn consume_serializer_experimental_use_v3_api_sketches_endpoints(&mut self, value: Vec<String>);
-    fn consume_serializer_experimental_use_v3_api_sketches_max_compressed_payload_size(&mut self, value: i64);
-    fn consume_serializer_experimental_use_v3_api_sketches_max_points_per_payload(&mut self, value: i64);
-    fn consume_serializer_experimental_use_v3_api_sketches_max_uncompressed_payload_size(&mut self, value: i64);
-    fn consume_serializer_experimental_use_v3_api_sketches_shadow_sample_rate(&mut self, value: f64);
-    fn consume_serializer_experimental_use_v3_api_sketches_shadow_sites(&mut self, value: Vec<String>);
-    fn consume_serializer_max_payload_size(&mut self, value: i64);
-    fn consume_serializer_max_series_payload_size(&mut self, value: i64);
-    fn consume_serializer_max_series_points_per_payload(&mut self, value: i64);
-    fn consume_serializer_max_series_uncompressed_payload_size(&mut self, value: i64);
-    fn consume_serializer_max_uncompressed_payload_size(&mut self, value: i64);
-    fn consume_serializer_zstd_compressor_level(&mut self, value: i64);
-    fn consume_serverless_enabled(&mut self, value: bool);
-    fn consume_site(&mut self, value: String);
-    fn consume_skip_ssl_validation(&mut self, value: bool);
-    fn consume_sslkeylogfile(&mut self, value: String);
-    fn consume_statsd_forward_host(&mut self, value: String);
-    fn consume_statsd_forward_port(&mut self, value: i64);
-    fn consume_statsd_metric_namespace(&mut self, value: String);
-    fn consume_statsd_metric_namespace_blacklist(&mut self, value: Vec<String>);
-    fn consume_syslog_rfc(&mut self, value: bool);
-    fn consume_syslog_uri(&mut self, value: String);
-    fn consume_tags(&mut self, value: Vec<String>);
-    fn consume_telemetry_dogstatsd_origin(&mut self, value: bool);
-    fn consume_telemetry_offlinereporter_enabled(&mut self, value: bool);
-    fn consume_telemetry_offlinereporter_heartbeat_interval(&mut self, value: std::time::Duration);
-    fn consume_tls_handshake_timeout(&mut self, value: std::time::Duration);
-    fn consume_use_proxy_for_cloud_metadata(&mut self, value: bool);
-    fn consume_use_v2_api_series(&mut self, value: bool);
-    fn consume_use_v3_api_series_enabled(&mut self, value: String);
-    fn consume_use_v3_api_series_endpoints(&mut self, value: HashMap<String, String>);
-    fn consume_vector_logs_enabled(&mut self, value: bool);
-    fn consume_vector_logs_url(&mut self, value: String);
-    fn consume_vector_metrics_enabled(&mut self, value: bool);
-    fn consume_vector_metrics_url(&mut self, value: String);
-    fn consume_vector_metrics_use_v3_api_series(&mut self, value: bool);
-    fn consume_vector_traces_enabled(&mut self, value: bool);
-    fn consume_vector_traces_url(&mut self, value: String);
-    fn consume_vsock_addr(&mut self, value: String);
+    fn consume_otlp_config_receiver_protocols_grpc_max_concurrent_streams(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_otlp_config_receiver_protocols_grpc_max_recv_msg_size_mib(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_otlp_config_receiver_protocols_grpc_tls_ca_file(&mut self, leaf: &'static Leaf, value: Option<String>);
+    fn consume_otlp_config_receiver_protocols_grpc_tls_cert_file(&mut self, leaf: &'static Leaf, value: Option<String>);
+    fn consume_otlp_config_receiver_protocols_grpc_tls_key_file(&mut self, leaf: &'static Leaf, value: Option<String>);
+    fn consume_otlp_config_receiver_protocols_grpc_transport(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_otlp_config_receiver_protocols_http_cors_allowed_headers(
+        &mut self, leaf: &'static Leaf, value: Vec<String>,
+    );
+    fn consume_otlp_config_receiver_protocols_http_cors_allowed_origins(
+        &mut self, leaf: &'static Leaf, value: Vec<String>,
+    );
+    fn consume_otlp_config_receiver_protocols_http_cors_exposed_headers(
+        &mut self, leaf: &'static Leaf, value: Vec<String>,
+    );
+    fn consume_otlp_config_receiver_protocols_http_cors_max_age(&mut self, leaf: &'static Leaf, value: Option<i64>);
+    fn consume_otlp_config_receiver_protocols_http_endpoint(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_otlp_config_receiver_protocols_http_max_request_body_size(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_otlp_config_receiver_protocols_http_tls_ca_file(&mut self, leaf: &'static Leaf, value: Option<String>);
+    fn consume_otlp_config_receiver_protocols_http_tls_cert_file(&mut self, leaf: &'static Leaf, value: Option<String>);
+    fn consume_otlp_config_receiver_protocols_http_tls_key_file(&mut self, leaf: &'static Leaf, value: Option<String>);
+    fn consume_otlp_config_traces_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_otlp_config_traces_infra_attributes_container_tag_promotion(
+        &mut self, leaf: &'static Leaf, value: String,
+    );
+    fn consume_otlp_config_traces_infra_attributes_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_otlp_config_traces_internal_port(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_otlp_config_traces_probabilistic_sampler_sampling_percentage(&mut self, leaf: &'static Leaf, value: f64);
+    fn consume_otlp_config_traces_span_name_as_resource_name(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_otlp_config_traces_span_name_remappings(&mut self, leaf: &'static Leaf, value: HashMap<String, String>);
+    fn consume_provider_kind(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_proxy_http(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_proxy_https(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_proxy_no_proxy(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_remote_configuration_apm_sampling_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_remote_configuration_apm_semantics_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_remote_configuration_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_run_path(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_secret_backend_command(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_secret_refresh_on_api_key_failure_interval(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_serializer_compressor_kind(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_serializer_experimental_use_v3_api_compression_level(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_serializer_experimental_use_v3_api_sketches_beta_route(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_serializer_experimental_use_v3_api_sketches_endpoints(
+        &mut self, leaf: &'static Leaf, value: Vec<String>,
+    );
+    fn consume_serializer_experimental_use_v3_api_sketches_max_compressed_payload_size(
+        &mut self, leaf: &'static Leaf, value: i64,
+    );
+    fn consume_serializer_experimental_use_v3_api_sketches_max_points_per_payload(
+        &mut self, leaf: &'static Leaf, value: i64,
+    );
+    fn consume_serializer_experimental_use_v3_api_sketches_max_uncompressed_payload_size(
+        &mut self, leaf: &'static Leaf, value: i64,
+    );
+    fn consume_serializer_experimental_use_v3_api_sketches_shadow_sample_rate(
+        &mut self, leaf: &'static Leaf, value: f64,
+    );
+    fn consume_serializer_experimental_use_v3_api_sketches_shadow_sites(
+        &mut self, leaf: &'static Leaf, value: Vec<String>,
+    );
+    fn consume_serializer_max_payload_size(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_serializer_max_series_payload_size(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_serializer_max_series_points_per_payload(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_serializer_max_series_uncompressed_payload_size(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_serializer_max_uncompressed_payload_size(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_serializer_zstd_compressor_level(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_serverless_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_site(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_skip_ssl_validation(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_sslkeylogfile(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_statsd_forward_host(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_statsd_forward_port(&mut self, leaf: &'static Leaf, value: i64);
+    fn consume_statsd_metric_namespace(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_statsd_metric_namespace_blacklist(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_syslog_rfc(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_syslog_uri(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_tags(&mut self, leaf: &'static Leaf, value: Vec<String>);
+    fn consume_telemetry_dogstatsd_origin(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_telemetry_offlinereporter_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_telemetry_offlinereporter_heartbeat_interval(&mut self, leaf: &'static Leaf, value: std::time::Duration);
+    fn consume_tls_handshake_timeout(&mut self, leaf: &'static Leaf, value: std::time::Duration);
+    fn consume_use_proxy_for_cloud_metadata(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_use_v2_api_series(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_use_v3_api_series_enabled(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_use_v3_api_series_endpoints(&mut self, leaf: &'static Leaf, value: HashMap<String, String>);
+    fn consume_vector_logs_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_vector_logs_url(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_vector_metrics_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_vector_metrics_url(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_vector_metrics_use_v3_api_series(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_vector_traces_enabled(&mut self, leaf: &'static Leaf, value: bool);
+    fn consume_vector_traces_url(&mut self, leaf: &'static Leaf, value: String);
+    fn consume_vsock_addr(&mut self, leaf: &'static Leaf, value: String);
 
     /// Drains every translation error recorded while consuming.
     fn translate_errors(&mut self) -> Vec<TranslateError> {
@@ -368,147 +408,312 @@ pub trait DatadogConfigWitness {
 }
 
 /// Drives a consumer over every supported key in `config`, calling each `consume_<key>` exactly
-/// once with the value navigated from `config`.
+/// once with the setting's leaf and the value navigated from `config`.
 ///
 /// # Errors
 ///
 /// Returns every [`TranslateError`] the consumer recorded, once all keys are consumed.
 pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWitness) -> Result<(), TranslateErrors> {
-    consumer.consume_additional_endpoints(config.additional_endpoints.clone());
-    consumer.consume_agent_ipc_grpc_max_message_size(config.agent_ipc.grpc_max_message_size.clone());
-    consumer.consume_aggregator_stop_timeout(config.aggregator_stop_timeout.clone());
-    consumer.consume_allow_arbitrary_tags(config.allow_arbitrary_tags.clone());
-    consumer.consume_api_key(config.api_key.clone());
-    consumer.consume_apm_config_additional_endpoints(config.apm_config.additional_endpoints.clone());
-    consumer.consume_apm_config_analyzed_rate_by_service(config.apm_config.analyzed_rate_by_service.clone());
-    consumer.consume_apm_config_analyzed_spans(config.apm_config.analyzed_spans.clone());
-    consumer.consume_apm_config_apm_dd_url(config.apm_config.apm_dd_url.clone());
-    consumer.consume_apm_config_apm_non_local_traffic(config.apm_config.apm_non_local_traffic.clone());
-    consumer.consume_apm_config_bucket_size_seconds(config.apm_config.bucket_size_seconds.clone());
-    consumer.consume_apm_config_compute_stats_by_span_kind(config.apm_config.compute_stats_by_span_kind.clone());
-    consumer.consume_apm_config_connection_limit(config.apm_config.connection_limit.clone());
-    consumer.consume_apm_config_connection_reset_interval(config.apm_config.connection_reset_interval.clone());
-    consumer.consume_apm_config_decoder_timeout(config.apm_config.decoder_timeout.clone());
-    consumer.consume_apm_config_decoders(config.apm_config.decoders.clone());
-    consumer.consume_apm_config_enable_container_tags_buffer(config.apm_config.enable_container_tags_buffer.clone());
-    consumer.consume_apm_config_enable_rare_sampler(config.apm_config.enable_rare_sampler.clone());
-    consumer.consume_apm_config_enabled(config.apm_config.enabled.clone());
-    consumer.consume_apm_config_env(config.apm_config.env.clone());
+    consumer.consume_additional_endpoints(&leaves::ADDITIONAL_ENDPOINTS, config.additional_endpoints.clone());
+    consumer.consume_agent_ipc_grpc_max_message_size(
+        &leaves::AGENT_IPC_GRPC_MAX_MESSAGE_SIZE,
+        config.agent_ipc.grpc_max_message_size.clone(),
+    );
+    consumer.consume_aggregator_stop_timeout(&leaves::AGGREGATOR_STOP_TIMEOUT, config.aggregator_stop_timeout.clone());
+    consumer.consume_allow_arbitrary_tags(&leaves::ALLOW_ARBITRARY_TAGS, config.allow_arbitrary_tags.clone());
+    consumer.consume_api_key(&leaves::API_KEY, config.api_key.clone());
+    consumer.consume_apm_config_additional_endpoints(
+        &leaves::APM_CONFIG_ADDITIONAL_ENDPOINTS,
+        config.apm_config.additional_endpoints.clone(),
+    );
+    consumer.consume_apm_config_analyzed_rate_by_service(
+        &leaves::APM_CONFIG_ANALYZED_RATE_BY_SERVICE,
+        config.apm_config.analyzed_rate_by_service.clone(),
+    );
+    consumer.consume_apm_config_analyzed_spans(
+        &leaves::APM_CONFIG_ANALYZED_SPANS,
+        config.apm_config.analyzed_spans.clone(),
+    );
+    consumer.consume_apm_config_apm_dd_url(&leaves::APM_CONFIG_APM_DD_URL, config.apm_config.apm_dd_url.clone());
+    consumer.consume_apm_config_apm_non_local_traffic(
+        &leaves::APM_CONFIG_APM_NON_LOCAL_TRAFFIC,
+        config.apm_config.apm_non_local_traffic.clone(),
+    );
+    consumer.consume_apm_config_bucket_size_seconds(
+        &leaves::APM_CONFIG_BUCKET_SIZE_SECONDS,
+        config.apm_config.bucket_size_seconds.clone(),
+    );
+    consumer.consume_apm_config_compute_stats_by_span_kind(
+        &leaves::APM_CONFIG_COMPUTE_STATS_BY_SPAN_KIND,
+        config.apm_config.compute_stats_by_span_kind.clone(),
+    );
+    consumer.consume_apm_config_connection_limit(
+        &leaves::APM_CONFIG_CONNECTION_LIMIT,
+        config.apm_config.connection_limit.clone(),
+    );
+    consumer.consume_apm_config_connection_reset_interval(
+        &leaves::APM_CONFIG_CONNECTION_RESET_INTERVAL,
+        config.apm_config.connection_reset_interval.clone(),
+    );
+    consumer.consume_apm_config_decoder_timeout(
+        &leaves::APM_CONFIG_DECODER_TIMEOUT,
+        config.apm_config.decoder_timeout.clone(),
+    );
+    consumer.consume_apm_config_decoders(&leaves::APM_CONFIG_DECODERS, config.apm_config.decoders.clone());
+    consumer.consume_apm_config_enable_container_tags_buffer(
+        &leaves::APM_CONFIG_ENABLE_CONTAINER_TAGS_BUFFER,
+        config.apm_config.enable_container_tags_buffer.clone(),
+    );
+    consumer.consume_apm_config_enable_rare_sampler(
+        &leaves::APM_CONFIG_ENABLE_RARE_SAMPLER,
+        config.apm_config.enable_rare_sampler.clone(),
+    );
+    consumer.consume_apm_config_enabled(&leaves::APM_CONFIG_ENABLED, config.apm_config.enabled.clone());
+    consumer.consume_apm_config_env(&leaves::APM_CONFIG_ENV, config.apm_config.env.clone());
     consumer.consume_apm_config_error_tracking_standalone_enabled(
+        &leaves::APM_CONFIG_ERROR_TRACKING_STANDALONE_ENABLED,
         config.apm_config.error_tracking_standalone.enabled.clone(),
     );
-    consumer.consume_apm_config_errors_per_second(config.apm_config.errors_per_second.clone());
-    consumer.consume_apm_config_extra_sample_rate(config.apm_config.extra_sample_rate.clone());
-    consumer.consume_apm_config_features(config.apm_config.features.clone());
-    consumer.consume_apm_config_filter_tags_reject(config.apm_config.filter_tags.reject.clone());
-    consumer.consume_apm_config_filter_tags_require(config.apm_config.filter_tags.require.clone());
-    consumer.consume_apm_config_filter_tags_regex_reject(config.apm_config.filter_tags_regex.reject.clone());
-    consumer.consume_apm_config_filter_tags_regex_require(config.apm_config.filter_tags_regex.require.clone());
-    consumer.consume_apm_config_ignore_resources(config.apm_config.ignore_resources.clone());
-    consumer.consume_apm_config_max_catalog_entries(config.apm_config.max_catalog_entries.clone());
-    consumer.consume_apm_config_max_cpu_percent(config.apm_config.max_cpu_percent.clone());
-    consumer.consume_apm_config_max_events_per_second(config.apm_config.max_events_per_second.clone());
-    consumer.consume_apm_config_max_memory(config.apm_config.max_memory.clone());
-    consumer.consume_apm_config_max_payload_size(config.apm_config.max_payload_size.clone());
-    consumer.consume_apm_config_max_traces_per_second(config.apm_config.max_traces_per_second.clone());
-    consumer.consume_apm_config_mode(config.apm_config.mode.clone());
+    consumer.consume_apm_config_errors_per_second(
+        &leaves::APM_CONFIG_ERRORS_PER_SECOND,
+        config.apm_config.errors_per_second.clone(),
+    );
+    consumer.consume_apm_config_extra_sample_rate(
+        &leaves::APM_CONFIG_EXTRA_SAMPLE_RATE,
+        config.apm_config.extra_sample_rate.clone(),
+    );
+    consumer.consume_apm_config_features(&leaves::APM_CONFIG_FEATURES, config.apm_config.features.clone());
+    consumer.consume_apm_config_filter_tags_reject(
+        &leaves::APM_CONFIG_FILTER_TAGS_REJECT,
+        config.apm_config.filter_tags.reject.clone(),
+    );
+    consumer.consume_apm_config_filter_tags_require(
+        &leaves::APM_CONFIG_FILTER_TAGS_REQUIRE,
+        config.apm_config.filter_tags.require.clone(),
+    );
+    consumer.consume_apm_config_filter_tags_regex_reject(
+        &leaves::APM_CONFIG_FILTER_TAGS_REGEX_REJECT,
+        config.apm_config.filter_tags_regex.reject.clone(),
+    );
+    consumer.consume_apm_config_filter_tags_regex_require(
+        &leaves::APM_CONFIG_FILTER_TAGS_REGEX_REQUIRE,
+        config.apm_config.filter_tags_regex.require.clone(),
+    );
+    consumer.consume_apm_config_ignore_resources(
+        &leaves::APM_CONFIG_IGNORE_RESOURCES,
+        config.apm_config.ignore_resources.clone(),
+    );
+    consumer.consume_apm_config_max_catalog_entries(
+        &leaves::APM_CONFIG_MAX_CATALOG_ENTRIES,
+        config.apm_config.max_catalog_entries.clone(),
+    );
+    consumer.consume_apm_config_max_cpu_percent(
+        &leaves::APM_CONFIG_MAX_CPU_PERCENT,
+        config.apm_config.max_cpu_percent.clone(),
+    );
+    consumer.consume_apm_config_max_events_per_second(
+        &leaves::APM_CONFIG_MAX_EVENTS_PER_SECOND,
+        config.apm_config.max_events_per_second.clone(),
+    );
+    consumer.consume_apm_config_max_memory(&leaves::APM_CONFIG_MAX_MEMORY, config.apm_config.max_memory.clone());
+    consumer.consume_apm_config_max_payload_size(
+        &leaves::APM_CONFIG_MAX_PAYLOAD_SIZE,
+        config.apm_config.max_payload_size.clone(),
+    );
+    consumer.consume_apm_config_max_traces_per_second(
+        &leaves::APM_CONFIG_MAX_TRACES_PER_SECOND,
+        config.apm_config.max_traces_per_second.clone(),
+    );
+    consumer.consume_apm_config_mode(&leaves::APM_CONFIG_MODE, config.apm_config.mode.clone());
     consumer.consume_apm_config_obfuscation_credit_cards_enabled(
+        &leaves::APM_CONFIG_OBFUSCATION_CREDIT_CARDS_ENABLED,
         config.apm_config.obfuscation.credit_cards.enabled.clone(),
     );
     consumer.consume_apm_config_obfuscation_credit_cards_keep_values(
+        &leaves::APM_CONFIG_OBFUSCATION_CREDIT_CARDS_KEEP_VALUES,
         config.apm_config.obfuscation.credit_cards.keep_values.clone(),
     );
-    consumer.consume_apm_config_obfuscation_credit_cards_luhn(config.apm_config.obfuscation.credit_cards.luhn.clone());
+    consumer.consume_apm_config_obfuscation_credit_cards_luhn(
+        &leaves::APM_CONFIG_OBFUSCATION_CREDIT_CARDS_LUHN,
+        config.apm_config.obfuscation.credit_cards.luhn.clone(),
+    );
     consumer.consume_apm_config_obfuscation_elasticsearch_enabled(
+        &leaves::APM_CONFIG_OBFUSCATION_ELASTICSEARCH_ENABLED,
         config.apm_config.obfuscation.elasticsearch.enabled.clone(),
     );
     consumer.consume_apm_config_obfuscation_elasticsearch_keep_values(
+        &leaves::APM_CONFIG_OBFUSCATION_ELASTICSEARCH_KEEP_VALUES,
         config.apm_config.obfuscation.elasticsearch.keep_values.clone(),
     );
     consumer.consume_apm_config_obfuscation_elasticsearch_obfuscate_sql_values(
+        &leaves::APM_CONFIG_OBFUSCATION_ELASTICSEARCH_OBFUSCATE_SQL_VALUES,
         config.apm_config.obfuscation.elasticsearch.obfuscate_sql_values.clone(),
     );
     consumer.consume_apm_config_obfuscation_http_remove_paths_with_digits(
+        &leaves::APM_CONFIG_OBFUSCATION_HTTP_REMOVE_PATHS_WITH_DIGITS,
         config.apm_config.obfuscation.http.remove_paths_with_digits.clone(),
     );
     consumer.consume_apm_config_obfuscation_http_remove_query_string(
+        &leaves::APM_CONFIG_OBFUSCATION_HTTP_REMOVE_QUERY_STRING,
         config.apm_config.obfuscation.http.remove_query_string.clone(),
     );
-    consumer.consume_apm_config_obfuscation_memcached_enabled(config.apm_config.obfuscation.memcached.enabled.clone());
+    consumer.consume_apm_config_obfuscation_memcached_enabled(
+        &leaves::APM_CONFIG_OBFUSCATION_MEMCACHED_ENABLED,
+        config.apm_config.obfuscation.memcached.enabled.clone(),
+    );
     consumer.consume_apm_config_obfuscation_memcached_keep_command(
+        &leaves::APM_CONFIG_OBFUSCATION_MEMCACHED_KEEP_COMMAND,
         config.apm_config.obfuscation.memcached.keep_command.clone(),
     );
-    consumer.consume_apm_config_obfuscation_mongodb_enabled(config.apm_config.obfuscation.mongodb.enabled.clone());
-    consumer
-        .consume_apm_config_obfuscation_mongodb_keep_values(config.apm_config.obfuscation.mongodb.keep_values.clone());
+    consumer.consume_apm_config_obfuscation_mongodb_enabled(
+        &leaves::APM_CONFIG_OBFUSCATION_MONGODB_ENABLED,
+        config.apm_config.obfuscation.mongodb.enabled.clone(),
+    );
+    consumer.consume_apm_config_obfuscation_mongodb_keep_values(
+        &leaves::APM_CONFIG_OBFUSCATION_MONGODB_KEEP_VALUES,
+        config.apm_config.obfuscation.mongodb.keep_values.clone(),
+    );
     consumer.consume_apm_config_obfuscation_mongodb_obfuscate_sql_values(
+        &leaves::APM_CONFIG_OBFUSCATION_MONGODB_OBFUSCATE_SQL_VALUES,
         config.apm_config.obfuscation.mongodb.obfuscate_sql_values.clone(),
     );
-    consumer
-        .consume_apm_config_obfuscation_opensearch_enabled(config.apm_config.obfuscation.opensearch.enabled.clone());
+    consumer.consume_apm_config_obfuscation_opensearch_enabled(
+        &leaves::APM_CONFIG_OBFUSCATION_OPENSEARCH_ENABLED,
+        config.apm_config.obfuscation.opensearch.enabled.clone(),
+    );
     consumer.consume_apm_config_obfuscation_opensearch_keep_values(
+        &leaves::APM_CONFIG_OBFUSCATION_OPENSEARCH_KEEP_VALUES,
         config.apm_config.obfuscation.opensearch.keep_values.clone(),
     );
     consumer.consume_apm_config_obfuscation_opensearch_obfuscate_sql_values(
+        &leaves::APM_CONFIG_OBFUSCATION_OPENSEARCH_OBFUSCATE_SQL_VALUES,
         config.apm_config.obfuscation.opensearch.obfuscate_sql_values.clone(),
     );
-    consumer.consume_apm_config_obfuscation_redis_enabled(config.apm_config.obfuscation.redis.enabled.clone());
+    consumer.consume_apm_config_obfuscation_redis_enabled(
+        &leaves::APM_CONFIG_OBFUSCATION_REDIS_ENABLED,
+        config.apm_config.obfuscation.redis.enabled.clone(),
+    );
     consumer.consume_apm_config_obfuscation_redis_remove_all_args(
+        &leaves::APM_CONFIG_OBFUSCATION_REDIS_REMOVE_ALL_ARGS,
         config.apm_config.obfuscation.redis.remove_all_args.clone(),
     );
-    consumer
-        .consume_apm_config_obfuscation_remove_stack_traces(config.apm_config.obfuscation.remove_stack_traces.clone());
+    consumer.consume_apm_config_obfuscation_remove_stack_traces(
+        &leaves::APM_CONFIG_OBFUSCATION_REMOVE_STACK_TRACES,
+        config.apm_config.obfuscation.remove_stack_traces.clone(),
+    );
     consumer.consume_apm_config_obfuscation_sql_exec_plan_enabled(
+        &leaves::APM_CONFIG_OBFUSCATION_SQL_EXEC_PLAN_ENABLED,
         config.apm_config.obfuscation.sql_exec_plan.enabled.clone(),
     );
     consumer.consume_apm_config_obfuscation_sql_exec_plan_normalize_enabled(
+        &leaves::APM_CONFIG_OBFUSCATION_SQL_EXEC_PLAN_NORMALIZE_ENABLED,
         config.apm_config.obfuscation.sql_exec_plan_normalize.enabled.clone(),
     );
-    consumer.consume_apm_config_obfuscation_valkey_enabled(config.apm_config.obfuscation.valkey.enabled.clone());
+    consumer.consume_apm_config_obfuscation_valkey_enabled(
+        &leaves::APM_CONFIG_OBFUSCATION_VALKEY_ENABLED,
+        config.apm_config.obfuscation.valkey.enabled.clone(),
+    );
     consumer.consume_apm_config_obfuscation_valkey_remove_all_args(
+        &leaves::APM_CONFIG_OBFUSCATION_VALKEY_REMOVE_ALL_ARGS,
         config.apm_config.obfuscation.valkey.remove_all_args.clone(),
     );
-    consumer.consume_apm_config_peer_tags(config.apm_config.peer_tags.clone());
-    consumer.consume_apm_config_peer_tags_aggregation(config.apm_config.peer_tags_aggregation.clone());
-    consumer.consume_apm_config_probabilistic_sampler_enabled(config.apm_config.probabilistic_sampler.enabled.clone());
-    consumer
-        .consume_apm_config_probabilistic_sampler_hash_seed(config.apm_config.probabilistic_sampler.hash_seed.clone());
+    consumer.consume_apm_config_peer_tags(&leaves::APM_CONFIG_PEER_TAGS, config.apm_config.peer_tags.clone());
+    consumer.consume_apm_config_peer_tags_aggregation(
+        &leaves::APM_CONFIG_PEER_TAGS_AGGREGATION,
+        config.apm_config.peer_tags_aggregation.clone(),
+    );
+    consumer.consume_apm_config_probabilistic_sampler_enabled(
+        &leaves::APM_CONFIG_PROBABILISTIC_SAMPLER_ENABLED,
+        config.apm_config.probabilistic_sampler.enabled.clone(),
+    );
+    consumer.consume_apm_config_probabilistic_sampler_hash_seed(
+        &leaves::APM_CONFIG_PROBABILISTIC_SAMPLER_HASH_SEED,
+        config.apm_config.probabilistic_sampler.hash_seed.clone(),
+    );
     consumer.consume_apm_config_probabilistic_sampler_sampling_percentage(
+        &leaves::APM_CONFIG_PROBABILISTIC_SAMPLER_SAMPLING_PERCENTAGE,
         config.apm_config.probabilistic_sampler.sampling_percentage.clone(),
     );
-    consumer.consume_apm_config_receiver_port(config.apm_config.receiver_port.clone());
-    consumer.consume_apm_config_receiver_socket(config.apm_config.receiver_socket.clone());
-    consumer.consume_apm_config_receiver_timeout(config.apm_config.receiver_timeout.clone());
-    consumer.consume_apm_config_replace_tags(config.apm_config.replace_tags.clone());
-    consumer.consume_apm_config_span_derived_primary_tags(config.apm_config.span_derived_primary_tags.clone());
-    consumer.consume_apm_config_sql_obfuscation_mode(config.apm_config.sql_obfuscation_mode.clone());
-    consumer.consume_apm_config_target_traces_per_second(config.apm_config.target_traces_per_second.clone());
-    consumer.consume_apm_config_telemetry_enabled(config.apm_config.telemetry.enabled.clone());
-    consumer.consume_apm_config_traces_send_to_main_endpoint(config.apm_config.traces_send_to_main_endpoint.clone());
-    consumer.consume_auth_token_file_path(config.auth_token_file_path.clone());
-    consumer.consume_autoscaling_failover_enabled(config.autoscaling.failover.enabled.clone());
-    consumer.consume_autoscaling_failover_metrics(config.autoscaling.failover.metrics.clone());
-    consumer.consume_basic_telemetry_add_container_tags(config.basic_telemetry_add_container_tags.clone());
-    consumer.consume_bind_host(config.bind_host.clone());
-    consumer.consume_cluster_agent_auth_token(config.cluster_agent.auth_token.clone());
-    consumer.consume_cluster_agent_enabled(config.cluster_agent.enabled.clone());
-    consumer.consume_cluster_agent_kubernetes_service_name(config.cluster_agent.kubernetes_service_name.clone());
-    consumer.consume_cluster_agent_url(config.cluster_agent.url.clone());
-    consumer.consume_cluster_name(config.cluster_name.clone());
-    consumer.consume_cmd_host(config.cmd_host.clone());
-    consumer.consume_cmd_port(config.cmd_port.clone());
-    consumer.consume_container_cgroup_root(config.container_cgroup_root.clone());
-    consumer.consume_container_proc_root(config.container_proc_root.clone());
-    consumer.consume_cri_connection_timeout(config.cri_connection_timeout.clone());
-    consumer.consume_cri_query_timeout(config.cri_query_timeout.clone());
-    consumer.consume_cri_socket_path(config.cri_socket_path.clone());
-    consumer.consume_data_plane_api_listen_address(config.data_plane.api_listen_address.clone());
+    consumer.consume_apm_config_receiver_port(
+        &leaves::APM_CONFIG_RECEIVER_PORT,
+        config.apm_config.receiver_port.clone(),
+    );
+    consumer.consume_apm_config_receiver_socket(
+        &leaves::APM_CONFIG_RECEIVER_SOCKET,
+        config.apm_config.receiver_socket.clone(),
+    );
+    consumer.consume_apm_config_receiver_timeout(
+        &leaves::APM_CONFIG_RECEIVER_TIMEOUT,
+        config.apm_config.receiver_timeout.clone(),
+    );
+    consumer.consume_apm_config_replace_tags(&leaves::APM_CONFIG_REPLACE_TAGS, config.apm_config.replace_tags.clone());
+    consumer.consume_apm_config_span_derived_primary_tags(
+        &leaves::APM_CONFIG_SPAN_DERIVED_PRIMARY_TAGS,
+        config.apm_config.span_derived_primary_tags.clone(),
+    );
+    consumer.consume_apm_config_sql_obfuscation_mode(
+        &leaves::APM_CONFIG_SQL_OBFUSCATION_MODE,
+        config.apm_config.sql_obfuscation_mode.clone(),
+    );
+    consumer.consume_apm_config_target_traces_per_second(
+        &leaves::APM_CONFIG_TARGET_TRACES_PER_SECOND,
+        config.apm_config.target_traces_per_second.clone(),
+    );
+    consumer.consume_apm_config_telemetry_enabled(
+        &leaves::APM_CONFIG_TELEMETRY_ENABLED,
+        config.apm_config.telemetry.enabled.clone(),
+    );
+    consumer.consume_apm_config_traces_send_to_main_endpoint(
+        &leaves::APM_CONFIG_TRACES_SEND_TO_MAIN_ENDPOINT,
+        config.apm_config.traces_send_to_main_endpoint.clone(),
+    );
+    consumer.consume_auth_token_file_path(&leaves::AUTH_TOKEN_FILE_PATH, config.auth_token_file_path.clone());
+    consumer.consume_autoscaling_failover_enabled(
+        &leaves::AUTOSCALING_FAILOVER_ENABLED,
+        config.autoscaling.failover.enabled.clone(),
+    );
+    consumer.consume_autoscaling_failover_metrics(
+        &leaves::AUTOSCALING_FAILOVER_METRICS,
+        config.autoscaling.failover.metrics.clone(),
+    );
+    consumer.consume_basic_telemetry_add_container_tags(
+        &leaves::BASIC_TELEMETRY_ADD_CONTAINER_TAGS,
+        config.basic_telemetry_add_container_tags.clone(),
+    );
+    consumer.consume_bind_host(&leaves::BIND_HOST, config.bind_host.clone());
+    consumer.consume_cluster_agent_auth_token(
+        &leaves::CLUSTER_AGENT_AUTH_TOKEN,
+        config.cluster_agent.auth_token.clone(),
+    );
+    consumer.consume_cluster_agent_enabled(&leaves::CLUSTER_AGENT_ENABLED, config.cluster_agent.enabled.clone());
+    consumer.consume_cluster_agent_kubernetes_service_name(
+        &leaves::CLUSTER_AGENT_KUBERNETES_SERVICE_NAME,
+        config.cluster_agent.kubernetes_service_name.clone(),
+    );
+    consumer.consume_cluster_agent_url(&leaves::CLUSTER_AGENT_URL, config.cluster_agent.url.clone());
+    consumer.consume_cluster_name(&leaves::CLUSTER_NAME, config.cluster_name.clone());
+    consumer.consume_cmd_host(&leaves::CMD_HOST, config.cmd_host.clone());
+    consumer.consume_cmd_port(&leaves::CMD_PORT, config.cmd_port.clone());
+    consumer.consume_container_cgroup_root(&leaves::CONTAINER_CGROUP_ROOT, config.container_cgroup_root.clone());
+    consumer.consume_container_proc_root(&leaves::CONTAINER_PROC_ROOT, config.container_proc_root.clone());
+    consumer.consume_cri_connection_timeout(&leaves::CRI_CONNECTION_TIMEOUT, config.cri_connection_timeout.clone());
+    consumer.consume_cri_query_timeout(&leaves::CRI_QUERY_TIMEOUT, config.cri_query_timeout.clone());
+    consumer.consume_cri_socket_path(&leaves::CRI_SOCKET_PATH, config.cri_socket_path.clone());
+    consumer.consume_data_plane_api_listen_address(
+        &leaves::DATA_PLANE_API_LISTEN_ADDRESS,
+        config.data_plane.api_listen_address.clone(),
+    );
     consumer.consume_data_plane_dogstatsd_aggregator_tag_filter_cache_capacity(
+        &leaves::DATA_PLANE_DOGSTATSD_AGGREGATOR_TAG_FILTER_CACHE_CAPACITY,
         config.data_plane.dogstatsd.aggregator_tag_filter_cache_capacity.clone(),
     );
-    consumer.consume_data_plane_dogstatsd_enabled(config.data_plane.dogstatsd.enabled.clone());
-    consumer.consume_data_plane_enabled(config.data_plane.enabled.clone());
+    consumer.consume_data_plane_dogstatsd_enabled(
+        &leaves::DATA_PLANE_DOGSTATSD_ENABLED,
+        config.data_plane.dogstatsd.enabled.clone(),
+    );
+    consumer.consume_data_plane_enabled(&leaves::DATA_PLANE_ENABLED, config.data_plane.enabled.clone());
     consumer.consume_data_plane_experimental_otlp_proxy_agent_receiver_grpc_endpoint(
+        &leaves::DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_AGENT_RECEIVER_GRPC_ENDPOINT,
         config
             .data_plane
             .experimental
@@ -518,6 +723,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
             .clone(),
     );
     consumer.consume_data_plane_experimental_otlp_proxy_agent_receiver_http_endpoint(
+        &leaves::DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_AGENT_RECEIVER_HTTP_ENDPOINT,
         config
             .data_plane
             .experimental
@@ -526,196 +732,458 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
             .agent_receiver_http_endpoint
             .clone(),
     );
-    consumer.consume_data_plane_experimental_otlp_proxy_logs(config.data_plane.experimental.otlp.proxy.logs.clone());
-    consumer
-        .consume_data_plane_experimental_otlp_proxy_metrics(config.data_plane.experimental.otlp.proxy.metrics.clone());
-    consumer
-        .consume_data_plane_experimental_otlp_proxy_traces(config.data_plane.experimental.otlp.proxy.traces.clone());
+    consumer.consume_data_plane_experimental_otlp_proxy_logs(
+        &leaves::DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_LOGS,
+        config.data_plane.experimental.otlp.proxy.logs.clone(),
+    );
+    consumer.consume_data_plane_experimental_otlp_proxy_metrics(
+        &leaves::DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_METRICS,
+        config.data_plane.experimental.otlp.proxy.metrics.clone(),
+    );
+    consumer.consume_data_plane_experimental_otlp_proxy_traces(
+        &leaves::DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_TRACES,
+        config.data_plane.experimental.otlp.proxy.traces.clone(),
+    );
     consumer.consume_data_plane_forwarder_max_idle_connections_per_host(
+        &leaves::DATA_PLANE_FORWARDER_MAX_IDLE_CONNECTIONS_PER_HOST,
         config.data_plane.forwarder.max_idle_connections_per_host.clone(),
     );
-    consumer.consume_data_plane_log_file(config.data_plane.log_file.clone());
-    consumer.consume_data_plane_otlp_enabled(config.data_plane.otlp.enabled.clone());
-    consumer.consume_data_plane_remote_agent_enabled(config.data_plane.remote_agent_enabled.clone());
-    consumer.consume_data_plane_secure_api_listen_address(config.data_plane.secure_api_listen_address.clone());
+    consumer.consume_data_plane_log_file(&leaves::DATA_PLANE_LOG_FILE, config.data_plane.log_file.clone());
+    consumer.consume_data_plane_otlp_enabled(&leaves::DATA_PLANE_OTLP_ENABLED, config.data_plane.otlp.enabled.clone());
+    consumer.consume_data_plane_remote_agent_enabled(
+        &leaves::DATA_PLANE_REMOTE_AGENT_ENABLED,
+        config.data_plane.remote_agent_enabled.clone(),
+    );
+    consumer.consume_data_plane_secure_api_listen_address(
+        &leaves::DATA_PLANE_SECURE_API_LISTEN_ADDRESS,
+        config.data_plane.secure_api_listen_address.clone(),
+    );
     consumer.consume_data_plane_serializer_zstd_compressor_level(
+        &leaves::DATA_PLANE_SERIALIZER_ZSTD_COMPRESSOR_LEVEL,
         config.data_plane.serializer_zstd_compressor_level.clone(),
     );
-    consumer.consume_data_plane_stop_timeout(config.data_plane.stop_timeout.clone());
-    consumer
-        .consume_data_plane_use_new_config_stream_endpoint(config.data_plane.use_new_config_stream_endpoint.clone());
-    consumer.consume_dd_url(config.dd_url.clone());
-    consumer.consume_disable_file_logging(config.disable_file_logging.clone());
-    consumer.consume_dogstatsd_buffer_size(config.dogstatsd_buffer_size.clone());
-    consumer.consume_dogstatsd_capture_depth(config.dogstatsd_capture_depth.clone());
-    consumer.consume_dogstatsd_capture_path(config.dogstatsd_capture_path.clone());
-    consumer.consume_dogstatsd_context_expiry_seconds(config.dogstatsd_context_expiry_seconds.clone());
-    consumer.consume_dogstatsd_disable_verbose_logs(config.dogstatsd_disable_verbose_logs.clone());
-    consumer.consume_dogstatsd_entity_id_precedence(config.dogstatsd_entity_id_precedence.clone());
-    consumer.consume_dogstatsd_eol_required(config.dogstatsd_eol_required.clone());
-    consumer.consume_dogstatsd_expiry_seconds(config.dogstatsd_expiry_seconds.clone());
-    consumer.consume_dogstatsd_flush_incomplete_buckets(config.dogstatsd_flush_incomplete_buckets.clone());
-    consumer.consume_dogstatsd_log_file(config.dogstatsd_log_file.clone());
-    consumer.consume_dogstatsd_log_file_max_rolls(config.dogstatsd_log_file_max_rolls.clone());
-    consumer.consume_dogstatsd_log_file_max_size(config.dogstatsd_log_file_max_size.clone());
-    consumer.consume_dogstatsd_logging_enabled(config.dogstatsd_logging_enabled.clone());
-    consumer.consume_dogstatsd_mapper_cache_size(config.dogstatsd_mapper_cache_size.clone());
-    consumer.consume_dogstatsd_mapper_profiles(config.dogstatsd_mapper_profiles.clone());
-    consumer.consume_dogstatsd_metrics_stats_enable(config.dogstatsd_metrics_stats_enable.clone());
-    consumer.consume_dogstatsd_no_aggregation_pipeline(config.dogstatsd_no_aggregation_pipeline.clone());
-    consumer.consume_dogstatsd_non_local_traffic(config.dogstatsd_non_local_traffic.clone());
-    consumer.consume_dogstatsd_origin_detection(config.dogstatsd_origin_detection.clone());
-    consumer.consume_dogstatsd_origin_detection_client(config.dogstatsd_origin_detection_client.clone());
-    consumer.consume_dogstatsd_pipe_name(config.dogstatsd_pipe_name.clone());
-    consumer.consume_dogstatsd_port(config.dogstatsd_port.clone());
-    consumer.consume_dogstatsd_queue_size(config.dogstatsd_queue_size.clone());
-    consumer.consume_dogstatsd_require_listener(config.dogstatsd_require_listener.clone());
-    consumer.consume_dogstatsd_set_timing_unit(config.dogstatsd_set_timing_unit.clone());
-    consumer.consume_dogstatsd_so_rcvbuf(config.dogstatsd_so_rcvbuf.clone());
-    consumer.consume_dogstatsd_socket(config.dogstatsd_socket.clone());
-    consumer.consume_dogstatsd_stream_log_too_big(config.dogstatsd_stream_log_too_big.clone());
-    consumer.consume_dogstatsd_stream_socket(config.dogstatsd_stream_socket.clone());
-    consumer.consume_dogstatsd_string_interner_size(config.dogstatsd_string_interner_size.clone());
-    consumer.consume_dogstatsd_tag_cardinality(config.dogstatsd_tag_cardinality.clone());
-    consumer.consume_dogstatsd_tags(config.dogstatsd_tags.clone());
-    consumer
-        .consume_dogstatsd_windows_pipe_security_descriptor(config.dogstatsd_windows_pipe_security_descriptor.clone());
-    consumer.consume_dogstatsd_workers_count(config.dogstatsd_workers_count.clone());
-    consumer.consume_ecs_deployment_mode(config.ecs_deployment_mode.clone());
-    consumer.consume_eks_fargate(config.eks_fargate.clone());
-    consumer.consume_enable_payloads_events(config.enable_payloads.events.clone());
-    consumer.consume_enable_payloads_series(config.enable_payloads.series.clone());
-    consumer.consume_enable_payloads_service_checks(config.enable_payloads.service_checks.clone());
-    consumer.consume_enable_payloads_sketches(config.enable_payloads.sketches.clone());
-    consumer.consume_env(config.env.clone());
-    consumer.consume_expected_tags_duration(config.expected_tags_duration.clone());
+    consumer.consume_data_plane_stop_timeout(&leaves::DATA_PLANE_STOP_TIMEOUT, config.data_plane.stop_timeout.clone());
+    consumer.consume_data_plane_use_new_config_stream_endpoint(
+        &leaves::DATA_PLANE_USE_NEW_CONFIG_STREAM_ENDPOINT,
+        config.data_plane.use_new_config_stream_endpoint.clone(),
+    );
+    consumer.consume_dd_url(&leaves::DD_URL, config.dd_url.clone());
+    consumer.consume_disable_file_logging(&leaves::DISABLE_FILE_LOGGING, config.disable_file_logging.clone());
+    consumer.consume_dogstatsd_buffer_size(&leaves::DOGSTATSD_BUFFER_SIZE, config.dogstatsd_buffer_size.clone());
+    consumer.consume_dogstatsd_capture_depth(&leaves::DOGSTATSD_CAPTURE_DEPTH, config.dogstatsd_capture_depth.clone());
+    consumer.consume_dogstatsd_capture_path(&leaves::DOGSTATSD_CAPTURE_PATH, config.dogstatsd_capture_path.clone());
+    consumer.consume_dogstatsd_context_expiry_seconds(
+        &leaves::DOGSTATSD_CONTEXT_EXPIRY_SECONDS,
+        config.dogstatsd_context_expiry_seconds.clone(),
+    );
+    consumer.consume_dogstatsd_disable_verbose_logs(
+        &leaves::DOGSTATSD_DISABLE_VERBOSE_LOGS,
+        config.dogstatsd_disable_verbose_logs.clone(),
+    );
+    consumer.consume_dogstatsd_entity_id_precedence(
+        &leaves::DOGSTATSD_ENTITY_ID_PRECEDENCE,
+        config.dogstatsd_entity_id_precedence.clone(),
+    );
+    consumer.consume_dogstatsd_eol_required(&leaves::DOGSTATSD_EOL_REQUIRED, config.dogstatsd_eol_required.clone());
+    consumer.consume_dogstatsd_expiry_seconds(
+        &leaves::DOGSTATSD_EXPIRY_SECONDS,
+        config.dogstatsd_expiry_seconds.clone(),
+    );
+    consumer.consume_dogstatsd_flush_incomplete_buckets(
+        &leaves::DOGSTATSD_FLUSH_INCOMPLETE_BUCKETS,
+        config.dogstatsd_flush_incomplete_buckets.clone(),
+    );
+    consumer.consume_dogstatsd_log_file(&leaves::DOGSTATSD_LOG_FILE, config.dogstatsd_log_file.clone());
+    consumer.consume_dogstatsd_log_file_max_rolls(
+        &leaves::DOGSTATSD_LOG_FILE_MAX_ROLLS,
+        config.dogstatsd_log_file_max_rolls.clone(),
+    );
+    consumer.consume_dogstatsd_log_file_max_size(
+        &leaves::DOGSTATSD_LOG_FILE_MAX_SIZE,
+        config.dogstatsd_log_file_max_size.clone(),
+    );
+    consumer.consume_dogstatsd_logging_enabled(
+        &leaves::DOGSTATSD_LOGGING_ENABLED,
+        config.dogstatsd_logging_enabled.clone(),
+    );
+    consumer.consume_dogstatsd_mapper_cache_size(
+        &leaves::DOGSTATSD_MAPPER_CACHE_SIZE,
+        config.dogstatsd_mapper_cache_size.clone(),
+    );
+    consumer.consume_dogstatsd_mapper_profiles(
+        &leaves::DOGSTATSD_MAPPER_PROFILES,
+        config.dogstatsd_mapper_profiles.clone(),
+    );
+    consumer.consume_dogstatsd_metrics_stats_enable(
+        &leaves::DOGSTATSD_METRICS_STATS_ENABLE,
+        config.dogstatsd_metrics_stats_enable.clone(),
+    );
+    consumer.consume_dogstatsd_no_aggregation_pipeline(
+        &leaves::DOGSTATSD_NO_AGGREGATION_PIPELINE,
+        config.dogstatsd_no_aggregation_pipeline.clone(),
+    );
+    consumer.consume_dogstatsd_non_local_traffic(
+        &leaves::DOGSTATSD_NON_LOCAL_TRAFFIC,
+        config.dogstatsd_non_local_traffic.clone(),
+    );
+    consumer.consume_dogstatsd_origin_detection(
+        &leaves::DOGSTATSD_ORIGIN_DETECTION,
+        config.dogstatsd_origin_detection.clone(),
+    );
+    consumer.consume_dogstatsd_origin_detection_client(
+        &leaves::DOGSTATSD_ORIGIN_DETECTION_CLIENT,
+        config.dogstatsd_origin_detection_client.clone(),
+    );
+    consumer.consume_dogstatsd_pipe_name(&leaves::DOGSTATSD_PIPE_NAME, config.dogstatsd_pipe_name.clone());
+    consumer.consume_dogstatsd_port(&leaves::DOGSTATSD_PORT, config.dogstatsd_port.clone());
+    consumer.consume_dogstatsd_queue_size(&leaves::DOGSTATSD_QUEUE_SIZE, config.dogstatsd_queue_size.clone());
+    consumer.consume_dogstatsd_require_listener(
+        &leaves::DOGSTATSD_REQUIRE_LISTENER,
+        config.dogstatsd_require_listener.clone(),
+    );
+    consumer.consume_dogstatsd_set_timing_unit(
+        &leaves::DOGSTATSD_SET_TIMING_UNIT,
+        config.dogstatsd_set_timing_unit.clone(),
+    );
+    consumer.consume_dogstatsd_so_rcvbuf(&leaves::DOGSTATSD_SO_RCVBUF, config.dogstatsd_so_rcvbuf.clone());
+    consumer.consume_dogstatsd_socket(&leaves::DOGSTATSD_SOCKET, config.dogstatsd_socket.clone());
+    consumer.consume_dogstatsd_stream_log_too_big(
+        &leaves::DOGSTATSD_STREAM_LOG_TOO_BIG,
+        config.dogstatsd_stream_log_too_big.clone(),
+    );
+    consumer.consume_dogstatsd_stream_socket(&leaves::DOGSTATSD_STREAM_SOCKET, config.dogstatsd_stream_socket.clone());
+    consumer.consume_dogstatsd_string_interner_size(
+        &leaves::DOGSTATSD_STRING_INTERNER_SIZE,
+        config.dogstatsd_string_interner_size.clone(),
+    );
+    consumer.consume_dogstatsd_tag_cardinality(
+        &leaves::DOGSTATSD_TAG_CARDINALITY,
+        config.dogstatsd_tag_cardinality.clone(),
+    );
+    consumer.consume_dogstatsd_tags(&leaves::DOGSTATSD_TAGS, config.dogstatsd_tags.clone());
+    consumer.consume_dogstatsd_windows_pipe_security_descriptor(
+        &leaves::DOGSTATSD_WINDOWS_PIPE_SECURITY_DESCRIPTOR,
+        config.dogstatsd_windows_pipe_security_descriptor.clone(),
+    );
+    consumer.consume_dogstatsd_workers_count(&leaves::DOGSTATSD_WORKERS_COUNT, config.dogstatsd_workers_count.clone());
+    consumer.consume_ecs_deployment_mode(&leaves::ECS_DEPLOYMENT_MODE, config.ecs_deployment_mode.clone());
+    consumer.consume_eks_fargate(&leaves::EKS_FARGATE, config.eks_fargate.clone());
+    consumer.consume_enable_payloads_events(&leaves::ENABLE_PAYLOADS_EVENTS, config.enable_payloads.events.clone());
+    consumer.consume_enable_payloads_series(&leaves::ENABLE_PAYLOADS_SERIES, config.enable_payloads.series.clone());
+    consumer.consume_enable_payloads_service_checks(
+        &leaves::ENABLE_PAYLOADS_SERVICE_CHECKS,
+        config.enable_payloads.service_checks.clone(),
+    );
+    consumer.consume_enable_payloads_sketches(
+        &leaves::ENABLE_PAYLOADS_SKETCHES,
+        config.enable_payloads.sketches.clone(),
+    );
+    consumer.consume_env(&leaves::ENV, config.env.clone());
+    consumer.consume_expected_tags_duration(&leaves::EXPECTED_TAGS_DURATION, config.expected_tags_duration.clone());
     consumer.consume_experimental_metrics_endpoint_routing_metric_allowlist(
+        &leaves::EXPERIMENTAL_METRICS_ENDPOINT_ROUTING_METRIC_ALLOWLIST,
         config.experimental.metrics_endpoint_routing.metric_allowlist.clone(),
     );
     consumer.consume_experimental_metrics_endpoint_routing_metric_prefix_allowlist(
+        &leaves::EXPERIMENTAL_METRICS_ENDPOINT_ROUTING_METRIC_PREFIX_ALLOWLIST,
         config
             .experimental
             .metrics_endpoint_routing
             .metric_prefix_allowlist
             .clone(),
     );
-    consumer.consume_extra_tags(config.extra_tags.clone());
-    consumer.consume_forwarder_apikey_validation_interval(config.forwarder_apikey_validation_interval.clone());
-    consumer.consume_forwarder_backoff_base(config.forwarder_backoff_base.clone());
-    consumer.consume_forwarder_backoff_factor(config.forwarder_backoff_factor.clone());
-    consumer.consume_forwarder_backoff_max(config.forwarder_backoff_max.clone());
-    consumer.consume_forwarder_connection_reset_interval(config.forwarder_connection_reset_interval.clone());
-    consumer.consume_forwarder_flush_to_disk_mem_ratio(config.forwarder_flush_to_disk_mem_ratio.clone());
-    consumer.consume_forwarder_high_prio_buffer_size(config.forwarder_high_prio_buffer_size.clone());
-    consumer.consume_forwarder_http_protocol(config.forwarder_http_protocol.clone());
-    consumer.consume_forwarder_max_concurrent_requests(config.forwarder_max_concurrent_requests.clone());
-    consumer.consume_forwarder_num_workers(config.forwarder_num_workers.clone());
-    consumer.consume_forwarder_outdated_file_in_days(config.forwarder_outdated_file_in_days.clone());
-    consumer.consume_forwarder_recovery_interval(config.forwarder_recovery_interval.clone());
-    consumer.consume_forwarder_recovery_reset(config.forwarder_recovery_reset.clone());
+    consumer.consume_extra_tags(&leaves::EXTRA_TAGS, config.extra_tags.clone());
+    consumer.consume_forwarder_apikey_validation_interval(
+        &leaves::FORWARDER_APIKEY_VALIDATION_INTERVAL,
+        config.forwarder_apikey_validation_interval.clone(),
+    );
+    consumer.consume_forwarder_backoff_base(&leaves::FORWARDER_BACKOFF_BASE, config.forwarder_backoff_base.clone());
+    consumer.consume_forwarder_backoff_factor(
+        &leaves::FORWARDER_BACKOFF_FACTOR,
+        config.forwarder_backoff_factor.clone(),
+    );
+    consumer.consume_forwarder_backoff_max(&leaves::FORWARDER_BACKOFF_MAX, config.forwarder_backoff_max.clone());
+    consumer.consume_forwarder_connection_reset_interval(
+        &leaves::FORWARDER_CONNECTION_RESET_INTERVAL,
+        config.forwarder_connection_reset_interval.clone(),
+    );
+    consumer.consume_forwarder_flush_to_disk_mem_ratio(
+        &leaves::FORWARDER_FLUSH_TO_DISK_MEM_RATIO,
+        config.forwarder_flush_to_disk_mem_ratio.clone(),
+    );
+    consumer.consume_forwarder_high_prio_buffer_size(
+        &leaves::FORWARDER_HIGH_PRIO_BUFFER_SIZE,
+        config.forwarder_high_prio_buffer_size.clone(),
+    );
+    consumer.consume_forwarder_http_protocol(&leaves::FORWARDER_HTTP_PROTOCOL, config.forwarder_http_protocol.clone());
+    consumer.consume_forwarder_max_concurrent_requests(
+        &leaves::FORWARDER_MAX_CONCURRENT_REQUESTS,
+        config.forwarder_max_concurrent_requests.clone(),
+    );
+    consumer.consume_forwarder_num_workers(&leaves::FORWARDER_NUM_WORKERS, config.forwarder_num_workers.clone());
+    consumer.consume_forwarder_outdated_file_in_days(
+        &leaves::FORWARDER_OUTDATED_FILE_IN_DAYS,
+        config.forwarder_outdated_file_in_days.clone(),
+    );
+    consumer.consume_forwarder_recovery_interval(
+        &leaves::FORWARDER_RECOVERY_INTERVAL,
+        config.forwarder_recovery_interval.clone(),
+    );
+    consumer.consume_forwarder_recovery_reset(
+        &leaves::FORWARDER_RECOVERY_RESET,
+        config.forwarder_recovery_reset.clone(),
+    );
     consumer.consume_forwarder_retry_queue_capacity_time_interval_sec(
+        &leaves::FORWARDER_RETRY_QUEUE_CAPACITY_TIME_INTERVAL_SEC,
         config.forwarder_retry_queue_capacity_time_interval_sec.clone(),
     );
-    consumer.consume_forwarder_retry_queue_max_size(config.forwarder_retry_queue_max_size.clone());
-    consumer.consume_forwarder_retry_queue_payloads_max_size(config.forwarder_retry_queue_payloads_max_size.clone());
-    consumer.consume_forwarder_stop_timeout(config.forwarder_stop_timeout.clone());
-    consumer.consume_forwarder_stop_wait_for_inflight(config.forwarder_stop_wait_for_inflight.clone());
-    consumer.consume_forwarder_storage_max_disk_ratio(config.forwarder_storage_max_disk_ratio.clone());
-    consumer.consume_forwarder_storage_max_size_in_bytes(config.forwarder_storage_max_size_in_bytes.clone());
-    consumer.consume_forwarder_storage_path(config.forwarder_storage_path.clone());
-    consumer.consume_forwarder_timeout(config.forwarder_timeout.clone());
-    consumer.consume_histogram_aggregates(config.histogram_aggregates.clone());
-    consumer.consume_histogram_copy_to_distribution(config.histogram_copy_to_distribution.clone());
-    consumer.consume_histogram_copy_to_distribution_prefix(config.histogram_copy_to_distribution_prefix.clone());
-    consumer.consume_histogram_percentiles(config.histogram_percentiles.clone());
-    consumer.consume_hostname(config.hostname.clone());
-    consumer.consume_ipc_address(config.ipc_address.clone());
-    consumer.consume_ipc_cert_file_path(config.ipc_cert_file_path.clone());
-    consumer.consume_kubernetes_kubelet_nodename(config.kubernetes_kubelet_nodename.clone());
-    consumer.consume_log_enabled(config.log_enabled.clone());
-    consumer.consume_log_file_max_rolls(config.log_file_max_rolls.clone());
-    consumer.consume_log_file_max_size(config.log_file_max_size.clone());
-    consumer.consume_log_format_json(config.log_format_json.clone());
-    consumer.consume_log_format_rfc3339(config.log_format_rfc3339.clone());
-    consumer.consume_log_level(config.log_level.clone());
-    consumer.consume_log_payloads(config.log_payloads.clone());
-    consumer.consume_log_to_console(config.log_to_console.clone());
-    consumer.consume_log_to_syslog(config.log_to_syslog.clone());
-    consumer.consume_logs_config_api_key(config.logs_config.api_key.clone());
-    consumer.consume_logs_config_batch_max_concurrent_send(config.logs_config.batch_max_concurrent_send.clone());
-    consumer.consume_logs_config_batch_max_content_size(config.logs_config.batch_max_content_size.clone());
-    consumer.consume_logs_config_batch_max_size(config.logs_config.batch_max_size.clone());
-    consumer.consume_logs_config_batch_wait(config.logs_config.batch_wait.clone());
-    consumer.consume_logs_config_compression_kind(config.logs_config.compression_kind.clone());
-    consumer.consume_logs_config_compression_level(config.logs_config.compression_level.clone());
-    consumer.consume_logs_config_connection_reset_interval(config.logs_config.connection_reset_interval.clone());
-    consumer.consume_logs_config_dd_url(config.logs_config.dd_url.clone());
-    consumer.consume_logs_config_dev_mode_no_ssl(config.logs_config.dev_mode_no_ssl.clone());
-    consumer.consume_logs_config_http_protocol(config.logs_config.http_protocol.clone());
-    consumer.consume_logs_config_http_timeout(config.logs_config.http_timeout.clone());
-    consumer.consume_logs_config_logs_dd_url(config.logs_config.logs_dd_url.clone());
-    consumer.consume_logs_config_logs_no_ssl(config.logs_config.logs_no_ssl.clone());
-    consumer.consume_logs_config_processing_rules(config.logs_config.processing_rules.clone());
-    consumer.consume_logs_config_sender_backoff_base(config.logs_config.sender_backoff_base.clone());
-    consumer.consume_logs_config_sender_backoff_factor(config.logs_config.sender_backoff_factor.clone());
-    consumer.consume_logs_config_sender_backoff_max(config.logs_config.sender_backoff_max.clone());
-    consumer.consume_logs_config_sender_recovery_interval(config.logs_config.sender_recovery_interval.clone());
-    consumer.consume_logs_config_sender_recovery_reset(config.logs_config.sender_recovery_reset.clone());
-    consumer.consume_logs_config_tag_filters(config.logs_config.tag_filters.clone());
-    consumer.consume_logs_config_use_compression(config.logs_config.use_compression.clone());
-    consumer.consume_logs_config_use_v2_api(config.logs_config.use_v2_api.clone());
-    consumer.consume_logs_config_zstd_compression_level(config.logs_config.zstd_compression_level.clone());
-    consumer.consume_logs_enabled(config.logs_enabled.clone());
-    consumer.consume_metric_filterlist(config.metric_filterlist.clone());
-    consumer.consume_metric_filterlist_match_prefix(config.metric_filterlist_match_prefix.clone());
-    consumer.consume_metric_filterlist_prefix(config.metric_filterlist_prefix.clone());
-    consumer.consume_metric_tag_filterlist(config.metric_tag_filterlist.clone());
-    consumer.consume_min_tls_version(config.min_tls_version.clone());
-    consumer.consume_multi_region_failover_api_key(config.multi_region_failover.api_key.clone());
-    consumer.consume_multi_region_failover_dd_url(config.multi_region_failover.dd_url.clone());
-    consumer.consume_multi_region_failover_enabled(config.multi_region_failover.enabled.clone());
-    consumer.consume_multi_region_failover_failover_apm(config.multi_region_failover.failover_apm.clone());
-    consumer.consume_multi_region_failover_failover_metrics(config.multi_region_failover.failover_metrics.clone());
-    consumer.consume_multi_region_failover_metric_allowlist(config.multi_region_failover.metric_allowlist.clone());
-    consumer.consume_multi_region_failover_site(config.multi_region_failover.site.clone());
-    consumer.consume_no_proxy_nonexact_match(config.no_proxy_nonexact_match.clone());
+    consumer.consume_forwarder_retry_queue_max_size(
+        &leaves::FORWARDER_RETRY_QUEUE_MAX_SIZE,
+        config.forwarder_retry_queue_max_size.clone(),
+    );
+    consumer.consume_forwarder_retry_queue_payloads_max_size(
+        &leaves::FORWARDER_RETRY_QUEUE_PAYLOADS_MAX_SIZE,
+        config.forwarder_retry_queue_payloads_max_size.clone(),
+    );
+    consumer.consume_forwarder_stop_timeout(&leaves::FORWARDER_STOP_TIMEOUT, config.forwarder_stop_timeout.clone());
+    consumer.consume_forwarder_stop_wait_for_inflight(
+        &leaves::FORWARDER_STOP_WAIT_FOR_INFLIGHT,
+        config.forwarder_stop_wait_for_inflight.clone(),
+    );
+    consumer.consume_forwarder_storage_max_disk_ratio(
+        &leaves::FORWARDER_STORAGE_MAX_DISK_RATIO,
+        config.forwarder_storage_max_disk_ratio.clone(),
+    );
+    consumer.consume_forwarder_storage_max_size_in_bytes(
+        &leaves::FORWARDER_STORAGE_MAX_SIZE_IN_BYTES,
+        config.forwarder_storage_max_size_in_bytes.clone(),
+    );
+    consumer.consume_forwarder_storage_path(&leaves::FORWARDER_STORAGE_PATH, config.forwarder_storage_path.clone());
+    consumer.consume_forwarder_timeout(&leaves::FORWARDER_TIMEOUT, config.forwarder_timeout.clone());
+    consumer.consume_histogram_aggregates(&leaves::HISTOGRAM_AGGREGATES, config.histogram_aggregates.clone());
+    consumer.consume_histogram_copy_to_distribution(
+        &leaves::HISTOGRAM_COPY_TO_DISTRIBUTION,
+        config.histogram_copy_to_distribution.clone(),
+    );
+    consumer.consume_histogram_copy_to_distribution_prefix(
+        &leaves::HISTOGRAM_COPY_TO_DISTRIBUTION_PREFIX,
+        config.histogram_copy_to_distribution_prefix.clone(),
+    );
+    consumer.consume_histogram_percentiles(&leaves::HISTOGRAM_PERCENTILES, config.histogram_percentiles.clone());
+    consumer.consume_hostname(&leaves::HOSTNAME, config.hostname.clone());
+    consumer.consume_ipc_address(&leaves::IPC_ADDRESS, config.ipc_address.clone());
+    consumer.consume_ipc_cert_file_path(&leaves::IPC_CERT_FILE_PATH, config.ipc_cert_file_path.clone());
+    consumer.consume_kubernetes_kubelet_nodename(
+        &leaves::KUBERNETES_KUBELET_NODENAME,
+        config.kubernetes_kubelet_nodename.clone(),
+    );
+    consumer.consume_log_enabled(&leaves::LOG_ENABLED, config.log_enabled.clone());
+    consumer.consume_log_file_max_rolls(&leaves::LOG_FILE_MAX_ROLLS, config.log_file_max_rolls.clone());
+    consumer.consume_log_file_max_size(&leaves::LOG_FILE_MAX_SIZE, config.log_file_max_size.clone());
+    consumer.consume_log_format_json(&leaves::LOG_FORMAT_JSON, config.log_format_json.clone());
+    consumer.consume_log_format_rfc3339(&leaves::LOG_FORMAT_RFC3339, config.log_format_rfc3339.clone());
+    consumer.consume_log_level(&leaves::LOG_LEVEL, config.log_level.clone());
+    consumer.consume_log_payloads(&leaves::LOG_PAYLOADS, config.log_payloads.clone());
+    consumer.consume_log_to_console(&leaves::LOG_TO_CONSOLE, config.log_to_console.clone());
+    consumer.consume_log_to_syslog(&leaves::LOG_TO_SYSLOG, config.log_to_syslog.clone());
+    consumer.consume_logs_config_api_key(&leaves::LOGS_CONFIG_API_KEY, config.logs_config.api_key.clone());
+    consumer.consume_logs_config_batch_max_concurrent_send(
+        &leaves::LOGS_CONFIG_BATCH_MAX_CONCURRENT_SEND,
+        config.logs_config.batch_max_concurrent_send.clone(),
+    );
+    consumer.consume_logs_config_batch_max_content_size(
+        &leaves::LOGS_CONFIG_BATCH_MAX_CONTENT_SIZE,
+        config.logs_config.batch_max_content_size.clone(),
+    );
+    consumer.consume_logs_config_batch_max_size(
+        &leaves::LOGS_CONFIG_BATCH_MAX_SIZE,
+        config.logs_config.batch_max_size.clone(),
+    );
+    consumer.consume_logs_config_batch_wait(&leaves::LOGS_CONFIG_BATCH_WAIT, config.logs_config.batch_wait.clone());
+    consumer.consume_logs_config_compression_kind(
+        &leaves::LOGS_CONFIG_COMPRESSION_KIND,
+        config.logs_config.compression_kind.clone(),
+    );
+    consumer.consume_logs_config_compression_level(
+        &leaves::LOGS_CONFIG_COMPRESSION_LEVEL,
+        config.logs_config.compression_level.clone(),
+    );
+    consumer.consume_logs_config_connection_reset_interval(
+        &leaves::LOGS_CONFIG_CONNECTION_RESET_INTERVAL,
+        config.logs_config.connection_reset_interval.clone(),
+    );
+    consumer.consume_logs_config_dd_url(&leaves::LOGS_CONFIG_DD_URL, config.logs_config.dd_url.clone());
+    consumer.consume_logs_config_dev_mode_no_ssl(
+        &leaves::LOGS_CONFIG_DEV_MODE_NO_SSL,
+        config.logs_config.dev_mode_no_ssl.clone(),
+    );
+    consumer.consume_logs_config_http_protocol(
+        &leaves::LOGS_CONFIG_HTTP_PROTOCOL,
+        config.logs_config.http_protocol.clone(),
+    );
+    consumer.consume_logs_config_http_timeout(
+        &leaves::LOGS_CONFIG_HTTP_TIMEOUT,
+        config.logs_config.http_timeout.clone(),
+    );
+    consumer.consume_logs_config_logs_dd_url(&leaves::LOGS_CONFIG_LOGS_DD_URL, config.logs_config.logs_dd_url.clone());
+    consumer.consume_logs_config_logs_no_ssl(&leaves::LOGS_CONFIG_LOGS_NO_SSL, config.logs_config.logs_no_ssl.clone());
+    consumer.consume_logs_config_processing_rules(
+        &leaves::LOGS_CONFIG_PROCESSING_RULES,
+        config.logs_config.processing_rules.clone(),
+    );
+    consumer.consume_logs_config_sender_backoff_base(
+        &leaves::LOGS_CONFIG_SENDER_BACKOFF_BASE,
+        config.logs_config.sender_backoff_base.clone(),
+    );
+    consumer.consume_logs_config_sender_backoff_factor(
+        &leaves::LOGS_CONFIG_SENDER_BACKOFF_FACTOR,
+        config.logs_config.sender_backoff_factor.clone(),
+    );
+    consumer.consume_logs_config_sender_backoff_max(
+        &leaves::LOGS_CONFIG_SENDER_BACKOFF_MAX,
+        config.logs_config.sender_backoff_max.clone(),
+    );
+    consumer.consume_logs_config_sender_recovery_interval(
+        &leaves::LOGS_CONFIG_SENDER_RECOVERY_INTERVAL,
+        config.logs_config.sender_recovery_interval.clone(),
+    );
+    consumer.consume_logs_config_sender_recovery_reset(
+        &leaves::LOGS_CONFIG_SENDER_RECOVERY_RESET,
+        config.logs_config.sender_recovery_reset.clone(),
+    );
+    consumer.consume_logs_config_tag_filters(&leaves::LOGS_CONFIG_TAG_FILTERS, config.logs_config.tag_filters.clone());
+    consumer.consume_logs_config_use_compression(
+        &leaves::LOGS_CONFIG_USE_COMPRESSION,
+        config.logs_config.use_compression.clone(),
+    );
+    consumer.consume_logs_config_use_v2_api(&leaves::LOGS_CONFIG_USE_V2_API, config.logs_config.use_v2_api.clone());
+    consumer.consume_logs_config_zstd_compression_level(
+        &leaves::LOGS_CONFIG_ZSTD_COMPRESSION_LEVEL,
+        config.logs_config.zstd_compression_level.clone(),
+    );
+    consumer.consume_logs_enabled(&leaves::LOGS_ENABLED, config.logs_enabled.clone());
+    consumer.consume_metric_filterlist(&leaves::METRIC_FILTERLIST, config.metric_filterlist.clone());
+    consumer.consume_metric_filterlist_match_prefix(
+        &leaves::METRIC_FILTERLIST_MATCH_PREFIX,
+        config.metric_filterlist_match_prefix.clone(),
+    );
+    consumer.consume_metric_filterlist_prefix(
+        &leaves::METRIC_FILTERLIST_PREFIX,
+        config.metric_filterlist_prefix.clone(),
+    );
+    consumer.consume_metric_tag_filterlist(&leaves::METRIC_TAG_FILTERLIST, config.metric_tag_filterlist.clone());
+    consumer.consume_min_tls_version(&leaves::MIN_TLS_VERSION, config.min_tls_version.clone());
+    consumer.consume_multi_region_failover_api_key(
+        &leaves::MULTI_REGION_FAILOVER_API_KEY,
+        config.multi_region_failover.api_key.clone(),
+    );
+    consumer.consume_multi_region_failover_dd_url(
+        &leaves::MULTI_REGION_FAILOVER_DD_URL,
+        config.multi_region_failover.dd_url.clone(),
+    );
+    consumer.consume_multi_region_failover_enabled(
+        &leaves::MULTI_REGION_FAILOVER_ENABLED,
+        config.multi_region_failover.enabled.clone(),
+    );
+    consumer.consume_multi_region_failover_failover_apm(
+        &leaves::MULTI_REGION_FAILOVER_FAILOVER_APM,
+        config.multi_region_failover.failover_apm.clone(),
+    );
+    consumer.consume_multi_region_failover_failover_metrics(
+        &leaves::MULTI_REGION_FAILOVER_FAILOVER_METRICS,
+        config.multi_region_failover.failover_metrics.clone(),
+    );
+    consumer.consume_multi_region_failover_metric_allowlist(
+        &leaves::MULTI_REGION_FAILOVER_METRIC_ALLOWLIST,
+        config.multi_region_failover.metric_allowlist.clone(),
+    );
+    consumer.consume_multi_region_failover_site(
+        &leaves::MULTI_REGION_FAILOVER_SITE,
+        config.multi_region_failover.site.clone(),
+    );
+    consumer.consume_no_proxy_nonexact_match(&leaves::NO_PROXY_NONEXACT_MATCH, config.no_proxy_nonexact_match.clone());
     consumer.consume_observability_pipelines_worker_logs_enabled(
+        &leaves::OBSERVABILITY_PIPELINES_WORKER_LOGS_ENABLED,
         config.observability_pipelines_worker.logs.enabled.clone(),
     );
-    consumer.consume_observability_pipelines_worker_logs_url(config.observability_pipelines_worker.logs.url.clone());
+    consumer.consume_observability_pipelines_worker_logs_url(
+        &leaves::OBSERVABILITY_PIPELINES_WORKER_LOGS_URL,
+        config.observability_pipelines_worker.logs.url.clone(),
+    );
     consumer.consume_observability_pipelines_worker_metrics_enabled(
+        &leaves::OBSERVABILITY_PIPELINES_WORKER_METRICS_ENABLED,
         config.observability_pipelines_worker.metrics.enabled.clone(),
     );
-    consumer
-        .consume_observability_pipelines_worker_metrics_url(config.observability_pipelines_worker.metrics.url.clone());
+    consumer.consume_observability_pipelines_worker_metrics_url(
+        &leaves::OBSERVABILITY_PIPELINES_WORKER_METRICS_URL,
+        config.observability_pipelines_worker.metrics.url.clone(),
+    );
     consumer.consume_observability_pipelines_worker_metrics_use_v3_api_series(
+        &leaves::OBSERVABILITY_PIPELINES_WORKER_METRICS_USE_V3_API_SERIES,
         config.observability_pipelines_worker.metrics.use_v3_api.series.clone(),
     );
     consumer.consume_observability_pipelines_worker_traces_enabled(
+        &leaves::OBSERVABILITY_PIPELINES_WORKER_TRACES_ENABLED,
         config.observability_pipelines_worker.traces.enabled.clone(),
     );
-    consumer
-        .consume_observability_pipelines_worker_traces_url(config.observability_pipelines_worker.traces.url.clone());
-    consumer.consume_origin_detection_unified(config.origin_detection_unified.clone());
-    consumer.consume_otelcollector_gateway_mode(config.otelcollector.gateway.mode.clone());
-    consumer.consume_otlp_config_debug_verbosity(config.otlp_config.debug.verbosity.clone());
-    consumer.consume_otlp_config_logs_batch_flush_timeout(config.otlp_config.logs.batch.flush_timeout.clone());
-    consumer.consume_otlp_config_logs_batch_max_size(config.otlp_config.logs.batch.max_size.clone());
-    consumer.consume_otlp_config_logs_batch_min_size(config.otlp_config.logs.batch.min_size.clone());
-    consumer.consume_otlp_config_logs_enabled(config.otlp_config.logs.enabled.clone());
+    consumer.consume_observability_pipelines_worker_traces_url(
+        &leaves::OBSERVABILITY_PIPELINES_WORKER_TRACES_URL,
+        config.observability_pipelines_worker.traces.url.clone(),
+    );
+    consumer.consume_origin_detection_unified(
+        &leaves::ORIGIN_DETECTION_UNIFIED,
+        config.origin_detection_unified.clone(),
+    );
+    consumer.consume_otelcollector_gateway_mode(
+        &leaves::OTELCOLLECTOR_GATEWAY_MODE,
+        config.otelcollector.gateway.mode.clone(),
+    );
+    consumer.consume_otlp_config_debug_verbosity(
+        &leaves::OTLP_CONFIG_DEBUG_VERBOSITY,
+        config.otlp_config.debug.verbosity.clone(),
+    );
+    consumer.consume_otlp_config_logs_batch_flush_timeout(
+        &leaves::OTLP_CONFIG_LOGS_BATCH_FLUSH_TIMEOUT,
+        config.otlp_config.logs.batch.flush_timeout.clone(),
+    );
+    consumer.consume_otlp_config_logs_batch_max_size(
+        &leaves::OTLP_CONFIG_LOGS_BATCH_MAX_SIZE,
+        config.otlp_config.logs.batch.max_size.clone(),
+    );
+    consumer.consume_otlp_config_logs_batch_min_size(
+        &leaves::OTLP_CONFIG_LOGS_BATCH_MIN_SIZE,
+        config.otlp_config.logs.batch.min_size.clone(),
+    );
+    consumer.consume_otlp_config_logs_enabled(
+        &leaves::OTLP_CONFIG_LOGS_ENABLED,
+        config.otlp_config.logs.enabled.clone(),
+    );
     consumer.consume_otlp_config_logs_infra_attributes_tags_as_ddtags(
+        &leaves::OTLP_CONFIG_LOGS_INFRA_ATTRIBUTES_TAGS_AS_DDTAGS,
         config.otlp_config.logs.infra_attributes.tags_as_ddtags.clone(),
     );
-    consumer.consume_otlp_config_metrics_delta_ttl(config.otlp_config.metrics.delta_ttl.clone());
-    consumer.consume_otlp_config_metrics_enabled(config.otlp_config.metrics.enabled.clone());
-    consumer.consume_otlp_config_metrics_histograms_mode(config.otlp_config.metrics.histograms.mode.clone());
+    consumer.consume_otlp_config_metrics_delta_ttl(
+        &leaves::OTLP_CONFIG_METRICS_DELTA_TTL,
+        config.otlp_config.metrics.delta_ttl.clone(),
+    );
+    consumer.consume_otlp_config_metrics_enabled(
+        &leaves::OTLP_CONFIG_METRICS_ENABLED,
+        config.otlp_config.metrics.enabled.clone(),
+    );
+    consumer.consume_otlp_config_metrics_histograms_mode(
+        &leaves::OTLP_CONFIG_METRICS_HISTOGRAMS_MODE,
+        config.otlp_config.metrics.histograms.mode.clone(),
+    );
     consumer.consume_otlp_config_metrics_histograms_send_aggregation_metrics(
+        &leaves::OTLP_CONFIG_METRICS_HISTOGRAMS_SEND_AGGREGATION_METRICS,
         config.otlp_config.metrics.histograms.send_aggregation_metrics.clone(),
     );
     consumer.consume_otlp_config_metrics_infra_attributes_as_tags(
+        &leaves::OTLP_CONFIG_METRICS_INFRA_ATTRIBUTES_AS_TAGS,
         config.otlp_config.metrics.infra_attributes.as_tags.clone(),
     );
     consumer.consume_otlp_config_metrics_instrumentation_scope_metadata_as_tags(
+        &leaves::OTLP_CONFIG_METRICS_INSTRUMENTATION_SCOPE_METADATA_AS_TAGS,
         config
             .otlp_config
             .metrics
@@ -723,13 +1191,19 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
             .clone(),
     );
     consumer.consume_otlp_config_metrics_resource_attributes_as_tags(
+        &leaves::OTLP_CONFIG_METRICS_RESOURCE_ATTRIBUTES_AS_TAGS,
         config.otlp_config.metrics.resource_attributes_as_tags.clone(),
     );
-    consumer.consume_otlp_config_metrics_summaries_mode(config.otlp_config.metrics.summaries.mode.clone());
+    consumer.consume_otlp_config_metrics_summaries_mode(
+        &leaves::OTLP_CONFIG_METRICS_SUMMARIES_MODE,
+        config.otlp_config.metrics.summaries.mode.clone(),
+    );
     consumer.consume_otlp_config_metrics_sums_cumulative_monotonic_mode(
+        &leaves::OTLP_CONFIG_METRICS_SUMS_CUMULATIVE_MONOTONIC_MODE,
         config.otlp_config.metrics.sums.cumulative_monotonic_mode.clone(),
     );
     consumer.consume_otlp_config_metrics_sums_initial_cumulative_monotonic_value(
+        &leaves::OTLP_CONFIG_METRICS_SUMS_INITIAL_CUMULATIVE_MONOTONIC_VALUE,
         config
             .otlp_config
             .metrics
@@ -737,12 +1211,20 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
             .initial_cumulative_monotonic_value
             .clone(),
     );
-    consumer.consume_otlp_config_metrics_tag_cardinality(config.otlp_config.metrics.tag_cardinality.clone());
-    consumer.consume_otlp_config_metrics_tags(config.otlp_config.metrics.tags.clone());
+    consumer.consume_otlp_config_metrics_tag_cardinality(
+        &leaves::OTLP_CONFIG_METRICS_TAG_CARDINALITY,
+        config.otlp_config.metrics.tag_cardinality.clone(),
+    );
+    consumer.consume_otlp_config_metrics_tags(
+        &leaves::OTLP_CONFIG_METRICS_TAGS,
+        config.otlp_config.metrics.tags.clone(),
+    );
     consumer.consume_otlp_config_receiver_protocols_grpc_endpoint(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT,
         config.otlp_config.receiver.protocols.grpc.endpoint.clone(),
     );
     consumer.consume_otlp_config_receiver_protocols_grpc_keepalive_server_parameters_max_connection_age(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_KEEPALIVE_SERVER_PARAMETERS_MAX_CONNECTION_AGE,
         config
             .otlp_config
             .receiver
@@ -754,6 +1236,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
             .clone(),
     );
     consumer.consume_otlp_config_receiver_protocols_grpc_keepalive_server_parameters_max_connection_age_grace(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_KEEPALIVE_SERVER_PARAMETERS_MAX_CONNECTION_AGE_GRACE,
         config
             .otlp_config
             .receiver
@@ -765,6 +1248,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
             .clone(),
     );
     consumer.consume_otlp_config_receiver_protocols_grpc_keepalive_server_parameters_time(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_KEEPALIVE_SERVER_PARAMETERS_TIME,
         config
             .otlp_config
             .receiver
@@ -776,6 +1260,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
             .clone(),
     );
     consumer.consume_otlp_config_receiver_protocols_grpc_keepalive_server_parameters_timeout(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_KEEPALIVE_SERVER_PARAMETERS_TIMEOUT,
         config
             .otlp_config
             .receiver
@@ -787,6 +1272,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
             .clone(),
     );
     consumer.consume_otlp_config_receiver_protocols_grpc_max_concurrent_streams(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_MAX_CONCURRENT_STREAMS,
         config
             .otlp_config
             .receiver
@@ -796,49 +1282,67 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
             .clone(),
     );
     consumer.consume_otlp_config_receiver_protocols_grpc_max_recv_msg_size_mib(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_MAX_RECV_MSG_SIZE_MIB,
         config.otlp_config.receiver.protocols.grpc.max_recv_msg_size_mib.clone(),
     );
     consumer.consume_otlp_config_receiver_protocols_grpc_tls_ca_file(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_TLS_CA_FILE,
         config.otlp_config.receiver.protocols.grpc.tls.ca_file.clone(),
     );
     consumer.consume_otlp_config_receiver_protocols_grpc_tls_cert_file(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_TLS_CERT_FILE,
         config.otlp_config.receiver.protocols.grpc.tls.cert_file.clone(),
     );
     consumer.consume_otlp_config_receiver_protocols_grpc_tls_key_file(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_TLS_KEY_FILE,
         config.otlp_config.receiver.protocols.grpc.tls.key_file.clone(),
     );
     consumer.consume_otlp_config_receiver_protocols_grpc_transport(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_TRANSPORT,
         config.otlp_config.receiver.protocols.grpc.transport.clone(),
     );
     consumer.consume_otlp_config_receiver_protocols_http_cors_allowed_headers(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_CORS_ALLOWED_HEADERS,
         config.otlp_config.receiver.protocols.http.cors.allowed_headers.clone(),
     );
     consumer.consume_otlp_config_receiver_protocols_http_cors_allowed_origins(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_CORS_ALLOWED_ORIGINS,
         config.otlp_config.receiver.protocols.http.cors.allowed_origins.clone(),
     );
     consumer.consume_otlp_config_receiver_protocols_http_cors_exposed_headers(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_CORS_EXPOSED_HEADERS,
         config.otlp_config.receiver.protocols.http.cors.exposed_headers.clone(),
     );
     consumer.consume_otlp_config_receiver_protocols_http_cors_max_age(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_CORS_MAX_AGE,
         config.otlp_config.receiver.protocols.http.cors.max_age.clone(),
     );
     consumer.consume_otlp_config_receiver_protocols_http_endpoint(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT,
         config.otlp_config.receiver.protocols.http.endpoint.clone(),
     );
     consumer.consume_otlp_config_receiver_protocols_http_max_request_body_size(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_MAX_REQUEST_BODY_SIZE,
         config.otlp_config.receiver.protocols.http.max_request_body_size.clone(),
     );
     consumer.consume_otlp_config_receiver_protocols_http_tls_ca_file(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_TLS_CA_FILE,
         config.otlp_config.receiver.protocols.http.tls.ca_file.clone(),
     );
     consumer.consume_otlp_config_receiver_protocols_http_tls_cert_file(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_TLS_CERT_FILE,
         config.otlp_config.receiver.protocols.http.tls.cert_file.clone(),
     );
     consumer.consume_otlp_config_receiver_protocols_http_tls_key_file(
+        &leaves::OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_TLS_KEY_FILE,
         config.otlp_config.receiver.protocols.http.tls.key_file.clone(),
     );
-    consumer.consume_otlp_config_traces_enabled(config.otlp_config.traces.enabled.clone());
+    consumer.consume_otlp_config_traces_enabled(
+        &leaves::OTLP_CONFIG_TRACES_ENABLED,
+        config.otlp_config.traces.enabled.clone(),
+    );
     consumer.consume_otlp_config_traces_infra_attributes_container_tag_promotion(
+        &leaves::OTLP_CONFIG_TRACES_INFRA_ATTRIBUTES_CONTAINER_TAG_PROMOTION,
         config
             .otlp_config
             .traces
@@ -847,10 +1351,15 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
             .clone(),
     );
     consumer.consume_otlp_config_traces_infra_attributes_enabled(
+        &leaves::OTLP_CONFIG_TRACES_INFRA_ATTRIBUTES_ENABLED,
         config.otlp_config.traces.infra_attributes.enabled.clone(),
     );
-    consumer.consume_otlp_config_traces_internal_port(config.otlp_config.traces.internal_port.clone());
+    consumer.consume_otlp_config_traces_internal_port(
+        &leaves::OTLP_CONFIG_TRACES_INTERNAL_PORT,
+        config.otlp_config.traces.internal_port.clone(),
+    );
     consumer.consume_otlp_config_traces_probabilistic_sampler_sampling_percentage(
+        &leaves::OTLP_CONFIG_TRACES_PROBABILISTIC_SAMPLER_SAMPLING_PERCENTAGE,
         config
             .otlp_config
             .traces
@@ -859,33 +1368,53 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
             .clone(),
     );
     consumer.consume_otlp_config_traces_span_name_as_resource_name(
+        &leaves::OTLP_CONFIG_TRACES_SPAN_NAME_AS_RESOURCE_NAME,
         config.otlp_config.traces.span_name_as_resource_name.clone(),
     );
-    consumer.consume_otlp_config_traces_span_name_remappings(config.otlp_config.traces.span_name_remappings.clone());
-    consumer.consume_provider_kind(config.provider_kind.clone());
-    consumer.consume_proxy_http(config.proxy.http.clone());
-    consumer.consume_proxy_https(config.proxy.https.clone());
-    consumer.consume_proxy_no_proxy(config.proxy.no_proxy.clone());
-    consumer
-        .consume_remote_configuration_apm_sampling_enabled(config.remote_configuration.apm_sampling.enabled.clone());
-    consumer
-        .consume_remote_configuration_apm_semantics_enabled(config.remote_configuration.apm_semantics.enabled.clone());
-    consumer.consume_remote_configuration_enabled(config.remote_configuration.enabled.clone());
-    consumer.consume_run_path(config.run_path.clone());
-    consumer.consume_secret_backend_command(config.secret_backend_command.clone());
-    consumer
-        .consume_secret_refresh_on_api_key_failure_interval(config.secret_refresh_on_api_key_failure_interval.clone());
-    consumer.consume_serializer_compressor_kind(config.serializer_compressor_kind.clone());
+    consumer.consume_otlp_config_traces_span_name_remappings(
+        &leaves::OTLP_CONFIG_TRACES_SPAN_NAME_REMAPPINGS,
+        config.otlp_config.traces.span_name_remappings.clone(),
+    );
+    consumer.consume_provider_kind(&leaves::PROVIDER_KIND, config.provider_kind.clone());
+    consumer.consume_proxy_http(&leaves::PROXY_HTTP, config.proxy.http.clone());
+    consumer.consume_proxy_https(&leaves::PROXY_HTTPS, config.proxy.https.clone());
+    consumer.consume_proxy_no_proxy(&leaves::PROXY_NO_PROXY, config.proxy.no_proxy.clone());
+    consumer.consume_remote_configuration_apm_sampling_enabled(
+        &leaves::REMOTE_CONFIGURATION_APM_SAMPLING_ENABLED,
+        config.remote_configuration.apm_sampling.enabled.clone(),
+    );
+    consumer.consume_remote_configuration_apm_semantics_enabled(
+        &leaves::REMOTE_CONFIGURATION_APM_SEMANTICS_ENABLED,
+        config.remote_configuration.apm_semantics.enabled.clone(),
+    );
+    consumer.consume_remote_configuration_enabled(
+        &leaves::REMOTE_CONFIGURATION_ENABLED,
+        config.remote_configuration.enabled.clone(),
+    );
+    consumer.consume_run_path(&leaves::RUN_PATH, config.run_path.clone());
+    consumer.consume_secret_backend_command(&leaves::SECRET_BACKEND_COMMAND, config.secret_backend_command.clone());
+    consumer.consume_secret_refresh_on_api_key_failure_interval(
+        &leaves::SECRET_REFRESH_ON_API_KEY_FAILURE_INTERVAL,
+        config.secret_refresh_on_api_key_failure_interval.clone(),
+    );
+    consumer.consume_serializer_compressor_kind(
+        &leaves::SERIALIZER_COMPRESSOR_KIND,
+        config.serializer_compressor_kind.clone(),
+    );
     consumer.consume_serializer_experimental_use_v3_api_compression_level(
+        &leaves::SERIALIZER_EXPERIMENTAL_USE_V3_API_COMPRESSION_LEVEL,
         config.serializer_experimental_use_v3_api.compression_level.clone(),
     );
     consumer.consume_serializer_experimental_use_v3_api_sketches_beta_route(
+        &leaves::SERIALIZER_EXPERIMENTAL_USE_V3_API_SKETCHES_BETA_ROUTE,
         config.serializer_experimental_use_v3_api.sketches.beta_route.clone(),
     );
     consumer.consume_serializer_experimental_use_v3_api_sketches_endpoints(
+        &leaves::SERIALIZER_EXPERIMENTAL_USE_V3_API_SKETCHES_ENDPOINTS,
         config.serializer_experimental_use_v3_api.sketches.endpoints.clone(),
     );
     consumer.consume_serializer_experimental_use_v3_api_sketches_max_compressed_payload_size(
+        &leaves::SERIALIZER_EXPERIMENTAL_USE_V3_API_SKETCHES_MAX_COMPRESSED_PAYLOAD_SIZE,
         config
             .serializer_experimental_use_v3_api
             .sketches
@@ -893,6 +1422,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
             .clone(),
     );
     consumer.consume_serializer_experimental_use_v3_api_sketches_max_points_per_payload(
+        &leaves::SERIALIZER_EXPERIMENTAL_USE_V3_API_SKETCHES_MAX_POINTS_PER_PAYLOAD,
         config
             .serializer_experimental_use_v3_api
             .sketches
@@ -900,6 +1430,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
             .clone(),
     );
     consumer.consume_serializer_experimental_use_v3_api_sketches_max_uncompressed_payload_size(
+        &leaves::SERIALIZER_EXPERIMENTAL_USE_V3_API_SKETCHES_MAX_UNCOMPRESSED_PAYLOAD_SIZE,
         config
             .serializer_experimental_use_v3_api
             .sketches
@@ -907,6 +1438,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
             .clone(),
     );
     consumer.consume_serializer_experimental_use_v3_api_sketches_shadow_sample_rate(
+        &leaves::SERIALIZER_EXPERIMENTAL_USE_V3_API_SKETCHES_SHADOW_SAMPLE_RATE,
         config
             .serializer_experimental_use_v3_api
             .sketches
@@ -914,45 +1446,84 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
             .clone(),
     );
     consumer.consume_serializer_experimental_use_v3_api_sketches_shadow_sites(
+        &leaves::SERIALIZER_EXPERIMENTAL_USE_V3_API_SKETCHES_SHADOW_SITES,
         config.serializer_experimental_use_v3_api.sketches.shadow_sites.clone(),
     );
-    consumer.consume_serializer_max_payload_size(config.serializer_max_payload_size.clone());
-    consumer.consume_serializer_max_series_payload_size(config.serializer_max_series_payload_size.clone());
-    consumer.consume_serializer_max_series_points_per_payload(config.serializer_max_series_points_per_payload.clone());
+    consumer.consume_serializer_max_payload_size(
+        &leaves::SERIALIZER_MAX_PAYLOAD_SIZE,
+        config.serializer_max_payload_size.clone(),
+    );
+    consumer.consume_serializer_max_series_payload_size(
+        &leaves::SERIALIZER_MAX_SERIES_PAYLOAD_SIZE,
+        config.serializer_max_series_payload_size.clone(),
+    );
+    consumer.consume_serializer_max_series_points_per_payload(
+        &leaves::SERIALIZER_MAX_SERIES_POINTS_PER_PAYLOAD,
+        config.serializer_max_series_points_per_payload.clone(),
+    );
     consumer.consume_serializer_max_series_uncompressed_payload_size(
+        &leaves::SERIALIZER_MAX_SERIES_UNCOMPRESSED_PAYLOAD_SIZE,
         config.serializer_max_series_uncompressed_payload_size.clone(),
     );
-    consumer.consume_serializer_max_uncompressed_payload_size(config.serializer_max_uncompressed_payload_size.clone());
-    consumer.consume_serializer_zstd_compressor_level(config.serializer_zstd_compressor_level.clone());
-    consumer.consume_serverless_enabled(config.serverless.enabled.clone());
-    consumer.consume_site(config.site.clone());
-    consumer.consume_skip_ssl_validation(config.skip_ssl_validation.clone());
-    consumer.consume_sslkeylogfile(config.sslkeylogfile.clone());
-    consumer.consume_statsd_forward_host(config.statsd_forward_host.clone());
-    consumer.consume_statsd_forward_port(config.statsd_forward_port.clone());
-    consumer.consume_statsd_metric_namespace(config.statsd_metric_namespace.clone());
-    consumer.consume_statsd_metric_namespace_blacklist(config.statsd_metric_namespace_blacklist.clone());
-    consumer.consume_syslog_rfc(config.syslog_rfc.clone());
-    consumer.consume_syslog_uri(config.syslog_uri.clone());
-    consumer.consume_tags(config.tags.clone());
-    consumer.consume_telemetry_dogstatsd_origin(config.telemetry.dogstatsd_origin.clone());
-    consumer.consume_telemetry_offlinereporter_enabled(config.telemetry.offlinereporter.enabled.clone());
+    consumer.consume_serializer_max_uncompressed_payload_size(
+        &leaves::SERIALIZER_MAX_UNCOMPRESSED_PAYLOAD_SIZE,
+        config.serializer_max_uncompressed_payload_size.clone(),
+    );
+    consumer.consume_serializer_zstd_compressor_level(
+        &leaves::SERIALIZER_ZSTD_COMPRESSOR_LEVEL,
+        config.serializer_zstd_compressor_level.clone(),
+    );
+    consumer.consume_serverless_enabled(&leaves::SERVERLESS_ENABLED, config.serverless.enabled.clone());
+    consumer.consume_site(&leaves::SITE, config.site.clone());
+    consumer.consume_skip_ssl_validation(&leaves::SKIP_SSL_VALIDATION, config.skip_ssl_validation.clone());
+    consumer.consume_sslkeylogfile(&leaves::SSLKEYLOGFILE, config.sslkeylogfile.clone());
+    consumer.consume_statsd_forward_host(&leaves::STATSD_FORWARD_HOST, config.statsd_forward_host.clone());
+    consumer.consume_statsd_forward_port(&leaves::STATSD_FORWARD_PORT, config.statsd_forward_port.clone());
+    consumer.consume_statsd_metric_namespace(&leaves::STATSD_METRIC_NAMESPACE, config.statsd_metric_namespace.clone());
+    consumer.consume_statsd_metric_namespace_blacklist(
+        &leaves::STATSD_METRIC_NAMESPACE_BLACKLIST,
+        config.statsd_metric_namespace_blacklist.clone(),
+    );
+    consumer.consume_syslog_rfc(&leaves::SYSLOG_RFC, config.syslog_rfc.clone());
+    consumer.consume_syslog_uri(&leaves::SYSLOG_URI, config.syslog_uri.clone());
+    consumer.consume_tags(&leaves::TAGS, config.tags.clone());
+    consumer.consume_telemetry_dogstatsd_origin(
+        &leaves::TELEMETRY_DOGSTATSD_ORIGIN,
+        config.telemetry.dogstatsd_origin.clone(),
+    );
+    consumer.consume_telemetry_offlinereporter_enabled(
+        &leaves::TELEMETRY_OFFLINEREPORTER_ENABLED,
+        config.telemetry.offlinereporter.enabled.clone(),
+    );
     consumer.consume_telemetry_offlinereporter_heartbeat_interval(
+        &leaves::TELEMETRY_OFFLINEREPORTER_HEARTBEAT_INTERVAL,
         config.telemetry.offlinereporter.heartbeat_interval.clone(),
     );
-    consumer.consume_tls_handshake_timeout(config.tls_handshake_timeout.clone());
-    consumer.consume_use_proxy_for_cloud_metadata(config.use_proxy_for_cloud_metadata.clone());
-    consumer.consume_use_v2_api_series(config.use_v2_api.series.clone());
-    consumer.consume_use_v3_api_series_enabled(config.use_v3_api.series.enabled.clone());
-    consumer.consume_use_v3_api_series_endpoints(config.use_v3_api.series.endpoints.clone());
-    consumer.consume_vector_logs_enabled(config.vector.logs.enabled.clone());
-    consumer.consume_vector_logs_url(config.vector.logs.url.clone());
-    consumer.consume_vector_metrics_enabled(config.vector.metrics.enabled.clone());
-    consumer.consume_vector_metrics_url(config.vector.metrics.url.clone());
-    consumer.consume_vector_metrics_use_v3_api_series(config.vector.metrics.use_v3_api.series.clone());
-    consumer.consume_vector_traces_enabled(config.vector.traces.enabled.clone());
-    consumer.consume_vector_traces_url(config.vector.traces.url.clone());
-    consumer.consume_vsock_addr(config.vsock_addr.clone());
+    consumer.consume_tls_handshake_timeout(&leaves::TLS_HANDSHAKE_TIMEOUT, config.tls_handshake_timeout.clone());
+    consumer.consume_use_proxy_for_cloud_metadata(
+        &leaves::USE_PROXY_FOR_CLOUD_METADATA,
+        config.use_proxy_for_cloud_metadata.clone(),
+    );
+    consumer.consume_use_v2_api_series(&leaves::USE_V2_API_SERIES, config.use_v2_api.series.clone());
+    consumer.consume_use_v3_api_series_enabled(
+        &leaves::USE_V3_API_SERIES_ENABLED,
+        config.use_v3_api.series.enabled.clone(),
+    );
+    consumer.consume_use_v3_api_series_endpoints(
+        &leaves::USE_V3_API_SERIES_ENDPOINTS,
+        config.use_v3_api.series.endpoints.clone(),
+    );
+    consumer.consume_vector_logs_enabled(&leaves::VECTOR_LOGS_ENABLED, config.vector.logs.enabled.clone());
+    consumer.consume_vector_logs_url(&leaves::VECTOR_LOGS_URL, config.vector.logs.url.clone());
+    consumer.consume_vector_metrics_enabled(&leaves::VECTOR_METRICS_ENABLED, config.vector.metrics.enabled.clone());
+    consumer.consume_vector_metrics_url(&leaves::VECTOR_METRICS_URL, config.vector.metrics.url.clone());
+    consumer.consume_vector_metrics_use_v3_api_series(
+        &leaves::VECTOR_METRICS_USE_V3_API_SERIES,
+        config.vector.metrics.use_v3_api.series.clone(),
+    );
+    consumer.consume_vector_traces_enabled(&leaves::VECTOR_TRACES_ENABLED, config.vector.traces.enabled.clone());
+    consumer.consume_vector_traces_url(&leaves::VECTOR_TRACES_URL, config.vector.traces.url.clone());
+    consumer.consume_vsock_addr(&leaves::VSOCK_ADDR, config.vsock_addr.clone());
 
     let errors = consumer.translate_errors();
     if errors.is_empty() {
