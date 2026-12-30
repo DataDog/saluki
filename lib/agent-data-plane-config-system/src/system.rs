@@ -1309,24 +1309,6 @@ mod tests {
         assert!(!system.config().shared.autoscaling_failover.enabled);
     }
 
-    #[tokio::test]
-    async fn load_fails_on_translation_invalid_startup_config() {
-        // Startup is the strict gate: a value the sources carry but the model rejects fails the load,
-        // so the process never boots on bad config.
-        let result = standalone_system(json!({ "dogstatsd_port": -1 }));
-
-        let Err(error) = result else {
-            panic!("a negative port should fail the startup translation gate");
-        };
-        assert!(matches!(error, Error::Translate { .. }));
-        assert!(
-            error
-                .to_string()
-                .contains("`dogstatsd_port`, port must be between 0 and 65535"),
-            "{error}"
-        );
-    }
-
     #[test]
     fn zero_otlp_trace_interner_size_is_rejected() {
         // Component builders used to discover this after translation. Reject zero before publishing

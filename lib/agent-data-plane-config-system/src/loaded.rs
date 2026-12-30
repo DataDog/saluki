@@ -472,6 +472,7 @@ mod tests {
 
     use bytesize::ByteSize;
     use datadog_agent_config::{leaves, InitialRecovery, Leaf, RecoveryPolicy, UpdateRecovery};
+    use futures::FutureExt as _;
     use saluki_config::dynamic::{ConfigSetting, Provenance as StreamProvenance};
     use saluki_config::test_env_lock;
     use serde_json::json;
@@ -610,7 +611,15 @@ mod tests {
         let result = LoadedConfiguration::load(&path, EnvPrecedence::Disabled).await;
 
         std::fs::remove_file(&path).ok();
-        assert!(matches!(result, Err(Error::Translate { .. })));
+        let Err(error @ Error::Translate { .. }) = result else {
+            panic!("a negative port should fail translation");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("`dogstatsd_port`, port must be between 0 and 65535"),
+            "{error}"
+        );
     }
 
     #[tokio::test]
@@ -3022,6 +3031,23 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_container_tag_promotion_is_off_and_not_a_bad_value() {
+        // The Agent reads an empty mode as `off`. If ADP recovered from it, the local `rename` would apply instead.
+        let leaf = &leaves::OTLP_CONFIG_TRACES_INFRA_ATTRIBUTES_CONTAINER_TAG_PROMOTION;
+        let yaml = format!("api_key: test\n{}: rename\n", leaf.key);
+        let loaded = try_load("empty_promotion", &yaml).expect("the local mode is valid");
+
+        let (result, events) = run_connected(loaded, [ConfigSetting::explicit(leaf.key, json!(""))]);
+
+        let config = result.expect("an empty mode is valid").config();
+        assert_eq!(
+            config.domains.otlp.traces.container_tag_promotion,
+            agent_data_plane_config::domains::otlp::ContainerTagPromotion::Off
+        );
+        assert!(recovery_warnings(events).is_empty());
+    }
+
+    #[test]
     fn declared_policies_keep_the_previous_value_in_an_update() {
         for setting in declared_settings() {
             let key = setting.leaf.key;
@@ -3040,7 +3066,7 @@ mod tests {
             for update in [bad_snapshot, bad_partial] {
                 send(update);
                 // The task handles the queued update on its first poll, and then waits for the next one.
-                let (ended, events) = log_capture::capture(|| futures::FutureExt::now_or_never(updates.run()));
+                let (ended, events) = log_capture::capture(|| updates.run().now_or_never());
                 assert!(ended.is_none(), "{key}");
 
                 let config = system.config();

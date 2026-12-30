@@ -1,14 +1,22 @@
 ---
+upgrade:
+  - |
+    In standalone mode, a negative ``dogstatsd_workers_count`` now stops Agent Data Plane from starting even if the key is
+    written in a different case, such as ``DogStatsD_Workers_Count``. Before, Agent Data Plane ignored that key. The Datadog
+    Agent reads it. Correct the value or remove the key.
 fixes:
   - |
-    An invalid value for ``log_file_max_size``, ``dogstatsd_log_file_max_size``, or
-    ``otlp_config.traces.infra_attributes.container_tag_promotion`` no longer stops Agent Data Plane from starting. Agent
+    An unknown size in ``log_file_max_size`` or ``dogstatsd_log_file_max_size``, or an unknown mode in
+    ``otlp_config.traces.infra_attributes.container_tag_promotion``, no longer stops Agent Data Plane from starting. Agent
     Data Plane logs a warning, and uses its valid local value if it has one or the default value otherwise.
   - |
-    An invalid ``dogstatsd_workers_count`` from the Datadog Agent no longer stops Agent Data Plane from starting, unless
-    the local configuration also has an invalid value.
+    A negative ``dogstatsd_workers_count`` from the Datadog Agent no longer stops Agent Data Plane from starting, unless
+    the local configuration also has a negative value.
   - |
-    A configuration update from the Datadog Agent is no longer dropped when it has an invalid value for
-    ``dogstatsd_workers_count``, ``log_file_max_size``, ``dogstatsd_log_file_max_size``, ``metric_tag_filterlist``, or
-    ``otlp_config.traces.infra_attributes.container_tag_promotion``. Agent Data Plane logs a warning, keeps the previous
-    value of that setting, and applies the other changes.
+    A configuration update from the Datadog Agent is no longer dropped when its only problem is a negative
+    ``dogstatsd_workers_count``, an unknown size or mode in one of the settings above, or an entry of
+    ``metric_tag_filterlist`` that Agent Data Plane can't read. Agent Data Plane logs a warning, keeps the previous value of
+    that setting, and accepts the other changes.
+  - |
+    Agent Data Plane now reads an empty ``otlp_config.traces.infra_attributes.container_tag_promotion`` as ``off``, like the
+    Datadog Agent. It used to refuse to start.
