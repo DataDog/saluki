@@ -61,6 +61,9 @@ pub struct FullSupport {
     /// Only valid on a key of schema type `integer`.
     #[serde(default)]
     pub saturate_integer: bool,
+    /// What ADP does when the key's value fails translation. Without it, ADP rejects the configuration.
+    #[serde(default)]
+    pub recovery: Option<Recovery>,
 }
 
 /// Metadata for a partially supported configuration key.
@@ -83,6 +86,9 @@ pub struct PartialSupport {
     /// Only valid on a key of schema type `integer`.
     #[serde(default)]
     pub saturate_integer: bool,
+    /// What ADP does when the key's value fails translation. Without it, ADP rejects the configuration.
+    #[serde(default)]
+    pub recovery: Option<Recovery>,
 }
 
 /// Metadata for an unsupported configuration key.
@@ -134,6 +140,64 @@ impl KnownEntry {
             KnownEntry::Unsupported(_) | KnownEntry::Unknown(_) => false,
         }
     }
+
+    /// The recovery policy that the entry declares, if any.
+    pub fn recovery(&self) -> Option<Recovery> {
+        match self {
+            KnownEntry::Full(f) => f.recovery,
+            KnownEntry::Partial(p) => p.recovery,
+            KnownEntry::Unsupported(_) | KnownEntry::Unknown(_) => None,
+        }
+    }
+}
+
+/// What ADP does when a key's value fails translation: one action for each context.
+///
+/// Every context is required, and each has its own type, so an entry can't name an action that the context doesn't
+/// offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recovery {
+    /// The action when ADP loads its local configuration.
+    pub local: LocalRecovery,
+    /// The action for the first snapshot from the core Agent.
+    pub initial: InitialRecovery,
+    /// The action for each update after the first snapshot.
+    pub update: UpdateRecovery,
+}
+
+/// The recovery actions for a load of the local configuration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalRecovery {
+    /// Stop ADP from starting.
+    Reject,
+    /// Let the first snapshot from the core Agent decide whether the bad value matters.
+    Defer,
+    /// Use the schema default.
+    UseSchemaDefault,
+}
+
+/// The recovery actions for the first snapshot from the core Agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InitialRecovery {
+    /// Stop ADP from starting.
+    Reject,
+    /// Use the local value if there is one, and the schema default otherwise.
+    UseLocalOrDefault,
+}
+
+/// The recovery actions for an update after the first snapshot from the core Agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateRecovery {
+    /// Drop the whole update.
+    RejectUpdate,
+    /// Use the local value if there is one, and the schema default otherwise.
+    UseLocalOrDefault,
+    /// Keep the last value that ADP accepted from the core Agent.
+    KeepPrevious,
 }
 
 /// Impact severity of an unsupported or unknown key.
@@ -849,6 +913,7 @@ const VALIDATION_RULES: &str = "\n\
     - unsupported entries: pipelines non-empty, description <= 50 chars, planned+issue consistent.\n\
     - unknown entries: description <= 50 chars (when present).\n\
     - saturate_integer: only on a full or partial entry whose schema type is integer.\n\
+    - recovery: only on a full or partial entry, with an action for each of local, initial, and update.\n\
     Fix: edit lib/datadog-agent/config/schema/schema_overlay.yaml.";
 
 /// Errors that can occur when loading a schema overlay.
@@ -1303,6 +1368,112 @@ properties:
                     );
                 }
             }
+        }
+    }
+
+    /// An overlay with one entry, `key_a`, whose fields after `support` are `fields`.
+    fn overlay_with_recovery(support: &str, fields: &str, recovery: &str) -> String {
+        format!("inventory:\n  key_a:\n    support: {support}\n{fields}    recovery: {recovery}\nexcluded: {{}}\n")
+    }
+
+    const SUPPORTED_FIELDS: &str =
+        "    pipelines: [dogstatsd]\n    description: \"A\"\n    documentation: \"diverges\"\n";
+
+    #[test]
+    fn recovery_accepts_each_action_in_its_own_context() {
+        use {InitialRecovery as Initial, LocalRecovery as Local, UpdateRecovery as Update};
+
+        for (local, initial, update, expected) in [
+            (
+                "reject",
+                "reject",
+                "reject_update",
+                (Local::Reject, Initial::Reject, Update::RejectUpdate),
+            ),
+            (
+                "defer",
+                "use_local_or_default",
+                "use_local_or_default",
+                (Local::Defer, Initial::UseLocalOrDefault, Update::UseLocalOrDefault),
+            ),
+            (
+                "use_schema_default",
+                "reject",
+                "keep_previous",
+                (Local::UseSchemaDefault, Initial::Reject, Update::KeepPrevious),
+            ),
+        ] {
+            for support in ["full", "partial"] {
+                let recovery = format!("{{ local: {local}, initial: {initial}, update: {update} }}");
+                let overlay = SchemaOverlay::from_yaml(&overlay_with_recovery(support, SUPPORTED_FIELDS, &recovery))
+                    .unwrap_or_else(|e| panic!("{support} {recovery}: {e}"));
+
+                let (local, initial, update) = expected;
+                assert_eq!(
+                    overlay.inventory["key_a"].recovery(),
+                    Some(Recovery { local, initial, update })
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_misused_recovery_is_rejected_naming_the_key() {
+        const VALID: &str = "{ local: reject, initial: reject, update: reject_update }";
+        let unsupported = "    pipelines: [dogstatsd]\n    description: \"A\"\n    severity: low\n    planned: false\n";
+
+        for (support, fields, recovery, reason) in [
+            (
+                "full",
+                SUPPORTED_FIELDS,
+                "{ initial: reject, update: reject_update }",
+                "missing field `local`",
+            ),
+            (
+                "full",
+                SUPPORTED_FIELDS,
+                "{ local: reject, update: reject_update }",
+                "missing field `initial`",
+            ),
+            (
+                "partial",
+                SUPPORTED_FIELDS,
+                "{ local: reject, initial: reject }",
+                "missing field `update`",
+            ),
+            (
+                "partial",
+                SUPPORTED_FIELDS,
+                "{ local: keep_previous, initial: reject, update: reject_update }",
+                "keep_previous",
+            ),
+            (
+                "full",
+                SUPPORTED_FIELDS,
+                "{ local: reject, initial: defer, update: reject_update }",
+                "defer",
+            ),
+            (
+                "full",
+                SUPPORTED_FIELDS,
+                "{ local: reject, initial: reject, update: reject }",
+                "reject",
+            ),
+            (
+                "full",
+                SUPPORTED_FIELDS,
+                "{ local: reject, initial: reject, update: reject_update, reconnect: reject }",
+                "reconnect",
+            ),
+            ("none", unsupported, VALID, "recovery"),
+            ("unknown", "", VALID, "recovery"),
+        ] {
+            let error = SchemaOverlay::from_yaml(&overlay_with_recovery(support, fields, recovery))
+                .expect_err("a misused recovery should be rejected")
+                .to_string();
+            assert!(error.contains(reason), "{support} {recovery}: {error}");
+            // The entry is a tagged enum, so the reason alone doesn't name the key. The source excerpt points at it.
+            assert!(error.contains("key_a:\n  |   ^ "), "{support} {recovery}: {error}");
         }
     }
 

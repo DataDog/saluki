@@ -27,6 +27,13 @@
 # signed 64-bit range as the nearest bound, instead of failing the load. Use it only for a key whose consumer
 # handles an out-of-range value.
 #
+# Set `recovery` on a full or partial key to say what ADP does when the key's value fails translation. It names one
+# action for each of three contexts, and all three are required:
+# - local (a load of the local configuration): reject, defer, or use_schema_default
+# - initial (the first snapshot from the core Agent): reject or use_local_or_default
+# - update (everything the core Agent sends after that): reject_update, use_local_or_default, or keep_previous
+# A key without `recovery` rejects in every context.
+#
 # Documentation groups keys by support:
 # - full: "Fully Supported Settings"
 # - partial: "Behavioral Differences"

@@ -198,6 +198,39 @@ The environment reader and the retained sources keep the original string, and th
 Translation logs the warning, which names the setting but omits its value. See
 [Warnings during translation](#warnings-during-translation).
 
+## Recovery policies
+
+A value can deserialize and still fail translation, such as a negative worker count. An overlay entry with `full` or
+`partial` support can declare what ADP does about it in a `recovery` field:
+
+```yaml
+dogstatsd_workers_count:
+  recovery:
+    local: defer
+    initial: use_local_or_default
+    update: keep_previous
+```
+
+The field names one action for each context:
+
+| Context | When it applies | Actions |
+|---|---|---|
+| `local` | A load of the local configuration | `reject`, `defer`, `use_schema_default` |
+| `initial` | The first snapshot from the Agent | `reject`, `use_local_or_default` |
+| `update` | Each later update, including a snapshot after a reconnect | `reject_update`, `use_local_or_default`, `keep_previous` |
+
+- `reject` stops ADP from starting, and `reject_update` drops the whole update.
+- `defer` lets the first snapshot decide whether the bad local value matters.
+- `use_schema_default` uses the schema default.
+- `use_local_or_default` uses the local value if there is one, and the schema default otherwise.
+- `keep_previous` keeps the last value that ADP accepted from the Agent.
+
+An entry without `recovery` rejects in every context. The build fails if a context is missing, if a context names an
+action that it doesn't offer, or if an entry with `none` or `unknown` support has the field.
+
+Code generation copies the policy to `Leaf::recovery`. The configuration system doesn't act on a policy yet, and no entry
+declares one: every translation error rejects.
+
 ## Documented enum settings
 
 A `string` setting whose schema documentation names a closed set of values becomes an enum in `agent-data-plane-config`
