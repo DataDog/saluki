@@ -375,6 +375,8 @@ fn durationize(file: &mut syn::File, durations: &BTreeMap<String, u64>) {
 ///   when it's a JSON array, and keeps any other value as a string.
 /// - `logs_config.tag_filters` has a map default and `env_parser: json`. The Agent decodes its
 ///   environment value as a JSON object, and reads any other value as an empty map.
+/// - `logs_config.additional_endpoints` has a list default, and the Agent reads its environment value in the same way. It
+///   logs a warning for a value or an entry that doesn't decode.
 /// - `apm_config.span_derived_primary_tags` has a list default and `env_parser: json`. The trace-agent reads it as a
 ///   string list only in a serverless context. The Agent decodes its environment value as a JSON array, and reads any
 ///   other value as an empty list. It keeps a file value as written, so a deployment outside that context runs with any
@@ -386,6 +388,7 @@ fn durationize(file: &mut syn::File, durations: &BTreeMap<String, u64>) {
 pub(crate) const RAW_KEYS: &[(&str, &str)] = &[
     ("logs_config.processing_rules", "EnvDecode::JsonArrayOrRawString"),
     ("logs_config.tag_filters", "EnvDecode::JsonObjectOrEmpty"),
+    ("logs_config.additional_endpoints", "EnvDecode::JsonArrayOrRawString"),
     ("apm_config.span_derived_primary_tags", "EnvDecode::JsonArrayOrEmpty"),
     ("apm_config.mode", "EnvDecode::RawString"),
     ("otelcollector.gateway.mode", "EnvDecode::RawString"),

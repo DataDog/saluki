@@ -182,6 +182,14 @@ impl AdditionalLogsEndpoint {
         if self.api_key.trim_start().starts_with(DELEGATED_AUTH_PREFIX) {
             return Err(InvalidLogsEndpointReason::DelegatedApiKey);
         }
+        if self
+            .api_key
+            .trim()
+            .bytes()
+            .any(|byte| !(byte.is_ascii_graphic() || byte == b' ' || byte == b'\t'))
+        {
+            return Err(InvalidLogsEndpointReason::InvalidApiKey);
+        }
         if self.host.is_empty() {
             return Err(InvalidLogsEndpointReason::NoHost);
         }
@@ -431,6 +439,9 @@ pub enum InvalidLogsEndpointReason {
 
     /// The API key comes from delegated authentication, which ADP doesn't support.
     DelegatedApiKey,
+
+    /// The API key can't go in an HTTP header.
+    InvalidApiKey,
 }
 
 impl fmt::Display for InvalidLogsEndpointReason {
@@ -444,6 +455,7 @@ impl fmt::Display for InvalidLogsEndpointReason {
             Self::TooManyColons => f.write_str("too many colons in address"),
             Self::InvalidPort(port) => write!(f, "invalid port {port:?}"),
             Self::HostWithPath => f.write_str("the host can't have a path"),
+            Self::InvalidApiKey => f.write_str("the API key can't go in an HTTP header"),
             Self::DelegatedApiKey => f.write_str("API keys from delegated authentication are not supported"),
         }
     }
@@ -1419,6 +1431,8 @@ mod tests {
                 { "host": "a.example.com", "port": 70000 },
                 { "host": "a.example.com", "api_key": "DELA[org]" },
                 { "host": "{region}.example.com" },
+                { "host": "a.example.com", "api_key": "two\nlines" },
+                { "host": "a.example.com", "api_key": "clé" },
                 { "host": "b.example.com", "is_reliable": false, "connection_reset_interval": 0 },
             ]))
             .0,
@@ -1433,7 +1447,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         // The positions also count the first entry, which didn't decode.
-        assert_eq!(vec![1, 2, 3, 4, 5], skipped);
+        assert_eq!(vec![1, 2, 3, 4, 5, 6, 7], skipped);
         assert_eq!(1, destinations.len());
         assert_eq!("https://b.example.com", destinations[0].endpoint.base_url());
         assert!(!destinations[0].is_reliable);

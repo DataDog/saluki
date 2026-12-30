@@ -83,7 +83,8 @@ pub struct Compression {
 
     /// Compression algorithm: `logs_config.compression_kind`.
     ///
-    /// An unknown kind reads as the default. Defaults to [`CompressionKind::Zstd`].
+    /// An unknown kind reads as [`CompressionKind::Zstd`]. When unset, defaults to [`CompressionKind::Gzip`] if
+    /// `logs_config.additional_endpoints` has an entry, and to [`CompressionKind::Zstd`] otherwise.
     pub kind: CompressionKind,
 
     /// Gzip compression level, from 0 to 9: `logs_config.compression_level`.

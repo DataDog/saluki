@@ -208,6 +208,7 @@ pub trait DatadogConfigWitness {
     fn consume_log_payloads(&mut self, value: bool);
     fn consume_log_to_console(&mut self, value: bool);
     fn consume_log_to_syslog(&mut self, value: bool);
+    fn consume_logs_config_additional_endpoints(&mut self, value: ::serde_json::Value);
     fn consume_logs_config_api_key(&mut self, value: String);
     fn consume_logs_config_batch_max_concurrent_send(&mut self, value: i64);
     fn consume_logs_config_batch_max_content_size(&mut self, value: i64);
@@ -246,6 +247,8 @@ pub trait DatadogConfigWitness {
     fn consume_multi_region_failover_metric_allowlist(&mut self, value: Vec<String>);
     fn consume_multi_region_failover_site(&mut self, value: String);
     fn consume_no_proxy_nonexact_match(&mut self, value: bool);
+    fn consume_observability_pipelines_worker_logs_dual_ship(&mut self, value: bool);
+    fn consume_observability_pipelines_worker_logs_dual_ship_reliable(&mut self, value: bool);
     fn consume_observability_pipelines_worker_logs_enabled(&mut self, value: bool);
     fn consume_observability_pipelines_worker_logs_url(&mut self, value: String);
     fn consume_observability_pipelines_worker_metrics_enabled(&mut self, value: bool);
@@ -352,6 +355,8 @@ pub trait DatadogConfigWitness {
     fn consume_use_v2_api_series(&mut self, value: bool);
     fn consume_use_v3_api_series_enabled(&mut self, value: String);
     fn consume_use_v3_api_series_endpoints(&mut self, value: HashMap<String, String>);
+    fn consume_vector_logs_dual_ship(&mut self, value: bool);
+    fn consume_vector_logs_dual_ship_reliable(&mut self, value: bool);
     fn consume_vector_logs_enabled(&mut self, value: bool);
     fn consume_vector_logs_url(&mut self, value: String);
     fn consume_vector_metrics_enabled(&mut self, value: bool);
@@ -641,6 +646,7 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_log_payloads(config.log_payloads.clone());
     consumer.consume_log_to_console(config.log_to_console.clone());
     consumer.consume_log_to_syslog(config.log_to_syslog.clone());
+    consumer.consume_logs_config_additional_endpoints(config.logs_config.additional_endpoints.clone());
     consumer.consume_logs_config_api_key(config.logs_config.api_key.clone());
     consumer.consume_logs_config_batch_max_concurrent_send(config.logs_config.batch_max_concurrent_send.clone());
     consumer.consume_logs_config_batch_max_content_size(config.logs_config.batch_max_content_size.clone());
@@ -679,6 +685,12 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_multi_region_failover_metric_allowlist(config.multi_region_failover.metric_allowlist.clone());
     consumer.consume_multi_region_failover_site(config.multi_region_failover.site.clone());
     consumer.consume_no_proxy_nonexact_match(config.no_proxy_nonexact_match.clone());
+    consumer.consume_observability_pipelines_worker_logs_dual_ship(
+        config.observability_pipelines_worker.logs.dual_ship.clone(),
+    );
+    consumer.consume_observability_pipelines_worker_logs_dual_ship_reliable(
+        config.observability_pipelines_worker.logs.dual_ship_reliable.clone(),
+    );
     consumer.consume_observability_pipelines_worker_logs_enabled(
         config.observability_pipelines_worker.logs.enabled.clone(),
     );
@@ -945,6 +957,8 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_use_v2_api_series(config.use_v2_api.series.clone());
     consumer.consume_use_v3_api_series_enabled(config.use_v3_api.series.enabled.clone());
     consumer.consume_use_v3_api_series_endpoints(config.use_v3_api.series.endpoints.clone());
+    consumer.consume_vector_logs_dual_ship(config.vector.logs.dual_ship.clone());
+    consumer.consume_vector_logs_dual_ship_reliable(config.vector.logs.dual_ship_reliable.clone());
     consumer.consume_vector_logs_enabled(config.vector.logs.enabled.clone());
     consumer.consume_vector_logs_url(config.vector.logs.url.clone());
     consumer.consume_vector_metrics_enabled(config.vector.metrics.enabled.clone());

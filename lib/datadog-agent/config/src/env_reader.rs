@@ -621,6 +621,21 @@ mod tests {
     }
 
     #[test]
+    fn logs_additional_endpoints_that_are_not_a_json_array_stay_a_string() {
+        for (raw, expected) in [
+            (
+                r#"[{"host":"logs.example.com","Port":"443"}]"#,
+                json!([{ "host": "logs.example.com", "Port": "443" }]),
+            ),
+            ("not JSON", json!("not JSON")),
+        ] {
+            let base = apply_vars(&[("DD_LOGS_CONFIG_ADDITIONAL_ENDPOINTS", raw)])
+                .unwrap_or_else(|error| panic!("`{raw}` should load: {error}"));
+            assert_eq!(base["logs_config"]["additional_endpoints"], expected);
+        }
+    }
+
+    #[test]
     fn logs_processing_rules_that_are_not_a_json_array_stay_a_string() {
         // Like the Agent, keep the string, so that the rules are only rejected when the logs pipeline starts. A single
         // rule as a JSON object is a string too: unlike a single map in YAML, the Agent doesn't read it as a rule.

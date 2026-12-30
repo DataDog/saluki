@@ -1,0 +1,26 @@
+# ADP and the Agent read this file, and each of them connects its own intakes to the names below.
+
+logs_enabled: true
+
+otlp_config:
+  logs:
+    enabled: true
+
+# Every log goes to the three intakes. This one and the Observability Pipelines Worker get the API key `api_key` of the
+# case.
+logs_config:
+  logs_dd_url: "{{ self.connections.main.url }}"
+  force_use_http: true
+  # The key is a synthetic one.
+  additional_endpoints:
+    - host: "{{ self.connections.extra.host }}"
+      port: "{{ self.connections.extra.port }}"
+      use_ssl: false
+      api_key: "11111111111111111111111111111111"
+
+# With `dual_ship`, the Worker gets a copy of the logs instead of replacing the main intake.
+observability_pipelines_worker:
+  logs:
+    enabled: true
+    url: "{{ self.connections.opw.url }}"
+    dual_ship: true

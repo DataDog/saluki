@@ -2437,23 +2437,45 @@ inventory:
     documentation: "The core agent uses `logging_frequency` to throttle repetitive successful transaction logs. ADP logs successful forwarder operations below the default `info` level, so there is no matching info-level success-log stream to throttle. This key is intentionally unused."
 
   logs_config.additional_endpoints:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
+    support: partial
     pipelines: [logs]
     description: "Extra logs intake endpoints (host, key, options)"
     documentation: |-
       In the core Agent's OTLP logs path: each entry becomes an additional destination that receives
       every payload (reliable unless `is_reliable`:false, which makes it best effort). Its presence also
-      selects TCP over HTTP unless `force_use_http` or an http(s) `logs_dd_url` is set, and makes
+      selects TCP over HTTP unless `force_use_http` or an HTTP or HTTPS `logs_dd_url` is set, and makes
       compression default to gzip unless `compression_kind` is configured. Entries may hold DELA[...]
       delegated-auth keys (HTTP only; skipped over TCP).
 
-      ADP ignores this key: its logs forwarder sends logs only to the primary logs intake, which
-      `logs_dd_url`, `logs_config.dd_url`, or `site` selects. This only matters for the logs ADP
-      handles itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP
-      logs and applies this key.
+      ADP sends every logs payload to each entry too. A reliable entry holds up the logs of every
+      destination while its queue is full and it isn't retrying. Logs also wait while every reliable
+      destination is retrying. While an entry retries and another reliable destination accepts logs, the
+      entry loses the payloads that don't fit in its queue. An entry with `is_reliable` set to `false`
+      never holds up logs. It gets each payload at most once, without retries, and loses the payloads
+      that don't fit in its queue.
+
+      ADP reads `host`, `Port`, `api_key`, `use_ssl`, `path_prefix`, `is_reliable`, and
+      `connection_reset_interval` from each entry. A change to an `api_key` at runtime reaches the next
+      request, as long as nothing else in the list changes. The other changes need a restart.
+
+      ADP differs from the core Agent in these ways:
+
+      - ADP always sends logs over HTTP, so an entry with the host and port of a TCP intake doesn't
+        work.
+      - ADP skips an entry with a DELA[...] key, with a warning.
+      - ADP skips an entry that it can't read, with a warning, where the core Agent keeps the fields
+        that it can read.
+      - ADP sends every entry with the API version of `logs_config.use_v2_api`.
+      - ADP skips an entry, with a warning, when its `api_key` has a character that can't go in an HTTP
+        header. Examples are a line break and a character that isn't ASCII.
+      - The number of entries, or a setting of an entry other than its `api_key`, can change at runtime.
+        ADP then keeps sending to the affected entries with their earlier settings and API keys. The
+        core Agent stops sending to them until a restart.
+      - When entries that differ only in their `api_key` change places at runtime, ADP swaps their API
+        keys. The core Agent stops sending to them until a restart.
+
+      This only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy
+      mode, the core Agent processes OTLP logs and applies this key.
 
   logs_config.api_key:
     support: full
@@ -2523,7 +2545,7 @@ inventory:
       and applies this key.
 
   logs_config.compression_kind:
-    support: partial
+    support: full
     pipelines: [logs]
     description: "Payload compression algorithm (zstd or gzip)"
     documentation: |-
@@ -2531,11 +2553,8 @@ inventory:
       values warn and fall back to the default (zstd). If `additional_endpoints` are configured and this
       key is not explicitly configured, gzip is forced for compatibility.
 
-      ADP compresses logs payloads with this algorithm, and falls back to zstd with a warning on an
-      invalid value. ADP doesn't select gzip when `logs_config.additional_endpoints` is set and this key
-      isn't, because it doesn't send logs to `logs_config.additional_endpoints` yet. This only applies
-      to the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core Agent
-      processes OTLP logs and applies this key.
+      ADP does the same. This only applies to the logs ADP handles itself: native OTLP logs and check
+      logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
 
   logs_config.compression_level:
     support: full
@@ -3454,39 +3473,32 @@ inventory:
     description: "Domain/CIDR `no_proxy` matching"
 
   observability_pipelines_worker.logs.dual_ship:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "Also send logs to OPW, keep Datadog primary"
     documentation: |-
-      In the core Agent's OTLP logs path: with OPW enabled and a url set, Datadog stays the main
+      In the core Agent's OTLP logs path: with OPW enabled and a URL set, Datadog stays the main
       endpoint and OPW is appended as an additional (best-effort unless `dual_ship_reliable`) endpoint
       inheriting main's v2 API and compression settings.
 
-      ADP ignores this key: it doesn't dual-ship logs yet, so when
-      `observability_pipelines_worker.logs.enabled` is true and its URL is set, ADP sends logs only
-      to the Observability Pipelines Worker. This only matters for the logs ADP handles itself:
-      native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP logs and applies
-      this key.
+      ADP does the same. `observability_pipelines_worker.logs.dual_ship` and `vector.logs.dual_ship`
+      have the same effect. This only applies to the logs ADP handles itself: native OTLP logs and
+      check logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
 
   observability_pipelines_worker.logs.dual_ship_reliable:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "Make the OPW dual-ship endpoint reliable"
     documentation: |-
       In the core Agent's OTLP logs path: marks the OPW dual-ship endpoint reliable so a failing OPW
       applies backpressure to the pipeline; warns and has no effect unless `dual_ship` is true.
 
-      ADP ignores this key: it doesn't dual-ship logs yet, so when
-      `observability_pipelines_worker.logs.enabled` is true and its URL is set, ADP sends logs only
-      to the Observability Pipelines Worker. This only matters for the logs ADP handles itself:
-      native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP logs and applies
-      this key.
+      ADP does the same: the Observability Pipelines Worker then gets retries. It holds up logs, also
+      for the other destinations, while its queue is full and it isn't retrying, or while every
+      reliable destination is retrying. `observability_pipelines_worker.logs.dual_ship_reliable`
+      and `vector.logs.dual_ship_reliable` have the same effect. This only applies to the logs ADP
+      handles itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP
+      logs and applies this key.
 
   observability_pipelines_worker.logs.enabled:
     support: partial
@@ -3498,11 +3510,10 @@ inventory:
       `http://host[:port]`, `https://host[:port]` or `host:port`.
 
       With a non-empty URL, ADP sends logs to the Observability Pipelines Worker instead of the
-      Datadog logs intake. `vector.logs.enabled` has the same effect. ADP doesn't read
-      `observability_pipelines_worker.logs.dual_ship` yet, so it sends logs only to the
-      Observability Pipelines Worker, even when dual shipping is on. This only applies to the logs
-      ADP handles itself: native OTLP logs and check logs. In proxy mode, the core Agent processes
-      OTLP logs and applies this key.
+      Datadog logs intake, or in addition to it when `observability_pipelines_worker.logs.dual_ship`
+      is `true`. `vector.logs.enabled` has the same effect. This only applies to the logs ADP handles
+      itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP logs and
+      applies this key.
 
   observability_pipelines_worker.logs.url:
     support: partial
@@ -4798,37 +4809,32 @@ inventory:
     description: "Per-endpoint V3 series modes"
 
   vector.logs.dual_ship:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "Also send logs to OPW, keep Datadog primary"
     documentation: |-
-      In the core Agent's OTLP logs path: with OPW enabled and a url set, Datadog stays the main
+      In the core Agent's OTLP logs path: with OPW enabled and a URL set, Datadog stays the main
       endpoint and OPW is appended as an additional (best-effort unless `dual_ship_reliable`) endpoint
       inheriting main's v2 API and compression settings.
 
-      ADP ignores this key: it doesn't dual-ship logs yet, so when `vector.logs.enabled` is true and
-      its URL is set, ADP sends logs only to the Observability Pipelines Worker. This only matters
-      for the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core
-      Agent processes OTLP logs and applies this key.
+      ADP does the same. `observability_pipelines_worker.logs.dual_ship` and `vector.logs.dual_ship`
+      have the same effect. This only applies to the logs ADP handles itself: native OTLP logs and
+      check logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
 
   vector.logs.dual_ship_reliable:
-    support: none
-    severity: medium
-    planned: true
-    issue: "#2973"
+    support: full
     pipelines: [logs]
     description: "Make the OPW dual-ship endpoint reliable"
     documentation: |-
       In the core Agent's OTLP logs path: marks the OPW dual-ship endpoint reliable so a failing OPW
       applies backpressure to the pipeline; warns and has no effect unless `dual_ship` is true.
 
-      ADP ignores this key: it doesn't dual-ship logs yet, so when `vector.logs.enabled` is true and
-      its URL is set, ADP sends logs only to the Observability Pipelines Worker. This only matters
-      for the logs ADP handles itself: native OTLP logs and check logs. In proxy mode, the core
-      Agent processes OTLP logs and applies this key.
+      ADP does the same: the Observability Pipelines Worker then gets retries. It holds up logs, also
+      for the other destinations, while its queue is full and it isn't retrying, or while every
+      reliable destination is retrying. `observability_pipelines_worker.logs.dual_ship_reliable`
+      and `vector.logs.dual_ship_reliable` have the same effect. This only applies to the logs ADP
+      handles itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP
+      logs and applies this key.
 
   vector.logs.enabled:
     support: partial
@@ -4840,10 +4846,10 @@ inventory:
       `http://host[:port]`, `https://host[:port]` or `host:port`.
 
       With a non-empty URL, ADP sends logs to the Observability Pipelines Worker instead of the
-      Datadog logs intake, as for `observability_pipelines_worker.logs.enabled`. ADP doesn't read
-      `vector.logs.dual_ship` yet, so it sends logs only to the Observability Pipelines Worker, even
-      when dual shipping is on. This only applies to the logs ADP handles itself: native OTLP logs
-      and check logs. In proxy mode, the core Agent processes OTLP logs and applies this key.
+      Datadog logs intake, or in addition to it when `vector.logs.dual_ship` is `true`, as for
+      `observability_pipelines_worker.logs.enabled`. This only applies to the logs ADP handles
+      itself: native OTLP logs and check logs. In proxy mode, the core Agent processes OTLP logs and
+      applies this key.
 
   vector.logs.url:
     support: partial
