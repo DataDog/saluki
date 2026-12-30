@@ -21,7 +21,7 @@
 <a href=#21 id=21 data-nosnippet>21</a><span class="kw">use </span>saluki_common::collections::{FastHashMap, FastHashSet};
 <a href=#22 id=22 data-nosnippet>22</a><span class="kw">use </span>stringtheory::MetaString;
 <a href=#23 id=23 data-nosnippet>23</a>
-<a href=#24 id=24 data-nosnippet>24</a><span class="kw">use </span>super::{Span, SpanEvent, SpanLink, Trace};
+<a href=#24 id=24 data-nosnippet>24</a><span class="kw">use </span>super::{SamplingPriority, Span, SpanEvent, SpanLink, Trace};
 <a href=#25 id=25 data-nosnippet>25</a>
 <a href=#26 id=26 data-nosnippet>26</a><span class="doccomment">/// Selects the concrete types behind attribute values: text is a [`MetaString`], bytes are a `Vec&lt;u8&gt;`, arrays are a
 <a href=#27 id=27 data-nosnippet>27</a>/// `Vec&lt;AttributeValue&gt;`, and key/value lists are a [`KeyValueList`].
@@ -490,7 +490,7 @@
 <a href=#490 id=490 data-nosnippet>490</a>        <span class="self">self</span>.spans.iter()
 <a href=#491 id=491 data-nosnippet>491</a>    }
 <a href=#492 id=492 data-nosnippet>492</a>    <span class="kw">fn </span>priority(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;i32&gt; {
-<a href=#493 id=493 data-nosnippet>493</a>        <span class="self">self</span>.priority
+<a href=#493 id=493 data-nosnippet>493</a>        <span class="self">self</span>.priority.map(SamplingPriority::as_i32)
 <a href=#494 id=494 data-nosnippet>494</a>    }
 <a href=#495 id=495 data-nosnippet>495</a>    <span class="kw">fn </span>sampling_mechanism(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;u32&gt; {
 <a href=#496 id=496 data-nosnippet>496</a>        <span class="comment">// Saluki carries both a numeric mechanism and a `decision_maker` string.
@@ -506,7 +506,7 @@
 <a href=#506 id=506 data-nosnippet>506</a>        <span class="self">self</span>.origin = value;
 <a href=#507 id=507 data-nosnippet>507</a>    }
 <a href=#508 id=508 data-nosnippet>508</a>    <span class="kw">fn </span>set_priority(<span class="kw-2">&amp;mut </span><span class="self">self</span>, priority: i32) {
-<a href=#509 id=509 data-nosnippet>509</a>        <span class="self">self</span>.priority = <span class="prelude-val">Some</span>(priority);
+<a href=#509 id=509 data-nosnippet>509</a>        <span class="self">self</span>.priority = <span class="prelude-val">Some</span>(priority.into());
 <a href=#510 id=510 data-nosnippet>510</a>    }
 <a href=#511 id=511 data-nosnippet>511</a>    <span class="kw">fn </span>set_sampling_mechanism(<span class="kw-2">&amp;mut </span><span class="self">self</span>, mechanism: u32) {
 <a href=#512 id=512 data-nosnippet>512</a>        <span class="self">self</span>.sampling_mechanism = mechanism;
@@ -777,39 +777,49 @@
 <a href=#777 id=777 data-nosnippet>777</a>    }
 <a href=#778 id=778 data-nosnippet>778</a>
 <a href=#779 id=779 data-nosnippet>779</a>    <span class="attr">#[test]
-<a href=#780 id=780 data-nosnippet>780</a>    </span><span class="kw">fn </span>trace_chunk_fields_and_span_retention() {
-<a href=#781 id=781 data-nosnippet>781</a>        <span class="kw">let </span>spans = <span class="macro">vec!</span>[
-<a href=#782 id=782 data-nosnippet>782</a>            Span::default().with_resource(<span class="string">"keep"</span>),
-<a href=#783 id=783 data-nosnippet>783</a>            Span::default().with_resource(<span class="string">"drop"</span>),
-<a href=#784 id=784 data-nosnippet>784</a>        ];
-<a href=#785 id=785 data-nosnippet>785</a>        <span class="kw">let </span><span class="kw-2">mut </span>trace = Trace::new(spans, TraceIngestInfo::Datadog);
-<a href=#786 id=786 data-nosnippet>786</a>        trace.trace_id_high = <span class="number">1</span>;
-<a href=#787 id=787 data-nosnippet>787</a>        trace.trace_id_low = <span class="number">2</span>;
+<a href=#780 id=780 data-nosnippet>780</a>    </span><span class="kw">fn </span>trace_chunk_trait_preserves_unknown_priorities() {
+<a href=#781 id=781 data-nosnippet>781</a>        <span class="kw">let </span><span class="kw-2">mut </span>trace = Trace::new(Vec::new(), TraceIngestInfo::Datadog);
+<a href=#782 id=782 data-nosnippet>782</a>        model::TraceChunkMut::set_priority(<span class="kw-2">&amp;mut </span>trace, <span class="number">257</span>);
+<a href=#783 id=783 data-nosnippet>783</a>        <span class="macro">assert_eq!</span>(trace.priority, <span class="prelude-val">Some</span>(SamplingPriority::from(<span class="number">257</span>)));
+<a href=#784 id=784 data-nosnippet>784</a>
+<a href=#785 id=785 data-nosnippet>785</a>        trace.priority = <span class="prelude-val">Some</span>(SamplingPriority::from(-<span class="number">5</span>));
+<a href=#786 id=786 data-nosnippet>786</a>        <span class="macro">assert_eq!</span>(model::TraceChunk::priority(<span class="kw-2">&amp;</span>trace), <span class="prelude-val">Some</span>(-<span class="number">5</span>));
+<a href=#787 id=787 data-nosnippet>787</a>    }
 <a href=#788 id=788 data-nosnippet>788</a>
-<a href=#789 id=789 data-nosnippet>789</a>        <span class="macro">assert_eq!</span>(model::TraceChunk::trace_id(<span class="kw-2">&amp;</span>trace), (<span class="number">1u128 </span>&lt;&lt; <span class="number">64</span>) | <span class="number">2</span>);
-<a href=#790 id=790 data-nosnippet>790</a>        <span class="macro">assert_eq!</span>(model::TraceChunk::priority(<span class="kw-2">&amp;</span>trace), <span class="prelude-val">None</span>);
-<a href=#791 id=791 data-nosnippet>791</a>        <span class="macro">assert_eq!</span>(
-<a href=#792 id=792 data-nosnippet>792</a>            model::TraceChunk::sampling_mechanism(<span class="kw-2">&amp;</span>trace),
-<a href=#793 id=793 data-nosnippet>793</a>            <span class="prelude-val">None</span>,
-<a href=#794 id=794 data-nosnippet>794</a>            <span class="string">"0 means no mechanism"
-<a href=#795 id=795 data-nosnippet>795</a>        </span>);
-<a href=#796 id=796 data-nosnippet>796</a>
-<a href=#797 id=797 data-nosnippet>797</a>        model::TraceChunkMut::set_priority(<span class="kw-2">&amp;mut </span>trace, <span class="number">2</span>);
-<a href=#798 id=798 data-nosnippet>798</a>        model::TraceChunkMut::set_sampling_mechanism(<span class="kw-2">&amp;mut </span>trace, <span class="number">4</span>);
-<a href=#799 id=799 data-nosnippet>799</a>        model::TraceChunkMut::set_origin(<span class="kw-2">&amp;mut </span>trace, <span class="string">"lambda"</span>.into());
-<a href=#800 id=800 data-nosnippet>800</a>        model::TraceChunkMut::set_dropped_trace(<span class="kw-2">&amp;mut </span>trace, <span class="bool-val">true</span>);
+<a href=#789 id=789 data-nosnippet>789</a>    <span class="attr">#[test]
+<a href=#790 id=790 data-nosnippet>790</a>    </span><span class="kw">fn </span>trace_chunk_fields_and_span_retention() {
+<a href=#791 id=791 data-nosnippet>791</a>        <span class="kw">let </span>spans = <span class="macro">vec!</span>[
+<a href=#792 id=792 data-nosnippet>792</a>            Span::default().with_resource(<span class="string">"keep"</span>),
+<a href=#793 id=793 data-nosnippet>793</a>            Span::default().with_resource(<span class="string">"drop"</span>),
+<a href=#794 id=794 data-nosnippet>794</a>        ];
+<a href=#795 id=795 data-nosnippet>795</a>        <span class="kw">let </span><span class="kw-2">mut </span>trace = Trace::new(spans, TraceIngestInfo::Datadog);
+<a href=#796 id=796 data-nosnippet>796</a>        trace.trace_id_high = <span class="number">1</span>;
+<a href=#797 id=797 data-nosnippet>797</a>        trace.trace_id_low = <span class="number">2</span>;
+<a href=#798 id=798 data-nosnippet>798</a>
+<a href=#799 id=799 data-nosnippet>799</a>        <span class="macro">assert_eq!</span>(model::TraceChunk::trace_id(<span class="kw-2">&amp;</span>trace), (<span class="number">1u128 </span>&lt;&lt; <span class="number">64</span>) | <span class="number">2</span>);
+<a href=#800 id=800 data-nosnippet>800</a>        <span class="macro">assert_eq!</span>(model::TraceChunk::priority(<span class="kw-2">&amp;</span>trace), <span class="prelude-val">None</span>);
 <a href=#801 id=801 data-nosnippet>801</a>        <span class="macro">assert_eq!</span>(
-<a href=#802 id=802 data-nosnippet>802</a>            (
-<a href=#803 id=803 data-nosnippet>803</a>                model::TraceChunk::priority(<span class="kw-2">&amp;</span>trace),
-<a href=#804 id=804 data-nosnippet>804</a>                model::TraceChunk::sampling_mechanism(<span class="kw-2">&amp;</span>trace),
-<a href=#805 id=805 data-nosnippet>805</a>                model::TraceChunk::origin(<span class="kw-2">&amp;</span>trace)
-<a href=#806 id=806 data-nosnippet>806</a>            ),
-<a href=#807 id=807 data-nosnippet>807</a>            (<span class="prelude-val">Some</span>(<span class="number">2</span>), <span class="prelude-val">Some</span>(<span class="number">4</span>), <span class="string">"lambda"</span>)
-<a href=#808 id=808 data-nosnippet>808</a>        );
-<a href=#809 id=809 data-nosnippet>809</a>        <span class="macro">assert!</span>(model::TraceChunk::dropped_trace(<span class="kw-2">&amp;</span>trace));
-<a href=#810 id=810 data-nosnippet>810</a>
-<a href=#811 id=811 data-nosnippet>811</a>        model::TraceChunkMut::retain_spans(<span class="kw-2">&amp;mut </span>trace, |span| model::Span::resource(span) == <span class="string">"keep"</span>);
-<a href=#812 id=812 data-nosnippet>812</a>        <span class="macro">assert_eq!</span>(trace.spans().len(), <span class="number">1</span>);
-<a href=#813 id=813 data-nosnippet>813</a>    }
-<a href=#814 id=814 data-nosnippet>814</a>}
+<a href=#802 id=802 data-nosnippet>802</a>            model::TraceChunk::sampling_mechanism(<span class="kw-2">&amp;</span>trace),
+<a href=#803 id=803 data-nosnippet>803</a>            <span class="prelude-val">None</span>,
+<a href=#804 id=804 data-nosnippet>804</a>            <span class="string">"0 means no mechanism"
+<a href=#805 id=805 data-nosnippet>805</a>        </span>);
+<a href=#806 id=806 data-nosnippet>806</a>
+<a href=#807 id=807 data-nosnippet>807</a>        model::TraceChunkMut::set_priority(<span class="kw-2">&amp;mut </span>trace, <span class="number">2</span>);
+<a href=#808 id=808 data-nosnippet>808</a>        model::TraceChunkMut::set_sampling_mechanism(<span class="kw-2">&amp;mut </span>trace, <span class="number">4</span>);
+<a href=#809 id=809 data-nosnippet>809</a>        model::TraceChunkMut::set_origin(<span class="kw-2">&amp;mut </span>trace, <span class="string">"lambda"</span>.into());
+<a href=#810 id=810 data-nosnippet>810</a>        model::TraceChunkMut::set_dropped_trace(<span class="kw-2">&amp;mut </span>trace, <span class="bool-val">true</span>);
+<a href=#811 id=811 data-nosnippet>811</a>        <span class="macro">assert_eq!</span>(
+<a href=#812 id=812 data-nosnippet>812</a>            (
+<a href=#813 id=813 data-nosnippet>813</a>                model::TraceChunk::priority(<span class="kw-2">&amp;</span>trace),
+<a href=#814 id=814 data-nosnippet>814</a>                model::TraceChunk::sampling_mechanism(<span class="kw-2">&amp;</span>trace),
+<a href=#815 id=815 data-nosnippet>815</a>                model::TraceChunk::origin(<span class="kw-2">&amp;</span>trace)
+<a href=#816 id=816 data-nosnippet>816</a>            ),
+<a href=#817 id=817 data-nosnippet>817</a>            (<span class="prelude-val">Some</span>(<span class="number">2</span>), <span class="prelude-val">Some</span>(<span class="number">4</span>), <span class="string">"lambda"</span>)
+<a href=#818 id=818 data-nosnippet>818</a>        );
+<a href=#819 id=819 data-nosnippet>819</a>        <span class="macro">assert!</span>(model::TraceChunk::dropped_trace(<span class="kw-2">&amp;</span>trace));
+<a href=#820 id=820 data-nosnippet>820</a>
+<a href=#821 id=821 data-nosnippet>821</a>        model::TraceChunkMut::retain_spans(<span class="kw-2">&amp;mut </span>trace, |span| model::Span::resource(span) == <span class="string">"keep"</span>);
+<a href=#822 id=822 data-nosnippet>822</a>        <span class="macro">assert_eq!</span>(trace.spans().len(), <span class="number">1</span>);
+<a href=#823 id=823 data-nosnippet>823</a>    }
+<a href=#824 id=824 data-nosnippet>824</a>}
 </code></pre></div></section></main></body></html>
