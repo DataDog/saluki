@@ -2,9 +2,9 @@ use agent_data_plane_config_system::LoadedConfiguration;
 use argh::FromArgs;
 use tracing::{error, info};
 
-use crate::cli::utils::{exit_with_error, get_api_client_or_exit, DataPlaneAPIClient};
+use crate::cli::utils::{get_api_client_or_exit, DataPlaneAPIClient};
 #[cfg(feature = "programmable-metrics")]
-use crate::metric_plan::render_plan_explanation;
+use crate::{cli::utils::exit_with_error, metric_plan::render_plan_explanation};
 
 mod runtime;
 use self::runtime::{handle_runtime_command, RuntimeCommand};

@@ -17,10 +17,9 @@ use agent_data_plane_config_system::{ConfigurationSystem, LoadedConfiguration};
 use argh::FromArgs;
 use bytesize::ByteSize;
 use datadog_agent_apm::{sampling::TraceSamplingSubscription, semantics::SemanticRegistryProvider};
-use datadog_agent_commons::{
-    ipc::{client::RemoteAgentClient, config::RemoteAgentClientConfiguration},
-    platform::PlatformSettings,
-};
+#[cfg(feature = "programmable-metrics")]
+use datadog_agent_commons::ipc::client::RemoteAgentClient;
+use datadog_agent_commons::{ipc::config::RemoteAgentClientConfiguration, platform::PlatformSettings};
 use datadog_agent_runtime::{
     env::RemoteAgentEnvironmentProvider,
     facade::{Initialized, RemoteAgent},
@@ -428,6 +427,10 @@ async fn add_checks_pipeline_to_blueprint(
     Ok(())
 }
 
+#[cfg_attr(
+    not(feature = "programmable-metrics"),
+    expect(unused_variables, reason = "Only the programmable metrics pipeline reads `otlp`.")
+)]
 async fn add_baseline_metrics_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem, otlp: &OtlpPlan,
     remote_agent_client_config: Option<&RemoteAgentClientConfiguration>, shared: &SharedConfiguration,
