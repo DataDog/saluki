@@ -1,0 +1,14 @@
+---
+fixes:
+  - |
+    Agent Data Plane fills in a missing ``container.id`` on OTLP traces from
+    ``process.pid``, ``datadog.container.cgroup_inode``, or ``k8s.pod.uid`` with
+    ``k8s.container.name``. Traces get the detected container's tags when
+    available and get its ID even when the container has no tags.
+upgrade:
+  - |
+    OTLP traces and their APM stats now carry the detected container ID. In
+    Kubernetes they can wait up to 13 seconds for the container's tags. When
+    available, those tags replace the container tags taken from the resource.
+    Set ``apm_config.enable_container_tags_buffer`` to ``false`` to turn off
+    this wait and replacement.

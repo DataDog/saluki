@@ -512,6 +512,22 @@ impl TryFrom<ExpectedSpanFields> for ExpectedSpan {
 }
 
 impl ExpectedSpan {
+    /// Fills in the references in `meta` values with `fill`.
+    ///
+    /// # Errors
+    ///
+    /// If `fill` fails for a value, its error is returned.
+    pub(super) fn fill_meta<E>(&mut self, mut fill: impl FnMut(&str) -> Result<String, E>) -> Result<(), E> {
+        for criterion in self.meta.values_mut() {
+            if let MetaExpectation::Value { equals, not_contains } = criterion {
+                for value in [equals, not_contains].into_iter().flatten() {
+                    *value = fill(value)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Returns the service of the expected span.
     pub fn service(&self) -> &str {
         &self.service

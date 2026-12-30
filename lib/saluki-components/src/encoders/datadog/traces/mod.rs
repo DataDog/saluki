@@ -2514,52 +2514,20 @@ mod tests {
         config: crate::common::otlp::traces::translator::OtlpTracesSettings, provider: TestWorkloadProvider,
         resource_attrs: &[(&str, &str)],
     ) -> Trace {
-        use datadog_agent_apm::semantics::SemanticRegistryProvider;
         use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value, AnyValue, KeyValue};
-        use otlp_protos::opentelemetry::proto::resource::v1::Resource;
-        use otlp_protos::opentelemetry::proto::trace::v1::{ResourceSpans, ScopeSpans, Span as OtlpSpan};
 
-        use crate::common::otlp::origin::OtlpOriginTagResolver;
-        use crate::common::otlp::traces::translator::OtlpTracesTranslator;
-        use crate::common::otlp::Metrics;
+        use crate::common::otlp::traces::translator::tests::translate_trace_with_resource;
 
-        let kv = |(key, value): (&str, &str)| KeyValue {
-            key: key.to_string(),
-            value: Some(AnyValue {
-                value: Some(Value::StringValue(value.to_string())),
-            }),
-        };
-        let resource_spans = ResourceSpans {
-            resource: Some(Resource {
-                attributes: resource_attrs.iter().map(|pair| kv(*pair)).collect(),
-                ..Default::default()
-            }),
-            scope_spans: vec![ScopeSpans {
-                spans: vec![OtlpSpan {
-                    trace_id: vec![1; 16],
-                    span_id: vec![1; 8],
-                    name: "span".to_owned(),
-                    end_time_unix_nano: 2,
-                    ..Default::default()
-                }],
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-
-        let mut translator = OtlpTracesTranslator::new(
-            config,
-            5000,
-            SemanticRegistryProvider::default(),
-            OtlpOriginTagResolver::new(Arc::new(provider)),
-        );
-        let mut traces: Vec<Trace> = translator
-            .translate_spans(resource_spans, &Metrics::for_tests(), false)
-            .filter_map(Event::try_into_trace)
+        let attributes = resource_attrs
+            .iter()
+            .map(|&(key, value)| KeyValue {
+                key: key.to_owned(),
+                value: Some(AnyValue {
+                    value: Some(Value::StringValue(value.to_owned())),
+                }),
+            })
             .collect();
-        assert_eq!(traces.len(), 1);
-
-        traces.pop().unwrap()
+        translate_trace_with_resource(config, provider, attributes)
     }
 
     /// Translates and encodes a trace, then returns its string-valued payload and span attributes.
@@ -2670,6 +2638,32 @@ mod tests {
             assert_eq!(span_attrs.contains_key("datadog.container.tag.team"), retained);
             assert_eq!(resolve_ref(tracer.strings(), tracer.appVersionRef()), "");
         }
+    }
+
+    #[test]
+    fn a_detected_container_reaches_the_encoded_payload() {
+        use saluki_env::workload::EntityId;
+
+        use crate::common::otlp::traces::translator::traces_settings;
+
+        let mut provider = TestWorkloadProvider::new();
+        provider
+            .add_external_data_container("pod-uid", "app", "cid")
+            .add_entity(EntityId::Container("cid".into()), &["kube_namespace:ns"]);
+        let trace = translate_otlp_trace(
+            traces_settings(),
+            provider,
+            &[("k8s.pod.uid", "pod-uid"), ("k8s.container.name", "app")],
+        );
+        let mut bytes = Vec::new();
+        make_encoder(false).encode(&trace, &mut bytes).unwrap();
+        let payload = AgentPayload::parse_from_bytes(&bytes).unwrap();
+        let tracer = &payload.idxTracerPayloads[0];
+        assert_eq!(resolve_ref(tracer.strings(), tracer.containerIDRef()), "cid");
+        assert_eq!(
+            string_attrs(tracer.attributes(), tracer.strings())[CONTAINER_TAGS_META_KEY],
+            "container_id:cid,kube_container_name:app,kube_namespace:ns"
+        );
     }
 
     #[test]

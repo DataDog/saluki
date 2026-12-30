@@ -18,6 +18,7 @@ use stringtheory::interning::GenericMapInterner;
 use stringtheory::MetaString;
 
 use crate::common::datadog::{get_root_span, SAMPLING_PRIORITY_METRIC_KEY};
+use crate::common::otlp::container_id::inject_container_id;
 use crate::common::otlp::infra_attributes::ContainerTagPromotion;
 use crate::common::otlp::origin::OtlpOriginTagResolver;
 use crate::common::otlp::source::resolve_source_from_attributes;
@@ -478,7 +479,7 @@ pub struct OtlpTracesSettings {
     /// Whether spans are marked top-level by their span kind.
     pub enable_compute_top_level_by_span_kind: bool,
 
-    /// Whether entity and global tags from the workload metadata store are enriched onto traces.
+    /// Whether to detect a missing `container.id` and add entity and global tags from workload metadata.
     pub infra_attributes_enabled: bool,
 
     /// How custom infrastructure tags are promoted into container tags.
@@ -607,6 +608,10 @@ impl OtlpTracesTranslator {
         &mut self, resource_spans: ResourceSpans, metrics: &Metrics, client_computed_stats_header: bool,
     ) -> impl Iterator<Item = Event> {
         let mut resource: OtlpResource = resource_spans.resource.unwrap_or_default();
+        if self.config.infra_attributes_enabled {
+            // Detect the container before any consumer reads the resource attributes.
+            inject_container_id(&mut resource.attributes, &self.origin_tag_resolver);
+        }
         let receive_v1 = self.config.disable_receive_resource_spans_v2;
         let legacy_container_tags = self.conversion.keep_custom_container_tags;
         let conversion = &self.conversion;
@@ -630,8 +635,8 @@ impl OtlpTracesTranslator {
             string_builder,
         );
 
-        // The V1 receive path takes the payload environment and container ID from the resource as sent, and then from
-        // the first span that has them.
+        // V1 takes the payload values from the resource before tag enrichment,
+        // and then from the first span that has them.
         let mut v1_payload = receive_v1.then(|| V1PayloadValues::from_resource(&resource.attributes));
 
         // Datadog-convention container tag keys, such as `kube_namespace`, are consumed as container tags before span
@@ -906,10 +911,11 @@ pub(crate) fn custom_status_code_registry() -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use datadog_agent_apm::semantics::test_util::{registry_json, TestRegistryPublisher};
+    use opentelemetry_semantic_conventions::resource::{K8S_CONTAINER_NAME, PROCESS_PID};
     use otlp_protos::opentelemetry::proto::common::v1::any_value::Value;
     use otlp_protos::opentelemetry::proto::common::v1::{AnyValue, ArrayValue, KeyValue};
     use otlp_protos::opentelemetry::proto::resource::v1::Resource;
@@ -922,11 +928,45 @@ mod tests {
     use super::*;
     use crate::common::datadog::get_tracer_hostname;
     use crate::common::otlp::origin::OtlpOriginTagResolver;
-    use crate::common::otlp::util::extract_container_tags_from_attributes_map;
+    use crate::common::otlp::util::{extract_container_tags_from_attributes_map, KEY_DATADOG_CONTAINER_CGROUP_INODE};
     use crate::common::otlp::{build_metrics, Metrics};
 
     /// Default maximum resource name length, in bytes.
     const MAX_RESOURCE_LEN: usize = 5000;
+
+    /// Translates a single-span OTLP trace with the given resource attributes.
+    pub(crate) fn translate_trace_with_resource(
+        settings: OtlpTracesSettings, provider: TestWorkloadProvider, attributes: Vec<KeyValue>,
+    ) -> Trace {
+        let resource_spans = ResourceSpans {
+            resource: Some(OtlpResource {
+                attributes,
+                ..Default::default()
+            }),
+            scope_spans: vec![ScopeSpans {
+                spans: vec![OtlpSpan {
+                    trace_id: vec![1; 16],
+                    span_id: vec![1; 8],
+                    name: "span".to_owned(),
+                    end_time_unix_nano: 2,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut translator = OtlpTracesTranslator::new(
+            settings,
+            MAX_RESOURCE_LEN,
+            SemanticRegistryProvider::default(),
+            OtlpOriginTagResolver::new(Arc::new(provider)),
+        );
+        let metrics = Metrics::for_tests();
+        let mut events = translator.translate_spans(resource_spans, &metrics, false);
+        let trace = events.next().and_then(Event::try_into_trace).expect("one trace");
+        assert!(events.next().is_none());
+        trace
+    }
 
     fn string_kv(key: &str, value: &str) -> KeyValue {
         KeyValue {
@@ -2452,6 +2492,195 @@ mod tests {
             .get(key)
             .and_then(|value| value.as_string())
             .map(|value| value.as_ref().to_string())
+    }
+
+    fn container_detection_settings() -> [(&'static str, OtlpTracesSettings); 3] {
+        [
+            ("v2", translator_config()),
+            (
+                "v2 with legacy container tags",
+                OtlpTracesSettings {
+                    disable_otlp_container_tags_v2: true,
+                    ..translator_config()
+                },
+            ),
+            ("v1", v1_settings()),
+        ]
+    }
+
+    const ORIGIN_POD_UID: &str = "01234567-89ab-cdef-0123-456789abcdef";
+
+    fn origin_resources() -> [Vec<KeyValue>; 3] {
+        [
+            vec![int_kv(PROCESS_PID, 12345)],
+            vec![int_kv(KEY_DATADOG_CONTAINER_CGROUP_INODE, 12345)],
+            vec![
+                string_kv(K8S_POD_UID, ORIGIN_POD_UID),
+                string_kv(K8S_CONTAINER_NAME, "mycontainer"),
+                KeyValue {
+                    key: "datadog.container.is_init".to_owned(),
+                    value: Some(AnyValue {
+                        value: Some(Value::BoolValue(true)),
+                    }),
+                },
+            ],
+        ]
+    }
+
+    fn origin_provider() -> TestWorkloadProvider {
+        let mut provider = TestWorkloadProvider::new();
+        provider
+            .add_process_container(12345, "test")
+            .add_inode_container(12345, "test")
+            .add_external_data_container(ORIGIN_POD_UID, "mycontainer", "test");
+        provider
+    }
+
+    #[track_caller]
+    fn assert_container_id(trace: &Trace, expected: &str, context: &str) {
+        assert_eq!(trace.payload.container_id, expected, "{context}");
+        assert_eq!(attr(trace, CONTAINER_ID).as_deref(), Some(expected), "{context}");
+        assert_eq!(span_attr(trace, CONTAINER_ID).as_deref(), Some(expected), "{context}");
+        if !expected.is_empty() {
+            assert!(
+                trace
+                    .payload
+                    .resolved_container_tags()
+                    .iter()
+                    .any(|tag| tag.strip_prefix("container_id:") == Some(expected)),
+                "{context}"
+            );
+        }
+    }
+
+    #[test]
+    fn translate_spans_injects_the_detected_container_id() {
+        // These origin cases match the Agent's infraattributesprocessor/traces_test.go, lines 103–163, at
+        // https://github.com/DataDog/datadog-agent/tree/8c16757707054a5c6611510798a0588aba1b6723
+        for (mode, settings) in container_detection_settings() {
+            for attributes in origin_resources() {
+                let mut provider = origin_provider();
+                provider
+                    .add_entity(EntityId::Container("test".into()), &["container:id"])
+                    .add_entity(EntityId::Global, &["global:tag"]);
+                let trace = translate_trace_with_resource(settings.clone(), provider, attributes);
+                assert_container_id(&trace, "test", mode);
+                assert_eq!(attr(&trace, "container").as_deref(), Some("id"), "{mode}");
+                assert_eq!(attr(&trace, "global").as_deref(), Some("tag"), "{mode}");
+            }
+        }
+    }
+
+    #[test]
+    fn translate_spans_injects_the_id_of_a_container_without_tags() {
+        for (mode, settings) in container_detection_settings() {
+            for attributes in origin_resources() {
+                let trace = translate_trace_with_resource(settings.clone(), origin_provider(), attributes);
+                assert_container_id(&trace, "test", mode);
+            }
+        }
+    }
+
+    #[test]
+    fn translate_spans_uses_the_first_container_that_resolves() {
+        for (mode, settings) in container_detection_settings() {
+            let mut provider = origin_provider();
+            provider
+                .add_inode_container(12345, "other")
+                .add_entity(EntityId::Container("other".into()), &["kube_namespace:other"]);
+            let trace = translate_trace_with_resource(
+                settings,
+                provider,
+                vec![
+                    int_kv(PROCESS_PID, 12345),
+                    int_kv(KEY_DATADOG_CONTAINER_CGROUP_INODE, 12345),
+                ],
+            );
+            assert_container_id(&trace, "test", mode);
+            assert_eq!(attr(&trace, "kube_namespace"), None, "{mode}");
+            assert_eq!(
+                trace.payload.resolved_container_tags(),
+                &[MetaString::from("container_id:test")],
+                "{mode}"
+            );
+        }
+    }
+
+    #[test]
+    fn translate_spans_keeps_a_container_id_that_the_resource_has() {
+        for (mode, settings) in container_detection_settings() {
+            for id in ["", "sender"] {
+                let mut provider = origin_provider();
+                provider
+                    .add_entity(EntityId::Container("test".into()), &["kube_namespace:detected"])
+                    .add_entity(EntityId::ContainerPid(12345), &["kube_namespace:detected"]);
+                let trace = translate_trace_with_resource(
+                    settings.clone(),
+                    provider,
+                    vec![string_kv(CONTAINER_ID, id), int_kv(PROCESS_PID, 12345)],
+                );
+                assert_container_id(&trace, id, mode);
+                assert_eq!(attr(&trace, "kube_namespace"), None, "{mode}: {id:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn translate_spans_detects_no_container_with_infra_attributes_disabled() {
+        for (mode, mut settings) in container_detection_settings() {
+            settings.infra_attributes_enabled = false;
+            let pod_fallback = if settings.disable_receive_resource_spans_v2 {
+                "POD-UID"
+            } else if settings.disable_otlp_container_tags_v2 {
+                "pod-uid"
+            } else {
+                ""
+            };
+            for (attributes, expected) in [
+                (vec![int_kv(PROCESS_PID, 12345)], ""),
+                (
+                    vec![string_kv(K8S_POD_UID, "POD-UID"), string_kv(K8S_CONTAINER_NAME, "app")],
+                    pod_fallback,
+                ),
+            ] {
+                let mut provider = origin_provider();
+                provider.add_external_data_container("POD-UID", "app", "test");
+                let trace = translate_trace_with_resource(settings.clone(), provider, attributes);
+                assert_eq!(trace.payload.container_id, expected, "{mode}");
+                assert!(!trace.attributes.contains_key(CONTAINER_ID), "{mode}");
+                assert!(!trace.spans()[0].attributes.contains_key(CONTAINER_ID), "{mode}");
+            }
+        }
+    }
+
+    #[test]
+    fn translate_spans_prefers_the_detected_container_to_the_pod_uid() {
+        for (mode, settings) in container_detection_settings() {
+            let legacy = settings.disable_otlp_container_tags_v2;
+            if !legacy && !settings.disable_receive_resource_spans_v2 {
+                continue;
+            }
+            let mut provider = origin_provider();
+            provider.add_entity_cardinalities(EntityId::Container("test".into()), &[], &[], &["pod_name:app-1"]);
+            let trace = translate_trace_with_resource(
+                settings,
+                provider,
+                vec![
+                    string_kv(K8S_POD_UID, ORIGIN_POD_UID),
+                    string_kv(K8S_CONTAINER_NAME, "mycontainer"),
+                ],
+            );
+            assert_container_id(&trace, "test", mode);
+            assert_eq!(
+                trace
+                    .payload
+                    .resolved_container_tags()
+                    .iter()
+                    .any(|tag| tag == "pod_name:app-1"),
+                legacy,
+                "{mode}"
+            );
+        }
     }
 
     #[test]
