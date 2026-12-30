@@ -49,7 +49,7 @@ ADP can miss the log-level change indefinitely. The same problem affects removal
 can survive a snapshot that should have cleared it.
 
 At startup ADP cannot fall back to a previous configuration. A schema default may be safe for one
-setting but redirect traffic or drop a masking rule for another. Simply ignoring an error lets the
+setting but redirect traffic or drop a masking rule for another. Ignoring an error lets the
 Rust initializer choose. For example, skipping the assignment of an invalid DogStatsD port leaves
 `0`, which disables UDP. The Agent schema default is `8125`.
 
@@ -291,7 +291,7 @@ warning might read:
 
 ```text
 Configuration update accepted with recovery
-key=dogstatsd_workers_count reason="worker count must be nonnegative"
+key=dogstatsd_workers_count reason="worker count must be greater than or equal to 0"
 event=snapshot context=update action=keep_previous retained_provenance=explicit
 ```
 
