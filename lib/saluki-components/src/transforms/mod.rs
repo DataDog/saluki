@@ -26,7 +26,9 @@ pub use self::dogstatsd_mapper::{DogStatsDMapperConfiguration, DogStatsDMapperPr
 mod logs_processing_rules;
 pub use self::logs_processing_rules::{LogsProcessingRule, LogsProcessingRulesConfiguration};
 
+#[cfg(feature = "programmable-metrics")]
 mod metric_region;
+#[cfg(feature = "programmable-metrics")]
 pub use self::metric_region::MetricRegionConfiguration;
 
 mod metric_router;

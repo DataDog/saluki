@@ -530,7 +530,7 @@ generate-api-docs: ## Check that API documentation builds without errors
 check-clippy: check-rust-build-tools
 check-clippy: ## Check Rust source code with Clippy
 	@echo "[*] Checking Clippy lints..."
-	@cargo clippy --all-targets --workspace -- -D warnings
+	@cargo clippy --all-targets --workspace --features agent-data-plane/programmable-metrics -- -D warnings
 
 .PHONY: check-deny
 check-deny: check-rust-build-tools cargo-install-cargo-deny
@@ -606,7 +606,8 @@ sync-docs-config: ## Synchronizes the Vale configuration, updating configured st
 test: check-rust-build-tools cargo-install-cargo-nextest
 test: ## Runs all unit tests
 	@echo "[*] Running unit tests..."
-	cargo nextest run --lib --bins --tests --no-fail-fast -E 'not test(/property_test_*/)'
+	cargo nextest run --lib --bins --tests --no-fail-fast --features agent-data-plane/programmable-metrics \
+		-E 'not test(/property_test_*/)'
 	@echo "[*] Running unit tests of vendored crates..."
 	@# CI sets NEXTEST_PROFILE=ci, which only the workspace's nextest configuration defines.
 	cargo nextest run --manifest-path lib/prost/Cargo.toml --locked --lib --no-fail-fast --profile default

@@ -11,6 +11,8 @@ workspace = true
 [features]
 default = []
 fips = ["saluki-io/fips"]
+# The experimental programmable metrics engine (`MetricRegionConfiguration`).
+programmable-metrics = ["dep:saluki-metric-plan"]
 test-util = []
 
 [dependencies]
@@ -73,7 +75,7 @@ saluki-env = { workspace = true }
 saluki-error = { workspace = true }
 saluki-io = { workspace = true }
 saluki-metadata = { workspace = true }
-saluki-metric-plan = { workspace = true }
+saluki-metric-plan = { workspace = true, optional = true }
 saluki-metrics = { workspace = true }
 saluki-tls = { workspace = true }
 saluki-transform-kernels = { workspace = true }

@@ -152,8 +152,10 @@ impl<'a> DataPlaneConfiguration<'a> {
     }
 
     /// Returns `true` if the experimental single-region programmable metrics engine is enabled.
+    ///
+    /// The engine needs the `programmable-metrics` build feature. Without it, this always returns `false`.
     pub const fn programmable_metrics_enabled(&self) -> bool {
-        self.config.control.programmable_metrics
+        cfg!(feature = "programmable-metrics") && self.config.control.programmable_metrics
     }
 
     /// Returns `true` if the OTLP pipeline is enabled but no OTLP signal (metrics, logs, or traces) is accepted.

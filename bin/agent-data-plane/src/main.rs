@@ -31,6 +31,7 @@ mod components;
 mod config;
 mod dogstatsd_contexts;
 mod internal;
+#[cfg(feature = "programmable-metrics")]
 mod metric_plan;
 mod remote_config;
 mod telemetry_names;

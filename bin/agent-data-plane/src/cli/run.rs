@@ -66,11 +66,18 @@ use saluki_env::{
 };
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use saluki_io::net::ListenAddress;
+#[cfg(feature = "programmable-metrics")]
 use saluki_metric_plan::RuntimeBindings;
+#[cfg(feature = "programmable-metrics")]
 use saluki_transform_kernels::host_tags::filter_metric_host_tags;
 use stringtheory::MetaString;
 use tracing::{debug, error, info, warn};
 
+#[cfg(feature = "programmable-metrics")]
+use crate::metric_plan::{
+    build_metric_region_configuration,
+    lowering::{HOST_TAGS_BINDING, TARGET_AUTOSCALING_FAILOVER, TARGET_CLIENT_TELEMETRY, TARGET_MRF},
+};
 use crate::{
     component_inputs::{
         apm_source_configuration, apm_stats_configuration, container_tags_buffer, datadog_metrics_configuration,
@@ -95,10 +102,6 @@ use crate::{
     internal::{
         create_control_plane_supervisor, logging::get_logging_translator, AdpLocalConfig, AgentDataPlane,
         DogStatsDAPIWorker,
-    },
-    metric_plan::{
-        build_metric_region_configuration,
-        lowering::{HOST_TAGS_BINDING, TARGET_AUTOSCALING_FAILOVER, TARGET_CLIENT_TELEMETRY, TARGET_MRF},
     },
     remote_config::{self, RemoteConfigSubscriptions},
 };
@@ -433,6 +436,7 @@ async fn add_baseline_metrics_pipeline_to_blueprint(
     let config = config_system.config();
     let dp = DataPlaneConfiguration::from_configuration(&config);
 
+    #[cfg(feature = "programmable-metrics")]
     if dp.programmable_metrics_enabled() {
         info!("Experimental programmable metrics engine enabled: running single fused metric region.");
         return add_programmable_metrics_pipeline_to_blueprint(
@@ -444,6 +448,13 @@ async fn add_baseline_metrics_pipeline_to_blueprint(
             routing_targets,
         )
         .await;
+    }
+    #[cfg(not(feature = "programmable-metrics"))]
+    if config.control.programmable_metrics {
+        warn!(
+            "`experimental.programmable_metrics.enabled` is set, but this build has no programmable metrics engine. \
+            Running the native metrics pipeline."
+        );
     }
 
     // Create the back half of the metrics processing pipeline.
@@ -477,6 +488,7 @@ async fn add_baseline_metrics_pipeline_to_blueprint(
 
 /// Wires the single-region programmable metrics topology frame:
 /// Sources -> `metrics_region` (one fused task) -> Encoders / Forwarders.
+#[cfg(feature = "programmable-metrics")]
 async fn add_programmable_metrics_pipeline_to_blueprint(
     blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem, otlp: &OtlpPlan,
     remote_agent_client_config: Option<&RemoteAgentClientConfiguration>, shared: &SharedConfiguration,
@@ -1284,10 +1296,13 @@ async fn add_dsd_pipeline_to_blueprint(
         )?;
 
     if dp.programmable_metrics_enabled() {
-        let client_telemetry_out = format!("{PROGRAMMABLE_METRICS_REGION}.{TARGET_CLIENT_TELEMETRY}");
-        blueprint
-            .connect_components("dsd_in.metrics", PROGRAMMABLE_METRICS_REGION)?
-            .connect_components(client_telemetry_out.as_str(), "dsd_client_telemetry_out")?;
+        #[cfg(feature = "programmable-metrics")]
+        {
+            let client_telemetry_out = format!("{PROGRAMMABLE_METRICS_REGION}.{TARGET_CLIENT_TELEMETRY}");
+            blueprint
+                .connect_components("dsd_in.metrics", PROGRAMMABLE_METRICS_REGION)?
+                .connect_components(client_telemetry_out.as_str(), "dsd_client_telemetry_out")?;
+        }
     } else {
         blueprint
             .add_transform("dsd_prefix_filter", dsd_prefix_filter_configuration)?
