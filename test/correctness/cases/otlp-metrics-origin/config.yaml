@@ -1,6 +1,6 @@
 description: >-
-  ADP's OTLP receiver and the Agent's each receive OTLP metrics from several instrumentation scopes over gRPC. Each side
-  must send every series and sketch with the origin metadata that the scope gives it.
+  ADP's OTLP receiver and the Agent's each receive OTLP metrics from several instrumentation scopes over gRPC. For each
+  metric name, both sides must send exactly the origin metadata of the scopes that hold the name.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -37,12 +37,15 @@ procedure:
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   # ADP sends the fixture's metrics itself, and does not proxy them to the Agent. The Agent would add its own origin.
+  # A side that sends V3 sends the same origins, so `compare` passes it. Only the path steps show that each side sends
+  # V2.
   - parallel:
       - step: intake_from
         on: intake-adp
         telemetry: metrics
         select: {name_prefix: "otlpprobe.origin.series."}
         sender: adp
+        path: /api/v2/series
         count: 12
         timeout: 2m
       - step: intake_from
@@ -50,6 +53,7 @@ procedure:
         telemetry: metrics
         select: {name_prefix: "otlpprobe.origin.sketch."}
         sender: adp
+        path: /api/beta/sketches
         count: 2
         timeout: 2m
       - step: intake_from
@@ -57,6 +61,7 @@ procedure:
         telemetry: metrics
         select: {name_prefix: "otlpprobe.origin.series."}
         sender: agent
+        path: /api/v2/series
         count: 12
         timeout: 2m
       - step: intake_from
@@ -64,6 +69,7 @@ procedure:
         telemetry: metrics
         select: {name_prefix: "otlpprobe.origin.sketch."}
         sender: agent
+        path: /api/beta/sketches
         count: 2
         timeout: 2m
   # `compare` reads each intake once, so it runs only after both intakes hold every point.
@@ -92,7 +98,8 @@ procedure:
         - {name: otlpprobe.origin.series.no_prefix, expected: [{product: 19, category: 0, service: 0}]}
         - {name: otlpprobe.origin.series.empty, expected: [{product: 19, category: 0, service: 0}]}
         - {name: otlpprobe.origin.series.absent, expected: [{product: 19, category: 0, service: 0}]}
-        # Two scopes send one series. Each point of the gauge keeps the origin of its own scope.
+        # Two scopes send points of one series, and the side must hold the origins of both. The check doesn't show which
+        # point has which origin.
         - name: otlpprobe.origin.series.shared
           expected: [{product: 19, category: 0, service: 224}, {product: 19, category: 0, service: 240}]
         - {name: otlpprobe.origin.series.cumulative, expected: [{product: 19, category: 0, service: 240}]}

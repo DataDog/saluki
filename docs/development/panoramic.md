@@ -1272,8 +1272,8 @@ Each entry has the exact `name` of a metric, and `expected`, the list of its ori
 metrics with that name must have every listed origin, and no other. A metric without origin metadata fails the entry.
 V1 series never have origin metadata.
 
-In `test/correctness/cases/otlp-metrics-origin`, two instrumentation scopes send points of one gauge, and each point
-keeps the origin of its scope:
+In `test/correctness/cases/otlp-metrics-origin`, two instrumentation scopes send points of one gauge, so each side must
+hold the origins of both scopes:
 
 ```yaml
 metrics:
@@ -1287,6 +1287,9 @@ metrics:
 The entry pins the numbers of both sides, so it also fails when both sides send the same wrong origin. Like `absent`,
 an entry can't name a metric that the filter for internal telemetry removes. Each failure names the side, the origins
 that the side holds, and the expected ones. `origins` can't replace `min_series` or `series`.
+
+The check compares the origins of a name as a set. It doesn't show which point has which origin, so two points that
+exchange their origins still pass. Use a unit test, or a separate name for each origin, to check that.
 
 #### Check span tags at each intake
 

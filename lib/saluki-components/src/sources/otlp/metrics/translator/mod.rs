@@ -501,7 +501,6 @@ impl OtlpMetricsTranslator {
     }
 
     /// Centralized helper to create a metric event and push it to the events vector.
-    /// TODO: how do we handle timestamp, hostname?
     fn record_metric_event(
         &mut self, dims: &Dimensions, value: f64, timestamp_ns: u64, data_type: DataType, events: &mut Vec<Event>,
     ) {

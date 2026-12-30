@@ -189,11 +189,6 @@ impl MetricOrigin {
             }
         )
     }
-
-    /// Returns `true` if the origin of the metric is DogStatsD.
-    pub fn is_dogstatsd(&self) -> bool {
-        matches!(self, Self::OriginMetadata { subproduct, .. } if *subproduct == ORIGIN_SUBPRODUCT_DOGSTATSD)
-    }
 }
 
 impl fmt::Display for MetricOrigin {
