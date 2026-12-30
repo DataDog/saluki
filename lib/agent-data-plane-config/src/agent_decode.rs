@@ -97,7 +97,7 @@ pub fn string(path: &str, value: &Value, decoder: Decoder) -> Result<String, Dec
 
 /// Decodes an integer field.
 ///
-/// With [`Decoder::Mapstructure`], a string that holds a decimal integer is that integer, an empty string is `0`, a
+/// With [`Decoder::Mapstructure`], a string that holds a Go integer literal is that integer, an empty string is `0`, a
 /// boolean is `0` or `1`, and a float loses its fraction.
 ///
 /// # Errors
@@ -115,10 +115,36 @@ pub fn integer(path: &str, value: &Value, decoder: Decoder) -> Result<i64, Decod
         (Value::Number(value), Decoder::Mapstructure) => value.as_i64(),
         (Value::Bool(value), Decoder::Mapstructure) => Some(i64::from(*value)),
         (Value::String(value), Decoder::Mapstructure) if value.is_empty() => Some(0),
-        (Value::String(value), Decoder::Mapstructure) => value.parse().ok(),
+        (Value::String(value), Decoder::Mapstructure) => parse_go_integer(value),
         _ => None,
     };
     decoded.ok_or_else(|| unexpected(path, "an integer", value))
+}
+
+/// Parses an integer as Go's `strconv.ParseInt(s, 0, 64)` does, or returns `None` where Go returns an error.
+///
+/// The prefix gives the base: `0x`, `0o`, or `0b` in either case, or `0` alone for octal. An underscore can separate
+/// digits, or a prefix from its digits.
+fn parse_go_integer(value: &str) -> Option<i64> {
+    let (sign, unsigned) = match value.split_at_checked(1) {
+        Some((sign @ ("+" | "-"), rest)) => (sign, rest),
+        _ => ("", value),
+    };
+    let (base, digits) = match unsigned.as_bytes() {
+        [b'0', b'x' | b'X', ..] => (16, &unsigned[2..]),
+        [b'0', b'o' | b'O', ..] => (8, &unsigned[2..]),
+        [b'0', b'b' | b'B', ..] => (2, &unsigned[2..]),
+        [b'0', _, ..] => (8, &unsigned[1..]),
+        _ => (10, unsigned),
+    };
+    // The first digit of a decimal integer has nothing to separate it from.
+    let misplaced_underscore =
+        digits.contains("__") || digits.ends_with('_') || (base == 10 && digits.starts_with('_'));
+    if misplaced_underscore || digits.contains(['+', '-']) {
+        return None;
+    }
+
+    i64::from_str_radix(&format!("{sign}{}", digits.replace('_', "")), base).ok()
 }
 
 /// Decodes a boolean field.
@@ -276,6 +302,43 @@ mod tests {
                 "{value}"
             );
             assert_eq!(json, integer("f", &value, Decoder::Json).ok(), "{value}");
+        }
+    }
+
+    /// Go's `strconv.ParseInt(s, 0, 64)` gave the expected values.
+    #[test]
+    fn integers_in_strings_parse_as_go_literals() {
+        for (value, expected) in [
+            ("443", Some(443)),
+            ("+443", Some(443)),
+            ("0", Some(0)),
+            ("-0", Some(0)),
+            ("01000", Some(512)),
+            ("0o17", Some(15)),
+            ("0x1bb", Some(443)),
+            ("-0X1BB", Some(-443)),
+            ("0b101", Some(5)),
+            ("1_000", Some(1000)),
+            ("0_7", Some(7)),
+            ("0x_1", Some(1)),
+            ("9223372036854775807", Some(i64::MAX)),
+            ("-9223372036854775808", Some(i64::MIN)),
+            ("9223372036854775808", None),
+            ("08", None),
+            ("0x", None),
+            ("0xg", None),
+            ("0x+1", None),
+            ("0x-1", None),
+            ("--1", None),
+            ("+", None),
+            ("_1", None),
+            ("1_", None),
+            ("1__0", None),
+            ("0_", None),
+            (" 443", None),
+            ("\u{e9}", None),
+        ] {
+            assert_eq!(expected, parse_go_integer(value), "{value:?}");
         }
     }
 

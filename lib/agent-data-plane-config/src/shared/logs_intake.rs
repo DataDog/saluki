@@ -584,9 +584,11 @@ impl Endpoints {
     /// Returns the current API key of a logs destination, or an empty string when it no longer has a usable one.
     ///
     /// An additional endpoint has no usable key after a runtime change to the number of entries, or to anything else
-    /// than the API key of its entry: the key at its position might then belong to another intake. The Agent's
-    /// [`onConfigUpdateAdditionalEndpoints`](https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/comp/logs/agent/config/endpoints.go#L475-L553)
-    /// has the same rule.
+    /// than the API key of its entry: the key at its position might then belong to another intake.
+    ///
+    /// The Agent's [`onConfigUpdateAdditionalEndpoints`](https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/comp/logs/agent/config/endpoints.go#L475-L553)
+    /// also stops sending to such an endpoint, and to one whose entry changed places with an entry of the same route.
+    /// Issue #4189 tracks these differences.
     pub fn logs_destination_api_key(&self, api_key: &LogsApiKey) -> &str {
         match api_key {
             LogsApiKey::Primary => self.logs_api_key(),
