@@ -215,6 +215,7 @@ mod tests {
             }],
             Some(LogsFailoverDestination {
                 endpoint: "https://mrf.example.com".to_string(),
+                startup_api_key: "mrf-key".to_string(),
                 api_key: Live::new_fixed("mrf-key".to_string()),
                 state: Live::new_fixed(LogsFailoverState::default()),
             }),

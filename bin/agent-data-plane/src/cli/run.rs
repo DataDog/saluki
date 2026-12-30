@@ -808,6 +808,7 @@ fn resolve_logs_failover(
     log_logs_endpoint(&endpoint);
     Some(LogsFailoverDestination {
         endpoint: endpoint.base_url(),
+        startup_api_key: api_key.clone(),
         api_key: live_failover().map(|failover| failover.api_key.clone().unwrap_or_default()),
         state,
     })
@@ -2015,6 +2016,40 @@ mod tests {
             stream.publish(setting("failover_logs", Kind::BoolValue(false))).await;
             assert!(!changed(&mut destination.state).await.failover_logs);
             assert!(!changed(&mut filter).await.active);
+        }
+
+        /// The core Agent can stream a change after ADP takes the configuration that it starts with.
+        #[tokio::test]
+        async fn a_change_during_startup_leaves_the_keys_that_the_destinations_start_with() {
+            let endpoints =
+                "logs_config:\n  additional_endpoints:\n    - {host: extra.example.com, api_key: extra-key}\n";
+            let stream = AgentStream::start(&format!("{REGION}{endpoints}"), Vec::new()).await;
+            let config = stream.config_system.config();
+            let mut live_key = stream
+                .config_system
+                .live(|config| &config.domains.multi_region_failover.api_key);
+            let mut live_endpoints = stream
+                .config_system
+                .live(|config| &config.shared.endpoints.logs.additional_endpoints);
+
+            let unusable = Kind::StringValue("two\nlines".to_string());
+            stream.publish(setting("api_key", unusable)).await;
+            changed(&mut live_key).await;
+            let no_endpoints = ConfigSetting {
+                key: "logs_config.additional_endpoints".to_string(),
+                ..setting("", Kind::ListValue(ListValue { values: Vec::new() }))
+            };
+            stream.publish(no_endpoints).await;
+            changed(&mut live_endpoints).await;
+
+            let forwarder = resolve_logs_forwarder(&stream.config_system, &config).expect("logs should have an intake");
+            let failover = forwarder
+                .failover_destination
+                .expect("logs should be able to fail over");
+            assert_eq!("failover-api-key", failover.startup_api_key);
+            assert_eq!("two\nlines", failover.api_key.as_str());
+            assert_eq!("extra-key", forwarder.additional_destinations[0].startup_api_key);
+            assert_eq!("", forwarder.additional_destinations[0].api_key.as_str());
         }
 
         #[tokio::test]
