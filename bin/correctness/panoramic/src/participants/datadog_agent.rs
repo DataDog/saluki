@@ -225,6 +225,21 @@ const S6_OVERLAY: [(&str, &str, &[u8]); 7] = [
     ),
 ];
 
+/// The variable that selects the supervisor the Agent image's entrypoint starts, and the value that selects s6.
+///
+/// The Agent image starts `dd-procmgrd` by default. `dd-procmgrd` ignores `/etc/services.d`, so it does not run the s6
+/// overlay, and no process log reaches the harness. The image keeps s6 as a fallback, and this variable selects it.
+///
+/// TODO: Port the overlay to `dd-procmgrd`, and remove this variable.
+const S6_ENTRYPOINT: (&str, &str) = ("ENTRYPOINT", "s6-all-in-one");
+
+/// Makes the Agent image's entrypoint start s6, so that s6 runs the overlay.
+pub(super) fn start_s6(spec: &mut ParticipantSpec) -> Result<(), String> {
+    let (key, value) = S6_ENTRYPOINT;
+    spec.env.insert(key.to_string(), Template::parse(value)?);
+    Ok(())
+}
+
 /// The connection to an intake, which both the Agent and ADP send to.
 ///
 /// The `ADP_` forms carry the same value. Delivering them lets the guard on delivered keys reject a case that sets
@@ -590,6 +605,19 @@ mod tests {
                         .map(ToString::to_string)
                         .as_deref(),
                     Some("false")
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn an_agent_starts_s6() {
+        for realization in ["{enclosure: linux-container}", "{enclosure: kubernetes-pod}"] {
+            plan_agent(realization, "", |agent| {
+                assert_eq!(
+                    agent.env.get("ENTRYPOINT").map(ToString::to_string).as_deref(),
+                    Some("s6-all-in-one"),
+                    "{realization}"
                 );
             });
         }

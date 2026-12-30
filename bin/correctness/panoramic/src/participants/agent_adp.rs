@@ -197,7 +197,7 @@ impl ParticipantType for AgentAdp {
         };
         let mut spec = ParticipantSpec {
             image: Some(IMAGE.to_string()),
-            // No command: the image's own entrypoint starts s6.
+            // No command: the image's own entrypoint starts s6, which `start_s6` selects.
             files: datadog_agent::s6_overlay(&["data-plane", "agent"]),
             collect: Some(vec![CollectFile {
                 path: format!("{log_dir}/{ADP_SOCKETS_FILE}"),
@@ -222,6 +222,7 @@ impl ParticipantType for AgentAdp {
         }
         add_endpoints(cx, &mut spec)?;
         datadog_agent::set_defaults(cx, true, &mut spec)?;
+        datadog_agent::start_s6(&mut spec)?;
         let enabled = |key| cx.case.env.get(key).is_some_and(|value| value.text() == "true");
         if enabled("DD_DATA_PLANE_ENABLED") && enabled("DD_DATA_PLANE_OTLP_ENABLED") {
             // With ADP's OTLP on, the Agent moves its OTLP listeners or starts none.
@@ -541,6 +542,45 @@ procedure: []
                 (os, files.collect())
             })
             .collect())
+    }
+
+    /// Plans a case of one `agent-adp` participant with `extra` as more of its fields, and returns the value of
+    /// `ENTRYPOINT` it sets on each OS in `subject_os`.
+    fn entrypoint_by_os(subject_os: &str, extra: &str) -> BTreeMap<Os, Option<String>> {
+        let config = format!(
+            "timeout: 1m\nsubject_os: {subject_os}\nparticipants:\n  adp:\n    type: agent-adp\n    subject: true\n\
+             {extra}procedure: []\n"
+        );
+        let suite = tempfile::tempdir().unwrap();
+        let dir = suite.path().join("case");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join(CASE_FILE), config).unwrap();
+        let plans = crate::load_and_plan(&dir, &BTreeMap::new()).unwrap_or_else(|errors| {
+            panic!(
+                "the case should plan: {:?}",
+                errors.iter().map(ToString::to_string).collect::<Vec<_>>()
+            )
+        });
+        plans
+            .into_iter()
+            .map(|(os, plan)| {
+                let entrypoint = plan.participants["adp"].env.get("ENTRYPOINT").map(ToString::to_string);
+                (os, entrypoint)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_a_linux_agent_adp_starts_s6() {
+        for enclosure in [Enclosure::LinuxContainer, Enclosure::KubernetesPod] {
+            let extra = format!("    realization: {{enclosure: {enclosure}}}\n");
+            let entrypoint = &entrypoint_by_os("[linux]", &extra)[&Os::Linux];
+            assert_eq!(entrypoint.as_deref(), Some("s6-all-in-one"), "{enclosure}");
+        }
+        for (os, entrypoint) in entrypoint_by_os("[linux, macos, windows]", "") {
+            let expected = (os == Os::Linux).then_some("s6-all-in-one");
+            assert_eq!(entrypoint.as_deref(), expected, "{os:?}");
+        }
     }
 
     #[test]
