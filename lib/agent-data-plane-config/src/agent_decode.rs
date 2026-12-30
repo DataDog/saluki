@@ -104,7 +104,7 @@ pub fn string(path: &str, value: &Value, decoder: Decoder) -> Result<String, Dec
 ///
 /// Returns an error for a list, a map, or another string, for an integer that doesn't fit in an `i64`, and with
 /// [`Decoder::Json`], for anything other than an integer.
-pub fn integer(path: &str, value: &Value, decoder: Decoder) -> Result<i64, DecodeError> {
+pub(crate) fn integer(path: &str, value: &Value, decoder: Decoder) -> Result<i64, DecodeError> {
     let decoded = match (value, decoder) {
         (Value::Null, _) => Some(0),
         (Value::Number(value), Decoder::Json) => value.as_i64(),
@@ -155,7 +155,7 @@ fn parse_go_integer(value: &str) -> Option<i64> {
 /// # Errors
 ///
 /// Returns an error for a list, a map, or another string, and with [`Decoder::Json`], for a number or a string.
-pub fn boolean(path: &str, value: &Value, decoder: Decoder) -> Result<bool, DecodeError> {
+pub(crate) fn boolean(path: &str, value: &Value, decoder: Decoder) -> Result<bool, DecodeError> {
     let decoded = match (value, decoder) {
         (Value::Null, _) => Some(false),
         (Value::Bool(value), _) => Some(*value),
