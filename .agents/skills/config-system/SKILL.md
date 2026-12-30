@@ -3,7 +3,8 @@ name: config-system
 description: >
   Architecture and working rules for Saluki's configuration system and inventory. Read this when
   working with lib/agent-data-plane-config*, lib/datadog-agent/config*, GenericConfiguration,
-  schema_overlay.yaml, SalukiConfiguration, DatadogConfiguration, or typed config migrations.
+  schema_overlay.yaml, SalukiConfiguration, DatadogConfiguration, or typed config migrations, or when
+  a bad value for one setting stops ADP from starting or makes it reject a configuration update.
 disable-model-invocation: false
 ---
 # /config-system

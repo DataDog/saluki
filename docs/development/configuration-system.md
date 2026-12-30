@@ -229,7 +229,8 @@ The field names one action for each context:
 An entry without `recovery` rejects in every context. The build fails if a context is missing, if a context names an
 action that it doesn't offer, or if an entry with `none` or `unknown` support has the field.
 
-Code generation copies the policy to `Leaf::recovery`. No entry declares a policy, so every setting rejects.
+Code generation copies the policy to `Leaf::recovery`. To find the settings that have a policy, search the overlay for
+`recovery:`.
 
 ### How recovery works
 
@@ -260,6 +261,31 @@ file with every key as written, without recovery.
 - `defer` leaves the bad value in the local sources. `LoadedConfiguration::local` shows the schema default instead.
   Standalone mode fails with the deferred errors. With an Agent, startup fails unless the Agent overrides the value. If a
   later snapshot drops that override, ADP rejects the snapshot.
+
+### Choose a recovery policy
+
+Decide from evidence about one setting at a time. An entry needs a reason for each action, and a test for each context.
+
+1. Find where the Agent reads the setting, and record what the Agent does with each value that ADP rejects. Check the
+   decoder too: it can accept values that ADP rejects. For example, the Agent reads `tags: host` in
+   `metric_tag_filterlist` as a list of one tag, but ADP rejects it.
+2. Ask what happens if ADP uses the schema default. If the default redirects data, listens on a new address, drops a
+   masking rule, or changes what is billed, keep `reject` for `local` and `initial`. An exception is a default that does
+   what the Agent does with every value that ADP rejects.
+3. For `local`, use `use_schema_default` if ADP can start with the default. Use `defer` if only a value from the Agent
+   makes it safe to start. Never use `defer` for a setting that ADP needs to reach the Agent, such as `cmd_port`.
+4. For `update`, prefer `keep_previous`. ADP already runs with the previous value, so this is often safe even if
+   `local` and `initial` reject.
+5. Keep `reject` and `reject_update` for a setting that ADP checks against another one, such as `forwarder_backoff_base`
+   and `forwarder_backoff_max`. The exception is a replacement that is safe with any value of the other setting.
+6. Add the setting to `declared_settings` in the tests of `loaded.rs`, which cover a bad local value, first snapshot, and
+   update. Then update the replay expectations that change.
+
+ADP and the Agent usually read the same `datadog.yaml`, so a bad value usually arrives twice: in the local configuration
+and in the first snapshot. `defer` doesn't help then. ADP removes the bad value of the Agent, the bad local value wins,
+and ADP doesn't start. `defer` helps only if the Agent sends a different value, for example from Remote Config. To start
+with a bad value in the shared file, a setting needs `use_schema_default` for `local` and `use_local_or_default` for
+`initial`.
 
 ### Translation errors
 
