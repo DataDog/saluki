@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["sampling","semantics"]};
+window.SIDEBAR_ITEMS = {"mod":["global_tags","sampling","semantics"]};
