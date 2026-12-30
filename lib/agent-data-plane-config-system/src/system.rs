@@ -2783,38 +2783,73 @@ mod tests {
     }
 
     #[test]
-    fn a_mixed_snapshot_keeps_the_previous_value_and_a_correction_then_applies() {
-        let connected = connect(
-            json!({}),
-            vec![explicit(WORKERS, json!(4)), explicit("log_level", json!("warn"))],
-            KEEP_PREVIOUS,
-        );
+    fn a_bad_worker_count_gives_the_same_result_in_one_snapshot_or_in_separate_updates() {
+        #[track_caller]
+        fn assert_accepted(connected: &Connected, workers: usize, log_level: &str) {
+            assert_eq!(
+                (connected.workers(), connected.log_level().as_str()),
+                (workers, log_level)
+            );
+            assert_eq!(connected.system.raw_snapshot()()[WORKERS], json!(workers));
+            assert_eq!(
+                connected.system.sources().provenance(&leaves::DOGSTATSD_WORKERS_COUNT),
+                Provenance::Explicit
+            );
+        }
+        let start = || {
+            connect(
+                json!({}),
+                vec![explicit(WORKERS, json!(4)), explicit("log_level", json!("warn"))],
+                DECLARED_POLICY,
+            )
+        };
+        let assert_kept_previous = |events: &[CapturedEvent], event| {
+            assert_workers_recovery(
+                events,
+                "Configuration update accepted with recovery.",
+                &[
+                    ("event", event),
+                    ("context", "update"),
+                    ("action", "keep_previous"),
+                    ("effective_source", "previous"),
+                    ("retained_provenance", "explicit"),
+                ],
+            );
+        };
 
+        let connected = start();
         let events = connected.apply(ConfigUpdate::snapshot([
             explicit(WORKERS, json!(-1)),
             explicit("log_level", json!("error")),
         ]));
+        assert_accepted(&connected, 4, "error");
+        assert_kept_previous(&events, "snapshot");
 
-        assert_eq!((connected.workers(), connected.log_level().as_str()), (4, "error"));
-        assert_workers_recovery(
-            &events,
-            "Configuration update accepted with recovery.",
-            &[
-                ("event", "snapshot"),
-                ("context", "update"),
-                ("action", "keep_previous"),
-                ("effective_source", "previous"),
-                ("retained_provenance", "explicit"),
-            ],
-        );
+        let separate = start();
+        let events = separate.apply(partial(WORKERS, json!(-1)));
+        assert_kept_previous(&events, "partial");
+        let events = separate.apply(partial("log_level", json!("error")));
+        assert!(recoveries(&events).is_empty());
+        assert!(separate.retained() == connected.retained());
 
         // The bad value is gone from the sources, so an unrelated update succeeds without another recovery.
         let events = connected.apply(partial("dogstatsd_port", json!(9125)));
         assert!(recoveries(&events).is_empty());
+        assert_accepted(&connected, 4, "error");
+        assert_eq!(connected.system.config().domains.dogstatsd.listeners.port, 9125);
+
         let events = connected.apply(partial(WORKERS, json!(6)));
         assert!(recoveries(&events).is_empty());
-        assert_eq!((connected.workers(), connected.log_level().as_str()), (6, "error"));
-        assert_eq!(connected.system.config().domains.dogstatsd.listeners.port, 9125);
+        assert_accepted(&connected, 6, "error");
+
+        // A bad port has no recovery, so ADP keeps nothing from this snapshot.
+        let error = connected.assert_rejects(ConfigUpdate::snapshot([
+            explicit(WORKERS, json!(-1)),
+            explicit("dogstatsd_port", json!(-1)),
+            explicit("log_level", json!("debug")),
+        ]));
+        assert!(error.contains(WORKERS) && error.contains("dogstatsd_port"), "{error}");
+        assert_accepted(&connected, 6, "error");
     }
 
     #[test]
