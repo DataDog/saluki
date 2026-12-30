@@ -158,6 +158,7 @@ impl AdditionalLogsEndpoint {
                 .transpose()
         };
 
+        // The Agent also reads the version of the intake API from `version` (#4190).
         Ok(Self {
             position,
             host: string(&path_of("host"), field(entry, "host"), decoder)?,
@@ -408,6 +409,9 @@ pub enum InvalidLogsEndpointReason {
     /// The URL or the entry has no host.
     NoHost,
 
+    /// The host has a character that can't go in a request URI.
+    InvalidHost,
+
     /// A `host:port` value has an IPv6 host without its closing `]`.
     MissingBracket,
 
@@ -432,6 +436,7 @@ impl fmt::Display for InvalidLogsEndpointReason {
         match self {
             Self::InvalidUrl(error) => write!(f, "{error}"),
             Self::NoHost => f.write_str("no host"),
+            Self::InvalidHost => f.write_str("the host has a character that can't go in a request URI"),
             Self::MissingBracket => f.write_str("missing ']' in address"),
             Self::MissingPort => f.write_str("missing port in address"),
             Self::TooManyColons => f.write_str("too many colons in address"),
@@ -794,10 +799,17 @@ fn validate_authority(authority: &str) -> Result<(), InvalidLogsEndpointReason> 
 ///
 /// The URL parser trims whitespace and writes an international host in ASCII form, as Go's HTTP client does for such
 /// a host. It also leaves out the default port of the scheme.
+///
+/// # Errors
+///
+/// Returns an error if the host doesn't parse, or has a character that the URL parser accepts and a request URI doesn't.
 fn normalize_authority(authority: &str, use_ssl: bool) -> Result<String, InvalidLogsEndpointReason> {
     let scheme = if use_ssl { "https" } else { "http" };
     let url = Url::parse(&format!("{scheme}://{authority}")).map_err(InvalidLogsEndpointReason::InvalidUrl)?;
     let host = url.host_str().ok_or(InvalidLogsEndpointReason::NoHost)?;
+    if host.contains(['"', '`', '{', '}']) {
+        return Err(InvalidLogsEndpointReason::InvalidHost);
+    }
     Ok(match url.port() {
         Some(port) => format!("{host}:{port}"),
         None => host.to_string(),
@@ -1404,6 +1416,7 @@ mod tests {
                 { "host": "https://a.example.com" },
                 { "host": "a.example.com", "port": 70000 },
                 { "host": "a.example.com", "api_key": "DELA[org]" },
+                { "host": "{region}.example.com" },
                 { "host": "b.example.com", "is_reliable": false, "connection_reset_interval": 0 },
             ]))
             .0,
@@ -1418,7 +1431,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         // The positions also count the first entry, which didn't decode.
-        assert_eq!(vec![1, 2, 3, 4], skipped);
+        assert_eq!(vec![1, 2, 3, 4, 5], skipped);
         assert_eq!(1, destinations.len());
         assert_eq!("https://b.example.com", destinations[0].endpoint.base_url());
         assert!(!destinations[0].is_reliable);
