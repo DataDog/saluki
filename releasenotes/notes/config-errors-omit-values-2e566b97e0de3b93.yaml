@@ -1,0 +1,6 @@
+enhancements:
+  - |
+    When Agent Data Plane can't use a setting's value, such as an unknown ``otlp_config.metrics.histograms.mode`` or a
+    malformed ``log_file_max_size``, the error no longer repeats the value, because a misplaced credential can be there.
+    It names the setting and the reason. For a list, such as ``metric_tag_filterlist``, it also gives the index of the
+    invalid entry, counting from 0. An error for a value of the wrong type can still repeat the value.

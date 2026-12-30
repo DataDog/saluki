@@ -265,6 +265,11 @@ impl UpdateState {
                     debug!("Applied configuration update.");
                 }
                 Err(e) => warn!(
+                    context = "update",
+                    event = match &update {
+                        ConfigUpdate::Snapshot(_) => "snapshot",
+                        ConfigUpdate::Partial(_) => "partial",
+                    },
                     error = %e,
                     "Rejected configuration update; keeping the last-known-good typed configuration."
                 ),
@@ -573,7 +578,7 @@ fn translate(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::collections::{BTreeSet, HashMap, HashSet};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -582,15 +587,16 @@ mod tests {
     use agent_data_plane_config::Provenance;
     use agent_data_plane_config::SalukiConfiguration;
     use datadog_agent_config::classifier::Pipeline;
-    use datadog_agent_config::{apply_datadog_env_vars, leaves, DatadogConfiguration};
+    use datadog_agent_config::{apply_datadog_env_vars, leaves, DatadogConfiguration, LeafValue, LEAVES};
     use futures::StreamExt as _;
     use saluki_config::dynamic::{ConfigSetting, ConfigUpdate, Provenance as StreamProvenance};
+    use saluki_error::GenericError;
     use serde_json::{json, Value};
     use tokio::sync::mpsc;
 
     use super::{
         evaluate, resolve_streamed_former_names, translate, translate_authoritative, translate_strict,
-        ConfigurationSystem, Error, SalukiOnly, SourceTree, STREAMED_FORMER_NAMES,
+        ConfigurationSystem, Error, SalukiOnly, SourceTree, Stages, STREAMED_FORMER_NAMES,
     };
     use crate::compatibility::log_capture;
     use crate::datadog_yaml;
@@ -1537,6 +1543,144 @@ mod tests {
         // The invalid update was rejected whole: the field keeps its last-known-good value rather
         // than falling back to a default, and the later valid update still applied.
         assert_eq!(system.config().domains.dogstatsd.listeners.workers_count, 4);
+    }
+
+    /// Digits that every value in [`bad_snapshots`] contains, however it is printed.
+    const MARKER: &str = "8675309";
+
+    /// Returns snapshots that together give a bad value to every setting that can fail translation.
+    ///
+    /// Each snapshot sets every supported setting, so a setting that starts to reject values is covered too.
+    fn bad_snapshots() -> Vec<Vec<ConfigSetting>> {
+        let text = format!("secret-{MARKER}");
+        let object = json!({ "name": [text], "prefix": [text], "tags": text });
+        // An integer is below zero, or above the range of `u32`. A float is not representable as a duration.
+        [json!(-8_675_309), json!(8_675_309_000_000_i64)]
+            .into_iter()
+            .map(|integer| {
+                let defaults = DatadogConfiguration::default();
+                LEAVES
+                    .iter()
+                    .filter_map(|leaf| {
+                        let value = match (leaf.get)(&defaults) {
+                            // `true` enables the logs agent, without which the processing rules aren't read.
+                            LeafValue::Bool(_) => json!(true),
+                            LeafValue::I64(_) | LeafValue::OptionI64(_) => integer.clone(),
+                            LeafValue::F64(_) => json!(8_675_309e100),
+                            LeafValue::Str(_) | LeafValue::OptionStr(_) => json!(text),
+                            LeafValue::StringList(_) => json!([text]),
+                            LeafValue::Json(_) | LeafValue::JsonList(_) => json!([text, object]),
+                            LeafValue::JsonMapList(_) => json!([object]),
+                            _ => return None,
+                        };
+                        Some(ConfigSetting::explicit(leaf.key, value))
+                    })
+                    .chain([ConfigSetting::explicit("api_key", json!(TEST_API_KEY))])
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Asserts that `text` doesn't contain the digits of a value from [`bad_snapshots`].
+    #[track_caller]
+    fn assert_omits_marker(text: &str) {
+        let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+        assert!(!digits.contains(MARKER), "{text}");
+    }
+
+    #[test]
+    fn no_translation_error_or_rejection_warning_contains_the_bad_value() {
+        let mut failed = BTreeSet::new();
+        for settings in bad_snapshots() {
+            let update = ConfigUpdate::snapshot(settings);
+            let evaluation = evaluate(&SourceTree::empty(), &SourceTree::empty(), &update);
+            let errors = match evaluation.stages {
+                Stages::Untranslatable { errors } => errors,
+                Stages::Undeserializable(error) => panic!("the snapshot should deserialize: {error}"),
+                Stages::Translated { .. } => panic!("the snapshot should fail translation"),
+            };
+            for error in &errors {
+                assert_omits_marker(&error.to_string());
+                failed.insert(error.key());
+            }
+
+            let warnings = rejection_warnings(update);
+            assert_eq!(warnings.len(), 1);
+            let warning = &warnings[0];
+            assert_eq!(warning["context"], "update");
+            assert_eq!(warning["event"], "snapshot");
+            assert_eq!(warning["error"], errors.to_string());
+            for value in warning.values() {
+                assert_omits_marker(value);
+            }
+        }
+        assert_eq!(
+            failed.len(),
+            42,
+            "the number of settings that can fail translation changed: {failed:#?}"
+        );
+    }
+
+    #[test]
+    fn a_rejected_partial_update_logs_one_warning_with_its_event() {
+        let warnings = rejection_warnings(ConfigUpdate::Partial(ConfigSetting::explicit(
+            "dogstatsd_workers_count",
+            json!(-8_675_309),
+        )));
+
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0]["context"], "update");
+        assert_eq!(warnings[0]["event"], "partial");
+        assert_eq!(
+            warnings[0]["error"],
+            "1 config translation error(s):\n  - error translating config key `dogstatsd_workers_count`, worker count \
+             must be greater than or equal to 0"
+        );
+    }
+
+    /// Returns the fields of each rejection warning that the update task logs for `update`.
+    fn rejection_warnings(update: ConfigUpdate) -> Vec<HashMap<String, String>> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("the runtime builds");
+        let (_, events) = log_capture::capture(|| {
+            runtime.block_on(async {
+                let (agent_tx, agent_rx) = mpsc::channel(2);
+                agent_tx.send(ConfigUpdate::snapshot([])).await.unwrap();
+                agent_tx.send(update).await.unwrap();
+                drop(agent_tx);
+                let base = SourceTree::all_explicit(json!({ "api_key": TEST_API_KEY }));
+                let (_system, updates) = ConfigurationSystem::connected(agent_rx, base)
+                    .await
+                    .expect("system builds");
+                assert!(matches!(updates.run().await, Err(Error::UpdateStreamClosed)));
+            })
+        });
+        events
+            .into_iter()
+            .filter(|event| event.fields["message"].starts_with("Rejected configuration update"))
+            .map(|event| event.fields)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_startup_failure_printed_with_its_source_chain_omits_the_bad_value() {
+        // `main` returns the startup failure as a `GenericError`, which Rust prints with `{:?}`: the error, and then
+        // each error in its source chain.
+        let settings = bad_snapshots().remove(0);
+        let (agent_tx, agent_rx) = mpsc::channel(1);
+        agent_tx.send(ConfigUpdate::snapshot(settings)).await.unwrap();
+
+        let Err(error) = ConfigurationSystem::connected(agent_rx, SourceTree::empty()).await else {
+            panic!("the bad snapshot should fail startup");
+        };
+
+        let error = GenericError::from(error);
+        let printed = format!("{error:?}");
+        assert!(printed.contains("`log_file_max_size`, invalid size"), "{printed}");
+        assert!(printed.contains("Caused by:"), "{printed}");
+        assert!(!printed.contains(MARKER), "{printed}");
     }
 
     #[tokio::test]
