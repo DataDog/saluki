@@ -200,6 +200,7 @@ fn logs_configuration(endpoint: String) -> DatadogLogsForwarderConfiguration {
 fn additional_destination(endpoint: &str, is_reliable: bool) -> AdditionalLogsDestination {
     AdditionalLogsDestination {
         endpoint: endpoint.to_string(),
+        startup_api_key: "additional-api-key".to_string(),
         api_key: Live::new_fixed("additional-api-key".to_string()),
         is_reliable,
         connection_reset_interval: Duration::ZERO,
@@ -532,6 +533,31 @@ async fn the_api_key_follows_its_live_view() {
     let received = intake.received();
     assert_eq!(Some("first-key"), received[0].header("dd-api-key"));
     assert_eq!(Some("second-key"), received.last().unwrap().header("dd-api-key"));
+}
+
+/// The configuration can change after the endpoint is resolved and before the forwarder builds.
+#[tokio::test]
+async fn an_additional_intake_keeps_its_startup_key_when_the_live_key_is_unusable() {
+    for unusable in ["", "two\nlines"] {
+        let primary = Intake::failing(StatusCode::OK, 0).await;
+        let additional = Intake::failing(StatusCode::OK, 0).await;
+        let config = DatadogLogsForwarderConfiguration {
+            additional_destinations: vec![AdditionalLogsDestination {
+                startup_api_key: "startup-key".to_string(),
+                api_key: Live::new_fixed(unusable.to_string()),
+                ..additional_destination(&additional.endpoint, true)
+            }],
+            ..logs_configuration(primary.endpoint.clone())
+        };
+        let forwarder = TestComponentDriver::forwarder(config).await.unwrap();
+
+        forwarder.send(logs_payload("[{\"message\":\"startup\"}]")).await;
+        forwarder.shutdown().await.unwrap();
+
+        let received = additional.received();
+        assert_eq!(1, received.len(), "{unusable:?}");
+        assert_eq!(Some("startup-key"), received[0].header("dd-api-key"), "{unusable:?}");
+    }
 }
 
 /// A payload that the forwarder accepted before the shutdown is delivered.
