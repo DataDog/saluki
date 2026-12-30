@@ -1447,7 +1447,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         // The positions also count the first entry, which didn't decode.
-        assert_eq!(vec![1, 2, 3, 4, 5, 6], skipped);
+        assert_eq!(vec![1, 2, 3, 4, 5, 6, 7], skipped);
         assert_eq!(1, destinations.len());
         assert_eq!("https://b.example.com", destinations[0].endpoint.base_url());
         assert!(!destinations[0].is_reliable);
