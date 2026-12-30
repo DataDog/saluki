@@ -89,8 +89,9 @@ pub struct LogsFailoverState {
 
     /// Whether logs fail over.
     ///
-    /// While this is on, even if `enabled` is off, a payload that can't go to the failover region doesn't wait for a
-    /// primary intake that is retrying. The primary intake loses that payload if its queue is full.
+    /// While this is on, a payload that can't go to the failover region doesn't wait for a destination that is retrying,
+    /// even if `enabled` is off. A destination that is retrying loses that payload if its queue is full. An unreliable
+    /// destination can get the payload before a reliable destination accepts it.
     pub failover_logs: bool,
 }
 
@@ -112,7 +113,7 @@ pub struct AdditionalLogsDestination {
     ///
     /// A reliable destination retries. It holds up the pipeline while its queue is full and it isn't retrying, or while
     /// every reliable destination is retrying. An unreliable destination sends each payload once, and only after a
-    /// reliable destination accepted it.
+    /// reliable destination accepted it. [`LogsFailoverState::failover_logs`] describes the exception.
     pub is_reliable: bool,
 
     /// Age at which a connection to the intake closes. [`Duration::ZERO`] keeps connections open.

@@ -11,8 +11,8 @@
 //! The destination of the failover region is reliable, with two more rules:
 //!
 //! - It gets only the payloads that can go to the failover region. While `failover_logs` is on, the worker doesn't wait
-//!   for another destination to accept the other payloads: the primary region can be down for good, and the payloads for
-//!   the failover region wait behind them. Only `failover_logs` decides this, even while `enabled` is off.
+//!   for a destination that is retrying to accept the other payloads. The primary region can be down for good, and the
+//!   payloads for the failover region wait behind them. Only `failover_logs` decides this, even while `enabled` is off.
 //! - It accepts a payload without sending it while the failover isn't active. So a payload that can go to the failover
 //!   region doesn't wait for a primary region that is down.
 //!
@@ -52,7 +52,8 @@ pub(super) struct Worker {
 impl Worker {
     /// Creates a worker.
     ///
-    /// `reliable` must not be empty: a payload has to reach a reliable destination before the worker takes the next one.
+    /// `reliable` must not be empty: outside a failover, a payload has to reach a reliable destination before the worker
+    /// takes the next one.
     pub(super) fn new(
         reliable: Vec<DestinationSender>, unreliable: Vec<DestinationSender>, telemetry: LogsForwarderTelemetry,
     ) -> Self {
