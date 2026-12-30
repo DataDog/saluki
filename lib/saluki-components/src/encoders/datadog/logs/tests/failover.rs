@@ -1,10 +1,12 @@
 //! Tests of the batches that the logs encoder keeps for the failover region.
 
+use std::time::Duration;
+
 use http_body_util::BodyExt as _;
 use saluki_common::sync::live::{self, Live};
 use saluki_core::{
     accounting::{ComponentBounds, ComponentRegistry},
-    components::{encoders::*, BuildContext},
+    components::{encoders::*, test_util::TestComponentDriver, BuildContext},
     data_model::event::{log::Log, Event},
     support::SubsystemIdentifier,
     topology::{OutputName, PayloadsBuffer, PayloadsDispatcher},
@@ -13,6 +15,7 @@ use stringtheory::MetaString;
 use tokio::sync::mpsc;
 
 use super::super::*;
+use crate::encoders::BufferedIncrementalConfiguration;
 
 /// Number of logs that a payload holds in these tests.
 const MAX_LOGS_PER_PAYLOAD: usize = 6;
@@ -62,20 +65,25 @@ impl Driver {
     async fn payloads(&mut self) -> Vec<(bool, Vec<String>)> {
         let mut payloads = Vec::new();
         while let Ok(payload) = self.payloads.try_recv() {
-            let (meta, request) = payload.try_into_http_payload().unwrap().into_parts();
-            let body = request.into_body().collect().await.unwrap().to_bytes();
-            let body = zstd::stream::decode_all(body.as_ref()).unwrap();
-            let logs: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
-            assert_eq!(meta.event_count(), logs.len());
-            payloads.push((
-                meta.get::<MrfLogsPayload>().is_some(),
-                logs.iter()
-                    .map(|log| log["message"].as_str().unwrap().to_string())
-                    .collect(),
-            ));
+            payloads.push(decode(payload).await);
         }
         payloads
     }
+}
+
+/// Returns whether `payload` can go to the failover region, and its messages.
+async fn decode(payload: PayloadsBuffer) -> (bool, Vec<String>) {
+    let (meta, request) = payload.try_into_http_payload().unwrap().into_parts();
+    let body = request.into_body().collect().await.unwrap().to_bytes();
+    let body = zstd::stream::decode_all(body.as_ref()).unwrap();
+    let logs: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+    assert_eq!(meta.event_count(), logs.len());
+    (
+        meta.get::<MrfLogsPayload>().is_some(),
+        logs.iter()
+            .map(|log| log["message"].as_str().unwrap().to_string())
+            .collect(),
+    )
 }
 
 fn log(service: &str, message: &str) -> Event {
@@ -226,6 +234,46 @@ async fn a_change_during_a_flush_keeps_the_batch_of_the_log_that_waits() {
         vec![batch(false, &["main", "after"]), batch(true, &[&long])],
         driver.payloads().await
     );
+}
+
+/// A full batch goes out alone. The timer, or the shutdown, then sends what both batches hold.
+#[tokio::test(start_paused = true)]
+async fn the_running_encoder_sends_both_batches_after_a_full_one() {
+    const FLUSH_INTERVAL: Duration = Duration::from_secs(5);
+
+    for by_timer in [true, false] {
+        let config = config().with_failover(Live::new_fixed(filter(true, &["web"])));
+        let config = BufferedIncrementalConfiguration::new(config, FLUSH_INTERVAL).with_periodic_flush();
+        let (encoder, mut output) = TestComponentDriver::options()
+            .with_wait_timeout(Duration::from_secs(60))
+            .encoder(config)
+            .await
+            .unwrap();
+
+        encoder.send_event(log("db", "main 1")).await;
+        for message in ["1", "2", "3", "4", "5", "6", "7"] {
+            encoder.send_event(log("web", message)).await;
+        }
+        encoder.send_event(log("db", "main 2")).await;
+        let mut payloads = vec![decode(output.next().await.unwrap()).await];
+        if by_timer {
+            for _ in 0..2 {
+                payloads.push(decode(output.next().await.unwrap()).await);
+            }
+        }
+        encoder.shutdown().await.unwrap();
+        for payload in output.collect().await {
+            payloads.push(decode(payload).await);
+        }
+
+        assert_eq!(batch(true, &["1", "2", "3", "4", "5", "6"]), payloads[0], "{by_timer}");
+        payloads[1..].sort();
+        assert_eq!(
+            [batch(false, &["main 1", "main 2"]), batch(true, &["7"])],
+            payloads[1..],
+            "{by_timer}"
+        );
+    }
 }
 
 #[test]
