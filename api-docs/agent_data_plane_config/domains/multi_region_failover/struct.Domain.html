@@ -25,7 +25,7 @@ setting has a default, so a failover region that is configured with neither has 
 <a href="struct.Domain.html#structfield.site" title="field agent_data_plane_config::domains::multi_region_failover::Domain::site"><code>site</code></a> is set, the Datadog failover trace intake is derived from it. A failover region that is
 configured with neither setting has no endpoint.</p>
 <p>This follows the trace-agent, which passes the prefix <code>https://trace.agent.mrf.</code> and <code>dd_url</code> to
-[<code>GetMRFEndpoint</code>]. That function returns <code>dd_url</code> unchanged when it is set, and otherwise appends <code>site</code> to the
+<code>GetMRFEndpoint</code>. That function returns <code>dd_url</code> unchanged when it is set, and otherwise appends <code>site</code> to the
 prefix. The trace-agent sends to the result as it is. See:</p>
 <ul>
 <li><code>GetMRFEndpoint</code>: https://github.com/DataDog/datadog-agent/blob/30c1a0d7743c448dd1657f28e0c1782732c76f07/pkg/config/utils/endpoints.go#L382-L394</li>
