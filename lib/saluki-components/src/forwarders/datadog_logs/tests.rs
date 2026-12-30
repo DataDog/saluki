@@ -185,6 +185,7 @@ fn logs_configuration(endpoint: String) -> DatadogLogsForwarderConfiguration {
         endpoint,
         api_key: Live::new_fixed("logs-api-key".to_string()),
         additional_destinations: Vec::new(),
+        failover_destination: None,
         secrets_in_use: Live::new_fixed(false),
         max_concurrent_sends: 2,
         use_v2_api: true,
@@ -205,6 +206,25 @@ fn additional_destination(endpoint: &str, is_reliable: bool) -> AdditionalLogsDe
         is_reliable,
         connection_reset_interval: Duration::ZERO,
     }
+}
+
+/// Returns the destination of a failover region at `endpoint`.
+fn failover_destination(endpoint: &str, state: Live<LogsFailoverState>) -> LogsFailoverDestination {
+    LogsFailoverDestination {
+        endpoint: endpoint.to_string(),
+        startup_api_key: "failover-api-key".to_string(),
+        api_key: Live::new_fixed("failover-api-key".to_string()),
+        state,
+    }
+}
+
+/// Builds a payload that the logs encoder marked for the failover region.
+fn mrf_payload(body: &str) -> Payload {
+    let Payload::Http(payload) = logs_payload(body) else {
+        unreachable!()
+    };
+    let (meta, request) = payload.into_parts();
+    Payload::Http(HttpPayload::new(meta.with(MrfLogsPayload), request))
 }
 
 /// Returns the body of the payload with this number.
@@ -480,6 +500,7 @@ fn destination_payload() -> Arc<LogsPayload> {
     Arc::new(LogsPayload {
         request,
         event_count: meta.event_count(),
+        is_mrf: false,
     })
 }
 
@@ -558,6 +579,33 @@ async fn an_additional_intake_keeps_its_startup_key_when_the_live_key_is_unusabl
         assert_eq!(1, received.len(), "{unusable:?}");
         assert_eq!(Some("startup-key"), received[0].header("dd-api-key"), "{unusable:?}");
     }
+}
+
+/// A bad live key must not fail the build, which would also stop the primary intake.
+#[tokio::test]
+async fn the_failover_region_keeps_its_startup_key_when_the_live_key_is_unusable() {
+    let primary = Intake::failing(StatusCode::OK, 0).await;
+    let failover = Intake::failing(StatusCode::OK, 0).await;
+    let state = LogsFailoverState {
+        enabled: true,
+        failover_logs: true,
+    };
+    let config = DatadogLogsForwarderConfiguration {
+        failover_destination: Some(LogsFailoverDestination {
+            startup_api_key: "startup-key".to_string(),
+            api_key: Live::new_fixed("two\nlines".to_string()),
+            ..failover_destination(&failover.endpoint, Live::new_fixed(state))
+        }),
+        ..logs_configuration(primary.endpoint.clone())
+    };
+    let forwarder = TestComponentDriver::forwarder(config).await.unwrap();
+
+    forwarder.send(mrf_payload("[{\"message\":\"startup\"}]")).await;
+    forwarder.shutdown().await.unwrap();
+
+    let received = failover.received();
+    assert_eq!(1, received.len());
+    assert_eq!(Some("startup-key"), received[0].header("dd-api-key"));
 }
 
 /// A payload that the forwarder accepted before the shutdown is delivered.
@@ -749,6 +797,97 @@ async fn an_outage_of_the_only_reliable_intake_also_holds_up_an_unreliable_intak
     assert_eq!(2, primary.bodies().len());
 }
 
+/// The failover region gets the payloads marked for it, and only while the failover is active.
+#[tokio::test]
+async fn the_failover_region_follows_the_live_failover_settings() {
+    let primary = Intake::failing(StatusCode::OK, 0).await;
+    let failover = Intake::failing(StatusCode::OK, 0).await;
+    let active = LogsFailoverState {
+        enabled: true,
+        failover_logs: true,
+    };
+    let inactive = LogsFailoverState {
+        enabled: true,
+        failover_logs: false,
+    };
+    let (mut publisher, source) = live::channel(inactive.clone());
+    let config = DatadogLogsForwarderConfiguration {
+        failover_destination: Some(failover_destination(&failover.endpoint, source.live(|state| state))),
+        ..logs_configuration(primary.endpoint.clone())
+    };
+    let forwarder = TestComponentDriver::forwarder(config).await.unwrap();
+
+    // The worker is done with the first payload when the primary intake gets the second one.
+    forwarder.send(mrf_payload(&numbered_body(0))).await;
+    forwarder.send(logs_payload(&numbered_body(1))).await;
+    forwarder
+        .wait_until(|| primary.count() == 2, || "two requests to the primary intake".into())
+        .await;
+
+    publisher.publish(active);
+    forwarder.send(logs_payload(&numbered_body(2))).await;
+    forwarder.send(mrf_payload(&numbered_body(3))).await;
+    forwarder
+        .wait_until(|| failover.count() == 1, || "a request to the failover region".into())
+        .await;
+
+    publisher.publish(inactive);
+    forwarder.send(mrf_payload(&numbered_body(4))).await;
+    forwarder.shutdown().await.unwrap();
+
+    assert_eq!(5, primary.bodies().len());
+    let expected = Bytes::from(numbered_body(3));
+    assert_eq!(BTreeSet::from([expected]), failover.bodies());
+    for request in failover.received() {
+        assert_eq!(Some("failover-api-key"), request.header("dd-api-key"));
+    }
+}
+
+/// During an active failover, an outage of the primary region doesn't hold up the logs of the failover region, even
+/// when payloads that can't go there are ahead of them.
+#[tokio::test]
+async fn the_failover_region_gets_logs_during_an_outage_of_the_primary_region() {
+    let primary_healthy = Arc::new(AtomicBool::new(false));
+    let primary = Intake::recovering(&primary_healthy).await;
+    let failover = Intake::failing(StatusCode::OK, 0).await;
+    let (mut publisher, source) = live::channel(LogsFailoverState {
+        enabled: true,
+        failover_logs: false,
+    });
+    let config = DatadogLogsForwarderConfiguration {
+        failover_destination: Some(failover_destination(&failover.endpoint, source.live(|state| state))),
+        ..logs_configuration(primary.endpoint.clone())
+    };
+    let forwarder = TestComponentDriver::forwarder(config).await.unwrap();
+
+    forwarder.send(logs_payload(&numbered_body(0))).await;
+    forwarder
+        .wait_until(|| primary.count() >= 2, || "a retry to the primary intake".into())
+        .await;
+    // The worker holds the first of these payloads until the failover starts.
+    forwarder.send(logs_payload(&numbered_body(1))).await;
+    forwarder.send(mrf_payload(&numbered_body(2))).await;
+    let attempts = primary.count();
+    forwarder
+        .wait_until(|| primary.count() >= attempts + 3, || "more retries".into())
+        .await;
+    assert_eq!(0, failover.count());
+
+    publisher.publish(LogsFailoverState {
+        enabled: true,
+        failover_logs: true,
+    });
+    forwarder
+        .wait_until(|| failover.count() == 1, || "a request to the failover region".into())
+        .await;
+    assert_eq!(numbered_body(2).as_bytes(), failover.received()[0].body.as_ref());
+
+    primary_healthy.store(true, SeqCst);
+    forwarder.shutdown().await.unwrap();
+    assert_eq!(3, primary.bodies().len(), "the queue of the primary intake had room");
+    assert_eq!(1, failover.count());
+}
+
 #[tokio::test]
 async fn an_invalid_additional_destination_fails_the_build() {
     let config = DatadogLogsForwarderConfiguration {
@@ -761,13 +900,15 @@ async fn an_invalid_additional_destination_fails_the_build() {
 
 #[test]
 fn memory_bounds_count_the_payloads_that_the_forwarder_holds() {
-    for additional in 0..3 {
+    for (additional, failover) in [(0, false), (1, false), (2, false), (0, true), (1, true)] {
         let config = DatadogLogsForwarderConfiguration {
             max_concurrent_sends: 3,
             max_payload_size: 2_000_000,
             additional_destinations: (0..additional)
                 .map(|_| additional_destination("https://other.example.com", true))
                 .collect(),
+            failover_destination: failover
+                .then(|| failover_destination("https://mrf.example.com", Live::new_fixed(Default::default()))),
             ..logs_configuration("https://logs.example.com".to_string())
         };
 
@@ -777,13 +918,13 @@ fn memory_bounds_count_the_payloads_that_the_forwarder_holds() {
 
         // One payload that waits for a destination, and for each destination eight in the queue and three in flight,
         // each in flight with the start of its response body.
-        let destinations = 1 + additional;
+        let destinations = 1 + additional + usize::from(failover);
         let held = (1 + destinations * (DESTINATION_QUEUE_CAPACITY + 3)) * payload_buffer_size(config.max_payload_size)
             + destinations * 3 * MAX_RESPONSE_BODY_BYTES;
         assert_eq!(
             bounds.total_minimum_required_bytes() + held,
             bounds.total_firm_limit_bytes(),
-            "{additional} additional destinations"
+            "{additional} additional destinations, failover region: {failover}"
         );
     }
 }

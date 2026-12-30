@@ -31,6 +31,7 @@ pub(crate) fn logs_forwarder_configuration(
         endpoint: endpoint.base_url(),
         api_key,
         additional_destinations,
+        failover_destination: None,
         secrets_in_use,
         max_concurrent_sends: sender.max_concurrent_sends,
         use_v2_api: sender.use_v2_api,

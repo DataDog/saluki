@@ -51,6 +51,9 @@ pub(super) struct LogsPayload {
 
     /// Number of logs in the payload.
     pub(super) event_count: usize,
+
+    /// Whether the logs can go to the failover region.
+    pub(super) is_mrf: bool,
 }
 
 /// The settings of an HTTP logs destination.
