@@ -1,7 +1,10 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use saluki_error::{generic_error, GenericError};
-use saluki_io::net::client::http::{HttpProtocol, TlsMinimumVersion};
+use saluki_io::{
+    compression::CompressionScheme,
+    net::client::http::{HttpProtocol, TlsMinimumVersion},
+};
 use tracing::warn;
 
 use super::{
@@ -465,8 +468,15 @@ impl ForwarderConfiguration {
     }
 
     /// Returns whether the configured metrics compressor is incompatible with Metrics V3.
+    ///
+    /// The metrics encoder decides from the same [`CompressionScheme`]. If the two disagree, the forwarder drops the
+    /// payloads that the encoder makes.
     pub(crate) fn compressor_disables_metrics_v3(&self) -> bool {
-        self.serializer_compressor_kind.trim().eq_ignore_ascii_case("zlib")
+        // The level doesn't affect which scheme this selects.
+        matches!(
+            CompressionScheme::new(&self.serializer_compressor_kind, 0),
+            CompressionScheme::Zlib(_)
+        )
     }
 
     /// Returns the TLS key log file path, if configured.
@@ -712,7 +722,7 @@ mod tests {
 
     #[test]
     fn serializer_compressor_kind_zlib_disables_metrics_v3() {
-        for (kind, expected) in [("zstd", false), ("zlib", true), (" ZLIB ", true)] {
+        for (kind, expected) in [("zstd", false), ("zlib", true), (" ZLIB ", false)] {
             let config = ForwarderConfiguration {
                 serializer_compressor_kind: kind.to_string(),
                 ..forwarder_configuration()
