@@ -335,6 +335,8 @@ impl Forwarder for DatadogLogsForwarder {
         let mut health = context.take_health_handle();
 
         // The refreshers are supervised children of this component, and stop when it returns.
+        //
+        // The secrets gate can hold an old setting until its refresher runs for the first time. Issue #4200 tracks this.
         secrets_refresher.spawn();
 
         let mut reliable = Vec::new();
