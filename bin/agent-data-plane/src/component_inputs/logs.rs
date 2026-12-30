@@ -28,6 +28,7 @@ pub(crate) fn logs_forwarder_configuration(
         forwarder: forwarder_configuration(shared),
         endpoint: endpoint.base_url(),
         api_key,
+        additional_destinations: Vec::new(),
         secrets_in_use,
         max_concurrent_sends: sender.max_concurrent_sends,
         use_v2_api: sender.use_v2_api,
