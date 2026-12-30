@@ -34,6 +34,9 @@
 //!
 //! # Collisions
 //!
+//! Repeated YAML keys keep their last value before Datadog key resolution. A repeated section replaces
+//! the whole earlier section, and a repeated key's final null replaces its earlier non-null value.
+//!
 //! Spellings that resolve to the same place never fail the load. Which one the Agent keeps mostly
 //! depends on Go map order, so ADP applies its own stable rules:
 //!
@@ -48,20 +51,19 @@
 //!
 //! The other spellings are dropped.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::OnceLock;
 
 use datadog_agent_config::{datadog_leaf_paths, datadog_renamed_keys, RenamedKey};
-use serde::de::{self, DeserializeSeed, IntoDeserializer as _, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
 /// Parses `text` into the base value, resolving Datadog keys the way the Agent does.
 ///
-/// Parser options, limits, merge keys and the secret-free error text come from
-/// `saluki_config::yaml::from_str`. A document with no Datadog path parses exactly as
-/// `serde_json::Value` would.
+/// Limits and secret-free error text come from `saluki_config::yaml::options`. Repeated keys keep
+/// their last value, and YAML merges apply in document order, as in Go YAML v2.
 ///
 /// # Errors
 ///
@@ -71,13 +73,16 @@ pub(crate) fn from_str(text: &str) -> Result<Value, String> {
     from_str_in(text, DatadogPaths::get())
 }
 
+/// Parses the fallback reading with the same duplicate policy, but no Datadog key resolution.
+pub(crate) fn from_str_as_written(text: &str) -> Result<Value, String> {
+    let document = raw::Document::parse(text)?;
+    plain_value(&document.root, false, &document)
+}
+
 /// Same as [`from_str`], with `paths` as the Datadog paths.
 fn from_str_in(text: &str, paths: &DatadogPaths) -> Result<Value, String> {
-    let root = SectionVisitor {
-        paths,
-        section: Vec::new(),
-    };
-    let node = saluki_config::yaml::from_str_seed(text, root).map_err(|e| e.to_string())?;
+    let document = raw::Document::parse(text)?;
+    let node = section_value(&document.root, paths, &[], &document)?;
     Ok(match node {
         Node::Section(entries) => {
             let mut placements = Placements::new(paths);
@@ -141,28 +146,6 @@ enum Node {
     Value(Value),
 }
 
-/// How the value at `key` inside the section at `section` is read.
-enum Shape<'p> {
-    /// Outside the Datadog schema: built exactly as `serde_json::Value` builds it.
-    Plain,
-    /// A Datadog section, read by the visitor for its canonical path.
-    Section(SectionVisitor<'p>),
-    /// A Datadog leaf's value: every map key, at any depth, is rendered like Go's `%v`.
-    Leaf,
-}
-
-impl<'de> DeserializeSeed<'de> for Shape<'_> {
-    type Value = Node;
-
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Node, D::Error> {
-        match self {
-            Shape::Plain => Value::deserialize(deserializer).map(Node::Value),
-            Shape::Section(section) => section.deserialize(deserializer),
-            Shape::Leaf => LeafValue.deserialize(deserializer).map(Node::Value),
-        }
-    }
-}
-
 /// Builds scalars exactly as `serde_json::Value`'s own deserializer builds them.
 macro_rules! visit_scalars {
     ($de:lifetime) => {
@@ -204,164 +187,96 @@ macro_rules! visit_scalars {
     };
 }
 
-impl From<Value> for Node {
-    fn from(value: Value) -> Self {
-        Node::Value(value)
-    }
-}
+mod raw;
 
-/// Reads a map at the root or at the Datadog section at its canonical path, keeping keys as written.
-struct SectionVisitor<'p> {
-    paths: &'p DatadogPaths,
-    // The canonical path of the section; empty at the root.
-    section: Vec<String>,
-}
+/// Reads a section after YAML merges and exact duplicate keys resolve.
+fn section_value(
+    node: &raw::RawNode, paths: &DatadogPaths, section: &[String], document: &raw::Document,
+) -> Result<Node, String> {
+    let raw::RawNode::Map(..) = node else {
+        return plain_value(node, false, document).map(Node::Value);
+    };
 
-impl<'p> SectionVisitor<'p> {
-    /// How the value at `key` in this section is read.
-    fn shape_of(&self, key: &str) -> Shape<'p> {
-        let path = canonical_path(&self.section, key);
-        match self.paths.kind(&path) {
-            Some(PathKind::Leaf | PathKind::Former) => Shape::Leaf,
-            Some(PathKind::Section) => Shape::Section(SectionVisitor {
-                paths: self.paths,
-                section: path,
-            }),
-            None => Shape::Plain,
+    let mut entries = Vec::new();
+    for (key, spelling, value) in document.entries(node, false)? {
+        if key.is_none() {
+            return Err("null mapping keys are not supported; quote the key to use it as text".to_owned());
         }
+        let path = canonical_path(section, spelling);
+        let value = match paths.kind(&path) {
+            Some(PathKind::Leaf | PathKind::Former) => Node::Value(plain_value(value, true, document)?),
+            Some(PathKind::Section) => section_value(value, paths, &path, document)?,
+            None => Node::Value(plain_value(value, false, document)?),
+        };
+        entries.push((spelling.to_owned(), value));
     }
+    Ok(Node::Section(entries))
 }
 
-impl<'de> DeserializeSeed<'de> for SectionVisitor<'_> {
-    type Value = Node;
+/// Converts values only after their containing map's exact duplicates resolve.
+fn plain_value(node: &raw::RawNode, typed: bool, document: &raw::Document) -> Result<Value, String> {
+    match node {
+        raw::RawNode::Scalar(value) => Ok(value.clone()),
+        raw::RawNode::Seq(items) => items
+            .iter()
+            .map(|item| plain_value(item, typed, document))
+            .collect::<Result<Vec<_>, _>>()
+            .map(Value::Array),
+        raw::RawNode::Map(..) => {
+            let mut written = HashSet::new();
+            let mut entries = Map::new();
+            for (key, spelling, node) in document.entries(node, typed)? {
+                let key = key
+                    .ok_or_else(|| "null mapping keys are not supported; quote the key to use it as text".to_owned())?;
+                let key = if typed { key } else { Key::Written(spelling.to_owned()) };
+                let value = plain_value(node, typed, document)?;
 
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Node, D::Error> {
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for SectionVisitor<'_> {
-    type Value = Node;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("any valid YAML value")
-    }
-
-    visit_scalars!('de);
-
-    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Node, A::Error> {
-        // A list where a section belongs is outside the schema.
-        Value::deserialize(de::value::SeqAccessDeserializer::new(seq)).map(Node::Value)
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Node, A::Error> {
-        let mut entries = Vec::new();
-        while let Some(key) = map.next_key_seed(WrittenKey)? {
-            let value = map.next_value_seed(self.shape_of(&key))?;
-            entries.push((key, value));
-        }
-        Ok(Node::Section(entries))
-    }
-}
-
-/// A Datadog leaf's value, with every map key rendered like Go's `%v`.
-struct LeafValue;
-
-impl<'de> DeserializeSeed<'de> for LeafValue {
-    type Value = Value;
-
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for LeafValue {
-    type Value = Value;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("any valid YAML value")
-    }
-
-    visit_scalars!('de);
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
-        let mut items = Vec::new();
-        while let Some(item) = seq.next_element_seed(LeafValue)? {
-            items.push(item);
-        }
-        Ok(Value::Array(items))
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
-        // Keys that were written as the text they render to. Such a key keeps its entry when a typed
-        // key renders to the same text; otherwise the later entry wins. A null yields to any other value.
-        let mut written = std::collections::HashSet::new();
-        let mut entries = Map::new();
-        while let Some(key) = map.next_key_seed(RenderedKey)? {
-            let value = map.next_value_seed(LeafValue)?;
-            if value.is_null() {
-                let (Key::Written(text) | Key::Typed(text)) = key;
-                entries.entry(text).or_insert(value);
-                continue;
-            }
-            match key {
-                Key::Written(text) => {
-                    written.insert(text.clone());
-                    entries.insert(text, value);
+                // Distinct YAML keys can render to the same text. A written string wins over a
+                // typed key, and a null yields to any other value.
+                if value.is_null() {
+                    let (Key::Written(text) | Key::Typed(text, _)) = key;
+                    entries.entry(text).or_insert(value);
+                } else {
+                    match key {
+                        Key::Written(text) => {
+                            written.insert(text.clone());
+                            entries.insert(text, value);
+                        }
+                        Key::Typed(text, _) if !written.contains(&text) => {
+                            entries.insert(text, value);
+                        }
+                        Key::Typed(_, _) => {}
+                    }
                 }
-                Key::Typed(text) if !written.contains(&text) => {
-                    entries.insert(text, value);
-                }
-                Key::Typed(_) => {}
             }
+            Ok(Value::Object(entries))
         }
-        Ok(Value::Object(entries))
-    }
-}
-
-/// A map key read as the string it was written as.
-struct WrittenKey;
-
-impl<'de> DeserializeSeed<'de> for WrittenKey {
-    type Value = String;
-
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<String, D::Error> {
-        deserializer.deserialize_str(self)
-    }
-}
-
-impl Visitor<'_> for WrittenKey {
-    type Value = String;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("a string")
-    }
-
-    fn visit_str<E: de::Error>(self, v: &str) -> Result<String, E> {
-        Ok(v.to_owned())
-    }
-
-    fn visit_string<E: de::Error>(self, v: String) -> Result<String, E> {
-        Ok(v)
     }
 }
 
 /// A leaf map key, rendered like Go's `fmt.Sprintf("%v")`.
+#[derive(Clone, Eq, Hash, PartialEq)]
 enum Key {
     /// A key that is a string in YAML: quoted, or plain text that resolves to no other type.
     Written(String),
-    /// A key YAML 1.1 types as a boolean or a number, rendered to text.
-    Typed(String),
+    /// A YAML 1.1 boolean or number, with its rendered text and type retained for duplicate identity.
+    Typed(String, ScalarKind),
+}
+
+/// Integer `8` and float `8.0` stay distinct even though both render as `8`.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum ScalarKind {
+    Boolean,
+    Integer,
+    Float,
 }
 
 /// Reads a map key typed by YAML 1.1 rules and renders it like Go's `fmt.Sprintf("%v")`.
 struct RenderedKey;
 
-impl<'de> DeserializeSeed<'de> for RenderedKey {
-    type Value = Key;
-
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Key, D::Error> {
-        deserializer.deserialize_any(self)
+impl<'de> Deserialize<'de> for Key {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(RenderedKey)
     }
 }
 
@@ -373,19 +288,19 @@ impl Visitor<'_> for RenderedKey {
     }
 
     fn visit_bool<E: de::Error>(self, v: bool) -> Result<Key, E> {
-        Ok(Key::Typed(v.to_string()))
+        Ok(Key::Typed(v.to_string(), ScalarKind::Boolean))
     }
 
     fn visit_i64<E: de::Error>(self, v: i64) -> Result<Key, E> {
-        Ok(Key::Typed(v.to_string()))
+        Ok(Key::Typed(v.to_string(), ScalarKind::Integer))
     }
 
     fn visit_u64<E: de::Error>(self, v: u64) -> Result<Key, E> {
-        Ok(Key::Typed(v.to_string()))
+        Ok(Key::Typed(v.to_string(), ScalarKind::Integer))
     }
 
     fn visit_f64<E: de::Error>(self, v: f64) -> Result<Key, E> {
-        Ok(Key::Typed(go_float(v)))
+        Ok(Key::Typed(go_float(v), ScalarKind::Float))
     }
 
     fn visit_str<E: de::Error>(self, v: &str) -> Result<Key, E> {
@@ -509,8 +424,6 @@ impl<'p> Placements<'p> {
     /// Writes the gathered values into one map, applying the collision rules in the module docs.
     fn resolve(self) -> Map<String, Value> {
         let mut root = Map::new();
-        // In-place paths cannot collide unless the parser accepted two keys with the same text,
-        // where the later one won before this module existed too.
         for (path, value) in self.in_place {
             write(&mut root, &path, value);
         }
@@ -619,12 +532,9 @@ mod tests {
     use super::*;
 
     /// Reads a document with its root as a Datadog leaf's value.
-    struct LeafDocument(Value);
-
-    impl<'de> Deserialize<'de> for LeafDocument {
-        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            LeafValue.deserialize(deserializer).map(LeafDocument)
-        }
+    fn leaf_document(text: &str) -> Value {
+        let document = raw::Document::parse(text).unwrap();
+        plain_value(&document.root, true, &document).unwrap()
     }
 
     /// Datadog leaves for the former-name tests.
@@ -824,7 +734,7 @@ mod tests {
             ("  yes: ~\n  'true': [b]\n", json!({"true": ["b"]})),
             ("  'true': [b]\n  yes: ~\n", json!({"true": ["b"]})),
             ("  yes: ~\n  true: [b]\n", json!({"true": ["b"]})),
-            ("  true: [b]\n  yes: ~\n", json!({"true": ["b"]})),
+            ("  true: [b]\n  yes: ~\n", json!({"true": null})),
             ("  'true': ~\n  yes: ~\n", json!({"true": null})),
             // A null does not reset which non-null key wins.
             ("  '8': [b]\n  010: ~\n  8.0: [a]\n", json!({"8": ["b"]})),
@@ -872,7 +782,7 @@ mod tests {
         let yaml = "num: 010\nflag: yes\nfloat: 1.5\ntext: '010'\nnothing: ~\nlist: [1, [x], {}]\ninf: .inf\nnan: .nan\nbig: 18446744073709551615\n";
         let expected: Value = saluki_config::yaml::from_str(yaml).unwrap();
 
-        let LeafDocument(actual) = saluki_config::yaml::from_str(yaml).unwrap();
+        let actual = leaf_document(yaml);
 
         assert_eq!(actual, expected);
     }
@@ -911,13 +821,258 @@ mod tests {
     }
 
     #[test]
-    fn documents_without_datadog_paths_fail_like_serde_json_value() {
-        let documents = [
-            "a: 1\na: 2\n",
-            "a: [unclosed\n",
-            "a: 1\nB: {x: 1, x: 2}\n",
-            "a: *missing\n",
+    fn repeated_keys_keep_the_last_value_before_key_resolution() {
+        // The recorder's `yaml-duplicate-key` case pins the Agent's last-value behavior.
+        let cases = [
+            ("log_level: warn\nlog_level: error\n", json!({"log_level": "error"})),
+            ("Log_Level: warn\nLog_Level: error\n", json!({"log_level": "error"})),
+            ("log_level: warn\nlog_level: ~\n", json!({"log_level": null})),
+            ("log_level: ~\nlog_level: error\n", json!({"log_level": "error"})),
+            (
+                "proxy: {http: first, https: discarded}\nproxy: {http: last}\n",
+                json!({"proxy": {"http": "last"}}),
+            ),
+            (
+                "PROXY: {http: first, https: discarded}\nPROXY: {http: last}\n",
+                json!({"proxy": {"http": "last"}}),
+            ),
+            ("proxy: {http: first, http: last}\n", json!({"proxy": {"http": "last"}})),
+            ("proxy: {http: first, http: ~}\n", json!({"proxy": {"http": null}})),
+            ("proxy: {http: first}\nproxy: ~\n", json!({"proxy": null})),
+            ("proxy: {http: first}\nproxy: {}\n", json!({"proxy": {}})),
+            (
+                "additional_endpoints: {url: [first], url: [last]}\n",
+                json!({"additional_endpoints": {"url": ["last"]}}),
+            ),
+            (
+                "additional_endpoints: {url: [first], url: ~}\n",
+                json!({"additional_endpoints": {"url": null}}),
+            ),
+            (
+                "additional_endpoints: {010: [first], 8: ~}\n",
+                json!({"additional_endpoints": {"8": null}}),
+            ),
+            (
+                "additional_endpoints: {yes: [first], true: ~}\n",
+                json!({"additional_endpoints": {"true": null}}),
+            ),
+            (
+                "dogstatsd_mapper_profiles: [{name: first, name: last}]\n",
+                json!({"dogstatsd_mapper_profiles": [{"name": "last"}]}),
+            ),
+            ("unknown: {a: 1, a: 2}\n", json!({"unknown": {"a": 2}})),
+            ("unknown: {a: 1, a: ~}\n", json!({"unknown": {"a": null}})),
+            ("unknown: {a: 1}\nunknown: {b: 2}\n", json!({"unknown": {"b": 2}})),
         ];
+        for (yaml, expected) in cases {
+            assert_eq!(from_str(yaml).unwrap(), expected, "{yaml:?}");
+        }
+        assert_eq!(read_renamed("old_list: [a]\nold_list: ~\n"), json!({"new_list": null}));
+    }
+
+    #[test]
+    fn repeated_keys_resolve_before_dotted_and_cased_spelling_collisions() {
+        let cases = [
+            (
+                "proxy.http: first\nproxy.http: last\n",
+                json!({"proxy": {"http": "last"}}),
+            ),
+            (
+                "proxy: {http: discarded}\nproxy.http: dotted\nproxy: {https: last}\n",
+                json!({"proxy": {"http": "dotted", "https": "last"}}),
+            ),
+            (
+                "Log_Level: first\nlog_level: canonical\nLog_Level: last\n",
+                json!({"log_level": "canonical"}),
+            ),
+            (
+                "LOG_LEVEL: first\nLog_Level: middle\nLOG_LEVEL: last\n",
+                json!({"log_level": "last"}),
+            ),
+            (
+                "proxy: {HTTP: first, http: canonical, HTTP: last}\n",
+                json!({"proxy": {"http": "canonical"}}),
+            ),
+        ];
+        for (yaml, expected) in cases {
+            assert_eq!(from_str(yaml).unwrap(), expected, "{yaml:?}");
+        }
+    }
+
+    #[test]
+    fn yaml_merges_match_the_agent_yaml_v2_oracle() {
+        // The paired Go oracle is config-recorder/go/yaml_merge_test.go.
+        let paths = DatadogPaths::new(LEAVES.iter().copied(), RENAMED);
+        for (yaml, expected) in [
+            ("new_map: {<<: {yes: ~}, true: enabled}", json!({"true": "enabled"})),
+            ("new_map: {true: enabled, <<: {yes: ~}}", json!({"true": null})),
+            (
+                "new_map: {<<: [{yes: first}, {true: second}]}",
+                json!({"true": "first"}),
+            ),
+            (
+                "new_map: {<<: [{yes: first, true: last}, {true: second}]}",
+                json!({"true": "last"}),
+            ),
+            (
+                "base: &base {<<: {yes: ~}, true: enabled}\nnew_map: *base",
+                json!({"true": "enabled"}),
+            ),
+            (
+                "value: &value inherited\nnew_map: {<<: {yes: *value}, true: enabled}",
+                json!({"true": "enabled"}),
+            ),
+            (
+                "base: &base [{<<: {yes: ~}, true: enabled}]\nnew_map: {values: *base}",
+                json!({"values": [{"true": "enabled"}]}),
+            ),
+            ("new_map: {'<<': literal}", json!({"<<": "literal"})),
+            ("new_map: {!!str <<: literal}", json!({"<<": "literal"})),
+            ("new_map: {!!merge '<<': {yes: enabled}}", json!({"true": "enabled"})),
+            (
+                "new_map: {!<tag:yaml.org,2002:merge> '<<': {yes: enabled}}",
+                json!({"true": "enabled"}),
+            ),
+            ("new_map: {<<: {010: inherited}, 8: explicit}", json!({"8": "explicit"})),
+            ("new_map: {<<: {yes: first}, <<: {true: last}}", json!({"true": "last"})),
+        ] {
+            let actual = from_str_in(yaml, &paths).unwrap();
+            assert_eq!(actual["new_map"], expected, "{yaml}");
+        }
+    }
+
+    #[test]
+    fn typed_signed_zeros_keep_the_last_value_and_key_spelling() {
+        for (yaml, expected) in [
+            ("additional_endpoints: {-0.0: [old], 0.0: [new]}", json!({"0": ["new"]})),
+            (
+                "additional_endpoints: {0.0: [old], -0.0: [new]}",
+                json!({"-0": ["new"]}),
+            ),
+        ] {
+            assert_eq!(from_str(yaml).unwrap()["additional_endpoints"], expected, "{yaml}");
+        }
+    }
+
+    #[test]
+    fn binary_mapping_keys_keep_decoded_text() {
+        for (yaml, expected) in [
+            ("!!binary bG9nX2xldmVs: debug", json!({"log_level": "debug"})),
+            (
+                "!!binary bG9nX2xldmVs: debug\nlog_level: warn",
+                json!({"log_level": "warn"}),
+            ),
+            (
+                "log_level: warn\n!!binary bG9nX2xldmVs: debug",
+                json!({"log_level": "debug"}),
+            ),
+            (
+                "proxy: {!!binary aHR0cA==: endpoint}",
+                json!({"proxy": {"http": "endpoint"}}),
+            ),
+            (
+                "additional_endpoints: {!!binary dHJ1ZQ==: [key]}",
+                json!({"additional_endpoints": {"true": ["key"]}}),
+            ),
+            (
+                "unknown: {!!binary PDw=: literal}",
+                json!({"unknown": {"<<": "literal"}}),
+            ),
+        ] {
+            assert_eq!(from_str(yaml).unwrap(), expected, "{yaml}");
+            assert_eq!(from_str_as_written(yaml).unwrap(), expected, "{yaml}");
+        }
+    }
+
+    #[test]
+    fn written_reading_and_sections_apply_merges_in_document_order() {
+        for yaml in [
+            "proxy: {http: explicit}\n<<: {proxy: {http: merged}}",
+            "proxy: {http: explicit, <<: {http: merged}}",
+            "proxy: {http: explicit}\n!<tag:yaml.org,2002:merge> '<<': {proxy: {http: merged}}",
+            "proxy: {http: explicit, !<tag:yaml.org,2002:merge> '<<': {http: merged}}",
+        ] {
+            assert_eq!(from_str(yaml).unwrap()["proxy"]["http"], "merged", "{yaml}");
+            assert_eq!(from_str_as_written(yaml).unwrap()["proxy"]["http"], "merged", "{yaml}");
+        }
+    }
+
+    #[test]
+    fn discarded_duplicate_sections_are_not_converted() {
+        let yaml = "additional_endpoints: {~: [invalid]}\nadditional_endpoints: {}\n";
+        assert_eq!(from_str(yaml).unwrap()["additional_endpoints"], json!({}));
+        assert_eq!(from_str_as_written(yaml).unwrap()["additional_endpoints"], json!({}));
+    }
+
+    #[test]
+    fn datadog_yaml_preserves_depth_alias_and_merge_limits() {
+        let depth = serde_saphyr::Budget::default().max_depth;
+        let valid = format!("{}null{}", "[".repeat(depth), "]".repeat(depth));
+        assert!(from_str(&valid).is_ok());
+        let nested = format!("{}null{}", "[".repeat(depth + 1), "]".repeat(depth + 1));
+        assert!(from_str(&nested).is_err());
+        let merges = format!(
+            "new_map:\n{}",
+            "  <<: {}\n".repeat(serde_saphyr::Budget::default().max_merge_keys + 1)
+        );
+        assert!(from_str(&merges).unwrap_err().contains("merge key limit"));
+        let aliases = format!(
+            "base: &base [value]\nitems: [{}]",
+            "*base,".repeat(serde_saphyr::Budget::default().max_aliases + 1)
+        );
+        assert!(from_str(&aliases).is_err());
+    }
+
+    #[test]
+    fn invalid_merge_values_fail_without_source_text() {
+        for value in ["null", "secret-credential", "[{}, secret-credential]", "[[{}]]"] {
+            let yaml = format!("new_map: {{<<: {value}}}");
+            let error = from_str(&yaml).unwrap_err();
+            assert!(!error.contains("secret-credential"), "{error}");
+            assert!(error.contains("merge requires"), "{error}");
+            assert!(from_str_as_written(&yaml).is_err());
+        }
+    }
+
+    #[test]
+    fn repeated_keys_preserve_merge_expansion_and_explicit_overrides() {
+        let cases = [
+            (
+                "<<: {log_level: warn, log_level: error}\n",
+                json!({"log_level": "error"}),
+            ),
+            (
+                "<<: [{log_level: warn, log_level: error}, {log_level: debug, site: example.test}]\n",
+                json!({"log_level": "error", "site": "example.test"}),
+            ),
+            (
+                "proxy: &proxy {http: first, http: last}\nPROXY: *proxy\n",
+                json!({"proxy": {"http": "last"}}),
+            ),
+            (
+                "<<: {proxy: {http: discarded}}\nproxy: {http: first}\nproxy: {https: last}\n",
+                json!({"proxy": {"https": "last"}}),
+            ),
+            (
+                "additional_endpoints: {<<: {url: [merged]}, url: [first], url: ~}\n",
+                json!({"additional_endpoints": {"url": null}}),
+            ),
+        ];
+        for (yaml, expected) in cases {
+            assert_eq!(from_str(yaml).unwrap(), expected, "{yaml:?}");
+        }
+    }
+
+    #[test]
+    fn datadog_yaml_errors_do_not_include_source_lines() {
+        let error = from_str("api_key: secret-value\nlog_level: warn\nlog_level: [unclosed\n").unwrap_err();
+        assert!(!error.contains("secret-value"), "{error}");
+        assert!(error.contains("line 3"), "{error}");
+    }
+
+    #[test]
+    fn documents_without_datadog_paths_fail_like_serde_json_value() {
+        let documents = ["a: [unclosed\n", "a: *missing\n"];
         for document in documents {
             let expected = saluki_config::yaml::from_str::<Value>(document)
                 .unwrap_err()
@@ -1150,8 +1305,7 @@ mod tests {
                 for segment in path {
                     assert_eq!(&segment.to_lowercase(), segment, "`{path:?}` has an uppercase segment");
                     assert!(!segment.contains('.'), "`{path:?}` has a segment with a dot");
-                    let LeafDocument(parsed) = saluki_config::yaml::from_str(&format!("{segment}: 1\n"))
-                        .unwrap_or_else(|e| panic!("segment `{segment}` of `{path:?}` is not a key: {e}"));
+                    let parsed = leaf_document(&format!("{segment}: 1\n"));
                     assert_eq!(
                         parsed.as_object().map(|map| map.keys().collect::<Vec<_>>()),
                         Some(vec![segment]),

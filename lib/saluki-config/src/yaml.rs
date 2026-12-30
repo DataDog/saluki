@@ -44,7 +44,10 @@ where
     })
 }
 
-fn options() -> serde_saphyr::Options {
+/// Returns the parser options used by [`from_str`] and [`from_str_seed`].
+///
+/// Callers can adjust these options while retaining the scalar rules, resource limits, and source-free errors.
+pub fn options() -> serde_saphyr::Options {
     let mut budget = serde_saphyr::Budget::default();
     budget.max_nodes = usize::MAX;
     budget.max_events = usize::MAX;
@@ -116,7 +119,9 @@ mod tests {
 
     #[test]
     fn rejects_duplicate_keys() {
-        assert!(from_str::<Value>("a: 1\na: 2\n").is_err());
+        for input in ["a: 1\na: 2\n", "a: {b: 1, b: 2}\n", "<<: {a: 1, a: 2}\n"] {
+            assert!(from_str::<Value>(input).is_err(), "{input:?}");
+        }
     }
 
     #[test]
