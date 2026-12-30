@@ -1149,6 +1149,8 @@ ADP differs from the core Agent in these ways:
 - When the number of entries changes at runtime, or anything other than the `api_key` of an
   entry, ADP keeps sending to the affected entries with their settings and API keys from before
   the change. The core Agent stops sending to them until a restart.
+- When entries that differ only in their `api_key` change places at runtime, ADP swaps their API
+  keys. The core Agent stops sending to them until a restart.
 
 This only applies to the logs ADP handles itself: native OTLP logs and check logs. In proxy
 mode, the core Agent processes OTLP logs and applies this key.

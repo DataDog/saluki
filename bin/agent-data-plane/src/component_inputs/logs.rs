@@ -56,10 +56,12 @@ pub(crate) fn logs_forwarder_configuration(
 
 /// Builds a destination that gets a copy of the logs, next to the primary logs intake.
 pub(crate) fn additional_logs_destination(
-    sender: &logs::Sender, destination: &shared::AdditionalLogsDestination, api_key: Live<String>,
+    sender: &logs::Sender, destination: &shared::AdditionalLogsDestination, startup_api_key: String,
+    api_key: Live<String>,
 ) -> AdditionalLogsDestination {
     AdditionalLogsDestination {
         endpoint: destination.endpoint.base_url(),
+        startup_api_key,
         api_key,
         is_reliable: destination.is_reliable,
         connection_reset_interval: destination
@@ -183,6 +185,7 @@ mod tests {
             Live::new_fixed("logs-key".to_string()),
             vec![AdditionalLogsDestination {
                 endpoint: "https://extra.example.com".to_string(),
+                startup_api_key: "extra-key".to_string(),
                 api_key: Live::new_fixed("extra-key".to_string()),
                 is_reliable: true,
                 connection_reset_interval: Duration::ZERO,
@@ -238,9 +241,15 @@ mod tests {
                 connection_reset_interval: interval,
             };
 
-            let config = additional_logs_destination(&sender, &destination, Live::new_fixed("extra-key".to_string()));
+            let config = additional_logs_destination(
+                &sender,
+                &destination,
+                "startup-key".to_string(),
+                Live::new_fixed("extra-key".to_string()),
+            );
 
             assert_eq!("http://extra.example.com:8080/prefix", config.endpoint);
+            assert_eq!("startup-key", config.startup_api_key);
             assert_eq!("extra-key", config.api_key.as_str());
             assert_eq!(is_reliable, config.is_reliable);
             assert_eq!(expected, config.connection_reset_interval);

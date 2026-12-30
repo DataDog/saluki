@@ -737,10 +737,11 @@ fn resolve_logs_forwarder(
         .into_iter()
         .map(|destination| {
             log_logs_endpoint(&destination.endpoint);
+            let startup_api_key = endpoints.logs_destination_api_key(&destination.api_key).to_string();
             let api_key = destination.api_key.clone();
             let api_key =
                 live_endpoints().map(move |endpoints| endpoints.logs_destination_api_key(&api_key).to_string());
-            additional_logs_destination(&logs.sender, &destination, api_key)
+            additional_logs_destination(&logs.sender, &destination, startup_api_key, api_key)
         })
         .collect();
 
