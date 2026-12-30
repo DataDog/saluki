@@ -287,6 +287,14 @@ fn main() -> ExitCode {
             metrics::zerobins::control_fixture,
         ),
         (
+            "test/correctness/cases/otlp-metrics-origin/millstone.yaml",
+            metrics::origin::origin_fixture,
+        ),
+        (
+            "test/correctness/cases/otlp-metrics-origin-v3/millstone.yaml",
+            metrics::origin::origin_fixture,
+        ),
+        (
             "test/correctness/cases/otlp-metrics-resource-attributes/millstone.yaml",
             metrics::labels::resource_attributes_fixture,
         ),

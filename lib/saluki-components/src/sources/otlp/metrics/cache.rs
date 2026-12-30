@@ -323,6 +323,7 @@ mod tests {
             tags: Default::default(),
             host: None,
             origin_id: None,
+            origin_product_detail: 0,
         }
     }
 
@@ -349,6 +350,7 @@ mod tests {
             tags: tags.iter().map(|tag| Tag::from(*tag)).collect::<TagSet>().into_shared(),
             host: None,
             origin_id: None,
+            origin_product_detail: 0,
         }
     }
 
@@ -358,6 +360,20 @@ mod tests {
             cache_key(&dims_with_tags(&["service:web", "env:prod"])),
             cache_key(&dims_with_tags(&["env:prod", "service:web"]))
         );
+    }
+
+    // The Agent keeps the product detail out of its key too, so two scopes that send one cumulative series share its
+    // state:
+    // https://github.com/DataDog/datadog-agent/blob/a74ab72e6d8d6753b3cb43c4bef55f4a7baf7633/pkg/opentelemetry-mapping-go/otlp/metrics/dimensions.go#L150-L157
+    #[test]
+    fn cache_key_ignores_the_origin_product_detail() {
+        let dims = dims_with_tags(&["env:prod"]);
+        let other_scope = Dimensions {
+            origin_product_detail: 224,
+            ..dims.clone()
+        };
+
+        assert_eq!(cache_key(&dims), cache_key(&other_scope));
     }
 
     #[test]
@@ -380,6 +396,7 @@ mod tests {
             tags: Default::default(),
             host: Some("host-a".into()),
             origin_id: Some(origin_id.to_string()),
+            origin_product_detail: 0,
         }
     }
 
@@ -585,6 +602,7 @@ mod tests {
             tags: std::iter::once(Tag::from(tag)).collect::<TagSet>().into_shared(),
             host: Some(host.into()),
             origin_id: Some(origin_id.to_string()),
+            origin_product_detail: 0,
         };
 
         assert_ne!(

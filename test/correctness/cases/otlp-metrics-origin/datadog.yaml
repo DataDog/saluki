@@ -1,0 +1,11 @@
+hostname: "correctness-testing"
+api_key: dummy-api-key-correctness-testing
+health_port: 5555
+otlp_config:
+  metrics:
+    # Two scopes of the fixture send one series. Scope tags, which are on by default, would keep them apart.
+    instrumentation_scope_metadata_as_tags: false
+  receiver:
+    protocols:
+      grpc:
+        endpoint: "0.0.0.0:{{ self.endpoints.agent_otlp_grpc.port }}"

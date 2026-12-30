@@ -212,8 +212,8 @@ pub fn build_metric_region_configuration(
 
     // When both DogStatsD and passthrough sources (OTLP, checks, liveness, trace normalizer/sampler) feed the single
     // fused region (Saluki's `Transform` currently exposes a single input consumer), route DogStatsD-ingested metrics
-    // (which emit `MetricOrigin::OriginMetadata`, covering both `dogstatsd()` and `jmx_check(...)`) into the
-    // aggregation branch and all other metrics (`None` or `MetricOrigin::SourceType`) into the passthrough branch.
+    // into the aggregation branch and all other metrics into the passthrough branch. Metrics of other sources can have
+    // origin metadata too, so the branch depends on the source that the metadata names.
     if native.dogstatsd_enabled && !native.passthrough_streams.is_empty() {
         let passthrough_stream: &'static str = match native.passthrough_streams[0].as_str() {
             STREAM_LIVENESS => STREAM_LIVENESS,
@@ -224,7 +224,11 @@ pub fn build_metric_region_configuration(
             _ => STREAM_DOGSTATSD,
         };
         region = region.with_stream_classifier(Arc::new(move |metric: &Metric| {
-            if matches!(metric.metadata().origin(), Some(MetricOrigin::OriginMetadata { .. })) {
+            if metric
+                .metadata()
+                .origin()
+                .is_some_and(MetricOrigin::is_from_dogstatsd_source)
+            {
                 STREAM_DOGSTATSD
             } else {
                 passthrough_stream
@@ -256,7 +260,7 @@ mod tests {
             BuildContext,
         },
         data_model::event::{
-            metric::{context::Context, Metric, MetricValues},
+            metric::{context::Context, Metric, MetricMetadata, MetricValues},
             Event,
         },
         topology::EventsBuffer,
@@ -577,5 +581,63 @@ mod tests {
             render_plan_explanation(&config, &otlp, false, false).expect("explain with host tags should succeed");
         assert!(with_host_tags.contains(&format!("binding={HOST_TAGS_BINDING}")));
         let _ = MRF_SIGNAL_BINDING;
+    }
+
+    // The region gets the metrics of every source on one input. A timestamped count becomes a rate on the DogStatsD
+    // branch, so an OTLP count on that branch changes its type.
+    #[tokio::test]
+    async fn metric_region_sends_only_dogstatsd_metrics_to_the_dogstatsd_branch() {
+        let mut config = SalukiConfiguration::default();
+        config.control.dogstatsd = true;
+        config.control.standalone_mode = true;
+        config.control.otlp = true;
+        config.domains.otlp.receiver.grpc.endpoint = "localhost:4317".to_string();
+        config.domains.otlp.receiver.metrics_enabled = true;
+        config.domains.dogstatsd.aggregation.no_aggregation_pipeline = true;
+        config.domains.dogstatsd.prefix_filter.metric_namespace = "acme".to_string();
+        let dp = DataPlaneConfiguration::from_configuration(&config);
+        let otlp = OtlpPlan::without_loop_check(&dp);
+        assert!(matches!(otlp.routes().metrics, OtlpRoute::Internal));
+
+        let region = build_metric_region_configuration(&config, &otlp, RuntimeBindings::default())
+            .expect("metric region should build");
+        let (control, mut outputs) = TestComponentDriver::options()
+            .with_component_id("metrics_region")
+            .transform(region)
+            .await
+            .expect("region driver should start");
+        let count = |name, origin| {
+            Metric::from_parts(
+                Context::from_static_parts(name, &[]),
+                MetricValues::counter((1_700_000_000, 5.0)),
+                MetricMetadata::default().with_origin(origin),
+            )
+        };
+        control
+            .send(buffer_from_metrics(vec![
+                count("dsd.count", MetricOrigin::dogstatsd()),
+                count("jmx.count", MetricOrigin::jmx_check("kafka")),
+                count("otlp.count", MetricOrigin::otlp(224)),
+            ]))
+            .await;
+        control.shutdown().await.expect("region should shut down");
+        let mut metrics = collect_all_metrics(outputs.default_output()).await;
+        metrics.sort_by_key(|metric| metric.context().name().to_string());
+
+        let otlp_count = metrics.last().expect("region should emit metrics").clone();
+        let rows = canonicalize_metrics(metrics);
+        let kinds = rows
+            .iter()
+            .map(|(name, _, kind)| (name.as_str(), kind.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kinds,
+            [
+                ("acme.dsd.count", "rate"),
+                ("acme.jmx.count", "rate"),
+                ("otlp.count", "counter")
+            ]
+        );
+        assert_eq!(otlp_count.metadata().origin(), Some(&MetricOrigin::otlp(224)));
     }
 }

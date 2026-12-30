@@ -14,6 +14,11 @@ pub struct Dimensions {
     pub tags: SharedTagSet,
     pub host: Option<MetaString>,
     pub origin_id: Option<String>,
+
+    /// The product detail of the metric origin, from the instrumentation scope.
+    ///
+    /// It is not part of the identity of the metric: two scopes that send the same series share its cumulative state.
+    pub origin_product_detail: u32,
 }
 
 impl Dimensions {
@@ -24,6 +29,7 @@ impl Dimensions {
             tags: self.tags.clone(),
             host: self.host.clone(),
             origin_id: self.origin_id.clone(),
+            origin_product_detail: self.origin_product_detail,
         }
     }
 
@@ -46,6 +52,7 @@ impl Dimensions {
             tags,
             host: self.host.clone(),
             origin_id: self.origin_id.clone(),
+            origin_product_detail: self.origin_product_detail,
         }
     }
 
@@ -85,6 +92,7 @@ impl Dimensions {
             tags,
             host: self.host.clone(),
             origin_id: self.origin_id.clone(),
+            origin_product_detail: self.origin_product_detail,
         }
     }
 
@@ -132,26 +140,29 @@ mod tests {
             tags: tag_set.into_shared(),
             host: None,
             origin_id: None,
+            origin_product_detail: 0,
         }
     }
 
     #[test]
-    fn with_suffix_and_add_tags_preserve_origin_id() {
+    fn derived_dimensions_preserve_the_origin() {
         let dimensions = Dimensions {
             name: "http.request.duration".to_string(),
             tags: TagSet::default().into_shared(),
             host: None,
             origin_id: Some("container_id://container-123".to_string()),
+            origin_product_detail: 224,
         };
 
-        assert_eq!(
-            dimensions.with_suffix("count").origin_id.as_deref(),
-            Some("container_id://container-123")
-        );
-        assert_eq!(
-            dimensions.add_tags(["env:prod".to_string()]).origin_id.as_deref(),
-            Some("container_id://container-123")
-        );
+        for derived in [
+            dimensions.with_suffix("count"),
+            dimensions.add_tags(["env:prod".to_string()]),
+            dimensions.with_attribute_map(&[attr("env", Value::StringValue("prod".to_string()))], None),
+            dimensions.with_attribute_map(&[], None),
+        ] {
+            assert_eq!(derived.origin_id.as_deref(), Some("container_id://container-123"));
+            assert_eq!(derived.origin_product_detail, 224);
+        }
     }
 
     #[test]

@@ -1,0 +1,98 @@
+description: >-
+  ADP's OTLP receiver and the Agent's each receive OTLP metrics from several instrumentation scopes over gRPC. Each side
+  must send every series and sketch with the origin metadata that the scope gives it.
+timeout: 8m
+subject_os: [linux]
+participants:
+  adp:
+    type: agent-adp
+    subject: true
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+      DD_AGGREGATE_CONTEXT_LIMIT: "500000"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-adp.api}
+  agent:
+    type: agent
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-agent.api}
+  intake-adp: {type: datadog-intake}
+  intake-agent: {type: datadog-intake}
+  load:
+    type: millstone
+    files:
+      millstone.yaml: {from: millstone.yaml, template: true}
+    connect: {comparison_target: adp.otlp_grpc, baseline_target: agent.agent_otlp_grpc}
+procedure:
+  - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
+  - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
+  # ADP sends the fixture's metrics itself, and does not proxy them to the Agent. The Agent would add its own origin.
+  - parallel:
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.origin.series."}
+        sender: adp
+        count: 12
+        timeout: 2m
+      - step: intake_from
+        on: intake-adp
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.origin.sketch."}
+        sender: adp
+        count: 2
+        timeout: 2m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.origin.series."}
+        sender: agent
+        count: 12
+        timeout: 2m
+      - step: intake_from
+        on: intake-agent
+        telemetry: metrics
+        select: {name_prefix: "otlpprobe.origin.sketch."}
+        sender: agent
+        count: 2
+        timeout: 2m
+  # `compare` reads each intake once, so it runs only after both intakes hold every point.
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    # The comparison of the sides does not look at origins. `origins` pins the numbers on both sides, so it also fails
+    # when both sides send the same wrong origin, or none.
+    metrics:
+      min_series: 13
+      series:
+        # The second scope completes the difference of the cumulative sum that both scopes send.
+        - {name: otlpprobe.origin.series.cumulative, metric_type: count, value: 5}
+      origins:
+        # The scope names a Collector receiver.
+        - {name: otlpprobe.origin.series.known, expected: [{product: 19, category: 0, service: 224}]}
+        - {name: otlpprobe.origin.series.subscope, expected: [{product: 19, category: 0, service: 224}]}
+        - {name: otlpprobe.origin.series.podman, expected: [{product: 19, category: 0, service: 521}]}
+        - {name: otlpprobe.origin.series.count, expected: [{product: 19, category: 0, service: 229}]}
+        - {name: otlpprobe.origin.sketch.explicit, expected: [{product: 19, category: 0, service: 238}]}
+        - {name: otlpprobe.origin.sketch.exponential, expected: [{product: 19, category: 0, service: 248}]}
+        # The scope names no known receiver.
+        - {name: otlpprobe.origin.series.unlisted, expected: [{product: 19, category: 0, service: 0}]}
+        - {name: otlpprobe.origin.series.bare_prefix, expected: [{product: 19, category: 0, service: 0}]}
+        - {name: otlpprobe.origin.series.no_prefix, expected: [{product: 19, category: 0, service: 0}]}
+        - {name: otlpprobe.origin.series.empty, expected: [{product: 19, category: 0, service: 0}]}
+        - {name: otlpprobe.origin.series.absent, expected: [{product: 19, category: 0, service: 0}]}
+        # Two scopes send one series. Each point of the gauge keeps the origin of its own scope.
+        - name: otlpprobe.origin.series.shared
+          expected: [{product: 19, category: 0, service: 224}, {product: 19, category: 0, service: 240}]
+        - {name: otlpprobe.origin.series.cumulative, expected: [{product: 19, category: 0, service: 240}]}

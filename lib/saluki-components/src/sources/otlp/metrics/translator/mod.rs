@@ -13,7 +13,7 @@ use saluki_common::collections::FastHashSet;
 use saluki_common::rate::TokenBucket;
 use saluki_core::data_model::{
     event::{
-        metric::{context::ContextResolver, Metric, MetricMetadata, MetricValues},
+        metric::{context::ContextResolver, Metric, MetricMetadata, MetricOrigin, MetricValues},
         Event,
     },
     tags::{SharedTagSet, TagSet},
@@ -30,6 +30,7 @@ use super::cache::PointsCache;
 use super::config::{CumulativeMonotonicMode, InitialCumulativeMonotonicValue, OtlpMetricsTranslatorConfig};
 use super::dimensions::Dimensions;
 use super::internal::{instrumentationlibrary, instrumentationscope};
+use super::origin::product_detail_from_scope;
 use super::remap;
 use super::runtime_metrics::{RUNTIME_METRICS_MAPPINGS, RUNTIME_METRIC_PREFIX_LANGUAGE_MAP};
 use super::telemetry::OtlpMetricsTranslatorMetrics;
@@ -262,6 +263,9 @@ impl OtlpMetricsTranslator {
             let mut tags = resource_tags.clone();
             tags.extend_from_shared(&scope_tags);
 
+            let scope_name = scope_metrics.scope.as_ref().map_or("", |scope| scope.name.as_str());
+            let origin_product_detail = product_detail_from_scope(scope_name);
+
             let mut new_metrics: Vec<OtlpMetric> = Vec::new();
             for mut metric in scope_metrics.metrics {
                 metrics.metrics_received().increment(count_data_points(&metric) as u64);
@@ -324,14 +328,26 @@ impl OtlpMetricsTranslator {
                     remap::rename_metric(&mut metric);
                 }
 
-                let mut translated_events =
-                    self.map_to_dd_format(metric, &tags, host.clone(), &resource.attributes, metrics);
+                let mut translated_events = self.map_to_dd_format(
+                    metric,
+                    &tags,
+                    host.clone(),
+                    origin_product_detail,
+                    &resource.attributes,
+                    metrics,
+                );
                 events.append(&mut translated_events);
             }
 
             for metric in new_metrics {
-                let mut translated_events =
-                    self.map_to_dd_format(metric, &tags, host.clone(), &resource.attributes, metrics);
+                let mut translated_events = self.map_to_dd_format(
+                    metric,
+                    &tags,
+                    host.clone(),
+                    origin_product_detail,
+                    &resource.attributes,
+                    metrics,
+                );
                 events.append(&mut translated_events);
             }
         }
@@ -383,7 +399,7 @@ impl OtlpMetricsTranslator {
     /// Translates a single OTLP `Metric` into a collection of Saluki `Event`s.
     fn map_to_dd_format(
         &mut self, metric: OtlpMetric, attribute_tags: &SharedTagSet, host: Option<MetaString>,
-        resource_attributes: &[OtlpKeyValue], metrics: &Metrics,
+        origin_product_detail: u32, resource_attributes: &[OtlpKeyValue], metrics: &Metrics,
     ) -> Vec<Event> {
         let origin_id = self.attribute_translator.origin_id_from_attributes(resource_attributes);
         let base_dims = Dimensions {
@@ -391,6 +407,7 @@ impl OtlpMetricsTranslator {
             tags: attribute_tags.clone(),
             host,
             origin_id,
+            origin_product_detail,
         };
 
         let context = TranslationContext {
@@ -484,7 +501,7 @@ impl OtlpMetricsTranslator {
     }
 
     /// Centralized helper to create a metric event and push it to the events vector.
-    /// TODO: how do we handle timestamp, hostname, origin?
+    /// TODO: how do we handle timestamp, hostname?
     fn record_metric_event(
         &mut self, dims: &Dimensions, value: f64, timestamp_ns: u64, data_type: DataType, events: &mut Vec<Event>,
     ) {
@@ -500,7 +517,8 @@ impl OtlpMetricsTranslator {
                     DataType::Rate => MetricValues::rate((timestamp_s, value), Duration::ZERO),
                 };
 
-                let metric = Metric::from_parts(resolved_context, values, MetricMetadata::default());
+                let metadata = MetricMetadata::default().with_origin(MetricOrigin::otlp(dims.origin_product_detail));
+                let metric = Metric::from_parts(resolved_context, values, metadata);
                 events.push(Event::Metric(metric));
             }
             None => self.record_context_resolve_failure(&dims.name),
@@ -524,7 +542,8 @@ impl OtlpMetricsTranslator {
                 }
                 let timestamp_s = timestamp_ns / 1_000_000_000;
                 let values = MetricValues::distribution((timestamp_s, sketch));
-                let metric = Metric::from_parts(resolved_context, values, MetricMetadata::default());
+                let metadata = MetricMetadata::default().with_origin(MetricOrigin::otlp(dims.origin_product_detail));
+                let metric = Metric::from_parts(resolved_context, values, metadata);
                 events.push(Event::Metric(metric));
             }
             None => self.record_context_resolve_failure(&dims.name),
@@ -562,11 +581,12 @@ mod tests {
     use std::sync::Arc;
 
     use otlp_protos::opentelemetry::proto::common::v1::{
-        any_value::Value as OtlpAnyValueKind, AnyValue as OtlpAnyValue,
+        any_value::Value as OtlpAnyValueKind, AnyValue as OtlpAnyValue, InstrumentationScope,
     };
     use otlp_protos::opentelemetry::proto::metrics::v1::{
-        number_data_point::Value as OtlpNumberDataPointValue, Gauge, HistogramDataPoint as OtlpHistogramDataPoint,
-        NumberDataPoint as OtlpNumberDataPoint, ScopeMetrics, Sum,
+        number_data_point::Value as OtlpNumberDataPointValue, summary_data_point::ValueAtQuantile, Gauge,
+        HistogramDataPoint as OtlpHistogramDataPoint, NumberDataPoint as OtlpNumberDataPoint, ScopeMetrics, Sum,
+        Summary, SummaryDataPoint as OtlpSummaryDataPoint,
     };
     use saluki_core::data_model::{
         event::metric::context::ContextResolverBuilder, origin::OriginTagCardinality, tags::BorrowedTag,
@@ -1006,6 +1026,7 @@ mod tests {
             },
             &SharedTagSet::default(),
             None,
+            0,
             &[],
             &metrics,
         );
@@ -1044,6 +1065,7 @@ mod tests {
             initial_cumulative_monotonic_sum(value, start_time_unix_nano, time_unix_nano),
             &SharedTagSet::default(),
             None,
+            0,
             &[],
             metrics,
         )
@@ -2293,5 +2315,159 @@ mod tests {
             .expect("translation should succeed");
         assert_eq!(events.count(), 0);
         assert_eq!(events_dropped(&recorder, "context_resolve"), Some(2));
+    }
+
+    const HOST_METRICS_SCOPE: &str =
+        "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/hostmetricsreceiver/cpu";
+    const REDIS_SCOPE: &str = "github.com/open-telemetry/opentelemetry-collector-contrib/receiver/redisreceiver";
+
+    /// One resource with a scope for each entry. An entry without a name has no scope message.
+    fn resource_metrics_with_scopes(scopes: Vec<(Option<&str>, Vec<OtlpMetric>)>) -> OtlpResourceMetrics {
+        OtlpResourceMetrics {
+            scope_metrics: scopes
+                .into_iter()
+                .map(|(name, metrics)| ScopeMetrics {
+                    scope: name.map(|name| InstrumentationScope {
+                        name: name.to_string(),
+                        ..Default::default()
+                    }),
+                    metrics,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    /// The name and the origin of each metric, in order.
+    fn names_and_origins(events: &[Event]) -> Vec<(&str, Option<&MetricOrigin>)> {
+        events
+            .iter()
+            .map(|event| {
+                let metric = event.try_as_metric().expect("event should be a metric");
+                (metric.context().name(), metric.metadata().origin())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn translate_metrics_gives_each_metric_the_origin_of_its_scope() {
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        // Scope tags would give the two `shared.gauge` series different contexts.
+        translator.config.instrumentation_scope_metadata_as_tags = false;
+
+        let events = translate(
+            &mut translator,
+            resource_metrics_with_scopes(vec![
+                (Some(HOST_METRICS_SCOPE), vec![gauge_metric_named("shared.gauge")]),
+                (Some(REDIS_SCOPE), vec![gauge_metric_named("shared.gauge")]),
+                (Some("my-instrument"), vec![gauge_metric_named("unknown.gauge")]),
+                (Some(""), vec![gauge_metric_named("empty.gauge")]),
+                (None, vec![gauge_metric_named("absent.gauge")]),
+            ]),
+        );
+
+        assert_eq!(
+            names_and_origins(&events),
+            [
+                ("shared.gauge", Some(&MetricOrigin::otlp(224))),
+                ("shared.gauge", Some(&MetricOrigin::otlp(240))),
+                ("unknown.gauge", Some(&MetricOrigin::otlp(0))),
+                ("empty.gauge", Some(&MetricOrigin::otlp(0))),
+                ("absent.gauge", Some(&MetricOrigin::otlp(0))),
+            ]
+        );
+    }
+
+    #[test]
+    fn translate_metrics_keeps_the_origin_on_derived_and_remapped_metrics() {
+        let summary = OtlpMetric {
+            name: "derived.summary".to_string(),
+            data: Some(OtlpMetricData::Summary(Summary {
+                data_points: [1, 2]
+                    .map(|seconds| OtlpSummaryDataPoint {
+                        time_unix_nano: nanos_from_seconds(seconds),
+                        count: seconds,
+                        sum: seconds as f64,
+                        quantile_values: vec![ValueAtQuantile {
+                            quantile: 0.5,
+                            value: 1.0,
+                        }],
+                        ..Default::default()
+                    })
+                    .to_vec(),
+            })),
+            ..Default::default()
+        };
+        let scope_metrics = vec![
+            delta_histogram_metric_named("derived.histogram"),
+            summary,
+            gauge_metric_named("system.cpu.load_average.1m"),
+        ];
+
+        for (mode, histogram_series) in [
+            (HistogramMode::Counters, "derived.histogram.bucket"),
+            (HistogramMode::Distributions, "derived.histogram"),
+        ] {
+            let mut translator = OtlpMetricsTranslator::for_tests();
+            translator.config.hist_mode = mode;
+            translator.config.send_histogram_aggregations = true;
+            translator.config.quantiles = true;
+            translator.config.with_remapping = true;
+
+            let events = translate(
+                &mut translator,
+                resource_metrics_with_scopes(vec![(Some(HOST_METRICS_SCOPE), scope_metrics.clone())]),
+            );
+
+            let series = names_and_origins(&events);
+            for name in [
+                histogram_series,
+                "derived.histogram.count",
+                "derived.histogram.sum",
+                "derived.summary.count",
+                "derived.summary.sum",
+                "derived.summary.quantile",
+                "system.cpu.load_average.1m",
+                "system.load.1",
+            ] {
+                assert!(series.iter().any(|(other, _)| *other == name), "{}: {:?}", name, series);
+            }
+            for (name, origin) in series {
+                assert_eq!(origin, Some(&MetricOrigin::otlp(224)), "{}", name);
+            }
+        }
+    }
+
+    // Two scopes that send one cumulative series share its state, as in the Agent. So the point of the second scope
+    // gives the delta, with the origin of the second scope.
+    #[test]
+    fn translate_metrics_gives_a_delta_the_origin_of_the_scope_that_completes_it() {
+        let mut translator = OtlpMetricsTranslator::for_tests();
+        translator.config.instrumentation_scope_metadata_as_tags = false;
+        let cumulative = |value, seconds| {
+            let mut metric = sum_metric("shared.sum", AggregationTemporality::Cumulative, true, vec![], &[value]);
+            if let Some(OtlpMetricData::Sum(sum)) = &mut metric.data {
+                sum.data_points[0].time_unix_nano = nanos_from_seconds(seconds);
+            }
+            metric
+        };
+
+        let events = translate(
+            &mut translator,
+            resource_metrics_with_scopes(vec![
+                (Some(HOST_METRICS_SCOPE), vec![cumulative(10.0, 2)]),
+                (Some(REDIS_SCOPE), vec![cumulative(15.0, 3)]),
+            ]),
+        );
+
+        assert_eq!(
+            names_and_origins(&events),
+            [("shared.sum", Some(&MetricOrigin::otlp(240)))]
+        );
+        assert_eq!(
+            metric_by_name(&events, "shared.sum").values(),
+            &MetricValues::counter((3, 5.0))
+        );
     }
 }

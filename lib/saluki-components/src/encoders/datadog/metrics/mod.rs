@@ -3593,6 +3593,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn v3_writes_the_origin_of_each_series_and_sketch() {
+        let metric = |values, product_detail| {
+            Metric::from_parts(
+                Context::from_static_parts("shared.name", &[]),
+                values,
+                MetricMetadata::default().with_origin(MetricOrigin::otlp(product_detail)),
+            )
+        };
+        let mut sketch = DDSketch::default();
+        sketch.insert_n(1.0, 6);
+        let sketch_values = |ts: u64| MetricValues::distribution((ts, sketch.clone()));
+
+        for metrics in [
+            [
+                metric(MetricValues::gauge((1, 1.0)), 224),
+                metric(MetricValues::gauge((2, 1.0)), 0),
+                metric(MetricValues::gauge((3, 1.0)), 224),
+            ],
+            [
+                metric(sketch_values(1), 224),
+                metric(sketch_values(2), 0),
+                metric(sketch_values(3), 224),
+            ],
+        ] {
+            let encoded =
+                encode_v3_metrics_batch(&metrics, &SharedTagSet::default()).expect("V3 metrics should encode");
+            let metric_data = V3MetricData::parse_from_bytes(&encoded.payload).expect("V3 metric data should decode");
+
+            // The dictionary holds a product, a category and a service for each distinct origin. The references start at
+            // 1 and are delta-encoded, so these are 1, 2 and 1.
+            assert_eq!(metric_data.dictOriginInfo, [19, 0, 224, 19, 0, 0]);
+            assert_eq!(metric_data.originInfoRefs, [1, 1, -1]);
+        }
+    }
+
     /// Distinct inputs for a [`run_request_builder`] integration test.
     struct RequestBuilderScenario {
         series_mode: MetricsEncoderMode,

@@ -1,0 +1,34 @@
+# OTLP correctness test configuration for Agent Data Plane and the Core Agent.
+# Using a fixed hostname is both required to avoid errors, and also will ensure consistent tags.
+hostname: "correctness-testing"
+
+# Dummy API key.
+api_key: dummy-api-key-correctness-testing
+
+# We have to specifically configure the health port to use.
+health_port: 5555
+
+# Enable OTLP receiver on gRPC
+otlp_config:
+  metrics:
+    # Two scopes of the fixture send one series. Scope tags, which are on by default, would keep them apart.
+    instrumentation_scope_metadata_as_tags: false
+  receiver:
+    protocols:
+      grpc:
+        max_recv_msg_size_mib: 4
+
+# Send series and sketches with the V3 metrics encoding. The intake is not a Datadog URL, so the default `datadog_only`
+# would send them with V2.
+use_v3_api:
+  series:
+    enabled: "true"
+  # The Agent reads this setting for sketches. ADP does not read it (#3091).
+  distributions:
+    enabled: "true"
+
+# ADP reads this setting for sketches.
+serializer_experimental_use_v3_api:
+  sketches:
+    endpoints:
+      - "{{ self.connections.intake.url }}"

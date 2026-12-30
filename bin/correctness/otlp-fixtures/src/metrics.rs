@@ -23,6 +23,7 @@ pub mod hosts;
 pub mod labels;
 pub mod malformed_histograms;
 pub mod nonfinite;
+pub mod origin;
 pub mod sums;
 pub mod telemetry;
 pub mod zerobins;
