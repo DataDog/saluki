@@ -153,7 +153,7 @@ impl FailoverGate {
             if open {
                 info!("The logs failover is active. Logs also go to the failover region.");
             } else {
-                info!("The logs failover is not active. No logs go to the failover region.");
+                info!("The logs failover is not active. No new logs go to the failover region.");
             }
         }
         open
