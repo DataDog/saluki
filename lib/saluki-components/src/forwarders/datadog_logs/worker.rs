@@ -202,6 +202,8 @@ impl DestinationSender {
         if *self.is_retrying.borrow() {
             return Ok(false);
         }
+        // Like the Agent, check the state of the failover only once. A failover that stops during the wait below doesn't
+        // end the wait: https://github.com/DataDog/datadog-agent/blob/3869c55a0f41f23837c6d28db24c8389a285d2be/comp/logs-library/sender/destination_sender.go#L117-L126
         if self.failover.as_mut().is_some_and(|failover| !failover.is_open()) {
             self.accepted_last = true;
             return Ok(true);
