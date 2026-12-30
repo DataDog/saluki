@@ -5,8 +5,10 @@ use saluki_metrics::MetricsBuilder;
 
 /// Telemetry of the logs forwarder.
 ///
-/// The destinations share these counters. Like the Agent's counters of sent logs and bytes, they count each copy of a
-/// payload, so a log that goes to two destinations counts twice.
+/// The destinations share these counters, and each destination counts its own copy of a payload. So a log that goes to
+/// two destinations counts twice, as in the Agent's [`LogsSent`][logs_sent].
+///
+/// [logs_sent]: https://github.com/DataDog/datadog-agent/blob/3869c55a0f41f23837c6d28db24c8389a285d2be/comp/logs-library/client/http/destination.go#L380
 #[derive(Clone)]
 pub(super) struct LogsForwarderTelemetry {
     /// Logs in payloads that the intake accepted.
