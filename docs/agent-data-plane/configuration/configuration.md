@@ -1127,12 +1127,14 @@ selects TCP over HTTP unless `force_use_http` or an HTTP or HTTPS `logs_dd_url` 
 compression default to gzip unless `compression_kind` is configured. Entries may hold DELA[...]
 delegated-auth keys (HTTP only; skipped over TCP).
 
-ADP sends every logs payload to each entry too. A reliable entry holds up logs, also for the
-other destinations, while its queue is full and it isn't retrying, or while every reliable
-destination is retrying. While it retries and another reliable destination accepts logs, it loses
-the payloads that don't fit in its queue. An entry with `is_reliable` set to `false` never holds
-up logs. It gets each payload at most once, without retries, and loses the payloads that don't
-fit in its queue. ADP reads `host`, `Port`, `api_key`, `use_ssl`, `path_prefix`, `is_reliable`, and
+ADP sends every logs payload to each entry too. A reliable entry holds up the logs of every
+destination while its queue is full and it isn't retrying. Logs also wait while every reliable
+destination is retrying. While an entry retries and another reliable destination accepts logs, the
+entry loses the payloads that don't fit in its queue. An entry with `is_reliable` set to `false`
+never holds up logs. It gets each payload at most once, without retries, and loses the payloads
+that don't fit in its queue.
+
+ADP reads `host`, `Port`, `api_key`, `use_ssl`, `path_prefix`, `is_reliable`, and
 `connection_reset_interval` from each entry. A change to an `api_key` at runtime reaches the next
 request, as long as nothing else in the list changes. The other changes need a restart.
 
@@ -1144,11 +1146,11 @@ ADP differs from the core Agent in these ways:
 - ADP skips an entry that it can't read, with a warning, where the core Agent keeps the fields
   that it can read.
 - ADP sends every entry with the API version of `logs_config.use_v2_api`.
-- ADP skips an entry whose `api_key` has a character that can't go in an HTTP header, such as a
-  line break or a character that isn't ASCII, with a warning.
-- When the number of entries changes at runtime, or anything other than the `api_key` of an
-  entry, ADP keeps sending to the affected entries with their settings and API keys from before
-  the change. The core Agent stops sending to them until a restart.
+- ADP skips an entry, with a warning, when its `api_key` has a character that can't go in an HTTP
+  header. Examples are a line break and a character that isn't ASCII.
+- The number of entries, or a setting of an entry other than its `api_key`, can change at runtime.
+  ADP then keeps sending to the affected entries with their earlier settings and API keys. The
+  core Agent stops sending to them until a restart.
 - When entries that differ only in their `api_key` change places at runtime, ADP swaps their API
   keys. The core Agent stops sending to them until a restart.
 
