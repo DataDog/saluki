@@ -4452,11 +4452,14 @@ mod tests {
                 opw_intake: agent_data_plane_config::shared::AltLogsIntake {
                     enabled: true,
                     url: "http://opw.example.com:8080".to_string(),
+                    ..Default::default()
                 },
                 vector_intake: agent_data_plane_config::shared::AltLogsIntake {
                     enabled: true,
                     url: "http://vector.example.com:8080".to_string(),
+                    ..Default::default()
                 },
+                additional_endpoints: Vec::new(),
             },
             endpoints.logs
         );
