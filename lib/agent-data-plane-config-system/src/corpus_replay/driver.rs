@@ -306,7 +306,7 @@ mod tests {
         assert!(record.committed && record.failure.is_none());
         assert_eq!(cardinality(&config.expect("translated")), OriginTagCardinality::High);
 
-        let (record, _) = replay.apply(&set("dogstatsd_workers_count", json!(-1)));
+        let (record, _) = replay.apply(&set("dogstatsd_port", json!(-1)));
         assert!(!record.committed);
         assert_eq!(record.failure.as_ref().map(|f| f.stage), Some(Stage::Translate));
 

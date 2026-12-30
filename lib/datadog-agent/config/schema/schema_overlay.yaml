@@ -1310,6 +1310,10 @@ inventory:
     support: full
     pipelines: [dogstatsd]
     description: "DSD log file max size"
+    recovery:
+      local: use_schema_default
+      initial: use_local_or_default
+      update: keep_previous
 
   dogstatsd_logging_enabled:
     support: full
@@ -1753,6 +1757,10 @@ inventory:
       pipeline settings: one listener worker, one aggregation pipeline, and at least two decoder
       workers. Connection-oriented listeners continue to use one decoder per connection.
     issue: "#2079"
+    recovery:
+      local: defer
+      initial: use_local_or_default
+      update: keep_previous
 
   ecs_deployment_mode:
     support: full
@@ -2362,6 +2370,10 @@ inventory:
     support: full
     pipelines: [cross_cutting]
     description: "Max log file size before rolling"
+    recovery:
+      local: use_schema_default
+      initial: use_local_or_default
+      update: keep_previous
 
   log_format_json:
     support: full
@@ -3313,6 +3325,10 @@ inventory:
       and no longer matches `env`. Tags that are kept are sent unchanged. See
       `SPEC.md` in the `datadog-agent-tag-normalization` crate (`lib/datadog-agent/tag-normalization/`)
       for the rules.
+    recovery:
+      local: reject
+      initial: reject
+      update: keep_previous
 
   min_tls_version:
     support: partial
@@ -4364,6 +4380,15 @@ inventory:
       `off` writes tags as-is, so only convention keys reach container tags. Set this to `duplicate` to also
       carry custom tags into container tags under a `datadog.container.tag.` prefixed copy, or `rename` to
       carry only the prefixed copy. Convention keys and already-prefixed keys are exempt in every mode.
+
+      If the value is unknown when ADP starts, ADP logs a warning and doesn't use it. ADP uses a valid value from
+      its local configuration if there is one, and `off` otherwise. If the core Agent sends an unknown value later,
+      ADP logs a warning and keeps the last valid mode. This differs from the core Agent, whose OTLP pipeline
+      doesn't run with an unknown value.
+    recovery:
+      local: use_schema_default
+      initial: use_local_or_default
+      update: keep_previous
 
   otlp_config.traces.infra_attributes.enabled:
     support: full

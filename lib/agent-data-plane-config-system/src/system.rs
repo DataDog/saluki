@@ -1313,21 +1313,18 @@ mod tests {
     async fn load_fails_on_translation_invalid_startup_config() {
         // Startup is the strict gate: a value the sources carry but the model rejects fails the load,
         // so the process never boots on bad config.
-        let result = standalone_system(json!({ "dogstatsd_log_file_max_size": "bogus" }));
-
-        assert!(matches!(result, Err(Error::Translate { .. })));
-    }
-
-    #[tokio::test]
-    async fn negative_dogstatsd_workers_count_is_rejected_at_startup() {
-        let result = standalone_system(json!({ "dogstatsd_workers_count": -1 }));
+        let result = standalone_system(json!({ "dogstatsd_port": -1 }));
 
         let Err(error) = result else {
-            panic!("negative worker count should fail the startup translation gate");
+            panic!("a negative port should fail the startup translation gate");
         };
         assert!(matches!(error, Error::Translate { .. }));
-        assert!(error.to_string().contains("dogstatsd_workers_count"));
-        assert!(error.to_string().contains("greater than or equal to 0"));
+        assert!(
+            error
+                .to_string()
+                .contains("`dogstatsd_port`, port must be between 0 and 65535"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1599,14 +1596,14 @@ mod tests {
 
     #[tokio::test]
     async fn translation_invalid_update_is_rejected_keeping_last_known_good() {
-        let (system, agent_tx) = connected_system(json!({ "log_level": "warn", "dogstatsd_workers_count": 4 })).await;
-        assert_eq!(system.config().domains.dogstatsd.listeners.workers_count, 4);
+        let (system, agent_tx) = connected_system(json!({ "log_level": "warn", "dogstatsd_port": 9125 })).await;
+        assert_eq!(system.config().domains.dogstatsd.listeners.port, 9125);
 
         // Send a translation-invalid update, then a valid update to a different field. Updates are
         // processed in order, so once the second is observed the first has already been handled.
         agent_tx
             .send(ConfigUpdate::Partial(ConfigSetting::explicit(
-                "dogstatsd_workers_count",
+                "dogstatsd_port",
                 json!(-1),
             )))
             .await
@@ -1625,7 +1622,7 @@ mod tests {
         .await;
         // The invalid update was rejected whole: the field keeps its last-known-good value rather
         // than falling back to a default, and the later valid update still applied.
-        assert_eq!(system.config().domains.dogstatsd.listeners.workers_count, 4);
+        assert_eq!(system.config().domains.dogstatsd.listeners.port, 9125);
     }
 
     /// Digits that every value in [`bad_snapshots`] contains, however it is printed.
@@ -1713,7 +1710,7 @@ mod tests {
     #[test]
     fn a_rejected_partial_update_logs_one_warning_with_its_event() {
         let warnings = rejection_warnings(ConfigUpdate::Partial(ConfigSetting::explicit(
-            "dogstatsd_workers_count",
+            "dogstatsd_port",
             json!(-8_675_309),
         )));
 
@@ -1722,8 +1719,8 @@ mod tests {
         assert_eq!(warnings[0]["event"], "partial");
         assert_eq!(
             warnings[0]["error"],
-            "1 config translation error(s):\n  - error translating config key `dogstatsd_workers_count`, worker count \
-             must be greater than or equal to 0"
+            "1 config translation error(s):\n  - error translating config key `dogstatsd_port`, port must be \
+             between 0 and 65535"
         );
     }
 
@@ -1841,15 +1838,15 @@ mod tests {
             if i == burst.len() / 2 {
                 agent_tx
                     .send(ConfigUpdate::Partial(ConfigSetting::explicit(
-                        "dogstatsd_workers_count",
+                        "dogstatsd_port",
                         json!(-1),
                     )))
                     .await
                     .unwrap();
                 agent_tx
                     .send(ConfigUpdate::Partial(ConfigSetting::explicit(
-                        "dogstatsd_workers_count",
-                        json!(4),
+                        "dogstatsd_port",
+                        json!(9125),
                     )))
                     .await
                     .unwrap();
@@ -1952,12 +1949,12 @@ mod tests {
             .check_compatibility(&otlp_pipeline)
             .expect("nothing unsupported is set yet");
 
-        // The worker count fails translation, so the whole snapshot is rejected and the unsupported
+        // The port fails translation, so the whole snapshot is rejected and the unsupported
         // key it also carries never reaches the sources.
         agent_tx
             .send(ConfigUpdate::snapshot([
                 ConfigSetting::explicit("otlp_config.receiver.protocols.http.tls.min_version", json!("1.3")),
-                ConfigSetting::explicit("dogstatsd_workers_count", json!(-1)),
+                ConfigSetting::explicit("dogstatsd_port", json!(-1)),
             ]))
             .await
             .unwrap();
@@ -3061,10 +3058,11 @@ mod tests {
     #[test]
     fn a_translation_warning_is_logged_once_however_many_passes_run() {
         const WARNS: &str = "ecs_deployment_mode";
+        const REJECT: PolicyLookup = |_| RecoveryPolicy::REJECT;
         for (policy_of, workers) in [
             // One pass that translates, one that rejects, and a recovery with two passes.
             (KEEP_PREVIOUS, 5),
-            (DECLARED_POLICY, -1),
+            (REJECT, -1),
             (KEEP_PREVIOUS, -1),
         ] {
             let connected = connect(json!({}), vec![], policy_of);

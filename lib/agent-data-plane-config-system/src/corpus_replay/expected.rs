@@ -6,7 +6,8 @@
 //!
 //! These [`Cause`] values mark an [`Entry`] as `intentional` (an expected difference):
 //! - `agent-load-write`: Agent-only startup adjustments.
-//! - `translator-rejects-value`: ADP rejects an invalid enum or size string.
+//! - `translator-rejects-value`: ADP rejects an invalid enum string or tag filter list.
+//! - `recovery-uses-schema-default`: ADP replaces an invalid local value with the schema default.
 //! - `agent-consumer-rejects-value`: ADP rejects an invalid enum string that the Agent's consumer
 //!   also rejects.
 //! - `wire-number-loss`: the wire format loses numeric precision.
@@ -129,6 +130,24 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             ),
             cause: MALFORMED_JSON_STRING,
         }),
+        intentional(Entry {
+            origin: "breadth-env",
+            tier: Bootstrap,
+            at: "snapshot",
+            getter: "GetString",
+            key: "dogstatsd_log_file_max_size",
+            adp: Adp::value("\"10Mb\""),
+            cause: RECOVERY_USES_SCHEMA_DEFAULT,
+        }),
+        intentional(Entry {
+            origin: "breadth-env",
+            tier: Bootstrap,
+            at: "snapshot",
+            getter: "GetString",
+            key: "log_file_max_size",
+            adp: Adp::value("\"10Mb\""),
+            cause: RECOVERY_USES_SCHEMA_DEFAULT,
+        }),
         known_bug(Entry {
             origin: "breadth-env",
             tier: Deserialize,
@@ -137,28 +156,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             key: "metric_tag_filterlist",
             adp: Adp::error("expected value at line 1 column 1"),
             cause: MALFORMED_JSON_STRING,
-        }),
-        intentional(Entry {
-            origin: "breadth-env",
-            tier: Translate,
-            at: "snapshot",
-            getter: "-",
-            key: "dogstatsd_log_file_max_size",
-            adp: Adp::error(
-                "error translating config key `dogstatsd_log_file_max_size`, expected a size, such as `10MB`",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
-        }),
-        intentional(Entry {
-            origin: "breadth-env",
-            tier: Translate,
-            at: "snapshot",
-            getter: "-",
-            key: "log_file_max_size",
-            adp: Adp::error(
-                "error translating config key `log_file_max_size`, expected a size, such as `10MB`",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
         }),
         intentional(Entry {
             origin: "breadth-env",
@@ -230,32 +227,28 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             origin: "breadth-yaml",
             tier: Bootstrap,
             at: "snapshot",
+            getter: "GetString",
+            key: "dogstatsd_log_file_max_size",
+            adp: Adp::value("\"10Mb\""),
+            cause: RECOVERY_USES_SCHEMA_DEFAULT,
+        }),
+        intentional(Entry {
+            origin: "breadth-yaml",
+            tier: Bootstrap,
+            at: "snapshot",
+            getter: "GetString",
+            key: "log_file_max_size",
+            adp: Adp::value("\"10Mb\""),
+            cause: RECOVERY_USES_SCHEMA_DEFAULT,
+        }),
+        intentional(Entry {
+            origin: "breadth-yaml",
+            tier: Bootstrap,
+            at: "snapshot",
             getter: "GetStringSlice",
             key: "proxy.no_proxy",
             adp: Adp::value("[\"cr-a\", \"cr-b\"]"),
             cause: AGENT_LOAD_WRITE,
-        }),
-        intentional(Entry {
-            origin: "breadth-yaml",
-            tier: Translate,
-            at: "snapshot",
-            getter: "-",
-            key: "dogstatsd_log_file_max_size",
-            adp: Adp::error(
-                "error translating config key `dogstatsd_log_file_max_size`, expected a size, such as `10MB`",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
-        }),
-        intentional(Entry {
-            origin: "breadth-yaml",
-            tier: Translate,
-            at: "snapshot",
-            getter: "-",
-            key: "log_file_max_size",
-            adp: Adp::error(
-                "error translating config key `log_file_max_size`, expected a size, such as `10MB`",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
         }),
         intentional(Entry {
             origin: "breadth-yaml",
@@ -337,39 +330,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
         intentional(Entry {
             origin: "breadth-yaml",
             tier: Translate,
-            at: "update dogstatsd_log_file_max_size #1",
-            getter: "-",
-            key: "dogstatsd_log_file_max_size",
-            adp: Adp::error(
-                "error translating config key `dogstatsd_log_file_max_size`, expected a size, such as `10MB`",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
-        }),
-        intentional(Entry {
-            origin: "breadth-yaml",
-            tier: Translate,
-            at: "update log_file_max_size #1",
-            getter: "-",
-            key: "log_file_max_size",
-            adp: Adp::error(
-                "error translating config key `log_file_max_size`, expected a size, such as `10MB`",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
-        }),
-        intentional(Entry {
-            origin: "breadth-yaml",
-            tier: Translate,
-            at: "update metric_tag_filterlist #1",
-            getter: "-",
-            key: "metric_tag_filterlist",
-            adp: Adp::error(
-                "error translating config key `metric_tag_filterlist`, entry 0, expected a map with `metric_name`, and optionally `action` and a list of `tags`",
-            ),
-            cause: TRANSLATOR_REJECTS_VALUE,
-        }),
-        intentional(Entry {
-            origin: "breadth-yaml",
-            tier: Translate,
             at: "update otlp_config.metrics.histograms.mode #1",
             getter: "-",
             key: "otlp_config.metrics.histograms.mode",
@@ -421,17 +381,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
                 "error translating config key `otlp_config.receiver.protocols.grpc.transport`, expected `tcp` or `unix`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
-        }),
-        intentional(Entry {
-            origin: "breadth-yaml",
-            tier: Translate,
-            at: "update otlp_config.traces.infra_attributes.container_tag_promotion #1",
-            getter: "-",
-            key: "otlp_config.traces.infra_attributes.container_tag_promotion",
-            adp: Adp::error(
-                "error translating config key `otlp_config.traces.infra_attributes.container_tag_promotion`, expected `off`, `duplicate`, or `rename`",
-            ),
-            cause: AGENT_CONSUMER_REJECTS_VALUE,
         }),
         intentional(Entry {
             origin: "core-agent-disabled-payloads",
@@ -2231,7 +2180,14 @@ const SCALAR_GIVEN_COLLECTION: Cause = Cause {
 
 const TRANSLATOR_REJECTS_VALUE: Cause = Cause {
     name: "translator-rejects-value",
-    why: "the translator rejects a string that is not a valid enum or size value, and with it the whole update; the Agent's getter passes it through",
+    why: "the translator rejects a string that is not a valid enum value or tag filter list entry, and with it the whole update; the Agent's getter passes it through",
+    issue: None,
+};
+
+const RECOVERY_USES_SCHEMA_DEFAULT: Cause = Cause {
+    name: "recovery-uses-schema-default",
+    why: "the setting's recovery policy removes a local value that fails translation, so the schema default applies; the \
+Agent's getter passes the value through",
     issue: None,
 };
 
