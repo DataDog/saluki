@@ -390,14 +390,19 @@ pub(crate) fn evaluate(
     };
 
     let corrected_merged = overlay_agent_layer(base, &corrected);
-    match run_stages(&corrected_merged) {
+    let (stages, warnings) = deferred_warnings::capture(|| run_stages(&corrected_merged));
+    match stages {
         stages @ Stages::Translated { .. } => {
+            // A warning can say that a fallback took effect, which is wrong if validation rejects the result.
+            if matches!(&stages, Stages::Translated { validation: Ok(()), .. }) {
+                warnings.iter().for_each(DeferredWarning::log);
+            }
             return Evaluation {
                 tentative: corrected,
                 merged: corrected_merged,
                 stages,
                 recovered,
-            }
+            };
         }
         Stages::Untranslatable { errors: second } => errors.append_new(second),
         // The first errors are the ones to fix, and a deserialization error can contain a value.
@@ -2979,7 +2984,14 @@ mod tests {
 
     #[test]
     fn a_validation_failure_after_a_recovery_rejects_without_a_recovery_warning() {
-        let bad = || vec![explicit(WORKERS, json!(-1)), explicit("api_key", json!(""))];
+        // The translator warns that it replaces the unknown mode, which would be wrong to log for a rejected snapshot.
+        let bad = || {
+            vec![
+                explicit(WORKERS, json!(-1)),
+                explicit("api_key", json!("")),
+                explicit("ecs_deployment_mode", json!("bogus")),
+            ]
+        };
         let connected = connect(json!({}), vec![explicit(WORKERS, json!(4))], KEEP_PREVIOUS);
 
         let error = connected.assert_rejects(ConfigUpdate::snapshot(bad()));
@@ -2987,6 +2999,9 @@ mod tests {
 
         let (startup, events) = Connected::start(json!({}), bad(), KEEP_PREVIOUS);
         assert!(matches!(startup, Err(Error::MissingApiKey)));
+        assert!(!events
+            .iter()
+            .any(|event| event.fields.values().any(|value| value.contains("ecs_deployment_mode"))));
         assert!(recoveries(&events).is_empty());
     }
 

@@ -1,25 +1,34 @@
-//! Keeps the warnings that loading the local configuration emits until logging is initialized.
+//! Keeps the warnings that a closure emits, so that the caller can log them later or drop them.
 //!
-//! ADP loads its local configuration before it initializes logging, because the logging settings are
-//! part of that configuration. A warning that the load emits at that time has no subscriber to
-//! receive it. [`capture`] runs a closure with a subscriber that keeps each warning and error, and
-//! [`DeferredWarning::log`] emits a kept event again once logging is initialized.
+//! [`capture`] runs a closure with a subscriber that keeps each warning and error, and
+//! [`DeferredWarning::log`] emits a kept event again. There are two uses:
+//!
+//! - ADP loads its local configuration before it initializes logging, because the logging settings are
+//!   part of that configuration. A warning that the load emits at that time has no subscriber to
+//!   receive it, so it is kept until logging is initialized.
+//! - ADP can translate an Agent update twice, to recover from a bad value. The warnings of each pass are
+//!   kept until ADP knows which pass counts.
+//!
+//! [`capture`] drops an event below `WARN`, so the closure must not log anything that an operator needs at
+//! those levels.
 //!
 //! The emitted event reuses the original event's metadata, so its target, level, module path, file,
 //! and line are unchanged, and it carries the original fields with their original types. A log filter
-//! or a reader of the log sees the same event as when the warning is emitted after logging starts.
+//! or a reader of the log sees the same event as when the warning is emitted directly.
 
+use std::cell::RefCell;
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::LazyLock;
 
 use tracing::field::{display, DisplayValue, Field, Value, Visit};
-use tracing::{Event, Level, Metadata, Subscriber};
+use tracing::level_filters::LevelFilter;
+use tracing::{Dispatch, Event, Metadata, Subscriber};
 use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 
 /// The most fields that an emitted event carries. The `tracing` macros accept at most 32 fields.
 const MAX_FIELDS: usize = 32;
 
-/// A warning or error event that was emitted before logging was initialized.
+/// A warning or error event that [`capture`] kept.
 #[derive(Clone, Debug)]
 pub(crate) struct DeferredWarning {
     metadata: &'static Metadata<'static>,
@@ -104,25 +113,37 @@ impl DeferredWarning {
     }
 }
 
-#[derive(Clone, Default)]
-struct CaptureLayer(Arc<Mutex<Vec<DeferredWarning>>>);
+/// The subscriber that every [`capture`] uses.
+///
+/// `tracing` computes the process-wide log level again when a subscriber is created, and that can race with a change to
+/// the log filter and leave the old level in place. One subscriber that lives as long as the process avoids this: a
+/// capture only makes it the current thread's default, which changes no global state. The level filter keeps it from
+/// raising the process-wide level above `WARN`.
+static CAPTURE: LazyLock<Dispatch> = LazyLock::new(|| {
+    Dispatch::new(
+        tracing_subscriber::registry()
+            .with(CaptureLayer)
+            .with(LevelFilter::WARN),
+    )
+});
+
+thread_local! {
+    /// The events that the running [`capture`] has kept on this thread.
+    static KEPT: RefCell<Vec<DeferredWarning>> = const { RefCell::new(Vec::new()) };
+}
+
+struct CaptureLayer;
 
 impl<S: Subscriber> Layer<S> for CaptureLayer {
     fn on_event(&self, event: &Event<'_>, _ctx: Context<'_, S>) {
-        // A less verbose level compares as lower: this keeps `WARN` and `ERROR`.
-        if *event.metadata().level() > Level::WARN {
-            return;
-        }
-
         let mut fields = Fields::default();
         event.record(&mut fields);
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(DeferredWarning {
+        KEPT.with_borrow_mut(|kept| {
+            kept.push(DeferredWarning {
                 metadata: event.metadata(),
                 fields: fields.0,
-            });
+            })
+        });
     }
 }
 
@@ -167,21 +188,18 @@ impl Visit for Fields {
 ///
 /// The events go only to the returned list, not to any subscriber already set.
 pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, Vec<DeferredWarning>) {
-    let layer = CaptureLayer::default();
-    let subscriber = tracing_subscriber::registry().with(layer.clone());
-    let result = tracing::subscriber::with_default(subscriber, f);
-    // `tracing` caches which events are enabled when a subscriber registers, but not when one drops. Without this, the
-    // process keeps the capturing subscriber's level, and each disabled `debug!` and `trace!` asks the log filter.
-    tracing::callsite::rebuild_interest_cache();
-    let warnings = std::mem::take(&mut *layer.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+    let outer = KEPT.take();
+    let result = tracing::dispatcher::with_default(&CAPTURE, f);
+    let warnings = KEPT.replace(outer);
     (result, warnings)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use tracing::level_filters::LevelFilter;
     use tracing::{error, info, warn, Level};
 
     use super::*;
@@ -269,9 +287,35 @@ mod tests {
     }
 
     #[test]
+    fn capture_does_not_compute_the_process_wide_level_again() {
+        // `tracing` asks each live subscriber for its level when it computes the process-wide one. Doing that during a
+        // capture can race with a change to the log filter.
+        struct CountsLevelReads(Arc<AtomicUsize>);
+
+        impl<S: Subscriber> Layer<S> for CountsLevelReads {
+            fn max_level_hint(&self) -> Option<LevelFilter> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Some(LevelFilter::WARN)
+            }
+        }
+
+        // The first capture in a process creates the subscriber.
+        capture(|| ());
+        let reads = Arc::new(AtomicUsize::new(0));
+        let subscriber = tracing_subscriber::registry().with(CountsLevelReads(Arc::clone(&reads)));
+        tracing::subscriber::with_default(subscriber, || {
+            let before = reads.load(Ordering::SeqCst);
+            assert_ne!(before, 0);
+            let ((), warnings) = capture(|| warn!("A warning."));
+            assert_eq!(warnings.len(), 1);
+            assert_eq!(reads.load(Ordering::SeqCst), before);
+        });
+    }
+
+    #[test]
     fn capture_does_not_leave_every_log_level_enabled() {
-        // Regression: a capture left the process-wide level at `TRACE`, so each disabled `debug!` and `trace!` on a hot
-        // path asked the log filter. Another test's subscriber can raise the level too, so try until it is gone.
+        // A capture must not leave the process-wide level at `TRACE`, because then each disabled `debug!` and `trace!` on
+        // a hot path asks the log filter. Another test's subscriber can raise the level too, so try until it is gone.
         let subscriber = tracing_subscriber::registry().with(LevelFilter::WARN);
         tracing::subscriber::with_default(subscriber, || {
             let deadline = Instant::now() + Duration::from_secs(10);

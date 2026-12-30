@@ -290,7 +290,8 @@ keeps the warnings and errors that these steps emit, and logs them again later w
   that can't be decoded. The merged sources reuse what was read, so nothing reads it again. Translating the merged
   sources runs after logging starts and logs its own warnings, so the kept translation warnings are dropped.
 
-If a recovery translates the sources twice, ADP logs the warnings of the second pass only.
+If a recovery translates the sources twice, ADP logs the warnings of the second pass only, and only if it accepts the
+result.
 
 ### Recovery warnings
 
