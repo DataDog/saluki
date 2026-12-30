@@ -1,9 +1,11 @@
 //! Datadog logs forwarder.
 //!
-//! Sends logs to the logs intakes with the Agent's rules for logs: a bounded queue in front of each destination, so that
-//! backpressure reaches the encoder; a fixed number of requests in flight for each destination; and retries that go on
-//! until the intake accepts a request or rejects it for good. The forwarder keeps no retry storage of its own, so an
-//! accepted payload reaches the intake, is dropped where its retries end, or is lost when the forwarder stops.
+//! Sends logs to the logs intakes with the Agent's rules for logs. A bounded queue in front of each destination lets
+//! backpressure reach the encoder. Each destination keeps a fixed number of requests in flight. Retries go on until the
+//! intake accepts a request or rejects it for good.
+//!
+//! The forwarder keeps no retry storage of its own. An accepted payload reaches the intake, is dropped where its retries
+//! end, or is lost when the forwarder stops.
 //!
 //! Each payload goes to the primary intake, and to every additional destination. The `worker` module describes when a
 //! destination holds up the pipeline, and when it loses payloads instead.
