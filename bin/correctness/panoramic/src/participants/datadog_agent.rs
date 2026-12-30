@@ -1,6 +1,7 @@
 //! What the participant types that run the Datadog Agent share: its default environment and the rules that withdraw
 //! it, its configuration file, its connections to an intake and to a server it forwards DogStatsD packets to, the host
-//! view, the address of its own container, and its s6 services.
+//! view, the address of its own container, and the overlays that record its processes under each supervisor of the
+//! Agent image.
 //!
 //! Both sides of a comparison run the Agent, so they take one default environment from here and cannot drift apart.
 //! The default environment moves every listener of the software off its own default port, as the harness has always
@@ -225,6 +226,30 @@ const S6_OVERLAY: [(&str, &str, &[u8]); 7] = [
     ),
 ];
 
+/// The `dd-procmgrd` overlay: Panoramic's copies of the Agent image's catalog entries, placed over the image's own, for
+/// each s6 service name. Under `dd-procmgrd`, the entries start [`PROCMGR_RUN`], which records what the s6 overlay
+/// records under s6. Each file is supervising.
+///
+/// The files sit in `docker/procmgr-panoramic/`. No image is built with them.
+const PROCMGR_ENTRIES: [(&str, &str, &str, &[u8]); 2] = [
+    (
+        "data-plane",
+        "/opt/datadog-agent/processes.d/aio/datadog-agent-data-plane.yaml",
+        "procmgr adp entry",
+        include_bytes!("../../../../../docker/procmgr-panoramic/datadog-agent-data-plane.yaml"),
+    ),
+    (
+        "agent",
+        "/opt/datadog-agent/processes.d/aio/datadog-agent.yaml",
+        "procmgr agent entry",
+        include_bytes!("../../../../../docker/procmgr-panoramic/datadog-agent.yaml"),
+    ),
+];
+
+/// The script that the entries of the `dd-procmgrd` overlay start, and its destination, which the entries name.
+const PROCMGR_RUN: &[u8] = include_bytes!("../../../../../docker/procmgr-panoramic/run");
+const PROCMGR_RUN_PATH: &str = "/opt/panoramic/procmgr/run";
+
 /// The connection to an intake, which both the Agent and ADP send to.
 ///
 /// The `ADP_` forms carry the same value. Delivering them lets the guard on delivered keys reject a case that sets
@@ -307,28 +332,40 @@ pub(super) struct OwnIp {
     pub(super) hosts: Vec<String>,
 }
 
-/// The files of the s6 services under `/etc/services.d/<service>/`, for each of `services`.
-pub(super) fn s6_overlay(services: &[&str]) -> BTreeMap<String, FileSpec> {
-    S6_OVERLAY
+/// The files of both supervisor overlays, for each of `services`: `agent`, `data-plane`, or both, as s6 names them.
+///
+/// The Agent image picks its supervisor when it starts: `dd-procmgrd`, or s6 with `ENTRYPOINT=s6-all-in-one` and in
+/// images older than `dd-procmgrd`. Each supervisor ignores the other's overlay, so a participant gets both, and
+/// records the same files under either supervisor. `dd-procmgrd` ignores the s6 services of the image's own programs,
+/// except a `down` file. s6 doesn't read the catalog. The `dd-procmgrd` entry of `data-plane` runs the socket record
+/// script of the s6 overlay.
+pub(super) fn supervisor_overlay(services: &[&str]) -> BTreeMap<String, FileSpec> {
+    let supervising = |label, bytes, mode| FileSpec {
+        source: FileSource::Bytes { label, bytes },
+        mode: Some(mode),
+        supervises: true,
+    };
+    let s6 = S6_OVERLAY
         .iter()
         .filter(|(destination, _, _)| {
             services
                 .iter()
                 .any(|service| destination.starts_with(&format!("/etc/services.d/{}/", service)))
         })
-        .map(|&(destination, label, bytes)| {
-            let file = FileSpec {
-                source: FileSource::Bytes { label, bytes },
-                mode: Some(0o755),
-                supervises: true,
-            };
-            (destination.to_string(), file)
-        })
-        .collect()
+        .map(|&(destination, label, bytes)| (destination.to_string(), supervising(label, bytes, 0o755)));
+    let procmgr = PROCMGR_ENTRIES
+        .iter()
+        .filter(|(service, _, _, _)| services.contains(service))
+        .map(|&(_, destination, label, bytes)| (destination.to_string(), supervising(label, bytes, 0o644)));
+    let run = (
+        PROCMGR_RUN_PATH.to_string(),
+        supervising("procmgr run", PROCMGR_RUN, 0o755),
+    );
+    s6.chain(procmgr).chain(std::iter::once(run)).collect()
 }
 
-/// A process a supervisor in the participant reports: s6 in a Linux container or pod, the entrypoint in a Windows
-/// container. It has an exit record and a log file.
+/// A process a supervisor in the participant reports: the overlay's scripts under s6 or `dd-procmgrd` in a Linux
+/// container or pod, the entrypoint in a Windows container. It has an exit record and a log file.
 pub(super) fn supervised_process(name: &str, record: &str, log: &str) -> Result<ProcessSpec, String> {
     ProcessSpec::new(
         name,
@@ -663,10 +700,201 @@ mod tests {
         let scripts = S6_OVERLAY
             .iter()
             .map(|(destination, _, bytes)| (*destination, *bytes))
-            .chain([("senders.sh", super::super::millstone::SENDERS_SCRIPT)]);
+            .chain([
+                (PROCMGR_RUN_PATH, PROCMGR_RUN),
+                ("senders.sh", super::super::millstone::SENDERS_SCRIPT),
+            ]);
         for (destination, bytes) in scripts {
             assert!(bytes.starts_with(b"#!"), "{} has no interpreter line", destination);
             assert!(!bytes.contains(&b'\r'), "{} has a carriage return", destination);
         }
+        for (_, destination, _, bytes) in PROCMGR_ENTRIES {
+            assert!(!bytes.contains(&b'\r'), "{} has a carriage return", destination);
+        }
+    }
+
+    #[test]
+    fn procmgr_entries_start_the_run_script_and_keep_adp_supervised() {
+        for (service, destination, _, bytes) in PROCMGR_ENTRIES {
+            let text = String::from_utf8_lossy(bytes);
+            let entry: Value = saluki_config::yaml::from_str(&text).unwrap();
+            assert_eq!(entry["command"], PROCMGR_RUN_PATH, "{destination}");
+            assert_eq!(entry["auto_start"], true, "{destination}");
+            assert_eq!(entry["stdout"], "inherit", "{destination}");
+            assert_eq!(entry["stderr"], "inherit", "{destination}");
+            let args: Vec<&str> = entry["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arg| arg.as_str().unwrap())
+                .collect();
+            // The record is the s6 service name, which the processes of the participant types name too.
+            let operands = match args.as_slice() {
+                ["-s", sockets, operands @ ..] => {
+                    assert_eq!(*sockets, "/etc/services.d/data-plane/sockets", "{destination}");
+                    operands
+                }
+                operands => operands,
+            };
+            assert_eq!(operands[0], service, "{destination}");
+            // The image's entrypoint lets ADP serve DogStatsD only when the entry names auto_start on one line outside
+            // a comment line, and that line is `auto_start: true`.
+            let mentions: Vec<&str> = text
+                .lines()
+                .filter(|line| line.contains("auto_start") && !line.trim_start().starts_with('#'))
+                .collect();
+            assert_eq!(mentions, ["auto_start: true"], "{destination}");
+        }
+    }
+
+    #[test]
+    fn a_participant_gets_both_supervisor_overlays() {
+        let adp = supervisor_overlay(&["data-plane", "agent"]);
+        let agent = supervisor_overlay(&["agent"]);
+        for (destination, file) in &adp {
+            assert!(file.supervises, "{destination}");
+        }
+        for destination in [
+            "/etc/services.d/data-plane/run",
+            "/etc/services.d/data-plane/sockets",
+            "/etc/services.d/agent/log/run",
+            "/opt/datadog-agent/processes.d/aio/datadog-agent-data-plane.yaml",
+            "/opt/datadog-agent/processes.d/aio/datadog-agent.yaml",
+            PROCMGR_RUN_PATH,
+        ] {
+            assert!(adp.contains_key(destination), "agent-adp should place {destination}");
+        }
+        for destination in [
+            "/etc/services.d/agent/run",
+            "/opt/datadog-agent/processes.d/aio/datadog-agent.yaml",
+            PROCMGR_RUN_PATH,
+        ] {
+            assert!(agent.contains_key(destination), "agent should place {destination}");
+        }
+        assert!(agent.keys().all(|destination| !destination.contains("data-plane")));
+    }
+
+    /// Runs the run script of the `dd-procmgrd` overlay with `args` and the variables `env`, in its own process group,
+    /// with the exit and log directories in `dir`. `stop` runs once the script has started, with the script's PID.
+    #[cfg(target_os = "linux")]
+    fn run_procmgr_script(
+        dir: &std::path::Path, args: &[&str], env: &[(&str, &str)], stop: impl FnOnce(u32),
+    ) -> (std::process::ExitStatus, String) {
+        use std::os::unix::process::CommandExt as _;
+        use std::process::{Command, Stdio};
+
+        let script = dir.join("run");
+        std::fs::write(&script, PROCMGR_RUN).unwrap();
+        let child = Command::new("sh")
+            .arg(&script)
+            .args(args)
+            .env("PANORAMIC_EXIT_DIR", dir)
+            .env("PANORAMIC_LOG_DIR", dir)
+            .envs(env.iter().copied())
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        stop(child.id());
+        let output = child.wait_with_output().unwrap();
+        (output.status, String::from_utf8(output.stdout).unwrap())
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn procmgr_run_script_records_output_exits_and_sockets() {
+        use std::fs;
+        use std::os::unix::process::ExitStatusExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let env_dir = dir.path().join("env");
+        fs::create_dir(&env_dir).unwrap();
+        fs::write(env_dir.join("PANORAMIC_TEST_SET"), "from the env dir").unwrap();
+        fs::write(env_dir.join("PANORAMIC_TEST_UNSET"), "").unwrap();
+        fs::write(env_dir.join("not-a-name"), "ignored").unwrap();
+        let sockets = dir.path().join("sockets");
+        let calls = dir.path().join("calls");
+        fs::write(&sockets, format!("#!/bin/sh\necho \"$*\" >> '{}'\n", calls.display())).unwrap();
+        fs::set_permissions(&sockets, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let program = "echo \"set=$PANORAMIC_TEST_SET unset=${PANORAMIC_TEST_UNSET-none}\"; echo to stderr >&2; exit 3";
+        let args = [
+            "-s",
+            sockets.to_str().unwrap(),
+            "data-plane",
+            "adp.log",
+            env_dir.to_str().unwrap(),
+            "/bin/sh",
+            "-c",
+            program,
+        ];
+
+        let env = [("PANORAMIC_TEST_UNSET", "from the environment")];
+        let (status, stdout) = run_procmgr_script(dir.path(), &args, &env, |_| {});
+        assert_eq!(status.code(), Some(3));
+        let output = "set=from the env dir unset=none\nto stderr\n";
+        assert_eq!(stdout, output);
+        assert_eq!(fs::read_to_string(dir.path().join("adp.log")).unwrap(), output);
+        let record = fs::read_to_string(dir.path().join("data-plane")).unwrap();
+        assert!(record.starts_with(r#"{"code":3,"signal":0,"time":""#), "{record}");
+        assert_eq!(fs::read_to_string(&calls).unwrap(), "start\nexit 3 0\n");
+
+        // A second exit with an error appends to the record and the log, and the socket record keeps only the first.
+        let (status, _) = run_procmgr_script(dir.path(), &args, &env, |_| {});
+        assert_eq!(status.code(), Some(3));
+        assert_eq!(
+            fs::read_to_string(dir.path().join("data-plane"))
+                .unwrap()
+                .lines()
+                .count(),
+            2
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("adp.log")).unwrap(),
+            output.repeat(2)
+        );
+        assert_eq!(fs::read_to_string(&calls).unwrap(), "start\nexit 3 0\nstart\n");
+
+        // A death by signal is code 256 and the signal, and the script exits with 128 plus the signal.
+        let args = ["agent", "agent.log", "/nonexistent", "/bin/sh", "-c", "kill -KILL $$"];
+        let (status, _) = run_procmgr_script(dir.path(), &args, &[], |_| {});
+        assert_eq!((status.code(), status.signal()), (Some(137), None));
+        let record = fs::read_to_string(dir.path().join("agent")).unwrap();
+        assert!(record.starts_with(r#"{"code":256,"signal":9,"time":""#), "{record}");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn procmgr_run_script_outlives_a_stop_of_its_process_group() {
+        use std::fs;
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let started = dir.path().join("started");
+        // The program writes after the stop, as the Agent and ADP do while they shut down.
+        let program = format!(
+            "trap 'sleep 0.2; echo stopped; exit 0' TERM; echo started; touch '{}'; sleep 30 & wait",
+            started.display()
+        );
+        let args = ["agent", "agent.log", "/nonexistent", "/bin/sh", "-c", program.as_str()];
+        let (status, stdout) = run_procmgr_script(dir.path(), &args, &[], |pid| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !started.exists() {
+                assert!(Instant::now() < deadline, "the program should start");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            // dd-procmgrd stops a process with SIGTERM to its whole process group.
+            let group = format!("-{pid}");
+            let killed = Command::new("kill").args(["-TERM", "--", &group]).status().unwrap();
+            assert!(killed.success());
+        });
+        assert_eq!(status.code(), Some(0));
+        assert_eq!(stdout, "started\nstopped\n");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("agent.log")).unwrap(),
+            "started\nstopped\n"
+        );
+        let record = fs::read_to_string(dir.path().join("agent")).unwrap();
+        assert!(record.starts_with(r#"{"code":0,"signal":0,"time":""#), "{record}");
     }
 }

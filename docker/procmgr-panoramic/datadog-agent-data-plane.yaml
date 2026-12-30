@@ -1,0 +1,31 @@
+# Panoramic's copy of the Agent image's catalog entry for ADP (`processes.d/aio/datadog-agent-data-plane.yaml`). It
+# replaces the entry in the participant's container or pod. The only change: the harness's run script starts ADP,
+# writes ADP's log file and exit record, and runs the socket record script of the s6 overlay, which Panoramic also
+# places. Keep the other fields the same as the image's.
+#
+# The image's entrypoint reads this file to decide if ADP serves DogStatsD. The file must keep exactly one line that
+# names the start setting, and the line must turn it on.
+description: Datadog Agent Data Plane
+command: /opt/panoramic/procmgr/run
+args:
+  - -s
+  - /etc/services.d/data-plane/sockets
+  - data-plane
+  - adp.log
+  - /run/adp/env
+  - /opt/datadog-agent/embedded/bin/agent-data-plane
+  - --config
+  - /etc/datadog-agent/datadog.yaml
+  - run
+auto_start: true
+condition_path_exists: /opt/datadog-agent/embedded/bin/agent-data-plane
+condition_config_any:
+  - path: /etc/datadog-agent/datadog.yaml
+    keys:
+      - data_plane.enabled
+restart: on-failure
+restart_sec: 2
+restart_max_delay_sec: 2
+start_limit_interval_sec: 0
+stdout: inherit
+stderr: inherit

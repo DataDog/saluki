@@ -2,8 +2,9 @@
 //! places. A case cannot write the address itself, because Docker gives it at start.
 //!
 //! The script sets each environment variable in `env` to the address, and gives each name in `hosts` a line in the
-//! container's hosts file. In a Linux container it is an s6 init script, which runs before any service. In a Windows
-//! container it is a script the entrypoint runs before it starts any program.
+//! container's hosts file. In a Linux container it is a cont-init script, which the image's entrypoint runs before the
+//! supervisor, `dd-procmgrd` or s6, starts any program. In a Windows container it is a script the entrypoint runs
+//! before it starts any program.
 
 use std::collections::BTreeMap;
 
@@ -92,9 +93,9 @@ fn check(cx: &SpecContext<'_>, own_ip: &OwnIp) -> Result<(), String> {
 fn linux_script(own_ip: &OwnIp) -> String {
     let mut lines = vec![
         "#!/bin/sh".to_string(),
-        "# Written by panoramic for agent-adp's with.own_ip. s6 runs it before any service; the run scripts read the"
+        "# Written by panoramic for agent-adp's with.own_ip. It runs before the supervisor starts any program; the run"
             .to_string(),
-        "# environment directories.".to_string(),
+        "# scripts of the overlays read the environment directories.".to_string(),
         "set -e".to_string(),
         "ip=$(hostname -i | awk '{print $1}')".to_string(),
         "[ -n \"$ip\" ] || { echo \"with.own_ip: the container has no address of its own\" >&2; exit 1; }".to_string(),

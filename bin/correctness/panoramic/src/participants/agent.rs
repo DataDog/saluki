@@ -1,5 +1,5 @@
-//! `agent`: the Datadog Agent alone, as the Agent image runs it under s6, with no data plane. A comparison case runs
-//! it as the baseline.
+//! `agent`: the Datadog Agent alone, as the Agent image runs it under its supervisor, `dd-procmgrd` or s6, with no
+//! data plane. A comparison case runs it as the baseline.
 //!
 //! It takes the Agent's default environment and the rules that withdraw it from [`super::datadog_agent`], without the
 //! entries only ADP reads, so both sides of a comparison set the same Agent keys. It turns the data plane off, because
@@ -119,8 +119,8 @@ impl ParticipantType for Agent {
         };
         let mut spec = ParticipantSpec {
             image: Some(IMAGE.to_string()),
-            // No command: the image's own entrypoint starts s6.
-            files: datadog_agent::s6_overlay(&["agent"]),
+            // No command: the image's own entrypoint starts its supervisor.
+            files: datadog_agent::supervisor_overlay(&["agent"]),
             ready: BTreeMap::from([("dogstatsd_udp".to_string(), ready)]),
             processes: Some(vec![datadog_agent::supervised_process("agent", "agent", "agent.log")?]),
             aliases: BTreeMap::from([

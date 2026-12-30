@@ -1,0 +1,108 @@
+#!/bin/sh
+
+# Runs a program of the Agent image under dd-procmgrd for the harness. Panoramic's catalog entries beside this script
+# start it in place of the program. It does what the s6 overlay in `../s6-services-panoramic/` does under s6:
+#
+# - It loads the environment directory that the cont-init scripts write, as `s6-envdir -I` does.
+# - It merges standard error into standard output. It keeps the output in the container log, and appends it to the log
+#   file that the harness follows.
+# - It appends one line to the exit record for each exit of the program.
+# - With `-s`, it runs the socket record script before the program starts, and after the first exit with an error.
+#
+# Usage: run [-s SOCKETS] RECORD LOG ENV_DIR PROGRAM [ARGUMENT...]
+#
+#   SOCKETS  The socket record script. Each call has a 2-second deadline, and a failure doesn't stop the program.
+#   RECORD   The exit record, in $PANORAMIC_EXIT_DIR.
+#   LOG      The log file, in $PANORAMIC_LOG_DIR.
+#   ENV_DIR  The environment directory. A missing directory is ignored.
+#
+# The script exits with the status of the program, so the catalog entry's restart policy applies to the program. A
+# death by signal N gives status 128 + N, and the record shows it as code 256 and signal N. A program that exits with a
+# code above 128 is recorded as a death by signal. Neither the Agent nor ADP uses such codes.
+#
+# dd-procmgrd stops a process with SIGTERM to its process group: this script, the program, and tee. The program runs in
+# the foreground, and the shell runs a trap only after a foreground program exits, so the script outlives the signal
+# and records the exit. tee ignores the signal, so it copies the last lines of the program. The script waits for tee
+# before it writes the record, so the log file holds all of the program's output when the exit shows. A stop before
+# the program starts ends the script, and no exit is recorded.
+
+stop=
+trap 'stop=1' TERM INT
+
+sockets=
+while getopts s: option; do
+    case $option in
+        s) sockets=$OPTARG ;;
+        *) exit 2 ;;
+    esac
+done
+shift $((OPTIND - 1))
+if [ "$#" -lt 4 ]; then
+    echo "usage: run [-s SOCKETS] RECORD LOG ENV_DIR PROGRAM [ARGUMENT...]" >&2
+    exit 2
+fi
+record=$PANORAMIC_EXIT_DIR/$1
+log=$PANORAMIC_LOG_DIR/$2
+env_dir=$3
+shift 3
+
+# Each file is one variable, named as the file. Its first line is the value. An empty file unsets the variable. A file
+# whose name is not a variable name is ignored.
+if [ -d "$env_dir" ]; then
+    for file in "$env_dir"/*; do
+        name=${file##*/}
+        case $name in
+            '' | [0-9]* | *[!A-Za-z0-9_]*) continue ;;
+        esac
+        [ -f "$file" ] || continue
+        if [ -s "$file" ]; then
+            IFS= read -r value < "$file" || :
+            export "$name=$value"
+        else
+            unset "$name"
+        fi
+    done
+fi
+
+if [ -n "$sockets" ]; then
+    timeout 2 "$sockets" start
+fi
+
+[ -z "$stop" ] || exit 0
+
+# The FIFO carries the output of the program to tee. Each run of the script has its own.
+fifo_dir=$(mktemp -d) || exit 1
+fifo=$fifo_dir/output
+mkfifo "$fifo" || {
+    rm -rf "$fifo_dir"
+    exit 1
+}
+(
+    trap '' TERM INT
+    exec tee -a "$log" < "$fifo"
+) &
+tee_pid=$!
+
+"$@" > "$fifo" 2>&1
+status=$?
+
+# tee exits at the end of the output. A trap can end `wait` early, so wait again while tee runs.
+while kill -0 "$tee_pid" 2>/dev/null; do
+    wait "$tee_pid"
+done
+rm -rf "$fifo_dir"
+
+code=$status
+signal=0
+if [ "$status" -gt 128 ]; then
+    code=256
+    signal=$((status - 128))
+fi
+# The harness can collect files as soon as it sees the first exit. Record the sockets before reporting that exit, when
+# the program exited with an error. A signal, as at teardown, isn't one.
+if [ -n "$sockets" ] && [ "$code" -ne 0 ] && [ "$code" -ne 256 ] && [ ! -s "$record" ]; then
+    timeout 2 "$sockets" exit "$code" "$signal"
+fi
+printf '{"code":%s,"signal":%s,"time":"%s"}\n' "$code" "$signal" "$(date +%s.%N)" >> "$record"
+
+exit "$status"

@@ -301,6 +301,18 @@ case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software rea
 `agent` also sets `DD_DATA_PLANE_ENABLED` to `false`. Without it, the entrypoint of the Agent image turns ADP on, and
 ADP serves DogStatsD in place of the Agent.
 
+In a Linux container or pod, the entrypoint of the Agent image starts a supervisor. The supervisor is `dd-procmgrd`, or
+s6 when the image is older than `dd-procmgrd` or the environment sets `ENTRYPOINT=s6-all-in-one`. Panoramic places an
+overlay for each supervisor, and each supervisor ignores the overlay of the other:
+
+- The s6 overlay, in `docker/s6-services-panoramic/`, replaces the `agent` and `data-plane` services.
+- The `dd-procmgrd` overlay, in `docker/procmgr-panoramic/`, replaces the catalog entries of the Agent and ADP. Its
+  entries start the Agent and ADP through its `run` script. When the image changes one of these catalog entries,
+  update the copy.
+
+Under either supervisor, the overlay writes the same log files and exit records. It loads the environment directories
+`/run/agent/env` and `/run/adp/env`, and it writes the socket record.
+
 - *Endpoints of `agent-adp`.* `dogstatsd_udp`, `apm_tcp`, `api`, `agent_otlp_grpc` and `agent_otlp_http` exist by
   default. Opt-in endpoints are `otlp_grpc`, `otlp_http`, `dogstatsd_tcp`, `dogstatsd_uds`, `dogstatsd_uds_stream`
   and `apm_uds` (Linux only), and `dogstatsd_pipe` on Windows. The case turns one on when it writes the reference

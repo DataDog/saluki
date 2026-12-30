@@ -1,6 +1,6 @@
 //! `agent-adp`: the Datadog Agent and ADP in one participant, in one of three shapes. In a Linux container or pod they
-//! run as the Agent image runs them under s6. On macOS they are two host programs. In a Windows container an
-//! entrypoint of the harness's starts them, in [`windows`].
+//! run as the Agent image runs them under its supervisor, `dd-procmgrd` or s6. On macOS they are two host programs. In
+//! a Windows container an entrypoint of the harness's starts them, in [`windows`].
 //!
 //! Its default environment, the rules that withdraw it, and the host view are the Agent's, in [`super::datadog_agent`],
 //! with the entries that only ADP reads.
@@ -197,8 +197,8 @@ impl ParticipantType for AgentAdp {
         };
         let mut spec = ParticipantSpec {
             image: Some(IMAGE.to_string()),
-            // No command: the image's own entrypoint starts s6.
-            files: datadog_agent::s6_overlay(&["data-plane", "agent"]),
+            // No command: the image's own entrypoint starts its supervisor.
+            files: datadog_agent::supervisor_overlay(&["data-plane", "agent"]),
             collect: Some(vec![CollectFile {
                 path: format!("{log_dir}/{ADP_SOCKETS_FILE}"),
                 name: ADP_SOCKETS_FILE.to_string(),
@@ -242,8 +242,8 @@ impl ParticipantType for AgentAdp {
     }
 }
 
-/// The marker that keeps s6 from starting the image's trace service. The service pre-binds the APM port when APM is
-/// enabled.
+/// The marker that keeps the image's supervisor, `dd-procmgrd` or s6, from starting its trace service. The service
+/// pre-binds the APM port when APM is enabled.
 const TRACE_SERVICE_DOWN: &str = "/etc/services.d/trace/down";
 
 fn trace_service_down() -> FileSpec {

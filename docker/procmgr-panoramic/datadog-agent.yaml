@@ -1,0 +1,16 @@
+# Panoramic's copy of the Agent image's catalog entry for the core Agent (`processes.d/aio/datadog-agent.yaml`). It
+# replaces the entry in the participant's container or pod. The only change: the harness's run script starts the
+# Agent, and writes the Agent's log file and exit record. Keep the other fields the same as the image's.
+description: Datadog Agent
+command: /opt/panoramic/procmgr/run
+args:
+  - agent
+  - agent.log
+  - /run/agent/env
+  - /opt/datadog-agent/bin/agent/agent
+  - run
+auto_start: true
+restart: never
+exit_with_supervisor: true
+stdout: inherit
+stderr: inherit
