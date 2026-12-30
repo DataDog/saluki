@@ -212,7 +212,9 @@ dogstatsd_workers_count:
     update: keep_previous
 ```
 
-The field names one action for each context:
+The field names one action for each context, because ADP has different values to use instead in each one. A local load
+has only the schema default. The first snapshot can also use the local value, and an update can also use the last
+value that ADP accepted from the Agent.
 
 | Context | When it applies | Actions |
 |---|---|---|
@@ -235,8 +237,10 @@ Code generation copies the policy to `Leaf::recovery`. To find the settings that
 ### How recovery works
 
 Recovery corrects the sources and translates them again. It never writes to `SalukiConfiguration`, so the result is the
-configuration that ADP builds without the bad value. There are at most two passes, and one bad setting that can't be
-corrected rejects everything:
+configuration that ADP builds without the bad value. If recovery changed only the model, the bad value would stay in
+the sources. It would then fail again on every later update, and its explicit provenance would still hide the local value.
+
+There are at most two passes, and one bad setting that can't be corrected rejects everything:
 
 1. ADP translates the sources. If any setting that fails has a policy that rejects, ADP stops here.
 2. ADP replaces every bad setting in the sources at once, and translates them again.
@@ -253,6 +257,11 @@ can supply them under two names.
 
 `keep_previous` restores the value and the provenance from the last accepted Agent layer. If the Agent had not supplied
 the setting, `keep_previous` does the same as `use_local_or_default`.
+
+The Agent layer doesn't record which of the Agent's own sources supplied a value. So `keep_previous` can restore a value
+that the Agent has since removed. For example, Remote Config stops setting a valid value, and the Agent then sends a bad
+value from its file. ADP keeps the value from Remote Config until the Agent sends a valid one, or a snapshot without
+the setting.
 
 For the local sources, recovery applies to the reading that resolves keys as the Agent does. If it fails, ADP reads the
 file with every key as written, without recovery.
@@ -343,6 +352,10 @@ reports only the rejection. The message ends with `accepted with recovery.`, and
 | `retained_provenance` | The provenance of the restored value, if `effective_source` is `previous` |
 
 `run` and `standalone` both log the recoveries of the local load, because the corrected sources no longer show them.
+
+The Agent's preflight check runs ADP in standalone mode and reports each warning that it doesn't expect. It identifies a
+warning by its target and part of its message. For a recovery warning, the target is
+`agent_data_plane_config_system::recovery`.
 
 Don't warn about a value that an input didn't set explicitly, such as a schema default: in standalone mode, the warning
 appears at every startup.
