@@ -778,7 +778,7 @@ fn memory_bounds_count_the_payloads_that_the_forwarder_holds() {
         // One payload that waits for a destination, and for each destination eight in the queue and three in flight,
         // each in flight with the start of its response body.
         let destinations = 1 + additional;
-        let held = (1 + destinations * (DESTINATION_QUEUE_CAPACITY + 3)) * config.held_payload_size()
+        let held = (1 + destinations * (DESTINATION_QUEUE_CAPACITY + 3)) * payload_buffer_size(config.max_payload_size)
             + destinations * 3 * MAX_RESPONSE_BODY_BYTES;
         assert_eq!(
             bounds.total_minimum_required_bytes() + held,
@@ -790,11 +790,7 @@ fn memory_bounds_count_the_payloads_that_the_forwarder_holds() {
 
 #[test]
 fn a_held_payload_takes_whole_buffer_chunks_and_one_more() {
-    let config = |max_payload_size| DatadogLogsForwarderConfiguration {
-        max_payload_size,
-        ..logs_configuration("https://logs.example.com".to_string())
-    };
-    let chunks = |max_payload_size| config(max_payload_size).held_payload_size() / RB_BUFFER_CHUNK_SIZE;
+    let chunks = |max_payload_size| payload_buffer_size(max_payload_size) / RB_BUFFER_CHUNK_SIZE;
 
     assert_eq!(1, chunks(0));
     assert_eq!(2, chunks(1011));

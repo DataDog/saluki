@@ -244,7 +244,8 @@ fn only_a_failover_region_adds_a_batch_to_the_memory_bounds() {
         with.total_minimum_required_bytes()
     );
     // The batch holds the logs, and the payload that they encode to.
-    let batch_firm = MAX_LOGS_PER_PAYLOAD * std::mem::size_of::<Log>() + config().max_uncompressed_len();
+    let batch_firm =
+        MAX_LOGS_PER_PAYLOAD * std::mem::size_of::<Log>() + payload_buffer_size(config().max_uncompressed_len());
     assert_eq!(
         without.total_firm_limit_bytes() + batch_minimum + batch_firm,
         with.total_firm_limit_bytes()

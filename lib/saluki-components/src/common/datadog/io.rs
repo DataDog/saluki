@@ -194,6 +194,17 @@ type InFlightTaskResult<B> = Result<InFlightTransactionResult<B>, JoinError>;
 /// Used to influence the size of chunks in `ChunkedBytesBuffer`.
 pub const RB_BUFFER_CHUNK_SIZE: usize = 32 * 1024; // 32 KB
 
+/// Returns the memory that the body of a payload of up to `max_payload_size` bytes can take.
+///
+/// A request builder writes a body into buffer chunks, so a body takes whole chunks. One more chunk leaves room for the
+/// bytes that compression can add to a body that doesn't compress.
+pub(crate) fn payload_buffer_size(max_payload_size: usize) -> usize {
+    max_payload_size
+        .div_ceil(RB_BUFFER_CHUNK_SIZE)
+        .saturating_add(1)
+        .saturating_mul(RB_BUFFER_CHUNK_SIZE)
+}
+
 /// A handle to the transaction forwarder.
 pub struct Handle<B>
 where

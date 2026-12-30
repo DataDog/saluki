@@ -25,7 +25,7 @@ use stringtheory::MetaString;
 use tracing::{error, warn};
 
 use crate::common::datadog::{
-    io::RB_BUFFER_CHUNK_SIZE,
+    io::{payload_buffer_size, RB_BUFFER_CHUNK_SIZE},
     logs::MrfLogsPayload,
     middleware::formatted_app_name,
     request_builder::{EndpointEncoder, FlushedRequest, RequestBuilder, RequestBuilderError},
@@ -309,7 +309,7 @@ impl MemoryBounds for DatadogLogsConfiguration {
         builder
             .firm()
             .with_array::<Log>("logs buffer", self.max_logs_per_payload)
-            .with_fixed_amount("payload buffer", self.max_uncompressed_len());
+            .with_fixed_amount("payload buffer", payload_buffer_size(self.max_uncompressed_len()));
 
         if self.failover.is_some() {
             builder
@@ -319,7 +319,10 @@ impl MemoryBounds for DatadogLogsConfiguration {
             builder
                 .firm()
                 .with_array::<Log>("failover logs buffer", self.max_logs_per_payload)
-                .with_fixed_amount("failover payload buffer", self.max_uncompressed_len());
+                .with_fixed_amount(
+                    "failover payload buffer",
+                    payload_buffer_size(self.max_uncompressed_len()),
+                );
         }
     }
 }

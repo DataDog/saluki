@@ -37,7 +37,7 @@ use tracing::{debug, warn};
 use crate::common::datadog::{
     api_key::ApiKeyCell,
     config::{ForwarderConfiguration, ForwarderHttpProtocol},
-    io::{intake_http_client_builder, IntakeHttpClientSettings, InvalidApiKeyReporter, RB_BUFFER_CHUNK_SIZE},
+    io::{intake_http_client_builder, payload_buffer_size, IntakeHttpClientSettings, InvalidApiKeyReporter},
     middleware::system_clock,
     retry::{SecretsGate, SecretsGateRefresher, SecretsHttpClassifier},
     LOGS_V1_PATH, LOGS_V2_PATH,
@@ -147,17 +147,6 @@ impl DatadogLogsForwarderConfiguration {
         (!self.request_timeout.is_zero()).then_some(self.request_timeout)
     }
 
-    /// Returns the memory that a held payload can take.
-    ///
-    /// The encoder writes a payload body into buffer chunks, so a payload takes whole chunks. One more chunk leaves room
-    /// for the bytes that compression can add to a payload that doesn't compress.
-    pub(crate) fn held_payload_size(&self) -> usize {
-        self.max_payload_size
-            .div_ceil(RB_BUFFER_CHUNK_SIZE)
-            .saturating_add(1)
-            .saturating_mul(RB_BUFFER_CHUNK_SIZE)
-    }
-
     /// Returns the settings of the HTTP client of a destination.
     fn http_client_settings(&self, connection_reset_interval: Duration) -> IntakeHttpClientSettings {
         let mut settings = IntakeHttpClientSettings::from_forwarder_config_resolving_tls(&self.forwarder);
@@ -244,7 +233,7 @@ impl MemoryBounds for DatadogLogsForwarderConfiguration {
                     ),
                     send_slots.clone(),
                 ),
-                UsageExpr::config("maximum logs payload size", self.held_payload_size()),
+                UsageExpr::config("maximum logs payload size", payload_buffer_size(self.max_payload_size)),
             ))
             .with_expr(UsageExpr::product(
                 "kept response bodies",
