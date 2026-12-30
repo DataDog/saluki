@@ -206,10 +206,9 @@ mod scalar_shape_tests {
             let pointer = format!("/{}", key.path.join("/"));
             let current = defaults.pointer(&pointer);
 
-            // These raw keys read their environment value as a string, but they keep any value as written, so they have
-            // no coercion.
-            let raw_keys: [&[&str]; 2] = [&["apm_config", "mode"], &["otelcollector", "gateway", "mode"]];
-            if raw_keys.contains(&key.path) {
+            // `apm_config.mode` and `otelcollector.gateway.mode` are raw keys: they keep the value as written, so they
+            // have no coercion.
+            if key.path == ["apm_config", "mode"] || key.path == ["otelcollector", "gateway", "mode"] {
                 continue;
             }
 
