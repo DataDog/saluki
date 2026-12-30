@@ -256,6 +256,9 @@ default in place of the deferred value, and never treat it as accepted. The loca
 before ADP reads whether it is standalone, so keep the deferred errors with the loaded
 configuration. Standalone startup returns them as its failure.
 
+In connected mode, pipelines do not start from that local configuration. ADP warns about each
+deferred setting, waits for the first snapshot and starts pipelines only after the merge translates.
+
 If a deferred value wins the first merge, translation fails again and ADP stops. The setting's
 Initial policy does not apply, because it covers only values that the Agent supplied. The merged
 tree does not record which layer supplied a value, so determine that from the two layers.
