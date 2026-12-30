@@ -33,10 +33,16 @@ impl<'a> SpanTransformContext<'a> {
     }
 }
 
-/// Path accessor for `attributes` (span-level string metadata).
+/// Path accessor for `attributes` (span-level string attributes).
 ///
-/// Reads from and writes to the span's `meta` map, which stores `MetaString` key-value pairs. On `set`, string values
-/// are inserted directly; `Nil` removes the key; other value types are converted to their display representation.
+/// Reads from and writes to the span's `attributes` map, which maps `MetaString` keys to typed `AttributeValue` values.
+/// On `get`, a value that isn't a string reads as `Nil`. On `set`:
+///
+/// - A string value goes into the map directly.
+/// - `Nil` removes the key.
+/// - An integer, float, or boolean value goes into the map as its string representation.
+///
+/// `set` returns an error for all other value types.
 #[derive(Debug)]
 pub struct SpanAttributesAccessor;
 
@@ -98,9 +104,9 @@ impl PathAccessor<SpanTransformFamily> for SpanAttributesAccessor {
     }
 }
 
-/// Path accessor for `resource.attributes` (trace resource tags).
+/// Path accessor for `resource.attributes` (the trace's resource-level attributes).
 ///
-/// Read-only: [`TagSet`] doesn't expose mutable access, so `set` returns an error.
+/// Read-only: the context holds only a shared reference to the trace's attributes, so `set` returns an error.
 #[derive(Debug)]
 pub struct ResourceAttributesAccessor;
 
@@ -122,7 +128,7 @@ impl PathAccessor<SpanTransformFamily> for ResourceAttributesAccessor {
     }
 
     fn set<'a>(&self, _ctx: &mut SpanTransformContext<'a>, fields: &[Field], _value: &Value) -> ottl::Result<()> {
-        // TODO: Add support for mutating tags so we can allow setting them here.
+        // TODO: Add support to change resource attributes, so that `set` can write them.
         let path_str: String = fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(".");
         Err(format!(
             "resource.attributes is read-only; setting path `{}` is not supported because TagSet does not expose mutable access",
