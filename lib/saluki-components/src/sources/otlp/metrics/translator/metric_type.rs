@@ -208,7 +208,8 @@ mod tests {
         let metrics = Metrics::for_tests();
         let mut translator = OtlpMetricsTranslator::for_tests();
         translator.config.resource_attributes_as_tags = resource_attributes_as_tags;
-        let events = translator.map_to_dd_format(metric, &SharedTagSet::default(), None, resource_attributes, &metrics);
+        let events =
+            translator.map_to_dd_format(metric, &SharedTagSet::default(), None, 0, resource_attributes, &metrics);
 
         assert_eq!(events.len(), 1);
         let values = events[0].try_as_metric().expect("metric event").values().clone();
@@ -223,6 +224,7 @@ mod tests {
             delta_sum_with_as_type(42, "RaTe"),
             &SharedTagSet::default(),
             None,
+            0,
             &[],
             &metrics,
         );
@@ -246,7 +248,7 @@ mod tests {
         };
         sum.data_points.push(sum.data_points[0].clone());
 
-        let events = translator.map_to_dd_format(metric, &SharedTagSet::default(), None, &[], &metrics);
+        let events = translator.map_to_dd_format(metric, &SharedTagSet::default(), None, 0, &[], &metrics);
 
         assert_eq!(events.len(), 2);
     }
@@ -261,6 +263,7 @@ mod tests {
                 delta_sum_with_as_type(42, as_type),
                 &SharedTagSet::default(),
                 None,
+                0,
                 &[],
                 &metrics,
             );
@@ -284,7 +287,7 @@ mod tests {
         };
         sum.data_points.push(sum.data_points[0].clone());
 
-        let events = translator.map_to_dd_format(metric, &SharedTagSet::default(), None, &[], &metrics);
+        let events = translator.map_to_dd_format(metric, &SharedTagSet::default(), None, 0, &[], &metrics);
 
         assert_eq!(events.len(), 2);
     }
@@ -297,6 +300,7 @@ mod tests {
             gauge_with_attributes(42, vec![string_attribute(METRIC_TYPE_ATTRIBUTE_KEY, "rate")]),
             &SharedTagSet::default(),
             None,
+            0,
             &[],
             &metrics,
         );

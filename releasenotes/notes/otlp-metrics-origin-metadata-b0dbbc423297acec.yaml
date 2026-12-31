@@ -1,0 +1,6 @@
+features:
+  - |
+    OTLP metrics that Agent Data Plane receives now carry the same origin metadata as those from the Datadog Agent. The
+    metadata tells Datadog that a metric came through OpenTelemetry. When the name of the instrumentation scope gives a
+    known OpenTelemetry Collector receiver, the metadata also names that receiver. Datadog uses this metadata to
+    attribute metric usage.

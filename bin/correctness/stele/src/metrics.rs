@@ -1,6 +1,8 @@
 use std::{collections::BTreeMap, fmt};
 
-use datadog_protos::metrics::{v3::Payload as V3Payload, Dogsketch, MetricPayload, MetricType, SketchPayload};
+use datadog_protos::metrics::{
+    v3::Payload as V3Payload, Dogsketch, Metadata, MetricPayload, MetricType, SketchPayload,
+};
 use ddsketch::DDSketch;
 use float_cmp::ApproxEqRatio as _;
 use saluki_error::{generic_error, GenericError};
@@ -75,18 +77,60 @@ impl fmt::Display for MetricContext {
     }
 }
 
+/// The origin metadata of a metric, with the names that the fields have in a payload.
+///
+/// The intake uses these numbers to attribute the usage of a metric to what sent it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetricOrigin {
+    /// The software that sent the metric.
+    pub product: u32,
+
+    /// The way that the metric entered that software.
+    pub category: u32,
+
+    /// The integration or receiver that produced the metric.
+    pub service: u32,
+}
+
+impl MetricOrigin {
+    /// Returns the origin that the metadata of a V2 series or sketch holds.
+    fn from_metadata(metadata: Option<&Metadata>) -> Option<Self> {
+        let origin = metadata?.origin.as_ref()?;
+        Some(Self {
+            product: origin.origin_product,
+            category: origin.origin_category,
+            service: origin.origin_service,
+        })
+    }
+}
+
+impl fmt::Display for MetricOrigin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{{product: {}, category: {}, service: {}}}",
+            self.product, self.category, self.service
+        )
+    }
+}
+
 /// A simplified metric representation.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Metric {
     context: MetricContext,
     values: Vec<(u64, MetricValue)>,
+
+    /// The origin metadata, if the payload holds it. The V1 series format has none.
+    #[serde(default)]
+    origin: Option<MetricOrigin>,
 }
 
 impl Metric {
     /// Creates a metric from the parts that a decoder has read from a payload.
     ///
     /// The tags are as the payload gave them, and the host, if there is one, is among them as a `host:<value>` tag, as
-    /// the parsers of the wire formats here put it.
+    /// the parsers of the wire formats here put it. The metric has no origin metadata.
     pub fn new(name: impl Into<String>, tags: Vec<String>, values: Vec<(u64, MetricValue)>) -> Self {
         Self {
             context: MetricContext {
@@ -94,6 +138,7 @@ impl Metric {
                 tags,
             },
             values,
+            origin: None,
         }
     }
 
@@ -105,6 +150,11 @@ impl Metric {
     /// Returns the values associated with the metric.
     pub fn values(&self) -> &[(u64, MetricValue)] {
         &self.values
+    }
+
+    /// Returns the origin metadata of the metric, if its payload held any.
+    pub fn origin(&self) -> Option<MetricOrigin> {
+        self.origin
     }
 
     /// Keeps only the values for which `keep` returns `true`, in their order.
@@ -277,6 +327,7 @@ impl Metric {
                     tags,
                 },
                 values,
+                origin: None,
             });
         }
 
@@ -293,6 +344,7 @@ impl Metric {
 
         for series in payload.series {
             let name = series.metric().to_string();
+            let origin = MetricOrigin::from_metadata(series.metadata.as_ref());
             let mut tags: Vec<String> = series.tags().iter().map(|tag| tag.to_string()).collect();
             // V2 protobuf encodes the hostname as a resource with type="host". The host is appended to the tag list
             // (as `host:<value>`) to match the backend's representation and to keep comparison logic uniform with the
@@ -339,6 +391,7 @@ impl Metric {
             metrics.push(Metric {
                 context: MetricContext { name, tags },
                 values,
+                origin,
             })
         }
 
@@ -355,6 +408,7 @@ impl Metric {
 
         for sketch in payload.sketches {
             let name = sketch.metric().to_string();
+            let origin = MetricOrigin::from_metadata(sketch.metadata.as_ref());
             let mut tags: Vec<String> = sketch.tags().iter().map(|tag| tag.to_string()).collect();
             // V2 sketches carry the host on the sketch message itself rather than via a resources list. Fold it
             // into the tag list (as `host:<value>`) for comparison parity with the V1 JSON / V2 series paths.
@@ -375,6 +429,7 @@ impl Metric {
             metrics.push(Metric {
                 context: MetricContext { name, tags },
                 values,
+                origin,
             })
         }
 
@@ -448,15 +503,18 @@ impl Metric {
             &data.dictResourceName,
             &parse_dict_strings(&data.dictResourceStr)?,
         )?;
+        let origins_dict = parse_origins(&data.dictOriginInfo)?;
 
         // Delta-decode index arrays.
         let mut name_refs = data.nameRefs;
         let mut tagset_refs = data.tagsetRefs;
         let mut resources_refs = data.resourcesRefs;
+        let mut origin_refs = data.originInfoRefs;
         let mut timestamps = data.timestamps;
         delta_decode(&mut name_refs);
         delta_decode(&mut tagset_refs);
         delta_decode(&mut resources_refs);
+        delta_decode(&mut origin_refs);
         delta_decode(&mut timestamps);
 
         // Delta-decode sketch bin keys (per-sketch sequences are individually delta-encoded,
@@ -533,6 +591,21 @@ impl Metric {
                     tags.push(format!("host:{}", host_name));
                 }
             }
+
+            // Resolve the origin (1-based index).
+            let origin_ref = origin_refs
+                .get(i)
+                .copied()
+                .map(|origin_ref| i64_to_usize(origin_ref, "origin ref"))
+                .transpose()?
+                .unwrap_or(0);
+            let origin = if origin_ref == 0 {
+                None
+            } else {
+                Some(origins_dict.get(origin_ref - 1).copied().ok_or_else(|| {
+                    generic_error!("Invalid origin ref {} (dict size {})", origin_ref, origins_dict.len())
+                })?)
+            };
 
             let mut values = Vec::with_capacity(num_points);
 
@@ -657,6 +730,7 @@ impl Metric {
             metrics.push(Metric {
                 context: MetricContext { name, tags },
                 values,
+                origin,
             });
         }
 
@@ -814,6 +888,29 @@ fn parse_resources(
     }
 
     Ok(resources)
+}
+
+/// Parses the V3 origin dictionary, which holds a product, a category and a service for each origin.
+fn parse_origins(dict_origin_info: &[i32]) -> Result<Vec<MetricOrigin>, GenericError> {
+    let (origins, rest) = dict_origin_info.as_chunks::<3>();
+    if !rest.is_empty() {
+        return Err(generic_error!(
+            "The origin dictionary has {} values, which is not a multiple of 3",
+            dict_origin_info.len()
+        ));
+    }
+
+    let number = |value: i32| u32::try_from(value).map_err(|_| generic_error!("Invalid negative origin: {}", value));
+    origins
+        .iter()
+        .map(|&[product, category, service]| {
+            Ok(MetricOrigin {
+                product: number(product)?,
+                category: number(category)?,
+                service: number(service)?,
+            })
+        })
+        .collect()
 }
 
 /// Resolves a 1-based index into the resource-string dictionary. Index 0 is the empty string, which ADP's V3 writer
@@ -1240,6 +1337,109 @@ mod tests {
         assert!(metrics[0].context.tags.is_empty());
         assert_eq!(metrics[1].context.tags, vec!["host:".to_string()]);
         assert_eq!(metrics[2].context.tags, vec!["host:".to_string()]);
+    }
+
+    /// The origin `product`, 0, `service` as the metadata of a V2 series or sketch.
+    fn v2_metadata(product: u32, service: u32) -> Metadata {
+        let mut metadata = Metadata::new();
+        let origin = metadata.origin.mut_or_insert_default();
+        origin.origin_product = product;
+        origin.origin_service = service;
+        metadata
+    }
+
+    #[test]
+    fn v2_series_and_sketches_keep_their_origin() {
+        use datadog_protos::metrics::{metric_payload::MetricSeries, sketch_payload::Sketch};
+
+        let expected = MetricOrigin {
+            product: 19,
+            category: 0,
+            service: 224,
+        };
+
+        let mut series = MetricSeries::new();
+        series.set_type(MetricType::GAUGE);
+        let mut with_origin = series.clone();
+        with_origin.metadata = Some(v2_metadata(19, 224)).into();
+        let mut payload = MetricPayload::new();
+        payload.series = vec![with_origin, series];
+        let metrics = Metric::try_from_series_v2(payload).expect("series should parse");
+        assert_eq!(
+            metrics.iter().map(Metric::origin).collect::<Vec<_>>(),
+            [Some(expected), None]
+        );
+
+        let mut with_origin = Sketch::new();
+        with_origin.metadata = Some(v2_metadata(19, 224)).into();
+        let mut payload = SketchPayload::new();
+        payload.sketches = vec![with_origin, Sketch::new()];
+        let metrics = Metric::try_from_sketch(payload).expect("sketches should parse");
+        assert_eq!(
+            metrics.iter().map(Metric::origin).collect::<Vec<_>>(),
+            [Some(expected), None]
+        );
+    }
+
+    /// A V3 payload of one gauge for each origin reference, which are delta-encoded.
+    fn v3_payload_with_origins(dictionary: &[i32], refs: &[i64]) -> V3Payload {
+        let count = refs.len();
+        let mut data = datadog_protos::metrics::v3::MetricData::new();
+        data.types = vec![V3_METRIC_TYPE_GAUGE | V3_VALUE_TYPE_ZERO; count];
+        data.nameRefs = vec![0; count];
+        data.tagsetRefs = vec![0; count];
+        data.intervals = vec![0; count];
+        data.numPoints = vec![1; count];
+        data.timestamps = vec![0; count];
+        data.dictOriginInfo = dictionary.to_vec();
+        data.originInfoRefs = refs.to_vec();
+
+        let mut payload = V3Payload::new();
+        payload.metricData = Some(data).into();
+        payload
+    }
+
+    #[test]
+    fn v3_metrics_keep_their_origin() {
+        let payload = v3_payload_with_origins(&[19, 0, 224, 10, 10, 0], &[1, 1, -2, 1]);
+
+        let metrics = Metric::try_from_v3(payload).expect("payload should parse");
+
+        let first = Some(MetricOrigin {
+            product: 19,
+            category: 0,
+            service: 224,
+        });
+        let second = Some(MetricOrigin {
+            product: 10,
+            category: 10,
+            service: 0,
+        });
+        assert_eq!(
+            metrics.iter().map(Metric::origin).collect::<Vec<_>>(),
+            [first, second, None, first]
+        );
+    }
+
+    #[test]
+    fn v3_payload_with_an_invalid_origin_is_rejected() {
+        for (dictionary, refs, expected) in [
+            (&[19, 0, 224][..], &[2][..], "Invalid origin ref 2 (dict size 1)"),
+            (&[19, 0, 224], &[-1], "Invalid negative origin ref: -1"),
+            (&[19, 0], &[1], "The origin dictionary has 2 values"),
+            (&[19, 0, -1], &[1], "Invalid negative origin: -1"),
+        ] {
+            let error = Metric::try_from_v3(v3_payload_with_origins(dictionary, refs)).unwrap_err();
+            assert!(error.to_string().contains(expected), "{}", error);
+        }
+    }
+
+    #[test]
+    fn metric_without_an_origin_field_deserializes() {
+        let metric = serde_json::from_str::<Metric>(r#"{"context": {"name": "m", "tags": []}, "values": []}"#)
+            .expect("metric should deserialize");
+
+        assert_eq!(metric.origin(), None);
     }
 
     #[test]

@@ -95,7 +95,7 @@ fn exponential_probes() -> Vec<Metric> {
 }
 
 /// A delta exponential histogram of one point.
-fn exponential_histogram(name: &str, point: ExponentialHistogramDataPoint) -> Metric {
+pub(super) fn exponential_histogram(name: &str, point: ExponentialHistogramDataPoint) -> Metric {
     metric(
         name,
         Data::ExponentialHistogram(ExponentialHistogram {

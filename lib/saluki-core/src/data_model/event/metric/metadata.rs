@@ -2,7 +2,12 @@ use std::{fmt, sync::Arc};
 
 use stringtheory::MetaString;
 
+// The Datadog metrics intake defines these numbers, and reads them from the origin metadata of each series and sketch to
+// attribute usage. The product is the software that sent the metric. The subproduct is the way that the metric entered
+// that software. The product detail is the integration or receiver that produced the metric.
 const ORIGIN_PRODUCT_AGENT: u32 = 10;
+const ORIGIN_PRODUCT_DATADOG_EXPORTER: u32 = 19;
+const ORIGIN_SUBPRODUCT_NONE: u32 = 0;
 const ORIGIN_SUBPRODUCT_DOGSTATSD: u32 = 10;
 const ORIGIN_SUBPRODUCT_INTEGRATION: u32 = 11;
 const ORIGIN_PRODUCT_DETAIL_NONE: u32 = 0;
@@ -161,9 +166,28 @@ impl MetricOrigin {
         }
     }
 
-    /// Returns `true` if the origin of the metric is DogStatsD.
-    pub fn is_dogstatsd(&self) -> bool {
-        matches!(self, Self::OriginMetadata { subproduct, .. } if *subproduct == ORIGIN_SUBPRODUCT_DOGSTATSD)
+    /// Creates a `MetricOrigin` for any metric ingested via OTLP.
+    ///
+    /// `product_detail` identifies the OpenTelemetry Collector receiver that produced the metric. It is `0` when the
+    /// receiver is not known.
+    pub fn otlp(product_detail: u32) -> Self {
+        Self::OriginMetadata {
+            product: ORIGIN_PRODUCT_DATADOG_EXPORTER,
+            subproduct: ORIGIN_SUBPRODUCT_NONE,
+            product_detail,
+        }
+    }
+
+    /// Returns `true` if the metric was ingested via DogStatsD, including a metric from a JMX check integration.
+    pub fn is_from_dogstatsd_source(&self) -> bool {
+        matches!(
+            self,
+            Self::OriginMetadata {
+                product: ORIGIN_PRODUCT_AGENT,
+                subproduct: ORIGIN_SUBPRODUCT_DOGSTATSD | ORIGIN_SUBPRODUCT_INTEGRATION,
+                ..
+            }
+        )
     }
 }
 
@@ -213,12 +237,14 @@ fn jmx_check_name_to_product_detail(check_name: &str) -> u32 {
 fn product_id_to_str(product_id: u32) -> &'static str {
     match product_id {
         ORIGIN_PRODUCT_AGENT => "agent",
+        ORIGIN_PRODUCT_DATADOG_EXPORTER => "datadog_exporter",
         _ => "unknown_product",
     }
 }
 
 fn subproduct_id_to_str(subproduct_id: u32) -> &'static str {
     match subproduct_id {
+        ORIGIN_SUBPRODUCT_NONE => "none",
         ORIGIN_SUBPRODUCT_DOGSTATSD => "dogstatsd",
         ORIGIN_SUBPRODUCT_INTEGRATION => "integration",
         _ => "unknown_subproduct",
@@ -230,5 +256,44 @@ fn product_detail_id_to_str(product_detail_id: u32) -> &'static str {
         // TODO: Map the JMX check integration product detail IDs to their respective names.
         ORIGIN_PRODUCT_DETAIL_NONE => "none",
         _ => "unknown_product_detail",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn otlp_origin_is_the_datadog_exporter_with_the_receiver_as_detail() {
+        let origin = MetricOrigin::otlp(224);
+
+        // The Datadog Agent sends the same product and category for its OTLP metrics:
+        // https://github.com/DataDog/datadog-agent/blob/a74ab72e6d8d6753b3cb43c4bef55f4a7baf7633/pkg/serializer/internal/metrics/origin_mapping.go#L12-L19
+        assert_eq!(
+            origin,
+            MetricOrigin::OriginMetadata {
+                product: 19,
+                subproduct: 0,
+                product_detail: 224,
+            }
+        );
+        assert_eq!(
+            MetricOrigin::otlp(0).to_string(),
+            "product=datadog_exporter subproduct=none product_detail=none"
+        );
+    }
+
+    #[test]
+    fn only_dogstatsd_and_jmx_check_origins_are_from_the_dogstatsd_source() {
+        for (origin, expected) in [
+            (MetricOrigin::dogstatsd(), true),
+            (MetricOrigin::jmx_check("kafka"), true),
+            (MetricOrigin::jmx_check("unlisted"), true),
+            (MetricOrigin::otlp(0), false),
+            (MetricOrigin::otlp(224), false),
+            (MetricOrigin::SourceType(Arc::from("System")), false),
+        ] {
+            assert_eq!(origin.is_from_dogstatsd_source(), expected, "{}", origin);
+        }
     }
 }

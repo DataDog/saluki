@@ -7,6 +7,7 @@ use serde::Deserialize;
 use stele::{Metric, MetricValue};
 use tracing::{error, info, warn};
 
+use self::origins::ExpectedOrigins;
 use super::expectations::{AbsentSeries, MetricsExpectations};
 use super::join_failures;
 use crate::core::template::Template;
@@ -15,13 +16,15 @@ use crate::steps::intake::metrics::{
 };
 use crate::steps::intake::{CollectedData, WrittenCriteria};
 
+mod origins;
+
 /// A metric context and type pair, used for comparing metrics between different sets.
 type ContextTypePair<'a> = (&'a NormalizedMetricContext, MetricType);
 
 /// Options for metrics analysis, set in the `metrics` section of a `compare` step.
 ///
-/// The expectations (`min_series`, `series` and `absent`) say what each side must hold. The step checks them before it
-/// compares the sides, and a known difference never excuses an unmet expectation.
+/// The expectations (`min_series`, `series`, `absent` and `origins`) say what each side must hold. The step checks them
+/// before it compares the sides, and a known difference never excuses an unmet expectation.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MetricsOptions {
@@ -36,6 +39,10 @@ pub struct MetricsOptions {
     /// expectation: the section must also set `min_series` or `series`.
     pub absent: Vec<AbsentSeries>,
 
+    /// The origins that the metrics of each listed name must have on each side. The step checks the origins of no other
+    /// name, so an empty list turns the check off.
+    pub origins: Vec<ExpectedOrigins>,
+
     /// Differences between the series of the sides that are expected, each tagged with the gap and the issue that
     /// explain it.
     ///
@@ -49,8 +56,9 @@ impl MetricsOptions {
     ///
     /// # Errors
     ///
-    /// If the section sets no expectation, if an absent series has a name that the internal-name filter removes, or if
-    /// a known difference names no series or pins the same value on both sides, an error is returned.
+    /// If the section sets no expectation, if an absent series has a name that the internal-name filter removes, if an
+    /// `origins` entry is not valid, or if a known difference names no series or pins the same value on both sides, an
+    /// error is returned.
     pub fn validate(&self) -> Result<(), String> {
         if self.min_series.is_none() && self.series.is_empty() {
             return Err("'metrics' sets no expectation: set 'min_series' or 'series'".to_string());
@@ -65,6 +73,7 @@ impl MetricsOptions {
                 absent.text()
             ));
         }
+        origins::validate(&self.origins)?;
         for entry in &self.known_differences {
             if entry.names.is_empty() {
                 return Err(format!("known difference '{}' names no series", entry.gap));
@@ -253,6 +262,9 @@ pub struct MetricsAnalyzer {
     baseline_metrics: NormalizedMetrics,
     comparison_metrics: NormalizedMetrics,
     options: Option<MetricsOptions>,
+
+    /// The failure of the `origins` check, which reads the collected metrics, because normalized metrics have no origin.
+    unmet_origins: Option<(GenericError, Vec<String>)>,
 }
 
 impl MetricsAnalyzer {
@@ -269,10 +281,15 @@ impl MetricsAnalyzer {
         let comparison_metrics = normalize(comparison_data.metrics(), options.is_some())
             .error_context("Failed to normalize comparison metrics.")?;
 
+        let unmet_origins = options
+            .as_ref()
+            .and_then(|options| origins::check(&options.origins, baseline_data.metrics(), comparison_data.metrics()));
+
         Ok(Self {
             baseline_metrics,
             comparison_metrics,
             options,
+            unmet_origins,
         })
     }
 
@@ -321,6 +338,7 @@ impl MetricsAnalyzer {
         let [stale, ambiguous] = coverage.failures();
         join_failures([
             unmet,
+            self.unmet_origins,
             compare_metric_contexts(&baseline_metrics, &comparison_metrics).err(),
             compare_metric_values(&baseline_metrics, &comparison_metrics).err(),
             stale,
@@ -771,6 +789,7 @@ mod tests {
             baseline_metrics: baseline,
             comparison_metrics: comparison,
             options: Some(options),
+            unmet_origins: None,
         }
         .run_analysis()
         .map_err(|(error, details)| (error.to_string(), details))

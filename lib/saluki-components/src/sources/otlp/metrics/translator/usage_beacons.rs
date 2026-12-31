@@ -176,8 +176,9 @@ mod tests {
         assert!(languages.contains(&"language:jvm".to_string()));
     }
 
-    // This pins the source type that a beacon has today. #2078 adds origin metadata to translated OTLP metrics, and it
-    // does not say whether a beacon should get it, so a change to the origin of a beacon is for that issue to decide.
+    // A beacon doesn't come from a sender, so it doesn't get the origin of an OTLP metric. The Agent sends a beacon with
+    // this source type too, and also with the product 10 of the Agent itself. ADP sends the source type only, because a
+    // `MetricOrigin` holds a source type or origin metadata, not both (#4195).
     #[test]
     fn emit_usage_beacons_gives_every_beacon_the_system_source_type() {
         let mut translator = OtlpMetricsTranslator::for_tests();
