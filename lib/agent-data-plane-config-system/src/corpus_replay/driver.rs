@@ -22,7 +22,7 @@ use super::guard;
 use super::leaf_replay::lookup;
 use super::loader::{build_events, CaseEvents};
 use crate::source::SourceTree;
-use crate::system::{evaluate, Error, Evaluation, Stages};
+use crate::system::{evaluate, overlay_agent_layer, Error, Evaluation, Stages};
 
 /// The `sequence_id` replay gives each case's first snapshot. The process ignores it (record.md §4.2).
 const BASE_SEQUENCE_ID: i32 = 1;
@@ -122,11 +122,7 @@ impl Replay {
                 }),
                 None,
             ),
-            Ok(Evaluation {
-                tentative,
-                merged,
-                stages,
-            }) => {
+            Ok(Evaluation { tentative, stages }) => {
                 let (config, failure) = match stages {
                     Stages::Undeserializable(error) => (
                         None,
@@ -153,7 +149,7 @@ impl Replay {
                                 Err(Error::MissingApiKey) => Validation::MissingApiKey,
                                 Err(error) => Validation::Rejected(error.to_string()),
                             },
-                            lookup(&merged.to_value(), "api_key").cloned(),
+                            lookup(&overlay_agent_layer(&self.base, &tentative).to_value(), "api_key").cloned(),
                         ));
                         (
                             Some(*config),

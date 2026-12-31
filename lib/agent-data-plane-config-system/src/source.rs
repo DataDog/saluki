@@ -11,10 +11,6 @@
 //! setting in transit on a configuration stream, and [`Provenance`] describes a value in the ADP
 //! model. [`SourceTree::set`] is where the two meet.
 
-use std::collections::BTreeMap;
-use std::collections::HashSet;
-use std::sync::OnceLock;
-
 use agent_data_plane_config::Provenance;
 use saluki_config::dynamic::{ConfigSetting, Provenance as StreamProvenance};
 use serde_json::Value;
@@ -29,24 +25,74 @@ pub(crate) struct SourceTree {
 
 /// A node in a [`SourceTree`].
 ///
-/// The section/leaf split follows the source models' own leaf paths (see [`section_paths`]), so a
+/// The section/leaf split follows the source models' own leaf paths (see [`is_section_path`]), so a
 /// map- or array-valued setting such as `additional_endpoints` is one leaf holding its whole value
 /// rather than a section of entries. A key the models do not know is a leaf for the same reason: with
 /// no schema to say otherwise, its value is indivisible.
 #[derive(Clone, Debug, PartialEq)]
 enum Node {
     /// An intermediate path segment that a modeled leaf lives under.
-    Section(BTreeMap<String, Node>),
+    Section(Children),
 
     /// One setting's entire value, and whether an input set it explicitly.
     Leaf { value: Value, provenance: Provenance },
+}
+
+/// The children of a section, sorted by key.
+///
+/// Most sections are small. A `BTreeMap` allocates room for 11 entries at a time, so a retained tree
+/// would use more than twice the memory of these vectors.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Children(Vec<(Box<str>, Node)>);
+
+impl Children {
+    fn position(&self, key: &str) -> Result<usize, usize> {
+        self.0.binary_search_by(|(child_key, _)| child_key.as_ref().cmp(key))
+    }
+
+    fn get(&self, key: &str) -> Option<&Node> {
+        self.position(key).ok().map(|index| &self.0[index].1)
+    }
+
+    fn get_mut(&mut self, key: &str) -> Option<&mut Node> {
+        self.position(key).ok().map(|index| &mut self.0[index].1)
+    }
+
+    /// Returns the child at `key`, inserting an empty section if there is none.
+    fn get_or_insert_section(&mut self, key: &str) -> &mut Node {
+        let index = self
+            .position(key)
+            .unwrap_or_else(|index| self.insert_at(index, key, Node::Section(Children::default())));
+        &mut self.0[index].1
+    }
+
+    /// Sets the child at `key` to `node`, replacing any existing child.
+    fn insert(&mut self, key: &str, node: Node) {
+        match self.position(key) {
+            Ok(index) => self.0[index].1 = node,
+            Err(index) => {
+                self.insert_at(index, key, node);
+            }
+        }
+    }
+
+    fn insert_at(&mut self, index: usize, key: &str, node: Node) -> usize {
+        // The Agent layer is retained, so don't keep spare capacity.
+        self.0.reserve_exact(1);
+        self.0.insert(index, (key.into(), node));
+        index
+    }
+
+    fn remove(&mut self, key: &str) -> Option<Node> {
+        self.position(key).ok().map(|index| self.0.remove(index).1)
+    }
 }
 
 impl SourceTree {
     /// Creates a layer that supplies nothing.
     pub(crate) fn empty() -> Self {
         Self {
-            root: Node::Section(BTreeMap::new()),
+            root: Node::Section(Children::default()),
         }
     }
 
@@ -93,20 +139,18 @@ impl SourceTree {
             // A leaf standing where a section is needed is replaced, so a later, more specific key
             // wins over an earlier, shallower one.
             if matches!(node, Node::Leaf { .. }) {
-                *node = Node::Section(BTreeMap::new());
+                *node = Node::Section(Children::default());
             }
             let Node::Section(children) = node else {
                 unreachable!("a leaf was just replaced with a section")
             };
 
             if segments.peek().is_none() {
-                children.insert(segment.to_string(), Node::Leaf { value, provenance });
+                children.insert(segment, Node::Leaf { value, provenance });
                 return;
             }
 
-            node = children
-                .entry(segment.to_string())
-                .or_insert_with(|| Node::Section(BTreeMap::new()));
+            node = children.get_or_insert_section(segment);
         }
     }
 
@@ -130,7 +174,7 @@ impl SourceTree {
         match children.remove(last)? {
             Node::Leaf { value, provenance } => Some((value, provenance)),
             section => {
-                children.insert(last.to_string(), section);
+                children.insert(last, section);
                 None
             }
         }
@@ -219,17 +263,17 @@ impl Node {
         let Value::Object(fields) = value else {
             return Node::Leaf { value, provenance };
         };
-        if !path.is_empty() && !section_paths().contains(path.as_slice()) {
+        if !path.is_empty() && !is_section_path(path) {
             return Node::Leaf {
                 value: Value::Object(fields),
                 provenance,
             };
         }
 
-        let mut children = BTreeMap::new();
+        let mut children = Children::default();
         for (key, field) in fields {
             path.push(key.clone());
-            children.insert(key, Node::from_value(field, path, provenance));
+            children.insert(&key, Node::from_value(field, path, provenance));
             path.pop();
         }
 
@@ -241,12 +285,12 @@ impl Node {
         match (base, overlay) {
             (Node::Section(base_children), Node::Section(overlay_children)) => {
                 let mut children = base_children.clone();
-                for (key, overlay_child) in overlay_children {
-                    let merged = match children.remove(key) {
-                        Some(base_child) => Node::merge(&base_child, overlay_child),
+                for (key, overlay_child) in &overlay_children.0 {
+                    let merged = match base_children.get(key) {
+                        Some(base_child) => Node::merge(base_child, overlay_child),
                         None => overlay_child.clone(),
                     };
-                    children.insert(key.clone(), merged);
+                    children.insert(key, merged);
                 }
 
                 Node::Section(children)
@@ -270,7 +314,7 @@ impl Node {
     fn has_explicit(&self) -> bool {
         match self {
             Node::Leaf { provenance, .. } => *provenance == Provenance::Explicit,
-            Node::Section(children) => children.values().any(Node::has_explicit),
+            Node::Section(children) => children.0.iter().any(|(_, child)| child.has_explicit()),
         }
     }
 
@@ -313,7 +357,7 @@ impl Node {
     fn flatten<'a>(&'a self, prefix: &mut String, keys: &mut Vec<(String, &'a Value, Provenance)>) {
         match self {
             Node::Section(children) => {
-                for (key, child) in children {
+                for (key, child) in &children.0 {
                     let prefix_len = prefix.len();
                     if !prefix.is_empty() {
                         prefix.push('.');
@@ -333,8 +377,9 @@ impl Node {
             Node::Leaf { value, .. } => value.clone(),
             Node::Section(children) => Value::Object(
                 children
+                    .0
                     .iter()
-                    .map(|(key, child)| (key.clone(), child.to_value()))
+                    .map(|(key, child)| (key.to_string(), child.to_value()))
                     .collect(),
             ),
         }
@@ -388,39 +433,18 @@ fn is_object_setting(key: &str) -> bool {
 /// Returns whether the dotted `key` is a leaf path of either source model: a setting a model describes,
 /// as opposed to a section or a key no model knows.
 fn is_modeled_leaf(key: &str) -> bool {
-    static LEAVES: OnceLock<HashSet<Vec<String>>> = OnceLock::new();
-    let leaves = LEAVES.get_or_init(|| {
-        let datadog = datadog_agent_config::datadog_leaf_paths()
-            .map(|path| path.iter().map(|segment| (*segment).to_string()).collect::<Vec<_>>());
-        let saluki = saluki_env_overlay::leaf_paths().map(|path| path.to_vec());
-        datadog.chain(saluki).collect()
-    });
-    let segments: Vec<String> = key.split('.').map(str::to_string).collect();
-    leaves.contains(&segments)
+    datadog_agent_config::datadog_leaf_paths().any(|leaf| leaf.iter().copied().eq(key.split('.')))
+        || saluki_env_overlay::leaf_paths().any(|leaf| leaf.iter().map(String::as_str).eq(key.split('.')))
 }
 
-/// Every proper prefix of a modeled leaf path, across both source models.
+/// Returns whether `path` is a proper prefix of a modeled leaf path in either source model.
 ///
-/// A path in this set is a section that a tree descends through; a path that is a leaf, or that no model
-/// describes, is absent. Built once from the schema's own leaf tables, so it cannot drift from the
-/// models.
-fn section_paths() -> &'static HashSet<Vec<String>> {
-    static SECTIONS: OnceLock<HashSet<Vec<String>>> = OnceLock::new();
-    SECTIONS.get_or_init(|| {
-        let mut sections = HashSet::new();
-        let mut add_prefixes = |segments: Vec<String>| {
-            for end in 1..segments.len() {
-                sections.insert(segments[..end].to_vec());
-            }
-        };
-        for path in datadog_agent_config::datadog_leaf_paths() {
-            add_prefixes(path.iter().map(|segment| (*segment).to_string()).collect());
-        }
-        for path in saluki_env_overlay::leaf_paths() {
-            add_prefixes(path.to_vec());
-        }
-        sections
-    })
+/// Such a path is a section that a tree descends through. A path that is a leaf, or that no model
+/// describes, is not. This reads the schema's own leaf tables, so it cannot drift from the models.
+fn is_section_path(path: &[String]) -> bool {
+    datadog_agent_config::datadog_leaf_paths()
+        .any(|leaf| leaf.len() > path.len() && leaf.iter().zip(path).all(|(leaf, path)| leaf == path))
+        || saluki_env_overlay::leaf_paths().any(|leaf| leaf.len() > path.len() && leaf.starts_with(path))
 }
 
 #[cfg(test)]
@@ -447,6 +471,21 @@ mod tests {
 
         assert_eq!(tree.provenance("site"), Provenance::Explicit);
         assert_eq!(tree.provenance("apm_config.enabled"), Provenance::Explicit);
+    }
+
+    #[test]
+    fn a_layer_does_not_depend_on_the_order_of_its_settings() {
+        let settings = ["b", "a.y", "B", "a.x.z", "c", "a.X"].map(|key| (key, json!(key), StreamProvenance::Default));
+        let mut reversed = settings.clone();
+        reversed.reverse();
+        let tree = agent_layer(&settings);
+
+        assert_eq!(tree, agent_layer(&reversed));
+        let keys: Vec<_> = tree.flattened_keys().into_iter().map(|(key, ..)| key).collect();
+        assert_eq!(keys, ["B", "a.X", "a.x.z", "a.y", "b", "c"]);
+        for (key, value, _) in &settings {
+            assert_eq!(tree.value(key), Some(value));
+        }
     }
 
     #[test]

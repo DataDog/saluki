@@ -50,7 +50,6 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::sync::OnceLock;
 
 use datadog_agent_config::{datadog_leaf_paths, datadog_renamed_keys, RenamedKey};
 use serde::de::{self, DeserializeSeed, IntoDeserializer as _, MapAccess, SeqAccess, Visitor};
@@ -68,7 +67,7 @@ use serde_json::{Map, Value};
 /// Returns the YAML error message if the text is not valid YAML, or if a Datadog leaf's map has a null
 /// key.
 pub(crate) fn from_str(text: &str) -> Result<Value, String> {
-    from_str_in(text, DatadogPaths::get())
+    from_str_in(text, &DatadogPaths::generated())
 }
 
 /// Same as [`from_str`], with `paths` as the Datadog paths.
@@ -102,9 +101,11 @@ enum PathKind {
 }
 
 impl DatadogPaths {
-    fn get() -> &'static Self {
-        static PATHS: OnceLock<DatadogPaths> = OnceLock::new();
-        PATHS.get_or_init(|| DatadogPaths::new(datadog_leaf_paths(), datadog_renamed_keys()))
+    /// The paths of the generated tables.
+    ///
+    /// Only loading the local file uses these paths, so this does not cache them.
+    fn generated() -> Self {
+        DatadogPaths::new(datadog_leaf_paths(), datadog_renamed_keys())
     }
 
     /// The paths of `leaves` and of the former names in `renamed`, and the sections that hold them.
@@ -1144,7 +1145,7 @@ mod tests {
     fn datadog_paths_can_be_matched_at_the_section_level_without_key_resolution() {
         // Section-level keys are read as written, which is only the Agent's reading if no segment of
         // a Datadog path changes under case folding, splitting, or YAML 1.1 typing.
-        for paths in [DatadogPaths::get(), &renamed_paths()] {
+        for paths in [DatadogPaths::generated(), renamed_paths()] {
             assert!(!paths.0.is_empty());
             for (path, kind) in &paths.0 {
                 for segment in path {
