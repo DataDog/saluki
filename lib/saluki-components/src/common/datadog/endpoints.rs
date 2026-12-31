@@ -15,7 +15,7 @@ use tracing::{debug, error};
 use url::Url;
 
 use super::api_key::ApiKeyCell;
-use super::protocol::{MetricsPayloadInfo, MetricsProtocolVersion, UseV3ApiSeriesConfig, V3SeriesMode};
+use super::protocol::{MetricsPayloadInfo, MetricsProtocolVersion, V3Mode, V3RoutingConfig};
 use super::routing::RoutingTargetId;
 
 /// The official Datadog sites with no subdomain, such as `datadoghq.com`, as a regex alternation.
@@ -58,7 +58,7 @@ pub(crate) struct V3EndpointConfig<'a> {
     /// Endpoint string as it appeared in configuration for this routed endpoint.
     pub(crate) configured_endpoint: &'a str,
     /// Agent-compatible V3 series config.
-    pub(crate) series_config: &'a UseV3ApiSeriesConfig,
+    pub(crate) series_config: &'a V3RoutingConfig,
     /// OPW/Vector route-specific V3 override.
     pub(crate) metrics_primary_v3_override: Option<bool>,
     /// Serializer V3 sketches endpoint list.
@@ -79,9 +79,9 @@ impl EndpointV3Settings {
         let use_v3_series = if let Some(metrics_primary_use_v3) = config.metrics_primary_v3_override {
             metrics_primary_use_v3
         } else if let Some(endpoint_mode) = config.series_config.endpoints.get(config.configured_endpoint) {
-            evaluate_series_v3_mode(*endpoint_mode, config.configured_endpoint)
+            evaluate_v3_mode(*endpoint_mode, config.configured_endpoint)
         } else {
-            evaluate_series_v3_mode(config.series_config.enabled, config.configured_endpoint)
+            evaluate_v3_mode(config.series_config.enabled, config.configured_endpoint)
         };
 
         let use_v3_sketches = config
@@ -141,30 +141,30 @@ fn configured_endpoint_is_datadog_url(configured_endpoint: &str) -> bool {
     Url::parse(configured_endpoint.trim()).is_ok_and(|url| is_datadog_url(&url))
 }
 
-/// Resolves a V3 series mode against the endpoint it applies to.
+/// Resolves a V3 mode against the endpoint it applies to.
 ///
 /// Only `datadog_only` depends on the endpoint, which is why the mode cannot be reduced to a boolean
 /// when it is read.
-pub(crate) fn evaluate_series_v3_mode(mode: V3SeriesMode, configured_endpoint: &str) -> bool {
+pub(crate) fn evaluate_v3_mode(mode: V3Mode, configured_endpoint: &str) -> bool {
     match mode {
-        V3SeriesMode::Enabled => true,
-        V3SeriesMode::Disabled => false,
-        V3SeriesMode::DatadogOnly => configured_endpoint_is_datadog_url(configured_endpoint),
+        V3Mode::Enabled => true,
+        V3Mode::Disabled => false,
+        V3Mode::DatadogOnly => configured_endpoint_is_datadog_url(configured_endpoint),
     }
 }
 
-pub(crate) fn series_v3_config_can_enable_v3(series_config: &UseV3ApiSeriesConfig) -> bool {
+pub(crate) fn series_v3_config_can_enable_v3(series_config: &V3RoutingConfig) -> bool {
     if series_config
         .endpoints
         .iter()
-        .any(|(endpoint, mode)| evaluate_series_v3_mode(*mode, endpoint))
+        .any(|(endpoint, mode)| evaluate_v3_mode(*mode, endpoint))
     {
         return true;
     }
 
     match series_config.enabled {
-        V3SeriesMode::Enabled | V3SeriesMode::DatadogOnly => true,
-        V3SeriesMode::Disabled => false,
+        V3Mode::Enabled | V3Mode::DatadogOnly => true,
+        V3Mode::Disabled => false,
     }
 }
 
@@ -747,9 +747,9 @@ mod tests {
     use super::*;
 
     /// Returns the V3 series settings the Agent's schema defaults resolve to.
-    fn agent_series_config() -> UseV3ApiSeriesConfig {
-        UseV3ApiSeriesConfig {
-            enabled: V3SeriesMode::DatadogOnly,
+    fn agent_series_config() -> V3RoutingConfig {
+        V3RoutingConfig {
+            enabled: V3Mode::DatadogOnly,
             endpoints: HashMap::new(),
         }
     }
@@ -1087,7 +1087,7 @@ mod tests {
     }
 
     fn v3_endpoint_config<'a>(
-        endpoint: &'a ResolvedEndpoint, series_config: &'a UseV3ApiSeriesConfig,
+        endpoint: &'a ResolvedEndpoint, series_config: &'a V3RoutingConfig,
     ) -> V3EndpointConfig<'a> {
         V3EndpointConfig {
             configured_endpoint: endpoint.configured_endpoint(),
@@ -1114,18 +1114,18 @@ mod tests {
         let mut series_config = agent_series_config();
         series_config
             .endpoints
-            .insert(resolved.configured_endpoint().to_string(), V3SeriesMode::Disabled);
+            .insert(resolved.configured_endpoint().to_string(), V3Mode::Disabled);
 
         let settings = EndpointV3Settings::from_v3_config(v3_endpoint_config(&resolved, &series_config));
         assert!(!settings.use_v3_series);
 
-        series_config = UseV3ApiSeriesConfig {
-            enabled: V3SeriesMode::Disabled,
+        series_config = V3RoutingConfig {
+            enabled: V3Mode::Disabled,
             endpoints: HashMap::new(),
         };
         series_config
             .endpoints
-            .insert(resolved.configured_endpoint().to_string(), V3SeriesMode::Enabled);
+            .insert(resolved.configured_endpoint().to_string(), V3Mode::Enabled);
 
         let settings = EndpointV3Settings::from_v3_config(v3_endpoint_config(&resolved, &series_config));
         assert!(settings.use_v3_series);
@@ -1140,8 +1140,8 @@ mod tests {
         // A plain-HTTP intake with a port, such as the fake intake of a correctness case.
         let intake =
             ResolvedEndpoint::from_raw_endpoint("http://intake:2049", "fake-api-key").expect("endpoint should resolve");
-        let series_config = UseV3ApiSeriesConfig {
-            enabled: V3SeriesMode::DatadogOnly,
+        let series_config = V3RoutingConfig {
+            enabled: V3Mode::DatadogOnly,
             endpoints: HashMap::new(),
         };
 
@@ -1158,8 +1158,8 @@ mod tests {
     fn serializer_v3_sketches_endpoints_match_the_configured_endpoint_exactly() {
         // The Agent compares the list with the configured name of the resolver, as a string
         // (`pkg/serializer/metrics.go:53-55` at `92824ec3d3`).
-        let series_config = UseV3ApiSeriesConfig {
-            enabled: V3SeriesMode::Disabled,
+        let series_config = V3RoutingConfig {
+            enabled: V3Mode::Disabled,
             endpoints: HashMap::new(),
         };
         let listed = ["http://intake:2049".to_string()];
@@ -1187,16 +1187,16 @@ mod tests {
             ResolvedEndpoint::from_raw_endpoint("http://intake:2049", "fake-api-key").expect("endpoint should resolve");
         let listed = ["http://intake:2049".to_string()];
 
-        let series_enabled = UseV3ApiSeriesConfig {
-            enabled: V3SeriesMode::Enabled,
+        let series_enabled = V3RoutingConfig {
+            enabled: V3Mode::Enabled,
             endpoints: HashMap::new(),
         };
         let settings = EndpointV3Settings::from_v3_config(v3_endpoint_config(&resolved, &series_enabled));
         assert!(settings.use_v3_series);
         assert!(!settings.use_v3_sketches);
 
-        let series_disabled = UseV3ApiSeriesConfig {
-            enabled: V3SeriesMode::Disabled,
+        let series_disabled = V3RoutingConfig {
+            enabled: V3Mode::Disabled,
             endpoints: HashMap::new(),
         };
         let settings = EndpointV3Settings::from_v3_config(V3EndpointConfig {
@@ -1209,8 +1209,8 @@ mod tests {
 
     #[test]
     fn agent_v3_datadog_only_config_viability_matches_core_agent_url_rules() {
-        let mut series_config = UseV3ApiSeriesConfig {
-            enabled: V3SeriesMode::Disabled,
+        let mut series_config = V3RoutingConfig {
+            enabled: V3Mode::Disabled,
             endpoints: HashMap::new(),
         };
         for endpoint in [
@@ -1220,12 +1220,12 @@ mod tests {
             "https://app.us12.datadoghq.com",
             "https://app.apne1.datadoghq.com",
         ] {
-            series_config.endpoints = HashMap::from([(endpoint.to_string(), V3SeriesMode::DatadogOnly)]);
+            series_config.endpoints = HashMap::from([(endpoint.to_string(), V3Mode::DatadogOnly)]);
             assert!(series_v3_config_can_enable_v3(&series_config), "{endpoint}");
         }
 
         for endpoint in ["app.datadoghq.com", "app.datadoghq.com:443", "example.com"] {
-            series_config.endpoints = HashMap::from([(endpoint.to_string(), V3SeriesMode::DatadogOnly)]);
+            series_config.endpoints = HashMap::from([(endpoint.to_string(), V3Mode::DatadogOnly)]);
             assert!(!series_v3_config_can_enable_v3(&series_config), "{endpoint}");
         }
     }
@@ -1234,13 +1234,13 @@ mod tests {
     fn agent_v3_datadog_only_endpoint_override_rejects_schemeless_host_port() {
         let resolved = ResolvedEndpoint::from_raw_endpoint("app.datadoghq.com:443", "fake-api-key")
             .expect("endpoint should resolve");
-        let mut series_config = UseV3ApiSeriesConfig {
-            enabled: V3SeriesMode::Disabled,
+        let mut series_config = V3RoutingConfig {
+            enabled: V3Mode::Disabled,
             endpoints: HashMap::new(),
         };
         series_config
             .endpoints
-            .insert(resolved.configured_endpoint().to_string(), V3SeriesMode::DatadogOnly);
+            .insert(resolved.configured_endpoint().to_string(), V3Mode::DatadogOnly);
 
         let settings = EndpointV3Settings::from_v3_config(v3_endpoint_config(&resolved, &series_config));
 
