@@ -1087,6 +1087,145 @@ mod tests {
                 });
                 assert_step_eq(now + 1, expected, actual)?;
             }
+
+            /// Invariant: counters conserve values, emit unique aligned buckets, and never synthesize points
+            /// earlier than their first-seen bucket across single or chained aggregates.
+            #[test]
+            fn property_test_aggregate_counter_conservation_and_no_retroactive_zeros(
+                window_secs in prop_oneof![Just(5u64), Just(10u64)],
+                counter_expiry in prop_oneof![Just(0u64), Just(10u64), Just(25u64)],
+                chained in any::<bool>(),
+                steps in prop::collection::vec(
+                    prop_oneof![
+                        (0u64..25u64, 1u16..100u16, any::<bool>())
+                            .prop_map(|(dt, v, which)| (if which { 0u8 } else { 3u8 }, dt, v)),
+                        (0u64..25u64, 0u16..5u16).prop_map(|(dt, k)| (1u8, dt, k)),
+                        (0u64..25u64).prop_map(|dt| (2u8, dt, 0u16)),
+                    ],
+                    1..40,
+                ),
+            ) {
+                let mut b = MetricPlan::builder()
+                    .node("src", Op::Source { stream: STREAM_INGRESS.to_string() })
+                    .node(
+                        "agg1",
+                        Op::Aggregate {
+                            window_duration_secs: NonZeroU64::new(window_secs).unwrap(),
+                            context_limit: 1000,
+                            counter_expiry_secs: counter_expiry,
+                            flush_open_windows: true,
+                            histogram: saluki_transform_kernels::histogram::HistogramConfiguration::default(),
+                        },
+                    )
+                    .node("out", Op::Emit { target: "primary".to_string() })
+                    .edge("src", "agg1");
+
+                let out_window = if chained {
+                    let w2 = window_secs * 3;
+                    b = b
+                        .node(
+                            "agg2",
+                            Op::Aggregate {
+                                window_duration_secs: NonZeroU64::new(w2).unwrap(),
+                                context_limit: 1000,
+                                counter_expiry_secs: counter_expiry,
+                                flush_open_windows: true,
+                                histogram: saluki_transform_kernels::histogram::HistogramConfiguration::default(),
+                            },
+                        )
+                        .edge("agg1", "agg2")
+                        .edge("agg2", "out");
+                    w2
+                } else {
+                    b = b.edge("agg1", "out");
+                    window_secs
+                };
+
+                let validated = validate_plan(&b.build()).unwrap();
+                let mut engine = FusedMetricEngine::compile(&validated, RuntimeBindings::default()).unwrap();
+                let s_idx = engine.stream_index(STREAM_INGRESS).unwrap();
+
+                let mut clock: u64 = 1_700_000_000;
+                let mut ingested_sum: f64 = 0.0;
+                let mut emitted_sum: f64 = 0.0;
+                let mut seen_buckets: std::collections::HashSet<(String, u64)> = Default::default();
+                let mut first_seen_bucket: std::collections::HashMap<String, u64> = Default::default();
+
+                let mut record = |m: Metric, first_seen: &std::collections::HashMap<String, u64>| -> Result<(), TestCaseError> {
+                    let name = m.context().name().to_string();
+                    if let MetricValues::Rate(pts, interval) = m.values() {
+                        prop_assert_eq!(interval.as_secs(), out_window);
+                        for (ts, val) in pts {
+                            let ts = ts.expect("aggregated rate must have timestamp").get();
+                            prop_assert_eq!(ts % out_window, 0);
+                            if let Some(&first_ts) = first_seen.get(&name) {
+                                prop_assert!(
+                                    ts >= first_ts,
+                                    "metric `{}` emitted point at ts={} before first_seen_bucket={}",
+                                    name,
+                                    ts,
+                                    first_ts
+                                );
+                            }
+                            if name == "pure_counter" {
+                                emitted_sum += val;
+                                prop_assert!(seen_buckets.insert((name.clone(), ts)));
+                            }
+                        }
+                    }
+                    Ok(())
+                };
+
+                for (op, dt, val) in steps {
+                    clock = clock.saturating_add(dt);
+                    match op {
+                        0 | 3 => {
+                            let name = if op == 0 { "pure_counter" } else { "second_counter" };
+                            let bucket_start = clock - (clock % out_window);
+                            first_seen_bucket.entry(name.to_string()).or_insert(bucket_start);
+                            if op == 0 {
+                                ingested_sum += f64::from(val);
+                            }
+                            let mut out = Vec::new();
+                            engine.ingest(s_idx, clock, vec![Metric::counter(name, f64::from(val))], |_, m| {
+                                out.push(m)
+                            });
+                            for m in out {
+                                record(m, &first_seen_bucket)?;
+                            }
+                        }
+                        1 => {
+                            let m = match val % 5 {
+                                0 => Metric::counter("morph", 1.0),
+                                1 => Metric::gauge("morph", 2.0),
+                                2 => Metric::set("morph", "x"),
+                                3 => Metric::histogram("morph", 3.0),
+                                _ => Metric::distribution("morph", 4.0),
+                            };
+                            let mut out = Vec::new();
+                            engine.ingest(s_idx, clock, vec![m], |_, m| out.push(m));
+                            for m in out {
+                                record(m, &first_seen_bucket)?;
+                            }
+                        }
+                        _ => {
+                            let mut out = Vec::new();
+                            engine.flush(clock, false, |_, m| out.push(m));
+                            for m in out {
+                                record(m, &first_seen_bucket)?;
+                            }
+                        }
+                    }
+                }
+
+                let mut out = Vec::new();
+                engine.flush(clock + out_window * 2, true, |_, m| out.push(m));
+                for m in out {
+                    record(m, &first_seen_bucket)?;
+                }
+
+                prop_assert!((emitted_sum - ingested_sum).abs() < 1e-6);
+            }
         }
     }
 }
