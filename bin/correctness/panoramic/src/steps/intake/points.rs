@@ -159,18 +159,15 @@ impl Points {
         })
     }
 
-    /// Counts the points of this class in the metrics of `metrics` whose name starts with `prefix`.
+    /// Counts the points of this class in `metrics`, the selected metrics.
     ///
     /// # Errors
     ///
     /// Returns an error if this is a scalar class and a selected metric has a point that is a sketch.
-    pub(crate) fn count_in(self, metrics: &[Metric], prefix: &str) -> Result<u64, String> {
+    pub(crate) fn count_in<'a>(self, metrics: impl IntoIterator<Item = &'a Metric>) -> Result<u64, String> {
         let mut count = 0;
         for metric in metrics {
             let name = metric.context().name();
-            if !name.starts_with(prefix) {
-                continue;
-            }
             for (_, value) in metric.values() {
                 count += u64::from(self.admits(value, name)?);
             }
@@ -285,6 +282,13 @@ mod tests {
     ];
 
     /// A metric with one sketch point whose average is `avg`.
+    /// The metrics of `metrics` whose name starts with `prefix`, as a step that selects them reads them.
+    fn under<'a>(metrics: &'a [Metric], prefix: &'a str) -> impl Iterator<Item = &'a Metric> {
+        metrics
+            .iter()
+            .filter(move |metric| metric.context().name().starts_with(prefix))
+    }
+
     fn sketch_metric(name: &str, avg: f64) -> Metric {
         metric(name, &[], &[sketch(avg)])
     }
@@ -305,7 +309,7 @@ mod tests {
             sketch_metric("other.sketch", f64::NAN),
         ];
 
-        let counted = |points: Points, prefix: &str| points.count_in(&metrics, prefix).unwrap();
+        let counted = |points: Points, prefix: &str| points.count_in(under(&metrics, prefix)).unwrap();
 
         assert_eq!(counted(Points::Finite, "fx."), 3);
         assert_eq!(counted(Points::NonFinite, "fx."), 4);
@@ -321,7 +325,7 @@ mod tests {
         let metrics = [sketch_metric("fx.sketch", 1.0)];
 
         for points in SCALAR {
-            let error = points.count_in(&metrics, "fx.").unwrap_err();
+            let error = points.count_in(under(&metrics, "fx.")).unwrap_err();
             assert!(error.contains("the metric 'fx.sketch' holds a sketch"), "{}", error);
             assert!(error.contains("Set `points: sketch`"), "{}", error);
         }
@@ -340,10 +344,13 @@ mod tests {
             metric("other", &[], &[sketch_of(0, &[(3, 2)], f64::NAN)]),
         ];
 
-        assert_eq!(Points::Sketch.count_in(&metrics, "fx.").unwrap(), 4);
-        assert_eq!(Points::ZeroCountSketch.count_in(&metrics, "fx.").unwrap(), 1);
-        assert_eq!(Points::ZeroCountSketch.count_in(&metrics, "fx.valid").unwrap(), 0);
-        assert_eq!(Points::Sketch.count_in(&metrics, "absent.").unwrap(), 0);
+        assert_eq!(Points::Sketch.count_in(under(&metrics, "fx.")).unwrap(), 4);
+        assert_eq!(Points::ZeroCountSketch.count_in(under(&metrics, "fx.")).unwrap(), 1);
+        assert_eq!(
+            Points::ZeroCountSketch.count_in(under(&metrics, "fx.valid")).unwrap(),
+            0
+        );
+        assert_eq!(Points::Sketch.count_in(under(&metrics, "absent.")).unwrap(), 0);
     }
 
     #[test]
@@ -362,7 +369,7 @@ mod tests {
             metrics.push(metric("fx.avg", &[], &[sketch_with_summary(1.0, 2.0, 3.0, value)]));
         }
 
-        let counted = |prefix: &str| Points::NonFiniteSketch.count_in(&metrics, prefix).unwrap();
+        let counted = |prefix: &str| Points::NonFiniteSketch.count_in(under(&metrics, prefix)).unwrap();
 
         assert_eq!(counted("fx."), 12);
         for field in ["min", "max", "sum", "avg"] {
@@ -370,7 +377,7 @@ mod tests {
         }
         assert_eq!(counted("fx.finite"), 0);
         assert_eq!(counted("fx.zero"), 0);
-        assert_eq!(Points::Sketch.count_in(&metrics, "fx.").unwrap(), 14);
+        assert_eq!(Points::Sketch.count_in(under(&metrics, "fx.")).unwrap(), 14);
         assert_eq!(Points::NonFiniteSketch.wider(), &[Points::Sketch]);
     }
 

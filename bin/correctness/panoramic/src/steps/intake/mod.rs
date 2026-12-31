@@ -1,5 +1,7 @@
 //! Telemetry received by a `datadog-intake` server and the steps that assert on it.
 
+pub(crate) mod approved;
+
 mod collected;
 pub use self::collected::CollectedData;
 
@@ -12,6 +14,8 @@ pub(crate) mod fixtures;
 pub mod metrics;
 
 pub(crate) mod points;
+
+mod selector;
 
 mod sender;
 pub(crate) use self::sender::IntakeFromFactory;
