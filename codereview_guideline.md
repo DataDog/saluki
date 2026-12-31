@@ -173,6 +173,10 @@ Regressions that only affect tail latency (p95, p99) also count. In production c
 - a per-connection or per-request value in a task name, metric tag, or component ID. Each value makes a new metric
   series.
 
+For memory limiting, flag a second memory limit calculation alongside `MemoryLimiter`, because two calculations can
+disagree on the effective limit. Also flag a memory mode that throttles or drops data while reporting at startup that
+memory limiting is off.
+
 ### Concurrency and lifecycle
 
 Components run concurrently on Tokio, under supervisors, with explicit startup and shutdown. Flag:
