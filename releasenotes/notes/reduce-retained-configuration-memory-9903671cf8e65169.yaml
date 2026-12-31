@@ -1,0 +1,5 @@
+---
+enhancements:
+  - |
+    Reduce the memory that Agent Data Plane uses by about 0.9 MiB when it receives its configuration from the
+    Datadog Agent.
