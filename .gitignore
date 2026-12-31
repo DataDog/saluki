@@ -26,3 +26,5 @@ fuzz/artifacts/
 fuzz/coverage/
 fuzz/corpus/
 heaptrack.*
+# Logs that the macOS integration jobs write into the checkout.
+integration-logs/
