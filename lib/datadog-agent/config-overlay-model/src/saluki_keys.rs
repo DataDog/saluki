@@ -102,7 +102,7 @@ pub static SALUKI_KEYS: &[SalukiKey] = &[
     SalukiKey {
         yaml_path: "dogstatsd_buffer_count",
         description: "Baseline receive buffers",
-        default: "128",
+        default: "16",
         documentation: None,
     },
     SalukiKey {

@@ -1573,7 +1573,7 @@ The following settings are specific to ADP and have no equivalent in the core ag
 | `dogstatsd_allow_context_heap_allocs`                           | Allow heap allocations for contexts                               | true                  |
 | `dogstatsd_autoscale_udp_listeners`                             | Bind multiple UDP sockets via SO_REUSEPORT                        | false                 |
 | `dogstatsd_buffer_count_max`                                    | Maximum receive buffer count                                      | 32768                 |
-| `dogstatsd_buffer_count`                                        | Baseline receive buffers                                          | 128                   |
+| `dogstatsd_buffer_count`                                        | Baseline receive buffers                                          | 16                    |
 | `dogstatsd_cached_contexts_limit`                               | Max cached metric contexts                                        | 500000                |
 | `dogstatsd_cached_tagsets_limit`                                | Max cached tagsets                                                | 500000                |
 | `dogstatsd_mapper_string_interner_size`                         | Mapper string interner byte capacity                              | 64KiB                 |

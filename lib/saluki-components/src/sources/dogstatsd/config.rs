@@ -401,7 +401,7 @@ impl DogStatsDConfiguration {
         Self {
             default_hostname: MetaString::default(),
             buffer_size: 8192,
-            buffer_count: 128,
+            buffer_count: 16,
             buffer_count_max: 32_768,
             workers_count: 0,
             port: 8125,
