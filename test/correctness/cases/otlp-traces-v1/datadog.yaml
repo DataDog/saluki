@@ -26,7 +26,8 @@ apm_config:
   features: ["enable_otlp_compute_top_level_by_span_kind", "disable_receive_resource_spans_v2"]
 
 # Enable OTLP receiver on gRPC. A name remapping selects the older operation names on both sides. Both sides rename the
-# operation `io.opentelemetry.javaagent.http.server` to `http.request`.
+# operation `io.opentelemetry.javaagent.http.server` to `http.request`. The `duplicate` promotion writes a workload tag
+# under its own key and under a key with the `datadog.container.tag.` prefix.
 otlp_config:
   receiver:
     protocols:
@@ -36,3 +37,5 @@ otlp_config:
     enable_otlp_compute_top_level_by_span_kind: true
     span_name_remappings:
       "io.opentelemetry.javaagent.http.server": "http.request"
+    infra_attributes:
+      container_tag_promotion: duplicate

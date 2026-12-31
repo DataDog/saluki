@@ -452,6 +452,9 @@ pub(crate) struct InfraTagWrites {
 ///
 /// Returns the writes and the attributes to copy onto spans. Spans get unprefixed custom tags. With
 /// `keep_container_tag_attributes`, they also get recognized and prefixed tags.
+///
+/// The V1 trace receive path doesn't use this function. It enriches the resource itself, with
+/// [`process_tags`](super::infra_attributes::process_tags).
 pub(crate) fn write_infra_tag_attributes<I: Interner>(
     tags: SharedTagSet, promotion: ContainerTagPromotion, interner: &I,
     attributes: &mut FastHashMap<MetaString, AttributeValue>, keep_container_tag_attributes: bool,
