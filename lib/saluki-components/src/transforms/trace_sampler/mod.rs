@@ -5,7 +5,8 @@
 //! `APM_SAMPLING` subscription, it updates priority and error sampler targets and the rare sampler
 //! switch before processing each buffer. Without a subscription, it uses local configuration.
 //!
-//! TODO: Add trace metrics from `datadog-agent/pkg/trace/sampler/metrics.go`.
+//! The transform sends its telemetry as metric events on its `metrics` output. The telemetry includes the
+//! trace-agent's `datadog.trace_agent.sampler.*` metrics.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
@@ -384,7 +385,8 @@ impl TraceSampler {
 
     /// Check for user-set sampling priority in trace
     fn get_user_priority(&self, trace: &Trace, root_span_idx: usize) -> Option<SamplingPriority> {
-        // First check trace-level sampling priority (last-seen priority from OTLP ingest)
+        // First check the trace-level sampling priority. The Datadog decoders always set it. The OTLP translator sets
+        // it to the last priority that it finds on the spans.
         if let Some(priority) = trace.priority {
             return Some(priority);
         }
@@ -393,7 +395,7 @@ impl TraceSampler {
             return None;
         }
 
-        // Fall back to checking spans (for compatibility with non-OTLP traces)
+        // Fall back to checking spans when the trace has no trace-level priority.
         // Prefer the root span (common case), but fall back to scanning all spans to be robust to ordering.
         if let Some(root) = trace.spans().get(root_span_idx) {
             if let Some(priority_metric) = root
@@ -1864,7 +1866,7 @@ mod tests {
     fn probabilistic_sampling_is_deterministic() {
         // Determinism is a documented property of `ProbabilisticSampler::sample` (same trace ID + rate always yields
         // the same decision). This is intentionally a determinism-only check; correctness is covered by
-        // `test_probabilistic_sampling_known_decisions`.
+        // `probabilistic_sampling_known_decisions`.
         let sampler = create_test_sampler();
         let trace_id = 0x1234567890ABCDEF_u64;
         assert_eq!(
