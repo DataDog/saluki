@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use airlock::container::{Container, ContainerSpec};
 use airlock::exec::ExecRequest;
-use airlock::files::Archive;
+use airlock::files::{Archive, ArchiveCopyTimeout};
 use airlock::scope::{CaseScope, ScopePlatform};
 use async_trait::async_trait;
 use bollard::Docker;
@@ -34,7 +34,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::fill;
 use crate::core::backends::{
-    Backend, Created, Exec, Facts, Identities, Preparing, Realized, Running, Scope, EXIT_DIR_ENV,
+    Backend, Created, Exec, ExitRecordReadError, Facts, Identities, Preparing, Realized, Running, Scope, EXIT_DIR_ENV,
     HOST_CGROUP_NAMESPACE, HOST_PID, LINUX_SYSCTLS, LOG_DIR_ENV,
 };
 use crate::core::handle::HandleError;
@@ -446,6 +446,17 @@ impl Realized for RealizedContainer {
             .read_file(path, deadline)
             .await
             .map_err(|e| HandleError::Harness(format!("{:#}", e)))
+    }
+
+    async fn read_exit_record(&self, path: &str, deadline: Instant) -> Result<Option<Vec<u8>>, ExitRecordReadError> {
+        self.container.read_file(path, deadline).await.map_err(|e| {
+            let message = format!("{:#}", e);
+            if e.is::<ArchiveCopyTimeout>() {
+                ExitRecordReadError::CopyTimedOut(message)
+            } else {
+                ExitRecordReadError::Unreadable(message)
+            }
+        })
     }
 
     fn host_port(&self, endpoint: &str) -> Option<u16> {

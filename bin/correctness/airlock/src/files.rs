@@ -1,6 +1,6 @@
 //! Files placed into a container as one archive, and files read back out of it.
 
-use std::io::Read as _;
+use std::{fmt, io::Read as _};
 
 use bollard::{
     body_full,
@@ -11,7 +11,22 @@ use futures::TryStreamExt as _;
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
 use tokio::time::Instant;
 
-use crate::{container::Container, removal::bounded};
+use crate::{
+    container::Container,
+    removal::{bounded, RequestError},
+};
+
+/// The deadline passed before a Docker archive download finished.
+#[derive(Debug)]
+pub struct ArchiveCopyTimeout(String);
+
+impl fmt::Display for ArchiveCopyTimeout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ArchiveCopyTimeout {}
 
 /// A set of files to place into a container in one request.
 pub struct Archive {
@@ -126,12 +141,11 @@ impl Container {
                 }
             }
             Err(e) => {
-                return Err(generic_error!(
-                    "Failed to copy '{}' out of container '{}': {}",
-                    path,
-                    &self.name,
-                    e
-                ))
+                let message = format!("Failed to copy '{}' out of container '{}': {}", path, &self.name, e);
+                return Err(match e {
+                    RequestError::DeadlineExceeded => ArchiveCopyTimeout(message).into(),
+                    RequestError::Docker(_) => generic_error!(message),
+                });
             }
         };
 

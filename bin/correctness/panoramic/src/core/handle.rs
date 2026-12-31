@@ -20,8 +20,9 @@ use saluki_error::GenericError;
 use serde_json::Value;
 use tokio::sync::watch;
 use tokio::time::{timeout_at, Instant};
+use tracing::warn;
 
-use super::backends::{Exec, Realized};
+use super::backends::{Exec, ExitRecordReadError, Realized};
 use super::courier::{Courier, HttpResponse};
 use super::observe::{first_exit, ExitStatus, Observation, ProcessExit, CONTAINER_OUTPUT};
 use super::plan::{Launch, PlannedParticipant, PlannedProgram};
@@ -232,9 +233,16 @@ impl<'a> Handle<'a> {
     ///
     /// Returns a harness error if the participant has no such process.
     pub(crate) async fn exit(&self, process: &str, limit: Duration) -> Result<ProcessExit, HandleError> {
+        let deadline = Instant::now() + limit;
+        self.exit_at(process, deadline, deadline).await
+    }
+
+    async fn exit_at(
+        &self, process: &str, deadline: Instant, retry_deadline: Instant,
+    ) -> Result<ProcessExit, HandleError> {
         let spec = self.process(process)?;
         // Taken before the record is read: an empty record read after the participant exited is final.
-        let reported = self.observation.exit();
+        let mut reported = self.observation.exit();
         let ExitChannel::Record { file } = spec.exit() else {
             if let Some(exit) = self.realized.reported_exit(process) {
                 return Ok(exit);
@@ -253,12 +261,22 @@ impl<'a> Handle<'a> {
             )));
         };
         let path = format!("{}{}{}", dir, facts.separator, file);
-        let record = match self.realized.read_file(&path, Instant::now() + limit).await {
+        let record = match self.realized.read_exit_record(&path, deadline).await {
+            Err(ExitRecordReadError::CopyTimedOut(why))
+                if deadline < retry_deadline && Instant::now() < retry_deadline =>
+            {
+                warn!(participant = self.name, process, error = %why, "Retrying the Docker exit record copy.");
+                reported = self.observation.exit();
+                self.realized.read_exit_record(&path, retry_deadline).await
+            }
+            record => record,
+        };
+        let record = match record {
             Ok(record) => record.unwrap_or_default(),
-            Err(e) => {
+            Err(ExitRecordReadError::CopyTimedOut(why) | ExitRecordReadError::Unreadable(why)) => {
                 return Ok(ProcessExit::Undetermined(format!(
                     "exit record {} cannot be read: {}",
-                    path, e
+                    path, why
                 )))
             }
         };
@@ -274,16 +292,19 @@ impl<'a> Handle<'a> {
     }
 
     /// Waits up to `limit` for `process` to exit, and returns what [`Self::exit`] says then: running, if it has not
-    /// exited by the end of `limit`. Each read of an exit record has a few seconds of its own, so the wait may end up
-    /// to that much after `limit`.
+    /// exited by the end of `limit`. Each read of an exit record has up to [`RECORD_READ_TIME`]. A timed-out Docker
+    /// copy gets one retry when time remains. The wait can take up to [`RECORD_READ_TIME`] past `limit`.
     ///
     /// # Errors
     ///
     /// Returns a harness error if the participant has no such process.
     pub(crate) async fn wait_for_exit(&self, process: &str, limit: Duration) -> Result<ProcessExit, HandleError> {
         let deadline = Instant::now() + limit;
+        let read_limit = deadline + RECORD_READ_TIME;
         loop {
-            let exit = self.exit(process, RECORD_READ_TIME).await?;
+            let read_deadline = (Instant::now() + RECORD_READ_TIME).min(read_limit);
+            let retry_deadline = (read_deadline + RECORD_READ_TIME).min(read_limit);
+            let exit = self.exit_at(process, read_deadline, retry_deadline).await?;
             if exit != ProcessExit::Running || Instant::now() >= deadline {
                 return Ok(exit);
             }
@@ -666,8 +687,11 @@ impl From<panoramic_courier::Error> for HandleError {
 
 #[cfg(test)]
 mod tests {
+    use std::{collections::VecDeque, sync::Mutex};
+
     use async_trait::async_trait;
     use tokio::io::AsyncWrite;
+    use tokio::time::sleep_until;
 
     use super::*;
     use crate::core::case::{self, CASE_FILE};
@@ -679,6 +703,7 @@ mod tests {
     #[derive(Debug)]
     struct Scripted {
         record: Result<Option<Vec<u8>>, HandleError>,
+        reads: Mutex<VecDeque<Result<Option<Vec<u8>>, ExitRecordReadError>>>,
     }
 
     #[async_trait]
@@ -697,6 +722,23 @@ mod tests {
         async fn read_file(&self, path: &str, _deadline: Instant) -> Result<Option<Vec<u8>>, HandleError> {
             assert_eq!(path, "/airlock/app/exit/job");
             self.record.clone()
+        }
+
+        async fn read_exit_record(
+            &self, path: &str, deadline: Instant,
+        ) -> Result<Option<Vec<u8>>, ExitRecordReadError> {
+            let next = self.reads.lock().unwrap().pop_front();
+            let Some(next) = next else {
+                return self
+                    .read_file(path, deadline)
+                    .await
+                    .map_err(|e| ExitRecordReadError::Unreadable(e.to_string()));
+            };
+            assert_eq!(path, "/airlock/app/exit/job");
+            if matches!(next, Err(ExitRecordReadError::CopyTimedOut(_))) {
+                sleep_until(deadline).await;
+            }
+            next
         }
 
         fn host_port(&self, _endpoint: &str) -> Option<u16> {
@@ -813,6 +855,7 @@ procedure: []
                 record: record
                     .map(|record| record.map(<[u8]>::to_vec))
                     .map_err(|e| HandleError::Harness(e.to_string())),
+                reads: Mutex::default(),
             };
             let handle = Handle::new("app", &plan.participants["app"], &realized, &values, &observation);
             let exit = handle.exit(process, Duration::from_secs(1)).await.unwrap();
@@ -822,6 +865,41 @@ procedure: []
                 (exit, Ok(expected)) => assert_eq!(*exit, expected, "{case}"),
                 _ => panic!("{case}"),
             }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_exit_watch_retries_only_a_docker_copy_timeout_within_its_budget() {
+        let plan = planned();
+        let values = Values::of_plan(&plan.participants);
+        let timeout = || Err(ExitRecordReadError::CopyTimedOut("copy timed out".to_string()));
+        let nonzero = || Ok(Some(b"{\"code\":37,\"signal\":0,\"time\":\"1794511601.5\"}\n".to_vec()));
+        let exited = ProcessExit::Exited(ExitStatus { code: 37, signal: None });
+        let limit = Duration::from_secs(4);
+        for (reads, expected, remaining) in [
+            ([timeout(), nonzero()], exited, 0),
+            ([timeout(), Ok(None)], ProcessExit::Running, 0),
+            (
+                [timeout(), timeout()],
+                ProcessExit::Undetermined("exit record /airlock/app/exit/job cannot be read: copy timed out".into()),
+                0,
+            ),
+            (
+                [Err(ExitRecordReadError::Unreadable("bad archive".into())), nonzero()],
+                ProcessExit::Undetermined("exit record /airlock/app/exit/job cannot be read: bad archive".into()),
+                1,
+            ),
+        ] {
+            let realized = Scripted {
+                record: Err(HandleError::Harness("unexpected read".to_string())),
+                reads: Mutex::new(reads.into()),
+            };
+            let observation = Observation::new(["job"]);
+            let handle = Handle::new("app", &plan.participants["app"], &realized, &values, &observation);
+            let started = Instant::now();
+            assert_eq!(handle.wait_for_exit("job", limit).await.unwrap(), expected);
+            assert!(started.elapsed() <= limit + RECORD_READ_TIME);
+            assert_eq!(realized.reads.lock().unwrap().len(), remaining);
         }
     }
 }
