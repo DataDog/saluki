@@ -1,0 +1,80 @@
+# The Agent and ADP read the same environment, so ADP gets the bad value twice: when it loads its local configuration,
+# and in the first snapshot from the Agent. ADP replaces the value both times, and then applies later updates.
+
+description: "Verifies ADP starts with a bad value that has a recovery policy, and still applies a later update"
+timeout: 240s
+subject_os: [linux, macos, windows]
+
+participants:
+  adp:
+    type: agent-adp
+    subject: true
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-config-recovery"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_USE_NEW_CONFIG_STREAM_ENDPOINT: "true"
+      DD_DATA_PLANE_DOGSTATSD_ENABLED: "true"
+      DD_LOG_LEVEL: "info"
+      # The Agent reads this only for its DogStatsD debug log, which this case doesn't use.
+      DD_DOGSTATSD_LOG_FILE_MAX_SIZE: "bogus"
+
+procedure:
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: domains.dogstatsd.debug_log.log_file_max_size
+    value: 10485760
+    timeout: 60s
+  - step: log_contains
+    on: adp
+    pattern: 'DATAPLANE.*key:"dogstatsd_log_file_max_size".*Local configuration accepted with recovery\.'
+    regex: true
+    timeout: 30s
+  - step: log_contains
+    on: adp
+    pattern: 'DATAPLANE.*key:"dogstatsd_log_file_max_size".*Initial configuration accepted with recovery\.'
+    regex: true
+    timeout: 30s
+  # Startup logs many debug records if the filter lets them through, so this shows that the filter starts at `info`.
+  - step: log_not_contains
+    on: adp
+    pattern: "DATAPLANE \\| DEBUG \\|"
+    regex: true
+    during: 5s
+  # The bad value must not block a later update.
+  - step: config_set
+    on: adp
+    key: log_level
+    value: debug
+    timeout: 30s
+  - step: config_key_equals
+    on: adp
+    view: runtime
+    key: control.logging.level
+    value: debug
+    timeout: 60s
+  # The running log filter changed too. ADP logs each refresh of its registration with the Agent at the debug level. The
+  # Agent recommends a refresh every 10 seconds.
+  - step: log_contains
+    on: adp
+    pattern: "DATAPLANE \\| DEBUG \\|.*Refreshing registration with Datadog Agent"
+    regex: true
+    timeout: 60s
+  - parallel:
+      - step: process_stable_for
+        on: adp
+        process: adp
+        duration: 10s
+      # The warning must not contain the bad value, because a misplaced credential can be there.
+      - step: log_not_contains
+        on: adp
+        pattern: "DATAPLANE.*(bogus.*accepted with recovery|accepted with recovery.*bogus)"
+        regex: true
+        during: 10s
+      - step: log_not_contains
+        on: adp
+        pattern: "panicked at|panic: |PANIC"
+        regex: true
+        during: 10s
