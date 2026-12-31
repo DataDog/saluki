@@ -923,14 +923,13 @@ pub(crate) mod tests {
     use otlp_protos::opentelemetry::proto::resource::v1::Resource;
     use otlp_protos::opentelemetry::proto::trace::v1::{ResourceSpans, ScopeSpans, Span as OtlpSpan};
     use saluki_core::components::ComponentContext;
-    use saluki_core::data_model::tags::TagSet;
     use saluki_env::workload::{providers::TestWorkloadProvider, EntityId};
     use saluki_metrics::test::TestRecorder;
 
     use super::*;
     use crate::common::datadog::get_tracer_hostname;
     use crate::common::otlp::origin::OtlpOriginTagResolver;
-    use crate::common::otlp::util::{extract_container_tags_from_attributes_map, KEY_DATADOG_CONTAINER_CGROUP_INODE};
+    use crate::common::otlp::util::KEY_DATADOG_CONTAINER_CGROUP_INODE;
     use crate::common::otlp::{build_metrics, Metrics};
 
     /// Default maximum resource name length, in bytes.
@@ -970,7 +969,7 @@ pub(crate) mod tests {
         trace
     }
 
-    fn string_kv(key: &str, value: &str) -> KeyValue {
+    pub(crate) fn string_kv(key: &str, value: &str) -> KeyValue {
         KeyValue {
             key: key.to_string(),
             value: Some(AnyValue {
@@ -979,7 +978,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn int_kv(key: &str, value: i64) -> KeyValue {
+    pub(crate) fn int_kv(key: &str, value: i64) -> KeyValue {
         KeyValue {
             key: key.to_string(),
             value: Some(AnyValue {
@@ -2105,7 +2104,7 @@ pub(crate) mod tests {
         );
     }
 
-    fn array_kv(key: &str, values: Vec<Value>) -> KeyValue {
+    pub(crate) fn array_kv(key: &str, values: Vec<Value>) -> KeyValue {
         KeyValue {
             key: key.to_string(),
             value: Some(AnyValue {
@@ -2119,7 +2118,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn string_array_kv(key: &str, values: &[&str]) -> KeyValue {
+    pub(crate) fn string_array_kv(key: &str, values: &[&str]) -> KeyValue {
         array_kv(
             key,
             values
@@ -2224,6 +2223,22 @@ pub(crate) mod tests {
                 "array at a key that needs a string",
                 vec![string_array_kv(POD, &["a"]), string_kv("container.name", "web")],
                 [vec!["container_name:web"], vec!["container_name:web"]],
+            ),
+            (
+                "pre-mapped key, then a custom key for the same tag",
+                vec![
+                    string_kv("kube_namespace", "pre-mapped"),
+                    string_kv("datadog.container.tag.kube_namespace", "custom"),
+                ],
+                [vec!["kube_namespace:custom"], vec!["kube_namespace:custom"]],
+            ),
+            (
+                "custom key, then a semantic key for the same tag",
+                vec![
+                    string_kv("datadog.container.tag.container_id", "custom"),
+                    string_kv("container.id", "semantic"),
+                ],
+                [vec!["container_id:semantic"], vec!["container_id:semantic"]],
             ),
         ];
 
@@ -2976,13 +2991,11 @@ pub(crate) mod tests {
         assert_eq!(span_attr(&traces[0], "cloud_provider").as_deref(), Some("7"));
         assert_eq!(span_attr(&traces[0], "kube_node").as_deref(), Some(""));
 
-        // The trace's own attributes keep them, so the encoder still emits them as container tags.
+        // The trace's own attributes keep them.
         assert_eq!(attr(&traces[0], "kube_namespace").as_deref(), Some("payments"));
         assert_eq!(attr(&traces[0], "pod_name").as_deref(), Some("web-1"));
         assert_eq!(attr(&traces[0], "container_id").as_deref(), Some("abc123"));
-        let mut tags = TagSet::default();
-        extract_container_tags_from_attributes_map(&traces[0].attributes, &mut tags);
-        let tags: Vec<_> = tags.into_iter().map(|tag| tag.as_str().to_string()).collect();
+        let tags = resolved_container_tags(&traces[0]);
         assert!(tags.contains(&"kube_namespace:payments".to_string()), "got {tags:?}");
         assert!(tags.contains(&"pod_name:web-1".to_string()), "got {tags:?}");
     }
@@ -3028,11 +3041,7 @@ pub(crate) mod tests {
         assert_eq!(traces.len(), 1);
         assert_eq!(span_attr(&traces[0], "aws.ecs.cluster.arn").as_deref(), Some(ARN));
         assert_eq!(span_attr(&traces[0], "cluster_arn"), None);
-        let mut tags = TagSet::default();
-        extract_container_tags_from_attributes_map(&traces[0].attributes, &mut tags);
-        let mut tags: Vec<_> = tags.into_iter().map(|tag| tag.as_str().to_string()).collect();
-        tags.sort();
-        assert_eq!(tags, split);
+        assert_eq!(resolved_container_tags(&traces[0]), split);
 
         // A pre-mapped `cluster_arn` is not a container tag, so it stays on spans.
         let rs = build_resource_spans(
@@ -3927,7 +3936,7 @@ pub(crate) mod tests {
         traces.remove(0)
     }
 
-    fn v1_settings() -> OtlpTracesSettings {
+    pub(crate) fn v1_settings() -> OtlpTracesSettings {
         OtlpTracesSettings {
             disable_receive_resource_spans_v2: true,
             ..translator_config()

@@ -5,7 +5,7 @@ use datadog_agent_apm::sampling::{RemoteSampling, SamplerSettings, TraceSampling
 use datadog_protos::traces::builders::{idx::SpanKind, AgentPayloadBuilder};
 use http::{uri::PathAndQuery, HeaderMap, HeaderName, HeaderValue, Method, Uri};
 use piecemeal::{ScratchBuffer, ScratchWriter};
-use saluki_common::collections::{FastHashMap, FastIndexSet};
+use saluki_common::collections::FastIndexSet;
 use saluki_common::strings::StringBuilder;
 use saluki_core::data_model::event::trace::AttributeValueExt;
 use saluki_core::{
@@ -17,7 +17,7 @@ use saluki_core::{
             EventType,
         },
         payload::{HttpPayload, Payload, PayloadMetadata, PayloadType},
-        tags::{SharedTagSet, TagSet},
+        tags::{SharedTagSet, Tag, TagSet},
     },
     observability::ComponentMetricsExt as _,
     runtime,
@@ -48,7 +48,6 @@ use crate::common::datadog::{
     DEFAULT_INTAKE_COMPRESSED_SIZE_LIMIT, DEFAULT_INTAKE_UNCOMPRESSED_SIZE_LIMIT, KEY_ANALYZED_SPANS,
     TAG_DECISION_MAKER,
 };
-use crate::common::otlp::util::extract_trace_container_tags;
 use crate::common::traces::normalize::{is_normalized_tag_value, normalize_tag_value_into_unchecked};
 use crate::common::traces::{TAG_PROCESS_TAGS, TAG_SDK_OTLP_EXPORT};
 use crate::config::{AgentEnv, ContainerTagsBuffer};
@@ -584,20 +583,22 @@ fn apply_resolved_container_tags(trace: &mut Trace, provider_tags: &SharedTagSet
         return;
     }
 
-    let fills_version =
-        trace.payload.app_version.is_empty() && !trace.payload.receiver().uses_legacy_otlp_container_tags;
-    let mut carried = TagSet::default();
-    if fills_version || !replace {
-        extract_trace_container_tags(trace.payload.resolved_container_tags(), &trace.attributes, &mut carried);
-    }
-    // An OTLP trace derives its container tags from its resource. A Datadog trace carries the ones its receiver resolved.
+    // The translator resolves the container tags of an OTLP trace. A Datadog trace carries the ones that its receiver
+    // resolved.
     let carries_tags = if matches!(trace.ingest_info(), TraceIngestInfo::Otlp { .. }) {
-        !carried.is_empty()
+        !trace.payload.resolved_container_tags().is_empty()
     } else {
         !trace.payload.receiver().container_tags.is_empty()
     };
 
-    if fills_version {
+    if trace.payload.app_version.is_empty() && !trace.payload.receiver().uses_legacy_otlp_container_tags {
+        let mut carried: TagSet = trace
+            .payload
+            .resolved_container_tags()
+            .iter()
+            .cloned()
+            .map(Tag::from)
+            .collect();
         carried.merge_shared(provider_tags);
         let version = ContainerVersionData::from_tags(&carried).app_version;
         if !version.is_empty() {
@@ -874,30 +875,16 @@ impl TraceEndpointEncoder {
         };
         let env_str: Option<&str> = (!payload_env.is_empty()).then_some(payload_env);
 
-        // OTLP traces derive container tags from their resource, and their hostname is the one the translator resolved.
-        // Datadog traces carry what the receiver resolved, and an empty tracer hostname stays empty, as the trace-agent
-        // writer leaves it: the agent's own hostname is reported once, on the agent payload.
-        let otlp_container_tags = is_otlp
-            .then(|| {
-                let resolved = trace.payload.resolved_container_tags();
-                if resolved.is_empty() && trace.payload.receiver().uses_legacy_otlp_container_tags {
-                    return None;
-                }
-                resolve_container_tags_from_attrs(&trace.attributes, resolved)
-            })
-            .flatten();
-        // The tags that the workload provider resolved for the trace's container replace the receiver's, which is the
-        // case when the container tags buffer is on, or when the receiver resolved none.
-        let datadog_container_tags = (!is_otlp && !trace.payload.resolved_container_tags().is_empty()).then(|| {
-            let mut flattened = String::new();
-            for tag in trace.payload.resolved_container_tags() {
-                append_tags(&mut flattened, tag.as_ref());
-            }
-            flattened
-        });
+        // The translator resolves the container tags and the hostname of an OTLP trace. A Datadog trace carries what
+        // the receiver resolved, and an empty tracer hostname stays empty, as the trace-agent writer leaves it: the
+        // agent's own hostname is reported once, on the agent payload.
+        //
+        // The tags that the workload provider resolved for the container of a Datadog trace replace the receiver's.
+        // This is the case when the container tags buffer is on, or when the receiver resolved none.
+        let resolved_container_tags = flatten_container_tags(trace.payload.resolved_container_tags());
         let (container_tags, hostname_str): (Option<&str>, Option<&str>) = if is_otlp {
             (
-                otlp_container_tags.as_deref(),
+                resolved_container_tags.as_deref(),
                 resolve_hostname(
                     get_tracer_hostname(trace).map(|hostname| hostname.as_ref()),
                     true,
@@ -906,7 +893,7 @@ impl TraceEndpointEncoder {
             )
         } else {
             (
-                datadog_container_tags
+                resolved_container_tags
                     .as_deref()
                     .or_else(|| non_empty(&trace.payload.receiver().container_tags)),
                 non_empty(&trace.payload.hostname),
@@ -919,9 +906,8 @@ impl TraceEndpointEncoder {
             && !trace.payload.container_id.is_empty()
             && !trace.payload.receiver().uses_legacy_otlp_container_tags
         {
-            let mut tags = TagSet::default();
-            extract_trace_container_tags(trace.payload.resolved_container_tags(), &trace.attributes, &mut tags);
-            Some(tags)
+            let tags = trace.payload.resolved_container_tags().iter().cloned();
+            Some(tags.map(Tag::from).collect::<TagSet>())
         } else {
             None
         };
@@ -1325,27 +1311,13 @@ fn resolve_hostname<'a>(
     default_hostname
 }
 
-fn resolve_container_tags_from_attrs(
-    attributes: &FastHashMap<MetaString, AttributeValue>, resolved_tags: &[MetaString],
-) -> Option<MetaString> {
-    // The container tags come from the tags the source resolved, or from the trace's own container-tag attributes. A
-    // `datadog.container_tags` attribute is an ordinary attribute, so it adds no container tags.
+/// Joins resolved container tags into the form of `_dd.tags.container`, or returns `None` if there are none.
+fn flatten_container_tags(tags: &[MetaString]) -> Option<String> {
     let mut flattened = String::new();
-
-    if resolved_tags.is_empty() {
-        let mut container_tags = TagSet::default();
-        extract_trace_container_tags(resolved_tags, attributes, &mut container_tags);
-        for tag in container_tags {
-            append_tags(&mut flattened, tag.as_str());
-        }
-    } else {
-        // The resolved tags are already deduplicated, so append them instead of copying them into a tag set.
-        for tag in resolved_tags {
-            append_tags(&mut flattened, tag.as_ref());
-        }
+    for tag in tags {
+        append_tags(&mut flattened, tag.as_ref());
     }
-
-    (!flattened.is_empty()).then(|| MetaString::from(flattened))
+    (!flattened.is_empty()).then_some(flattened)
 }
 
 /// Logs the replacement of a `_dd.tags.function` attribute that the tracer sent with another value.
@@ -1413,17 +1385,22 @@ mod tests {
     use datadog_agent_apm::sampling::test_util::TestSamplingPublisher;
     use datadog_protos::traces::{idx, AgentPayload};
     use http_body_util::BodyExt as _;
+    use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value, AnyValue, KeyValue, KeyValueList};
     use protobuf::Message as _;
+    use saluki_common::collections::FastHashMap;
     use saluki_core::data_model::event::{
         trace::{ReceiverMetadata, Span as DdSpan, Trace, TraceIngestInfo},
         Event,
     };
-    use saluki_core::data_model::tags::Tag;
     use saluki_env::workload::providers::TestWorkloadProvider;
     use saluki_metrics::test::TestRecorder;
     use stringtheory::MetaString;
 
     use super::*;
+    use crate::common::otlp::traces::translator::tests::{
+        array_kv, int_kv, string_array_kv, string_kv, translate_trace_with_resource, v1_settings,
+    };
+    use crate::common::otlp::traces::translator::{traces_settings, OtlpTracesSettings};
 
     // ---------------------------------------------------------------------------
     // Decode helpers for assertions on the encoded ETP `AgentPayload`.
@@ -2325,78 +2302,16 @@ mod tests {
     }
 
     #[test]
-    fn resolve_container_tags_ignores_the_datadog_container_tags_attribute() {
-        let mut attributes = FastHashMap::default();
-        attributes.insert(
-            MetaString::from("datadog.container_tags"),
-            AttributeValue::String(MetaString::from("team:core")),
-        );
-        attributes.insert(
-            MetaString::from("kube_namespace"),
-            AttributeValue::String(MetaString::from("payments")),
-        );
-
-        // `datadog.container_tags` is an ordinary attribute, so only the extracted tags resolve.
-        let resolved = resolve_container_tags_from_attrs(&attributes, &[]).expect("container tags should resolve");
-        assert_eq!(resolved.as_ref(), "kube_namespace:payments");
-
-        // The attribute alone gives no container tags.
-        attributes.remove(&MetaString::from("kube_namespace"));
-        assert_eq!(resolve_container_tags_from_attrs(&attributes, &[]), None);
-    }
-
-    #[test]
-    fn resolve_container_tags_reads_the_custom_container_tag_prefix() {
-        let attributes = FastHashMap::from_iter([
-            (
-                MetaString::from("datadog.container.tag.team"),
-                AttributeValue::String(MetaString::from("core")),
-            ),
-            (
-                MetaString::from("datadog.container_tags"),
-                AttributeValue::String(MetaString::from("ignored:tag")),
-            ),
-        ]);
-
-        let tags = resolve_container_tags_from_attrs(&attributes, &[]).expect("tags");
-        assert_eq!(tags.as_ref(), "team:core");
-    }
-
-    #[test]
-    fn resolve_container_tags_returns_none_without_container_attributes() {
-        // With no container attributes, resolved tags, or Fargate source there is nothing to emit.
-        let attributes = FastHashMap::default();
-        assert_eq!(None, resolve_container_tags_from_attrs(&attributes, &[]));
-    }
-
-    #[test]
-    fn resolve_container_tags_uses_the_tags_the_source_resolved() {
-        let resolved = [
+    fn flatten_container_tags_joins_the_tags_or_returns_none() {
+        let tags = [
             MetaString::from("image_tag:v1"),
             MetaString::from("kube_namespace:payments"),
         ];
-        let attributes = FastHashMap::from_iter([(
-            MetaString::from("datadog.container.tag.team"),
-            AttributeValue::String(MetaString::from("core")),
-        )]);
-
-        // The resolved tags stand in for the attributes, which would otherwise yield `team:core`.
-        let tags = resolve_container_tags_from_attrs(&attributes, &resolved).expect("tags");
         assert_eq!(
-            BTreeSet::from(["image_tag:v1", "kube_namespace:payments"]),
-            tags.split(',').collect::<BTreeSet<_>>()
+            flatten_container_tags(&tags).as_deref(),
+            Some("image_tag:v1,kube_namespace:payments")
         );
-
-        // A `datadog.container_tags` attribute adds nothing to the resolved tags.
-        let with_attribute = FastHashMap::from_iter([(
-            MetaString::from("datadog.container_tags"),
-            AttributeValue::String(MetaString::from("region:us")),
-        )]);
-        let tags = resolve_container_tags_from_attrs(&with_attribute, &resolved).expect("tags");
-        assert_eq!(
-            BTreeSet::from(["image_tag:v1", "kube_namespace:payments"]),
-            tags.split(',').collect::<BTreeSet<_>>()
-        );
+        assert_eq!(flatten_container_tags(&[]), None);
     }
 
     #[tokio::test]
@@ -2523,21 +2438,11 @@ mod tests {
     }
 
     fn translate_otlp_trace(
-        config: crate::common::otlp::traces::translator::OtlpTracesSettings, provider: TestWorkloadProvider,
-        resource_attrs: &[(&str, &str)],
+        config: OtlpTracesSettings, provider: TestWorkloadProvider, resource_attrs: &[(&str, &str)],
     ) -> Trace {
-        use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value, AnyValue, KeyValue};
-
-        use crate::common::otlp::traces::translator::tests::translate_trace_with_resource;
-
         let attributes = resource_attrs
             .iter()
-            .map(|&(key, value)| KeyValue {
-                key: key.to_owned(),
-                value: Some(AnyValue {
-                    value: Some(Value::StringValue(value.to_owned())),
-                }),
-            })
+            .map(|&(key, value)| string_kv(key, value))
             .collect();
         translate_trace_with_resource(config, provider, attributes)
     }
@@ -2546,11 +2451,7 @@ mod tests {
     fn encode_translated_trace(
         encoder: TraceEndpointEncoder, resource_attrs: &[(&str, &str)],
     ) -> (HashMap<String, String>, Vec<HashMap<String, String>>) {
-        let trace = translate_otlp_trace(
-            crate::common::otlp::traces::translator::traces_settings(),
-            TestWorkloadProvider::new(),
-            resource_attrs,
-        );
+        let trace = translate_otlp_trace(traces_settings(), TestWorkloadProvider::new(), resource_attrs);
         let mut buf = Vec::new();
         let mut encoder = encoder;
         encoder.encode(&trace, &mut buf).expect("encode should succeed");
@@ -2822,6 +2723,101 @@ mod tests {
             BTreeSet::from(["container_name:web", "image_tag:v1"]),
             container_tags.split(',').collect::<BTreeSet<_>>()
         );
+    }
+
+    /// The settings that select each path that translates OTLP traces, with the name of the path.
+    fn otlp_trace_paths() -> [(&'static str, OtlpTracesSettings); 3] {
+        [
+            ("default", traces_settings()),
+            ("V1", v1_settings()),
+            (
+                "legacy tags",
+                OtlpTracesSettings {
+                    disable_otlp_container_tags_v2: true,
+                    ..traces_settings()
+                },
+            ),
+        ]
+    }
+
+    #[test]
+    fn otlp_arrays_and_maps_are_not_container_tags() {
+        const POD: &str = "k8s.pod.name";
+        const IMAGES: &str = "container.image.tags";
+        let string_map_kv = |key: &str| KeyValue {
+            key: key.to_owned(),
+            value: Some(AnyValue {
+                value: Some(Value::KvlistValue(KeyValueList {
+                    values: vec![string_kv("k", "v")],
+                })),
+            }),
+        };
+        let resources = [
+            vec![string_array_kv(POD, &["a"])],
+            vec![string_map_kv(POD)],
+            vec![string_array_kv("kube_namespace", &["a"])],
+            vec![string_array_kv("datadog.container.tag.team", &["a"])],
+            vec![string_array_kv("container.id", &["a"])],
+            vec![string_array_kv(POD, &["a"]), string_kv(POD, "")],
+            vec![string_array_kv(POD, &["a"]), int_kv(POD, 7)],
+            vec![string_kv(POD, ""), string_array_kv(POD, &["a"])],
+            // Only the first element of an image tag array can become a tag, and only if it is a non-empty string.
+            vec![string_array_kv(IMAGES, &[])],
+            vec![array_kv(
+                IMAGES,
+                vec![Value::IntValue(7), Value::StringValue("v1".to_owned())],
+            )],
+            vec![string_map_kv(IMAGES)],
+        ];
+
+        let mut unexpected = Vec::new();
+        for resource in resources {
+            for (path, settings) in otlp_trace_paths() {
+                let trace = translate_trace_with_resource(settings, TestWorkloadProvider::new(), resource.clone());
+                if let Some(tags) = encoded_container_tags(&trace) {
+                    unexpected.push(format!("{path}: {tags} from {resource:?}"));
+                }
+            }
+        }
+        assert!(unexpected.is_empty(), "{unexpected:#?}");
+    }
+
+    #[test]
+    fn provider_tags_apply_to_a_v1_trace_whose_container_keys_hold_arrays() {
+        let trace = translate_trace_with_resource(
+            v1_settings(),
+            TestWorkloadProvider::new(),
+            vec![string_kv("k8s.pod.uid", "uid"), string_array_kv("k8s.pod.name", &["a"])],
+        );
+        assert_eq!(trace.payload.container_id, "uid");
+
+        let trace = with_provider_tags(trace, &["kube_namespace:ns"], false);
+        assert_eq!(encoded_container_tags(&trace).as_deref(), Some("kube_namespace:ns"));
+    }
+
+    #[test]
+    fn an_array_version_tag_does_not_set_the_app_version() {
+        let trace = translate_trace_with_resource(
+            v1_settings(),
+            TestWorkloadProvider::new(),
+            vec![
+                string_kv("k8s.pod.uid", "uid"),
+                string_array_kv("datadog.container.tag.version", &["a"]),
+            ],
+        );
+        assert_eq!(trace.payload.container_id, "uid");
+        assert_eq!(encoded_app_version(&trace), "");
+    }
+
+    #[test]
+    fn chunk_attributes_of_a_native_trace_do_not_set_the_app_version() {
+        let mut trace = make_trace(TraceIngestInfo::Datadog);
+        trace.payload.container_id = MetaString::from("cid-1");
+        trace.attributes = Arc::new(FastHashMap::from_iter([(
+            MetaString::from("datadog.container.tag.version"),
+            AttributeValue::String(MetaString::from("attribute-v")),
+        )]));
+        assert_eq!(encoded_app_version(&trace), "");
     }
 
     #[test]
@@ -3339,21 +3335,20 @@ mod tests {
     }
 
     #[test]
-    fn app_version_falls_back_to_the_traces_own_container_tag_attributes() {
-        // An OTLP trace carries its container's tags as attributes, and the tagger may not know the container yet.
+    fn app_version_falls_back_to_the_container_tags_that_an_otlp_trace_carries() {
+        // The translator resolves the container tags, and the tagger may not know the container yet.
         let mut encoder = make_encoder(false);
-        let mut trace = make_trace(TraceIngestInfo::Datadog);
+        let mut trace = make_trace(TraceIngestInfo::Otlp {
+            receiver_sampling_rate: 1.0,
+        });
         trace.payload.container_id = MetaString::from("cid-1");
-        trace.attributes = Arc::new(FastHashMap::from_iter([(
-            MetaString::from("datadog.container.tag.version"),
-            AttributeValue::String(MetaString::from("attribute-v")),
-        )]));
+        trace.payload.container_tags = Some(Arc::new(vec![MetaString::from("version:carried-v")]));
 
         let mut buf = Vec::new();
         encoder.encode(&trace, &mut buf).expect("encode should succeed");
-        assert_eq!(decode_etp_env_and_app_versions(&buf)[0].1, "attribute-v");
+        assert_eq!(decode_etp_env_and_app_versions(&buf)[0].1, "carried-v");
 
-        // Without a container ID, the attributes don't apply.
+        // Without a container ID, the tags don't apply.
         trace.payload.container_id = MetaString::default();
         let mut buf = Vec::new();
         encoder.encode(&trace, &mut buf).expect("encode should succeed");
@@ -3391,10 +3386,7 @@ mod tests {
             receiver_sampling_rate: 1.0,
         });
         trace.payload.container_id = MetaString::from("cid-1");
-        trace.attributes = Arc::new(FastHashMap::from_iter([(
-            MetaString::from("datadog.container.tag.team"),
-            AttributeValue::String(MetaString::from(team)),
-        )]));
+        trace.payload.container_tags = Some(Arc::new(vec![MetaString::from(format!("team:{team}"))]));
         trace
     }
 
@@ -3403,7 +3395,7 @@ mod tests {
         let provider_tags = ["team:new", "kube_namespace:default"];
 
         let kept = with_provider_tags(otlp_trace_carrying_team_tag("old"), &provider_tags, false);
-        assert_eq!(kept.payload.container_tags, None);
+        assert_eq!(kept.payload.resolved_container_tags(), ["team:old"]);
         assert_eq!(encoded_container_tags(&kept).as_deref(), Some("team:old"));
 
         let replaced = with_provider_tags(otlp_trace_carrying_team_tag("old"), &provider_tags, true);
@@ -3469,15 +3461,9 @@ mod tests {
     fn the_providers_version_wins_over_the_version_among_the_tags_a_trace_carries() {
         for replace in [false, true] {
             let mut trace = trace_carrying_team_tag("core");
-            trace.attributes = Arc::new(FastHashMap::from_iter([
-                (
-                    MetaString::from("datadog.container.tag.team"),
-                    AttributeValue::String(MetaString::from("core")),
-                ),
-                (
-                    MetaString::from("datadog.container.tag.version"),
-                    AttributeValue::String(MetaString::from("carried-v")),
-                ),
+            trace.payload.container_tags = Some(Arc::new(vec![
+                MetaString::from("team:core"),
+                MetaString::from("version:carried-v"),
             ]));
             let trace = with_provider_tags(trace, &["version:provider-v"], replace);
 

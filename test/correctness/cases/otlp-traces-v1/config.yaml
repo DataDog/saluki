@@ -60,6 +60,13 @@ procedure:
         count: 1
         timeout: 2m
       - step: intake_from
+        on: intake-adp
+        telemetry: spans
+        select: {service: probe-v1-json-tags}
+        sender: adp
+        count: 1
+        timeout: 2m
+      - step: intake_from
         on: intake-agent
         telemetry: spans
         select: {service: probe-v1-remap}
@@ -73,18 +80,25 @@ procedure:
         sender: trace-agent
         count: 1
         timeout: 2m
-  # `compare` reads each intake once, so it runs only after both intakes hold the three spans.
+      - step: intake_from
+        on: intake-agent
+        telemetry: spans
+        select: {service: probe-v1-json-tags}
+        sender: trace-agent
+        count: 1
+        timeout: 2m
+  # `compare` reads each intake once, so it runs only after both intakes hold every span.
   - step: compare
     telemetry: traces
     comparison: intake-adp
     baseline: intake-agent
     otlp_direct_analysis_mode: true
-    # The fixture holds 3 traces of one span each. The receiver keeps all of them.
+    # The fixture holds 4 traces of one span each. The receiver keeps all of them.
     traces:
-      min_traces: 3
-      max_traces: 3
-      min_spans: 3
-      max_spans: 3
+      min_traces: 4
+      max_traces: 4
+      min_spans: 4
+      max_spans: 4
       spans:
         # The remapping renames `io.opentelemetry.javaagent.http.server`, the scope of the span and its kind, to
         # `http.request`. The span sets no `operation.name`, so the remapping decides its name. Without the
@@ -102,3 +116,6 @@ procedure:
             otel.library.version: "1.2.3"
             otel.scope.name: {absent: true}
             otel.scope.version: {absent: true}
+        # The container attributes of the resource hold arrays only. `compare` checks that both sides send the same
+        # container ID, which the older receive path takes from an array, and no `_dd.tags.container`.
+        - {service: probe-v1-json-tags, name: v1.json_tags, resource: v1.json_tags}

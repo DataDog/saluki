@@ -54,10 +54,10 @@ procedure:
     baseline: intake-agent
     otlp_direct_analysis_mode: true
     traces:
-      # The fixture holds 95 spans. Both sides drop four of them, so 91 spans in 84 traces reach each side. A trace
+      # The fixture holds 96 spans. Both sides drop four of them, so 92 spans in 85 traces reach each side. A trace
       # is a distinct low half of the trace ID, so the spans of `probe-conv-high` that share a low half count once.
-      min_traces: 84
-      min_spans: 91
+      min_traces: 85
+      min_spans: 92
       # The spans that both sides send with the same service, name and resource. A span whose service, name or
       # resource differs between the sides is in `known_differences`.
       spans:
@@ -153,6 +153,9 @@ procedure:
         - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.zero_half_a}
         - {service: probe-conv-high, name: Internal, resource: otlpprobe.conv.high.zero_half_b}
         - {service: probe-conv-host, name: Internal, resource: otlpprobe.conv.resource.host_name}
+        # The container attributes of the resource hold no valid container tag. `compare` checks that neither side sends
+        # `_dd.tags.container`.
+        - {service: probe-conv-json-tags, name: Internal, resource: otlpprobe.conv.resource.json_container_values}
         - {service: probe-conv-meta, name: Internal, resource: otlpprobe.conv.resource.from_resource}
         - {service: probe-conv-meta-span, name: Internal, resource: otlpprobe.conv.resource.from_span}
         - service: probe-conv-repeated

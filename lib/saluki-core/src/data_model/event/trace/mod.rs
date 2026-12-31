@@ -35,8 +35,10 @@ pub struct PayloadFields {
     pub app_version: MetaString,
     /// Container tags resolved from the payload's source, as `key:value` tags.
     ///
-    /// `None` when the source resolved none, in which case consumers derive them from [`Trace::attributes`]. A thin
-    /// pointer keeps this field to a single word, because `Trace` sizes every `Event`.
+    /// `None` means that the source resolved no container tags. The tags that a receiver supplied can still be in
+    /// [`ReceiverMetadata::container_tags`]. [`Trace::attributes`] never supplies container tags.
+    ///
+    /// A thin pointer keeps this field to a single word, because `Trace` sizes every `Event`.
     pub container_tags: Option<Arc<Vec<MetaString>>>,
     /// Metadata the receiver supplied alongside the payload. `None` means every field has its default.
     ///
@@ -75,8 +77,7 @@ pub struct ReceiverMetadata {
     pub uses_legacy_otlp_container_tags: bool,
     /// Comma-separated container tags (`_dd.tags.container`) resolved for the payload's container ID.
     ///
-    /// Only Datadog traces use this field. OTLP traces carry theirs in [`PayloadFields::container_tags`] and the
-    /// resource attributes instead.
+    /// Only Datadog traces use this field. OTLP traces carry theirs in [`PayloadFields::container_tags`].
     pub container_tags: MetaString,
     /// Comma-separated process tags (`_dd.tags.process`) describing the instrumented process.
     pub process_tags: MetaString,
