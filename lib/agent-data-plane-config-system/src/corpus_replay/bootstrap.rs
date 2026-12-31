@@ -137,8 +137,15 @@ mod tests {
         inputs.yaml = Some("Log_Level: debug\n".to_string());
         assert_eq!(case_base(&inputs).expect("base builds"), json!({"log_level": "debug"}));
 
+        // A scalar setting accepts a collection, so the canonical key reading wins.
         inputs.yaml = Some("Log_Level: [a]\n".to_string());
-        assert_eq!(case_base(&inputs).expect("base builds"), json!({"Log_Level": ["a"]}));
+        assert_eq!(case_base(&inputs).expect("base builds"), json!({"log_level": ["a"]}));
+
+        inputs.yaml = Some("Dogstatsd_Tags: {invalid: shape}\n".to_string());
+        assert_eq!(
+            case_base(&inputs).expect("base builds"),
+            json!({"Dogstatsd_Tags": {"invalid": "shape"}})
+        );
     }
 
     /// A key removed from the surface gets one not-modeled row in each case that records it, and every

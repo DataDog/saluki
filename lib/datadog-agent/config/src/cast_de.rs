@@ -9,39 +9,74 @@
 //! accept every spelling the Agent accepts while keeping the schema's type. [`crate::env_decode`]
 //! uses the same parsers for environment strings.
 //!
-//! Invalid boolean strings read as `false`, as the Agent's `GetBool` does. A leaf deserializer doesn't know its key, so
-//! the caller warns about them with [`invalid_boolean_keys`].
+//! Scalar leaves read invalid strings and collections as their type's zero value, as the Agent's getters do.
+//! A leaf deserializer doesn't know its key, so the caller warns with [`invalid_scalar_keys`].
+//! String-map values keep the fallible `cast.To*E` behavior.
 //!
-//! Three deliberate divergences from `cast`:
+//! Deliberate divergences from `cast`:
 //!
-//! - A value `cast` cannot convert is a hard error here. `cast.To*` swallows its error and yields the
-//!   zero value. Invalid boolean strings, and integer strings with invalid octal digits (see
-//!   [`parse_i64`]), are exceptions. These read as the zero value.
+//! - Out-of-range integers remain errors unless the overlay enables saturation.
 //! - Surrounding whitespace is trimmed from a numeric string, which Go's parsers reject.
 //! - A float string must be finite. Go accepts `inf` and `nan`, which a JSON number cannot hold.
 
 use std::{collections::HashMap, fmt, marker::PhantomData};
 
-use serde::de::{self, DeserializeOwned, Deserializer, MapAccess, Unexpected, Visitor};
+use serde::de::{self, DeserializeOwned, Deserializer, IgnoredAny, MapAccess, SeqAccess, Unexpected, Visitor};
 use serde_json::Value;
 
 use crate::{DatadogConfiguration, LeafValue, LEAVES};
 
-/// Returns the modeled boolean settings whose source strings do not parse.
+/// Returns the modeled scalar settings whose source values read as the zero-value fallback.
 ///
-/// These settings deserialize as `false` without a warning, so the caller warns about them.
-pub fn invalid_boolean_keys(value: &Value) -> impl Iterator<Item = &'static str> + '_ {
+/// The caller can warn with the setting's key without exposing its raw value.
+pub fn invalid_scalar_keys(value: &Value) -> impl Iterator<Item = &'static str> + '_ {
     LEAVES.iter().filter_map(move |leaf| {
-        if !matches!((leaf.get)(DatadogConfiguration::schema_defaults()), LeafValue::Bool(_)) {
-            return None;
-        }
-        let raw = leaf
-            .key
-            .split('.')
-            .try_fold(value, |node, key| node.get(key))?
-            .as_str()?;
-        parse_bool(raw).is_err().then_some(leaf.key)
+        let raw = leaf.key.split('.').try_fold(value, |node, key| node.get(key))?;
+        let collection = raw.is_array() || raw.is_object();
+        let invalid = match (leaf.get)(DatadogConfiguration::schema_defaults()) {
+            LeafValue::Bool(_) => collection || raw.as_str().is_some_and(|raw| parse_bool(raw).is_err()),
+            LeafValue::I64(_) | LeafValue::OptionI64(_) => {
+                collection || raw.as_str().is_some_and(invalid_integer_syntax)
+            }
+            LeafValue::F64(_) => collection || raw.as_str().is_some_and(invalid_float_syntax),
+            LeafValue::Str(_) | LeafValue::OptionStr(_) => collection,
+            LeafValue::Duration(_) => {
+                collection
+                    || raw
+                        .as_str()
+                        .is_some_and(|raw| go_duration::parse_duration_or_nanos(raw).is_err())
+            }
+            _ => false,
+        };
+        invalid.then_some(leaf.key)
     })
+}
+
+pub(crate) fn invalid_integer_syntax(raw: &str) -> bool {
+    parse_go_int(trim_zero_decimal(raw.trim())).is_none()
+}
+
+pub(crate) fn invalid_float_syntax(raw: &str) -> bool {
+    // Keep non-finite numbers on the strict path, including YAML spellings that the file reader
+    // retains as strings. JSON cannot represent them; scalar coercion must not hide that failure.
+    let raw = raw.trim();
+    let unsigned = raw.strip_prefix(['+', '-']).unwrap_or(raw);
+    parse_go_float(raw).is_none()
+        && !raw.parse::<f64>().is_ok_and(|value| !value.is_finite())
+        && !unsigned.eq_ignore_ascii_case(".nan")
+        && !unsigned.eq_ignore_ascii_case(".inf")
+}
+
+/// Consumes an entire sequence before returning the zero value for the scalar type.
+pub(crate) fn zero_from_seq<'de, T: Default, A: SeqAccess<'de>>(mut seq: A) -> Result<T, A::Error> {
+    while seq.next_element::<IgnoredAny>()?.is_some() {}
+    Ok(T::default())
+}
+
+/// Consumes an entire map before returning the zero value for the scalar type.
+pub(crate) fn zero_from_map<'de, T: Default, A: MapAccess<'de>>(mut map: A) -> Result<T, A::Error> {
+    while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+    Ok(T::default())
 }
 
 /// `cast.ToBoolE` for a string: Go's `strconv.ParseBool` grammar, exactly.
@@ -538,11 +573,11 @@ pub(crate) fn parse_string_list(raw: &str) -> Vec<String> {
 
 /// Deserializes a `boolean` leaf as the Agent's `GetBool` does.
 ///
-/// An unrecognized string reads as `false`. Use [`invalid_boolean_keys`] to warn about it.
+/// An unrecognized string or a collection reads as `false`. Use [`invalid_scalar_keys`] to warn about it.
 ///
 /// # Errors
 ///
-/// Returns an error for a compound value.
+/// Returns an error for malformed input.
 pub(crate) fn deserialize_bool<'de, D>(deserializer: D) -> Result<bool, D::Error>
 where
     D: Deserializer<'de>,
@@ -554,8 +589,8 @@ where
 ///
 /// # Errors
 ///
-/// Returns an error for a value the Agent cannot cast to an integer: a non-numeric string, an
-/// out-of-range number, or a compound value.
+/// Strings that cannot be parsed and collections read as zero.
+/// Returns an error for an out-of-range number or malformed input.
 pub(crate) fn deserialize_i64<'de, D>(deserializer: D) -> Result<i64, D::Error>
 where
     D: Deserializer<'de>,
@@ -568,8 +603,8 @@ where
 ///
 /// # Errors
 ///
-/// Returns an error for a value that is not an integer: a non-numeric string, a non-finite float, or a
-/// compound value.
+/// Strings that cannot be parsed and collections read as zero.
+/// Returns an error for a non-finite float or malformed input.
 pub(crate) fn deserialize_i64_saturating<'de, D>(deserializer: D) -> Result<i64, D::Error>
 where
     D: Deserializer<'de>,
@@ -581,8 +616,8 @@ where
 ///
 /// # Errors
 ///
-/// Returns an error for a value the Agent cannot cast to a number: a non-numeric string or a
-/// compound value.
+/// Strings that cannot be parsed and collections read as zero.
+/// Returns an error for a non-finite numeric string or malformed input.
 pub(crate) fn deserialize_f64<'de, D>(deserializer: D) -> Result<f64, D::Error>
 where
     D: Deserializer<'de>,
@@ -594,7 +629,7 @@ where
 ///
 /// # Errors
 ///
-/// Returns an error for a compound value, the one shape the Agent cannot render as a string.
+/// Collections read as the empty string. Returns an error for malformed input.
 pub(crate) fn deserialize_string<'de, D>(deserializer: D) -> Result<String, D::Error>
 where
     D: Deserializer<'de>,
@@ -695,7 +730,18 @@ where
 /// Returns an error for a value the Agent cannot cast to a number: a non-numeric string or a
 /// compound value.
 pub fn cast_to_f64(value: &::serde_json::Value) -> Result<f64, String> {
-    value.deserialize_any(F64Visitor).map_err(|e| e.to_string())
+    match value {
+        Value::String(raw) => parse_f64(raw).map_err(|_| {
+            <serde_json::Error as de::Error>::invalid_value(Unexpected::Str(raw), &F64Visitor).to_string()
+        }),
+        Value::Array(_) => {
+            Err(<serde_json::Error as de::Error>::invalid_type(Unexpected::Seq, &F64Visitor).to_string())
+        }
+        Value::Object(_) => {
+            Err(<serde_json::Error as de::Error>::invalid_type(Unexpected::Map, &F64Visitor).to_string())
+        }
+        _ => value.deserialize_any(F64Visitor).map_err(|e| e.to_string()),
+    }
 }
 
 /// Renders a JSON value as a `string` leaf (`cast.ToStringE`).
@@ -708,7 +754,15 @@ pub fn cast_to_f64(value: &::serde_json::Value) -> Result<f64, String> {
 ///
 /// Returns an error for a compound value, the one shape the Agent cannot render as a string.
 pub fn cast_to_string(value: &::serde_json::Value) -> Result<String, String> {
-    value.deserialize_any(StringVisitor).map_err(|e| e.to_string())
+    match value {
+        Value::Array(_) => {
+            Err(<serde_json::Error as de::Error>::invalid_type(Unexpected::Seq, &StringVisitor).to_string())
+        }
+        Value::Object(_) => {
+            Err(<serde_json::Error as de::Error>::invalid_type(Unexpected::Map, &StringVisitor).to_string())
+        }
+        _ => value.deserialize_any(StringVisitor).map_err(|e| e.to_string()),
+    }
 }
 
 /// Deserializes an optional `string` leaf, where an absent or null value stays `None`.
@@ -737,7 +791,7 @@ where
 
 struct BoolVisitor;
 
-impl Visitor<'_> for BoolVisitor {
+impl<'de> Visitor<'de> for BoolVisitor {
     type Value = bool;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -764,6 +818,14 @@ impl Visitor<'_> for BoolVisitor {
         Ok(parse_bool(value).unwrap_or(false))
     }
 
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<bool, A::Error> {
+        zero_from_seq(seq)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<bool, A::Error> {
+        zero_from_map(map)
+    }
+
     // `cast` maps a nil to the zero value, which for a configuration leaf means an explicit
     // `key: null` reads as if the key were unset.
     fn visit_unit<E: de::Error>(self) -> Result<bool, E> {
@@ -776,7 +838,7 @@ struct I64Visitor {
     saturating: bool,
 }
 
-impl Visitor<'_> for I64Visitor {
+impl<'de> Visitor<'de> for I64Visitor {
     type Value = i64;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -809,7 +871,18 @@ impl Visitor<'_> for I64Visitor {
         Ok(value.trunc() as i64)
     }
 
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<i64, A::Error> {
+        zero_from_seq(seq)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<i64, A::Error> {
+        zero_from_map(map)
+    }
+
     fn visit_str<E: de::Error>(self, value: &str) -> Result<i64, E> {
+        if invalid_integer_syntax(value) {
+            return Ok(0);
+        }
         let parsed = if self.saturating {
             parse_i64_saturating(value)
         } else {
@@ -825,7 +898,7 @@ impl Visitor<'_> for I64Visitor {
 
 struct F64Visitor;
 
-impl Visitor<'_> for F64Visitor {
+impl<'de> Visitor<'de> for F64Visitor {
     type Value = f64;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -848,7 +921,18 @@ impl Visitor<'_> for F64Visitor {
         Ok(value)
     }
 
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<f64, A::Error> {
+        zero_from_seq(seq)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<f64, A::Error> {
+        zero_from_map(map)
+    }
+
     fn visit_str<E: de::Error>(self, value: &str) -> Result<f64, E> {
+        if invalid_float_syntax(value) {
+            return Ok(0.0);
+        }
         parse_f64(value).map_err(|_| E::invalid_value(Unexpected::Str(value), &self))
     }
 
@@ -859,7 +943,7 @@ impl Visitor<'_> for F64Visitor {
 
 struct StringVisitor;
 
-impl Visitor<'_> for StringVisitor {
+impl<'de> Visitor<'de> for StringVisitor {
     type Value = String;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -882,6 +966,14 @@ impl Visitor<'_> for StringVisitor {
     // round-trips, never in exponent notation.
     fn visit_f64<E: de::Error>(self, value: f64) -> Result<String, E> {
         Ok(value.to_string())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<String, A::Error> {
+        zero_from_seq(seq)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<String, A::Error> {
+        zero_from_map(map)
     }
 
     fn visit_str<E: de::Error>(self, value: &str) -> Result<String, E> {
@@ -1074,7 +1166,7 @@ mod tests {
     }
 
     #[test]
-    fn invalid_boolean_keys_only_reports_malformed_modeled_boolean_strings() {
+    fn invalid_scalar_keys_reports_malformed_modeled_boolean_strings() {
         let source = json!({
             "logs_enabled": "yes",
             "log_to_console": "True",
@@ -1085,15 +1177,54 @@ mod tests {
             "unknown_key": "yes",
         });
         assert_eq!(
-            invalid_boolean_keys(&source).collect::<Vec<_>>(),
+            invalid_scalar_keys(&source).collect::<Vec<_>>(),
             ["data_plane.otlp.enabled", "logs_enabled"]
         );
     }
 
     #[test]
-    fn bool_rejects_compound_values() {
-        for rejected in [json!([true]), json!({"a": true})] {
-            assert!(as_bool(rejected.clone()).is_err(), "{rejected}");
+    fn scalar_leaves_read_collections_as_zero_and_consume_nested_contents() {
+        // Recorded Agent getters return zero for collections. Decode from text, not just Value,
+        // so leaving sequence items or map entries unread fails the enclosing deserializer.
+        #[derive(Deserialize, Debug)]
+        struct Scalars {
+            #[serde(deserialize_with = "deserialize_bool")]
+            b: bool,
+            #[serde(deserialize_with = "deserialize_i64")]
+            i: i64,
+            #[serde(deserialize_with = "deserialize_i64_saturating")]
+            saturated: i64,
+            #[serde(deserialize_with = "deserialize_f64")]
+            f: f64,
+            #[serde(deserialize_with = "deserialize_string")]
+            s: String,
+            #[serde(deserialize_with = "deserialize_optional_string")]
+            os: Option<String>,
+            #[serde(deserialize_with = "deserialize_optional_i64")]
+            oi: Option<i64>,
+            after: u8,
+        }
+        for raw in [
+            "[]",
+            "{}",
+            r#"[1, {"nested": [false, "secret"]}, 3]"#,
+            r#"{"first": [1], "last": {"x": 2}}"#,
+        ] {
+            let text = format!(
+                r#"{{"b":{raw},"i":{raw},"saturated":{raw},"f":{raw},"s":{raw},"os":{raw},"oi":{raw},"after":42}}"#
+            );
+            let values: Scalars = serde_json::from_str(&text).expect("collection contents are consumed");
+            assert!(!values.b);
+            assert_eq!(values.i, 0);
+            assert_eq!(values.saturated, 0);
+            assert_eq!(values.f, 0.0);
+            assert_eq!(values.s, "");
+            assert_eq!(values.os.as_deref(), Some(""));
+            assert_eq!(values.oi, Some(0));
+            assert_eq!(values.after, 42);
+        }
+        for malformed in [r#"{"s":[1,]}"#, r#"{"s":{"x":}}"#] {
+            assert!(serde_json::from_str::<Scalars>(malformed).is_err());
         }
     }
 
@@ -1116,17 +1247,16 @@ mod tests {
     }
 
     #[test]
-    fn integer_rejects_unparseable_and_out_of_range_values() {
-        for rejected in [
-            json!("8125ms"),
-            json!(""),
-            json!("8125.5"),
-            json!("8125."),
-            json!(1e300),
-            json!(["8125"]),
-        ] {
-            assert!(as_int(rejected.clone()).is_err(), "{rejected}");
+    fn integer_reads_unparseable_strings_as_zero_but_keeps_range_errors() {
+        for raw in ["8125ms", "", "8125.5", "8125.", "08.", "1e3"] {
+            assert_eq!(as_int(json!(raw)), Ok(0), "{raw}");
+            assert_eq!(as_saturating_int(json!(raw)), Ok(0), "{raw}");
+            #[derive(Deserialize)]
+            struct OptionalInt(#[serde(deserialize_with = "deserialize_optional_i64")] Option<i64>);
+            assert_eq!(serde_json::from_value::<OptionalInt>(json!(raw)).unwrap().0, Some(0));
         }
+        assert!(as_int(json!(1e300)).is_err());
+        assert!(as_int(json!("9223372036854775808")).is_err());
     }
 
     // Each pair is the result of Go's `cast.ToInt64E` (DataDog/cast v1.8.0) for that string.
@@ -1180,9 +1310,9 @@ mod tests {
             (json!("-9223372036854775809"), Some(i64::MIN), None),
             (json!("-99999999999999999999999999999999999999"), Some(i64::MIN), None),
             (json!(-1e300), Some(i64::MIN), None),
-            (json!("8125ms"), None, None),
-            (json!("99999999999999999999999z"), None, None),
-            (json!(["8125"]), None, None),
+            (json!("8125ms"), Some(0), Some(0)),
+            (json!("99999999999999999999999z"), Some(0), Some(0)),
+            (json!(["8125"]), Some(0), Some(0)),
         ] {
             assert_eq!(as_saturating_int(value.clone()).ok(), saturating, "{value}");
             assert_eq!(as_int(value.clone()).ok(), strict, "{value}");
@@ -1200,8 +1330,7 @@ mod tests {
         }
     }
 
-    // Go also rejects each of these. The Agent reads them as 0, but only the invalid octal digit family
-    // above follows it here.
+    // The primitive parser is fallible. Scalar adapters apply the Agent's zero-value fallback.
     #[test]
     fn integer_string_rejects_other_strings_go_rejects() {
         for raw in [
@@ -1338,7 +1467,12 @@ mod tests {
         assert_eq!(as_float(json!(2)), Ok(2.0));
         assert_eq!(as_float(json!(true)), Ok(1.0));
         assert_eq!(as_float(json!(null)), Ok(0.0));
-        assert!(as_float(json!("half")).is_err());
+        for raw in ["half", "", "0x10", "1__0.5"] {
+            assert_eq!(as_float(json!(raw)), Ok(0.0), "{raw}");
+        }
+        for raw in ["inf", "nan", ".nan", ".NaN", "+.inf", "-.Inf", "1e400", "0x1p1024"] {
+            assert!(as_float(json!(raw)).is_err(), "{raw}");
+        }
     }
 
     #[test]
@@ -1356,10 +1490,12 @@ mod tests {
     }
 
     #[test]
-    fn string_rejects_compound_values() {
+    fn scalar_cast_helpers_keep_string_map_values_fallible() {
         for rejected in [json!(["a"]), json!({"a": "b"})] {
-            assert!(as_string(rejected.clone()).is_err(), "{rejected}");
+            assert!(cast_to_string(&rejected).is_err(), "{rejected}");
+            assert!(cast_to_f64(&rejected).is_err(), "{rejected}");
         }
+        assert!(cast_to_f64(&json!("half")).is_err());
     }
 
     #[test]

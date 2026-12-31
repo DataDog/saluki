@@ -538,27 +538,30 @@ mod tests {
         let surface = corpus().surface().expect("the baseline case started");
         let clean = checkpoint_rows(&mut isolator, &surface, &case.name, Checkpoint::Snapshot, &tree, &reads);
 
-        // A bool key the Agent's snapshot agrees with, which a list cannot deserialize into, and
-        // whose recorded getters include no explicit-only read, which is reported as such first.
+        // A string-list key the Agent's snapshot agrees with, which a boolean cannot deserialize into,
+        // and whose recorded getters include no explicit-only read, which is reported as such first.
         let getters_of = |key: &str| -> Vec<Getter> {
             let (_, read) = reads.iter().find(|(k, _)| *k == key).expect("the key has a read");
             read.getters.iter().map(|r| r.getter).collect()
         };
         let target = clean
             .iter()
-            .filter(|row| row.kind == Some(LeafKind::Bool) && row.result == RowResult::Leaf(Verdict::Match))
+            .filter(|row| row.kind == Some(LeafKind::StringList) && row.result == RowResult::Leaf(Verdict::Match))
             .map(|row| row.key.as_str())
             .find(|key| {
                 getters_of(key)
                     .iter()
                     .all(|g| !matches!(g, Getter::ReadConfigSection | Getter::IsConfigured))
             })
-            .expect("the baseline has a matching bool key with no explicit-only read");
+            .expect("the baseline has a matching string-list key with no explicit-only read");
         let index = isolator.leaf_index(target).expect("the target is a supported leaf");
         let mut poisoned = tree.clone();
         let object = poisoned.as_object_mut().expect("the tree is an object");
-        insert(object, target, json!([true]));
-        assert!(isolator.isolate(index, &poisoned).is_err(), "{target} rejects the list");
+        insert(object, target, json!(true));
+        assert!(
+            isolator.isolate(index, &poisoned).is_err(),
+            "{target} rejects the boolean"
+        );
 
         // What `Isolator::new` records for a leaf whose accessor reads `LeafValue::Uncompared`.
         isolator.kinds[index] = None;
@@ -586,18 +589,18 @@ mod tests {
         let surface = corpus().surface().expect("the baseline case started");
         let clean = checkpoint_rows(&mut isolator, &surface, &case.name, Checkpoint::Snapshot, &tree, &reads);
 
-        // A bool key the Agent's snapshot agrees with, which a list cannot deserialize into.
+        // A string-list key the Agent's snapshot agrees with, which a boolean cannot deserialize into.
         let target = clean
             .iter()
-            .find(|row| row.kind == Some(LeafKind::Bool) && row.result == RowResult::Leaf(Verdict::Match))
+            .find(|row| row.kind == Some(LeafKind::StringList) && row.result == RowResult::Leaf(Verdict::Match))
             .map(|row| row.key.clone())
-            .expect("the baseline has a matching bool key");
+            .expect("the baseline has a matching string-list key");
         let mut poisoned = tree.clone();
         let object = poisoned.as_object_mut().expect("the tree is an object");
-        insert(object, &target, json!([true]));
+        insert(object, &target, json!(true));
         assert!(
             deserialize_datadog(&poisoned).is_err(),
-            "the whole tree rejects the list"
+            "the whole tree rejects the boolean"
         );
 
         let rows = checkpoint_rows(
@@ -611,14 +614,14 @@ mod tests {
         assert_eq!(rows.len(), clean.len());
         let (mut matches, mut rejected) = (0, 0);
         for (row, before) in rows.iter().zip(&clean) {
-            if row.key == target && row.getter == Some(Getter::GetBool) {
+            if row.key == target && row.getter == Some(Getter::GetStringSlice) {
                 assert!(
                     matches!(&row.result, RowResult::Leaf(Verdict::AdpRejects { error }) if !error.is_empty()),
                     "{row}"
                 );
                 rejected += 1;
             } else if row.key == target {
-                // A getter a bool leaf does not stand for keeps the verdict it had.
+                // A getter a string-list leaf does not stand for keeps the verdict it had.
                 assert!(
                     matches!(&row.result, RowResult::Leaf(Verdict::NotCompared { .. })),
                     "{row}"

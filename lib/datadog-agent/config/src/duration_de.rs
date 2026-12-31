@@ -12,21 +12,23 @@ use std::fmt;
 use std::time::Duration;
 
 use go_duration::parse_duration_or_nanos;
-use serde::de::{self, Deserializer, Visitor};
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
+
+use crate::cast_de::{zero_from_map, zero_from_seq};
 
 /// Deserialize a duration expressed as integer nanoseconds or a Go duration string.
 ///
 /// A numeric value is nanoseconds (matching the wire encoding and the classifier's
 /// `duration_value_as_nanos`); a string is parsed with `go_duration::parse_duration_or_nanos`,
 /// which accepts a Go duration or a bare integer count of nanoseconds. Negative numeric values
-/// clamp to zero since `Duration` cannot represent them, but a negative string is rejected.
+/// clamp to zero since `Duration` cannot represent them. Invalid strings and collections read as zero.
 pub(crate) fn deserialize_go_duration<'de, D>(deserializer: D) -> Result<Duration, D::Error>
 where
     D: Deserializer<'de>,
 {
     struct DurationVisitor;
 
-    impl Visitor<'_> for DurationVisitor {
+    impl<'de> Visitor<'de> for DurationVisitor {
         type Value = Duration;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -48,11 +50,19 @@ where
         }
 
         fn visit_str<E: de::Error>(self, text: &str) -> Result<Duration, E> {
-            parse_duration_or_nanos(text).map_err(de::Error::custom)
+            Ok(parse_duration_or_nanos(text).unwrap_or_default())
         }
 
         fn visit_string<E: de::Error>(self, text: String) -> Result<Duration, E> {
             self.visit_str(&text)
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Duration, A::Error> {
+            zero_from_seq(seq)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Duration, A::Error> {
+            zero_from_map(map)
         }
     }
 
@@ -100,10 +110,19 @@ mod tests {
     }
 
     #[test]
-    fn invalid_string_is_rejected() {
-        assert!(serde_json::from_str::<Holder>(r#"{"d": "not-a-duration"}"#).is_err());
-        // Negative strings are rejected by the shared parser, while negative wire numbers are
-        // clamped to zero.
-        assert!(serde_json::from_str::<Holder>(r#"{"d": "-5"}"#).is_err());
+    fn unparseable_strings_and_collections_read_as_zero() {
+        // Agent scalar getters return zero instead of rejecting these inputs. Nonempty nested
+        // collections verify that the visitor consumes all items before the enclosing map resumes.
+        for value in [
+            r#""not-a-duration""#,
+            r#""-5""#,
+            r#""""#,
+            "[]",
+            "{}",
+            r#"[1, {"x": [2]}]"#,
+            r#"{"x": [1, 2]}"#,
+        ] {
+            assert_eq!(parse(&format!(r#"{{"d": {value}}}"#)), Duration::ZERO, "{value}");
+        }
     }
 }

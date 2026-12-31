@@ -3,14 +3,14 @@
 //! [`DATADOG_ENV_KEYS`] maps the Agent's declared variable names to nested configuration paths;
 //! paths are not inferred by splitting names. [`apply_datadog_env_vars`] decodes each key's first
 //! non-empty environment value using [`crate::env_decode`]. Callers choose precedence with `overwrite`.
-//! An invalid boolean stays a string, so the typed deserializer reads it as `false`.
+//! An invalid scalar stays a string, so the typed deserializer applies the zero-value fallback.
 
 use std::collections::HashMap;
 
 use serde_json::{Map, Value};
 use tracing::warn;
 
-use crate::env_decode::{decode, json_object_or_empty, EnvDecode};
+use crate::env_decode::{decode, decode_datadog, json_object_or_empty, EnvDecode};
 use crate::generated::env_keys::{DATADOG_ENV_KEYS, DATADOG_RENAMED_KEYS};
 
 /// One modeled configuration key and how to read it from the environment.
@@ -45,7 +45,7 @@ pub struct RenamedKey {
 /// # Errors
 ///
 /// Returns a message naming the environment variable when its value is malformed for the key's
-/// declared shape, unless the key is a boolean.
+/// declared shape, except for invalid scalar strings.
 // This function is in use by action-check-runner, do not delete
 pub fn apply_datadog_env(base: &mut Value, overwrite: bool) -> Result<(), String> {
     apply_env_snapshot(base, EnvSnapshot::capture(), overwrite).map(drop)
@@ -57,13 +57,13 @@ pub fn apply_datadog_env(base: &mut Value, overwrite: bool) -> Result<(), String
 /// Also applies `HTTP_PROXY`/`HTTPS_PROXY` as fallbacks for their `DD_` forms. When `overwrite` is
 /// true, environment values replace existing values; otherwise, only absent paths are filled. A
 /// variable that supplied a key is returned either way.
-/// Invalid boolean strings stay as strings for the typed deserializer's `false` fallback. This function doesn't warn
-/// about them, so the caller uses [`invalid_boolean_keys`](crate::invalid_boolean_keys) to do so.
+/// Invalid scalar strings stay as strings for the typed deserializer's zero-value fallback.
+/// The caller uses [`invalid_scalar_keys`](crate::invalid_scalar_keys) to warn about them.
 ///
 /// # Errors
 ///
 /// Returns a message naming the environment variable when its value is malformed for the key's
-/// declared shape, unless the key is a boolean. At startup this aborts the boot rather than silently dropping the value.
+/// declared shape, except for invalid scalar strings. At startup an error aborts the boot.
 pub fn apply_datadog_env_vars(
     base: &mut Value, vars: impl IntoIterator<Item = (String, String)>, overwrite: bool,
 ) -> Result<Vec<String>, String> {
@@ -175,10 +175,10 @@ fn apply_proxy_env(root: &mut Map<String, Value>, env: &EnvSnapshot, overwrite: 
 
 /// Reads, decodes, and writes one key, and returns the name of the variable read.
 ///
-/// `keep_invalid_booleans` writes an invalid boolean as its raw string instead of returning an error.
+/// `agent_scalars` keeps invalid scalar strings for the Agent-facing typed adapters.
 fn apply_one(
     root: &mut Map<String, Value>, env: &EnvSnapshot, env_vars: &[&str], path: &[&str], how: EnvDecode,
-    overwrite: bool, keep_invalid_booleans: bool,
+    overwrite: bool, agent_scalars: bool,
 ) -> Result<Option<String>, String> {
     let Some((name, raw)) = env.lookup(env_vars) else {
         return Ok(None);
@@ -195,9 +195,14 @@ fn apply_one(
             );
             Value::Object(Map::new())
         }),
-        // The typed deserializer reads the kept string as `false`.
-        EnvDecode::Bool if keep_invalid_booleans => decode(raw, how).unwrap_or_else(|_| Value::String(raw.to_owned())),
-        _ => decode(raw, how).map_err(|msg| format!("environment variable `{name}` ({}): {msg}", path.join(".")))?,
+        _ => {
+            let decoded = if agent_scalars {
+                decode_datadog(raw, how)
+            } else {
+                decode(raw, how)
+            };
+            decoded.map_err(|msg| format!("environment variable `{name}` ({}): {msg}", path.join(".")))?
+        }
     };
     write_at_path(root, path, value, overwrite);
     Ok(Some(name.to_owned()))
@@ -485,12 +490,12 @@ mod tests {
 
     #[test]
     fn the_decode_error_names_the_variable_that_was_read() {
-        let error = apply_vars(&[("DD_MAX_EPS", "fast")]).unwrap_err();
-        assert!(error.starts_with("environment variable `DD_MAX_EPS` (apm_config.max_events_per_second): "));
+        let error = apply_vars(&[("DD_DOGSTATSD_PORT", "9223372036854775808")]).unwrap_err();
+        assert!(error.starts_with("environment variable `DD_DOGSTATSD_PORT` (dogstatsd_port): "));
 
         // A case-insensitive match is reported under the name it was set with.
-        let error = apply_vars(&[("dd_max_eps", "fast")]).unwrap_err();
-        assert!(error.starts_with("environment variable `dd_max_eps` (apm_config.max_events_per_second): "));
+        let error = apply_vars(&[("dd_dogstatsd_port", "9223372036854775808")]).unwrap_err();
+        assert!(error.starts_with("environment variable `dd_dogstatsd_port` (dogstatsd_port): "));
     }
 
     #[test]
@@ -549,10 +554,45 @@ mod tests {
     }
 
     #[test]
-    fn malformed_value_propagates() {
-        let mut base = json!({});
-        let result = apply_datadog_env_vars(&mut base, vars(&[("DD_DOGSTATSD_PORT", "not-a-number")]), true);
-        assert!(result.is_err());
+    fn unparseable_datadog_numeric_environment_values_keep_raw_sources_and_zero_the_leaf() {
+        let mut base = json!({"dogstatsd_port": 9125, "apm_config": {"errors_per_second": 3.5}});
+        apply_datadog_env_vars(
+            &mut base,
+            vars(&[
+                ("DD_DOGSTATSD_PORT", "8125.5"),
+                ("DD_APM_ERROR_TPS", "secret-not-a-number"),
+            ]),
+            true,
+        )
+        .unwrap();
+        assert_eq!(base["dogstatsd_port"], "8125.5");
+        assert_eq!(base["apm_config"]["errors_per_second"], "secret-not-a-number");
+        let config: crate::DatadogConfiguration = serde_json::from_value(base).unwrap();
+        assert_eq!(config.dogstatsd_port, 0);
+        assert_eq!(config.apm_config.errors_per_second, 0.0);
+    }
+
+    #[test]
+    fn saluki_only_scalar_environment_values_remain_strict() {
+        for how in [
+            EnvDecode::Bool,
+            EnvDecode::Integer,
+            EnvDecode::SaturatingInteger,
+            EnvDecode::Float,
+            EnvDecode::DecimalInteger,
+            EnvDecode::DecimalFloat,
+        ] {
+            let mut base = json!({});
+            assert!(apply_env_at_path_vars(
+                &mut base,
+                vars(&[("SALUKI_LOCAL", "not-a-scalar")]),
+                &["SALUKI_LOCAL"],
+                &["local"],
+                how,
+                true
+            )
+            .is_err());
+        }
     }
 
     #[test]
