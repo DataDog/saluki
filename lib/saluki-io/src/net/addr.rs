@@ -453,6 +453,15 @@ impl ConnectionAddress {
     }
 }
 
+/// Returns `addr` with an IPv4-mapped IPv6 address, such as `::ffff:10.0.0.5`, converted to its IPv4 form.
+///
+/// A dual-stack socket reports each IPv4 peer as an IPv4-mapped IPv6 address. Converting it back lets callers see the
+/// address that the peer connected from, as the Go `net` package does.
+pub(super) fn canonical_peer_addr(mut addr: SocketAddr) -> SocketAddr {
+    addr.set_ip(addr.ip().to_canonical());
+    addr
+}
+
 impl From<SocketAddr> for ConnectionAddress {
     fn from(value: SocketAddr) -> Self {
         Self::SocketLike(value)

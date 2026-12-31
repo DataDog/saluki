@@ -199,8 +199,8 @@ pub struct DogStatsDConfiguration {
 
     /// Whether or not to listen for non-local traffic.
     ///
-    /// If set to `true`, the UDP and TCP listeners bind to `0.0.0.0` and accept traffic from any interface. Otherwise,
-    /// they bind to `bind_host`, or `127.0.0.1` if `bind_host` isn't set.
+    /// If set to `true`, the UDP and TCP listeners bind to `0.0.0.0` and accept traffic from any interface, over IPv4 and
+    /// IPv6 when the host supports IPv6. Otherwise, they bind to `bind_host`, or `127.0.0.1` if `bind_host` isn't set.
     pub non_local_traffic: bool,
 
     /// Whether to autoscale UDP stream handlers using `SO_REUSEPORT`.

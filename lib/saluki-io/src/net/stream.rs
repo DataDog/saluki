@@ -19,9 +19,9 @@ use tokio::{
     net::{TcpStream, UdpSocket},
 };
 
-use super::addr::ConnectionAddress;
 #[cfg(windows)]
 use super::addr::ProcessIdentity;
+use super::addr::{canonical_peer_addr, ConnectionAddress};
 #[cfg(unix)]
 use super::unix::{unix_peer_identity, unix_recvmsg, unixgram_recvmsg};
 
@@ -173,7 +173,10 @@ enum Connectionless {
 impl Connectionless {
     async fn receive<B: BufMut>(&mut self, buf: &mut B) -> io::Result<(usize, ConnectionAddress)> {
         match self {
-            Self::Udp(inner) => inner.recv_buf_from(buf).await.map(|(n, addr)| (n, addr.into())),
+            Self::Udp(inner) => inner
+                .recv_buf_from(buf)
+                .await
+                .map(|(n, addr)| (n, canonical_peer_addr(addr).into())),
             #[cfg(unix)]
             Self::Unixgram(inner) => unixgram_recvmsg(inner, buf).await,
         }
