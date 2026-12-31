@@ -606,6 +606,9 @@ where
 /// errors, such as an address that is already in use, are returned. Thus, the function doesn't quietly drop IPv6 traffic
 /// when another socket holds the IPv6 port.
 ///
+/// On Windows, the dual-stack bind can succeed even when another socket holds the IPv6 port. In that case, the function
+/// returns no error, and IPv6 traffic can go to the other socket.
+///
 /// `configure` sets socket options before the bind.
 fn bind_socket<F>(addr: SocketAddr, ty: Type, protocol: Protocol, configure: F) -> io::Result<Socket>
 where
@@ -1393,6 +1396,8 @@ mod tests {
         }
     }
 
+    // On Windows, the dual-stack bind can succeed when another socket holds the IPv6 port. See `bind_socket`.
+    #[cfg(not(windows))]
     #[tokio::test]
     async fn tcp_listener_on_unspecified_ipv4_fails_when_ipv6_port_is_in_use() {
         if !ipv6_loopback_available() {
