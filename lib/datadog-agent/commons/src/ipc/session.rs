@@ -91,9 +91,17 @@ impl SessionIdHandle {
 
     /// Waits until the session ID is set to a non-empty value and returns it.
     pub async fn wait_for_update(&self) -> SessionId {
+        self.wait_for_update_excluding(None).await
+    }
+
+    /// Waits for a session ID other than `rejected`, or for any session ID if `rejected` is `None`.
+    pub async fn wait_for_update_excluding(&self, rejected: Option<&SessionId>) -> SessionId {
         loop {
             let updated = self.inner.change_notify.notified();
-            if let Some(session_id) = self.get() {
+            if let Some(session_id) = self
+                .get()
+                .filter(|session_id| rejected.is_none_or(|rejected| session_id.as_str() != rejected.as_str()))
+            {
                 return session_id;
             }
 

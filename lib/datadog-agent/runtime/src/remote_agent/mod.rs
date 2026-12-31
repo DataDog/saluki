@@ -64,7 +64,7 @@ use tokio::{
     sync::{mpsc, Mutex},
     time::{interval, Interval, MissedTickBehavior},
 };
-use tonic::{server::NamedService, service::Routes, Status};
+use tonic::{server::NamedService, service::Routes, Code, Status};
 use tracing::{debug, error, info, warn};
 
 use crate::agent_stream::config_event_to_update;
@@ -417,7 +417,8 @@ struct ConfigStream {
     source: Box<dyn ConfigEventSource>,
     sender: mpsc::Sender<ConfigUpdate>,
     session_id: SessionIdHandle,
-    events: Option<ConfigEventStream>,
+    events: Option<(SessionId, ConfigEventStream)>,
+    rejected_session: Option<SessionId>,
     reconnect_at: Option<Instant>,
     pending: Option<ConfigUpdate>,
 }
@@ -431,6 +432,7 @@ impl ConfigStream {
             sender,
             session_id,
             events: None,
+            rejected_session: None,
             reconnect_at: None,
             pending: None,
         }
@@ -456,7 +458,7 @@ impl ConfigStream {
                 permit.send(self.pending.take().expect("pending update should be present"));
             }
 
-            let events = match &mut self.events {
+            let (session_id, events) = match &mut self.events {
                 Some(events) => events,
                 None => {
                     if let Some(reconnect_at) = self.reconnect_at {
@@ -464,26 +466,56 @@ impl ConfigStream {
                         self.reconnect_at = None;
                     }
 
+                    let session_id = self
+                        .session_id
+                        .wait_for_update_excluding(self.rejected_session.as_ref())
+                        .await;
+                    self.rejected_session = None;
                     debug!("Establishing a new config stream connection to the Core Agent.");
-
-                    // Read the session ID on every reconnect, since it can change in the background due to
-                    // re-registration.
-                    let session_id = self.session_id.wait_for_update().await;
-                    self.events.insert(self.source.open(&session_id))
+                    let events = self.source.open(&session_id);
+                    self.events.insert((session_id, events))
                 }
             };
 
             match events.next().await {
-                Some(Ok(event)) => self.pending = config_event_to_update(event),
-                Some(Err(e)) => error!("Error while reading config event stream: {}.", e),
-                None => {
-                    debug!("Config stream ended, retrying in 5 seconds...");
-                    self.events = None;
-                    self.reconnect_at = Some(Instant::now() + CONFIG_STREAM_RETRY_INTERVAL);
+                Some(Ok(event)) => {
+                    self.pending = config_event_to_update(event);
+                    continue;
                 }
+                Some(Err(e)) if config_session_rejected(&e, session_id) => {
+                    // The registry's next refresh also rejects this session and starts re-registration.
+                    info!(
+                        session_id = %session_id,
+                        "Config stream session expired; waiting for re-registration."
+                    );
+                    self.rejected_session = self.events.take().map(|(session_id, _)| session_id);
+                }
+                // `tonic` 0.14.9 (`Status::from_hyper_error` / `Status::from_h2_error`) formats h2 errors with this
+                // prefix, and `hyper` 1.13.0 (`Kind::Body`, which has no public predicate) formats body-read resets as
+                // "error reading a body from connection".
+                Some(Err(e)) if e.message() == "h2 protocol error: error reading a body from connection" => {
+                    debug!(error = %e, "Config stream connection interrupted; reconnecting.");
+                }
+                Some(Err(e)) if e.message().starts_with("h2 protocol error: ") => {
+                    warn!(error = %e, "Config stream connection interrupted; reconnecting.");
+                }
+                Some(Err(e)) => error!(error = %e, "Error while reading config event stream."),
+                None => debug!("Config stream ended; reconnecting."),
             }
+
+            self.events = None;
+            self.reconnect_at = Some(Instant::now() + CONFIG_STREAM_RETRY_INTERVAL);
         }
     }
+}
+
+fn config_session_rejected(status: &Status, session_id: &SessionId) -> bool {
+    status.code() == Code::PermissionDenied
+        && status
+            .message()
+            .strip_prefix("session_id '")
+            .and_then(|message| message.strip_prefix(session_id.as_str()))
+            .is_some_and(|message| message == "' no longer registered" || message.starts_with("' not found:"))
 }
 
 impl Resumable for ConfigStream {
@@ -1260,7 +1292,7 @@ mod tests {
         failed_refreshes: usize,
         hung_refreshes: usize,
         registration_delay: Option<Duration>,
-        streams: VecDeque<mpsc::UnboundedReceiver<ConfigEvent>>,
+        streams: VecDeque<mpsc::UnboundedReceiver<Result<ConfigEvent, Status>>>,
     }
 
     #[derive(Clone, Debug, PartialEq)]
@@ -1317,7 +1349,7 @@ mod tests {
         }
 
         /// Queues a stream for the next `open`, and returns the sender that feeds it.
-        fn add_stream(&self) -> mpsc::UnboundedSender<ConfigEvent> {
+        fn add_stream(&self) -> mpsc::UnboundedSender<Result<ConfigEvent, Status>> {
             let (events_tx, events_rx) = mpsc::unbounded_channel();
             self.lock().streams.push_back(events_rx);
             events_tx
@@ -1389,9 +1421,7 @@ mod tests {
             let mut state = self.lock();
             state.record(Call::Open(session_id.to_string()));
             match state.streams.pop_front() {
-                Some(mut events) => Box::pin(futures::stream::poll_fn(move |cx| {
-                    events.poll_recv(cx).map(|event| event.map(Ok))
-                })),
+                Some(mut events) => Box::pin(futures::stream::poll_fn(move |cx| events.poll_recv(cx))),
                 None => Box::pin(futures::stream::pending()),
             }
         }
@@ -1661,7 +1691,7 @@ mod tests {
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         let run = tokio::spawn(async move { supervisor.run_with_shutdown(shutdown_rx).await });
 
-        events.send(update_event("before_shutdown")).unwrap();
+        events.send(Ok(update_event("before_shutdown"))).unwrap();
         assert_eq!(next_key(&mut updates).await, "before_shutdown");
         tokio::time::sleep(Duration::from_secs(15)).await;
 
@@ -1695,12 +1725,12 @@ mod tests {
             .map(|i| format!("queued-{i}"))
             .collect::<Vec<_>>();
         for key in queued.iter().map(String::as_str).chain(["b", "c"]) {
-            events.send(update_event(key)).unwrap();
+            events.send(Ok(update_event(key))).unwrap();
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
 
         let _running = start(&worker).await;
-        events.send(update_event("d")).unwrap();
+        events.send(Ok(update_event("d"))).unwrap();
 
         for key in queued.iter().map(String::as_str).chain(["b", "c", "d"]) {
             assert_eq!(next_key(&mut updates).await, key);
@@ -1716,14 +1746,14 @@ mod tests {
         let (mut updates, worker) = config_stream_worker(&agent, &session_id);
 
         let (coordinator, task) = start(&worker).await;
-        events.send(update_event("a")).unwrap();
+        events.send(Ok(update_event("a"))).unwrap();
         assert_eq!(next_key(&mut updates).await, "a");
         stop(&worker, coordinator, task).await;
 
         // `b` arrives while the worker is stopped.
-        events.send(update_event("b")).unwrap();
+        events.send(Ok(update_event("b"))).unwrap();
         let _running = start(&worker).await;
-        events.send(update_event("c")).unwrap();
+        events.send(Ok(update_event("c"))).unwrap();
 
         for key in ["b", "c"] {
             assert_eq!(next_key(&mut updates).await, key);
@@ -1738,11 +1768,11 @@ mod tests {
         let session_id = session("session-1");
         let (mut updates, worker) = config_stream_worker(&agent, &session_id);
         let (coordinator, task) = start(&worker).await;
-        events.send(update_event("a")).unwrap();
+        events.send(Ok(update_event("a"))).unwrap();
         assert_eq!(next_key(&mut updates).await, "a");
 
         drop(updates);
-        events.send(update_event("b")).unwrap();
+        events.send(Ok(update_event("b"))).unwrap();
         tokio::time::sleep(Duration::from_secs(60)).await;
 
         assert!(events.is_closed(), "the config stream should be closed");
@@ -1760,12 +1790,12 @@ mod tests {
         let (mut updates, worker) = config_stream_worker(&agent, &session_id);
         let _running = start(&worker).await;
 
-        first.send(update_event("a")).unwrap();
+        first.send(Ok(update_event("a"))).unwrap();
         assert_eq!(next_key(&mut updates).await, "a");
         session_id.update(Some(SessionId::new("session-2").unwrap()));
         drop(first);
 
-        second.send(update_event("b")).unwrap();
+        second.send(Ok(update_event("b"))).unwrap();
         assert_eq!(next_key(&mut updates).await, "b");
         assert_eq!(
             agent.calls(),
@@ -1774,6 +1804,142 @@ mod tests {
                 (5, Call::Open("session-2".to_string()))
             ]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn config_stream_waits_for_re_registration_when_its_session_is_rejected() {
+        let agent = FakeAgent::new();
+        agent.accept_registration("session-1", 10);
+        agent.fail_next_refresh();
+        agent.accept_registration("session-2", 10);
+        let first = agent.add_stream();
+        let second = agent.add_stream();
+        let session_id = SessionIdHandle::empty();
+        let _registration = registration_worker(&agent, &session_id).await;
+        let (mut updates, _stream) = config_stream_worker(&agent, &session_id);
+
+        first.send(Ok(update_event("before_expiry"))).unwrap();
+        assert_eq!(next_key(&mut updates).await, "before_expiry");
+        first
+            .send(Err(Status::permission_denied(
+                "session_id 'session-1' no longer registered",
+            )))
+            .unwrap();
+        second.send(Ok(update_event("after_re_registration"))).unwrap();
+        assert_eq!(next_key(&mut updates).await, "after_re_registration");
+        assert!(first.is_closed(), "the rejected config stream should be closed");
+        assert_eq!(
+            agent.calls(),
+            vec![
+                (0, Call::Register),
+                (0, Call::Open("session-1".to_string())),
+                (10, Call::Refresh("session-1".to_string())),
+                (15, Call::Register),
+                (15, Call::Open("session-2".to_string())),
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn config_stream_reopens_with_new_session_when_rejection_arrives_after_re_registration() {
+        let agent = FakeAgent::new();
+        let first = agent.add_stream();
+        let second = agent.add_stream();
+        let session_id = session("session-1");
+        let (mut updates, _worker) = config_stream_worker(&agent, &session_id);
+
+        first.send(Ok(update_event("before_expiry"))).unwrap();
+        assert_eq!(next_key(&mut updates).await, "before_expiry");
+
+        // Re-registration publishes the new session before the old stream reports its rejection.
+        session_id.update(Some(SessionId::new("session-2").unwrap()));
+        first
+            .send(Err(Status::permission_denied(
+                "session_id 'session-1' no longer registered",
+            )))
+            .unwrap();
+        second.send(Ok(update_event("after_late_rejection"))).unwrap();
+
+        assert_eq!(next_key(&mut updates).await, "after_late_rejection");
+        assert!(first.is_closed(), "the rejected config stream should be closed");
+        assert_eq!(
+            agent.calls(),
+            vec![
+                (0, Call::Open("session-1".to_string())),
+                (5, Call::Open("session-2".to_string())),
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn config_stream_reconnects_after_a_transient_h2_error() {
+        let agent = FakeAgent::new();
+        let first = agent.add_stream();
+        let second = agent.add_stream();
+        let (mut updates, _worker) = config_stream_worker(&agent, &session("session-1"));
+
+        first
+            .send(Err(Status::unknown(
+                "h2 protocol error: error reading a body from connection",
+            )))
+            .unwrap();
+        second.send(Ok(update_event("from_reopened_stream"))).unwrap();
+
+        assert_eq!(next_key(&mut updates).await, "from_reopened_stream");
+        assert!(first.is_closed(), "the failed config stream should be closed");
+        let open = || Call::Open("session-1".to_string());
+        assert_eq!(agent.calls(), vec![(0, open()), (5, open())]);
+    }
+
+    #[test]
+    fn config_session_rejected_matches_only_current_session_permission_denied() {
+        let session_id = SessionId::new("session-1").unwrap();
+        let cases = [
+            (
+                Code::PermissionDenied,
+                "session_id 'session-1' no longer registered",
+                true,
+            ),
+            (
+                Code::PermissionDenied,
+                "session_id 'session-1' not found: remote agent must register with RAR before subscribing to config stream",
+                true,
+            ),
+            (
+                Code::PermissionDenied,
+                "session_id 'session-2' no longer registered",
+                false,
+            ),
+            (
+                Code::PermissionDenied,
+                "session_id 'session-10' no longer registered",
+                false,
+            ),
+            (
+                Code::PermissionDenied,
+                "session_id 'session-10' not found: remote agent must register with RAR before subscribing to config stream",
+                false,
+            ),
+            (
+                Code::Unauthenticated,
+                "session_id 'session-1' no longer registered",
+                false,
+            ),
+            (
+                Code::Unavailable,
+                "session_id 'session-1' not found: remote agent must register with RAR before subscribing to config stream",
+                false,
+            ),
+        ];
+
+        for (code, message, expected) in cases {
+            let status = Status::new(code, message);
+            assert_eq!(
+                config_session_rejected(&status, &session_id),
+                expected,
+                "unexpected match result for ({code:?}, {message:?})"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -1786,7 +1952,7 @@ mod tests {
         let registration = registration_worker(&agent, &session_id).await;
         let (mut updates, config_stream) = config_stream_worker(&agent, &session_id);
 
-        events.send(update_event("a")).unwrap();
+        events.send(Ok(update_event("a"))).unwrap();
         assert_eq!(next_key(&mut updates).await, "a");
 
         // The registration task is still in the refresh at 10s, which never returns, when its worker is dropped.
