@@ -74,6 +74,12 @@ part of the Agent build image only when we must use the Agent's copy, as for the
 `10-build-adp.sh` finds it there and uses it as the `rustc` wrapper. A local build on the `build-clean` stage has no
 `buildcache`, and builds without a cache.
 
+The Linux unit and property test jobs use the same remote cache. They extend `.buildcache-test-job` and run their build
+through `ci/tooling/with-buildcache.sh`. The script gets AWS credentials from the IAM role of the runner, sets
+`RUSTC_WRAPPER` and `CARGO_INCREMENTAL=0`, and prints the statistics of `buildcache --show-stats` at the end of the
+job. When it can't use the cache, it runs the build without the cache. `buildcache` caches only the `rustc` calls that
+build a library crate, so it doesn't help `cargo check` or `cargo clippy` jobs.
+
 ### The Miri sysroot
 
 `build-ci` holds the Miri sysroot, so that the Miri jobs don't build it. `cargo miri setup` puts it in
