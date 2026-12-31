@@ -16,6 +16,8 @@ use tokio::sync::{mpsc, Mutex};
 use tokio::time::timeout;
 use tracing::{debug, warn};
 
+use crate::deferred_warnings::{self, DeferredWarning};
+use crate::recovery::{self, AgentContext, PolicyLookup, RecoveredSetting};
 use crate::saluki_only::SalukiOnly;
 use crate::source::SourceTree;
 use crate::translators::DatadogTranslator;
@@ -92,8 +94,9 @@ impl ConfigurationSystem {
     /// Connected authority: takes ownership of the Datadog Agent's config stream and builds the typed
     /// model from the stream folded onto the local `base` (file + environment).
     ///
-    /// Blocks for the first authoritative snapshot and is the strict startup gate: a snapshot that
-    /// never arrives, cannot be deserialized, or fails translation aborts the boot.
+    /// Blocks for the first authoritative snapshot and is the startup gate: a snapshot that never
+    /// arrives, cannot be deserialized, or fails translation aborts the boot. A translation failure is
+    /// first corrected if `policy_of` allows it for every setting that failed (see [`evaluate`]).
     ///
     /// Returns the system together with the [`ConfigurationUpdates`] that apply each later update.
     /// No update after the first snapshot is applied until the caller runs them.
@@ -103,7 +106,7 @@ impl ConfigurationSystem {
     /// Returns an error if the stream closes before the first snapshot, or the initial configuration
     /// cannot be deserialized or translated.
     pub(crate) async fn connected(
-        mut agent_rx: mpsc::Receiver<ConfigUpdate>, base: SourceTree,
+        mut agent_rx: mpsc::Receiver<ConfigUpdate>, base: SourceTree, policy_of: PolicyLookup,
     ) -> Result<(Self, ConfigurationUpdates)> {
         // The first stream message is the authoritative initial snapshot. There is no timeout on this
         // wait by design: if the Datadog Agent never sends the snapshot, startup blocks here forever.
@@ -118,13 +121,15 @@ impl ConfigurationSystem {
         };
         saluki_antithesis::sometimes!(true, "config readiness signal received");
 
-        // Startup rejects any failure; later updates retain the last accepted configuration.
+        // Startup has no accepted configuration to keep, so a rejection is fatal.
         let Evaluation {
             tentative: agent,
             merged,
             stages,
-        } = evaluate(&base, &SourceTree::empty(), &first);
+            recovered,
+        } = evaluate(&base, &SourceTree::empty(), &first, AgentContext::Initial, policy_of);
         let config = stages.into_authoritative()?;
+        recovered.iter().for_each(|setting| setting.log(event_name(&first)));
 
         let (publisher, current) = live::channel(config);
         let sources = Arc::new(RwLock::new(Arc::new(merged)));
@@ -136,6 +141,7 @@ impl ConfigurationSystem {
                 agent,
                 publisher,
                 sources: Arc::clone(&sources),
+                policy_of,
             })),
         };
 
@@ -236,6 +242,7 @@ struct UpdateState {
     agent: SourceTree,
     publisher: LivePublisher<SalukiConfiguration>,
     sources: Arc<RwLock<Arc<SourceTree>>>,
+    policy_of: PolicyLookup,
 }
 
 impl UpdateState {
@@ -253,7 +260,8 @@ impl UpdateState {
                 tentative,
                 merged,
                 stages,
-            } = evaluate(&self.base, &self.agent, &update);
+                recovered,
+            } = evaluate(&self.base, &self.agent, &update, AgentContext::Update, self.policy_of);
             match stages.into_authoritative() {
                 Ok(config) => {
                     self.agent = tentative;
@@ -262,14 +270,12 @@ impl UpdateState {
                         *sources = Arc::new(merged);
                         self.publisher.publish(config);
                     }
+                    recovered.iter().for_each(|setting| setting.log(event_name(&update)));
                     debug!("Applied configuration update.");
                 }
                 Err(e) => warn!(
                     context = "update",
-                    event = match &update {
-                        ConfigUpdate::Snapshot(_) => "snapshot",
-                        ConfigUpdate::Partial(_) => "partial",
-                    },
+                    event = event_name(&update),
                     error = %e,
                     "Rejected configuration update; keeping the last-known-good typed configuration."
                 ),
@@ -280,10 +286,19 @@ impl UpdateState {
     }
 }
 
+/// Returns the name of the kind of `update`, for a log field.
+fn event_name(update: &ConfigUpdate) -> &'static str {
+    match update {
+        ConfigUpdate::Snapshot(_) => "snapshot",
+        ConfigUpdate::Partial(_) => "partial",
+    }
+}
+
 /// What folding one update onto the Agent layer produced, before a caller decides whether to commit it.
 pub(crate) struct Evaluation {
-    /// The Agent layer with the update folded in. The caller adopts it as the new Agent layer only if
-    /// it accepts the update, so a rejected value never lingers to affect a later merge.
+    /// The Agent layer with the update folded in, and corrected if a recovery succeeded. The caller
+    /// adopts it as the new Agent layer only if it accepts the update, so a rejected value never lingers
+    /// to affect a later merge.
     pub(crate) tentative: SourceTree,
 
     /// The local base overlaid with `tentative`, with former names resolved (see
@@ -292,6 +307,10 @@ pub(crate) struct Evaluation {
 
     /// How far `merged` got through deserialization, translation, and validation.
     pub(crate) stages: Stages,
+
+    /// Each setting that a correction replaced, for the caller to log once it accepts the update. Empty unless
+    /// the corrected sources translate.
+    pub(crate) recovered: Vec<RecoveredSetting>,
 }
 
 /// The result of each stage that turns merged sources into a runnable configuration.
@@ -333,19 +352,67 @@ impl Stages {
     }
 }
 
-/// Folds `update` onto a tentative copy of the Agent layer `agent`, resolves its former names,
+/// Folds `update` onto a tentative copy of the Agent layer `previous`, resolves its former names,
 /// overlays the result on `base`, and runs each stage on the merged sources.
 ///
-/// Leaves `agent` untouched: committing the tentative layer is the caller's decision.
-pub(crate) fn evaluate(base: &SourceTree, agent: &SourceTree, update: &ConfigUpdate) -> Evaluation {
-    let mut tentative = agent.clone();
+/// If translation fails and `policy_of` allows it for every setting that failed, this corrects the
+/// tentative layer and runs the stages once more. If they fail again, the update stays rejected with the
+/// errors of both passes.
+///
+/// Leaves `previous` untouched: committing the tentative layer is the caller's decision.
+pub(crate) fn evaluate(
+    base: &SourceTree, previous: &SourceTree, update: &ConfigUpdate, context: AgentContext, policy_of: PolicyLookup,
+) -> Evaluation {
+    let mut tentative = previous.clone();
     fold(&mut tentative, update);
     let merged = overlay_agent_layer(base, &tentative);
-    let stages = run_stages(&merged);
+    // A second pass repeats the warnings of the first one, so they are logged only if no second pass runs.
+    let (stages, warnings) = deferred_warnings::capture(|| run_stages(&merged));
+
+    let correction = match &stages {
+        // An older Agent can supply these settings under either name, so the value to replace is ambiguous.
+        Stages::Untranslatable { errors } if !errors.into_iter().any(|e| has_streamed_former_name(e.leaf())) => {
+            recovery::correct_agent_layer(base, previous, &tentative, errors, context, policy_of)
+        }
+        _ => None,
+    };
+    let (mut errors, corrected, recovered) = match (stages, correction) {
+        (Stages::Untranslatable { errors }, Some((corrected, recovered))) => (errors, corrected, recovered),
+        (stages, _) => {
+            warnings.iter().for_each(DeferredWarning::log);
+            return Evaluation {
+                tentative,
+                merged,
+                stages,
+                recovered: Vec::new(),
+            };
+        }
+    };
+
+    let corrected_merged = overlay_agent_layer(base, &corrected);
+    let (stages, warnings) = deferred_warnings::capture(|| run_stages(&corrected_merged));
+    match stages {
+        stages @ Stages::Translated { .. } => {
+            // A warning can say that a fallback took effect, which is wrong if validation rejects the result.
+            if matches!(&stages, Stages::Translated { validation: Ok(()), .. }) {
+                warnings.iter().for_each(DeferredWarning::log);
+            }
+            return Evaluation {
+                tentative: corrected,
+                merged: corrected_merged,
+                stages,
+                recovered,
+            };
+        }
+        Stages::Untranslatable { errors: second } => errors.append_new(second),
+        // The first errors are the ones to fix, and a deserialization error can contain a value.
+        Stages::Undeserializable(_) => {}
+    }
     Evaluation {
         tentative,
         merged,
-        stages,
+        stages: Stages::Untranslatable { errors },
+        recovered: Vec::new(),
     }
 }
 
@@ -388,6 +455,11 @@ const STREAMED_FORMER_NAMES: [(&Leaf, &str); 2] = [
         "statsd_metric_blocklist_match_prefix",
     ),
 ];
+
+/// Returns `true` if an older Agent can stream the setting of `leaf` under a former name too.
+fn has_streamed_former_name(leaf: &Leaf) -> bool {
+    STREAMED_FORMER_NAMES.iter().any(|(current, _)| current.key == leaf.key)
+}
 
 /// Overlays the Agent layer `agent` on `base`, resolving the former names an Agent that predates
 /// the rename (before 7.87) streams.
@@ -587,19 +659,24 @@ mod tests {
     use agent_data_plane_config::Provenance;
     use agent_data_plane_config::SalukiConfiguration;
     use datadog_agent_config::classifier::Pipeline;
-    use datadog_agent_config::{apply_datadog_env_vars, leaves, DatadogConfiguration, LeafValue, LEAVES};
-    use futures::StreamExt as _;
+    use datadog_agent_config::{
+        apply_datadog_env_vars, leaves, DatadogConfiguration, InitialRecovery, LeafValue, LocalRecovery,
+        RecoveryPolicy, UpdateRecovery, LEAVES,
+    };
+    use futures::{FutureExt as _, StreamExt as _};
     use saluki_config::dynamic::{ConfigSetting, ConfigUpdate, Provenance as StreamProvenance};
     use saluki_error::GenericError;
     use serde_json::{json, Value};
     use tokio::sync::mpsc;
 
     use super::{
-        evaluate, resolve_streamed_former_names, translate, translate_authoritative, translate_strict,
-        ConfigurationSystem, Error, SalukiOnly, SourceTree, Stages, STREAMED_FORMER_NAMES,
+        evaluate, overlay_agent_layer, resolve_streamed_former_names, translate, translate_authoritative,
+        translate_strict, ConfigurationSystem, ConfigurationUpdates, Error, SalukiOnly, SourceTree, Stages,
+        STREAMED_FORMER_NAMES,
     };
-    use crate::compatibility::log_capture;
+    use crate::compatibility::log_capture::{self, CapturedEvent};
     use crate::datadog_yaml;
+    use crate::recovery::{AgentContext, PolicyLookup, DECLARED_POLICY};
 
     /// API key the connected-system fixture puts in the local base.
     ///
@@ -631,7 +708,7 @@ mod tests {
             base.entry("api_key").or_insert(json!(TEST_API_KEY));
         }
         let base = SourceTree::all_explicit(base);
-        let (system, updates) = ConfigurationSystem::connected(agent_rx, base)
+        let (system, updates) = ConfigurationSystem::connected(agent_rx, base, DECLARED_POLICY)
             .await
             .expect("system builds");
         tokio::spawn(updates.run());
@@ -701,7 +778,7 @@ mod tests {
             ]))
             .await
             .unwrap();
-        let (system, updates) = ConfigurationSystem::connected(agent_rx, SourceTree::empty())
+        let (system, updates) = ConfigurationSystem::connected(agent_rx, SourceTree::empty(), DECLARED_POLICY)
             .await
             .expect("an invalid boolean string in the initial snapshot boots");
         assert!(!system.config().control.logs_enabled);
@@ -824,7 +901,7 @@ mod tests {
         let base = SourceTree::all_explicit(json!({ "api_key": TEST_API_KEY }));
 
         // The updates only include later updates. This test does not need them, so it never runs them.
-        let (system, _updates) = ConfigurationSystem::connected(agent_rx, base)
+        let (system, _updates) = ConfigurationSystem::connected(agent_rx, base, DECLARED_POLICY)
             .await
             .expect("startup accepts the streamed JSON strings");
 
@@ -854,7 +931,7 @@ mod tests {
             .unwrap();
         let base = SourceTree::all_explicit(json!({ "api_key": TEST_API_KEY }));
 
-        let (system, _updates) = ConfigurationSystem::connected(agent_rx, base)
+        let (system, _updates) = ConfigurationSystem::connected(agent_rx, base, DECLARED_POLICY)
             .await
             .expect("startup accepts streamed null collections");
 
@@ -885,7 +962,7 @@ mod tests {
         let base = SourceTree::all_explicit(json!({ "api_key": TEST_API_KEY }));
 
         // The updates only include later updates. This test does not need them, so it never runs them.
-        let (system, _updates) = ConfigurationSystem::connected(agent_rx, base)
+        let (system, _updates) = ConfigurationSystem::connected(agent_rx, base, DECLARED_POLICY)
             .await
             .expect("startup accepts the streamed JSON strings");
 
@@ -1319,7 +1396,13 @@ mod tests {
 
         let endpoints = |local: Value, stream: Vec<ConfigSetting>| {
             let base = SourceTree::all_explicit(local);
-            let evaluation = evaluate(&base, &SourceTree::empty(), &ConfigUpdate::snapshot(stream));
+            let evaluation = evaluate(
+                &base,
+                &SourceTree::empty(),
+                &ConfigUpdate::snapshot(stream),
+                AgentContext::Initial,
+                DECLARED_POLICY,
+            );
             let config = evaluation
                 .stages
                 .into_authoritative()
@@ -1593,7 +1676,13 @@ mod tests {
         let mut failed = BTreeSet::new();
         for settings in bad_snapshots() {
             let update = ConfigUpdate::snapshot(settings);
-            let evaluation = evaluate(&SourceTree::empty(), &SourceTree::empty(), &update);
+            let evaluation = evaluate(
+                &SourceTree::empty(),
+                &SourceTree::empty(),
+                &update,
+                AgentContext::Initial,
+                DECLARED_POLICY,
+            );
             let errors = match evaluation.stages {
                 Stages::Untranslatable { errors } => errors,
                 Stages::Undeserializable(error) => panic!("the snapshot should deserialize: {error}"),
@@ -1651,7 +1740,7 @@ mod tests {
                 agent_tx.send(update).await.unwrap();
                 drop(agent_tx);
                 let base = SourceTree::all_explicit(json!({ "api_key": TEST_API_KEY }));
-                let (_system, updates) = ConfigurationSystem::connected(agent_rx, base)
+                let (_system, updates) = ConfigurationSystem::connected(agent_rx, base, DECLARED_POLICY)
                     .await
                     .expect("system builds");
                 assert!(matches!(updates.run().await, Err(Error::UpdateStreamClosed)));
@@ -1672,7 +1761,7 @@ mod tests {
         let (agent_tx, agent_rx) = mpsc::channel(1);
         agent_tx.send(ConfigUpdate::snapshot(settings)).await.unwrap();
 
-        let Err(error) = ConfigurationSystem::connected(agent_rx, SourceTree::empty()).await else {
+        let Err(error) = ConfigurationSystem::connected(agent_rx, SourceTree::empty(), DECLARED_POLICY).await else {
             panic!("the bad snapshot should fail startup");
         };
 
@@ -2073,7 +2162,7 @@ mod tests {
         let mut agent = SourceTree::empty();
         let mut last = None;
         for update in updates {
-            let evaluation = evaluate(&base, &agent, update);
+            let evaluation = evaluate(&base, &agent, update, AgentContext::Update, DECLARED_POLICY);
             let config = evaluation.stages.into_authoritative().expect("the update is accepted");
             agent = evaluation.tentative;
             last = Some((evaluation.merged, config.domains.dogstatsd.metric_filter.clone()));
@@ -2516,5 +2605,515 @@ mod tests {
         let aggregation = &config.domains.dogstatsd.aggregation;
         assert_eq!(aggregation.counter_expiry_seconds, Some(60));
         assert!(aggregation.flush_open_windows);
+    }
+
+    /// Every setting recovers. A bad update keeps the previous Agent value.
+    const KEEP_PREVIOUS: PolicyLookup = |_| RecoveryPolicy {
+        local: LocalRecovery::Defer,
+        initial: InitialRecovery::UseLocalOrDefault,
+        update: UpdateRecovery::KeepPrevious,
+    };
+
+    /// Every setting recovers. A bad update falls back to the local value or the schema default.
+    const USE_LOCAL: PolicyLookup = |leaf| RecoveryPolicy {
+        update: UpdateRecovery::UseLocalOrDefault,
+        ..KEEP_PREVIOUS(leaf)
+    };
+
+    /// Only `dogstatsd_workers_count` recovers.
+    const KEEP_PREVIOUS_WORKERS: PolicyLookup = |leaf| {
+        if leaf.key == WORKERS {
+            KEEP_PREVIOUS(leaf)
+        } else {
+            RecoveryPolicy::REJECT
+        }
+    };
+
+    const WORKERS: &str = "dogstatsd_workers_count";
+    const WORKERS_REASON: &str = "worker count must be greater than or equal to 0";
+
+    /// A connected system that applies one update at a time.
+    struct Connected {
+        system: ConfigurationSystem,
+        updates: ConfigurationUpdates,
+        agent_tx: mpsc::Sender<ConfigUpdate>,
+    }
+
+    /// What a [`Connected`] retains: the model, the merged sources, and the Agent layer.
+    type Retained = (Arc<SalukiConfiguration>, Arc<SourceTree>, SourceTree);
+
+    impl Connected {
+        /// Starts with `local` and the first snapshot `first`, and also returns the logged events.
+        ///
+        /// Adds an API key to `local` if it has none.
+        fn start(
+            mut local: Value, first: Vec<ConfigSetting>, policy_of: PolicyLookup,
+        ) -> (Result<Self, Error>, Vec<CapturedEvent>) {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .expect("the runtime builds");
+            local
+                .as_object_mut()
+                .expect("the local sources are an object")
+                .entry("api_key")
+                .or_insert(json!(TEST_API_KEY));
+            let (agent_tx, agent_rx) = mpsc::channel(1);
+            agent_tx
+                .try_send(ConfigUpdate::snapshot(first))
+                .expect("the stream has room");
+            let (result, events) = log_capture::capture(|| {
+                runtime.block_on(ConfigurationSystem::connected(
+                    agent_rx,
+                    SourceTree::all_explicit(local),
+                    policy_of,
+                ))
+            });
+            let connected = result.map(|(system, updates)| {
+                let connected = Self {
+                    system,
+                    updates,
+                    agent_tx,
+                };
+                connected.assert_reproducible();
+                connected
+            });
+            (connected, events)
+        }
+
+        /// Applies `update` and returns the logged events.
+        fn apply(&self, update: ConfigUpdate) -> Vec<CapturedEvent> {
+            self.agent_tx.try_send(update).expect("the stream has room");
+            // The task handles the queued update on its first poll, and then waits for the next one.
+            let (ended, events) = log_capture::capture(|| self.updates.run().now_or_never());
+            assert!(ended.is_none(), "the update task should wait for the next update");
+            self.assert_reproducible();
+            events
+        }
+
+        /// Applies `update`, checks that nothing changes, and returns the text of the one rejection.
+        #[track_caller]
+        fn assert_rejects(&self, update: ConfigUpdate) -> String {
+            let before = self.retained();
+            let events = self.apply(update);
+            assert!(self.retained() == before, "a rejected update should change nothing");
+            assert!(
+                recoveries(&events).is_empty(),
+                "a rejected update should report no recovery"
+            );
+            let mut rejections: Vec<_> = events
+                .into_iter()
+                .filter(|event| event.fields["message"].starts_with("Rejected configuration update"))
+                .collect();
+            assert_eq!(rejections.len(), 1);
+            rejections
+                .remove(0)
+                .fields
+                .remove("error")
+                .expect("the rejection has an error")
+        }
+
+        fn retained(&self) -> Retained {
+            let state = self.updates.state.try_lock().expect("no update runs");
+            (self.system.config(), self.system.sources(), state.agent.clone())
+        }
+
+        /// Checks that the retained layers still produce the retained sources and model.
+        #[track_caller]
+        fn assert_reproducible(&self) {
+            let (config, sources, agent) = self.retained();
+            let state = self.updates.state.try_lock().expect("no update runs");
+            assert!(overlay_agent_layer(&state.base, &agent) == *sources);
+            assert!(translate_authoritative(&sources).expect("the accepted sources translate") == *config);
+        }
+
+        fn workers(&self) -> usize {
+            self.system.config().domains.dogstatsd.listeners.workers_count
+        }
+
+        fn log_level(&self) -> String {
+            self.system.config().control.logging.level.clone()
+        }
+    }
+
+    /// Starts a [`Connected`] whose first snapshot needs no recovery.
+    fn connect(local: Value, first: Vec<ConfigSetting>, policy_of: PolicyLookup) -> Connected {
+        let (connected, events) = Connected::start(local, first, policy_of);
+        assert!(recoveries(&events).is_empty());
+        connected.unwrap_or_else(|error| panic!("the first snapshot should be accepted: {error}"))
+    }
+
+    /// Returns the fields of each recovery warning in `events`.
+    fn recoveries(events: &[CapturedEvent]) -> Vec<HashMap<&str, &str>> {
+        events
+            .iter()
+            .filter(|event| event.fields["message"].ends_with("accepted with recovery."))
+            .map(|event| {
+                assert_eq!(event.level, tracing::Level::WARN);
+                event
+                    .fields
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_str()))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Checks that `events` has one recovery warning, for the worker count, with these `outcome` fields.
+    #[track_caller]
+    fn assert_workers_recovery(events: &[CapturedEvent], message: &str, outcome: &[(&str, &str)]) {
+        let mut expected = HashMap::from([
+            ("message", message),
+            ("key", WORKERS),
+            ("reason", WORKERS_REASON),
+            ("errors", "1"),
+            ("provenance", "explicit"),
+        ]);
+        expected.extend(outcome.iter().copied());
+        assert_eq!(recoveries(events), [expected]);
+    }
+
+    fn explicit(key: &str, value: Value) -> ConfigSetting {
+        ConfigSetting::explicit(key, value)
+    }
+
+    fn partial(key: &str, value: Value) -> ConfigUpdate {
+        ConfigUpdate::Partial(explicit(key, value))
+    }
+
+    #[test]
+    fn a_bad_first_snapshot_uses_the_local_value_or_the_schema_default() {
+        for (local, workers, source) in [(json!({ WORKERS: 3 }), 3, "local"), (json!({}), 0, "schema_default")] {
+            let first = vec![explicit(WORKERS, json!(-1)), explicit("log_level", json!("error"))];
+            let (connected, events) = Connected::start(local, first, KEEP_PREVIOUS);
+
+            let connected = connected.unwrap_or_else(|error| panic!("{source}: {error}"));
+            assert_eq!(connected.workers(), workers, "{source}");
+            assert_eq!(connected.log_level(), "error", "{source}");
+            assert_workers_recovery(
+                &events,
+                "Initial configuration accepted with recovery.",
+                &[
+                    ("event", "snapshot"),
+                    ("context", "initial"),
+                    ("action", "use_local_or_default"),
+                    ("effective_source", source),
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn a_mixed_snapshot_keeps_the_previous_value_and_a_correction_then_applies() {
+        let connected = connect(
+            json!({}),
+            vec![explicit(WORKERS, json!(4)), explicit("log_level", json!("warn"))],
+            KEEP_PREVIOUS,
+        );
+
+        let events = connected.apply(ConfigUpdate::snapshot([
+            explicit(WORKERS, json!(-1)),
+            explicit("log_level", json!("error")),
+        ]));
+
+        assert_eq!((connected.workers(), connected.log_level().as_str()), (4, "error"));
+        assert_workers_recovery(
+            &events,
+            "Configuration update accepted with recovery.",
+            &[
+                ("event", "snapshot"),
+                ("context", "update"),
+                ("action", "keep_previous"),
+                ("effective_source", "previous"),
+                ("retained_provenance", "explicit"),
+            ],
+        );
+
+        // The bad value is gone from the sources, so an unrelated update succeeds without another recovery.
+        let events = connected.apply(partial("dogstatsd_port", json!(9125)));
+        assert!(recoveries(&events).is_empty());
+        let events = connected.apply(partial(WORKERS, json!(6)));
+        assert!(recoveries(&events).is_empty());
+        assert_eq!((connected.workers(), connected.log_level().as_str()), (6, "error"));
+        assert_eq!(connected.system.config().domains.dogstatsd.listeners.port, 9125);
+    }
+
+    #[test]
+    fn keep_previous_without_a_previous_agent_value_uses_the_local_value_or_the_schema_default() {
+        for (local, workers, source) in [(json!({ WORKERS: 3 }), 3, "local"), (json!({}), 0, "schema_default")] {
+            let connected = connect(local, vec![], KEEP_PREVIOUS);
+
+            let events = connected.apply(partial(WORKERS, json!(-1)));
+
+            assert_eq!(connected.workers(), workers, "{source}");
+            assert_workers_recovery(
+                &events,
+                "Configuration update accepted with recovery.",
+                &[
+                    ("event", "partial"),
+                    ("context", "update"),
+                    ("action", "keep_previous"),
+                    ("effective_source", source),
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn keep_previous_restores_an_agent_default_as_a_default() {
+        for (local, workers, outcome) in [
+            (json!({ WORKERS: 3 }), 3, vec![("effective_source", "local")]),
+            (
+                json!({}),
+                8,
+                vec![("effective_source", "previous"), ("retained_provenance", "default")],
+            ),
+        ] {
+            let default = ConfigSetting::new(WORKERS, json!(8), StreamProvenance::Default);
+            let connected = connect(local, vec![default], KEEP_PREVIOUS);
+
+            let events = connected.apply(partial(WORKERS, json!(-1)));
+
+            assert_eq!(connected.workers(), workers);
+            let (_, _, agent) = connected.retained();
+            assert_eq!(agent.value(WORKERS), Some(&json!(8)));
+            assert_eq!(agent.provenance(&leaves::DOGSTATSD_WORKERS_COUNT), Provenance::Default);
+            let mut expected = vec![("event", "partial"), ("context", "update"), ("action", "keep_previous")];
+            expected.extend(outcome);
+            assert_workers_recovery(&events, "Configuration update accepted with recovery.", &expected);
+        }
+    }
+
+    #[test]
+    fn an_update_can_use_the_local_value_or_the_schema_default() {
+        for (local, workers, source) in [(json!({ WORKERS: 3 }), 3, "local"), (json!({}), 0, "schema_default")] {
+            // The previous Agent value must not come back.
+            let connected = connect(local, vec![explicit(WORKERS, json!(4))], USE_LOCAL);
+
+            let events = connected.apply(partial(WORKERS, json!(-1)));
+
+            assert_eq!(connected.workers(), workers, "{source}");
+            assert_workers_recovery(
+                &events,
+                "Configuration update accepted with recovery.",
+                &[
+                    ("event", "partial"),
+                    ("context", "update"),
+                    ("action", "use_local_or_default"),
+                    ("effective_source", source),
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn a_reconnect_snapshot_uses_the_update_action_and_applies_its_removals() {
+        // The initial action would use the local worker count.
+        let connected = connect(
+            json!({ WORKERS: 3, "log_level": "warn" }),
+            vec![explicit(WORKERS, json!(4)), explicit("log_level", json!("error"))],
+            KEEP_PREVIOUS,
+        );
+
+        let events = connected.apply(ConfigUpdate::snapshot([explicit(WORKERS, json!(-1))]));
+
+        assert_eq!((connected.workers(), connected.log_level().as_str()), (4, "warn"));
+        let warnings = recoveries(&events);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(
+            (warnings[0]["context"], warnings[0]["action"]),
+            ("update", "keep_previous")
+        );
+    }
+
+    #[test]
+    fn a_previous_value_that_does_not_fit_the_new_settings_rejects_the_update() {
+        let connected = connect(
+            json!({}),
+            vec![explicit("forwarder_backoff_max", json!(100))],
+            KEEP_PREVIOUS,
+        );
+
+        let error = connected.assert_rejects(ConfigUpdate::snapshot([
+            explicit("forwarder_backoff_base", json!(200)),
+            explicit("forwarder_backoff_max", json!(1e100)),
+        ]));
+
+        assert_eq!(
+            error,
+            "2 config translation error(s):\n  - error translating config key `forwarder_backoff_max`, must be a number \
+             of seconds that fits in a duration\n  - error translating config key `forwarder_backoff_max`, must be \
+             greater than or equal to `forwarder_backoff_base`"
+        );
+    }
+
+    #[test]
+    fn a_failed_default_that_no_layer_holds_rejects_the_update() {
+        let connected = connect(json!({}), vec![], KEEP_PREVIOUS);
+
+        // The schema default of `forwarder_backoff_max` is too small, so there is no value to replace.
+        let error = connected.assert_rejects(partial("forwarder_backoff_base", json!(1000)));
+
+        assert!(error.contains("`forwarder_backoff_max`"), "{error}");
+    }
+
+    #[test]
+    fn one_setting_that_rejects_rejects_everything_with_every_error() {
+        let bad = || {
+            vec![
+                explicit(WORKERS, json!(-1)),
+                explicit("dogstatsd_port", json!(-1)),
+                explicit("log_level", json!("error")),
+            ]
+        };
+        let connected = connect(json!({}), vec![explicit(WORKERS, json!(4))], KEEP_PREVIOUS_WORKERS);
+        let (startup, events) = Connected::start(json!({}), bad(), KEEP_PREVIOUS_WORKERS);
+        assert!(recoveries(&events).is_empty());
+        let Err(startup) = startup else {
+            panic!("the first snapshot should be rejected");
+        };
+
+        for error in [
+            connected.assert_rejects(ConfigUpdate::snapshot(bad())),
+            startup.to_string(),
+        ] {
+            assert!(error.starts_with("2 config translation error(s):"), "{error}");
+            assert!(error.contains(WORKERS) && error.contains("dogstatsd_port"), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_validation_failure_after_a_recovery_rejects_without_a_recovery_warning() {
+        // The translator warns that it replaces the unknown mode, which would be wrong to log for a rejected snapshot.
+        let bad = || {
+            vec![
+                explicit(WORKERS, json!(-1)),
+                explicit("api_key", json!("")),
+                explicit("ecs_deployment_mode", json!("bogus")),
+            ]
+        };
+        let connected = connect(json!({}), vec![explicit(WORKERS, json!(4))], KEEP_PREVIOUS);
+
+        let error = connected.assert_rejects(ConfigUpdate::snapshot(bad()));
+        assert_eq!(error, Error::MissingApiKey.to_string());
+
+        let (startup, events) = Connected::start(json!({}), bad(), KEEP_PREVIOUS);
+        assert!(matches!(startup, Err(Error::MissingApiKey)));
+        assert!(!events
+            .iter()
+            .any(|event| event.fields.values().any(|value| value.contains("ecs_deployment_mode"))));
+        assert!(recoveries(&events).is_empty());
+    }
+
+    #[test]
+    fn two_bad_entries_in_one_list_recover_the_whole_list_once() {
+        let entry = |name: &str| json!({ "metric_name": name, "action": "exclude", "tags": ["host"] });
+        let connected = connect(
+            json!({}),
+            vec![explicit("metric_tag_filterlist", json!([entry("previous")]))],
+            KEEP_PREVIOUS,
+        );
+
+        let events = connected.apply(partial(
+            "metric_tag_filterlist",
+            json!([entry("new"), "bad", entry("newer"), "worse"]),
+        ));
+
+        let config = connected.system.config();
+        let names: Vec<_> = config
+            .domains
+            .dogstatsd
+            .tag_filterlist
+            .iter()
+            .map(|entry| entry.metric_name.as_str())
+            .collect();
+        assert_eq!(names, ["previous"]);
+        let warnings = recoveries(&events);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!((warnings[0]["errors"], warnings[0]["entry"]), ("2", "1"));
+    }
+
+    #[test]
+    fn a_snapshot_that_reveals_a_deferred_local_value_is_rejected_and_later_updates_apply() {
+        let connected = connect(
+            json!({ WORKERS: -1, "log_level": "info" }),
+            vec![explicit(WORKERS, json!(4))],
+            KEEP_PREVIOUS,
+        );
+
+        // The Agent didn't supply the bad value, so its policy doesn't apply.
+        for snapshot in [
+            vec![explicit("log_level", json!("error"))],
+            vec![
+                explicit("log_level", json!("error")),
+                ConfigSetting::new(WORKERS, json!(0), StreamProvenance::Default),
+            ],
+        ] {
+            let error = connected.assert_rejects(ConfigUpdate::snapshot(snapshot));
+            assert!(error.contains(WORKERS), "{error}");
+            assert_eq!((connected.workers(), connected.log_level().as_str()), (4, "info"));
+        }
+
+        connected.apply(partial("log_level", json!("warn")));
+        assert_eq!((connected.workers(), connected.log_level().as_str()), (4, "warn"));
+    }
+
+    #[test]
+    fn a_translation_warning_is_logged_once_however_many_passes_run() {
+        const WARNS: &str = "ecs_deployment_mode";
+        for (policy_of, workers) in [
+            // One pass that translates, one that rejects, and a recovery with two passes.
+            (KEEP_PREVIOUS, 5),
+            (DECLARED_POLICY, -1),
+            (KEEP_PREVIOUS, -1),
+        ] {
+            let connected = connect(json!({}), vec![], policy_of);
+
+            let events = connected.apply(ConfigUpdate::snapshot([
+                explicit(WARNS, json!("bogus")),
+                explicit(WORKERS, json!(workers)),
+            ]));
+
+            let count = events
+                .iter()
+                .filter(|event| event.fields["message"].contains(WARNS))
+                .count();
+            assert_eq!(count, 1, "{workers}");
+        }
+    }
+
+    #[test]
+    fn no_recovery_warning_contains_the_bad_value() {
+        for settings in bad_snapshots() {
+            let update = ConfigUpdate::snapshot(settings.clone());
+            let evaluation = evaluate(
+                &SourceTree::empty(),
+                &SourceTree::empty(),
+                &update,
+                AgentContext::Initial,
+                DECLARED_POLICY,
+            );
+            let Stages::Untranslatable { errors } = evaluation.stages else {
+                panic!("the snapshot should fail translation");
+            };
+            let failed: BTreeSet<_> = errors.into_iter().map(|error| error.key()).collect();
+
+            let connected = connect(json!({}), vec![], KEEP_PREVIOUS);
+            let updated = connected.apply(update);
+            let (started, initial) = Connected::start(json!({}), settings, KEEP_PREVIOUS);
+            started.unwrap_or_else(|error| panic!("every bad value should be replaced: {error}"));
+
+            for events in [updated, initial] {
+                let warnings = recoveries(&events);
+                assert_eq!(warnings.len(), failed.len());
+                assert_eq!(
+                    warnings.iter().map(|warning| warning["key"]).collect::<BTreeSet<_>>(),
+                    failed
+                );
+                for value in warnings.iter().flat_map(|warning| warning.values()) {
+                    assert_omits_marker(value);
+                }
+            }
+        }
     }
 }

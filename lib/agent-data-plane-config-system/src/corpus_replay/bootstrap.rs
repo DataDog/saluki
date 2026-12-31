@@ -21,6 +21,7 @@ use datadog_agent_config_corpus::{Corpus, Inputs, Outcome};
 use super::guard;
 use super::leaf_replay::{checkpoint_rows, reads_at, Checkpoint, Fault, Isolator, Row};
 use crate::loaded::{read_local, EnvPrecedence};
+use crate::recovery::DECLARED_POLICY;
 
 /// The path a YAML parse error names: the file the Agent would have read.
 const YAML_ORIGIN: &str = "datadog.yaml";
@@ -63,6 +64,7 @@ fn case_base(inputs: &Inputs) -> Result<serde_json::Value, Fault> {
             &vars,
             EnvPrecedence::AfterFile,
             datadog_renamed_keys(),
+            DECLARED_POLICY,
         )
     }) {
         Ok(result) => result

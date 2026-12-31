@@ -256,8 +256,9 @@ default in place of the deferred value, and never treat it as accepted. The loca
 before ADP reads whether it is standalone, so keep the deferred errors with the loaded
 configuration. Standalone startup returns them as its failure.
 
-In connected mode, pipelines do not start from that local configuration. ADP warns about each
-deferred setting, waits for the first snapshot and starts pipelines only after the merge translates.
+In connected mode, pipelines do not start from that local configuration. ADP waits for the first
+snapshot and starts pipelines only after it accepts the merge. It then warns about each deferred
+setting. If it rejects the merge, it reports only the rejection.
 
 If a deferred value wins the first merge, translation fails again and ADP stops. The setting's
 Initial policy does not apply, because it covers only values that the Agent supplied. The merged
@@ -332,7 +333,7 @@ setting. Further work on this problem is deferred and out of scope for this desi
    policies yet, so that every translation error still rejects. Test that the build refuses a
    missing context and an action that the context does not offer. Check the [replay
    expectations](../../../lib/agent-data-plane-config-system/src/corpus_replay/expected.rs).
-3. [ ] Add source recovery and the bounded second pass to local and connected evaluation. Test a
+3. [x] Add source recovery and the bounded second pass to local and connected evaluation. Test a
    local load in standalone and connected mode, a first snapshot with and without a local value to
    fall back on, a deferred local value that the Agent overrides and one that it does not, a
    reconnect, an update that falls back to an explicit local value and one that falls back to the

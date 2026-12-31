@@ -21,6 +21,7 @@ use saluki_config::dynamic::ConfigUpdate;
 use super::guard;
 use super::leaf_replay::lookup;
 use super::loader::{build_events, CaseEvents};
+use crate::recovery::{AgentContext, DECLARED_POLICY};
 use crate::source::SourceTree;
 use crate::system::{evaluate, Error, Evaluation, Stages};
 
@@ -93,6 +94,7 @@ pub(crate) struct Replay {
     base: SourceTree,
     agent: SourceTree,
     commit: Commit,
+    context: AgentContext,
     occurrences: std::collections::BTreeMap<String, usize>,
 }
 
@@ -103,6 +105,7 @@ impl Replay {
             base: SourceTree::empty(),
             agent: SourceTree::empty(),
             commit,
+            context: AgentContext::Initial,
             occurrences: Default::default(),
         }
     }
@@ -111,7 +114,10 @@ impl Replay {
     /// step's record and the translated configuration, if the update got that far.
     pub(crate) fn apply(&mut self, update: &ConfigUpdate) -> (StepRecord, Option<SalukiConfiguration>) {
         let mut validated = None;
-        let (config, failure, tentative) = match guard("evaluate", || evaluate(&self.base, &self.agent, update)) {
+        let context = std::mem::replace(&mut self.context, AgentContext::Update);
+        let (config, failure, tentative) = match guard("evaluate", || {
+            evaluate(&self.base, &self.agent, update, context, DECLARED_POLICY)
+        }) {
             Err(panicked) => (
                 None,
                 Some(Failure {
@@ -126,6 +132,7 @@ impl Replay {
                 tentative,
                 merged,
                 stages,
+                ..
             }) => {
                 let (config, failure) = match stages {
                     Stages::Undeserializable(error) => (
@@ -381,7 +388,7 @@ mod tests {
         let updates = case_updates(corpus(), "valid-stream-updates").expect("recorded stream");
         let (tx, rx) = mpsc::channel(8);
         tx.send(updates[0].clone()).await.unwrap();
-        let (system, worker) = ConfigurationSystem::connected(rx, SourceTree::empty())
+        let (system, worker) = ConfigurationSystem::connected(rx, SourceTree::empty(), DECLARED_POLICY)
             .await
             .expect("valid snapshot");
         assert_eq!(cardinality(&system.config()), OriginTagCardinality::Low);

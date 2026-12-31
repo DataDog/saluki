@@ -96,7 +96,7 @@ impl std::error::Error for TranslateError {
 /// Every error [`drive`][crate::drive] recorded, non-empty by construction.
 ///
 /// A collection of failures has no single `source`. A startup failure is printed with its source chain, so a source
-/// here would also print a cause, which can contain the setting's value. Only [`drive`][crate::drive] constructs it,
+/// here would also print a cause, which can contain the setting's value. Only [`drive`][crate::drive] records errors,
 /// and only when at least one key failed.
 #[derive(Debug)]
 pub struct TranslateErrors(Vec<TranslateError>);
@@ -106,6 +106,29 @@ impl TranslateErrors {
     pub(crate) fn new(errors: Vec<TranslateError>) -> Self {
         debug_assert!(!errors.is_empty(), "TranslateErrors must be non-empty");
         Self(errors)
+    }
+
+    /// Appends each error of `other` that prints differently from every error already here.
+    ///
+    /// Use this to report two translations of nearly the same sources without repeating an error.
+    pub fn append_new(&mut self, other: Self) {
+        for error in other.0 {
+            let repeated = self
+                .0
+                .iter()
+                .any(|known| (known.key(), known.entry, known.reason) == (error.key(), error.entry, error.reason));
+            if !repeated {
+                self.0.push(error);
+            }
+        }
+    }
+
+    /// Keeps only the errors for which `keep` returns `true`.
+    ///
+    /// Returns `None` if no error is left.
+    pub fn filter(mut self, keep: impl FnMut(&TranslateError) -> bool) -> Option<Self> {
+        self.0.retain(keep);
+        (!self.0.is_empty()).then_some(self)
     }
 }
 
@@ -168,5 +191,51 @@ mod tests {
             assert!(errors.source().is_none());
             assert!(!errors.to_string().contains("raw value"));
         }
+    }
+
+    #[test]
+    fn append_new_skips_an_error_that_is_already_there() {
+        let error = |leaf, reason, cause: &str| TranslateError::new_with_context(leaf, reason, cause);
+        let mut errors = TranslateErrors::new(vec![error(&leaves::DOGSTATSD_PORT, "a", "first")]);
+
+        errors.append_new(TranslateErrors::new(vec![
+            error(&leaves::DOGSTATSD_PORT, "a", "second"),
+            error(&leaves::DOGSTATSD_PORT, "b", "second"),
+            error(&leaves::DOGSTATSD_PORT, "a", "second").with_entry(1),
+            error(&leaves::LOG_LEVEL, "a", "second"),
+        ]));
+
+        let kept: Vec<_> = errors
+            .into_iter()
+            .map(|error| (error.key(), error.entry(), error.reason()))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                ("dogstatsd_port", None, "a"),
+                ("dogstatsd_port", None, "b"),
+                ("dogstatsd_port", Some(1), "a"),
+                ("log_level", None, "a"),
+            ]
+        );
+    }
+
+    #[test]
+    fn filter_keeps_the_matching_errors_and_is_none_without_one() {
+        let errors = || {
+            TranslateErrors::new(vec![
+                TranslateError::new_with_message(&leaves::DOGSTATSD_PORT, "a"),
+                TranslateError::new_with_message(&leaves::LOG_LEVEL, "b"),
+            ])
+        };
+
+        let kept = errors()
+            .filter(|error| error.reason() == "b")
+            .expect("one error is left");
+        assert_eq!(
+            kept.into_iter().map(TranslateError::key).collect::<Vec<_>>(),
+            ["log_level"]
+        );
+        assert!(errors().filter(|_| false).is_none());
     }
 }
