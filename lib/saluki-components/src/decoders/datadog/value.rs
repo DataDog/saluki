@@ -18,7 +18,7 @@ const MAX_ANY_VALUE_DEPTH: usize = 64;
 /// Reads a streaming string and resolves it to an owned [`MetaString`].
 ///
 /// A streaming string is encoded either as a literal string (appended to `strings`, its new index
-/// returned implicitly) or as a `uint32` index into `strings`.
+/// returned implicitly) or as a `uint32` index into `strings`. A literal that `strings` already holds is an error.
 pub fn read_streaming_string(
     r: &mut &[u8], strings: &mut StringTable, context: &'static str,
 ) -> Result<MetaString, DecodeError> {
@@ -28,7 +28,7 @@ pub fn read_streaming_string(
         return Err(read::missing_streaming_string(context));
     }
     if read::peek_is_str(r) {
-        let index = strings.add(read::read_str_bytes(r, context)?);
+        let index = strings.add_streaming(read::read_str_bytes(r, context)?)?;
         strings.get(index)
     } else {
         let index = read::read_u32(r, context)?;
@@ -51,14 +51,15 @@ pub fn read_streaming_string(
 /// [`read::skip_value`](super::read::skip_value) alone is not enough.
 ///
 /// Every inline string in the payload outside the string table array itself (a known field) is a
-/// streaming string, so each string encountered here is added, all other scalars are skipped, and
+/// streaming string, so each string encountered here is added under the same rules as any other
+/// literal (a duplicate is an error), all other scalars are skipped, and
 /// arrays and maps are walked recursively. Map keys are walked as well as values, since either may
 /// be or contain a streaming string.
 ///
 /// # Errors
 ///
-/// Returns a [`DecodeError`] on truncated or malformed input, an oversized array or map header, or
-/// nesting deeper than [`MAX_ANY_VALUE_DEPTH`].
+/// Returns a [`DecodeError`] on truncated or malformed input, an oversized array or map header,
+/// nesting deeper than [`MAX_ANY_VALUE_DEPTH`], or a string that the table already holds.
 pub fn harvest_unknown_field(
     r: &mut &[u8], strings: &mut StringTable, context: &'static str,
 ) -> Result<(), DecodeError> {
@@ -75,7 +76,7 @@ fn harvest_unknown_field_depth(
     }
 
     if read::peek_is_str(r) {
-        strings.add(read::read_str_bytes(r, context)?);
+        strings.add_streaming(read::read_str_bytes(r, context)?)?;
     } else if read::peek_is_array(r) {
         let len = read::read_array_len(r, context)?;
         for _ in 0..len {

@@ -63,6 +63,12 @@ pub(crate) const METRICS_SERIES_V1_PATH: &str = "/api/v1/series";
 /// V2 metric series intake path.
 pub(crate) const METRICS_SERIES_V2_PATH: &str = "/api/v2/series";
 
+/// Version 2 logs intake path.
+pub(crate) const LOGS_V2_PATH: &str = "/api/v2/logs";
+
+/// Version 1 logs intake path, the legacy logs intake path.
+pub(crate) const LOGS_V1_PATH: &str = "/v1/input";
+
 /// V3 metric series intake path.
 pub(crate) const METRICS_SERIES_V3_PATH: &str = "/api/intake/metrics/v3/series";
 
@@ -369,6 +375,21 @@ mod tests {
                 assert_eq!(get_root_span_index(&spans), expected, "{name}");
             }
         }
+    }
+
+    /// A span that is its own parent finds its parent in the trace with the same service, so it is not top-level. This
+    /// matches `ComputeTopLevel` (`pkg/trace/traceutil/trace.go`).
+    #[test]
+    fn compute_top_level_skips_a_span_that_is_its_own_parent() {
+        let mut spans = vec![span(1, 1, None), span(2, 0, None)];
+        compute_top_level(&mut spans);
+
+        let is_top_level = |span: &Span| span.attributes.contains_key(TOP_LEVEL_KEY);
+        assert!(
+            !is_top_level(&spans[0]),
+            "a span that is its own parent is not top-level"
+        );
+        assert!(is_top_level(&spans[1]), "a root span is top-level");
     }
 
     #[test]

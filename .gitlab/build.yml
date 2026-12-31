@@ -2,11 +2,11 @@
   extends: .buildcache-variables
   stage: build
   image: ${SALUKI_GENERAL_CI_IMAGE}
-  needs:
-    - calculate-build-metadata
+  needs: []
   retry: 2
   timeout: 25m
   variables:
+    APP_GIT_HASH: ${CI_COMMIT_SHA}
     APP_BUILD_TIME: ${CI_PIPELINE_CREATED_AT}
     DDCI_CONFIGURE_OTEL_EXPORTER: true
     # The `org.opencontainers.image.base.name` label. A job whose `APP_IMAGE` is one of our CI images sets it to the
@@ -87,16 +87,6 @@
   artifacts:
     paths:
       - image-digests-*.json
-
-calculate-build-metadata:
-  stage: build
-  image: ${SALUKI_BUILD_CI_IMAGE}
-  needs: []
-  script:
-    - make emit-adp-build-metadata >> build.env
-  artifacts:
-    reports:
-      dotenv: build.env
 
 build-adp-image-amd64:
   extends: [.build-common-variables, .build-amd64-variables, .build-adp-definition]
@@ -227,6 +217,7 @@ build-adp-image-fips-internal:
 .sign-adp-image-definition:
   stage: build
   image: ${SALUKI_GENERAL_CI_IMAGE}
+  interruptible: false
   id_tokens:
     DDSIGN_ID_TOKEN:
       aud: image-integrity
@@ -293,6 +284,7 @@ sign-adp-image-internal-fips:
 publish-adp-image-internal:
   stage: build
   extends: [.build-common-variables]
+  interruptible: false
   rules:
     - if: !reference [.on_mq_branch, rules, if]
       when: never
@@ -316,6 +308,7 @@ publish-adp-image-internal:
 publish-adp-image-internal-fips:
   stage: build
   extends: [.build-common-variables]
+  interruptible: false
   rules:
     - if: !reference [.on_mq_branch, rules, if]
       when: never
@@ -366,8 +359,7 @@ display-image-tags:
 # with the same software definition. FIPS-on-darwin is intentionally out of scope.
 .build-release-tarball-darwin-definition:
   stage: build
-  needs:
-    - calculate-build-metadata
+  needs: []
   rules:
     - if: !reference [.on_official_release, rules, if]
       when: on_success

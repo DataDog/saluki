@@ -47,6 +47,9 @@ const PRIORITY: &str = "sampling.priority";
 /// The attribute that marks a span for single span sampling.
 const SPAN_SAMPLING_MECHANISM: &str = "_dd.span_sampling.mechanism";
 
+/// The attribute that holds the sampling decision maker of a trace.
+const DECISION_MAKER: &str = "_dd.p.dm";
+
 /// A `SERVER` span of `SAMPLING_SERVICE` with no parent.
 fn root(name: &'static str) -> ProbeSpan {
     span_in(SAMPLING_SERVICE, name, SpanKind::Server)
@@ -229,6 +232,16 @@ fn sampling_probes() -> Probes {
         root("otlpprobe.tsamp.tstat009.second").with_attribute("_sample_rate", double(0.5)),
     ]);
 
+    // A user keep takes the decision maker that a tracer set upstream, not the manual decision maker. A real decision
+    // in the tracestate beats the startup fallback `-0` of a span tag. This probe comes last, so that the seeds of the
+    // other probes stay the same.
+    probes.in_drop_range(vec![with_priority(
+        root("otlpprobe.tsamp.003.upstream")
+            .with_attribute(DECISION_MAKER, string("-0"))
+            .with_trace_state("dd=s:2;t.dm:-5"),
+        2,
+    )]);
+
     probes
 }
 
@@ -397,8 +410,8 @@ mod tests {
         // The `otlp-traces-sampling` case checks these counts of the fixture, and the names that it lists.
         let spans = spans_of(&sampling_fixture());
         let traces: HashSet<Vec<u8>> = spans.iter().map(|(_, span)| span.trace_id.clone()).collect();
-        assert_eq!(traces.len(), 27);
-        assert_eq!(spans.len(), 38);
+        assert_eq!(traces.len(), 28);
+        assert_eq!(spans.len(), 39);
         assert_eq!(
             spans.iter().filter(|(service, _)| service == ANALYTICS_SERVICE).count(),
             2
@@ -511,6 +524,13 @@ mod tests {
             let carries = attribute(span, "_dd.prob_sr").is_some();
             assert_eq!(carries, span.name.starts_with("otlpprobe.tsamp.028."), "{}", span.name);
         }
+        let upstream = span("otlpprobe.tsamp.003.upstream");
+        assert_eq!(attribute(&upstream, PRIORITY), Some(Value::IntValue(2)));
+        assert_eq!(
+            attribute(&upstream, DECISION_MAKER),
+            Some(Value::StringValue("-0".to_string()))
+        );
+        assert_eq!(upstream.trace_state, "dd=s:2;t.dm:-5");
         assert_eq!(span("otlpprobe.tsamp.021.exception").events[0].name, "exception");
         assert_eq!(span("otlpprobe.tsamp.011.rescue").status.unwrap().code, 2);
         assert_eq!(span("otlpprobe.tsamp.011.rescue_child").status.unwrap().code, 2);

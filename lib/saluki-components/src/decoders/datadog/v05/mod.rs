@@ -82,7 +82,9 @@
 use std::sync::Arc;
 
 use saluki_common::collections::FastHashMap;
-use saluki_core::data_model::event::trace::{AttributeValue, PayloadFields, Span, Trace, TraceIngestInfo};
+use saluki_core::data_model::event::trace::{
+    AttributeValue, PayloadFields, SamplingPriority, Span, Trace, TraceIngestInfo,
+};
 use stringtheory::MetaString;
 
 use super::error::DecodeError;
@@ -265,7 +267,7 @@ fn decode_chunk(
     trace.trace_id_low = promoted.trace_id_low;
     trace.trace_id_high = promoted.trace_id_high;
     trace.sampling_mechanism = promoted.sampling_mechanism;
-    // As in the v0.4 decoder, `PRIORITY_NONE` stays `Some`, so the sampler does not fall back to the spans' metric.
+    // Always set the chunk priority so the sampler does not fall back to the span metric.
     trace.priority = Some(promoted.sampling_priority);
     trace.origin = dictionary.get(promoted.origin)?;
     payload.apply(&mut promoted);
@@ -371,8 +373,7 @@ fn decode_metrics(
         let key = dictionary.read_string(r, "span metrics key")?;
         let value = read::v0_parse_f64(r, "span metrics value")?;
         if key.as_ref() == "_sampling_priority_v1" {
-            // Out-of-range values saturate here, where the trace-agent's conversion is platform-dependent.
-            promoted.sampling_priority = value as i32;
+            promoted.sampling_priority = SamplingPriority::from_f64(value);
         }
         attributes.insert(key, AttributeValue::Float(value));
     }

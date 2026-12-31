@@ -248,12 +248,12 @@ mod tests {
             .expect_err("a key without a schema default is checked whatever its value");
         assert!(error.to_string().contains("2 incompatible configuration detected"));
 
-        // With additional endpoints, the Agent falls back to gzip only when `compression_kind` is not set.
-        let marked = system_with(json!({ "logs_config": { "compression_kind": "zstd" } }));
+        // The trace-agent logs a deprecation warning whenever `disable_rare_sampler` is set, whatever its value.
+        let marked = system_with(json!({ "apm_config": { "disable_rare_sampler": false } }));
         assert_eq!(
-            marked.compatibility_findings(&pipelines(&[Pipeline::Logs])),
+            marked.compatibility_findings(&pipelines(&[Pipeline::Traces])),
             vec![(
-                "logs_config.compression_kind".to_string(),
+                "apm_config.disable_rare_sampler".to_string(),
                 SupportLevel::Incompatible(Severity::Medium)
             )]
         );
@@ -439,6 +439,43 @@ mod tests {
         system
             .check_compatibility(&pipelines(&[Pipeline::DogStatsD]))
             .expect("unclassified keys are not incompatibilities");
+    }
+
+    #[test]
+    fn dogstatsd_stats_keys_do_not_log_a_warning() {
+        let system = system_with(json!({
+            "dogstatsd_stats_enable": true,
+            "dogstatsd_stats_buffer": 30,
+            "dogstatsd_stats_port": 5001,
+        }));
+
+        let mut findings = system.compatibility_findings(&pipelines(&[Pipeline::DogStatsD]));
+        findings.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            findings,
+            vec![
+                (
+                    "dogstatsd_stats_buffer".to_string(),
+                    SupportLevel::Incompatible(Severity::Low)
+                ),
+                (
+                    "dogstatsd_stats_enable".to_string(),
+                    SupportLevel::Incompatible(Severity::Low)
+                ),
+                (
+                    "dogstatsd_stats_port".to_string(),
+                    SupportLevel::Incompatible(Severity::Low)
+                ),
+            ]
+        );
+
+        let (result, events) =
+            super::log_capture::capture(|| system.check_compatibility(&pipelines(&[Pipeline::DogStatsD])));
+        result.expect("low-severity keys do not stop ADP");
+        assert!(
+            events.iter().all(|event| event.level > tracing::Level::INFO),
+            "low-severity keys are logged at debug level only"
+        );
     }
 
     /// The Datadog Agent's ADP pre-flight check reads the compatibility findings from ADP's JSON log.

@@ -2,8 +2,8 @@ description: >-
   ADP's OTLP receiver and the Agent's each receive the same fixed OTLP traces over gRPC, with the trace filters, the tag
   replacement rules, a custom peer tag, the normalize-only SQL mode and the container tag promotion set, and with every
   obfuscator that has a switch turned off. Each side must hold the value that its settings give, so that two sides that
-  ignore a setting fail where a probe shows it. The Agent drops five traces by their root, and ADP keeps them. The Agent
-  also adds the tags of Azure App Service from its environment, and ADP does not.
+  ignore a setting fail where a probe shows it. The Agent drops five traces by their root, and ADP keeps them. Both sides
+  add the tags of Azure App Service from their environment.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -139,9 +139,8 @@ procedure:
         - {service: checkout-flt, name: flt.survivor.child_targets, meta: {probe.block: "yes", probe.user: bot-1, probe.region: us-east}}
         - {service: checkout-flt, name: flt.ignore.survivor}
         - {service: checkout-flt, name: flt.ignore.survivor_child, resource: GET /health}
-        # The Agent adds the tags of Azure App Service to every span. ADP does not know them yet.
-        - side: baseline
-          service: checkout-flt
+        # Both sides add the tags of Azure App Service to every span.
+        - service: checkout-flt
           name: flt.survivor
           meta:
             aas.environment.instance_id: probe-instance
@@ -172,11 +171,9 @@ procedure:
         - {service: probe-obf-elasticsearch-body, name: elasticsearch.query, meta: {elasticsearch.body: '{"query": {"match": {"token": "canary-7f3a", "n": 5}}}'}}
         - {service: probe-obf-opensearch-body, name: opensearch.query, meta: {opensearch.body: '{"query": {"match": {"token": "canary-7f3a", "n": 5}}}'}}
         - {service: probe-obf-card-sixteen, name: Internal, meta: {payment.card: "4111111111111111"}}
-        # The normalize-only mode rewrites the query and keeps its literals. The Agent writes the normalized query to
-        # `db.statement` too, and ADP leaves `db.statement` as it was sent and adds `sql.query`.
+        # The normalize-only mode rewrites the query and keeps its literals, in the resource and in `db.statement`.
         - {service: checkout-sql, name: sql.normalize, resource: "SELECT * FROM users WHERE id = 1 AND ( name = 'test' OR name = 'test2' )"}
-        - {side: baseline, service: checkout-sql, name: sql.normalize, meta: {db.statement: "SELECT * FROM users WHERE id = 1 AND ( name = 'test' OR name = 'test2' )"}}
-        - {side: comparison, service: checkout-sql, name: sql.normalize, meta: {sql.query: "SELECT * FROM users WHERE id = 1 AND ( name = 'test' OR name = 'test2' )"}}
+        - {service: checkout-sql, name: sql.normalize, meta: {db.statement: "SELECT * FROM users WHERE id = 1 AND ( name = 'test' OR name = 'test2' )"}}
       # The baseline is the Agent, and the comparison is ADP. One entry for each kind of difference, so that each side's
       # part of a difference goes stale on its own.
       known_differences:
@@ -205,43 +202,3 @@ procedure:
           when:
             name: [flt.require.target, flt.reject.target, flt.regex_require.target, flt.regex_reject.target, flt.ignore.target]
           reason: The Agent computes no stats for a trace that it drops. ADP computes the stats of the root.
-        # The tags of Azure App Service, which the Agent adds from its environment to every span.
-        - gap: gap/otlp-azure-app-service-tags
-          issue: 2399
-          paths: [span.meta.aas.**]
-          kinds: [missing]
-          when:
-            service:
-              - checkout-flt
-              - checkout-rpl
-              - checkout-peer
-              - checkout-sql
-              - probe-ssi
-              - probe-obf-redis-raw-command
-              - probe-obf-valkey-raw-command
-              - probe-obf-memcached-command
-              - probe-obf-mongodb-query
-              - probe-obf-elasticsearch-body
-              - probe-obf-opensearch-body
-              - probe-obf-card-sixteen
-          reason: The Agent adds the tags of Azure App Service to each span when `WEBSITE_STACK` is set. ADP does not read the variables.
-        # The `*` rule on the attributes of a span event.
-        - gap: gap/otlp-replace-tags-span-events
-          issue: 3571
-          paths: ["span.span_events[0].attributes.**"]
-          kinds: [value]
-          when: {name: [rpl.star]}
-          reason: The Agent applies a replacement rule to the attributes of a span event too. ADP applies it to the attributes of the span only.
-        # The SQL query attributes. ADP adds `sql.query`, and leaves `db.statement` as the tracer sent it.
-        - gap: gap/otlp-sql-query-tag
-          issue: 3388
-          paths: [span.meta.sql.query]
-          kinds: [extra]
-          when: {service: [checkout-sql]}
-          reason: ADP adds `sql.query` to a span that the tracer sent no `sql.query` for. The Agent does not.
-        - gap: gap/otlp-sql-query-attributes
-          issue: 3388
-          paths: [span.meta.db.statement]
-          kinds: [value]
-          when: {service: [checkout-sql]}
-          reason: ADP keeps `db.statement` as the tracer sent it. The Agent writes the normalized query.

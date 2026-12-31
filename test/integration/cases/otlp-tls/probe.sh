@@ -6,6 +6,8 @@
 #       One HTTPS request gets `HTTP/1.1 <status>`.
 #   probe.sh https-silent <port> <method> <path> [s_client option...]
 #       One HTTPS request gets no HTTP reply: the TLS handshake fails, or the server drops the connection.
+#   probe.sh tcp-refused <port>
+#       A TCP connection to 127.0.0.1 is refused. A timeout or other network error does not count.
 #   probe.sh plain-status <port> <status> <path>
 #       One plaintext GET gets `HTTP/1.1 <status>`.
 #   probe.sh plain-silent <port> <path>
@@ -82,6 +84,19 @@ shift
 case $probe in
   https-status) verdict yes "HTTP/1.1 $2" "$(https_reply "$1" "${@:3}")" ;;
   https-silent) verdict no 'HTTP/1\.' "$(https_reply "$@")" ;;
+  tcp-refused)
+    "$PYTHON" - "$1" <<'PY'
+import socket
+import sys
+
+port = int(sys.argv[1])
+try:
+    with socket.create_connection(("127.0.0.1", port), timeout=5):
+        raise SystemExit(f"port {port} accepted the connection")
+except ConnectionRefusedError:
+    pass
+PY
+    ;;
   plain-status) verdict yes "HTTP/1.1 $2" "$(plain_reply "$1" "$3")" ;;
   plain-silent) verdict no 'HTTP/1\.' "$(plain_reply "$@")" ;;
   plain-refused) verdict no 'HTTP/1\.[01] \(2[0-9][0-9]\|405\)' "$(plain_reply "$@")" ;;

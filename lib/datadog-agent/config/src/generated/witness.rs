@@ -112,6 +112,7 @@ pub trait DatadogConfigWitness {
     fn consume_data_plane_experimental_otlp_proxy_logs(&mut self, value: bool);
     fn consume_data_plane_experimental_otlp_proxy_metrics(&mut self, value: bool);
     fn consume_data_plane_experimental_otlp_proxy_traces(&mut self, value: bool);
+    fn consume_data_plane_forwarder_max_idle_connections_per_host(&mut self, value: i64);
     fn consume_data_plane_log_file(&mut self, value: String);
     fn consume_data_plane_otlp_enabled(&mut self, value: bool);
     fn consume_data_plane_remote_agent_enabled(&mut self, value: bool);
@@ -141,7 +142,6 @@ pub trait DatadogConfigWitness {
     fn consume_dogstatsd_non_local_traffic(&mut self, value: bool);
     fn consume_dogstatsd_origin_detection(&mut self, value: bool);
     fn consume_dogstatsd_origin_detection_client(&mut self, value: bool);
-    fn consume_dogstatsd_origin_optout_enabled(&mut self, value: bool);
     fn consume_dogstatsd_pipe_name(&mut self, value: String);
     fn consume_dogstatsd_port(&mut self, value: i64);
     fn consume_dogstatsd_queue_size(&mut self, value: i64);
@@ -208,8 +208,30 @@ pub trait DatadogConfigWitness {
     fn consume_log_payloads(&mut self, value: bool);
     fn consume_log_to_console(&mut self, value: bool);
     fn consume_log_to_syslog(&mut self, value: bool);
+    fn consume_logs_config_api_key(&mut self, value: String);
+    fn consume_logs_config_batch_max_concurrent_send(&mut self, value: i64);
+    fn consume_logs_config_batch_max_content_size(&mut self, value: i64);
+    fn consume_logs_config_batch_max_size(&mut self, value: i64);
+    fn consume_logs_config_batch_wait(&mut self, value: f64);
+    fn consume_logs_config_compression_kind(&mut self, value: String);
+    fn consume_logs_config_compression_level(&mut self, value: i64);
+    fn consume_logs_config_connection_reset_interval(&mut self, value: i64);
+    fn consume_logs_config_dd_url(&mut self, value: String);
+    fn consume_logs_config_dev_mode_no_ssl(&mut self, value: bool);
+    fn consume_logs_config_http_protocol(&mut self, value: String);
+    fn consume_logs_config_http_timeout(&mut self, value: i64);
+    fn consume_logs_config_logs_dd_url(&mut self, value: String);
+    fn consume_logs_config_logs_no_ssl(&mut self, value: bool);
     fn consume_logs_config_processing_rules(&mut self, value: ::serde_json::Value);
+    fn consume_logs_config_sender_backoff_base(&mut self, value: f64);
+    fn consume_logs_config_sender_backoff_factor(&mut self, value: f64);
+    fn consume_logs_config_sender_backoff_max(&mut self, value: f64);
+    fn consume_logs_config_sender_recovery_interval(&mut self, value: i64);
+    fn consume_logs_config_sender_recovery_reset(&mut self, value: bool);
     fn consume_logs_config_tag_filters(&mut self, value: ::serde_json::Value);
+    fn consume_logs_config_use_compression(&mut self, value: bool);
+    fn consume_logs_config_use_v2_api(&mut self, value: bool);
+    fn consume_logs_config_zstd_compression_level(&mut self, value: i64);
     fn consume_logs_enabled(&mut self, value: bool);
     fn consume_metric_filterlist(&mut self, value: Vec<String>);
     fn consume_metric_filterlist_match_prefix(&mut self, value: bool);
@@ -219,10 +241,13 @@ pub trait DatadogConfigWitness {
     fn consume_multi_region_failover_api_key(&mut self, value: String);
     fn consume_multi_region_failover_dd_url(&mut self, value: String);
     fn consume_multi_region_failover_enabled(&mut self, value: bool);
+    fn consume_multi_region_failover_failover_apm(&mut self, value: bool);
     fn consume_multi_region_failover_failover_metrics(&mut self, value: bool);
     fn consume_multi_region_failover_metric_allowlist(&mut self, value: Vec<String>);
     fn consume_multi_region_failover_site(&mut self, value: String);
     fn consume_no_proxy_nonexact_match(&mut self, value: bool);
+    fn consume_observability_pipelines_worker_logs_enabled(&mut self, value: bool);
+    fn consume_observability_pipelines_worker_logs_url(&mut self, value: String);
     fn consume_observability_pipelines_worker_metrics_enabled(&mut self, value: bool);
     fn consume_observability_pipelines_worker_metrics_url(&mut self, value: String);
     fn consume_observability_pipelines_worker_metrics_use_v3_api_series(&mut self, value: bool);
@@ -231,6 +256,9 @@ pub trait DatadogConfigWitness {
     fn consume_origin_detection_unified(&mut self, value: bool);
     fn consume_otelcollector_gateway_mode(&mut self, value: ::serde_json::Value);
     fn consume_otlp_config_debug_verbosity(&mut self, value: String);
+    fn consume_otlp_config_logs_batch_flush_timeout(&mut self, value: String);
+    fn consume_otlp_config_logs_batch_max_size(&mut self, value: i64);
+    fn consume_otlp_config_logs_batch_min_size(&mut self, value: i64);
     fn consume_otlp_config_logs_enabled(&mut self, value: bool);
     fn consume_otlp_config_logs_infra_attributes_tags_as_ddtags(&mut self, value: bool);
     fn consume_otlp_config_metrics_delta_ttl(&mut self, value: i64);
@@ -318,12 +346,14 @@ pub trait DatadogConfigWitness {
     fn consume_tags(&mut self, value: Vec<String>);
     fn consume_telemetry_dogstatsd_origin(&mut self, value: bool);
     fn consume_telemetry_offlinereporter_enabled(&mut self, value: bool);
-    fn consume_telemetry_offlinereporter_heartbeat_interval(&mut self, value: String);
+    fn consume_telemetry_offlinereporter_heartbeat_interval(&mut self, value: std::time::Duration);
     fn consume_tls_handshake_timeout(&mut self, value: std::time::Duration);
     fn consume_use_proxy_for_cloud_metadata(&mut self, value: bool);
     fn consume_use_v2_api_series(&mut self, value: bool);
     fn consume_use_v3_api_series_enabled(&mut self, value: String);
     fn consume_use_v3_api_series_endpoints(&mut self, value: HashMap<String, String>);
+    fn consume_vector_logs_enabled(&mut self, value: bool);
+    fn consume_vector_logs_url(&mut self, value: String);
     fn consume_vector_metrics_enabled(&mut self, value: bool);
     fn consume_vector_metrics_url(&mut self, value: String);
     fn consume_vector_metrics_use_v3_api_series(&mut self, value: bool);
@@ -501,6 +531,9 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
         .consume_data_plane_experimental_otlp_proxy_metrics(config.data_plane.experimental.otlp.proxy.metrics.clone());
     consumer
         .consume_data_plane_experimental_otlp_proxy_traces(config.data_plane.experimental.otlp.proxy.traces.clone());
+    consumer.consume_data_plane_forwarder_max_idle_connections_per_host(
+        config.data_plane.forwarder.max_idle_connections_per_host.clone(),
+    );
     consumer.consume_data_plane_log_file(config.data_plane.log_file.clone());
     consumer.consume_data_plane_otlp_enabled(config.data_plane.otlp.enabled.clone());
     consumer.consume_data_plane_remote_agent_enabled(config.data_plane.remote_agent_enabled.clone());
@@ -533,7 +566,6 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_dogstatsd_non_local_traffic(config.dogstatsd_non_local_traffic.clone());
     consumer.consume_dogstatsd_origin_detection(config.dogstatsd_origin_detection.clone());
     consumer.consume_dogstatsd_origin_detection_client(config.dogstatsd_origin_detection_client.clone());
-    consumer.consume_dogstatsd_origin_optout_enabled(config.dogstatsd_origin_optout_enabled.clone());
     consumer.consume_dogstatsd_pipe_name(config.dogstatsd_pipe_name.clone());
     consumer.consume_dogstatsd_port(config.dogstatsd_port.clone());
     consumer.consume_dogstatsd_queue_size(config.dogstatsd_queue_size.clone());
@@ -609,8 +641,30 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_log_payloads(config.log_payloads.clone());
     consumer.consume_log_to_console(config.log_to_console.clone());
     consumer.consume_log_to_syslog(config.log_to_syslog.clone());
+    consumer.consume_logs_config_api_key(config.logs_config.api_key.clone());
+    consumer.consume_logs_config_batch_max_concurrent_send(config.logs_config.batch_max_concurrent_send.clone());
+    consumer.consume_logs_config_batch_max_content_size(config.logs_config.batch_max_content_size.clone());
+    consumer.consume_logs_config_batch_max_size(config.logs_config.batch_max_size.clone());
+    consumer.consume_logs_config_batch_wait(config.logs_config.batch_wait.clone());
+    consumer.consume_logs_config_compression_kind(config.logs_config.compression_kind.clone());
+    consumer.consume_logs_config_compression_level(config.logs_config.compression_level.clone());
+    consumer.consume_logs_config_connection_reset_interval(config.logs_config.connection_reset_interval.clone());
+    consumer.consume_logs_config_dd_url(config.logs_config.dd_url.clone());
+    consumer.consume_logs_config_dev_mode_no_ssl(config.logs_config.dev_mode_no_ssl.clone());
+    consumer.consume_logs_config_http_protocol(config.logs_config.http_protocol.clone());
+    consumer.consume_logs_config_http_timeout(config.logs_config.http_timeout.clone());
+    consumer.consume_logs_config_logs_dd_url(config.logs_config.logs_dd_url.clone());
+    consumer.consume_logs_config_logs_no_ssl(config.logs_config.logs_no_ssl.clone());
     consumer.consume_logs_config_processing_rules(config.logs_config.processing_rules.clone());
+    consumer.consume_logs_config_sender_backoff_base(config.logs_config.sender_backoff_base.clone());
+    consumer.consume_logs_config_sender_backoff_factor(config.logs_config.sender_backoff_factor.clone());
+    consumer.consume_logs_config_sender_backoff_max(config.logs_config.sender_backoff_max.clone());
+    consumer.consume_logs_config_sender_recovery_interval(config.logs_config.sender_recovery_interval.clone());
+    consumer.consume_logs_config_sender_recovery_reset(config.logs_config.sender_recovery_reset.clone());
     consumer.consume_logs_config_tag_filters(config.logs_config.tag_filters.clone());
+    consumer.consume_logs_config_use_compression(config.logs_config.use_compression.clone());
+    consumer.consume_logs_config_use_v2_api(config.logs_config.use_v2_api.clone());
+    consumer.consume_logs_config_zstd_compression_level(config.logs_config.zstd_compression_level.clone());
     consumer.consume_logs_enabled(config.logs_enabled.clone());
     consumer.consume_metric_filterlist(config.metric_filterlist.clone());
     consumer.consume_metric_filterlist_match_prefix(config.metric_filterlist_match_prefix.clone());
@@ -620,10 +674,15 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_multi_region_failover_api_key(config.multi_region_failover.api_key.clone());
     consumer.consume_multi_region_failover_dd_url(config.multi_region_failover.dd_url.clone());
     consumer.consume_multi_region_failover_enabled(config.multi_region_failover.enabled.clone());
+    consumer.consume_multi_region_failover_failover_apm(config.multi_region_failover.failover_apm.clone());
     consumer.consume_multi_region_failover_failover_metrics(config.multi_region_failover.failover_metrics.clone());
     consumer.consume_multi_region_failover_metric_allowlist(config.multi_region_failover.metric_allowlist.clone());
     consumer.consume_multi_region_failover_site(config.multi_region_failover.site.clone());
     consumer.consume_no_proxy_nonexact_match(config.no_proxy_nonexact_match.clone());
+    consumer.consume_observability_pipelines_worker_logs_enabled(
+        config.observability_pipelines_worker.logs.enabled.clone(),
+    );
+    consumer.consume_observability_pipelines_worker_logs_url(config.observability_pipelines_worker.logs.url.clone());
     consumer.consume_observability_pipelines_worker_metrics_enabled(
         config.observability_pipelines_worker.metrics.enabled.clone(),
     );
@@ -640,6 +699,9 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_origin_detection_unified(config.origin_detection_unified.clone());
     consumer.consume_otelcollector_gateway_mode(config.otelcollector.gateway.mode.clone());
     consumer.consume_otlp_config_debug_verbosity(config.otlp_config.debug.verbosity.clone());
+    consumer.consume_otlp_config_logs_batch_flush_timeout(config.otlp_config.logs.batch.flush_timeout.clone());
+    consumer.consume_otlp_config_logs_batch_max_size(config.otlp_config.logs.batch.max_size.clone());
+    consumer.consume_otlp_config_logs_batch_min_size(config.otlp_config.logs.batch.min_size.clone());
     consumer.consume_otlp_config_logs_enabled(config.otlp_config.logs.enabled.clone());
     consumer.consume_otlp_config_logs_infra_attributes_tags_as_ddtags(
         config.otlp_config.logs.infra_attributes.tags_as_ddtags.clone(),
@@ -883,6 +945,8 @@ pub fn drive(config: &DatadogConfiguration, consumer: &mut impl DatadogConfigWit
     consumer.consume_use_v2_api_series(config.use_v2_api.series.clone());
     consumer.consume_use_v3_api_series_enabled(config.use_v3_api.series.enabled.clone());
     consumer.consume_use_v3_api_series_endpoints(config.use_v3_api.series.endpoints.clone());
+    consumer.consume_vector_logs_enabled(config.vector.logs.enabled.clone());
+    consumer.consume_vector_logs_url(config.vector.logs.url.clone());
     consumer.consume_vector_metrics_enabled(config.vector.metrics.enabled.clone());
     consumer.consume_vector_metrics_url(config.vector.metrics.url.clone());
     consumer.consume_vector_metrics_use_v3_api_series(config.vector.metrics.use_v3_api.series.clone());

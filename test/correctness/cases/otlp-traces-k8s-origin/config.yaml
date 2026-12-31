@@ -1,0 +1,99 @@
+description: >-
+  ADP and the Agent receive OTLP traces that identify the load container by pod UID and container name.
+  Both must resolve the container ID from the kubelet's workload data and add it to the traces.
+timeout: 10m
+subject_os: [linux]
+participants:
+  adp:
+    type: agent-adp
+    subject: true
+    realization: {enclosure: kubernetes-pod}
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_REMOTE_AGENT_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      # With every proxy signal off, the Agent in this pod builds no OTLP pipeline.
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_LOGS: "false"
+      DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_METRICS: "false"
+      DD_DATA_PLANE_EXPERIMENTAL_OTLP_PROXY_TRACES: "false"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-adp.api}
+  agent:
+    type: agent
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-agent.api}
+  intake-adp: {type: datadog-intake}
+  intake-agent: {type: datadog-intake}
+  load:
+    type: millstone
+    with: {start: on_release}
+    files:
+      millstone.yaml: {from: millstone.yaml, template: true}
+    connect: {comparison_target: adp.otlp_grpc, baseline_target: agent.agent_otlp_grpc}
+procedure:
+  # The Agent uses the same pod data to resolve the container and its tags. ADP gets External Data on a separate stream.
+  - parallel:
+      - step: workload_has
+        on: adp
+        entities:
+          - {id: "container_id://{{ load.container_id }}", tags: [kube_container_name:load]}
+          - {id: "kubernetes_pod_uid://{{ load.pod_uid }}", tags: [pod_phase:running, kube_qos:BestEffort]}
+        external_data:
+          - {pod_uid: "{{ load.pod_uid }}", container_name: load, container_id: "{{ load.container_id }}"}
+        timeout: 3m
+      - step: workload_has
+        on: agent
+        entities:
+          - {id: "container_id://{{ load.container_id }}", tags: [kube_container_name:load]}
+          - {id: "kubernetes_pod_uid://{{ load.pod_uid }}", tags: [pod_phase:running, kube_qos:BestEffort]}
+        timeout: 3m
+      - {step: port_listening, on: adp, endpoint: otlp_grpc, timeout: 2m}
+      - {step: port_listening, on: agent, endpoint: agent_otlp_grpc, timeout: 2m}
+  - {step: release, on: load, timeout: 30s}
+  - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
+  - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
+  - parallel:
+      - {step: intake_settled, on: intake-adp, telemetry: traces, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: traces, sender: trace-agent, timeout: 2m}
+      - step: intake_from
+        on: intake-adp
+        telemetry: spans
+        select: {service: probe-k8s-origin}
+        sender: adp
+        timeout: 1m
+      - step: intake_from
+        on: intake-agent
+        telemetry: spans
+        select: {service: probe-k8s-origin}
+        sender: trace-agent
+        timeout: 1m
+      - step: intake_from
+        on: intake-adp
+        telemetry: trace_stats
+        select: {service: probe-k8s-origin}
+        sender: adp
+        timeout: 1m
+  - {step: process_stable_for, on: load, duration: 1s}
+  - step: compare
+    telemetry: traces
+    comparison: intake-adp
+    baseline: intake-agent
+    traces:
+      min_traces: 10
+      min_spans: 10
+      # The load sends a top-level gRPC span for OriginService/Get.
+      min_stats_groups: 1
+      spans:
+        - service: probe-k8s-origin
+          resource: OriginService/Get
+          meta: {container.id: "{{ load.container_id }}"}

@@ -261,8 +261,8 @@ during the build process and is used to drive a number of behaviors:
 - outputting the version of ADP, when it was built, the build architecture, etc, as a log at startup
 - special constant identifiers that are used to populate things like HTTP request headers (user agent, etc)
 
-This build metadata is calculated with a Make target—`emit-adp-build-metadata`—which populates it during local builds or
-regular CI builds. The relevant build arguments are all prefixed with `APP_` and are as follows:
+CI jobs pass these values from GitLab CI variables, and local builds derive them from Git and the environment. Each
+build argument uses the `APP_` prefix:
 
 - `APP_GIT_HASH`: the Git commit the build was performed from (set to the GitLab CI commit SHA)
 - `APP_BUILD_TIME`: the time the build was performed (set to the creation time of the GitLab CI pipeline)

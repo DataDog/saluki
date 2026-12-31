@@ -25,6 +25,7 @@ pub(crate) fn forwarder_configuration(shared: &SharedConfiguration) -> Forwarder
     ForwarderConfiguration {
         endpoint_concurrency: forwarder.max_concurrent_requests,
         endpoint_concurrency_multiplier: forwarder.num_workers,
+        max_idle_connections_per_host: forwarder.effective_max_idle_connections_per_host(),
         request_timeout_secs: forwarder.timeout,
         endpoint_buffer_size: forwarder.high_prio_buffer_size,
         endpoint: EndpointConfiguration::new(
@@ -136,7 +137,12 @@ pub(crate) fn datadog_metrics_configuration(shared: &SharedConfiguration) -> Dat
 
 /// Builds the Multi-Region Failover settings.
 pub(crate) fn mrf_configuration(mrf: &multi_region_failover::Domain) -> MrfConfiguration {
-    MrfConfiguration::new(mrf.enabled, mrf.api_key.clone(), mrf.metrics_endpoint_url())
+    MrfConfiguration::new(
+        mrf.enabled,
+        mrf.api_key.clone(),
+        mrf.metrics_endpoint_url(),
+        mrf.traces_endpoint_url(),
+    )
 }
 
 fn opw_metrics(endpoints: &shared::Endpoints) -> OpwMetricsConfiguration {
@@ -196,8 +202,8 @@ mod tests {
 
     use agent_data_plane_config::{
         shared::{
-            AltMetricsIntake, AltTracesIntake, Compression, Endpoints, Forwarder, MetricsEncoding, Proxy, Tls,
-            TracesIntake, V3ApiEncoding, V3ApiSettings as ModelV3ApiSettings,
+            AltMetricsIntake, AltTracesIntake, Compression, Endpoints, Forwarder, LogsIntake, MetricsEncoding, Proxy,
+            Tls, TracesIntake, V3ApiEncoding, V3ApiSettings as ModelV3ApiSettings,
         },
         ConfigValue,
     };
@@ -245,6 +251,7 @@ mod tests {
                     high_prio_buffer_size: 24,
                     http_protocol: shared::ForwarderHttpProtocol::Http1,
                     max_concurrent_requests: 25,
+                    max_idle_connections_per_host: Some(71),
                     num_workers: 26,
                     outdated_file_in_days: 27,
                     recovery_interval: 28,
@@ -285,6 +292,13 @@ mod tests {
                     },
                     skip_main_endpoint: false,
                     connection_reset_interval: Duration::from_secs(57),
+                },
+                // The shared forwarders don't read the logs intake.
+                logs: LogsIntake {
+                    logs_dd_url: "https://logs.example.com".to_string(),
+                    dd_url: "logs-host.example.com".to_string(),
+                    api_key: "logs-key".to_string(),
+                    ..LogsIntake::default()
                 },
             },
             metrics_encoding: MetricsEncoding {
@@ -372,6 +386,7 @@ mod tests {
 
         assert_eq!(25, config.endpoint_concurrency);
         assert_eq!(26, config.endpoint_concurrency_multiplier);
+        assert_eq!(71, config.max_idle_connections_per_host);
         assert_eq!(34, config.request_timeout_secs);
         assert_eq!(24, config.endpoint_buffer_size);
         // The primary endpoint comes from the explicit site, because `dd_url` is only at its default.
@@ -459,6 +474,17 @@ mod tests {
         assert_eq!(endpoint, traces_forwarder_configuration(&shared).endpoint);
         // The shared forwarder keeps sending to its primary endpoint.
         assert!(forwarder_configuration(&shared).endpoint != endpoint);
+    }
+
+    #[test]
+    fn the_idle_connection_pool_falls_back_to_forwarder_num_workers() {
+        let mut shared = distinct_shared_configuration();
+        shared.endpoints.forwarder.max_idle_connections_per_host = None;
+
+        let config = forwarder_configuration(&shared);
+
+        assert_eq!(26, config.max_idle_connections_per_host);
+        assert_eq!(26, config.endpoint_concurrency_multiplier);
     }
 
     #[test]
@@ -581,5 +607,12 @@ mod tests {
         assert!(config.is_enabled());
         assert_eq!(Some("mrf-api-key"), config.api_key());
         assert_eq!(Some("https://app.mrf.datadoghq.eu"), config.metrics_endpoint_url());
+        assert_eq!(
+            Some((
+                "https://trace.agent.mrf.datadoghq.eu".to_string(),
+                "mrf-api-key".to_string()
+            )),
+            config.traces_endpoint_override()
+        );
     }
 }

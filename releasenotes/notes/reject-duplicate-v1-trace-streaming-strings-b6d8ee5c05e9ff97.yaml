@@ -1,0 +1,7 @@
+---
+fixes:
+  - |
+    Reject a ``/v1.0/traces`` payload that sends the same string as a literal more than once, or that sends the empty
+    string as a literal, with status ``400`` and the ``decoding_error`` reason, as the Datadog Agent does. This
+    includes a duplicate entry in the payload's string table, and an empty entry at any position other than the first.
+    Strings that become equal only after invalid UTF-8 is replaced are not duplicates.

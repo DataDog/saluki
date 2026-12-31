@@ -11,7 +11,7 @@ use super::read::{repair_utf8, shared, ResolvedBytes};
 ///
 /// The v1.0 wire format deduplicates strings: the first time a string appears it is serialized as a
 /// literal and appended here; later occurrences are `uint32` indices into this table. Index 0 is
-/// always the empty string.
+/// always the empty string. A literal that the table already holds is an error.
 ///
 /// This is a decode-time-only structure. String references are resolved to owned [`MetaString`]
 /// values as the payload is decoded, so the table is not retained in the decoded output. Each resolution is charged
@@ -21,7 +21,7 @@ pub struct StringTable {
     /// Index of each string sent as valid UTF-8, hashed by its text.
     ///
     /// The table holds only the indexes, and compares a candidate with the string at its index, so that no string is
-    /// stored twice.
+    /// stored twice. Repaired strings aren't here, so the first valid copy of a repaired string isn't a duplicate.
     indexes: HashTable<u32>,
     /// Index of each string sent with invalid UTF-8, by the bytes sent: two can repair to the same text.
     repaired: FastHashMap<Box<[u8]>, u32>,
@@ -44,64 +44,52 @@ impl StringTable {
         }
     }
 
-    /// Adds a string, sent as `raw`, to the table and returns its index.
+    /// Adds a streaming string, sent as `raw`, to the table and returns its index.
     ///
-    /// As in the trace-agent, a streaming string that the table already holds keeps its index. An encoder sends each
-    /// string as a literal only once. A payload that sends a string again, or sends the empty string, must not shift
-    /// the indexes of later strings. The table tells strings apart by the bytes sent, as the trace-agent does. It
-    /// repairs invalid UTF-8 (see [`repair_utf8`](super::read::repair_utf8)).
-    pub fn add(&mut self, raw: &[u8]) -> u32 {
-        let text = simdutf8::basic::from_utf8(raw).ok();
-        let existing = match text {
-            Some(text) => self
-                .indexes
-                .find(hash_text(text), |&index| self.strings[index as usize] == text),
-            None => self.repaired.get(raw),
-        };
-        match existing {
-            Some(index) => *index,
-            None => self.push(raw, text),
-        }
-    }
-
-    /// Appends a string, sent as `raw`, to the table and returns its index, even if the table already holds it.
-    ///
-    /// As in the trace-agent, for the string table field: a duplicate takes an index of its own, and a later
-    /// [`add`](Self::add) of the same string returns the index added last.
-    pub fn add_unchecked(&mut self, raw: &[u8]) -> u32 {
-        self.push(raw, simdutf8::basic::from_utf8(raw).ok())
-    }
-
-    /// Appends `raw`, whose text is `text` if it's valid UTF-8, and indexes it.
+    /// Streaming-string indexes are positional, so an encoder sends each string as a literal only once. A string that
+    /// the table already holds, the empty string included, would shift the indexes of all later strings, so it's an
+    /// error. As in the trace-agent, the table tells strings apart by the bytes sent, and it repairs invalid UTF-8 (see
+    /// [`repair_utf8`](super::read::repair_utf8)). Two strings that become equal only after repair aren't duplicates,
+    /// and each takes its own index. This includes the first valid copy of a string whose first copy was repaired.
     ///
     /// A string too long to inline gets one shared allocation, so that every reference to it shares it: cloning an
     /// owned [`MetaString`] copies it.
-    fn push(&mut self, raw: &[u8], text: Option<&str>) -> u32 {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DecodeError::DuplicateStreamingString`] if the table already holds a string sent as `raw`.
+    pub fn add_streaming(&mut self, raw: &[u8]) -> Result<u32, DecodeError> {
         let index = self.strings.len() as u32;
-        let value = match text {
-            Some(text) => {
+        let value = match simdutf8::basic::from_utf8(raw) {
+            Ok(text) => {
                 let strings = &self.strings;
-                let hash = hash_text(text);
                 match self.indexes.entry(
-                    hash,
+                    hash_text(text),
                     |&existing| strings[existing as usize] == text,
                     |&existing| hash_text(&strings[existing as usize]),
                 ) {
-                    // A duplicate from the string table field: later references to the string take the new index.
-                    Entry::Occupied(mut entry) => *entry.get_mut() = index,
+                    Entry::Occupied(entry) => {
+                        return Err(DecodeError::DuplicateStreamingString {
+                            index,
+                            first: *entry.get(),
+                        })
+                    }
                     Entry::Vacant(entry) => {
                         entry.insert(index);
                     }
                 }
                 shared(text)
             }
-            None => {
+            Err(_) => {
+                if let Some(&first) = self.repaired.get(raw) {
+                    return Err(DecodeError::DuplicateStreamingString { index, first });
+                }
                 self.repaired.insert(raw.into(), index);
                 shared(&repair_utf8(raw))
             }
         };
         self.strings.push(value);
-        index
+        Ok(index)
     }
 
     /// Resolves an index to its string.

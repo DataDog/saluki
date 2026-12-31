@@ -27,14 +27,12 @@ apm_config:
   enable_rare_sampler: true
   features: ["disable_otel_scope_convention"]
 
-# Enable OTLP receiver on gRPC. Only ADP reads the key of the marking by span kind. The infra attributes would add the
-# `provider_kind` tag to the spans.
+# Enable OTLP receiver on gRPC. The infra attributes would add the `provider_kind` tag to the spans.
 otlp_config:
   receiver:
     protocols:
       grpc:
         endpoint: "0.0.0.0:{{ self.endpoints.agent_otlp_grpc.port }}"
   traces:
-    enable_otlp_compute_top_level_by_span_kind: false
     infra_attributes:
       enabled: false

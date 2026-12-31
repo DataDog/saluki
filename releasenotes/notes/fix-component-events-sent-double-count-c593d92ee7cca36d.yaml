@@ -1,0 +1,6 @@
+fixes:
+  - |
+    Fix the ``component_events_sent_total`` internal metric, which counted some events twice when a component sent them
+    to the next component in the topology. The metric also no longer counts discarded or skipped events as sent.
+    Reported values for affected components are lower after this change. The data that Agent Data Plane sends is not
+    affected.

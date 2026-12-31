@@ -37,11 +37,10 @@ use datadog_protos::traces::{
 };
 use protobuf::{EnumOrUnknown, MessageField};
 use saluki_common::collections::FastHashMap;
+use saluki_core::data_model::event::trace::SamplingPriority;
 use serde::de::{self, DeserializeSeed, Deserializer, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::Deserialize as _;
 use serde_json::value::RawValue;
-
-use crate::decoders::datadog::v04::PRIORITY_NONE;
 
 /// Go's `base64.StdEncoding`, which requires padding but not zeroed trailing bits.
 const STD_ENCODING: GeneralPurpose = GeneralPurpose::new(
@@ -83,7 +82,7 @@ impl<'de> Visitor<'de> for TracesVisitor {
             if !spans.is_empty() {
                 // As the trace-agent builds them.
                 chunks.push(TraceChunk {
-                    priority: PRIORITY_NONE,
+                    priority: SamplingPriority::NoPriority.as_i32(),
                     spans,
                     ..TraceChunk::default()
                 });
@@ -120,7 +119,7 @@ pub(super) fn decode_spans(json: &[u8]) -> Result<Vec<TraceChunk>, serde_json::E
     Ok(chunks
         .into_iter()
         .map(|spans| TraceChunk {
-            priority: PRIORITY_NONE,
+            priority: SamplingPriority::NoPriority.as_i32(),
             spans,
             ..TraceChunk::default()
         })

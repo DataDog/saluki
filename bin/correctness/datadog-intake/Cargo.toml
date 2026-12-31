@@ -38,6 +38,7 @@ tower-http = { workspace = true, features = [
   "decompression-deflate",
   "decompression-gzip",
   "decompression-zstd",
+  "timeout",
 ] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = [
@@ -55,5 +56,6 @@ tonic-prost-build = { workspace = true }
 [dev-dependencies]
 async-compression = { workspace = true, features = ["tokio"] }
 http-body-util = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
 tonic-prost = { workspace = true }
 tower = { workspace = true, features = ["util"] }

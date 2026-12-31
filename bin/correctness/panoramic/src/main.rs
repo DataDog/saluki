@@ -32,6 +32,9 @@ use self::collector::{
 
 mod core;
 
+#[cfg(test)]
+mod fakes;
+
 mod events;
 use self::events::create_event_channel;
 

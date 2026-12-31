@@ -218,7 +218,7 @@ pub(super) fn weight_root(span: &Span) -> f32 {
 }
 
 /// Get the cumulative sample rate of the trace to which this span belongs.
-fn get_global_rate(span: &Span) -> f64 {
+pub(super) fn get_global_rate(span: &Span) -> f64 {
     span.attributes
         .get(KEY_SAMPLING_RATE_GLOBAL)
         .and_then(AttributeValue::as_f64)

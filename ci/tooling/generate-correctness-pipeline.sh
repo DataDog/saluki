@@ -9,10 +9,25 @@
 
 set -euo pipefail
 
-# Header: pull in the mixins, declare the lone stage.
+# Header: pull in the mixins, declare the lone stage, and set the auto-cancellation policy. A child pipeline doesn't
+# inherit `workflow` or `default` from its parent, so this repeats the policy of .gitlab-ci.yml: a new commit cancels
+# the jobs, except on `main` and release branches. The policy can't be in the mixins file, because the parent pipeline
+# includes that file too. Scheduled pipelines run on `main`, so they need no rule here.
 cat <<'EOF'
 include:
   - local: .gitlab/correctness-mixins.yml
+
+workflow:
+  auto_cancel:
+    on_new_commit: interruptible
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH =~ /^releases\//
+      auto_cancel:
+        on_new_commit: none
+    - when: always
+
+default:
+  interruptible: true
 
 stages:
   - test

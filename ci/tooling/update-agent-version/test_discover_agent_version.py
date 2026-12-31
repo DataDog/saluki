@@ -1,4 +1,5 @@
 import contextlib
+import datetime
 import hashlib
 import http.client
 import importlib.util
@@ -21,8 +22,8 @@ agent_version = subject.agent_version
 
 from test_agent_version import make_version_file  # noqa: E402
 
-# Test-only commits and versions; none of these identify real Agent builds. The pipelines are newer than the first one
-# with per-pipeline Windows tags; the pinned nightly from `make_version_file` is older.
+# Test-only commits and versions; none of these identify real Agent builds. The pinned nightly from `make_version_file`
+# is older than these pipelines.
 OLD_REVISION = "0123456789abcdef0123456789abcdef01234567"
 REVISION = "89abcdef0123456789abcdef0123456789abcdef"
 VERSION = "7.87.0-devel+git.50.89abcde.pipeline.170000000"
@@ -30,11 +31,10 @@ WINDOWS_OS = "10.0.20348.4529"
 HUB = "https://registry-1.docker.io/v2/datadog/agent-dev"
 DATADOG = "https://registry.datadoghq.com/v2/agent"
 GITHUB = "https://api.github.com/repos/DataDog/datadog-agent"
-S3_XMLNS = "http://s3.amazonaws.com/doc/2006-03-01/"
 
 
 class FakeWeb:
-    """An in-memory registry, package bucket and GitHub API."""
+    """An in-memory registry, Docker Hub tag list, package bucket and GitHub API."""
 
     def __init__(self):
         self.routes = {}
@@ -93,46 +93,43 @@ def labels(version, revision):
     return {subject.VERSION_LABEL: version, subject.REVISION_LABEL: revision}
 
 
-def dmg_key(version, arch):
-    return agent_version.macos_package_url("nightly", version, arch).removeprefix(f"{subject.MACOS_NIGHTLY_BUCKET}/")
+def hub_page_url(page=1):
+    query = {"name": subject.HUB_TAG_FILTER, "ordering": "last_updated", "page_size": subject.HUB_PAGE_SIZE}
+    if page > 1:
+        query["page"] = page
+    return f"{subject.HUB_TAGS_URL}?{subject.urllib.parse.urlencode(query)}"
 
 
-def listing_url(minor, token=None):
-    query = {"list-type": "2", "prefix": f"{subject.MACOS_NIGHTLY_PREFIX}{minor}."}
-    if token:
-        query["continuation-token"] = token
-    return f"{subject.MACOS_NIGHTLY_BUCKET}?{subject.urllib.parse.urlencode(query)}"
+def list_tags(web, *pages):
+    """Serve the Docker Hub tag list, one page for each list of `(name, last_updated)`, newest first."""
+    for number, entries in enumerate(pages, start=1):
+        document = {
+            "next": hub_page_url(number + 1) if number < len(pages) else None,
+            "results": [{"name": name, "last_updated": updated} for name, updated in entries],
+        }
+        web.routes[("GET", hub_page_url(number))] = [(200, {}, json.dumps(document).encode())]
 
 
-def listing_page(keys, next_token=None):
-    contents = "".join(f"<Contents><Key>{key}</Key></Contents>" for key in sorted(keys))
-    truncated = "<IsTruncated>false</IsTruncated>"
-    if next_token:
-        truncated = f"<IsTruncated>true</IsTruncated><NextContinuationToken>{next_token}</NextContinuationToken>"
-    return f'<ListBucketResult xmlns="{S3_XMLNS}">{truncated}{contents}</ListBucketResult>'.encode()
+def hub_time(pipeline_id):
+    """Return a `last_updated` for the Windows tag of a test pipeline: later pipelines publish later."""
+    moment = datetime.datetime(2026, 11, 20, tzinfo=datetime.timezone.utc) + datetime.timedelta(
+        minutes=pipeline_id - 170000000
+    )
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def list_dmgs(web, *versions, minors=("7.87",), extra_keys=()):
-    """Serve one listing page per minor, with both DMGs of each version; `extra_keys` go in the first minor."""
-    pages = {minor: [] for minor in minors}
-    pages[minors[0]] += extra_keys
-    for version in versions:
-        pages.setdefault(agent_version.version_minor(version), []).extend(
-            dmg_key(version, arch) for arch in agent_version.MACOS_ARCHITECTURES
-        )
-    for minor, keys in pages.items():
-        web.routes[("GET", listing_url(minor))] = [(200, {}, listing_page(keys))]
+def tag_entries(*versions, revisions=None):
+    """Return the tag list entries of each nightly's per-pipeline Windows tag, newest first."""
+    revisions = revisions or {}
+    entries = [
+        (windows_tag(version, revisions.get(version, REVISION)), hub_time(subject.pipeline_of(version)))
+        for version in versions
+    ]
+    return sorted(entries, key=lambda entry: entry[1], reverse=True)
 
 
-def tag_devel(web, *minors):
-    """Publish the Agent `main` development tags for these minors."""
-    for minor in minors:
-        tag = f"{minor}.0-devel"
-        web.json(f"{GITHUB}/git/ref/tags/{tag}", {"ref": f"refs/tags/{tag}"})
-
-
-def listings(web):
-    return [url for _, url in web.requests if url.startswith(subject.MACOS_NIGHTLY_BUCKET + "?")]
+def hub_requests(web):
+    return [url for _, url in web.requests if url.startswith(subject.HUB_TAGS_URL)]
 
 
 def publish_windows(web, version, revision, tag):
@@ -151,17 +148,17 @@ def publish_windows(web, version, revision, tag):
 
 
 def windows_tag(version, revision):
-    return subject.WINDOWS_PIPELINE_TAG.format(sha8=revision[:8], pipeline_id=subject.pipeline_of(version))
+    return f"nightly-main-{revision[:8]}-{subject.pipeline_of(version)}-py3-jmx-win-servercore"
 
 
-def publish_nightly(web, version=VERSION, revision=REVISION, linux_version=None, skip=(), on_main=True,
+def publish_nightly(web, version=VERSION, revision=REVISION, linux_version=None, skip=(), pregate=(), on_main=True,
                     base=OLD_REVISION):
     """Publish a nightly's Windows, Linux and package artifacts, and its Agent history; return the Windows child digest.
 
-    `skip` leaves out `windows`, `linux`, `dmgs`, or `deb-<arch>`. The DMG listing is served separately by `list_dmgs`.
+    `skip` leaves out `windows`, `linux`, or a package, which `package_names` names. `pregate` publishes a package only
+    at its pre-gate location, and `both` in it publishes every package at both locations. The tag list is served
+    separately by `list_tags`.
     """
-    short_sha = agent_version.NIGHTLY_VERSION_RE.fullmatch(version).group(5) if "devel" in version else revision[:7]
-    web.add("GET", f"{GITHUB}/commits/{short_sha}", (200, {}, revision.encode()))
     web.json(f"{GITHUB}/compare/{revision}...main", {"status": "ahead" if on_main else "diverged"})
     if base:
         web.json(f"{GITHUB}/compare/{base}...{revision}", {"status": "ahead"})
@@ -171,7 +168,8 @@ def publish_nightly(web, version=VERSION, revision=REVISION, linux_version=None,
         windows = publish_windows(web, version, revision, tag)
     if "linux" not in skip:
         publish_linux(web, HUB, f"nightly-full-main-{revision[:8]}-jmx", linux_version or version, revision)
-    publish_packages(web, "nightly", version, skip)
+    if agent_version.NIGHTLY_VERSION_RE.fullmatch(version):
+        publish_packages(web, "nightly", version, skip, pregate)
     return windows
 
 
@@ -186,12 +184,27 @@ def publish_linux(web, base, tag, version, revision, windows_child=None):
     return web.index(base, entries, tag)
 
 
-def publish_packages(web, kind, version, skip=()):
-    for arch in agent_version.MACOS_ARCHITECTURES if "dmgs" not in skip else ():
-        web.package(agent_version.macos_package_url(kind, version, arch), f"dmg {arch} {version}".encode())
-    for arch in agent_version.LINUX_ARCHITECTURES:
-        if f"deb-{arch}" not in skip:
-            web.package(agent_version.debug_deb_url(kind, version, arch), f"deb {arch} {version}".encode())
+def package_name(section, arch):
+    return f"dmg-{arch}" if section == "macos" else f"deb-{arch}"
+
+
+def package_contents(url):
+    return f"package at {url}".encode()
+
+
+def publish_packages(web, kind, version, skip=(), pregate=()):
+    """Publish each package at its gated location, or at its pre-gate one if `pregate` names it."""
+    for section, arch in subject.PACKAGES:
+        name = package_name(section, arch)
+        if name in skip:
+            continue
+        urls = agent_version.package_urls(kind, version, section, arch)
+        if "both" in pregate:
+            published = urls
+        else:
+            published = urls[1:] if name in pregate else urls[:1]
+        for url in published:
+            web.package(url, package_contents(url))
 
 
 class FakeClock:
@@ -235,12 +248,38 @@ MORNING_REVISION = "a01f29e0" + "1" * 32
 MIDDAY_REVISION = "30c1a0d7" + "2" * 32
 MORNING = nightly_version(403, MORNING_REVISION[:7], 170000500)
 MIDDAY = nightly_version(415, MIDDAY_REVISION[:7], 170000600)
+# Tags that contain the filter substring but aren't per-pipeline tags.
+OTHER_TAGS = (
+    "main-py3-jmx-win-servercore-ltsc2022",
+    "nightly-main-89abcdef-py3-jmx-win-servercore",
+    "nightly-py3-jmx-win-servercore",
+    "some-feature-branch-py3-jmx-win-servercore-ltsc2025",
+)
+
+
+def other_entries(count, newest="2026-11-21T00:00:00Z"):
+    """Return `count` tag list entries that aren't per-pipeline tags, one second apart, from `newest` back."""
+    start = agent_version.parse_built_at(newest)
+    return [
+        (OTHER_TAGS[n % len(OTHER_TAGS)], (start - datetime.timedelta(seconds=n)).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+        for n in range(count)
+    ]
 
 
 class NightlyDiscoveryTest(DiscoveryTest):
-    def test_selects_a_complete_matching_set(self):
+    def assert_packages(self, integration, expected):
+        """Check that each package is at its `gated` or `pregate` location, and hashed from there."""
+        for section, arch in subject.PACKAGES:
+            location = expected.get(package_name(section, arch), "gated")
+            urls = agent_version.package_urls("nightly", integration["version"], section, arch)
+            url = urls[0] if location == "gated" else urls[1]
+            package = integration[section][arch]
+            self.assertEqual(package["url"], url, package_name(section, arch))
+            self.assertEqual(package["sha256"], hashlib.sha256(package_contents(url)).hexdigest())
+
+    def test_selects_a_complete_promoted_set(self):
         windows_child = publish_nightly(self.web)
-        list_dmgs(self.web, VERSION)
+        list_tags(self.web, tag_entries(VERSION))
 
         version_file = self.nightly(make_version_file())
 
@@ -252,161 +291,218 @@ class NightlyDiscoveryTest(DiscoveryTest):
         self.assertEqual(integration["windows"]["image"], f"datadog/agent-dev@{windows_child}")
         self.assertEqual(integration["windows"]["os_version"], WINDOWS_OS)
         self.assertIsNotNone(integration["windows"]["source_index_digest"])
-        self.assertEqual(
-            integration["macos"]["arm64"]["sha256"], hashlib.sha256(f"dmg arm64 {VERSION}".encode()).hexdigest()
-        )
+        self.assert_packages(integration, {})
         self.assertNotIn("target", version_file)
 
-    def test_replays_a_midday_build_that_publishes_late(self):
-        # A morning nightly is complete. A midday nightly publishes its images, then its packages hours later.
+    def test_selects_a_complete_pregate_set(self):
+        names = [package_name(section, arch) for section, arch in subject.PACKAGES]
+        publish_nightly(self.web, pregate=names)
+        list_tags(self.web, tag_entries(VERSION))
+
+        version_file = self.nightly(make_version_file())
+
+        self.assertEqual(agent_version.validate_version_file(version_file), [])
+        self.assert_packages(version_file["integration"], dict.fromkeys(names, "pregate"))
+        _, body = subject.describe(version_file, make_version_file(), "main")
+        self.assertIn("macOS arm64 (pre-gate): https://s3.amazonaws.com/dd-agent-macostesting/ci/datadog-agent/", body)
+        self.assertIn("**Not promoted:** macOS arm64, macOS x86_64, Debug package amd64, Debug package arm64", body)
+
+    def test_mixes_promoted_and_pregate_packages(self):
+        publish_nightly(self.web, pregate=("dmg-x86_64", "deb-arm64"))
+        list_tags(self.web, tag_entries(VERSION))
+
+        version_file = self.nightly(make_version_file())
+
+        self.assert_packages(version_file["integration"], {"dmg-x86_64": "pregate", "deb-arm64": "pregate"})
+        _, body = subject.describe(version_file, make_version_file(), "main")
+        self.assertIn("**Not promoted:** macOS x86_64, Debug package arm64 came from", body)
+
+    def test_prefers_the_promoted_package_and_downloads_only_it(self):
+        publish_nightly(self.web, pregate=("both",))
+        list_tags(self.web, tag_entries(VERSION))
+
+        version_file = self.nightly(make_version_file())
+
+        self.assert_packages(version_file["integration"], {})
+        pregate = {urls[1] for urls in (agent_version.package_urls("nightly", VERSION, *p) for p in subject.PACKAGES)}
+        self.assertFalse([request for request in self.web.requests if request[1] in pregate])
+        _, body = subject.describe(version_file, make_version_file(), "main")
+        self.assertNotIn("pre-gate", body)
+
+    def test_skips_a_nightly_missing_a_package_for_an_older_complete_one(self):
+        for missing in ("deb-amd64", "dmg-arm64"):
+            with self.subTest(missing=missing):
+                self.web.routes.clear()
+                publish_nightly(self.web, MORNING, MORNING_REVISION, pregate=("dmg-arm64", "deb-amd64"))
+                publish_nightly(self.web, MIDDAY, MIDDAY_REVISION, pregate=("dmg-arm64", "deb-amd64"), skip=(missing,))
+                revisions = {MORNING: MORNING_REVISION, MIDDAY: MIDDAY_REVISION}
+                list_tags(self.web, tag_entries(MORNING, MIDDAY, revisions=revisions))
+
+                self.assertEqual(self.nightly(make_version_file())["integration"]["version"], MORNING)
+
+    def test_replays_a_build_whose_packages_publish_late(self):
+        # The midday pipeline publishes its Windows tag before all of its packages are uploaded.
+        revisions = {MORNING: MORNING_REVISION, MIDDAY: MIDDAY_REVISION}
         publish_nightly(self.web, MORNING, MORNING_REVISION)
-        publish_nightly(self.web, MIDDAY, MIDDAY_REVISION, skip=("dmgs", "deb-amd64", "deb-arm64"))
-        list_dmgs(self.web, MORNING)
+        publish_nightly(self.web, MIDDAY, MIDDAY_REVISION, skip=("dmg-arm64", "deb-amd64", "deb-arm64"))
+        list_tags(self.web, tag_entries(MORNING, MIDDAY, revisions=revisions))
         self.assertEqual(self.nightly(make_version_file())["integration"]["version"], MORNING)
 
-        # The midday DMGs are listed before its debug packages are published.
-        list_dmgs(self.web, MORNING, MIDDAY)
-        publish_packages(self.web, "nightly", MIDDAY, skip=("deb-amd64", "deb-arm64"))
+        publish_packages(self.web, "nightly", MIDDAY, skip=("deb-amd64", "deb-arm64"), pregate=("dmg-arm64",))
         self.assertEqual(self.nightly(make_version_file())["integration"]["version"], MORNING)
 
-        publish_packages(self.web, "nightly", MIDDAY)
+        publish_packages(self.web, "nightly", MIDDAY, skip=("dmg-arm64", "dmg-x86_64"), pregate=("deb-amd64",))
         self.assertEqual(self.nightly(make_version_file())["integration"]["version"], MIDDAY)
 
-    def test_scans_across_a_minor_rollover(self):
-        newer = nightly_version(53, "6ad3575", 170000900, minor="7.88")
-        revision = "6ad3575" + "3" * 33
-        publish_nightly(self.web, VERSION, REVISION)
-        publish_nightly(self.web, newer, revision)
-        tag_devel(self.web, "7.88")
-        list_dmgs(self.web, VERSION, newer)
+    def test_finds_the_pipeline_tags_among_other_tags(self):
+        # On 2026-12-21, a page of 100 tags held six per-pipeline tags.
+        versions = [nightly_version(60 + n, "89abcde", 170000000 + 10 * n) for n in range(6)]
+        for version in versions:
+            publish_nightly(self.web, version, skip=("dmg-arm64",))
+        publish_nightly(self.web, versions[0])
+        entries = sorted(tag_entries(*versions) + other_entries(94), key=lambda entry: entry[1], reverse=True)
+        list_tags(self.web, entries, other_entries(100, newest="2026-11-01T00:00:00Z"))
 
-        self.assertEqual(self.nightly(make_version_file())["integration"]["version"], newer)
-        self.assertEqual(listings(self.web), [listing_url("7.87"), listing_url("7.88")])
+        self.assertEqual(self.nightly(make_version_file())["integration"]["version"], versions[0])
+        self.assertEqual(hub_requests(self.web), [hub_page_url(1), hub_page_url(2)])
 
-    def test_skips_a_minor_without_nightlies_at_a_digit_boundary(self):
-        # 7.100 sorts before 7.98 as text. 7.99 never publishes a complete nightly.
-        current = make_version_file(version="7.98.0-devel+git.42.0123456.pipeline.98765")
-        newer = nightly_version(12, "89abcde", 170000000, minor="7.100")
-        publish_nightly(self.web, newer)
-        tag_devel(self.web, "7.99", "7.100")
-        list_dmgs(self.web, newer, minors=("7.98", "7.99"))
+    def test_reads_later_pages_until_it_reaches_the_current_nightly(self):
+        publish_nightly(self.web)
+        list_tags(
+            self.web, other_entries(100), tag_entries(VERSION) + other_entries(99, newest="2026-11-19T00:00:00Z"),
+            other_entries(100, newest="2026-11-14T00:00:00Z"), other_entries(100, newest="2026-11-10T00:00:00Z"),
+        )
+        self.assertEqual(self.nightly(make_version_file())["integration"]["version"], VERSION)
+        self.assertEqual(hub_requests(self.web), [hub_page_url(1), hub_page_url(2), hub_page_url(3)])
 
-        self.assertEqual(self.nightly(current)["integration"]["version"], newer)
-        self.assertEqual(listings(self.web), [listing_url("7.98"), listing_url("7.99"), listing_url("7.100")])
-
-    def test_scans_across_a_major_rollover(self):
-        # 10.0 sorts before 9.12 as text.
-        current = make_version_file(version="9.12.0-devel+git.42.0123456.pipeline.98765")
-        newer = nightly_version(3, "89abcde", 170000000, minor="10.0")
-        publish_nightly(self.web, newer)
-        tag_devel(self.web, "10.0")
-        list_dmgs(self.web, newer, minors=("9.12",))
-
-        self.assertEqual(self.nightly(current)["integration"]["version"], newer)
-        self.assertEqual(listings(self.web), [listing_url("9.12"), listing_url("10.0")])
-
-    def test_fails_when_agent_main_is_too_many_minors_ahead(self):
-        tag_devel(self.web, *(f"7.{minor}" for minor in range(88, 88 + subject.MINOR_LIMIT)))
-        with self.assertRaisesRegex(subject.DiscoveryError, "more than 5 minors past the current nightly's 7.87"):
-            self.nightly(make_version_file())
-        self.assertEqual(listings(self.web), [])
-
-    def test_ignores_nightlies_at_or_below_the_current_pipeline(self):
-        current = make_version_file()
-        list_dmgs(self.web, current["integration"]["version"], nightly_version(40, "0123456", 98000))
-        with self.assertRaisesRegex(subject.Skip, "no published nightly DMG has a pipeline newer than 98765"):
-            self.nightly(current)
-        tags = [f"{GITHUB}/git/ref/tags/7.88.0-devel", f"{GITHUB}/git/ref/tags/8.0.0-devel"]
-        self.assertEqual([url for _, url in self.web.requests], [*tags, listing_url("7.87")])
-
-    def test_skips_nightlies_that_predate_the_windows_pipeline_tags(self):
-        old = nightly_version(45, "0123456", subject.FIRST_PIPELINE_WITH_WINDOWS_TAG - 1)
-        list_dmgs(self.web, old)
-        with self.assertRaisesRegex(subject.Skip, "predates the per-pipeline Windows tags.*--windows-digest"):
-            self.nightly(make_version_file())
-
-    def test_checks_at_most_the_newest_candidates(self):
+    def test_checks_at_most_the_candidate_limit(self):
         versions = [nightly_version(60 + n, "89abcde", 170000000 + n) for n in range(subject.CANDIDATE_LIMIT + 2)]
         for version in versions:
-            publish_nightly(self.web, version, skip=("dmgs",))
-        list_dmgs(self.web, *versions)
+            publish_nightly(self.web, version, skip=("dmg-arm64",))
+        list_tags(self.web, tag_entries(*versions), other_entries(100, newest="2026-11-19T00:00:00Z"))
+
         with self.assertRaises(subject.Skip) as raised:
             self.nightly(make_version_file())
         self.assertEqual(str(raised.exception).count("pipeline 1700000"), subject.CANDIDATE_LIMIT)
         self.assertNotIn(str(170000001), str(raised.exception))
+        self.assertEqual(hub_requests(self.web), [hub_page_url(1), hub_page_url(2)])
 
-    def test_reads_every_listing_page_within_the_limit(self):
-        self.web.add("GET", listing_url("7.87"), (200, {}, listing_page([], next_token="page-2")))
-        self.web.add("GET", listing_url("7.87", "page-2"), (200, {}, listing_page([dmg_key(VERSION, "arm64")])))
+    def test_prefers_a_newer_pipeline_that_published_earlier(self):
+        older = [nightly_version(60 + n, "89abcde", 170000000 + n) for n in range(subject.CANDIDATE_LIMIT)]
+        newer = nightly_version(150, "89abcde", 170000100)
+        publish_nightly(self.web, newer)
+        list_tags(self.web, tag_entries(*older), [(windows_tag(newer, REVISION), "2026-11-19T19:00:00Z")])
+
+        self.assertEqual(self.nightly(make_version_file())["integration"]["version"], newer)
+        self.assertEqual(hub_requests(self.web), [hub_page_url(1), hub_page_url(2)])
+
+    def test_uses_the_newest_candidates_when_the_page_limit_ends_the_scan(self):
         publish_nightly(self.web)
+        pages = [tag_entries(VERSION) + other_entries(99, newest="2026-11-19T00:00:00Z")]
+        pages += [other_entries(100, newest=f"2026-11-{18 - n}T00:00:00Z") for n in range(subject.HUB_PAGE_LIMIT)]
+        list_tags(self.web, *pages)
+
         self.assertEqual(self.nightly(make_version_file())["integration"]["version"], VERSION)
+        self.assertEqual(hub_requests(self.web), [hub_page_url(n + 1) for n in range(subject.HUB_PAGE_LIMIT)])
 
-    def test_fails_when_the_listing_exceeds_its_page_limit(self):
-        self.web.add("GET", listing_url("7.87"), (200, {}, listing_page([], next_token="1")))
-        for page in range(1, subject.LISTING_PAGE_LIMIT):
-            self.web.add("GET", listing_url("7.87", str(page)), (200, {}, listing_page([], next_token=str(page + 1))))
-        with self.assertRaisesRegex(subject.DiscoveryError, "more than 2 listing pages"):
+    def test_fails_when_the_page_limit_holds_no_pipeline_tag(self):
+        pages = [other_entries(100, newest=f"2026-11-{20 - n}T00:00:00Z") for n in range(subject.HUB_PAGE_LIMIT + 1)]
+        list_tags(self.web, *pages)
+        expected = "have no per-pipeline Windows tag.*WINDOWS_PIPELINE_TAG_RE"
+        with self.assertRaisesRegex(subject.DiscoveryError, expected):
             self.nightly(make_version_file())
 
-    def test_fails_on_a_dmg_name_it_does_not_understand(self):
-        list_dmgs(self.web, extra_keys=["nightly/datadog-agent-7.87.0-nightly.20261207-1.arm64.dmg"])
-        with self.assertRaisesRegex(subject.DiscoveryError, "update nightly_version_of_dmg"):
-            self.nightly(make_version_file())
+    def test_ignores_nightlies_at_or_below_the_current_pipeline(self):
+        current = make_version_file()
+        older = nightly_version(40, "0123456", 98000)
+        entries = [(windows_tag(older, "0123456" + "0" * 33), "2026-11-16T03:50:00Z")]
+        list_tags(self.web, other_entries(10) + entries, other_entries(100, newest="2026-11-14T00:00:00Z"))
+        with self.assertRaisesRegex(subject.Skip, "no per-pipeline Windows tag has a pipeline newer than 98765"):
+            self.nightly(current)
+        # The older tag is within the margin of the current nightly, so the scan reads one more page.
+        self.assertEqual(hub_requests(self.web), [hub_page_url(1), hub_page_url(2)])
 
-    def test_rejects_a_malformed_listing(self):
-        self.web.add("GET", listing_url("7.87"), (200, {}, b"<html>"))
-        with self.assertRaisesRegex(subject.DiscoveryError, "malformed XML"):
+    def test_stops_at_tags_older_than_the_current_nightly(self):
+        list_tags(self.web, other_entries(100, newest="2026-11-14T00:00:00Z"), tag_entries(VERSION))
+        with self.assertRaisesRegex(subject.Skip, "no per-pipeline Windows tag"):
             self.nightly(make_version_file())
+        self.assertEqual(hub_requests(self.web), [hub_page_url(1)])
+
+    def test_fails_on_a_pipeline_tag_it_does_not_understand(self):
+        for name in (
+            "nightly-main-89abcde-170000000-py3-jmx-win-servercore",
+            "nightly-main-89abcdef-pipeline-py3-jmx-win-servercore",
+            "nightly-main-89ABCDEF-170000000-py3-jmx-win-servercore",
+        ):
+            with self.subTest(name=name):
+                list_tags(self.web, [(name, "2026-11-20T00:00:00Z")])
+                with self.assertRaisesRegex(subject.DiscoveryError, "update WINDOWS_PIPELINE_TAG_RE"):
+                    self.nightly(make_version_file())
+
+    def test_parses_a_real_pipeline_tag(self):
+        self.assertEqual(
+            subject.parse_windows_pipeline_tag("nightly-main-6be280a8-163102713-py3-jmx-win-servercore"),
+            ("6be280a8", 163102713),
+        )
+        for name in OTHER_TAGS:
+            self.assertIsNone(subject.parse_windows_pipeline_tag(name))
+
+    def test_rejects_a_malformed_or_unordered_tag_list(self):
+        cases = (
+            ({"results": None}, "no list of tags"),
+            ({"results": [{"last_updated": "2026-11-20T00:00:00Z"}]}, "a tag without a name"),
+            ({"results": [{"name": "x", "last_updated": "yesterday"}]}, "malformed last_updated"),
+            ({"results": [{"name": "a", "last_updated": "2026-11-20T00:00:00Z"},
+                          {"name": "b", "last_updated": "2026-11-21T00:00:00Z"}]}, "out of order"),
+            ({"results": [{"name": "a", "last_updated": "2026-11-20T00:00:00Z"}],
+              "next": "https://example.com/v2/repositories/datadog/agent-dev/tags?page=2"}, "unexpected next page"),
+        )
+        for document, message in cases:
+            with self.subTest(message=message):
+                self.web.routes[("GET", hub_page_url())] = [(200, {}, json.dumps(document).encode())]
+                with self.assertRaisesRegex(subject.DiscoveryError, message):
+                    self.nightly(make_version_file())
 
     def test_needs_a_current_nightly_or_a_windows_digest(self):
         with self.assertRaisesRegex(subject.DiscoveryError, "Pass --windows-digest"):
             self.nightly()
 
-    def test_skips_a_nightly_whose_packages_are_not_published(self):
-        publish_nightly(self.web, skip=("linux", "deb-amd64"))
-        list_dmgs(self.web, VERSION)
-        with self.assertRaisesRegex(subject.Skip, "_amd64.deb is not published"):
-            self.nightly(make_version_file())
-
     def test_fails_when_the_packages_exist_but_the_linux_image_does_not(self):
-        publish_nightly(self.web, skip=("linux",))
-        list_dmgs(self.web, VERSION)
+        publish_nightly(self.web, skip=("linux",), pregate=("dmg-arm64",))
+        list_tags(self.web, tag_entries(VERSION))
         expected = "nightly-full-main-89abcdef-jmx does not exist.*LINUX_NIGHTLY_TAG"
         with self.assertRaisesRegex(subject.DiscoveryError, expected):
             self.nightly(make_version_file())
 
-    def test_fails_when_the_dmgs_exist_but_the_windows_image_does_not(self):
+    def test_skips_a_listed_tag_the_registry_does_not_have(self):
         publish_nightly(self.web, skip=("windows",))
-        list_dmgs(self.web, VERSION)
-        expected = "nightly-main-89abcdef-170000000-py3-jmx-win-servercore does not exist.*WINDOWS_PIPELINE_TAG"
-        with self.assertRaisesRegex(subject.DiscoveryError, expected):
+        list_tags(self.web, tag_entries(VERSION))
+        with self.assertRaisesRegex(subject.Skip, "but the registry has no such tag"):
             self.nightly(make_version_file())
 
     def test_skips_a_nightly_from_an_agent_release_branch(self):
-        for skip in ((), ("windows",)):
-            with self.subTest(skip=skip):
-                self.web.routes.clear()
-                publish_nightly(self.web, on_main=False, skip=skip)
-                list_dmgs(self.web, VERSION)
-                with self.assertRaisesRegex(subject.Skip, "is not on Agent main"):
-                    self.nightly(make_version_file())
-
-    def test_skips_a_short_commit_github_cannot_resolve(self):
-        list_dmgs(self.web, VERSION)
-        self.web.add("GET", f"{GITHUB}/commits/89abcde", (422, {}, b"{}"))
-        with self.assertRaisesRegex(subject.Skip, "can't resolve Agent commit 89abcde"):
+        publish_nightly(self.web, on_main=False)
+        list_tags(self.web, tag_entries(VERSION))
+        with self.assertRaisesRegex(subject.Skip, "is not on Agent main"):
             self.nightly(make_version_file())
 
     def test_fails_when_the_windows_tag_names_another_build(self):
-        publish_nightly(self.web, skip=("windows",))
-        publish_windows(self.web, nightly_version(50, "89abcde", 170000001), REVISION, windows_tag(VERSION, REVISION))
-        list_dmgs(self.web, VERSION)
-        with self.assertRaisesRegex(subject.DiscoveryError, "is 7.87.0-devel.*pipeline.170000001 at"):
-            self.nightly(make_version_file())
+        cases = (
+            (nightly_version(50, "89abcde", 170000001), REVISION, "pipeline.170000001 at"),
+            (VERSION, "89abcdee" + "0" * 32, "at 89abcdee0+, not pipeline 170000000 at 89abcdef"),
+        )
+        for version, revision, message in cases:
+            with self.subTest(message=message):
+                self.web.routes.clear()
+                publish_nightly(self.web, skip=("windows",))
+                publish_windows(self.web, version, revision, windows_tag(VERSION, REVISION))
+                list_tags(self.web, tag_entries(VERSION))
+                with self.assertRaisesRegex(subject.DiscoveryError, message):
+                    self.nightly(make_version_file())
 
     def test_fails_on_a_linux_index_without_both_architectures(self):
         publish_nightly(self.web, skip=("linux",))
-        list_dmgs(self.web, VERSION)
+        list_tags(self.web, tag_entries(VERSION))
         amd64 = self.web.image(HUB, "linux", "amd64", labels(VERSION, REVISION))
         tag = f"nightly-full-main-{REVISION[:8]}-jmx"
         self.web.index(HUB, [(amd64, {"os": "linux", "architecture": "amd64"})], tag)
@@ -415,7 +511,7 @@ class NightlyDiscoveryTest(DiscoveryTest):
 
     def test_fails_on_a_windows_index_without_ltsc2022(self):
         publish_nightly(self.web, skip=("windows",))
-        list_dmgs(self.web, VERSION)
+        list_tags(self.web, tag_entries(VERSION))
         nanoserver = self.web.image(HUB, "windows", "amd64", labels(VERSION, REVISION), os_version="10.0.17763.1")
         self.web.index(
             HUB, [(nanoserver, {"os": "windows", "architecture": "amd64", "os.version": "10.0.17763.1"})],
@@ -425,37 +521,44 @@ class NightlyDiscoveryTest(DiscoveryTest):
         with self.assertRaisesRegex(subject.DiscoveryError, expected):
             self.nightly(make_version_file())
 
-    def test_skips_mismatched_pipelines(self):
+    def test_skips_a_windows_tag_whose_linux_image_carries_another_pipeline(self):
         publish_nightly(self.web, linux_version=nightly_version(50, "89abcde", 170000001))
-        list_dmgs(self.web, VERSION)
+        list_tags(self.web, tag_entries(VERSION))
         with self.assertRaisesRegex(subject.Skip, "Linux amd64 image is .*pipeline.170000001"):
             self.nightly(make_version_file())
 
-    def test_skips_missing_packages(self):
+    def test_checks_every_package_before_it_downloads_one(self):
         publish_nightly(self.web, skip=("deb-arm64",))
-        list_dmgs(self.web, VERSION)
-        with self.assertRaisesRegex(subject.Skip, "datadog-agent-dbg_.*_arm64.deb is not published"):
+        list_tags(self.web, tag_entries(VERSION))
+        with self.assertRaisesRegex(subject.Skip, "datadog-agent-dbg_.*_arm64.deb or https://apttesting.*_arm64.deb"):
             self.nightly(make_version_file())
-        self.assertFalse(any(method == "GET" and url.endswith(".dmg") for method, url in self.web.requests))
+        self.assertFalse(any(method == "GET" and url.endswith((".dmg", ".deb")) for method, url in self.web.requests))
+
+    def test_fails_on_an_unexpected_package_status(self):
+        publish_nightly(self.web)
+        list_tags(self.web, tag_entries(VERSION))
+        self.web.routes[("HEAD", agent_version.macos_package_url("nightly", VERSION, "arm64"))] = [(401, {}, b"")]
+        with self.assertRaisesRegex(subject.DiscoveryError, "returned HTTP 401"):
+            self.nightly(make_version_file())
 
     def test_retries_rate_limits_within_the_budget(self):
         tag_url = f"{HUB}/manifests/{windows_tag(VERSION, REVISION)}"
         self.web.add("GET", tag_url, (429, {"retry-after": "5"}, b""), (503, {}, b""))
         publish_nightly(self.web)
-        list_dmgs(self.web, VERSION)
+        list_tags(self.web, tag_entries(VERSION))
         self.assertEqual(self.nightly(make_version_file())["integration"]["version"], VERSION)
         self.assertGreaterEqual(self.clock.now, 5)
 
     def test_fails_when_rate_limits_outlast_the_budget(self):
-        self.web.add("GET", listing_url("7.87"), (503, {}, b""))
+        self.web.add("GET", hub_page_url(), (503, {}, b""))
         with self.assertRaisesRegex(subject.DiscoveryError, "failed after retries: HTTP 503"):
             self.nightly(make_version_file())
 
     def test_retries_an_interrupted_download(self):
-        publish_nightly(self.web)
-        list_dmgs(self.web, VERSION)
-        url = agent_version.macos_package_url("nightly", VERSION, "arm64")
-        contents = f"dmg arm64 {VERSION}".encode()
+        publish_nightly(self.web, pregate=("dmg-arm64",))
+        list_tags(self.web, tag_entries(VERSION))
+        url = agent_version.pregate_macos_package_url(VERSION, "arm64")
+        contents = package_contents(url)
 
         def interrupted():
             yield contents[:3]
@@ -467,7 +570,7 @@ class NightlyDiscoveryTest(DiscoveryTest):
 
     def test_fails_when_downloads_keep_failing(self):
         publish_nightly(self.web)
-        list_dmgs(self.web, VERSION)
+        list_tags(self.web, tag_entries(VERSION))
         url = agent_version.debug_deb_url("nightly", VERSION, "amd64")
         self.web.routes[("GET", url)] = [ConnectionResetError("reset")]
         with self.assertRaisesRegex(subject.DiscoveryError, "ConnectionResetError"):
@@ -475,28 +578,28 @@ class NightlyDiscoveryTest(DiscoveryTest):
 
     def test_rejects_malformed_registry_responses(self):
         publish_nightly(self.web, skip=("windows",))
-        list_dmgs(self.web, VERSION)
+        list_tags(self.web, tag_entries(VERSION))
         self.web.add("GET", f"{HUB}/manifests/{windows_tag(VERSION, REVISION)}", (200, {}, b"{not json"))
         with self.assertRaisesRegex(subject.DiscoveryError, "malformed JSON"):
             self.nightly(make_version_file())
 
     def test_rejects_content_that_does_not_match_its_digest(self):
         windows_child = publish_nightly(self.web)
-        list_dmgs(self.web, VERSION)
+        list_tags(self.web, tag_entries(VERSION))
         self.web.routes[("GET", f"{HUB}/manifests/{windows_child}")] = [(200, {}, b"{}")]
         with self.assertRaisesRegex(subject.DiscoveryError, "returned content with digest"):
             self.nightly(make_version_file())
 
     def test_skips_a_candidate_that_is_not_ahead_of_the_current_commit(self):
         publish_nightly(self.web, base=None)
-        list_dmgs(self.web, VERSION)
+        list_tags(self.web, tag_entries(VERSION))
         self.web.json(f"{GITHUB}/compare/{OLD_REVISION}...{REVISION}", {"status": "behind"})
         with self.assertRaisesRegex(subject.Skip, "is not ahead of the current commit"):
             self.nightly(make_version_file())
 
     def test_authenticates_with_the_registry_token_challenge(self):
         publish_nightly(self.web)
-        list_dmgs(self.web, VERSION)
+        list_tags(self.web, tag_entries(VERSION))
         tag_url = f"{HUB}/manifests/{windows_tag(VERSION, REVISION)}"
         challenge = 'Bearer realm="https://auth.docker.io/token",service="registry.docker.io",scope="repository:x:pull"'
         self.web.routes[("GET", tag_url)].insert(0, (401, {"www-authenticate": challenge}, b""))
@@ -507,18 +610,22 @@ class NightlyDiscoveryTest(DiscoveryTest):
 
 class SuppliedWindowsDigestTest(DiscoveryTest):
     def test_accepts_a_supplied_windows_child_digest(self):
-        windows_child = publish_nightly(self.web)
+        windows_child = publish_nightly(self.web, pregate=("deb-amd64",))
         version_file = self.nightly(make_version_file(), windows_digest=windows_child)
         self.assertIsNone(version_file["integration"]["windows"]["source_index_digest"])
         self.assertEqual(version_file["integration"]["windows"]["image"], f"datadog/agent-dev@{windows_child}")
-        self.assertFalse(any(url.startswith(subject.MACOS_NIGHTLY_BUCKET + "?") for _, url in self.web.requests))
+        self.assertEqual(
+            version_file["integration"]["antithesis_debug_debs"]["amd64"]["url"],
+            agent_version.pregate_debug_deb_url(VERSION, "amd64"),
+        )
+        self.assertEqual(hub_requests(self.web), [])
 
     def test_bootstraps_without_a_version_file(self):
         windows_child = publish_nightly(self.web)
         self.assertEqual(self.nightly(windows_digest=windows_child)["integration"]["version"], VERSION)
 
-    def test_recovers_a_nightly_that_predates_the_windows_pipeline_tags(self):
-        old = nightly_version(45, "89abcde", subject.FIRST_PIPELINE_WITH_WINDOWS_TAG - 1)
+    def test_recovers_a_nightly_without_a_per_pipeline_tag(self):
+        old = nightly_version(45, "89abcde", 160000000)
         windows_child = publish_nightly(self.web, old)
         self.assertEqual(self.nightly(make_version_file(), windows_digest=windows_child)["integration"]["version"], old)
 
@@ -651,7 +758,7 @@ class CommandTest(unittest.TestCase):
                 windows_digest=None, target=None, output_dir=output, budget_seconds=1,
             )
             publish_nightly(web, skip=("linux", "deb-arm64"))
-            list_dmgs(web, VERSION)
+            list_tags(web, tag_entries(VERSION))
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(subject.run(arguments, subject.Http(web.transport)), 0)
             self.assertEqual(sorted(path.name for path in output.iterdir()), ["summary.json"])
@@ -678,7 +785,7 @@ class CommandTest(unittest.TestCase):
     def test_a_candidate_writes_the_version_file_and_pull_request_text(self):
         web = FakeWeb()
         publish_nightly(web)
-        list_dmgs(web, VERSION)
+        list_tags(web, tag_entries(VERSION))
         with tempfile.TemporaryDirectory() as directory:
             merged = Path(directory) / "version.json"
             merged.write_text(json.dumps(make_version_file()), encoding="utf-8")

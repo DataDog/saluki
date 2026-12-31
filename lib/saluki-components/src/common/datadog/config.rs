@@ -1,7 +1,10 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use saluki_error::{generic_error, GenericError};
-use saluki_io::net::client::http::{HttpProtocol, TlsMinimumVersion};
+use saluki_io::{
+    compression::CompressionScheme,
+    net::client::http::{HttpProtocol, TlsMinimumVersion},
+};
 use tracing::warn;
 
 use super::{
@@ -181,9 +184,13 @@ pub struct ForwarderConfiguration {
 
     /// Multiplier for endpoint request concurrency.
     ///
-    /// This value also sizes the HTTP idle connection pool. If set to 0, idle connection retention is
-    /// disabled and the concurrency multiplier is treated as 1. This setting does not create worker tasks.
+    /// If set to 0, the multiplier is treated as 1. This setting does not create worker tasks.
     pub endpoint_concurrency_multiplier: usize,
+
+    /// Maximum number of idle HTTP connections kept open to each host.
+    ///
+    /// If set to 0, idle connection retention is disabled.
+    pub max_idle_connections_per_host: usize,
 
     /// Request timeout, in seconds.
     pub request_timeout_secs: u64,
@@ -323,6 +330,7 @@ impl ForwarderConfiguration {
             .effective_endpoint_concurrency()
             .min(SKETCH_SHADOW_ENDPOINT_CONCURRENCY);
         config.endpoint_concurrency_multiplier = 1;
+        config.max_idle_connections_per_host = 1;
         config.endpoint_buffer_size = config.endpoint_buffer_size.min(SKETCH_SHADOW_ENDPOINT_BUFFER_SIZE);
         config.retry.queue_max_size_bytes = config
             .retry
@@ -460,8 +468,15 @@ impl ForwarderConfiguration {
     }
 
     /// Returns whether the configured metrics compressor is incompatible with Metrics V3.
+    ///
+    /// The metrics encoder decides from the same [`CompressionScheme`]. If the two disagree, the forwarder drops the
+    /// payloads that the encoder makes.
     pub(crate) fn compressor_disables_metrics_v3(&self) -> bool {
-        self.serializer_compressor_kind.trim().eq_ignore_ascii_case("zlib")
+        // The level doesn't affect which scheme this selects.
+        matches!(
+            CompressionScheme::new(&self.serializer_compressor_kind, 0),
+            CompressionScheme::Zlib(_)
+        )
     }
 
     /// Returns the TLS key log file path, if configured.
@@ -488,6 +503,7 @@ mod tests {
     use super::*;
     use crate::common::datadog::{
         config::OpwMetricsSettings,
+        endpoints::EndpointResolution,
         test_util::{forwarder_configuration, TEST_API_KEY},
     };
 
@@ -706,7 +722,7 @@ mod tests {
 
     #[test]
     fn serializer_compressor_kind_zlib_disables_metrics_v3() {
-        for (kind, expected) in [("zstd", false), ("zlib", true), (" ZLIB ", true)] {
+        for (kind, expected) in [("zstd", false), ("zlib", true), (" ZLIB ", false)] {
             let config = ForwarderConfiguration {
                 serializer_compressor_kind: kind.to_string(),
                 ..forwarder_configuration()
@@ -778,6 +794,7 @@ mod tests {
             url: "https://only.example.com".to_string(),
             api_key: "destination-api-key".to_string(),
             accepts_v3_series: false,
+            resolution: EndpointResolution::Datadog,
         };
         let config = config.for_single_destination(&destination);
 
@@ -802,6 +819,7 @@ mod tests {
             url: "https://mrf.example.com".to_string(),
             api_key: "mrf-api-key".to_string(),
             accepts_v3_series: true,
+            resolution: EndpointResolution::Datadog,
         };
         let config = config.for_single_destination(&destination);
 
@@ -814,6 +832,7 @@ mod tests {
         let mut config = forwarder_configuration();
         config.endpoint_concurrency = 10;
         config.endpoint_concurrency_multiplier = 3;
+        config.max_idle_connections_per_host = 7;
         config.endpoint_buffer_size = 100;
         config.retry.queue_max_size_bytes = 15 * 1024 * 1024;
         config.retry.storage_max_size_bytes = 1024;
@@ -825,6 +844,7 @@ mod tests {
             SKETCH_SHADOW_ENDPOINT_CONCURRENCY,
             shadow.effective_endpoint_concurrency()
         );
+        assert_eq!(1, shadow.max_idle_connections_per_host);
         assert_eq!(SKETCH_SHADOW_ENDPOINT_BUFFER_SIZE, shadow.endpoint_buffer_size);
         assert_eq!(
             SKETCH_SHADOW_RETRY_QUEUE_MAX_SIZE_BYTES,

@@ -20,7 +20,7 @@ use crate::runtime::{
     self, NodeSnapshot, NodeState, RuntimeConfiguration, ShutdownStrategy, SupervisionTreeHandle, Supervisor,
     SupervisorError,
 };
-use crate::test_support::wait_until;
+use crate::test_support::{log_capture, wait_until};
 
 /// The maximum time to wait for a supervisor run that is expected to finish.
 const RUN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -897,6 +897,68 @@ async fn owner_ignoring_shutdown_is_halted_with_its_children_and_all_counted() {
     assert!(
         matches!(result, Err(SupervisorError::ShutdownTimedOut { aborted: 2 })),
         "expected both the owner and its child to be counted, got {result:?}"
+    );
+}
+
+/// Log consumers outside this crate identify halt events by their target, and they read the halted worker's name from
+/// the `worker_name` field. The name is the fully qualified process name, with segments joined by `.`. A change to the
+/// target, the field name, the name format, or the start of each message is a breaking change for those consumers.
+/// Update them before you update this test.
+#[tokio::test]
+async fn halts_are_logged_with_the_target_and_worker_name_field() {
+    let (logs, _guard) = log_capture::set_default();
+
+    let mut sup = Supervisor::new("sup").unwrap();
+    sup.add_worker(
+        runtime::worker("owner", async {
+            runtime::worker("stubborn", pending::<()>()).spawn();
+            pending::<()>().await;
+        })
+        .with_shutdown_timeout(Duration::from_millis(50))
+        .build(),
+    );
+
+    let (tx, run) = run_with_trigger(sup).await;
+    tx.send(()).unwrap();
+    let result = join(run).await;
+    assert!(
+        matches!(result, Err(SupervisorError::ShutdownTimedOut { aborted: 2 })),
+        "expected both the owner and its child to be halted, got {result:?}"
+    );
+
+    let halts: Vec<_> = logs
+        .events()
+        .into_iter()
+        .filter(|event| event.message.starts_with("Worker didn't stop") || event.message.starts_with("Halting worker:"))
+        .map(|event| {
+            (
+                event.level,
+                event.target,
+                event.message,
+                event.fields.contains_key("worker_id"),
+                event.fields.get("worker_name").cloned().unwrap_or_default(),
+            )
+        })
+        .collect();
+    let target = "saluki_core::runtime::worker_state".to_string();
+    assert_eq!(
+        halts,
+        vec![
+            (
+                tracing::Level::WARN,
+                target.clone(),
+                "Worker didn't stop within its shutdown timeout; halting it.".to_string(),
+                true,
+                "sup.owner".to_string(),
+            ),
+            (
+                tracing::Level::WARN,
+                target,
+                "Halting worker: its owner didn't stop within its shutdown timeout.".to_string(),
+                true,
+                "sup.owner.stubborn".to_string(),
+            ),
+        ]
     );
 }
 

@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 #[cfg(test)]
 use saluki_common::collections::FastHashMap;
-use saluki_core::data_model::event::trace::{AttributeValue, Trace};
+use saluki_core::data_model::event::trace::{AttributeValue, SamplingPriority, Trace};
 use stringtheory::MetaString;
 
 use super::{
@@ -16,7 +16,6 @@ use super::{
     core_sampler::Sampler,
     score_sampler::weight_root,
     signature::{ServiceSignature, Signature},
-    PRIORITY_AUTO_DROP, PRIORITY_AUTO_KEEP, PRIORITY_USER_KEEP,
 };
 use crate::common::datadog::{as_double_value, get_trace_env};
 use crate::common::traces::rates::{RateByService, ServiceRates};
@@ -67,16 +66,17 @@ impl PrioritySampler {
     /// The decision is based on the priority value; the sampler only updates
     /// feedback rates for auto-priority traces.
     pub(super) fn sample(
-        &mut self, now: SystemTime, trace: &mut Trace, root_idx: usize, priority: i32, client_dropped_p0s_weight: f64,
+        &mut self, now: SystemTime, trace: &mut Trace, root_idx: usize, priority: SamplingPriority,
+        client_dropped_p0s_weight: f64,
     ) -> bool {
         if trace.spans().is_empty() || root_idx >= trace.spans().len() {
             return false;
         }
 
-        let sampled = priority == PRIORITY_AUTO_KEEP || priority == PRIORITY_USER_KEEP;
+        let sampled = priority.is_keep();
 
         // Only auto-priority traces (0 or 1) participate in the feedback loop.
-        if !(PRIORITY_AUTO_DROP..=PRIORITY_AUTO_KEEP).contains(&priority) {
+        if !matches!(priority, SamplingPriority::AutoDrop | SamplingPriority::AutoKeep) {
             return sampled;
         }
 
@@ -173,7 +173,6 @@ mod tests {
     use crate::transforms::trace_sampler::signature::ServiceSignature;
 
     const BUCKET_DURATION: Duration = Duration::from_secs(5);
-    const PRIORITY_USER_DROP: i32 = -1;
 
     fn get_test_priority_sampler(target_tps: f64) -> PrioritySampler {
         PrioritySampler::new(
@@ -216,12 +215,14 @@ mod tests {
     }
 
     #[test]
-    fn test_priority_sample() {
+    fn priority_sampler_keeps_only_keep_priorities() {
         let test_cases = [
-            (PRIORITY_USER_DROP, false), // user drop
-            (PRIORITY_AUTO_DROP, false), // auto drop
-            (PRIORITY_AUTO_KEEP, true),  // auto keep
-            (PRIORITY_USER_KEEP, true),  // user keep
+            (SamplingPriority::UserDrop, false),
+            (SamplingPriority::AutoDrop, false),
+            (SamplingPriority::AutoKeep, true),
+            (SamplingPriority::UserKeep, true),
+            (SamplingPriority::from(3), false),
+            (SamplingPriority::from(257), false),
         ];
 
         for (idx, (priority, expected_sampled)) in test_cases.iter().copied().enumerate() {
@@ -230,7 +231,7 @@ mod tests {
             let sampled = sampler.sample(SystemTime::now(), &mut trace, root_idx, priority, 0.0);
             assert_eq!(
                 sampled, expected_sampled,
-                "priority {} should sample={}",
+                "priority {:?} should sample={}",
                 priority, expected_sampled
             );
         }
@@ -248,14 +249,20 @@ mod tests {
         let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
 
         let (mut trace, root_idx) = get_test_trace_with_service("web", 1);
-        sampler.sample(start, &mut trace, root_idx, PRIORITY_AUTO_KEEP, 0.0);
+        sampler.sample(start, &mut trace, root_idx, SamplingPriority::AutoKeep, 0.0);
         // As in the trace-agent, the window first moves before anything is counted, so only the default is known.
         let first = rates.load().version.clone();
         assert_ne!(first, "");
         assert_eq!(published_body(&rates), "{\"rate_by_service\":{\"service:,env:\":1}}\n");
 
         let (mut trace, root_idx) = get_test_trace_with_service("web", 2);
-        sampler.sample(start + BUCKET_DURATION, &mut trace, root_idx, PRIORITY_AUTO_KEEP, 0.0);
+        sampler.sample(
+            start + BUCKET_DURATION,
+            &mut trace,
+            root_idx,
+            SamplingPriority::AutoKeep,
+            0.0,
+        );
         assert_ne!(rates.load().version, first);
         // The service runs in the agent's environment, so it is also published under an empty one.
         assert_eq!(
@@ -269,7 +276,10 @@ mod tests {
         let rates = ServiceRates::default();
         let mut sampler = PrioritySampler::new(MetaString::from("agent-env"), 1.0, 10.0, 5000, rates.clone());
         let start = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
-        for (i, priority) in [PRIORITY_USER_KEEP, PRIORITY_USER_DROP].into_iter().enumerate() {
+        for (i, priority) in [SamplingPriority::UserKeep, SamplingPriority::UserDrop]
+            .into_iter()
+            .enumerate()
+        {
             let (mut trace, root_idx) = get_test_trace_with_service("manual", i as u64);
             sampler.sample(start + BUCKET_DURATION * i as u32, &mut trace, root_idx, priority, 0.0);
         }
@@ -285,7 +295,7 @@ mod tests {
                 .attributes
                 .insert(MetaString::from(key), AttributeValue::Float(0.25));
 
-            sampler.sample(SystemTime::now(), &mut trace, root_idx, PRIORITY_AUTO_KEEP, 0.0);
+            sampler.sample(SystemTime::now(), &mut trace, root_idx, SamplingPriority::AutoKeep, 0.0);
 
             let attributes = &trace.spans()[root_idx].attributes;
             let expected_deprecated = (key == DEPRECATED_RATE_KEY).then_some(&AttributeValue::Float(0.25));
@@ -381,7 +391,7 @@ mod tests {
                 for i in 0..traces_per_period {
                     let trace_id = (time_elapsed as u64) << 32 | i as u64;
                     let (mut trace, root_idx) = get_test_trace_with_service(tc.service, trace_id);
-                    let sampled = sampler.sample(test_time, &mut trace, root_idx, PRIORITY_AUTO_KEEP, 0.0);
+                    let sampled = sampler.sample(test_time, &mut trace, root_idx, SamplingPriority::AutoKeep, 0.0);
 
                     if time_elapsed < warm_up_duration {
                         continue;

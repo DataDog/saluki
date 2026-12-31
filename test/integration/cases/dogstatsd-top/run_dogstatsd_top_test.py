@@ -10,12 +10,12 @@ import subprocess
 import time
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ADP = Path("/opt/datadog-agent/embedded/bin/agent-data-plane")
 AGENT = Path("/opt/datadog-agent/bin/agent/agent")
 CONFIG = Path("/etc/datadog-agent/datadog.yaml")
 IPC_CERT = Path("/etc/datadog-agent/ipc_cert.pem")
-API_URL = "https://127.0.0.1:45101/agent/dogstatsd-contexts-dump"
 DUMP_FILENAME = "dogstatsd_contexts.json.zstd"
 COPIED_DUMP = Path("/tmp/dogstatsd-top-copied.json.zstd")
 AGENT_FIXTURE_COMPRESSED = Path("/dogstatsd-top/agent-7.80.3-contexts.json.zstd")
@@ -52,7 +52,9 @@ def ipc_mtls_context():
 
 
 def post_dump():
-    request = urllib.request.Request(API_URL, data=b"", method="POST")
+    address = urlsplit(os.environ["DD_DATA_PLANE_SECURE_API_LISTEN_ADDRESS"])
+    url = f"https://127.0.0.1:{address.port}/agent/dogstatsd-contexts-dump"
+    request = urllib.request.Request(url, data=b"", method="POST")
     return urllib.request.urlopen(request, context=ipc_mtls_context(), timeout=10)
 
 

@@ -1,0 +1,6 @@
+---
+fixes:
+  - |
+    Agent Data Plane no longer crashes when a metric doesn't fit in an empty V1 or V2 payload. This happened with a large
+    V1 series just under the uncompressed size limit, or when ``serializer_max_metrics_per_payload`` was ``0``. Agent
+    Data Plane now drops the metric and counts it as dropped.

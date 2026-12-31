@@ -26,7 +26,7 @@ pub struct Histogram {
     samples: SmallVec<[WeightedSample; 3]>,
     /// Weight shared by every sample so far; `0.0` means no samples have been inserted yet.
     shared_weight: OrderedFloat<f64>,
-    /// Set to `true` on the first insertion whose weight differs from [`shared_weight`].
+    /// Set to `true` on the first insertion whose weight differs from [`shared_weight`](Self::shared_weight).
     weights_vary: bool,
 }
 
@@ -250,8 +250,8 @@ impl HistogramPoints {
 
     /// Merges another set of points into this one.
     ///
-    /// If a point with the same timestamp exists in both sets, the histograms will be merged together. Otherwise, the
-    /// points will appended to the end of the set.
+    /// If a point with the same timestamp exists in both sets, this method merges the two histograms. Otherwise, it
+    /// adds the point to the set and then sorts the set by timestamp.
     pub fn merge(&mut self, other: Self) {
         let mut needs_sort = false;
         for mut other_value in other.0.values {

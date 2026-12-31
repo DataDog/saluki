@@ -204,10 +204,6 @@ pub struct DatadogConfiguration {
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub dogstatsd_origin_detection_client: bool,
 
-    #[serde(default = "defaults::default_bool::<true>")]
-    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
-    pub dogstatsd_origin_optout_enabled: bool,
-
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
     pub dogstatsd_pipe_name: String,
@@ -673,7 +669,6 @@ impl Default for DatadogConfiguration {
             dogstatsd_non_local_traffic: Default::default(),
             dogstatsd_origin_detection: Default::default(),
             dogstatsd_origin_detection_client: Default::default(),
-            dogstatsd_origin_optout_enabled: defaults::default_bool::<true>(),
             dogstatsd_pipe_name: Default::default(),
             dogstatsd_port: defaults::default_u64::<i64, 8125>(),
             dogstatsd_queue_size: defaults::default_u64::<i64, 1024>(),
@@ -1468,12 +1463,15 @@ pub struct DataPlane {
     #[serde(default)]
     pub dogstatsd: DataPlaneDogstatsd,
 
-    #[serde(default)]
+    #[serde(default = "platform_defaults::data_plane_enabled")]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub enabled: bool,
 
     #[serde(default)]
     pub experimental: DataPlaneExperimental,
+
+    #[serde(default)]
+    pub forwarder: DataPlaneForwarder,
 
     #[serde(default = "defaults::datadog_configuration_data_plane_log_file")]
     #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
@@ -1510,8 +1508,9 @@ impl Default for DataPlane {
         Self {
             api_listen_address: defaults::datadog_configuration_data_plane_api_listen_address(),
             dogstatsd: Default::default(),
-            enabled: Default::default(),
+            enabled: platform_defaults::data_plane_enabled(),
             experimental: Default::default(),
+            forwarder: Default::default(),
             log_file: defaults::datadog_configuration_data_plane_log_file(),
             otlp: Default::default(),
             remote_agent_enabled: defaults::default_bool::<true>(),
@@ -1607,6 +1606,21 @@ impl Default for DataPlaneExperimentalOtlpProxy {
 }
 
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct DataPlaneForwarder {
+    #[serde(default = "defaults::default_u64::<i64, 1>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub max_idle_connections_per_host: i64,
+}
+
+impl Default for DataPlaneForwarder {
+    fn default() -> Self {
+        Self {
+            max_idle_connections_per_host: defaults::default_u64::<i64, 1>(),
+        }
+    }
+}
+
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct DataPlaneOtlp {
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
@@ -1687,18 +1701,130 @@ impl Default for ExperimentalMetricsEndpointRouting {
 
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct LogsConfig {
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
+    pub api_key: String,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub batch_max_concurrent_send: i64,
+
+    #[serde(default = "defaults::default_u64::<i64, 5000000>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub batch_max_content_size: i64,
+
+    #[serde(default = "defaults::default_u64::<i64, 1000>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub batch_max_size: i64,
+
+    #[serde(default = "defaults::datadog_configuration_logs_config_batch_wait")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_f64")]
+    pub batch_wait: f64,
+
+    #[serde(default = "defaults::datadog_configuration_logs_config_compression_kind")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
+    pub compression_kind: String,
+
+    #[serde(default = "defaults::default_u64::<i64, 6>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub compression_level: i64,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub connection_reset_interval: i64,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
+    pub dd_url: String,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub dev_mode_no_ssl: bool,
+
+    #[serde(default = "defaults::datadog_configuration_logs_config_http_protocol")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
+    pub http_protocol: String,
+
+    #[serde(default = "defaults::default_u64::<i64, 10>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub http_timeout: i64,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
+    pub logs_dd_url: String,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub logs_no_ssl: bool,
+
     #[serde(default, skip_serializing_if = "::serde_json::Value::is_null")]
     pub processing_rules: ::serde_json::Value,
 
+    #[serde(default = "defaults::datadog_configuration_logs_config_sender_backoff_base")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_f64")]
+    pub sender_backoff_base: f64,
+
+    #[serde(
+        default = "defaults::datadog_configuration_logs_config_sender_backoff_factor"
+    )]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_f64")]
+    pub sender_backoff_factor: f64,
+
+    #[serde(default = "defaults::datadog_configuration_logs_config_sender_backoff_max")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_f64")]
+    pub sender_backoff_max: f64,
+
+    #[serde(default = "defaults::default_u64::<i64, 2>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub sender_recovery_interval: i64,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub sender_recovery_reset: bool,
+
     #[serde(default, skip_serializing_if = "::serde_json::Value::is_null")]
     pub tag_filters: ::serde_json::Value,
+
+    #[serde(default = "defaults::default_bool::<true>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub use_compression: bool,
+
+    #[serde(default = "defaults::default_bool::<true>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub use_v2_api: bool,
+
+    #[serde(default = "defaults::default_u64::<i64, 1>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub zstd_compression_level: i64,
 }
 
 impl Default for LogsConfig {
     fn default() -> Self {
         Self {
+            api_key: Default::default(),
+            batch_max_concurrent_send: Default::default(),
+            batch_max_content_size: defaults::default_u64::<i64, 5000000>(),
+            batch_max_size: defaults::default_u64::<i64, 1000>(),
+            batch_wait: defaults::datadog_configuration_logs_config_batch_wait(),
+            compression_kind: defaults::datadog_configuration_logs_config_compression_kind(),
+            compression_level: defaults::default_u64::<i64, 6>(),
+            connection_reset_interval: Default::default(),
+            dd_url: Default::default(),
+            dev_mode_no_ssl: Default::default(),
+            http_protocol: defaults::datadog_configuration_logs_config_http_protocol(),
+            http_timeout: defaults::default_u64::<i64, 10>(),
+            logs_dd_url: Default::default(),
+            logs_no_ssl: Default::default(),
             processing_rules: Default::default(),
+            sender_backoff_base: defaults::datadog_configuration_logs_config_sender_backoff_base(),
+            sender_backoff_factor: defaults::datadog_configuration_logs_config_sender_backoff_factor(),
+            sender_backoff_max: defaults::datadog_configuration_logs_config_sender_backoff_max(),
+            sender_recovery_interval: defaults::default_u64::<i64, 2>(),
+            sender_recovery_reset: Default::default(),
             tag_filters: Default::default(),
+            use_compression: defaults::default_bool::<true>(),
+            use_v2_api: defaults::default_bool::<true>(),
+            zstd_compression_level: defaults::default_u64::<i64, 1>(),
         }
     }
 }
@@ -1719,6 +1845,10 @@ pub struct MultiRegionFailover {
 
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub failover_apm: bool,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub failover_metrics: bool,
 
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
@@ -1736,6 +1866,7 @@ impl Default for MultiRegionFailover {
             api_key: Default::default(),
             dd_url: Default::default(),
             enabled: Default::default(),
+            failover_apm: Default::default(),
             failover_metrics: Default::default(),
             metric_allowlist: Default::default(),
             site: Default::default(),
@@ -1746,6 +1877,9 @@ impl Default for MultiRegionFailover {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct ObservabilityPipelinesWorker {
     #[serde(default)]
+    pub logs: ObservabilityPipelinesWorkerLogs,
+
+    #[serde(default)]
     pub metrics: ObservabilityPipelinesWorkerMetrics,
 
     #[serde(default)]
@@ -1755,8 +1889,29 @@ pub struct ObservabilityPipelinesWorker {
 impl Default for ObservabilityPipelinesWorker {
     fn default() -> Self {
         Self {
+            logs: Default::default(),
             metrics: Default::default(),
             traces: Default::default(),
+        }
+    }
+}
+
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct ObservabilityPipelinesWorkerLogs {
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub enabled: bool,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
+    pub url: String,
+}
+
+impl Default for ObservabilityPipelinesWorkerLogs {
+    fn default() -> Self {
+        Self {
+            enabled: Default::default(),
+            url: Default::default(),
         }
     }
 }
@@ -1892,6 +2047,9 @@ impl Default for OtlpConfigDebug {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct OtlpConfigLogs {
     #[serde(default)]
+    pub batch: OtlpConfigLogsBatch,
+
+    #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub enabled: bool,
 
@@ -1902,8 +2060,36 @@ pub struct OtlpConfigLogs {
 impl Default for OtlpConfigLogs {
     fn default() -> Self {
         Self {
+            batch: Default::default(),
             enabled: Default::default(),
             infra_attributes: Default::default(),
+        }
+    }
+}
+
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct OtlpConfigLogsBatch {
+    #[serde(
+        default = "defaults::datadog_configuration_otlp_config_logs_batch_flush_timeout"
+    )]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
+    pub flush_timeout: String,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub max_size: i64,
+
+    #[serde(default = "defaults::default_u64::<i64, 8192>")]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub min_size: i64,
+}
+
+impl Default for OtlpConfigLogsBatch {
+    fn default() -> Self {
+        Self {
+            flush_timeout: defaults::datadog_configuration_otlp_config_logs_batch_flush_timeout(),
+            max_size: Default::default(),
+            min_size: defaults::default_u64::<i64, 8192>(),
         }
     }
 }
@@ -2565,17 +2751,18 @@ pub struct TelemetryOfflinereporter {
     pub enabled: bool,
 
     #[serde(
-        default = "defaults::datadog_configuration_telemetry_offlinereporter_heartbeat_interval"
+        default = "duration_defaults::telemetry_offlinereporter_heartbeat_interval",
+
+        deserialize_with = "crate::duration_de::deserialize_go_duration"
     )]
-    #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
-    pub heartbeat_interval: String,
+    pub heartbeat_interval: std::time::Duration,
 }
 
 impl Default for TelemetryOfflinereporter {
     fn default() -> Self {
         Self {
             enabled: Default::default(),
-            heartbeat_interval: defaults::datadog_configuration_telemetry_offlinereporter_heartbeat_interval(),
+            heartbeat_interval: duration_defaults::telemetry_offlinereporter_heartbeat_interval(),
         }
     }
 }
@@ -2630,6 +2817,9 @@ impl Default for UseV3ApiSeries {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct Vector {
     #[serde(default)]
+    pub logs: VectorLogs,
+
+    #[serde(default)]
     pub metrics: VectorMetrics,
 
     #[serde(default)]
@@ -2639,8 +2829,29 @@ pub struct Vector {
 impl Default for Vector {
     fn default() -> Self {
         Self {
+            logs: Default::default(),
             metrics: Default::default(),
             traces: Default::default(),
+        }
+    }
+}
+
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct VectorLogs {
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
+    pub enabled: bool,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
+    pub url: String,
+}
+
+impl Default for VectorLogs {
+    fn default() -> Self {
+        Self {
+            enabled: Default::default(),
+            url: Default::default(),
         }
     }
 }
@@ -2873,8 +3084,29 @@ pub mod defaults {
     pub(super) fn datadog_configuration_data_plane_experimental_otlp_proxy_agent_receiver_http_endpoint() -> String {
         "127.0.0.1:4320".to_string()
     }
+    pub(super) fn datadog_configuration_logs_config_batch_wait() -> f64 {
+        5_f64
+    }
+    pub(super) fn datadog_configuration_logs_config_compression_kind() -> String {
+        "zstd".to_string()
+    }
+    pub(super) fn datadog_configuration_logs_config_http_protocol() -> String {
+        "auto".to_string()
+    }
+    pub(super) fn datadog_configuration_logs_config_sender_backoff_base() -> f64 {
+        1_f64
+    }
+    pub(super) fn datadog_configuration_logs_config_sender_backoff_factor() -> f64 {
+        2_f64
+    }
+    pub(super) fn datadog_configuration_logs_config_sender_backoff_max() -> f64 {
+        120_f64
+    }
     pub(super) fn datadog_configuration_otlp_config_debug_verbosity() -> String {
         "basic".to_string()
+    }
+    pub(super) fn datadog_configuration_otlp_config_logs_batch_flush_timeout() -> String {
+        "200ms".to_string()
     }
     pub(super) fn datadog_configuration_otlp_config_metrics_tag_cardinality() -> String {
         "low".to_string()
@@ -2917,9 +3149,6 @@ pub mod defaults {
     > {
         vec!["datadoghq.com".to_string()]
     }
-    pub(super) fn datadog_configuration_telemetry_offlinereporter_heartbeat_interval() -> String {
-        "5s".to_string()
-    }
     pub(super) fn datadog_configuration_use_v3_api_series_enabled() -> String {
         "datadog_only".to_string()
     }
@@ -2941,6 +3170,9 @@ mod duration_defaults {
     pub(super) fn otlp_config_receiver_protocols_grpc_keepalive_server_parameters_timeout() -> std::time::Duration {
         std::time::Duration::from_nanos(0)
     }
+    pub(super) fn telemetry_offlinereporter_heartbeat_interval() -> std::time::Duration {
+        std::time::Duration::from_nanos(5000000000)
+    }
     pub(super) fn tls_handshake_timeout() -> std::time::Duration {
         std::time::Duration::from_nanos(10000000000)
     }
@@ -2952,6 +3184,13 @@ mod platform_defaults {
             "aix" => "/var/run/datadog/apm.socket".to_string(),
             "linux" => "/var/run/datadog/apm.socket".to_string(),
             "other" => "".to_string(),
+            _ => Default::default(),
+        }
+    }
+    pub(super) fn data_plane_enabled() -> bool {
+        match crate::platform_default::resolve(&["aix", "other"]) {
+            "aix" => true,
+            "other" => false,
             _ => Default::default(),
         }
     }

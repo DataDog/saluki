@@ -1,0 +1,22 @@
+seed: [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103, 107, 109, 113, 127, 131]
+target: "{{ self.connections.comparison_target.url }}/opentelemetry.proto.collector.trace.v1.TraceService/Export"
+aggregation_bucket_width_secs: 10
+volume: 10
+corpus:
+  size: 10
+  payload:
+    opentelemetry_traces:
+      services:
+      - name: probe-k8s-origin
+        service_type: grpc
+        grpc: {service: OriginService}
+        scope_name: probe.k8s.origin
+        resource_attributes:
+        - {key: k8s.pod.uid, value: "{{ self.pod_uid }}"}
+        - {key: k8s.container.name, value: load}
+        operations:
+        # Millstone requires a call graph with at least one downstream operation.
+        - id: get
+          method: Get
+          suboperations: [{to: probe-k8s-origin/read}]
+        - {id: read, method: Read}

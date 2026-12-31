@@ -12,6 +12,7 @@
 //! - `wire-number-loss`: the wire format loses numeric precision.
 //! - `nil-map-element`: ADP cannot represent nil maps.
 //! - `absent-processing-rules`: ADP leaves the raw rules unset before the Agent stream arrives.
+//! - `empty-tag-filters`: null and an empty map both mean no log tag filters.
 //! - `numeric-map-representation`: ADP reads numeric map values as floats instead of integers.
 //! - `schema-enforce-unsupported`: ADP does not revert values that fail schema validation.
 //!
@@ -469,37 +470,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             cause: AGENT_LOAD_WRITE,
         }),
         known_bug(Entry {
-            origin: "depth-env-bool-words",
-            tier: Leaf,
-            at: "snapshot",
-            getter: "GetBool",
-            key: "allow_arbitrary_tags",
-            adp: Adp::error("invalid value: string \"on\", expected a boolean, a boolean string, or a number"),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
-            origin: "depth-env-bool-words",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "-",
-            key: "<boot>",
-            adp: Adp::error(
-                "failed to build the configuration base: environment variable `DD_ALLOW_ARBITRARY_TAGS` (allow_arbitrary_tags): invalid boolean `on`",
-            ),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
-            origin: "depth-env-bool-words",
-            tier: Deserialize,
-            at: "snapshot",
-            getter: "-",
-            key: "allow_arbitrary_tags",
-            adp: Adp::error(
-                "invalid value: string \"on\", expected a boolean, a boolean string, or a number",
-            ),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
             origin: "depth-env-float",
             tier: Leaf,
             at: "snapshot",
@@ -619,6 +589,33 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             adp: Adp::error("expected value at line 1 column 1"),
             cause: MALFORMED_JSON_STRING,
         }),
+        intentional(Entry {
+            origin: "depth-env-empty",
+            tier: Bootstrap,
+            at: "snapshot",
+            getter: "Get",
+            key: "logs_config.processing_rules",
+            adp: Adp::value("null"),
+            cause: ABSENT_PROCESSING_RULES,
+        }),
+        intentional(Entry {
+            origin: "depth-env-empty",
+            tier: Bootstrap,
+            at: "snapshot",
+            getter: "Get",
+            key: "logs_config.tag_filters",
+            adp: Adp::value("null"),
+            cause: EMPTY_TAG_FILTERS,
+        }),
+        intentional(Entry {
+            origin: "depth-env-not-json",
+            tier: Leaf,
+            at: "snapshot",
+            getter: "Get",
+            key: "logs_config.tag_filters",
+            adp: Adp::value("{}"),
+            cause: EMPTY_TAG_FILTERS,
+        }),
         known_bug(Entry {
             origin: "depth-env-not-json",
             tier: Leaf,
@@ -687,26 +684,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
                 "invalid JSON-encoded map: expected value at line 1 column 1",
             ),
             cause: MALFORMED_JSON_STRING,
-        }),
-        known_bug(Entry {
-            origin: "depth-set-bool-words",
-            tier: Leaf,
-            at: "final",
-            getter: "GetBool",
-            key: "allow_arbitrary_tags",
-            adp: Adp::error("invalid value: string \"on\", expected a boolean, a boolean string, or a number"),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
-            origin: "depth-set-bool-words",
-            tier: Deserialize,
-            at: "update allow_arbitrary_tags #1",
-            getter: "-",
-            key: "allow_arbitrary_tags",
-            adp: Adp::error(
-                "invalid value: string \"on\", expected a boolean, a boolean string, or a number",
-            ),
-            cause: UNPARSEABLE_SCALAR_STRING,
         }),
         known_bug(Entry {
             origin: "depth-set-empty-list",
@@ -788,15 +765,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             origin: "depth-set-empty-string",
             tier: Leaf,
             at: "final",
-            getter: "GetBool",
-            key: "allow_arbitrary_tags",
-            adp: Adp::error("invalid value: string \"\", expected a boolean, a boolean string, or a number"),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
-            origin: "depth-set-empty-string",
-            tier: Leaf,
-            at: "final",
             getter: "GetFloat64",
             key: "apm_config.errors_per_second",
             adp: Adp::error("invalid value: string \"\", expected a number, a numeric string, or a boolean"),
@@ -819,17 +787,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             key: "agent_ipc.grpc_max_message_size",
             adp: Adp::error(
                 "invalid value: string \"\", expected an integer, a numeric string, or a boolean",
-            ),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
-            origin: "depth-set-empty-string",
-            tier: Deserialize,
-            at: "update allow_arbitrary_tags #1",
-            getter: "-",
-            key: "allow_arbitrary_tags",
-            adp: Adp::error(
-                "invalid value: string \"\", expected a boolean, a boolean string, or a number",
             ),
             cause: UNPARSEABLE_SCALAR_STRING,
         }),
@@ -2018,37 +1975,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             cause: UNRESOLVED_AGENT_DEFAULT,
         }),
         known_bug(Entry {
-            origin: "env-bool-unparseable-kept-raw",
-            tier: Leaf,
-            at: "snapshot",
-            getter: "GetBool",
-            key: "dogstatsd_origin_detection",
-            adp: Adp::error("invalid value: string \"yes\", expected a boolean, a boolean string, or a number"),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
-            origin: "env-bool-unparseable-kept-raw",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "-",
-            key: "<boot>",
-            adp: Adp::error(
-                "failed to build the configuration base: environment variable `DD_DOGSTATSD_ORIGIN_DETECTION` (dogstatsd_origin_detection): invalid boolean `yes`",
-            ),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
-            origin: "env-bool-unparseable-kept-raw",
-            tier: Deserialize,
-            at: "snapshot",
-            getter: "-",
-            key: "dogstatsd_origin_detection",
-            adp: Adp::error(
-                "invalid value: string \"yes\", expected a boolean, a boolean string, or a number",
-            ),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
             origin: "env-map-bad-json",
             tier: Leaf,
             at: "snapshot",
@@ -2105,33 +2031,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             key: "apm_config.apm_non_local_traffic",
             adp: Adp::value("false"),
             cause: UNRESOLVED_AGENT_DEFAULT,
-        }),
-        known_bug(Entry {
-            origin: "logs-enabled-yes-yaml",
-            tier: Leaf,
-            at: "snapshot",
-            getter: "GetBool",
-            key: "logs_enabled",
-            adp: Adp::error("invalid value: string \"yes\", expected a boolean, a boolean string, or a number"),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
-            origin: "logs-enabled-yes-yaml",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "GetBool",
-            key: "logs_enabled",
-            adp: Adp::error("invalid value: string \"yes\", expected a boolean, a boolean string, or a number"),
-            cause: UNPARSEABLE_SCALAR_STRING,
-        }),
-        known_bug(Entry {
-            origin: "logs-enabled-yes-yaml",
-            tier: Deserialize,
-            at: "snapshot",
-            getter: "-",
-            key: "logs_enabled",
-            adp: Adp::error("invalid value: string \"yes\", expected a boolean, a boolean string, or a number"),
-            cause: UNPARSEABLE_SCALAR_STRING,
         }),
         intentional(Entry {
             origin: "proxy-env-bare-lowercase",
@@ -2298,6 +2197,12 @@ const COLLECTION_SHAPE_MISMATCH: Cause = Cause {
     issue: Some(2756),
 };
 
+const EMPTY_TAG_FILTERS: Cause = Cause {
+    name: "empty-tag-filters",
+    why: "null and an empty map both mean no log tag filters",
+    issue: None,
+};
+
 const MALFORMED_JSON_STRING: Cause = Cause {
     name: "malformed-json-string",
     why: "a non-JSON string for a map or JSON-list key; the Agent's getter returns empty with a warning, ADP rejects. \
@@ -2341,7 +2246,7 @@ duplicate or rename",
 
 const UNPARSEABLE_SCALAR_STRING: Cause = Cause {
     name: "unparseable-scalar-string",
-    why: "a string that does not parse as the key's bool or number (on, yes, empty, 2.5); the Agent's getter reads zero, ADP rejects",
+    why: "a string that does not parse as the key's number (empty, 2.5); the Agent's getter reads zero, ADP rejects",
     issue: Some(2755),
 };
 

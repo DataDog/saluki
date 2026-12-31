@@ -88,12 +88,13 @@ use url::Url;
 
 use super::{
     api_key::{ApiKeyRefresher, LiveApiKeys},
-    config::ForwarderConfiguration,
+    config::{ForwarderConfiguration, ForwarderHttpProtocol},
     endpoints::{EndpointRoute, EndpointV3Settings, ResolvedEndpoint, RoutableEndpoint, V3EndpointConfig},
     middleware::{
         for_resolved_endpoint, system_clock, with_allow_arbitrary_tags, with_logs_current_timestamp, with_version_info,
         UnixMillisClock,
     },
+    proxy::ProxyConfiguration,
     retry::{RetryConfiguration, SecretsGate, SecretsGateRefresher, SecretsHttpRetryPolicy},
     retry_capacity::{TrafficRateWindow, RETRY_QUEUE_CAPACITY_BUCKET_DURATION_SECS},
     routing::RoutingTargetId,
@@ -297,7 +298,7 @@ fn default_endpoint_request_mapper<B: 'static>(endpoint: ResolvedEndpoint) -> En
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum TlsCertificateValidation {
+pub(crate) enum TlsCertificateValidation {
     Enabled,
     Disabled,
 }
@@ -349,40 +350,111 @@ fn http_client_builder(
     config: &ForwarderConfiguration, min_tls_version: TlsMinimumVersion, metrics_builder: MetricsBuilder,
     endpoint_name: Arc<EndpointNameFn>,
 ) -> Result<HttpClientBuilder, GenericError> {
-    Ok(intake_http_client_builder(config, min_tls_version)?
-        .with_max_idle_conns_per_host(config.endpoint_concurrency_multiplier)
+    let settings = IntakeHttpClientSettings::from_forwarder_config(config, min_tls_version);
+    Ok(intake_http_client_builder(&settings)?
+        .with_max_idle_conns_per_host(config.max_idle_connections_per_host)
         .with_endpoint_telemetry(metrics_builder, Some(move |uri: &Uri| endpoint_name(uri))))
 }
 
-/// Returns an HTTP client builder for Datadog intake traffic, applying the forwarder's HTTP client settings.
+/// HTTP client settings for Datadog intake traffic.
 ///
-/// These are the request timeout, the TLS settings (handshake timeout, key log file, and certificate validation), the
-/// proxy, the HTTP protocol, and the connection reset interval.
+/// The shared forwarder takes these from its [`ForwarderConfiguration`]. Other senders can replace the request timeout,
+/// the HTTP protocol, and the connection reset interval with settings of their own.
+#[derive(Clone)]
+pub(crate) struct IntakeHttpClientSettings {
+    /// Time limit of each request. `None` means no limit.
+    pub(crate) request_timeout: Option<Duration>,
+
+    /// HTTP protocol of the connections.
+    pub(crate) http_protocol: ForwarderHttpProtocol,
+
+    /// Age at which a connection closes. Zero keeps connections open.
+    pub(crate) connection_reset_interval: Duration,
+
+    /// TLS settings of the connections.
+    pub(crate) tls: IntakeTlsSettings,
+
+    /// Proxy settings of the connections.
+    pub(crate) proxy: ProxyConfiguration,
+}
+
+/// TLS settings of the connections to the Datadog intake.
+#[derive(Clone)]
+pub(crate) struct IntakeTlsSettings {
+    /// Lowest TLS version that a connection accepts.
+    pub(crate) min_tls_version: TlsMinimumVersion,
+
+    /// Time limit of the TLS handshake. Zero means no limit.
+    pub(crate) handshake_timeout: Duration,
+
+    /// File that receives the TLS key material, if any.
+    pub(crate) key_log_file: Option<String>,
+
+    /// Whether the client validates server certificates.
+    pub(crate) certificate_validation: TlsCertificateValidation,
+}
+
+impl IntakeHttpClientSettings {
+    /// Returns the HTTP client settings of the shared forwarder.
+    ///
+    /// `min_tls_version` is the minimum TLS version that the caller resolved from `config`. The caller resolves it once,
+    /// because the resolution can log a warning.
+    pub(crate) fn from_forwarder_config(config: &ForwarderConfiguration, min_tls_version: TlsMinimumVersion) -> Self {
+        Self {
+            request_timeout: Some(config.request_timeout()),
+            http_protocol: config.http_protocol,
+            connection_reset_interval: config.connection_reset_interval(),
+            tls: IntakeTlsSettings {
+                min_tls_version,
+                handshake_timeout: config.tls_handshake_timeout,
+                key_log_file: config.ssl_key_log_file_path().map(str::to_string),
+                certificate_validation: TlsCertificateValidation::from_forwarder_config(config),
+            },
+            proxy: config.proxy.clone(),
+        }
+    }
+
+    /// Returns the HTTP client settings of the shared forwarder, with the minimum TLS version resolved from `config`.
+    ///
+    /// The resolution can log a warning, so a caller that builds several clients resolves the version once and calls
+    /// [`from_forwarder_config`](Self::from_forwarder_config) instead.
+    pub(crate) fn from_forwarder_config_resolving_tls(config: &ForwarderConfiguration) -> Self {
+        Self::from_forwarder_config(config, config.effective_min_tls_version())
+    }
+}
+
+/// Returns an HTTP client builder for Datadog intake traffic, with the given HTTP client settings.
 ///
-/// Unlike the forwarders' own clients, it emits no endpoint telemetry, so it suits components that send the odd request
-/// to the intake outside of a forwarder.
+/// These are the request timeout, the TLS settings (minimum version, handshake timeout, key log file, and certificate
+/// validation), the proxy, the HTTP protocol, and the connection reset interval.
+///
+/// Unlike the clients of the shared forwarder, it emits no endpoint telemetry. Components that send the odd request to
+/// the intake use it, and so does the logs forwarder, which counts its requests itself.
 ///
 /// # Errors
 ///
 /// If the proxy settings are invalid, an error is returned.
 pub(crate) fn intake_http_client_builder(
-    config: &ForwarderConfiguration, min_tls_version: TlsMinimumVersion,
+    settings: &IntakeHttpClientSettings,
 ) -> Result<HttpClientBuilder, GenericError> {
-    let mut client_builder = HttpClient::builder()
-        .with_request_timeout(config.request_timeout())
-        .with_min_tls_version(min_tls_version)
-        .with_tls_handshake_timeout(config.tls_handshake_timeout)
-        .with_http_protocol(config.http_protocol.into());
-    if let Some(path) = config.ssl_key_log_file_path() {
+    let tls = &settings.tls;
+    let mut client_builder = match settings.request_timeout {
+        Some(timeout) => HttpClient::builder().with_request_timeout(timeout),
+        None => HttpClient::builder().without_request_timeout(),
+    }
+    .with_min_tls_version(tls.min_tls_version)
+    .with_tls_handshake_timeout(tls.handshake_timeout)
+    .with_http_protocol(settings.http_protocol.into());
+    if let Some(path) = tls.key_log_file.as_deref() {
         client_builder = client_builder.with_tls_config(|builder| builder.with_key_log_file(path));
     }
-    client_builder = client_builder.with_proxies(config.proxy.build()?);
+    client_builder = client_builder.with_proxies(settings.proxy.build()?);
 
-    if config.connection_reset_interval() > Duration::ZERO {
-        client_builder = client_builder.with_connection_age_limit(config.connection_reset_interval());
+    if settings.connection_reset_interval > Duration::ZERO {
+        client_builder = client_builder.with_connection_age_limit(settings.connection_reset_interval);
     }
 
-    Ok(TlsCertificateValidation::from_forwarder_config(config).apply_to(client_builder))
+    Ok(tls.certificate_validation.apply_to(client_builder))
 }
 
 /// Returns an HTTP client builder for API key validation.
@@ -1792,22 +1864,56 @@ fn track_queue_drops(telemetry: &ComponentTelemetry, domain: &str, push_result: 
     telemetry.track_dropped_bytes(domain, push_result.bytes_dropped);
 }
 
-fn build_diagnostics_layer(emitter: DiagnosticsEmitter, endpoint_url: String) -> HttpInspectionLayer {
-    let last_emit = Mutex::new(None::<Instant>);
-    let forbidden_inspector = move || {
+/// Reports the API key of one endpoint as invalid, with an `InvalidApiKey` diagnostic event.
+///
+/// The Datadog Agent refreshes its secrets when it gets this event, so a rejected key that comes from a secret can be
+/// replaced. The reporter emits at most one event per [`INVALID_API_KEY_EMIT_INTERVAL`].
+pub(crate) struct InvalidApiKeyReporter {
+    emitter: DiagnosticsEmitter,
+    endpoint_url: String,
+    last_emit: Mutex<Option<Instant>>,
+}
+
+impl InvalidApiKeyReporter {
+    /// Creates a reporter for the endpoint at `endpoint_url`.
+    pub(crate) fn new(emitter: DiagnosticsEmitter, endpoint_url: String) -> Self {
+        Self {
+            emitter,
+            endpoint_url,
+            last_emit: Mutex::new(None),
+        }
+    }
+
+    /// Reports that the endpoint rejected the API key.
+    ///
+    /// Returns `false` without an event if the last event is more recent than [`INVALID_API_KEY_EMIT_INTERVAL`].
+    pub(crate) fn report(&self) -> bool {
         let now = Instant::now();
         {
-            let mut last_emit = last_emit.lock().expect("invalid API key emit mutex poisoned");
+            let mut last_emit = self.last_emit.lock().expect("invalid API key emit mutex poisoned");
             if last_emit.is_some_and(|last| now.duration_since(last) < INVALID_API_KEY_EMIT_INTERVAL) {
-                return;
+                return false;
             }
             *last_emit = Some(now);
         }
 
-        emitter.emit(DiagnosticEvent::new(
-            format!("Datadog API key rejected as invalid (HTTP 403) when forwarding to '{endpoint_url}'."),
+        self.emitter.emit(DiagnosticEvent::new(
+            format!(
+                "Datadog API key rejected as invalid (HTTP 403) when forwarding to '{}'.",
+                self.endpoint_url
+            ),
             DiagnosticDetails::InvalidApiKey,
         ));
+        true
+    }
+}
+
+fn build_diagnostics_layer(emitter: DiagnosticsEmitter, endpoint_url: String) -> HttpInspectionLayer {
+    let reporter = InvalidApiKeyReporter::new(emitter, endpoint_url.clone());
+    let forbidden_inspector = move || {
+        if !reporter.report() {
+            return;
+        }
 
         // The message text here is kept in sync with an equivalent log emitted by another implementation of
         // this forwarder, so that log-based alerting on this condition matches regardless of which implementation
@@ -3101,6 +3207,96 @@ mod tests {
         assert_eq!(forwarding("connection_error", "phase"), Some(0));
     }
 
+    /// Starts a keep-alive HTTP/1.1 server that answers every request with an empty `200 OK`.
+    ///
+    /// Returns its port and the number of connections it has accepted.
+    async fn start_keep_alive_http_server() -> (u16, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener should bind");
+        let port = listener.local_addr().expect("listener should have an address").port();
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let accepted_by_server = Arc::clone(&accepted);
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else {
+                    return;
+                };
+                accepted_by_server.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    loop {
+                        let Ok(n) = stream.read(&mut buf).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        request.extend_from_slice(&buf[..n]);
+                        // The test requests have no body, so the header terminator ends each request.
+                        while let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") {
+                            request.drain(..end + 4);
+                            if stream
+                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                                .await
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                    }
+                });
+            }
+        });
+
+        (port, accepted)
+    }
+
+    #[tokio::test]
+    async fn the_idle_connection_pool_is_sized_by_max_idle_connections_per_host() {
+        init_tls_crypto_provider();
+
+        // The concurrency multiplier differs from the pool size in each case, so a pool sized by the multiplier
+        // fails the test.
+        let cases = [
+            ("no idle connections are kept", 0usize, 4usize, 2usize),
+            ("an idle connection is reused", 1, 0, 1),
+        ];
+
+        for (name, max_idle_connections_per_host, endpoint_concurrency_multiplier, expected_connections) in cases {
+            let config = ForwarderConfiguration {
+                max_idle_connections_per_host,
+                endpoint_concurrency_multiplier,
+                ..forwarder_configuration()
+            };
+            let mut client = http_client_builder(
+                &config,
+                config.effective_min_tls_version(),
+                MetricsBuilder::default(),
+                Arc::new(|_: &Uri| None),
+            )
+            .expect("client builder")
+            .with_tls_config(|builder| builder.with_root_cert_store(RootCertStore::empty()))
+            .build()
+            .expect("client should build");
+            let (port, accepted) = start_keep_alive_http_server().await;
+
+            // Two requests, one after the other. The second reuses the first connection only if the pool keeps it.
+            for _ in 0..2 {
+                let response = client
+                    .send(validation_request(port))
+                    .await
+                    .expect("request should get a response");
+                assert_eq!(response.status(), StatusCode::OK, "{name}");
+                response.into_body().collect().await.expect("body should be read");
+                // Let the client return the connection to its pool.
+                tokio::task::yield_now().await;
+            }
+
+            assert_eq!(expected_connections, accepted.load(Ordering::SeqCst), "{name}");
+        }
+    }
+
     #[tokio::test]
     async fn invalid_min_tls_version_warns_once_when_building_both_clients() {
         // Building the validation client used to parse min_tls_version again and repeat its warning.
@@ -3151,6 +3347,30 @@ mod tests {
             TlsCertificateValidation::from_forwarder_config(&config),
             TlsCertificateValidation::Disabled
         );
+    }
+
+    #[test]
+    fn intake_http_client_settings_follow_the_forwarder_configuration() {
+        let config = ForwarderConfiguration {
+            request_timeout_secs: 7,
+            http_protocol: ForwarderHttpProtocol::Http1,
+            connection_reset_interval_secs: 11,
+            tls_handshake_timeout: Duration::from_secs(13),
+            sslkeylogfile: " /tmp/keys.log ".to_string(),
+            skip_ssl_validation: true,
+            ..forwarder_configuration()
+        };
+
+        let settings = IntakeHttpClientSettings::from_forwarder_config(&config, TlsMinimumVersion::Tls13);
+
+        assert_eq!(settings.request_timeout, Some(Duration::from_secs(7)));
+        assert_eq!(settings.http_protocol, ForwarderHttpProtocol::Http1);
+        assert_eq!(settings.connection_reset_interval, Duration::from_secs(11));
+        assert_eq!(settings.tls.min_tls_version, TlsMinimumVersion::Tls13);
+        assert_eq!(settings.tls.handshake_timeout, Duration::from_secs(13));
+        assert_eq!(settings.tls.key_log_file.as_deref(), Some("/tmp/keys.log"));
+        assert_eq!(settings.tls.certificate_validation, TlsCertificateValidation::Disabled);
+        assert_eq!(settings.proxy, config.proxy);
     }
 
     #[cfg(feature = "fips")]

@@ -50,7 +50,7 @@ use crate::{
         },
         io::RB_BUFFER_CHUNK_SIZE,
         protocol::{MetricsPayloadInfo, UseV3ApiConfig, UseV3ApiSeriesConfig, V3ApiConfig, V3SeriesMode},
-        request_builder::{RequestBuilder, RequestBuilderError},
+        request_builder::{FlushedRequest, RequestBuilder, RequestBuilderError},
         routing::{MetricsRoutingTargets, RoutingTargetCatalog, RoutingTargetKind, RoutingTargetSet},
         sketch_shadow::{sketch_shadow_eligible, SketchShadowDestination, SketchShadowMetadata},
         telemetry::ComponentTelemetry,
@@ -1035,14 +1035,18 @@ async fn encode_v2_metrics(
 
     flush_v2_metrics(request_builder, payloads_tx, payload_info).await?;
 
-    // Now try to encode the metric again. If it fails again, we'll just log it because it shouldn't
-    // be possible to fail at this point, otherwise we would have already caught that the first
-    // time.
+    // Now try to encode the metric again. An empty payload can still have no room for it. This happens with a limit of
+    // zero metrics per payload. It also happens when V1 framing takes a large metric over the uncompressed size limit.
     match request_builder.encode(metric_to_retry).await {
         Ok(None) => Ok(true),
-        Ok(Some(_)) => unreachable!(
-            "failure to encode due to size should never occur after flush for metrics which aren't unencodable"
-        ),
+        Ok(Some(metric)) => {
+            debug!(
+                metric_name = %metric.context().name(),
+                "Dropping metric that doesn't fit in an empty payload. Check the configured payload limits."
+            );
+            telemetry.events_dropped_encoder().increment(1);
+            Ok(false)
+        }
         Err(e) => {
             error!(error = %e, "Failed to encode metric.");
             telemetry.events_dropped_encoder().increment(1);
@@ -1060,10 +1064,15 @@ async fn flush_v2_metrics(
     let maybe_requests = request_builder.flush().await;
     for maybe_request in maybe_requests {
         match maybe_request {
-            Ok((events, data_points, _uncompressed_len, request)) => {
+            Ok(FlushedRequest {
+                inputs,
+                data_points,
+                request,
+                ..
+            }) => {
                 requests_flushed += 1;
 
-                flush_payload(request, events, data_points, payloads_tx, payload_info).await?;
+                flush_payload(request, inputs, data_points, payloads_tx, payload_info).await?;
             }
 
             // TODO: Increment a counter here that metrics were dropped due to a flush failure.
@@ -3991,7 +4000,9 @@ mod tests {
             while let Some(metric) = pending.take() {
                 if let Some(returned) = builder.encode(metric).await.expect("encode should not error") {
                     for request in builder.flush().await {
-                        let (_, points, _, _) = request.expect("request should build");
+                        let FlushedRequest {
+                            data_points: points, ..
+                        } = request.expect("request should build");
                         assert!(
                             points <= 10_000,
                             "payload carried {} points, over the 10000 limit",
@@ -4004,7 +4015,9 @@ mod tests {
             }
         }
         for request in builder.flush().await {
-            let (_, points, _, _) = request.expect("request should build");
+            let FlushedRequest {
+                data_points: points, ..
+            } = request.expect("request should build");
             assert!(
                 points <= 10_000,
                 "final payload carried {} points, over the 10000 limit",
@@ -4017,6 +4030,67 @@ mod tests {
             total_points, 12_000,
             "all points should be emitted across the split payloads"
         );
+    }
+
+    /// Encodes `metric` with `builder` through `encode_v2_metrics`. Returns whether it was encoded, and the number of events
+    /// counted as dropped.
+    async fn encode_v2_metric(
+        builder: &mut RequestBuilder<v2::MetricsEndpointEncoder>, metric: Metric,
+    ) -> (bool, Option<u64>) {
+        let recorder = TestRecorder::default();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let telemetry = ComponentTelemetry::from_builder(&MetricsBuilder::default());
+        let (mut payloads_tx, _payloads_rx) = mpsc::channel(1);
+
+        let encoded = encode_v2_metrics(builder, metric, &telemetry, &mut payloads_tx, None)
+            .await
+            .expect("the encoder should keep running");
+        let dropped = recorder.counter((
+            "component_events_dropped_total",
+            &[("intentional", "false"), ("drop_reason", "encoder_failure")][..],
+        ));
+        (encoded, dropped)
+    }
+
+    #[tokio::test]
+    async fn v2_metrics_are_dropped_when_no_metric_fits_a_payload() {
+        for (endpoint, metric) in [
+            (MetricsEndpoint::SeriesV2, Metric::gauge("test.gauge", 1.0)),
+            (
+                MetricsEndpoint::Sketches,
+                Metric::distribution("test.distribution", 1.0),
+            ),
+        ] {
+            let endpoint_config = EndpointConfiguration::new(CompressionScheme::noop(), 0, 10_000, None);
+            let mut builder = v2::create_v2_request_builder(endpoint, &endpoint_config)
+                .await
+                .expect("V2 request builder should be created");
+
+            assert_eq!(encode_v2_metric(&mut builder, metric).await, (false, Some(1)));
+        }
+    }
+
+    #[tokio::test]
+    async fn v1_series_near_the_uncompressed_limit_are_encoded_or_dropped() {
+        // The limits cover a series that is too large, one that is too large only with the payload framing, and one that
+        // fits.
+        let mut outcomes = Vec::new();
+        for uncompressed_limit in 32..256 {
+            let endpoint_config = EndpointConfiguration::new(CompressionScheme::noop(), 10_000, 10_000, None);
+            let mut builder = v2::create_v2_request_builder(MetricsEndpoint::SeriesV1, &endpoint_config)
+                .await
+                .expect("V1 request builder should be created");
+            builder
+                .with_len_limits(uncompressed_limit, 1024 * 1024)
+                .expect("the limit should hold the payload framing");
+
+            let (encoded, dropped) = encode_v2_metric(&mut builder, Metric::gauge("test.gauge", 1.0)).await;
+            assert_eq!(dropped, Some(u64::from(!encoded)), "limit of {uncompressed_limit}");
+            outcomes.push(encoded);
+        }
+
+        assert!(outcomes.is_sorted());
+        assert_eq!((outcomes.first(), outcomes.last()), (Some(&false), Some(&true)));
     }
 
     /// Encodes `metrics` with the V2 sketches request builder, and returns the timestamps of the sketches that it
@@ -4039,7 +4113,7 @@ mod tests {
 
         let mut timestamps = Vec::new();
         for request in builder.flush().await {
-            let (_, _, _, request) = request.expect("request should build");
+            let FlushedRequest { request, .. } = request.expect("request should build");
             let payload = SketchPayload::parse_from_bytes(&request.into_body().into_bytes())
                 .expect("sketch payload should decode");
             for sketch in payload.sketches() {
@@ -4105,7 +4179,7 @@ mod tests {
             .flush()
             .await
             .into_iter()
-            .map(|request| request.expect("request should build").1)
+            .map(|request| request.expect("request should build").data_points)
             .collect::<Vec<_>>();
         assert_eq!(points, vec![1]);
     }

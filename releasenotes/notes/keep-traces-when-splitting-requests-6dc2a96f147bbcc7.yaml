@@ -1,0 +1,14 @@
+---
+fixes:
+  - |
+    When a batch of traces, logs, events, service checks, or metrics is too large for one request, Agent Data Plane
+    now splits it into as many requests as it needs. Previously it split the batch in half once, and dropped every
+    item in a half that was still too large, including items that fit in a request. Only an item that is too large
+    for a request by itself is dropped now.
+  - |
+    The traces encoder now counts each trace that it drops because the trace is too large for a request in
+    ``component_events_dropped_total`` with ``drop_reason:encoder_failure``, and logs these drops. Previously it
+    dropped them without a count or a log.
+  - |
+    When a single log, event, or service check is larger than the uncompressed size limit of a request, Agent Data
+    Plane now drops it, counts it as dropped, and continues. Previously the encoder stopped.

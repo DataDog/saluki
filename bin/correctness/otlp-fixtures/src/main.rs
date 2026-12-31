@@ -451,12 +451,28 @@ fn main() -> ExitCode {
             || routing::traces_fixture("endpoints-opw", "http", 7),
         ),
         (
+            "test/integration/cases/otlp-traces-endpoints/millstone-metrics-site.yaml",
+            || routing::metrics_fixture("endpoints-site", "http"),
+        ),
+        (
+            "test/integration/cases/otlp-traces-endpoints/millstone-traces-site.yaml",
+            || routing::traces_fixture("endpoints-site", "http", 10),
+        ),
+        (
             "test/integration/cases/otlp-traces-endpoints-mrf/millstone-metrics-adp.yaml",
             || routing::metrics_fixture("endpoints-mrf-adp", "http"),
         ),
         (
             "test/integration/cases/otlp-traces-endpoints-mrf/millstone-traces-adp.yaml",
             || routing::traces_fixture("endpoints-mrf-adp", "http", 8),
+        ),
+        (
+            "test/integration/cases/otlp-traces-endpoints-mrf/millstone-metrics-adp-apm-off.yaml",
+            || routing::metrics_fixture("endpoints-mrf-adp-apm-off", "http"),
+        ),
+        (
+            "test/integration/cases/otlp-traces-endpoints-mrf/millstone-traces-adp-apm-off.yaml",
+            || routing::traces_fixture("endpoints-mrf-adp-apm-off", "http", 10),
         ),
         (
             "test/integration/cases/otlp-traces-endpoints-mrf/millstone-metrics-agent.yaml",

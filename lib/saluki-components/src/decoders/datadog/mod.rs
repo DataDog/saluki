@@ -35,7 +35,7 @@ use std::sync::Arc;
 
 use saluki_common::collections::FastHashMap;
 use saluki_core::data_model::event::trace::{
-    AttributeValue, PayloadFields, Span, SpanEvent, SpanLink, Trace, TraceIngestInfo,
+    AttributeValue, PayloadFields, SamplingPriority, Span, SpanEvent, SpanLink, Trace, TraceIngestInfo,
 };
 use stringtheory::MetaString;
 
@@ -191,7 +191,7 @@ struct DecodedPayload {
 /// Intermediate representation of a decoded trace chunk.
 struct DecodedChunk {
     /// Zero when the payload omits it, as the trace-agent's chunk keeps its zero value.
-    priority: i32,
+    priority: SamplingPriority,
     origin: MetaString,
     attributes: FastHashMap<MetaString, AttributeValue>,
     spans: Vec<Span>,
@@ -307,15 +307,16 @@ pub(crate) fn attribute_string_bytes(value: &AttributeValue) -> usize {
 
 /// Decodes the string table array (field 1 of the tracer payload).
 ///
-/// As in the trace-agent, each entry takes its own index, and duplicates do too. The empty string takes no
-/// index, because index 0 already holds it.
+/// Each entry is a streaming string, so a duplicate entry is an error. As in the trace-agent, a leading empty string
+/// takes no index, because index 0 already holds it. An empty string at any other position is a duplicate.
 fn decode_string_table(r: &mut &[u8], strings: &mut StringTable) -> Result<(), DecodeError> {
     let num_strings = read::v0_read_dictionary_len(r, "string table")?;
-    for _ in 0..num_strings {
+    for position in 0..num_strings {
         let raw = read::read_str_bytes(r, "string table entry")?;
-        if !raw.is_empty() {
-            strings.add_unchecked(raw);
+        if position == 0 && raw.is_empty() {
+            continue;
         }
+        strings.add_streaming(raw)?;
     }
     Ok(())
 }
@@ -332,7 +333,7 @@ fn decode_chunk_list(r: &mut &[u8], strings: &mut StringTable) -> Result<Vec<Dec
 
 /// Decodes a single `TraceChunk` map.
 fn decode_chunk(r: &mut &[u8], strings: &mut StringTable) -> Result<DecodedChunk, DecodeError> {
-    let mut priority = 0;
+    let mut priority = SamplingPriority::AutoDrop;
     let mut origin = MetaString::empty();
     let mut attributes = FastHashMap::default();
     let mut spans = Vec::new();
@@ -345,7 +346,7 @@ fn decode_chunk(r: &mut &[u8], strings: &mut StringTable) -> Result<DecodedChunk
     for _ in 0..num_fields {
         let field = read::read_u32(r, "trace chunk field")?;
         match field {
-            1 => priority = read::read_i32(r, "trace chunk priority")?,
+            1 => priority = read::read_i32(r, "trace chunk priority")?.into(),
             2 => origin = value::read_streaming_string(r, strings, "trace chunk origin")?,
             3 => attributes = value::read_attributes_map(r, strings, "trace chunk attributes")?,
             4 => spans = decode_span_list(r, strings)?,

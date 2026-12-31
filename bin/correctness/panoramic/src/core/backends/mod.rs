@@ -60,8 +60,8 @@ pub(crate) const KUBELET: &str = "kubelet";
 
 /// The kernel parameters of the network namespace of each Linux container and pod.
 ///
-/// Linux gives outbound connections source ports 32768–60999 by default. That range covers fixed listen ports such
-/// as ADP's 45100. A connection that takes one of these ports makes the listener's bind fail.
+/// Linux assigns source ports for outbound connections from 32768–60999 by default. A connection can take a fixed
+/// listen port from this range before its listener binds.
 pub(crate) const LINUX_SYSCTLS: &[(&str, &str)] = &[("net.ipv4.ip_local_port_range", "60000 65535")];
 
 /// What planning knows of one realization backend.

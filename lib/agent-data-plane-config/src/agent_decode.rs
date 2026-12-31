@@ -95,6 +95,81 @@ pub fn string(path: &str, value: &Value, decoder: Decoder) -> Result<String, Dec
     }
 }
 
+/// Decodes an integer field.
+///
+/// With [`Decoder::Mapstructure`], a string that holds a Go integer literal is that integer, an empty string is `0`, a
+/// boolean is `0` or `1`, and a float loses its fraction.
+///
+/// # Errors
+///
+/// Returns an error for a list, a map, or another string, for an integer that doesn't fit in an `i64`, and with
+/// [`Decoder::Json`], for anything other than an integer.
+pub(crate) fn integer(path: &str, value: &Value, decoder: Decoder) -> Result<i64, DecodeError> {
+    let decoded = match (value, decoder) {
+        (Value::Null, _) => Some(0),
+        (Value::Number(value), Decoder::Json) => value.as_i64(),
+        (Value::Number(value), Decoder::Mapstructure) if value.is_f64() => value
+            .as_f64()
+            .filter(|value| (i64::MIN as f64..-(i64::MIN as f64)).contains(value))
+            .map(|value| value as i64),
+        (Value::Number(value), Decoder::Mapstructure) => value.as_i64(),
+        (Value::Bool(value), Decoder::Mapstructure) => Some(i64::from(*value)),
+        (Value::String(value), Decoder::Mapstructure) if value.is_empty() => Some(0),
+        (Value::String(value), Decoder::Mapstructure) => parse_go_integer(value),
+        _ => None,
+    };
+    decoded.ok_or_else(|| unexpected(path, "an integer", value))
+}
+
+/// Parses an integer as Go's `strconv.ParseInt(s, 0, 64)` does, or returns `None` where Go returns an error.
+///
+/// The prefix gives the base: `0x`, `0o`, or `0b` in either case, or `0` alone for octal. An underscore can separate
+/// digits, or a prefix from its digits.
+fn parse_go_integer(value: &str) -> Option<i64> {
+    let (sign, unsigned) = match value.split_at_checked(1) {
+        Some((sign @ ("+" | "-"), rest)) => (sign, rest),
+        _ => ("", value),
+    };
+    let (base, digits) = match unsigned.as_bytes() {
+        [b'0', b'x' | b'X', ..] => (16, &unsigned[2..]),
+        [b'0', b'o' | b'O', ..] => (8, &unsigned[2..]),
+        [b'0', b'b' | b'B', ..] => (2, &unsigned[2..]),
+        [b'0', _, ..] => (8, &unsigned[1..]),
+        _ => (10, unsigned),
+    };
+    // The first digit of a decimal integer has nothing to separate it from.
+    let misplaced_underscore =
+        digits.contains("__") || digits.ends_with('_') || (base == 10 && digits.starts_with('_'));
+    if misplaced_underscore || digits.contains(['+', '-']) {
+        return None;
+    }
+
+    i64::from_str_radix(&format!("{sign}{}", digits.replace('_', "")), base).ok()
+}
+
+/// Decodes a boolean field.
+///
+/// With [`Decoder::Mapstructure`], a number is `true` unless it is zero, an empty string is `false`, and another string
+/// reads as Go's `strconv.ParseBool` reads it.
+///
+/// # Errors
+///
+/// Returns an error for a list, a map, or another string, and with [`Decoder::Json`], for a number or a string.
+pub(crate) fn boolean(path: &str, value: &Value, decoder: Decoder) -> Result<bool, DecodeError> {
+    let decoded = match (value, decoder) {
+        (Value::Null, _) => Some(false),
+        (Value::Bool(value), _) => Some(*value),
+        (Value::Number(value), Decoder::Mapstructure) => value.as_f64().map(|value| value != 0.0),
+        (Value::String(value), Decoder::Mapstructure) => match value.as_str() {
+            "1" | "t" | "T" | "true" | "TRUE" | "True" => Some(true),
+            "" | "0" | "f" | "F" | "false" | "FALSE" | "False" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    };
+    decoded.ok_or_else(|| unexpected(path, "a boolean", value))
+}
+
 /// Decodes a list-of-strings field with [`Decoder::Mapstructure`].
 ///
 /// Like a list of structs, a field that holds another value than a list becomes a list of that value. A string is
@@ -199,6 +274,105 @@ mod tests {
                 Ok(expected.to_string()),
                 "{value}"
             );
+        }
+    }
+
+    #[test]
+    fn integers_decode_as_each_decoder_reads_them() {
+        // (value, expected with mapstructure, expected with JSON)
+        for (value, mapstructure, json) in [
+            (json!(null), Some(0), Some(0)),
+            (json!(-7), Some(-7), Some(-7)),
+            (json!(u64::MAX), None, None),
+            (json!(1.9), Some(1), None),
+            (json!(1e20), None, None),
+            (json!(-1e20), None, None),
+            (json!(true), Some(1), None),
+            (json!(false), Some(0), None),
+            (json!(""), Some(0), None),
+            (json!("-7"), Some(-7), None),
+            (json!("1.5"), None, None),
+            (json!("text"), None, None),
+            (json!([7]), None, None),
+            (json!({}), None, None),
+        ] {
+            assert_eq!(
+                mapstructure,
+                integer("f", &value, Decoder::Mapstructure).ok(),
+                "{value}"
+            );
+            assert_eq!(json, integer("f", &value, Decoder::Json).ok(), "{value}");
+        }
+    }
+
+    /// Go's `strconv.ParseInt(s, 0, 64)` gave the expected values.
+    #[test]
+    fn integers_in_strings_parse_as_go_literals() {
+        for (value, expected) in [
+            ("443", Some(443)),
+            ("+443", Some(443)),
+            ("0", Some(0)),
+            ("-0", Some(0)),
+            ("01000", Some(512)),
+            ("0o17", Some(15)),
+            ("0x1bb", Some(443)),
+            ("-0X1BB", Some(-443)),
+            ("0b101", Some(5)),
+            ("1_000", Some(1000)),
+            ("0_7", Some(7)),
+            ("0x_1", Some(1)),
+            ("9223372036854775807", Some(i64::MAX)),
+            ("-9223372036854775808", Some(i64::MIN)),
+            ("9223372036854775808", None),
+            ("08", None),
+            ("0x", None),
+            ("0xg", None),
+            ("0x+1", None),
+            ("0x-1", None),
+            ("--1", None),
+            ("+", None),
+            ("_1", None),
+            ("1_", None),
+            ("1__0", None),
+            ("0_", None),
+            (" 443", None),
+            ("\u{e9}", None),
+        ] {
+            assert_eq!(expected, parse_go_integer(value), "{value:?}");
+        }
+    }
+
+    #[test]
+    fn booleans_decode_as_each_decoder_reads_them() {
+        // (value, expected with mapstructure, expected with JSON)
+        for (value, mapstructure, json) in [
+            (json!(null), Some(false), Some(false)),
+            (json!(true), Some(true), Some(true)),
+            (json!(0), Some(false), None),
+            (json!(-2), Some(true), None),
+            (json!(0.5), Some(true), None),
+            (json!(""), Some(false), None),
+            (json!("yes"), None, None),
+            (json!("tRUE"), None, None),
+            (json!([true]), None, None),
+            (json!({}), None, None),
+        ] {
+            assert_eq!(
+                mapstructure,
+                boolean("f", &value, Decoder::Mapstructure).ok(),
+                "{value}"
+            );
+            assert_eq!(json, boolean("f", &value, Decoder::Json).ok(), "{value}");
+        }
+        // The spellings that Go's `strconv.ParseBool` accepts.
+        for (spellings, expected) in [
+            (["1", "t", "T", "true", "TRUE", "True"], true),
+            (["0", "f", "F", "false", "FALSE", "False"], false),
+        ] {
+            for spelling in spellings {
+                let decoded = boolean("f", &json!(spelling), Decoder::Mapstructure);
+                assert_eq!(Ok(expected), decoded, "{spelling}");
+            }
         }
     }
 

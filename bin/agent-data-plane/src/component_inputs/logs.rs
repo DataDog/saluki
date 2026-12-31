@@ -1,8 +1,55 @@
 //! Inputs of the logs pipeline.
 
-use agent_data_plane_config::domains::logs::{self, ProcessingRule};
-use saluki_components::{encoders::LogsTagFilters, transforms::LogsProcessingRule};
+use agent_data_plane_config::{
+    domains::logs::{self, EffectiveCompression, ProcessingRule},
+    shared::{self, LogsEndpoint, SharedConfiguration},
+};
+use saluki_common::sync::live::Live;
+use saluki_components::{
+    encoders::{DatadogLogsConfiguration, LogsCompression, LogsTagFilters},
+    forwarders::{DatadogLogsForwarderConfiguration, ForwarderHttpProtocol, LogsBackoffConfiguration},
+    transforms::LogsProcessingRule,
+};
 use tracing::warn;
+
+use super::forwarder_configuration;
+
+/// Builds the configuration of the logs forwarder, which sends to `endpoint`.
+///
+/// The TLS and proxy settings come from the shared forwarder settings, and everything else from the logs sender
+/// settings.
+pub(crate) fn logs_forwarder_configuration(
+    shared: &SharedConfiguration, logs: &logs::Domain, endpoint: &LogsEndpoint, api_key: Live<String>,
+    secrets_in_use: Live<bool>,
+) -> DatadogLogsForwarderConfiguration {
+    let sender = &logs.sender;
+    let backoff = &sender.backoff;
+    DatadogLogsForwarderConfiguration {
+        forwarder: forwarder_configuration(shared),
+        endpoint: endpoint.base_url(),
+        api_key,
+        secrets_in_use,
+        max_concurrent_sends: sender.max_concurrent_sends,
+        use_v2_api: sender.use_v2_api,
+        request_timeout: sender.http_timeout,
+        http_protocol: match sender.http_protocol {
+            shared::ForwarderHttpProtocol::Auto => ForwarderHttpProtocol::Auto,
+            shared::ForwarderHttpProtocol::Http1 => ForwarderHttpProtocol::Http1,
+        },
+        connection_reset_interval: sender.connection_reset_interval,
+        backoff: LogsBackoffConfiguration {
+            base: backoff.base,
+            factor: backoff.factor,
+            max: backoff.max,
+            recovery_interval: backoff.recovery_interval,
+            recovery_reset: backoff.recovery_reset,
+        },
+        max_payload_size: DatadogLogsConfiguration::max_payload_size(
+            logs.batcher.max_size,
+            logs.batcher.max_content_size,
+        ),
+    }
+}
 
 /// Builds the validated logs processing rules that apply to check and OTLP logs, in their configured order.
 ///
@@ -35,6 +82,15 @@ pub(crate) fn logs_processing_rules(rules: &[ProcessingRule]) -> Vec<LogsProcess
         .collect()
 }
 
+/// Returns the compression of logs payloads.
+pub(crate) fn logs_compression(compression: &logs::Compression) -> LogsCompression {
+    match compression.effective() {
+        EffectiveCompression::None => LogsCompression::None,
+        EffectiveCompression::Gzip { level } => LogsCompression::Gzip { level },
+        EffectiveCompression::Zstd { level } => LogsCompression::Zstd { level },
+    }
+}
+
 /// Builds the filters on the tags of check and OTLP logs, as the Agent's `configureTagFilters` does
 /// (`comp/logs/agent/impl/agent_core_init.go`).
 ///
@@ -64,9 +120,74 @@ pub(crate) fn logs_tag_filters(logs: &logs::Domain) -> LogsTagFilters {
 
 #[cfg(test)]
 mod tests {
-    use agent_data_plane_config::domains::logs::SourceMatch;
+    use std::time::Duration;
+
+    use agent_data_plane_config::domains::logs::{Batcher, SenderBackoff, SourceMatch};
 
     use super::*;
+
+    #[test]
+    fn logs_forwarder_configuration_copies_every_logs_setting() {
+        let sender = logs::Sender {
+            max_concurrent_sends: 3,
+            use_v2_api: false,
+            http_timeout: Duration::from_secs(7),
+            http_protocol: shared::ForwarderHttpProtocol::Http1,
+            connection_reset_interval: Duration::from_secs(11),
+            backoff: SenderBackoff {
+                base: Duration::from_millis(1500),
+                factor: 3.0,
+                max: Duration::from_secs(90),
+                recovery_interval: 4,
+                recovery_reset: true,
+            },
+        };
+        let logs = logs::Domain {
+            sender,
+            batcher: Batcher {
+                max_size: 10,
+                max_content_size: 1000,
+                ..Batcher::default()
+            },
+            ..logs::Domain::default()
+        };
+        let endpoint = LogsEndpoint {
+            use_ssl: false,
+            authority: "logs.example.com:8080".to_string(),
+            path_prefix: "/prefix".to_string(),
+            source: "logs_config.logs_dd_url",
+            warnings: Vec::new(),
+        };
+
+        let config = logs_forwarder_configuration(
+            &SharedConfiguration::default(),
+            &logs,
+            &endpoint,
+            Live::new_fixed("logs-key".to_string()),
+            Live::new_fixed(true),
+        );
+
+        assert_eq!("http://logs.example.com:8080/prefix", config.endpoint);
+        assert_eq!("logs-key", config.api_key.as_str());
+        assert!(*config.secrets_in_use);
+        assert_eq!(3, config.max_concurrent_sends);
+        assert!(!config.use_v2_api);
+        assert_eq!(Duration::from_secs(7), config.request_timeout);
+        assert_eq!(ForwarderHttpProtocol::Http1, config.http_protocol);
+        assert_eq!(Duration::from_secs(11), config.connection_reset_interval);
+        assert_eq!(
+            LogsBackoffConfiguration {
+                base: Duration::from_millis(1500),
+                factor: 3.0,
+                max: Duration::from_secs(90),
+                recovery_interval: 4,
+                recovery_reset: true,
+            },
+            config.backoff
+        );
+        // The content size, plus a comma between each pair of logs and the brackets around them.
+        assert_eq!(1011, config.max_payload_size);
+    }
 
     #[test]
     fn logs_processing_rules_copies_the_rules_that_apply_in_order() {
@@ -147,5 +268,28 @@ mod tests {
 
         assert!(filters.is_empty());
         assert!(filters.retains("env:dev"));
+    }
+
+    #[test]
+    fn logs_compression_uses_the_level_of_the_effective_kind() {
+        let compression = |enabled, kind| logs::Compression {
+            enabled,
+            kind,
+            gzip_level: 4,
+            zstd_level: 7,
+        };
+
+        assert_eq!(
+            logs_compression(&compression(true, logs::CompressionKind::Gzip)),
+            LogsCompression::Gzip { level: 4 }
+        );
+        assert_eq!(
+            logs_compression(&compression(true, logs::CompressionKind::Zstd)),
+            LogsCompression::Zstd { level: 7 }
+        );
+        assert_eq!(
+            logs_compression(&compression(false, logs::CompressionKind::Zstd)),
+            LogsCompression::None
+        );
     }
 }

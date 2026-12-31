@@ -1,0 +1,5 @@
+upgrade:
+  - |
+    Agent Data Plane no longer starts OTLP ingest when a gRPC or HTTP receiver sets ``tls.ca_file``. Other pipelines
+    are unaffected. If your deployment uses a CA file to verify OTLP client certificates, use the Datadog Agent's
+    OTLP receivers with ``tls.client_ca_file`` before upgrading. Agent Data Plane does not support that setting.

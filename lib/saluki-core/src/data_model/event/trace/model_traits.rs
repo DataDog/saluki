@@ -21,7 +21,7 @@ use libdd_trace_model::{AttributeRef, ValueMap, ValueMapMut};
 use saluki_common::collections::{FastHashMap, FastHashSet};
 use stringtheory::MetaString;
 
-use super::{Span, SpanEvent, SpanLink, Trace};
+use super::{SamplingPriority, Span, SpanEvent, SpanLink, Trace};
 
 /// Selects the concrete types behind attribute values: text is a [`MetaString`], bytes are a `Vec<u8>`, arrays are a
 /// `Vec<AttributeValue>`, and key/value lists are a [`KeyValueList`].
@@ -490,7 +490,7 @@ impl model::TraceChunk for Trace {
         self.spans.iter()
     }
     fn priority(&self) -> Option<i32> {
-        self.priority
+        self.priority.map(SamplingPriority::as_i32)
     }
     fn sampling_mechanism(&self) -> Option<u32> {
         // Saluki carries both a numeric mechanism and a `decision_maker` string.
@@ -506,7 +506,7 @@ impl model::TraceChunkMut for Trace {
         self.origin = value;
     }
     fn set_priority(&mut self, priority: i32) {
-        self.priority = Some(priority);
+        self.priority = Some(priority.into());
     }
     fn set_sampling_mechanism(&mut self, mechanism: u32) {
         self.sampling_mechanism = mechanism;
@@ -774,6 +774,16 @@ mod tests {
             "the clone's write must not reach the original"
         );
         assert_eq!(second.attribute_str("k"), Some("changed"));
+    }
+
+    #[test]
+    fn trace_chunk_trait_preserves_unknown_priorities() {
+        let mut trace = Trace::new(Vec::new(), TraceIngestInfo::Datadog);
+        model::TraceChunkMut::set_priority(&mut trace, 257);
+        assert_eq!(trace.priority, Some(SamplingPriority::from(257)));
+
+        trace.priority = Some(SamplingPriority::from(-5));
+        assert_eq!(model::TraceChunk::priority(&trace), Some(-5));
     }
 
     #[test]

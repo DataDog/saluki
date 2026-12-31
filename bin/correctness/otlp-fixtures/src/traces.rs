@@ -622,7 +622,7 @@ fn stats_traces() -> Vec<Vec<ProbeSpan>> {
         stats_span("otlpprobe.tstat.is_trace_root", SpanKind::Server).child_of(1),
     ]);
 
-    // The span is its own parent.
+    // The span is its own parent. Its span ID differs from the low 64 bits of its trace ID, so the span stays a child.
     traces.push(vec![
         stats_span("otlpprobe.tstat.self_parent", SpanKind::Server).with_parent(Parent::Itself)
     ]);
@@ -993,6 +993,7 @@ mod tests {
     fn stats_fixture_has_the_edge_spans() {
         let (_, own_parent) = stats_span_named("otlpprobe.tstat.self_parent");
         assert_eq!(own_parent.parent_span_id, own_parent.span_id);
+        assert_ne!(own_parent.span_id[..], own_parent.trace_id[8..]);
 
         let (_, future) = stats_span_named("otlpprobe.tstat.future");
         assert!(future.start_time_unix_nano >= YEAR_2100_NANOS);

@@ -54,10 +54,10 @@ procedure:
     baseline: intake-agent
     otlp_direct_analysis_mode: true
     traces:
-      # The fixture holds 94 spans. Both sides drop four of them, so 90 spans in 83 traces reach each side. A trace
+      # The fixture holds 95 spans. Both sides drop four of them, so 91 spans in 84 traces reach each side. A trace
       # is a distinct low half of the trace ID, so the spans of `probe-conv-high` that share a low half count once.
-      min_traces: 83
-      min_spans: 90
+      min_traces: 84
+      min_spans: 91
       # The spans that both sides send with the same service, name and resource. A span whose service, name or
       # resource differs between the sides is in `known_differences`.
       spans:
@@ -155,6 +155,10 @@ procedure:
         - {service: probe-conv-host, name: Internal, resource: otlpprobe.conv.resource.host_name}
         - {service: probe-conv-meta, name: Internal, resource: otlpprobe.conv.resource.from_resource}
         - {service: probe-conv-meta-span, name: Internal, resource: otlpprobe.conv.resource.from_span}
+        - service: probe-conv-repeated
+          name: Internal
+          resource: otlpprobe.conv.resource.repeated_container_attributes
+          meta: {k8s.pod.name: conv-pod-first, kube_namespace: {absent: true}}
         - {service: probe-conv-span-env, name: Internal, resource: otlpprobe.conv.resource.span_only}
         - {service: probe-conv-span-service, name: Internal, resource: otlpprobe.conv.naming.service_attribute}
         - {service: probe-conv-zero, name: Internal, resource: otlpprobe.conv.zero.control}
@@ -181,20 +185,6 @@ procedure:
           kinds: [extra]
           when: {service: [probe-conv], resource: [otlpprobe.conv.error.http_status]}
           reason: ADP derives the error message of an error with no message from a numeric HTTP status code too. This is intentional. The baseline reads the code from `meta` only, and a number goes to `metrics`.
-        # Sampling tags of the root span.
-        - gap: gap/otlp-sampling-span-tags
-          issue: 3419
-          paths: [span.metrics._dd1.sr.rcusr]
-          kinds: [missing]
-          when: {service: [probe-conv], resource: [otlpprobe.conv.attribute.tracestate, otlpprobe.conv.attribute.sample_rate, otlpprobe.conv.attribute.sample_rate_and_tracestate]}
-          reason: The Agent writes the client sample rate of the root span. ADP does not.
-        # The SQL query tag.
-        - gap: gap/otlp-sql-query-tag
-          issue: 3388
-          paths: [span.meta.sql.query]
-          kinds: [extra]
-          when: {service: [probe-conv], resource: [SELECT id FROM conv_legacy, SELECT id FROM conv_modern, SELECT id FROM conv_statement, SELECT id FROM conv_namespace]}
-          reason: ADP adds `sql.query` to a span that the tracer sent no `sql.query` for. The Agent does not.
         # Spans that ADP splits into traces of their own.
         - gap: gap/otlp-split-high-trace-ids
           issue: 3445

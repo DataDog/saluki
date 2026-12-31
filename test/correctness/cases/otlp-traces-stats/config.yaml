@@ -134,45 +134,9 @@ procedure:
           kinds: [extra]
           when: {name: [otlpprobe.tstat.measured_resource_root, otlpprobe.tstat.measured_resource]}
           reason: ADP writes an integer `_dd.measured` of a resource as a string tag. The Agent does not.
-        - gap: gap/otlp-self-parent
-          issue: 3414
-          paths: [stats.groups]
-          kinds: [missing]
-          when: {name: [otlpprobe.tstat.self_parent], is_trace_root: [false]}
-          reason: The Agent keeps a span that is its own parent as a child.
-        - gap: gap/otlp-self-parent
-          issue: 3414
-          paths: [stats.groups]
-          kinds: [extra]
-          when: {name: [otlpprobe.tstat.self_parent], is_trace_root: [true]}
-          reason: ADP makes a span that is its own parent a root.
-        - gap: gap/otlp-self-parent
-          issue: 3414
-          paths: [span.parent_id]
-          kinds: [value]
-          when: {name: [otlpprobe.tstat.self_parent]}
-          reason: The Agent keeps the parent ID of a span that is its own parent. ADP sets it to 0.
         - gap: gap/otlp-grpc-status-code-tag
           issue: 3418
           paths: [span.metrics.rpc.grpc.status_code]
           kinds: [missing]
           when: {name: [otlpprobe.tstat.grpc]}
           reason: ADP does not write the numeric metric copy of an integer gRPC status code, because a span attribute holds one value per key. The tag keeps the value as sent, and stats grouping reads the tag, so it is unaffected.
-        - gap: gap/otlp-sampling-span-tags
-          issue: 3419
-          paths: [span.metrics._dd1.sr.rcusr]
-          kinds: [missing]
-          when: {name: [otlpprobe.tstat.weight, otlpprobe.tstat.weight_tracestate]}
-          reason: The Agent writes the client sample rate of the root span. ADP does not.
-        - gap: gap/otlp-sampling-span-tags
-          issue: 3419
-          paths: [span.meta._dd.p.dm]
-          kinds: [missing]
-          when: {name: [otlpprobe.tstat.synthetics_first]}
-          reason: The Agent writes the decision maker on the first span.
-        - gap: gap/otlp-sampling-span-tags
-          issue: 3419
-          paths: [span.meta._dd.p.dm]
-          kinds: [extra]
-          when: {name: [otlpprobe.tstat.synthetics_root]}
-          reason: ADP writes the decision maker on the root span.

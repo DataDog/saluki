@@ -32,6 +32,8 @@ global:
       DD_HOSTNAME: smp-regression
       DD_API_KEY: foo00000001
       DD_DD_URL: http://127.0.0.1:9091
+      # Traces and APM stats go to the trace intake of the site, not to `dd_url`. Keep them on the blackhole.
+      DD_APM_DD_URL: http://127.0.0.1:9091
       # The SMP blackhole is not a Datadog-owned endpoint, so `datadog_only` would keep series on
       # V2. Explicitly enable it to exercise the V3 series encoder and forwarder path.
       DD_USE_V3_API_SERIES_ENDPOINTS: '{"http://127.0.0.1:9091":"true"}'
@@ -842,6 +844,8 @@ experiments:
         # Without them, the experiment would measure rejected requests.
         DD_LOGS_ENABLED: "true"
         DD_OTLP_CONFIG_LOGS_ENABLED: "true"
+        # Logs go to their own intake, which `DD_DD_URL` doesn't set.
+        DD_LOGS_CONFIG_LOGS_DD_URL: http://127.0.0.1:9091
 
     lading:
       generator:

@@ -45,8 +45,11 @@ const BIG_SERVICE: &str = "probe-feat-big";
 /// The service of the probes of the rare sampler.
 const RARE_SERVICE: &str = "probe-feat-rare";
 
+/// The service of the probe of the chunk origin.
+const ORIGIN_SERVICE: &str = "probe-feat-origin";
+
 /// Every service of the fixture, in the order of its probes.
-const SERVICES: [&str; 9] = [
+const SERVICES: [&str; 10] = [
     SQL_SERVICE,
     HTTP_SERVICE,
     CACHE_SERVICE,
@@ -56,6 +59,7 @@ const SERVICES: [&str; 9] = [
     COMPONENT_SERVICE,
     BIG_SERVICE,
     RARE_SERVICE,
+    ORIGIN_SERVICE,
 ];
 
 /// The number of bytes of the resource of the long resource probe: more than the 5000 that the default allows, and fewer
@@ -197,15 +201,16 @@ fn obfuscation_features_probes() -> Probes {
         ]);
     }
 
+    // The sidecar sets the chunk origin, but the span keeps the origin that the tracer sends.
+    probes.in_keep_range(vec![span_in(ORIGIN_SERVICE, "feat.origin", SpanKind::Internal)
+        .with_strings(&[("_dd.origin", "synthetics-browser")])]);
+
     probes
 }
 
-/// Spans of the services `probe-feat-sql`, `probe-feat-http`, `probe-feat-cache`, `probe-feat-json`, `probe-feat-card`,
-/// `probe-feat-stack`, `probe-feat-component`, `probe-feat-big` and `probe-feat-rare`, with one probe for each setting
-/// that the `otlp-traces-obfuscation-features` case sets.
+/// Builds the spans for the `otlp-traces-obfuscation-features` case.
 ///
-/// There are 23 traces and 23 spans. Every trace is in the keep range, except for the three of the rare sampler that
-/// are in the drop range.
+/// Each of the 24 traces has one span. Only the three rare sampler probes are in the drop range.
 pub fn obfuscation_features_fixture() -> Vec<u8> {
     obfuscation_features_probes().request(&SERVICES)
 }
@@ -267,13 +272,11 @@ mod tests {
 
     #[test]
     fn the_counts_match_the_case() {
-        // The `otlp-traces-obfuscation-features` case expects 23 spans in 23 traces from the core agent. ADP folds the two
-        // spans of `feat.rare.status` into one, so the case allows one fewer of each.
         let spans = spans();
 
         let traces: HashSet<Vec<u8>> = spans.iter().map(|(_, span)| span.trace_id.clone()).collect();
-        assert_eq!(traces.len(), 23);
-        assert_eq!(spans.len(), 23);
+        assert_eq!(traces.len(), 24);
+        assert_eq!(spans.len(), 24);
         let per_service: BTreeMap<&str, usize> = SERVICES
             .iter()
             .map(|service| (*service, spans.iter().filter(|(name, _)| name == service).count()))
@@ -287,6 +290,7 @@ mod tests {
                 (COMPONENT_SERVICE, 1),
                 (HTTP_SERVICE, 4),
                 (JSON_SERVICE, 2),
+                (ORIGIN_SERVICE, 1),
                 (RARE_SERVICE, 4),
                 (SQL_SERVICE, 4),
                 (STACK_SERVICE, 1),

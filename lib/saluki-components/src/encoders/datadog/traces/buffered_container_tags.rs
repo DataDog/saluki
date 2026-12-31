@@ -12,7 +12,7 @@ use protobuf::Message as _;
 use saluki_core::accounting::{ComponentRegistry, MemoryBounds as _};
 use saluki_core::components::test_util::{ComponentControl, Output, TestComponentDriver};
 use saluki_core::data_model::event::{
-    trace::{AttributeValue, ReceiverMetadata, Span, Trace, TraceIngestInfo},
+    trace::{AttributeValue, ReceiverMetadata, SamplingPriority, Span, Trace, TraceIngestInfo},
     Event,
 };
 use saluki_core::data_model::payload::Payload;
@@ -50,7 +50,7 @@ fn trace(trace_id: u64, container_id: &str) -> Event {
     let span = Span::new("svc", "op", "res", "web", 1, 0, 0, 1000, 0);
     let mut trace = Trace::new(vec![span], TraceIngestInfo::Datadog);
     trace.trace_id_low = trace_id;
-    trace.priority = Some(1);
+    trace.priority = Some(SamplingPriority::AutoKeep);
     trace.payload.container_id = MetaString::from(container_id);
     Event::Trace(trace)
 }

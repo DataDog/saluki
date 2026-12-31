@@ -107,6 +107,7 @@
 .promote-ci-image-definition:
   extends: .ci-image-job
   image: ${DOCKER_BUILD_IMAGE}
+  interruptible: false
   retry: 2
   resource_group: ci-image-promote
   rules:
@@ -291,6 +292,7 @@ promote-adp-app-base-image:
 notify-ci-images-failure:
   extends: .slack-notifier-channel.on-failure
   stage: notify
+  interruptible: false
   rules:
     - if: $BUILD_HELPER_IMAGES == "true" && $CI_PIPELINE_SOURCE == "schedule" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       when: on_failure

@@ -1,0 +1,14 @@
+# ADP and the Agent read this file.
+
+# The metrics go here, with the API key `api_key` of the case.
+dd_url: "{{ self.connections.main.url }}"
+
+# No setting names an intake for the traces and the APM statistics, so they go to the trace intake of the site, and
+# not to `dd_url`. The site does not resolve, so that intake gets nothing.
+site: unresolvable.invalid
+
+apm_config:
+  # The traces and the APM statistics also go here, with this key.
+  additional_endpoints:
+    "{{ self.connections.extra.url }}":
+      - "11111111111111111111111111111111"

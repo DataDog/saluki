@@ -199,6 +199,20 @@ impl<'a> DataPlaneConfiguration<'a> {
             && !self.config.control.logs_enabled
     }
 
+    /// Returns `true` if OTLP logs are enabled but `otlp_config.logs.batch` is invalid.
+    ///
+    /// Like the Agent, whose OTLP pipeline then fails to start, ADP then starts no OTLP receiver at all, so OTLP metrics
+    /// and traces stop too. The Agent checks this when its pipeline starts, after the checks of its configuration, so
+    /// this is `false` when another block applies.
+    const fn otlp_logs_batch_blocked(&self) -> bool {
+        self.config.control.otlp
+            && !self.otlp_tls_blocked()
+            && !self.otlp_logs_agent_blocked()
+            && !self.otlp_without_endpoints()
+            && self.config.domains.otlp.receiver.logs_enabled
+            && self.config.domains.otlp.logs.batch.is_err()
+    }
+
     /// Returns `true` if ADP accepts an OTLP signal, but the gRPC and HTTP receiver endpoints are both empty.
     ///
     /// It is `false` when receiver TLS or a disabled logs agent blocks OTLP ingest, or no signal is accepted, so ADP
@@ -394,6 +408,12 @@ impl OtlpPlan {
             Some(OtlpBlock::LogsAgentDisabled)
         } else if dp.otlp_without_endpoints() {
             Some(OtlpBlock::NoEndpoints)
+        } else if let Some(block) = OtlpBlock::server_ca_file(dp, otlp) {
+            Some(block)
+        } else if let (true, Err(invalid)) = (dp.otlp_logs_batch_blocked(), &otlp.logs.batch) {
+            Some(OtlpBlock::InvalidLogsBatch {
+                error: invalid.to_string(),
+            })
         } else {
             None
         };
@@ -455,6 +475,12 @@ pub enum OtlpBlock {
         proxy_keys: Vec<&'static str>,
     },
 
+    /// A receiver sets `ca_file`, which is not a server-side TLS setting. ADP does not support `client_ca_file`.
+    ServerCaFile {
+        /// Configuration keys of the receivers that set `ca_file`.
+        keys: Vec<&'static str>,
+    },
+
     /// OTLP logs are enabled, but the logs agent isn't.
     ///
     /// Like the Agent, ADP then starts no OTLP receiver at all, in native and proxy mode, so OTLP metrics and traces
@@ -481,6 +507,15 @@ pub enum OtlpBlock {
         listener: ListenAddress,
     },
 
+    /// OTLP logs are enabled, but `otlp_config.logs.batch` is invalid.
+    ///
+    /// The Agent's OTLP pipeline then fails to start. Like the Agent, ADP then starts no OTLP receiver at all, in native
+    /// and proxy mode, so OTLP metrics and traces stop too.
+    InvalidLogsBatch {
+        /// Why the settings are invalid.
+        error: String,
+    },
+
     /// A proxy destination of a protocol with a listener isn't valid, so ADP can't proxy to the Agent.
     InvalidDestination {
         /// Why the destination isn't valid.
@@ -489,6 +524,32 @@ pub enum OtlpBlock {
 }
 
 impl OtlpBlock {
+    /// Returns the block for receivers that set `ca_file`, if OTLP ingest is enabled with a signal and any receiver
+    /// sets it.
+    fn server_ca_file(dp: &DataPlaneConfiguration<'_>, otlp: &otlp::Domain) -> Option<Self> {
+        if !(dp.config.control.otlp && dp.otlp_signals_enabled()) {
+            return None;
+        }
+        // TODO: Verify that this is permanent behavior in the Agent. The collector rejects `ca_file` only while the
+        // `pkg.configtls.ValidateServerCAFile` feature gate is enabled, and the gate can be disabled:
+        // https://github.com/open-telemetry/opentelemetry-collector/blob/4dccf43b584079dac758d402948213a91d34bb04/config/configtls/configtls.go#L120-L124
+        let receiver = &otlp.receiver;
+        let keys: Vec<_> = [
+            (
+                "otlp_config.receiver.protocols.grpc.tls.ca_file",
+                &receiver.grpc.tls.ca_file,
+            ),
+            (
+                "otlp_config.receiver.protocols.http.tls.ca_file",
+                &receiver.http.tls.ca_file,
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(key, value)| (!value.is_empty()).then_some(key))
+        .collect();
+        (!keys.is_empty()).then_some(Self::ServerCaFile { keys })
+    }
+
     fn tls(otlp: &otlp::Domain) -> Self {
         let receiver_keys = [
             ("otlp_config.receiver.protocols.grpc", otlp.receiver.grpc.tls_configured),
@@ -521,6 +582,12 @@ impl fmt::Display for OtlpBlock {
                 receiver_keys.join(" and "),
                 proxy_keys.join(" and ")
             ),
+            Self::ServerCaFile { keys } => write!(
+                f,
+                "OTLP server TLS does not accept ca_file: {}. The Agent uses client_ca_file for client certificate \
+                verification, which ADP does not support.",
+                keys.join(" and ")
+            ),
             // Worded like the Agent's pipeline error.
             Self::LogsAgentDisabled => write!(
                 f,
@@ -542,6 +609,12 @@ impl fmt::Display for OtlpBlock {
                 "The OTLP proxy destination `{destination_key}` ({destination}) reaches ADP's own OTLP listener \
                 `{listener_key}` ({listener}), so ADP would proxy OTLP requests to itself: set `{destination_key}` to \
                 the Agent's relocated OTLP receiver, or change `{listener_key}`"
+            ),
+            // Worded like the Agent's pipeline error.
+            Self::InvalidLogsBatch { error } => write!(
+                f,
+                "Invalid OTLP logs exporter configuration: sending_queue::batch: {error}: fix `otlp_config.logs.batch`, \
+                or set `otlp_config.logs.enabled` to false"
             ),
             Self::InvalidDestination { error } => write!(f, "{error}"),
         }
@@ -1301,6 +1374,78 @@ mod tests {
         assert!(otlp.proxy_destinations().is_none());
     }
 
+    fn invalid_logs_batch_configuration(otlp_proxy: Proxy) -> SalukiConfiguration {
+        let mut config = pipeline_configuration(false, true, true, otlp_proxy);
+        config.domains.otlp.logs.batch = Err(otlp::InvalidLogsBatch {
+            reasons: vec!["flush_timeout value must be greater than 0".to_string()],
+        });
+        config
+    }
+
+    #[test]
+    fn an_invalid_otlp_logs_batch_blocks_otlp_ingest() {
+        // Native mode, proxy mode for every signal, and proxy mode for a signal other than logs.
+        for otlp_proxy in [Proxy::default(), proxy(true, true, true), proxy(false, true, false)] {
+            let config = invalid_logs_batch_configuration(otlp_proxy.clone());
+            let dp = DataPlaneConfiguration::from_configuration(&config);
+            let otlp = OtlpPlan::without_loop_check(&dp);
+
+            let Some(block @ OtlpBlock::InvalidLogsBatch { .. }) = otlp.blocked() else {
+                panic!("expected an invalid logs batch block, got {:?}", otlp.blocked());
+            };
+            assert_eq!(
+                block.to_string(),
+                "Invalid OTLP logs exporter configuration: sending_queue::batch: flush_timeout value must be greater \
+                 than 0: fix `otlp_config.logs.batch`, or set `otlp_config.logs.enabled` to false"
+            );
+            assert_eq!(otlp.routes(), OtlpRoutes::ALL_DISABLED, "{otlp_proxy:?}");
+            // DogStatsD is unaffected.
+            assert_eq!(dp.active_pipelines(&otlp), HashSet::from([Pipeline::DogStatsD]));
+        }
+    }
+
+    #[test]
+    fn an_invalid_otlp_logs_batch_does_not_matter_without_otlp_logs() {
+        let mut config = invalid_logs_batch_configuration(Proxy::default());
+        config.domains.otlp.receiver.logs_enabled = false;
+        let dp = DataPlaneConfiguration::from_configuration(&config);
+        let otlp = OtlpPlan::without_loop_check(&dp);
+
+        assert_eq!(otlp.blocked(), None);
+        assert_eq!(otlp.routes().logs, OtlpRoute::Disabled);
+        assert_eq!(otlp.routes().metrics, OtlpRoute::Internal);
+    }
+
+    #[test]
+    fn earlier_blocks_apply_before_an_invalid_otlp_logs_batch() {
+        let mut config = invalid_logs_batch_configuration(Proxy::default());
+        config.control.logs_enabled = false;
+        let dp = DataPlaneConfiguration::from_configuration(&config);
+        assert_eq!(
+            OtlpPlan::without_loop_check(&dp).blocked(),
+            Some(&OtlpBlock::LogsAgentDisabled)
+        );
+
+        let mut config = invalid_logs_batch_configuration(Proxy::default());
+        config.domains.otlp.receiver.grpc.endpoint.clear();
+        config.domains.otlp.receiver.http.endpoint.clear();
+        let dp = DataPlaneConfiguration::from_configuration(&config);
+        assert_eq!(
+            OtlpPlan::without_loop_check(&dp).blocked(),
+            Some(&OtlpBlock::NoEndpoints)
+        );
+
+        let mut config = invalid_logs_batch_configuration(Proxy::default());
+        config.domains.otlp.receiver.grpc.tls.ca_file = "/etc/ca.pem".to_string();
+        let dp = DataPlaneConfiguration::from_configuration(&config);
+        assert_eq!(
+            OtlpPlan::without_loop_check(&dp).blocked(),
+            Some(&OtlpBlock::ServerCaFile {
+                keys: vec!["otlp_config.receiver.protocols.grpc.tls.ca_file"]
+            })
+        );
+    }
+
     #[test]
     fn the_logs_agent_blocks_before_missing_endpoints() {
         let mut config = logs_agent_disabled_configuration(Proxy::default());
@@ -1377,6 +1522,34 @@ mod tests {
         assert!(otlp.blocked().is_none());
         assert!(otlp.enabled());
         assert!(dp.active_pipelines(&otlp).contains(&Pipeline::Otlp));
+    }
+
+    #[test]
+    fn receiver_ca_file_on_either_protocol_blocks_all_otlp_ingest() {
+        const GRPC_KEY: &str = "otlp_config.receiver.protocols.grpc.tls.ca_file";
+        const HTTP_KEY: &str = "otlp_config.receiver.protocols.http.tls.ca_file";
+
+        for (grpc, http, keys) in [
+            ("/ca.pem", "", vec![GRPC_KEY]),
+            ("", "/ca.pem", vec![HTTP_KEY]),
+            ("/ca.pem", "/ca.pem", vec![GRPC_KEY, HTTP_KEY]),
+        ] {
+            let mut config = pipeline_configuration(false, true, true, Proxy::default());
+            let receiver = &mut config.domains.otlp.receiver;
+            receiver.http.endpoint = "localhost:4318".to_string();
+            receiver.grpc.tls.ca_file = grpc.to_string();
+            receiver.http.tls.ca_file = http.to_string();
+            let dp = DataPlaneConfiguration::from_configuration(&config);
+            let plan = OtlpPlan::without_loop_check(&dp);
+
+            assert_eq!(plan.blocked(), Some(&OtlpBlock::ServerCaFile { keys }));
+            assert_eq!(plan.routes(), OtlpRoutes::ALL_DISABLED);
+            assert_eq!(dp.active_pipelines(&plan), HashSet::from([Pipeline::DogStatsD]));
+
+            config.control.otlp = false;
+            let dp = DataPlaneConfiguration::from_configuration(&config);
+            assert_eq!(OtlpPlan::without_loop_check(&dp).blocked(), None);
+        }
     }
 
     #[test]

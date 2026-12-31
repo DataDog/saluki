@@ -16,7 +16,8 @@
 //! It must then set `tags`, such as a tag that origin detection adds, which two sides that both leave it out agree on.
 //! A tag of a criterion may hold references to the endpoint or the identity of a participant, such as
 //! `container_id:{{ load.container_id }}`, which the step fills in when it runs. The strings of `select`, `fields` and
-//! `tags` of `logs.records` hold references too. No other field holds references.
+//! `tags` of `logs.records` and the string values of `traces.spans.meta` hold references too. No other field holds
+//! references.
 //!
 //! The step reads metrics with finite values only: a NaN or an infinite point value in any metric of either dump makes
 //! it error, and the message names the metric. A case that expects non-finite values on both sides sets
@@ -69,6 +70,7 @@ impl StepFactory for CompareFactory {
             "logs.records.select",
             "logs.records.fields",
             "logs.records.tags",
+            "traces.spans.meta",
         ]
     }
 
@@ -264,19 +266,22 @@ impl Step for Compare {
             if let Some(metrics) = &mut metrics {
                 metrics.fill(|tag| cx.fill(tag, false))?;
             }
-            let mut logs = self.logs.clone();
-            logs.fill(|text| {
+            let fill = |text: &str| {
                 let template = Template::parse(text).map_err(HandleError::Harness)?;
                 cx.fill(&template, false)
-            })?;
+            };
+            let mut logs = self.logs.clone();
+            logs.fill(fill)?;
+            let mut traces = self.traces.clone();
+            traces.fill(fill)?;
             let (comparison, baseline) =
                 tokio::try_join!(self.dump(cx, &self.comparison), self.dump(cx, &self.baseline))?;
             let traces = TracesAnalysisOptions {
                 otlp_direct_analysis_mode: self.otlp_direct_analysis_mode,
-                require_ssi: self.traces.require_ssi.unwrap_or(true),
+                require_ssi: traces.require_ssi.unwrap_or(true),
                 additional_span_ignore_fields: self.additional_span_ignore_fields.clone(),
-                known_differences: self.traces.known_differences.clone(),
-                expectations: self.traces.expectations(),
+                expectations: traces.expectations(),
+                known_differences: traces.known_differences,
             };
             let runner = AnalysisRunner::new(self.telemetry.mode(), baseline, comparison, Some(traces))
                 .with_logs_options(logs)
@@ -363,9 +368,9 @@ mod tests {
     use serde_json::json;
 
     use super::super::intake::fixtures::{count, gauge, metric_json};
-    use super::super::scripted::{observation, run_with_peer, Scripted, DUMP_FILE};
     use super::*;
     use crate::core::step::StepFields;
+    use crate::fakes::scripted::{observation, run_with_peer, Scripted, DUMP_FILE};
 
     const FIELDS: &str = "{telemetry: metrics, comparison: app, baseline: peer, metrics: {min_series: 1}}";
 
@@ -1614,6 +1619,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn span_meta_uses_filled_references_in_each_string_form() {
+        let held = tracing(spans_with_meta(11, json!({"fixture": "port:8080"})), &[]);
+        for criterion in [
+            "'port:{{ app.endpoints.api.port }}'",
+            "{equals: 'port:{{ app.endpoints.api.port }}'}",
+            "{not_contains: 'other:{{ app.endpoints.api.port }}'}",
+            "{absent: true}",
+        ] {
+            let key = if criterion == "{absent: true}" {
+                "missing"
+            } else {
+                "fixture"
+            };
+            let fields = direct(&format!("spans: [{{service: db, meta: {{{key}: {criterion}}}}}]"));
+            let report = compare(&fields, &held, &held).await;
+            assert_eq!(report.status, StepStatus::Passed, "{}: {}", criterion, report.message);
+        }
+
+        let fields = direct("spans: [{service: db, meta: {fixture: {not_contains: '{{ app.endpoints.api.port }}'}}}]");
+        let report = compare(&fields, &held, &held).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(report.message.contains("holds `8080`"), "{}", report.message);
+
+        let wrong = tracing(spans_with_meta(11, json!({"fixture": "port:1234"})), &[]);
+        let fields = direct("spans: [{service: db, meta: {fixture: 'port:{{ app.endpoints.api.port }}'}}]");
+        let report = compare(&fields, &wrong, &wrong).await;
+        assert_eq!(report.status, StepStatus::Failed, "{}", report.message);
+        assert!(
+            report.message.contains("is `port:1234`, not `port:8080`"),
+            "{}",
+            report.message
+        );
+    }
+
+    #[tokio::test]
     async fn a_meta_tag_that_a_side_leaks_fails_the_spans_check_and_shows_the_value_of_each_side() {
         let scrubbed = tracing(spans_with_meta(11, json!({"sql.query": "SELECT ?"})), &[]);
         let leaked = tracing(spans_with_meta(11, json!({"sql.query": "SELECT 'canary'"})), &[]);
@@ -2582,6 +2622,38 @@ procedure:
         assert_eq!(errors.len(), 1, "{:#?}", errors);
         assert!(
             errors[0].contains("compare: 'logs.identity_fields' holds no references, so it cannot contain '{{'"),
+            "{}",
+            errors[0]
+        );
+    }
+
+    #[test]
+    fn the_plan_checks_references_in_span_meta_values_and_rejects_them_elsewhere() {
+        let plan = |span| {
+            plan_compare(&format!(
+                "telemetry: traces, otlp_direct_analysis_mode: true, traces: {{spans: [{}]}}",
+                span
+            ))
+        };
+        assert_eq!(
+            plan(r#"{service: app, meta: {container.id: "{{ load.container_id }}"}}"#),
+            Ok(())
+        );
+
+        let errors =
+            plan(r#"{service: app, meta: {container.id: {equals: "{{ nobody.container_id }}"}}}"#).unwrap_err();
+        assert_eq!(errors.len(), 1, "{:#?}", errors);
+        assert!(
+            errors[0].contains("compare: traces.spans.meta.container.id.equals: ")
+                && errors[0].contains("names participant 'nobody', which the case does not have"),
+            "{}",
+            errors[0]
+        );
+
+        let errors = plan(r#"{service: "{{ load.container_id }}", name: app}"#).unwrap_err();
+        assert_eq!(errors.len(), 1, "{:#?}", errors);
+        assert!(
+            errors[0].contains("compare: 'traces.spans.service' holds no references, so it cannot contain '{{'"),
             "{}",
             errors[0]
         );

@@ -15,14 +15,16 @@ otlp_config:
       grpc:
         max_recv_msg_size_mib: 4
 
-# Send series with the V3 metrics encoding. The intake is not a Datadog URL, so the default `datadog_only` would send
-# series with V2.
+# Send series and sketches with the V3 metrics encoding. The intake is not a Datadog URL, so the default `datadog_only`
+# would send them with V2.
 use_v3_api:
   series:
     enabled: "true"
+  # The Agent reads this setting for sketches. ADP does not read it (#3091).
+  distributions:
+    enabled: "true"
 
-# Send sketches with the V3 metrics encoding. The list names the intake because ADP does not read
-# `use_v3_api.distributions` (#3091).
+# ADP reads this setting for sketches.
 serializer_experimental_use_v3_api:
   sketches:
     endpoints:

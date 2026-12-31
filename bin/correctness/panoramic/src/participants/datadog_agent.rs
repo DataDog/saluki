@@ -72,6 +72,14 @@ const fn env(key: &'static str, file_key: &'static str, value: &'static str) -> 
     DefaultEnv { key, file_key, value }
 }
 
+// Docker can bind its DNS sockets before it applies the container's sysctls. Keep the OTLP, ADP API, and DogStatsD UDP
+// fixture ports below 32768, where a new Linux network namespace starts its ephemeral range.
+//
+// TODO: Move the remaining fixture ports if CI confirms bind conflicts on main. Docker DNS can still take APM
+// (48126), ADP telemetry (45102), Agent command (45001), expvar (45000), IPC (45004), or process command (46062).
+pub(super) const AGENT_OTLP_GRPC_PORT: u16 = 14317;
+pub(super) const AGENT_OTLP_HTTP_PORT: u16 = 14318;
+
 const DEFAULT_ENV: &[DefaultEnv] = &[
     env(
         "DD_DOGSTATSD_PORT",
@@ -106,7 +114,7 @@ const DEFAULT_ENV: &[DefaultEnv] = &[
     env(
         "DD_DATA_PLANE_SECURE_API_LISTEN_ADDRESS",
         "data_plane.secure_api_listen_address",
-        "tcp://0.0.0.0:45101",
+        "tcp://0.0.0.0:15101",
     ),
     env(
         "DD_DATA_PLANE_TELEMETRY_LISTEN_ADDR",
@@ -216,6 +224,21 @@ const S6_OVERLAY: [(&str, &str, &[u8]); 7] = [
         include_bytes!("../../../../../docker/s6-services-panoramic/agent/log/run"),
     ),
 ];
+
+/// The variable that selects the supervisor the Agent image's entrypoint starts, and the value that selects s6.
+///
+/// The Agent image starts `dd-procmgrd` by default. `dd-procmgrd` ignores `/etc/services.d`, so it does not run the s6
+/// overlay, and no process log reaches the harness. The image keeps s6 as a fallback, and this variable selects it.
+///
+/// TODO: Port the overlay to `dd-procmgrd`, and remove this variable.
+const S6_ENTRYPOINT: (&str, &str) = ("ENTRYPOINT", "s6-all-in-one");
+
+/// Makes the Agent image's entrypoint start s6, so that s6 runs the overlay.
+pub(super) fn start_s6(spec: &mut ParticipantSpec) -> Result<(), String> {
+    let (key, value) = S6_ENTRYPOINT;
+    spec.env.insert(key.to_string(), Template::parse(value)?);
+    Ok(())
+}
 
 /// The connection to an intake, which both the Agent and ADP send to.
 ///
@@ -569,6 +592,35 @@ mod tests {
             assert!(agent.field_env.is_empty());
             assert!(!agent.env.contains_key("DD_KUBELET_TLS_VERIFY"));
         });
+    }
+
+    #[test]
+    fn an_agent_runs_without_the_data_plane() {
+        for realization in ["{enclosure: linux-container}", "{enclosure: kubernetes-pod}"] {
+            plan_agent(realization, "", |agent| {
+                assert_eq!(
+                    agent
+                        .env
+                        .get("DD_DATA_PLANE_ENABLED")
+                        .map(ToString::to_string)
+                        .as_deref(),
+                    Some("false")
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn an_agent_starts_s6() {
+        for realization in ["{enclosure: linux-container}", "{enclosure: kubernetes-pod}"] {
+            plan_agent(realization, "", |agent| {
+                assert_eq!(
+                    agent.env.get("ENTRYPOINT").map(ToString::to_string).as_deref(),
+                    Some("s6-all-in-one"),
+                    "{realization}"
+                );
+            });
+        }
     }
 
     #[test]

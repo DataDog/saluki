@@ -1,0 +1,6 @@
+fixes:
+  - |
+    With ``data_plane.experimental.apm.native_trace_intake`` enabled, a client that sends a trace payload over
+    ``apm_config.max_payload_size`` now gets the ``413 Payload Too Large`` answer, as from the trace-agent. Before it
+    answers, Agent Data Plane reads and discards up to 256 KiB more of the body, so that the client can finish its
+    upload. Previously, a client that sent its body in chunks could get a reset connection instead of the answer.

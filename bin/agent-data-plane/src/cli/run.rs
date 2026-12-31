@@ -16,7 +16,9 @@ use agent_data_plane_config::{
 use agent_data_plane_config_system::{ConfigurationSystem, LoadedConfiguration};
 use argh::FromArgs;
 use bytesize::ByteSize;
-use datadog_agent_apm::{sampling::TraceSamplingSubscription, semantics::SemanticRegistryProvider};
+use datadog_agent_apm::{
+    global_tags::trace_global_tags, sampling::TraceSamplingSubscription, semantics::SemanticRegistryProvider,
+};
 use datadog_agent_commons::{
     ipc::{client::RemoteAgentClient, config::RemoteAgentClientConfiguration},
     platform::PlatformSettings,
@@ -40,7 +42,10 @@ use saluki_components::{
         BufferedIncrementalConfiguration, DatadogApmStatsEncoderConfiguration, DatadogEventsConfiguration,
         DatadogLogsConfiguration, DatadogServiceChecksConfiguration,
     },
-    forwarders::{ClusterAgentForwarderConfiguration, DatadogForwarderConfiguration, RoutingTargetCatalog},
+    forwarders::{
+        ClusterAgentForwarderConfiguration, DatadogForwarderConfiguration, DatadogLogsForwarderConfiguration,
+        RoutingTargetCatalog,
+    },
     sources::{
         ChecksIPCConfiguration, DogStatsDCaptureAPIHandler, DogStatsDCaptureControl, DogStatsDConfiguration,
         DogStatsDListening, DogStatsDReplayAPIHandler, DogStatsDReplayControl, EnablePayloadsConfiguration,
@@ -50,7 +55,7 @@ use saluki_components::{
         aggregate_context_snapshot_channel, AggregateConfiguration, AutoscalingFailoverGatewayConfiguration,
         ChainedConfiguration, DatadogTraceNormalizerConfiguration, DogStatsDMapperConfiguration,
         HistogramConfiguration, HostEnrichmentConfiguration, LogsProcessingRulesConfiguration, ServiceRates,
-        TraceObfuscationConfiguration, TraceTruncationConfiguration,
+        TraceGlobalTagsConfiguration, TraceObfuscationConfiguration, TraceTruncationConfiguration,
     },
 };
 use saluki_core::{
@@ -71,11 +76,12 @@ use tracing::{debug, error, info, warn};
 use crate::{
     component_inputs::{
         apm_source_configuration, apm_stats_configuration, container_tags_buffer, datadog_metrics_configuration,
-        dogstatsd_mapper_profiles, effective_max_resource_len, forwarder_configuration, logs_processing_rules,
-        logs_tag_filters, metric_mirroring, metric_name_filter, mrf_configuration, obfuscation_configuration,
-        origin_tag_cardinality, otlp_context_settings, otlp_debug_verbosity, otlp_logs_settings, otlp_metrics_settings,
-        otlp_receiver, otlp_traces_settings, ottl_error_mode, resolve_static_tags, tag_filter_entries,
-        tag_value_allowlist, trace_configuration, trace_sampler_configuration, trace_tag_replacer_configuration,
+        dogstatsd_mapper_profiles, effective_max_resource_len, forwarder_configuration, logs_compression,
+        logs_forwarder_configuration, logs_processing_rules, logs_tag_filters, metric_mirroring, metric_name_filter,
+        mrf_configuration, obfuscation_configuration, origin_tag_cardinality, otlp_context_settings,
+        otlp_debug_verbosity, otlp_logs_batch_settings, otlp_logs_settings, otlp_metrics_settings, otlp_receiver,
+        otlp_traces_settings, ottl_error_mode, resolve_static_tags, tag_filter_entries, tag_value_allowlist,
+        trace_configuration, trace_sampler_configuration, trace_tag_replacer_configuration,
         traces_forwarder_configuration, EcsEnvironment,
     },
     components::{
@@ -203,19 +209,16 @@ async fn create_topology(
 
     // Create our baseline pipelines if necessary.
     //
-    // We check if the "metrics" or "logs" pipeline is required, which represent the basic components necessary to
-    // forward metrics and logs to Datadog. This means that if either are enabled, we always create the forwarder, but
-    // we additionally create metrics- and logs-specific components connected to that forwarder depending on which of
-    // the baseline pipelines are required.
+    // We check if the "metrics", "events", or "service checks" pipeline is required, which represent the basic
+    // components necessary to forward those signals to Datadog. This means that if any are enabled, we always create
+    // the forwarder, but we additionally create signal-specific components connected to that forwarder depending on
+    // which of the baseline pipelines are required. Logs have a forwarder of their own.
     //
     // Notably, we _don't_ need either of these if all we're doing is running the OTLP pipeline with every signal
     // proxied to the Agent, which is the only reason we're differentiating here. Connected mode is the exception:
     // liveness deliberately provisions metric and service-check output paths even for proxy-only topologies.
     let mut routing_targets = None;
-    if dp.metrics_pipeline_required(otlp)
-        || dp.logs_pipeline_required(otlp)
-        || dp.events_pipeline_required()
-        || dp.service_checks_pipeline_required(otlp)
+    if dp.metrics_pipeline_required(otlp) || dp.events_pipeline_required() || dp.service_checks_pipeline_required(otlp)
     {
         // The forwarder and every metrics encoder that addresses its payloads to specific endpoints share one catalog,
         // so that both sides agree on what each routing target identifier means.
@@ -261,7 +264,32 @@ async fn create_topology(
     }
 
     if dp.logs_pipeline_required(otlp) {
-        add_baseline_logs_pipeline_to_blueprint(&mut blueprint, &shared, &config.domains.logs, env_provider).await?;
+        // Logs don't share `dd_out`: the logs forwarder follows the Agent's rules for logs, and `logs_config` routes
+        // logs, so the global `dd_url` and `additional_endpoints` never affect them.
+        let endpoint = shared
+            .endpoints
+            .logs_primary_endpoint()
+            .error_context("Invalid logs intake endpoint.")?;
+        for warning in &endpoint.warnings {
+            warn!(%warning, "Logs intake endpoint configuration conflict.");
+        }
+        debug!(endpoint = %endpoint.base_url(), source = endpoint.source, "Sending logs to the logs intake.");
+        let dd_logs_forwarder_config = logs_forwarder_configuration(
+            &shared,
+            &config.domains.logs,
+            &endpoint,
+            config_system
+                .live(|config| &config.shared.endpoints)
+                .map(|endpoints| endpoints.logs_api_key().to_string()),
+            config_system.live(|config| &config.shared.secrets).map(Secrets::in_use),
+        );
+        add_baseline_logs_pipeline_to_blueprint(
+            &mut blueprint,
+            &config.domains.logs,
+            dd_logs_forwarder_config,
+            env_provider,
+        )
+        .await?;
     }
 
     if dp.events_pipeline_required() {
@@ -286,6 +314,13 @@ async fn create_topology(
             service_rates.clone(),
         )
         .await?;
+
+        add_mrf_traces_pipeline_to_blueprint(
+            &mut blueprint,
+            config_system,
+            &shared,
+            &config.domains.multi_region_failover,
+        )?;
     }
 
     let metrics_entry = metrics_entry_component(dp);
@@ -678,6 +713,9 @@ fn add_autoscaling_failover_metrics_pipeline_to_blueprint(
 /// The component that applies the logs processing rules.
 const LOGS_PROCESS: &str = "logs_process";
 
+/// The forwarder that sends logs to the logs intake.
+const LOGS_OUT: &str = "dd_logs_out";
+
 /// Returns the component that check and OTLP logs enter the logs pipeline through.
 ///
 /// Logs go through `logs_process` only when there are processing rules that apply to them, so that they don't pay for
@@ -691,7 +729,7 @@ fn logs_pipeline_input(logs: &logs::Domain) -> &'static str {
 }
 
 async fn add_baseline_logs_pipeline_to_blueprint(
-    blueprint: &mut TopologyBlueprint, shared: &SharedConfiguration, logs: &logs::Domain,
+    blueprint: &mut TopologyBlueprint, logs: &logs::Domain, forwarder: DatadogLogsForwarderConfiguration,
     env_provider: &RemoteAgentEnvironmentProvider,
 ) -> Result<(), GenericError> {
     // Like the Agent's logs agent, fail to start on invalid processing rules. Only the logs pipeline uses them, so the
@@ -711,20 +749,29 @@ async fn add_baseline_logs_pipeline_to_blueprint(
         .get_hostname()
         .await
         .error_context("Failed to get default hostname for logs.")?;
-    let compression = &shared.endpoints.compression;
-    // TODO(#3001): pass `shared.metrics_encoding.flush_timeout`; the default preserves existing behavior.
+
+    // Like the Agent's logs batch strategy, the encoder fills and compresses its payloads with the logs batching and
+    // compression settings. It sends a payload once it is full, and the logs it holds at every `logs_config.batch_wait`,
+    // on a fixed ticker: https://github.com/DataDog/datadog-agent/blob/61eda211fab8eae5e985d054def338756d631c1f/comp/logs-library/sender/batch_strategy.go#L151
+    let batcher = &logs.batcher;
     let dd_logs_config = BufferedIncrementalConfiguration::new(
-        DatadogLogsConfiguration::new(&compression.compressor_kind, compression.effective_zstd_level())
-            .with_default_hostname(default_hostname)
-            .with_tag_filters(logs_tag_filters(logs)),
-        DEFAULT_ENCODER_FLUSH_TIMEOUT,
-    );
+        DatadogLogsConfiguration::new(
+            logs_compression(&logs.compression),
+            batcher.max_size,
+            batcher.max_content_size,
+        )
+        .with_default_hostname(default_hostname)
+        .with_tag_filters(logs_tag_filters(logs)),
+        batcher.wait,
+    )
+    .with_periodic_flush();
 
     blueprint
         // Components.
         .add_encoder("dd_logs_encode", dd_logs_config)?
+        .add_forwarder(LOGS_OUT, forwarder)?
         // Logs.
-        .connect_components("dd_logs_encode", "dd_out")?;
+        .connect_components("dd_logs_encode", LOGS_OUT)?;
 
     if !processing_rules.is_empty() {
         let processing_rules = LogsProcessingRulesConfiguration::new(processing_rules);
@@ -839,6 +886,13 @@ async fn add_baseline_traces_pipeline_to_blueprint(
             .into(),
     );
 
+    let global_tags = trace_global_tags();
+    if global_tags.origin.is_some() || !global_tags.span_tags.is_empty() {
+        // Span tag values have not passed through tag replacement, which can redact them.
+        let span_tag_names: Vec<_> = global_tags.span_tags.iter().map(|(name, _)| *name).collect();
+        info!(origin = ?global_tags.origin, ?span_tag_names, "Applying global trace tags.");
+    }
+
     let trace_obfuscation_config = TraceObfuscationConfiguration::new(
         obfuscation_configuration(&config.domains.traces),
         config.domains.traces.obfuscation.sql.dbms.clone(),
@@ -848,8 +902,13 @@ async fn add_baseline_traces_pipeline_to_blueprint(
     };
     let trace_tag_replacer_config = trace_tag_replacer_configuration(&config.domains.traces);
 
-    // Both trace branches, OTLP and Datadog, merge here. Truncation follows obfuscation, as in the trace-agent.
+    // Both trace branches merge here. Global tags go first so they pass through the same sanitization as tracer tags.
+    // Match the trace-agent's order: obfuscation, truncation, then replacement.
     let traces_process_config = ChainedConfiguration::default()
+        .with_transform_builder(
+            "trace_global_tags",
+            TraceGlobalTagsConfiguration::new(global_tags.origin, global_tags.span_tags),
+        )
         .with_transform_builder("trace_obfuscation", trace_obfuscation_config)
         .with_transform_builder("trace_truncation", trace_truncation_config)
         .with_transform_builder("trace_tag_replacer", trace_tag_replacer_config);
@@ -887,6 +946,56 @@ async fn add_baseline_traces_pipeline_to_blueprint(
         )?
         .connect_components("dd_apm_stats", "dd_stats_encode")?
         .connect_components(["dd_traces_encode", "dd_stats_encode"], "dd_traces_out")?;
+
+    Ok(())
+}
+
+/// Adds the forwarder that sends traces and APM stats to the Multi-Region Failover region.
+///
+/// Without a failover endpoint and API key at startup, the forwarder isn't added.
+fn add_mrf_traces_pipeline_to_blueprint(
+    blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem, shared: &SharedConfiguration,
+    mrf: &multi_region_failover::Domain,
+) -> Result<(), GenericError> {
+    let mrf_config = mrf_configuration(mrf);
+
+    let Some((mrf_dd_url, mrf_api_key)) = mrf_config.traces_endpoint_override() else {
+        if mrf_config.is_enabled() {
+            warn!(
+                "Multi-Region Failover is enabled, but multi_region_failover.api_key and one of \
+                 multi_region_failover.dd_url or multi_region_failover.site are required for trace and APM stats \
+                 forwarding. The MRF traces branch will not be wired, and primary forwarding will continue. Restart \
+                 ADP after configuring the static MRF endpoint settings."
+            );
+        }
+
+        return Ok(());
+    };
+
+    // The trace-agent sends to the failover URL as provided, with no derived intake host.
+    let mrf_forwarder_config = DatadogForwarderConfiguration::for_exact_endpoint_override(
+        traces_forwarder_configuration(shared),
+        mrf_dd_url,
+        mrf_api_key,
+        config_system.live(|config| &config.domains.multi_region_failover.api_key),
+        config_system.live(|config| &config.shared.secrets).map(Secrets::in_use),
+    );
+
+    blueprint.add_forwarder("mrf_traces_out", mrf_forwarder_config)?;
+    connect_apm_encoders_to_mrf(blueprint, config_system)
+}
+
+/// Connects the trace and APM stats encoders to the Multi-Region Failover forwarder.
+///
+/// The encoders send to the failover region only while `multi_region_failover.failover_apm` is on, and follow each
+/// change to it. The connections to the primary forwarder don't depend on it.
+fn connect_apm_encoders_to_mrf(
+    blueprint: &mut TopologyBlueprint, config_system: &ConfigurationSystem,
+) -> Result<(), GenericError> {
+    let apm_failover = config_system.live(|config| &config.domains.multi_region_failover.apm_failover);
+    for encoder in ["dd_traces_encode", "dd_stats_encode"] {
+        blueprint.connect_components_when(encoder, "mrf_traces_out", live_condition(&apm_failover, |on| *on))?;
+    }
 
     Ok(())
 }
@@ -980,8 +1089,8 @@ fn dogstatsd_source_configuration(
             entity_id_precedence: origin.entity_id_precedence,
             tag_cardinality: origin_tag_cardinality(origin.tag_cardinality),
             origin_detection_unified: origin.unified,
-            origin_detection_optout: origin.optout_enabled,
             origin_detection_client: origin.detection_client,
+            always_add_global_tags: config.shared.static_tags.eks_fargate,
         },
         origin_telemetry_enabled: dogstatsd.telemetry.origin_breakdown,
         workload_provider: Some(workload_provider.clone()),
@@ -1388,6 +1497,7 @@ async fn add_otlp_pipeline_to_blueprint(
         proxy_destinations,
         metrics: otlp_metrics_settings(&otlp.metrics),
         logs: otlp_logs_settings(&otlp.logs),
+        logs_batch: otlp_logs_batch_settings(&otlp.logs),
         traces: otlp_traces_settings(&otlp.traces, &config.domains.traces.features, agent_env),
         contexts: otlp_context_settings(&otlp.contexts),
         debug_verbosity: otlp_debug_verbosity(&otlp.debug),
@@ -1699,6 +1809,376 @@ mod tests {
                     assert!(built, "{row}: `{component}` isn't built");
                 }
             }
+        }
+    }
+
+    /// Tests that the trace and APM stats connections to the failover region follow the `failover_apm` values that
+    /// the core Agent streams.
+    ///
+    /// The tests run the production connections in a topology of stand-in components, because no integration case
+    /// can change `failover_apm` on a running core Agent. The harness has no Remote Config backend, and
+    /// `agent config set` rejects the value of a Multi-Region Failover key, because the value reaches the setting as a
+    /// string.
+    // TODO: move these tests to an integration case when `agent config set` accepts a Multi-Region Failover boolean.
+    mod apm_failover {
+        use std::sync::Mutex;
+
+        use agent_data_plane_config_system::EnvPrecedence;
+        use async_trait::async_trait;
+        use datadog_agent_runtime::agent_stream::config_event_to_update;
+        use datadog_protos::agent::{
+            config_event, ConfigEvent, ConfigSetting, ConfigSnapshot, ConfigUpdate as AgentConfigUpdate,
+        };
+        use prost_types::value::Kind;
+        use saluki_common::buf::FrozenChunkedBytesBuffer;
+        use saluki_config::dynamic::ConfigUpdate;
+        use saluki_core::{
+            accounting::{ComponentRegistry, MemoryBounds, MemoryBoundsBuilder, MemoryLimiter},
+            components::{
+                forwarders::{Forwarder, ForwarderBuilder, ForwarderContext},
+                relays::{Relay, RelayBuilder, RelayContext},
+                BuildContext,
+            },
+            data_model::payload::{HttpPayload, Payload, PayloadMetadata, PayloadType},
+            health::HealthRegistry,
+            runtime::{state::ResourceRegistry, test_util::TestSupervisor},
+            topology::OutputDefinition,
+        };
+        use tokio::{
+            sync::{mpsc, oneshot},
+            time::timeout,
+        };
+
+        use super::*;
+
+        const WAIT: Duration = Duration::from_secs(5);
+
+        #[tokio::test]
+        async fn remote_config_starts_and_stops_mirroring_over_core_defaults() {
+            let mut topology = GatedTopology::start("", setting(false, "default", "")).await;
+            topology.expect_mirroring("start", false).await;
+            topology.publish(true, "remote-config", "").await;
+            topology.expect_mirroring("rc-on", true).await;
+            topology.publish(false, "remote-config", "").await;
+            topology.expect_mirroring("rc-off", false).await;
+            topology.publish(true, "remote-config", "").await;
+            topology.expect_mirroring("rc-on-again", true).await;
+            topology.publish(false, "default", "remote-config").await;
+            topology.expect_mirroring("withdrawn", false).await;
+        }
+
+        #[tokio::test]
+        async fn a_withdrawal_restores_the_core_file_value() {
+            let mut topology = GatedTopology::start("", setting(true, "file", "")).await;
+            topology.expect_mirroring("start", true).await;
+            topology.publish(false, "remote-config", "").await;
+            topology.expect_mirroring("rc-off", false).await;
+            topology.publish(true, "file", "remote-config").await;
+            topology.expect_mirroring("withdrawn", true).await;
+        }
+
+        #[tokio::test]
+        async fn a_withdrawal_to_a_core_default_restores_the_local_value() {
+            let local = "multi_region_failover:\n  failover_apm: true\n";
+            let mut topology = GatedTopology::start(local, setting(false, "default", "")).await;
+            topology.expect_mirroring("start", true).await;
+            // The core Agent changes from `false` to `true` here, so that the next `false` is a change that it streams.
+            topology.publish(true, "remote-config", "").await;
+            topology.expect_mirroring("rc-on", true).await;
+            topology.publish(false, "remote-config", "").await;
+            topology.expect_mirroring("rc-off", false).await;
+            topology.publish(false, "default", "remote-config").await;
+            topology.expect_mirroring("withdrawn", true).await;
+        }
+
+        /// Builds the wire setting of `multi_region_failover.failover_apm` that the core Agent streams.
+        fn setting(value: bool, source: &str, unset_source: &str) -> ConfigSetting {
+            ConfigSetting {
+                source: source.to_string(),
+                key: "multi_region_failover.failover_apm".to_string(),
+                value: Some(prost_types::Value {
+                    kind: Some(Kind::BoolValue(value)),
+                }),
+                unset_source: unset_source.to_string(),
+            }
+        }
+
+        /// A running topology that connects stand-ins for the trace and stats encoders to recording forwarders, with
+        /// the production connections to the failover forwarder.
+        ///
+        /// A fence relay sends to the failover forwarder unconditionally. A payload that the encoders dispatch before
+        /// a fence reaches the failover forwarder before that fence, if it's sent there at all.
+        struct GatedTopology {
+            _config_dir: tempfile::TempDir,
+            agent_tx: mpsc::Sender<ConfigUpdate>,
+            traces: RelayHandle,
+            stats: RelayHandle,
+            fence: RelayHandle,
+            primary: Recorder,
+            mrf: Recorder,
+            _supervisor: TestSupervisor,
+        }
+
+        impl GatedTopology {
+            async fn start(local: &str, initial: ConfigSetting) -> Self {
+                let config_dir = tempfile::tempdir().expect("config directory should be created");
+                let path = config_dir.path().join("datadog.yaml");
+                std::fs::write(&path, format!("api_key: primary-api-key\n{local}")).expect("config should be written");
+
+                let (agent_tx, agent_rx) = mpsc::channel(8);
+                let snapshot = ConfigEvent {
+                    event: Some(config_event::Event::Snapshot(ConfigSnapshot {
+                        settings: vec![initial],
+                        ..Default::default()
+                    })),
+                };
+                agent_tx
+                    .send(config_event_to_update(snapshot).expect("a snapshot carries an update"))
+                    .await
+                    .expect("the configuration stream should be open");
+                let (config_system, updates) = LoadedConfiguration::load(&path, EnvPrecedence::Disabled)
+                    .await
+                    .expect("config should load")
+                    .run(agent_rx)
+                    .await
+                    .expect("connected config system should start");
+                tokio::spawn(updates.run());
+
+                let (traces, traces_relay) = RelayHandle::new();
+                let (stats, stats_relay) = RelayHandle::new();
+                let (fence, fence_relay) = RelayHandle::new();
+                let (primary, primary_forwarder) = Recorder::new();
+                let (mrf, mrf_forwarder) = Recorder::new();
+
+                let registry = ComponentRegistry::default();
+                let mut blueprint = TopologyBlueprint::new("apm_failover", &registry);
+                blueprint
+                    .add_relay("dd_traces_encode", traces_relay)
+                    .unwrap()
+                    .add_relay("dd_stats_encode", stats_relay)
+                    .unwrap()
+                    .add_relay("mrf_fence", fence_relay)
+                    .unwrap()
+                    .add_forwarder("dd_traces_out", primary_forwarder)
+                    .unwrap()
+                    .add_forwarder("mrf_traces_out", mrf_forwarder)
+                    .unwrap()
+                    .connect_components(["dd_traces_encode", "dd_stats_encode"], "dd_traces_out")
+                    .unwrap()
+                    .connect_components("mrf_fence", "mrf_traces_out")
+                    .unwrap();
+                connect_apm_encoders_to_mrf(&mut blueprint, &config_system).unwrap();
+                blueprint
+                    .with_health_registry(HealthRegistry::new())
+                    .with_memory_limiter(MemoryLimiter::noop())
+                    .with_resource_registry(ResourceRegistry::new())
+                    .with_ambient_worker_pool();
+                let supervisor = TestSupervisor::start_with("apm-failover", |supervisor| {
+                    supervisor.add_worker(blueprint);
+                })
+                .await;
+
+                Self {
+                    _config_dir: config_dir,
+                    agent_tx,
+                    traces,
+                    stats,
+                    fence,
+                    primary,
+                    mrf,
+                    _supervisor: supervisor,
+                }
+            }
+
+            /// Streams an update of `multi_region_failover.failover_apm`, as the core Agent sends it.
+            async fn publish(&self, value: bool, source: &str, unset_source: &str) {
+                let event = ConfigEvent {
+                    event: Some(config_event::Event::Update(AgentConfigUpdate {
+                        setting: Some(setting(value, source, unset_source)),
+                        ..Default::default()
+                    })),
+                };
+                self.agent_tx
+                    .send(config_event_to_update(event).expect("an update carries a setting"))
+                    .await
+                    .expect("the configuration stream should be open");
+            }
+
+            /// Waits until a new trace and stats payload reach the failover forwarder only if `mirrored`, and checks
+            /// that each of them reaches the primary forwarder.
+            async fn expect_mirroring(&mut self, phase: &str, mirrored: bool) {
+                // The topology applies each change asynchronously, so probe until it shows.
+                for probe in 0..1000 {
+                    let marker = format!("{phase}/{probe}");
+                    let paths = [format!("/{marker}/traces"), format!("/{marker}/stats")];
+                    self.traces.dispatch(&paths[0]).await;
+                    self.stats.dispatch(&paths[1]).await;
+                    let fence = format!("/{marker}/fence");
+                    self.fence.dispatch(&fence).await;
+                    self.mrf.wait_for(&fence).await;
+                    for path in &paths {
+                        self.primary.wait_for(path).await;
+                    }
+                    if paths.iter().all(|path| self.mrf.has(path) == mirrored) {
+                        return;
+                    }
+                }
+                panic!("{phase}: mirroring never became {mirrored}");
+            }
+        }
+
+        /// A path for a [`ControlledRelay`] to dispatch a payload to, and the sender of its acknowledgement.
+        type Dispatch = (String, oneshot::Sender<()>);
+
+        /// The test side of a [`ControlledRelay`].
+        struct RelayHandle(mpsc::Sender<Dispatch>);
+
+        impl RelayHandle {
+            fn new() -> (Self, ControlledRelayBuilder) {
+                let (tx, rx) = mpsc::channel(1);
+                let builder = ControlledRelayBuilder {
+                    payloads: Mutex::new(Some(rx)),
+                    outputs: vec![OutputDefinition::default_output(PayloadType::Http)],
+                };
+                (Self(tx), builder)
+            }
+
+            /// Dispatches an HTTP payload to `path`, and waits until the relay has sent it to each active connection.
+            async fn dispatch(&self, path: &str) {
+                let (ack_tx, ack_rx) = oneshot::channel();
+                self.0
+                    .send((path.to_string(), ack_tx))
+                    .await
+                    .expect("the relay should run");
+                timeout(WAIT, ack_rx)
+                    .await
+                    .expect("the relay should dispatch in time")
+                    .expect("the relay should dispatch");
+            }
+        }
+
+        /// Dispatches an HTTP payload for each path it gets, and acknowledges each dispatch.
+        struct ControlledRelay {
+            payloads: mpsc::Receiver<Dispatch>,
+        }
+
+        #[async_trait]
+        impl Relay for ControlledRelay {
+            async fn run(mut self: Box<Self>, mut context: RelayContext) -> Result<(), GenericError> {
+                let shutdown = context.take_shutdown_handle();
+                tokio::pin!(shutdown);
+                loop {
+                    tokio::select! {
+                        _ = &mut shutdown => return Ok(()),
+                        Some((path, ack)) = self.payloads.recv() => {
+                            let request = http::Request::post(path)
+                                .body(FrozenChunkedBytesBuffer::from(Bytes::new()))
+                                .expect("the request should build");
+                            let payload = HttpPayload::new(PayloadMetadata::from_event_count(1), request);
+                            context.dispatcher().dispatch(Payload::Http(payload)).await?;
+                            let _ = ack.send(());
+                        }
+                    }
+                }
+            }
+        }
+
+        struct ControlledRelayBuilder {
+            payloads: Mutex<Option<mpsc::Receiver<Dispatch>>>,
+            outputs: Vec<OutputDefinition<PayloadType>>,
+        }
+
+        #[async_trait]
+        impl RelayBuilder for ControlledRelayBuilder {
+            fn outputs(&self) -> &[OutputDefinition<PayloadType>] {
+                &self.outputs
+            }
+
+            async fn build(&self, _context: BuildContext) -> Result<Box<dyn Relay + Send>, GenericError> {
+                let payloads = self
+                    .payloads
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .ok_or_else(|| generic_error!("the relay is already built"))?;
+                Ok(Box::new(ControlledRelay { payloads }))
+            }
+        }
+
+        impl MemoryBounds for ControlledRelayBuilder {
+            fn specify_bounds(&self, _builder: &mut MemoryBoundsBuilder) {}
+        }
+
+        /// The paths of the payloads that a [`RecordingForwarder`] received, in order.
+        struct Recorder {
+            paths: mpsc::UnboundedReceiver<String>,
+            received: Vec<String>,
+        }
+
+        impl Recorder {
+            fn new() -> (Self, RecordingForwarderBuilder) {
+                let (tx, rx) = mpsc::unbounded_channel();
+                let recorder = Self {
+                    paths: rx,
+                    received: Vec::new(),
+                };
+                (recorder, RecordingForwarderBuilder { paths: tx })
+            }
+
+            async fn wait_for(&mut self, path: &str) {
+                timeout(WAIT, async {
+                    while !self.has(path) {
+                        let received = self.paths.recv().await.expect("the forwarder should run");
+                        self.received.push(received);
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("{path} never arrived; received {:?}", self.received));
+            }
+
+            /// Returns `true` if `path` is among the paths that [`wait_for`](Self::wait_for) has read.
+            fn has(&self, path: &str) -> bool {
+                self.received.iter().any(|received| received == path)
+            }
+        }
+
+        /// Records the path of each payload that it receives.
+        struct RecordingForwarder {
+            paths: mpsc::UnboundedSender<String>,
+        }
+
+        #[async_trait]
+        impl Forwarder for RecordingForwarder {
+            async fn run(self: Box<Self>, mut context: ForwarderContext) -> Result<(), GenericError> {
+                while let Some(payload) = context.payloads().next().await {
+                    if let Some(payload) = payload.try_into_http_payload() {
+                        let (_, request) = payload.into_parts();
+                        let _ = self.paths.send(request.uri().path().to_string());
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        struct RecordingForwarderBuilder {
+            paths: mpsc::UnboundedSender<String>,
+        }
+
+        #[async_trait]
+        impl ForwarderBuilder for RecordingForwarderBuilder {
+            fn input_payload_type(&self) -> PayloadType {
+                PayloadType::Http
+            }
+
+            async fn build(&self, _context: BuildContext) -> Result<Box<dyn Forwarder + Send>, GenericError> {
+                Ok(Box::new(RecordingForwarder {
+                    paths: self.paths.clone(),
+                }))
+            }
+        }
+
+        impl MemoryBounds for RecordingForwarderBuilder {
+            fn specify_bounds(&self, _builder: &mut MemoryBoundsBuilder) {}
         }
     }
 }

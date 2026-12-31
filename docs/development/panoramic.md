@@ -298,6 +298,9 @@ A case that sets a key of `datadog.yaml` hides the default environment entry of 
 is withdrawn, and the case must wire the endpoint itself. Panoramic says so when it does not. The same holds when the
 case sets `ADP_DD_<NAME>` for `DD_<NAME>`, or another name that the software reads for the setting.
 
+`agent` also sets `DD_DATA_PLANE_ENABLED` to `false`. Without it, the entrypoint of the Agent image turns ADP on, and
+ADP serves DogStatsD in place of the Agent.
+
 - *Endpoints of `agent-adp`.* `dogstatsd_udp`, `apm_tcp`, `api`, `agent_otlp_grpc` and `agent_otlp_http` exist by
   default. Opt-in endpoints are `otlp_grpc`, `otlp_http`, `dogstatsd_tcp`, `dogstatsd_uds`, `dogstatsd_uds_stream`
   and `apm_uds` (Linux only), and `dogstatsd_pipe` on Windows. The case turns one on when it writes the reference
@@ -382,6 +385,11 @@ takes `intake`.
 supplies `millstone.yaml` with `template: true`, and its target is a field of the `comparison_target` connection.
 Panoramic derives the file of the baseline sender from it. The processes are `comparison` and `baseline`. In a
 container, the participant also collects the input capture of the baseline sender.
+
+- *`with`.* `start: on_release` makes both senders wait until a `release` step releases the participant. See
+  [Holding a sender until its targets are ready](#holding-a-sender-until-its-targets-are-ready). The default is
+  `start: immediately`.
+- *Operations.* `release`, with `start: on_release` only.
 
 **`millstone-sender`.** It runs one `millstone` that sends to one target and exits. Use it when a case checks that
 traffic reaches the product, and not that two products agree. The case supplies `millstone.yaml` with `template: true`.
@@ -925,6 +933,59 @@ that errors while the participant starts, counts as unmet. On a timeout, the ste
 it holds, and each unmet entry with the entries of the same pod UID. If the last attempt failed, it quotes the error.
 The step is an assertion, so it can run in a `parallel` block with the same step on another participant.
 
+### Holding a sender until its targets are ready
+
+Panoramic starts all participants before the procedure. A sender can send before the first step. A case whose targets
+must know the sender before the first payload, such as a case that checks the origin tags of the sender's
+container, holds the sender back with `start: on_release` and releases it once the targets are ready:
+
+::: v-pre
+
+```yaml
+participants:
+  load:
+    type: millstone
+    with: {start: on_release}
+    files:
+      millstone.yaml: {from: millstone.yaml, template: true}
+    connect: {comparison_target: adp.dogstatsd_uds, baseline_target: agent.dogstatsd_uds}
+procedure:
+  - parallel:
+      - step: workload_has
+        on: adp
+        entities:
+          - {id: "container_id://{{ load.container_id }}", tags: [kube_container_name:load]}
+        timeout: 3m
+      - step: workload_has
+        on: agent
+        entities:
+          - {id: "container_id://{{ load.container_id }}", tags: [kube_container_name:load]}
+        timeout: 3m
+  - {step: release, on: [load], timeout: 30s}
+  - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
+```
+
+:::
+
+The pod and the container of the participant exist from the start, so the targets can learn of them. Only the
+sending waits.
+
+`release` takes one participant or a list of them, and releases each in order. For each, it creates the start file
+that both senders wait for. A start file that is there already fails the step, because the senders may have sent
+already.
+
+If a release fails, the step says which participants it released before it. A sender waits for its start file for at
+most 10 minutes.
+
+The plan rejects a participant with `start: on_release` that no `release` step releases, a participant that two
+`release` steps release, and a `release` of a participant without `start: on_release`. With `start: on_release`, it
+also rejects a case that sets `command`, `args` or `MILLSTONE_START_FILE`, replaces `/etc/millstone/senders.sh`, or
+places a file at the start file.
+
+A sender whose `millstone.yaml` sets `aggregation_bucket_width_secs` still waits for the next bucket after the release.
+Do not hold back a participant that another participant waits for at start, such as one whose output is the readiness
+evidence of another. Participants start before the procedure runs, so that start times out before the release.
+
 ## Writing a comparison case
 
 A comparison case runs the Agent and ADP on the same load and compares what each sends to its own intake. Copy
@@ -946,6 +1007,11 @@ A comparison case runs the Agent and ADP on the same load and compares what each
   sides resolve the origin of the load checks the load after the block with `process_stable_for`, as
   `dsd-origin-detection` does. The check fails on an exit at any time since the load started, so a short `duration`
   covers the whole wait.
+- A case that tests a setting at its default leaves the setting unset. Check that the default environment of the
+  participant type doesn't set it either. The case needs a probe whose output changes when the setting changes, and an
+  expectation on that output. Without them, both sides agree whatever the setting does. Run the case once with the
+  setting changed on both sides, and check that the expectation fails on each side. `dsd-origin-detection-defaults`
+  does this for UDS origin detection and for client origin fields.
 - When the fixture has items with known names, wait for each side to deliver them with `intake_from`. Give each step
   an exact `count` when the fixture fixes the number of items.
 - End with `compare`, and name the intake of ADP as `comparison` and the intake of the Agent as `baseline`. `compare`
@@ -999,6 +1065,7 @@ For logs, set expectations under `logs`:
 
   Two sides that both add a field or a tag by mistake agree, so the comparison can't show it. Use the absences to check
   that a behavior doesn't add something. One record must still meet the rest of the entry, so an empty side fails.
+  `otlp-logs-k8s-origin` uses both.
 
   When no record meets `select`, `fields` and `tags`, the failure lists up to three records that `select` chooses, and
   the fields and tags that each one holds wrong. When records meet them but hold an absence, the failure lists up to
@@ -1095,8 +1162,8 @@ shows.
 
 A tag of a `series` criterion can hold a [reference](#references), such as `container_id:{{ load.container_id }}`.
 `compare` fills it in when it runs, and Panoramic checks it when it plans the case. A reference in a field other than
-these tags and the strings of `logs.records` is an error. `dsd-origin-detection-matrix-legacy-high-cardinality` checks
-the tags of the load's container:
+these tags, the strings of `logs.records` and the values of `traces.spans.meta` is an error.
+`dsd-origin-detection-matrix-legacy-high-cardinality` checks the tags of the load's container:
 
 ```yaml
 - step: compare
@@ -1214,6 +1281,13 @@ A string in `meta` means exact equality. A map can set `equals`, `not_contains` 
 `{not_contains: canary-7f3a}` rejects a tag that contains the fixture's secret. A missing tag fails this check too. To
 require that a span has no such tag, write `{absent: true}`; it takes no `equals` and no `not_contains`.
 
+::: v-pre
+
+The strings in `meta` can hold [references](#references). For example, `meta: {container.id: "{{ load.container_id }}"}`
+requires the span to have the load's container ID. References also work in `equals` and `not_contains`.
+
+:::
+
 An entry can also check the numeric `metrics` of a span, such as the top-level mark. A number means exact equality, and
 `{absent: true}` requires that the span has no such metric. `test/correctness/cases/otlp-traces-toplevel-off/config.yaml`
 checks that a `CLIENT` span in the service of its parent has neither mark:
@@ -1262,19 +1336,24 @@ send the same spans, so only this check shows that a side read the key.
 
 #### When only one side meets an expectation
 
-The same case sends a SQL statement with a literal. The Agent scrubs the `db.statement` tag; ADP keeps the literal.
-Here the case requires the scrubbed text on the Agent's intake:
+The same case sends a SQL statement with a string that has no end. The Agent writes `Non-parsable SQL query` to the
+resource and the `db.statement` tag; ADP writes `SELECT ?`. Here the case requires each side's text on its own intake:
 
 ```yaml
 spans:
   - side: baseline
-    service: probe-obf-sql-simple
-    meta: {db.statement: "SELECT id FROM obf_simple WHERE token = ? AND n = ?"}
+    service: probe-obf-sql-unterminated
+    resource: "Non-parsable SQL query"
+    meta: {db.statement: "Non-parsable SQL query"}
+  - side: comparison
+    service: probe-obf-sql-unterminated
+    resource: "SELECT ?"
+    meta: {db.statement: "SELECT ?"}
 ```
 
 `side` belongs to the expectation. Use `baseline` for the Agent, `comparison` for ADP, or omit it to require both.
 It does not excuse a difference between the intakes. A separate [known difference](#known-differences) covers
-`span.meta.db.statement` for the affected services. If ADP starts meeting the expectation too, the step fails and
+`span.resource` and `span.meta.db.statement` for the affected service. If ADP starts meeting the expectation too, the step fails and
 tells you to remove `side`. Both intakes must then keep sending the scrubbed value.
 
 If both sides leak the same value, there is no difference for a `known_differences` entry to match. For example,
@@ -1471,9 +1550,9 @@ The `otlp-traces-stats` fixture gives each behavior it tests a distinct operatio
 find in a failure, but the name alone does not identify the group. `compare` pairs groups by their full aggregation
 key. For each pair it compares hits, errors, duration and the duration sketches after merging time buckets.
 
-For example, `otlpprobe.tstat.self_parent` names a span whose parent ID is its own span ID. The Agent counts it as a
-child; ADP counts it as a root. Because `is_trace_root` is part of the key, neither group pairs with the other.
-The case uses two `stats.groups` entries for [the same gap](https://github.com/DataDog/saluki/issues/3414):
+For example, `otlpprobe.tstat.self_parent` names a span whose parent ID is its own span ID. Suppose that the Agent
+counts it as a child and ADP counts it as a root. Because `is_trace_root` is part of the key, neither group pairs with
+the other. The case then needs two `stats.groups` entries for the same gap:
 
 - `missing`: only the Agent has the group with this name and `is_trace_root: false`.
 - `extra`: only ADP has the group with this name and `is_trace_root: true`.

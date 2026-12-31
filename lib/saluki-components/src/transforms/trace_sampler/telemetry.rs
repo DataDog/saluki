@@ -24,6 +24,7 @@ use saluki_common::collections::FastHashMap;
 use saluki_core::data_model::{
     event::{
         metric::{context::Context, Metric},
+        trace::SamplingPriority,
         Event,
     },
     tags::TagSet,
@@ -83,54 +84,6 @@ impl SamplerName {
     }
 }
 
-/// A sampling priority.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) enum Priority {
-    ManualDrop,
-    AutoDrop,
-    AutoKeep,
-    ManualKeep,
-    /// Any value outside -1..=2, kept so the conversion round-trips.
-    Unknown(i32),
-}
-
-impl Priority {
-    /// Returns the `sampling_priority` tag value; unknown priorities read as `none`.
-    pub(super) const fn as_str(self) -> &'static str {
-        match self {
-            Self::ManualDrop => "manual_drop",
-            Self::AutoDrop => "auto_drop",
-            Self::AutoKeep => "auto_keep",
-            Self::ManualKeep => "manual_keep",
-            Self::Unknown(_) => "none",
-        }
-    }
-}
-
-impl From<i32> for Priority {
-    fn from(value: i32) -> Self {
-        match value {
-            -1 => Self::ManualDrop,
-            0 => Self::AutoDrop,
-            1 => Self::AutoKeep,
-            2 => Self::ManualKeep,
-            other => Self::Unknown(other),
-        }
-    }
-}
-
-impl From<Priority> for i32 {
-    fn from(priority: Priority) -> Self {
-        match priority {
-            Priority::ManualDrop => -1,
-            Priority::AutoDrop => 0,
-            Priority::AutoKeep => 1,
-            Priority::ManualKeep => 2,
-            Priority::Unknown(value) => value,
-        }
-    }
-}
-
 /// The trace dimensions a decision is counted under.
 ///
 /// Service and env are `MetaString` so typical names clone without heap allocation on the per-trace
@@ -140,7 +93,7 @@ pub(super) struct DecisionKey {
     pub(super) sampler: SamplerName,
     pub(super) service: MetaString,
     pub(super) env: MetaString,
-    pub(super) priority: Option<Priority>,
+    pub(super) priority: Option<SamplingPriority>,
 }
 
 impl DecisionKey {
@@ -153,7 +106,14 @@ impl DecisionKey {
         tags.push(("sampler", self.sampler.as_str().to_string()));
         if self.sampler == SamplerName::Priority {
             if let Some(priority) = self.priority {
-                tags.push(("sampling_priority", priority.as_str().to_string()));
+                let tag = match priority {
+                    SamplingPriority::UserDrop => "manual_drop",
+                    SamplingPriority::AutoDrop => "auto_drop",
+                    SamplingPriority::AutoKeep => "auto_keep",
+                    SamplingPriority::UserKeep => "manual_keep",
+                    SamplingPriority::NoPriority | SamplingPriority::Other { .. } => "none",
+                };
+                tags.push(("sampling_priority", tag.to_string()));
             }
         }
         if !self.service.is_empty() {
@@ -277,13 +237,13 @@ impl DecisionWindow {
     /// The priority is carried only by the priority sampler; every other sampler counts under a
     /// key without it.
     pub(super) fn record_decision(
-        &mut self, kept: bool, sampler: SamplerName, priority: i32, service: MetaString, env: MetaString,
+        &mut self, kept: bool, sampler: SamplerName, priority: SamplingPriority, service: MetaString, env: MetaString,
     ) {
         let key = DecisionKey {
             sampler,
             service,
             env,
-            priority: (sampler == SamplerName::Priority).then(|| Priority::from(priority)),
+            priority: (sampler == SamplerName::Priority).then_some(priority),
         };
         // A full window rolls unseen combinations into one overflow bucket per sampler, so burst
         // cardinality cannot grow the map without bound; keys already present keep counting.
@@ -394,7 +354,13 @@ mod tests {
     use super::*;
 
     fn record(telemetry: &mut DecisionWindow, kept: bool, sampler: SamplerName, service: &str, env: &str) {
-        telemetry.record_decision(kept, sampler, 1, MetaString::from(service), MetaString::from(env));
+        telemetry.record_decision(
+            kept,
+            sampler,
+            SamplingPriority::AutoKeep,
+            MetaString::from(service),
+            MetaString::from(env),
+        );
     }
 
     fn metric_with_tags(events: &[Event], name: &str, tags: &[&str]) -> bool {
@@ -434,7 +400,7 @@ mod tests {
             sampler: SamplerName::Priority,
             service: MetaString::from("checkout"),
             env: MetaString::from("prod"),
-            priority: Some(Priority::ManualKeep),
+            priority: Some(SamplingPriority::UserKeep),
         };
         assert_eq!(
             priority.tags(),
@@ -461,20 +427,27 @@ mod tests {
             ]
         );
 
-        // Empty dimensions are omitted; unknown priorities fall back to "none".
-        let unknown_priority = DecisionKey {
-            sampler: SamplerName::Priority,
-            service: MetaString::empty(),
-            env: MetaString::empty(),
-            priority: Some(Priority::Unknown(9)),
-        };
-        assert_eq!(
-            unknown_priority.tags(),
-            vec![
-                ("sampler", "priority".to_string()),
-                ("sampling_priority", "none".to_string())
-            ]
-        );
+        for (priority, tag) in [
+            (SamplingPriority::UserDrop, "manual_drop"),
+            (SamplingPriority::AutoDrop, "auto_drop"),
+            (SamplingPriority::AutoKeep, "auto_keep"),
+            (SamplingPriority::NoPriority, "none"),
+            (SamplingPriority::from(9), "none"),
+        ] {
+            let key = DecisionKey {
+                sampler: SamplerName::Priority,
+                service: MetaString::empty(),
+                env: MetaString::empty(),
+                priority: Some(priority),
+            };
+            assert_eq!(
+                key.tags(),
+                [
+                    ("sampler", "priority".to_string()),
+                    ("sampling_priority", tag.to_string())
+                ]
+            );
+        }
     }
 
     #[test]

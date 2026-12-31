@@ -1,5 +1,6 @@
 //! Inputs of the OTLP source.
 
+use std::num::NonZeroUsize;
 #[cfg(unix)]
 use std::path::PathBuf;
 
@@ -8,8 +9,8 @@ use saluki_components::config::AgentEnv;
 use saluki_components::sources::{
     ContainerTagPromotion, CorsConfiguration, CumulativeMonotonicMode, GrpcTransport, HistogramMode,
     InitialCumulativeMonotonicValue, OtlpContextSettings, OtlpDebugVerbosity, OtlpGrpcReceiver, OtlpHttpReceiver,
-    OtlpKeepalive, OtlpLogsSettings, OtlpMetricsSettings, OtlpProxyDestinations, OtlpReceiver, OtlpReceiverTls,
-    OtlpTracesSettings, ProxyDestination, SummaryMode,
+    OtlpKeepalive, OtlpLogsBatchSettings, OtlpLogsSettings, OtlpMetricsSettings, OtlpProxyDestinations, OtlpReceiver,
+    OtlpReceiverTls, OtlpTracesSettings, ProxyDestination, SummaryMode,
 };
 use saluki_error::{generic_error, ErrorContext as _, GenericError};
 
@@ -115,6 +116,18 @@ pub(crate) fn otlp_logs_settings(logs: &otlp::Logs) -> OtlpLogsSettings {
     }
 }
 
+/// Builds the OTLP logs batching settings, or `None` if `otlp_config.logs.batch` is invalid.
+///
+/// Invalid settings block OTLP ingest while OTLP logs are enabled, so the source only batches logs with valid settings.
+pub(crate) fn otlp_logs_batch_settings(logs: &otlp::Logs) -> Option<OtlpLogsBatchSettings> {
+    let batch = logs.batch.as_ref().ok()?;
+    Some(OtlpLogsBatchSettings {
+        min_size: usize::try_from(batch.min_size).unwrap_or(usize::MAX),
+        max_size: usize::try_from(batch.max_size).ok().and_then(NonZeroUsize::new),
+        flush_timeout: batch.flush_timeout,
+    })
+}
+
 /// Builds the OTLP trace translation settings from the OTLP trace settings, the APM features, and the trace pipeline's
 /// environment.
 pub(crate) fn otlp_traces_settings(
@@ -123,7 +136,10 @@ pub(crate) fn otlp_traces_settings(
     OtlpTracesSettings {
         string_interner_size: traces.string_interner_size,
         probabilistic_sampler_sampling_percentage: traces.probabilistic_sampler_sampling_percentage,
-        enable_compute_top_level_by_span_kind: traces.enable_compute_top_level_by_span_kind,
+        // An explicit key overrides the APM feature, including an explicit `false`.
+        enable_compute_top_level_by_span_kind: traces
+            .enable_compute_top_level_by_span_kind
+            .unwrap_or_else(|| features.contains(&ApmFeature::EnableOtlpComputeTopLevelBySpanKind)),
         infra_attributes_enabled: traces.infra_attributes_enabled,
         container_tag_promotion: match traces.container_tag_promotion {
             otlp::ContainerTagPromotion::Off => ContainerTagPromotion::Off,
@@ -429,7 +445,7 @@ mod tests {
             internal_port: 5003,
             probabilistic_sampler_sampling_percentage: 25.0,
             string_interner_size: NonZeroUsize::new(4096).unwrap(),
-            enable_compute_top_level_by_span_kind: false,
+            enable_compute_top_level_by_span_kind: Some(false),
             infra_attributes_enabled: false,
             container_tag_promotion: otlp::ContainerTagPromotion::Duplicate,
             span_name_as_resource_name: true,
@@ -491,6 +507,28 @@ mod tests {
             settings(&[ApmFeature::Component2Name]),
             (false, false, false, false, true)
         );
+    }
+
+    /// The marking of top-level spans by span kind follows the APM feature only when its own key is unset, and an
+    /// explicit `false` overrides the feature.
+    #[test]
+    fn otlp_traces_settings_take_top_level_by_span_kind_from_the_apm_feature_when_the_key_is_unset() {
+        let settings = |key: Option<bool>, features: &[ApmFeature]| {
+            let traces = otlp::Traces {
+                enable_compute_top_level_by_span_kind: key,
+                ..otlp::Traces::default()
+            };
+            otlp_traces_settings(&traces, features, AgentEnv::resolve(None, None, &[], &[]))
+                .enable_compute_top_level_by_span_kind
+        };
+        let feature = &[ApmFeature::EnableOtlpComputeTopLevelBySpanKind];
+
+        assert!(!settings(None, &[]));
+        assert!(!settings(None, &[ApmFeature::TableNames]));
+        assert!(settings(None, feature));
+        assert!(settings(Some(true), &[]));
+        assert!(settings(Some(true), feature));
+        assert!(!settings(Some(false), feature));
     }
 
     #[test]
@@ -624,5 +662,40 @@ mod tests {
 
             assert_eq!(otlp_debug_verbosity(&debug), expected);
         }
+    }
+
+    #[test]
+    fn otlp_logs_batch_settings_come_from_resolved_configuration() {
+        let logs = |batch| otlp::Logs {
+            tags_as_ddtags: false,
+            batch,
+        };
+
+        assert_eq!(
+            otlp_logs_batch_settings(&logs(Ok(otlp::LogsBatch {
+                min_size: 10,
+                max_size: 20,
+                flush_timeout: Duration::from_millis(300),
+            }))),
+            Some(OtlpLogsBatchSettings {
+                min_size: 10,
+                max_size: NonZeroUsize::new(20),
+                flush_timeout: Duration::from_millis(300),
+            })
+        );
+
+        // A zero `max_size` means no limit.
+        let unlimited = otlp_logs_batch_settings(&logs(Ok(otlp::LogsBatch {
+            min_size: 10,
+            max_size: 0,
+            flush_timeout: Duration::from_millis(300),
+        })))
+        .expect("valid settings");
+        assert_eq!(unlimited.max_size, None);
+
+        let invalid = otlp::InvalidLogsBatch {
+            reasons: vec!["min_size value must be greater than or equal to 0".to_string()],
+        };
+        assert_eq!(otlp_logs_batch_settings(&logs(Err(invalid))), None);
     }
 }

@@ -7,7 +7,8 @@
 //! OTLP traces come from the OTLP translator, which stamps the receiver sampling rate on each trace but doesn't sample.
 //! Native traces come from the v1 decoder. The sampler and encoder run as components. The tests check that the stamped
 //! receiver rate survives sampling and encoding, independently of APM sampling decisions, and that native traces carry
-//! no OTLP receiver rate on the wire.
+//! no OTLP receiver rate on the wire. They also check the sampling tags that the sampler writes to the spans of an OTLP
+//! trace, as the OTLP receiver of the Agent does.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -24,7 +25,7 @@ use otlp_protos::opentelemetry::proto::trace::v1::{
 };
 use protobuf::Message as _;
 use saluki_core::components::test_util::TestComponentDriver;
-use saluki_core::data_model::event::trace::{AttributeValue, Trace};
+use saluki_core::data_model::event::trace::{AttributeValue, SamplingPriority, Trace};
 use saluki_core::data_model::event::Event;
 use saluki_env::workload::providers::TestWorkloadProvider;
 use stringtheory::MetaString;
@@ -64,6 +65,7 @@ const KEY_TOP_LEVEL: &str = "_top_level";
 const KEY_OTLP_SAMPLING_RATE: &str = "_dd.otlp_sr";
 const KEY_DECISION_MAKER: &str = "_dd.p.dm";
 const KEY_ETS_ERROR: &str = "_dd.error_tracking_standalone.error";
+const KEY_CLIENT_RATE: &str = "_dd1.sr.rcusr";
 
 /// One encoded trace chunk, with string table references resolved.
 #[derive(Debug)]
@@ -74,53 +76,92 @@ struct WireChunk {
     dropped_trace: bool,
     /// String-valued chunk attributes.
     attributes: HashMap<String, String>,
-    span_ids: Vec<u64>,
+    spans: Vec<WireSpan>,
 }
 
 impl WireChunk {
     fn attribute(&self, key: &str) -> Option<&str> {
         self.attributes.get(key).map(String::as_str)
     }
+
+    fn span_ids(&self) -> Vec<u64> {
+        self.spans.iter().map(|span| span.span_id).collect()
+    }
 }
 
-/// Translates an OTLP trace with a server root span (ID 1) and an internal child span (ID 2).
-fn otlp_trace(receiver_sampling_percentage: f64, trace_id_low: u64, error: bool) -> Trace {
+/// One encoded span, with string table references resolved.
+#[derive(Debug)]
+struct WireSpan {
+    span_id: u64,
+    /// String-valued span attributes.
+    strings: HashMap<String, String>,
+    /// Double-valued span attributes.
+    doubles: HashMap<String, f64>,
+}
+
+impl WireSpan {
+    fn string(&self, key: &str) -> Option<&str> {
+        self.strings.get(key).map(String::as_str)
+    }
+}
+
+fn kv(key: &str, value: Value) -> KeyValue {
+    KeyValue {
+        key: key.to_string(),
+        value: Some(AnyValue { value: Some(value) }),
+    }
+}
+
+/// Builds a span of the OTLP trace `trace_id_low`, with the parent `parent_span_id`, or no parent if it is 0.
+fn otlp_span(trace_id_low: u64, span_id: u64, parent_span_id: u64, kind: SpanKind, error: bool) -> OtlpSpan {
     let mut trace_id = [0u8; 16];
     trace_id[8..].copy_from_slice(&trace_id_low.to_be_bytes());
-    let status = error.then(|| Status {
-        code: StatusCode::Error.into(),
-        ..Default::default()
-    });
-    let span = |span_id: u64, parent_span_id: Vec<u8>, kind: SpanKind| OtlpSpan {
+    OtlpSpan {
         trace_id: trace_id.to_vec(),
         span_id: span_id.to_be_bytes().to_vec(),
-        parent_span_id,
+        parent_span_id: if parent_span_id == 0 {
+            Vec::new()
+        } else {
+            parent_span_id.to_be_bytes().to_vec()
+        },
         name: "op".to_string(),
         kind: kind.into(),
         start_time_unix_nano: 1,
         end_time_unix_nano: 2,
-        status: status.clone(),
-        ..Default::default()
-    };
-    let string_kv = |key: &str, value: &str| KeyValue {
-        key: key.to_string(),
-        value: Some(AnyValue {
-            value: Some(Value::StringValue(value.to_string())),
+        status: error.then(|| Status {
+            code: StatusCode::Error.into(),
+            ..Default::default()
         }),
-    };
+        ..Default::default()
+    }
+}
+
+/// Translates an OTLP trace with a server root span (ID 1) and an internal child span (ID 2).
+fn otlp_trace(receiver_sampling_percentage: f64, trace_id_low: u64, error: bool) -> Trace {
+    translate_otlp(
+        receiver_sampling_percentage,
+        vec![
+            otlp_span(trace_id_low, 1, 0, SpanKind::Server, error),
+            otlp_span(trace_id_low, 2, 1, SpanKind::Internal, error),
+        ],
+    )
+}
+
+/// Translates the spans of one OTLP trace, in the order given.
+fn translate_otlp(receiver_sampling_percentage: f64, spans: Vec<OtlpSpan>) -> Trace {
     let resource_spans = ResourceSpans {
         resource: Some(Resource {
             attributes: vec![
-                string_kv("service.name", OTLP_SERVICE),
-                string_kv("telemetry.sdk.version", OTLP_SDK_VERSION),
+                kv("service.name", Value::StringValue(OTLP_SERVICE.to_string())),
+                kv(
+                    "telemetry.sdk.version",
+                    Value::StringValue(OTLP_SDK_VERSION.to_string()),
+                ),
             ],
             ..Default::default()
         }),
         scope_spans: vec![ScopeSpans {
-            spans: vec![
-                span(1, Vec::new(), SpanKind::Server),
-                span(2, 1u64.to_be_bytes().to_vec(), SpanKind::Internal),
-            ],
+            spans,
             ..Default::default()
         }],
         ..Default::default()
@@ -144,7 +185,7 @@ fn otlp_trace(receiver_sampling_percentage: f64, trace_id_low: u64, error: bool)
 }
 
 /// Decodes the single-span `minimal_span` v1 fixture, then applies the given sampling priority.
-fn native_trace(priority: i32) -> Trace {
+fn native_trace(priority: SamplingPriority) -> Trace {
     let fixtures: serde_json::Value = serde_json::from_str(NATIVE_FIXTURES_JSON).expect("fixtures should parse");
     let payload = fixtures["cases"]
         .as_array()
@@ -235,6 +276,30 @@ async fn sample_and_encode(sampler: TraceSamplerConfiguration, traces: Vec<Trace
                         _ => None,
                     })
                     .collect();
+                let spans = chunk
+                    .spans()
+                    .iter()
+                    .map(|span| {
+                        let mut strings = HashMap::new();
+                        let mut doubles = HashMap::new();
+                        for (key, value) in span.attributes() {
+                            match &value.value {
+                                Some(datadog_protos::traces::idx::any_value::Value::StringValueRef(value)) => {
+                                    strings.insert(resolve(*key), resolve(*value));
+                                }
+                                Some(datadog_protos::traces::idx::any_value::Value::DoubleValue(value)) => {
+                                    doubles.insert(resolve(*key), *value);
+                                }
+                                _ => {}
+                            }
+                        }
+                        WireSpan {
+                            span_id: span.spanID(),
+                            strings,
+                            doubles,
+                        }
+                    })
+                    .collect();
                 let trace_id: [u8; 16] = chunk.traceID().try_into().expect("trace IDs are 16 bytes");
                 chunks.push(WireChunk {
                     tracer_version: resolve(tracer_payload.tracerVersionRef()),
@@ -242,7 +307,7 @@ async fn sample_and_encode(sampler: TraceSamplerConfiguration, traces: Vec<Trace
                     priority: chunk.priority(),
                     dropped_trace: chunk.droppedTrace(),
                     attributes,
-                    span_ids: chunk.spans().iter().map(|span| span.spanID()).collect(),
+                    spans,
                 });
             }
         }
@@ -264,12 +329,15 @@ fn split_by_protocol(mut chunks: Vec<WireChunk>) -> (WireChunk, WireChunk) {
 
 #[tokio::test]
 async fn default_configuration_keeps_traces_and_reports_receiver_rate_for_otlp_only() {
-    let traces = vec![otlp_trace(100.0, RECEIVER_DROPPED_TRACE_ID, false), native_trace(1)];
+    let traces = vec![
+        otlp_trace(100.0, RECEIVER_DROPPED_TRACE_ID, false),
+        native_trace(SamplingPriority::AutoKeep),
+    ];
     let (otlp, native) = split_by_protocol(sample_and_encode(sampler(), traces).await);
 
     assert_eq!(otlp.priority, 1);
     assert!(!otlp.dropped_trace);
-    assert_eq!(otlp.span_ids, [1, 2]);
+    assert_eq!(otlp.span_ids(), [1, 2]);
     assert_eq!(otlp.attribute(KEY_DECISION_MAKER), Some("-9"));
     assert_eq!(otlp.attribute(KEY_OTLP_SAMPLING_RATE), Some("1.00"));
 
@@ -282,14 +350,14 @@ async fn default_configuration_keeps_traces_and_reports_receiver_rate_for_otlp_o
 async fn single_span_sampling_rescues_receiver_drop_with_apm_sampler_disabled() {
     let mut otlp = otlp_trace(RECEIVER_SAMPLING_PERCENTAGE, RECEIVER_DROPPED_TRACE_ID, false);
     mark_span(&mut otlp, 1, KEY_SPAN_SAMPLING_MECHANISM);
-    let mut native = native_trace(0);
+    let mut native = native_trace(SamplingPriority::AutoDrop);
     mark_span(&mut native, 0, KEY_SPAN_SAMPLING_MECHANISM);
 
     let (otlp, native) = split_by_protocol(sample_and_encode(sampler(), vec![otlp, native]).await);
 
     assert_eq!(otlp.priority, 2);
     assert!(!otlp.dropped_trace);
-    assert_eq!(otlp.span_ids, [2]);
+    assert_eq!(otlp.span_ids(), [2]);
     assert_eq!(otlp.attribute(KEY_OTLP_SAMPLING_RATE), Some("0.50"));
 
     assert_eq!(native.priority, 2);
@@ -305,13 +373,13 @@ async fn apm_probabilistic_sampler_keep_reports_receiver_rate() {
     // The receiver rate would drop this trace, but the APM sampler decides once it is enabled.
     let traces = vec![
         otlp_trace(RECEIVER_SAMPLING_PERCENTAGE, RECEIVER_DROPPED_TRACE_ID, false),
-        native_trace(1),
+        native_trace(SamplingPriority::AutoKeep),
     ];
     let (otlp, native) = split_by_protocol(sample_and_encode(sampler, traces).await);
 
     assert_eq!(otlp.priority, 1);
     assert!(!otlp.dropped_trace);
-    assert_eq!(otlp.span_ids, [1, 2]);
+    assert_eq!(otlp.span_ids(), [1, 2]);
     assert_eq!(otlp.attribute(KEY_DECISION_MAKER), Some("-9"));
     assert_eq!(otlp.attribute(KEY_OTLP_SAMPLING_RATE), Some("0.50"));
 
@@ -327,13 +395,13 @@ async fn single_span_sampling_rescues_apm_probabilistic_sampler_drop() {
     sampler.sampling_percentage = 0.0;
     let mut otlp = otlp_trace(RECEIVER_SAMPLING_PERCENTAGE, RECEIVER_KEPT_TRACE_ID, false);
     mark_span(&mut otlp, 1, KEY_SPAN_SAMPLING_MECHANISM);
-    let mut native = native_trace(1);
+    let mut native = native_trace(SamplingPriority::AutoKeep);
     mark_span(&mut native, 0, KEY_SPAN_SAMPLING_MECHANISM);
 
     let (otlp, native) = split_by_protocol(sample_and_encode(sampler, vec![otlp, native]).await);
 
     assert_eq!(otlp.priority, 2);
-    assert_eq!(otlp.span_ids, [2]);
+    assert_eq!(otlp.span_ids(), [2]);
     assert_eq!(otlp.attribute(KEY_OTLP_SAMPLING_RATE), Some("0.50"));
 
     assert_eq!(native.priority, 2);
@@ -348,17 +416,17 @@ async fn analyzed_events_from_dropped_traces_report_receiver_rate() {
     // Only the roots are top-level, so only the roots are extracted as events.
     let mut otlp = otlp_trace(RECEIVER_SAMPLING_PERCENTAGE, RECEIVER_DROPPED_TRACE_ID, false);
     mark_span(&mut otlp, 0, KEY_TOP_LEVEL);
-    let mut native = native_trace(0);
+    let mut native = native_trace(SamplingPriority::AutoDrop);
     mark_span(&mut native, 0, KEY_TOP_LEVEL);
 
     let (otlp, native) = split_by_protocol(sample_and_encode(sampler, vec![otlp, native]).await);
 
     assert!(otlp.dropped_trace);
-    assert_eq!(otlp.span_ids, [1]);
+    assert_eq!(otlp.span_ids(), [1]);
     assert_eq!(otlp.attribute(KEY_OTLP_SAMPLING_RATE), Some("0.50"));
 
     assert!(native.dropped_trace);
-    assert_eq!(native.span_ids.len(), 1);
+    assert_eq!(native.span_ids().len(), 1);
     assert_eq!(native.attribute(KEY_OTLP_SAMPLING_RATE), None);
 }
 
@@ -367,7 +435,7 @@ async fn error_tracking_standalone_reports_receiver_rate() {
     let mut sampler = sampler();
     sampler.error_tracking_standalone = true;
     let native_error_trace = {
-        let mut trace = native_trace(1);
+        let mut trace = native_trace(SamplingPriority::AutoKeep);
         let spans = trace.spans().iter().cloned().map(|span| span.with_error(1)).collect();
         trace.set_spans(spans);
         trace
@@ -376,7 +444,7 @@ async fn error_tracking_standalone_reports_receiver_rate() {
         otlp_trace(RECEIVER_SAMPLING_PERCENTAGE, RECEIVER_KEPT_TRACE_ID, true),
         native_error_trace,
         otlp_trace(RECEIVER_SAMPLING_PERCENTAGE, RECEIVER_DROPPED_TRACE_ID, false),
-        native_trace(1),
+        native_trace(SamplingPriority::AutoKeep),
     ];
     // Non-error traces are forwarded as dropped.
     let (non_error, error): (Vec<_>, Vec<_>) = sample_and_encode(sampler, traces)
@@ -404,9 +472,32 @@ async fn error_tracking_standalone_reports_receiver_rate() {
 }
 
 #[tokio::test]
+async fn unusual_priorities_survive_ingestion_sampling_and_encoding() {
+    for priority in [3, -5, 257, -128] {
+        let sampler = TraceSamplerConfiguration {
+            error_tracking_standalone: true,
+            probabilistic_sampler_enabled: false,
+            ..sampler()
+        };
+        let mut span = otlp_span(RECEIVER_DROPPED_TRACE_ID, 1, 0, SpanKind::Server, false);
+        span.attributes = vec![kv("sampling.priority", Value::IntValue(priority.into()))];
+        let otlp = translate_otlp(RECEIVER_SAMPLING_PERCENTAGE, vec![span]);
+        let native = native_trace(SamplingPriority::from(priority));
+
+        let (otlp, native) = split_by_protocol(sample_and_encode(sampler, vec![otlp, native]).await);
+        assert!(
+            otlp.dropped_trace && native.dropped_trace,
+            "ETS forwards non-error traces as dropped"
+        );
+        assert_eq!(otlp.priority, priority, "OTLP priority must survive");
+        assert_eq!(native.priority, priority, "native priority must survive");
+    }
+}
+
+#[tokio::test]
 async fn same_trace_id_from_both_protocols_encodes_separate_chunks() {
     let otlp = otlp_trace(RECEIVER_SAMPLING_PERCENTAGE, RECEIVER_KEPT_TRACE_ID, false);
-    let mut native = native_trace(1);
+    let mut native = native_trace(SamplingPriority::AutoKeep);
     native.trace_id_high = otlp.trace_id_high;
     native.trace_id_low = otlp.trace_id_low;
 
@@ -421,4 +512,32 @@ async fn same_trace_id_from_both_protocols_encodes_separate_chunks() {
     assert!(!native.dropped_trace);
     assert_eq!(otlp.attribute(KEY_OTLP_SAMPLING_RATE), Some("0.50"));
     assert_eq!(native.attribute(KEY_OTLP_SAMPLING_RATE), None);
+}
+
+// The OTLP receiver of the Agent writes its decision maker to the first span that it receives for a trace, not to the
+// root, and the Agent writes the client rate of the root from its `_sample_rate`.
+#[tokio::test]
+async fn otlp_client_keep_reports_the_decision_maker_on_the_first_span_and_the_client_rate_on_the_root() {
+    // The child comes before its root. The receiver rate would drop the trace, but the client keeps it.
+    let mut root = otlp_span(RECEIVER_DROPPED_TRACE_ID, 1, 0, SpanKind::Server, false);
+    root.attributes = vec![
+        kv("sampling.priority", Value::IntValue(1)),
+        kv("_sample_rate", Value::DoubleValue(0.25)),
+    ];
+    let child = otlp_span(RECEIVER_DROPPED_TRACE_ID, 2, 1, SpanKind::Internal, false);
+    let traces = vec![translate_otlp(RECEIVER_SAMPLING_PERCENTAGE, vec![child, root])];
+
+    let chunks = sample_and_encode(sampler(), traces).await;
+    assert_eq!(chunks.len(), 1, "expected one OTLP chunk: {chunks:?}");
+    let otlp = &chunks[0];
+
+    assert_eq!(otlp.priority, 1);
+    assert!(!otlp.dropped_trace);
+    assert_eq!(otlp.span_ids(), [2, 1]);
+    assert_eq!(otlp.attribute(KEY_DECISION_MAKER), Some("-4"));
+    let (child, root) = (&otlp.spans[0], &otlp.spans[1]);
+    assert_eq!(child.string(KEY_DECISION_MAKER), Some("-4"));
+    assert_eq!(root.string(KEY_DECISION_MAKER), None);
+    assert_eq!(root.doubles.get(KEY_CLIENT_RATE), Some(&0.25));
+    assert_eq!(child.doubles.get(KEY_CLIENT_RATE), None);
 }

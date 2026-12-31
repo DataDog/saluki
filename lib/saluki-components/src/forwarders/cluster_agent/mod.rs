@@ -21,7 +21,7 @@ use tracing::debug;
 
 use crate::common::datadog::{
     config::ForwarderConfiguration,
-    endpoints::{endpoint_base_path, ResolvedEndpoint, SingleDestination},
+    endpoints::{endpoint_base_path, EndpointResolution, ResolvedEndpoint, SingleDestination},
     io::{EndpointRequestMapper, EndpointRequestMapperFactory, LiveForwarderConfiguration, TransactionForwarder},
     telemetry::ComponentTelemetry,
     transaction::{Metadata, Transaction, TransactionBody},
@@ -60,6 +60,7 @@ impl ClusterAgentForwarderConfiguration {
             url: endpoint_url,
             api_key: auth_token,
             accepts_v3_series: false,
+            resolution: EndpointResolution::Datadog,
         };
         let mut forwarder_config = forwarder.for_single_destination(&destination);
         forwarder_config.allow_arbitrary_tags = false;

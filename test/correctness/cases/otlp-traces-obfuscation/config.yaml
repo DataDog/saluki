@@ -66,47 +66,27 @@ procedure:
       # one side to a value that the other side does not yet send, and a known difference covers the gap. The
       # probes that the Agent and ADP both leave unscrubbed have no expectation: see the description of the case.
       spans:
-        # SQL with `db.system` and `db.statement`. Both sides send the obfuscated resource. The core agent obfuscates
-        # `db.statement` as well, and ADP leaves it as it was sent, and adds `sql.query`.
-        - {service: probe-obf-sql-simple, name: postgresql.query, resource: "SELECT id FROM obf_simple WHERE token = ? AND n = ?"}
-        - {side: baseline, service: probe-obf-sql-simple, meta: {db.statement: "SELECT id FROM obf_simple WHERE token = ? AND n = ?"}}
-        - {side: comparison, service: probe-obf-sql-simple, meta: {sql.query: "SELECT id FROM obf_simple WHERE token = ? AND n = ?"}}
-        - {service: probe-obf-sql-in-list, name: postgresql.query, resource: "SELECT id FROM obf_in_list WHERE id IN ( ? ) AND tag IN ( ? )"}
-        - {side: baseline, service: probe-obf-sql-in-list, meta: {db.statement: "SELECT id FROM obf_in_list WHERE id IN ( ? ) AND tag IN ( ? )"}}
-        - {side: comparison, service: probe-obf-sql-in-list, meta: {sql.query: "SELECT id FROM obf_in_list WHERE id IN ( ? ) AND tag IN ( ? )"}}
-        - {service: probe-obf-sql-comment, name: postgresql.query, resource: "SELECT id FROM obf_comment WHERE n = ?"}
-        - {side: baseline, service: probe-obf-sql-comment, meta: {db.statement: "SELECT id FROM obf_comment WHERE n = ?"}}
-        - {side: comparison, service: probe-obf-sql-comment, meta: {sql.query: "SELECT id FROM obf_comment WHERE n = ?"}}
-        - {service: probe-obf-sql-dollar, name: postgresql.query, resource: "SELECT ? FROM obf_dollar"}
-        - {side: baseline, service: probe-obf-sql-dollar, meta: {db.statement: "SELECT ? FROM obf_dollar"}}
-        - {side: comparison, service: probe-obf-sql-dollar, meta: {sql.query: "SELECT ? FROM obf_dollar"}}
-        - {service: probe-obf-sql-insert, name: postgresql.query, resource: "INSERT INTO obf_insert ( id, token ) VALUES ( ? )"}
-        - {side: baseline, service: probe-obf-sql-insert, meta: {db.statement: "INSERT INTO obf_insert ( id, token ) VALUES ( ? )"}}
-        - {side: comparison, service: probe-obf-sql-insert, meta: {sql.query: "INSERT INTO obf_insert ( id, token ) VALUES ( ? )"}}
-        - {service: probe-obf-sql-mysql, name: mysql.query, resource: "SELECT id FROM obf_mysql WHERE token = ? AND n = ?"}
-        - {side: baseline, service: probe-obf-sql-mysql, meta: {db.statement: "SELECT id FROM obf_mysql WHERE token = ? AND n = ?"}}
-        - {side: comparison, service: probe-obf-sql-mysql, meta: {sql.query: "SELECT id FROM obf_mysql WHERE token = ? AND n = ?"}}
+        # SQL with `db.system` and `db.statement`. Both sides send the obfuscated query in the resource and in
+        # `db.statement`.
+        - {service: probe-obf-sql-simple, name: postgresql.query, resource: "SELECT id FROM obf_simple WHERE token = ? AND n = ?", meta: {db.statement: "SELECT id FROM obf_simple WHERE token = ? AND n = ?"}}
+        - {service: probe-obf-sql-in-list, name: postgresql.query, resource: "SELECT id FROM obf_in_list WHERE id IN ( ? ) AND tag IN ( ? )", meta: {db.statement: "SELECT id FROM obf_in_list WHERE id IN ( ? ) AND tag IN ( ? )"}}
+        - {service: probe-obf-sql-comment, name: postgresql.query, resource: "SELECT id FROM obf_comment WHERE n = ?", meta: {db.statement: "SELECT id FROM obf_comment WHERE n = ?"}}
+        - {service: probe-obf-sql-dollar, name: postgresql.query, resource: "SELECT ? FROM obf_dollar", meta: {db.statement: "SELECT ? FROM obf_dollar"}}
+        - {service: probe-obf-sql-insert, name: postgresql.query, resource: "INSERT INTO obf_insert ( id, token ) VALUES ( ? )", meta: {db.statement: "INSERT INTO obf_insert ( id, token ) VALUES ( ? )"}}
+        - {service: probe-obf-sql-mysql, name: mysql.query, resource: "SELECT id FROM obf_mysql WHERE token = ? AND n = ?", meta: {db.statement: "SELECT id FROM obf_mysql WHERE token = ? AND n = ?"}}
         # A string with no end: the core agent writes a fixed text, and ADP keeps the part that it read.
         - {service: probe-obf-sql-unterminated, name: postgresql.query}
         - {side: baseline, service: probe-obf-sql-unterminated, resource: "Non-parsable SQL query", meta: {db.statement: "Non-parsable SQL query"}}
-        - {side: comparison, service: probe-obf-sql-unterminated, resource: "SELECT ?", meta: {sql.query: {not_contains: canary-7f3a}}}
+        - {side: comparison, service: probe-obf-sql-unterminated, resource: "SELECT ?", meta: {db.statement: "SELECT ?"}}
         # Legacy `db.system` with the current `db.query.text`, and both attributes with different queries.
-        - {service: probe-obf-sql-mixed-legacy-system, name: postgresql.query, resource: "SELECT id FROM obf_mixed_legacy_system WHERE token = ?"}
-        - {side: baseline, service: probe-obf-sql-mixed-legacy-system, meta: {db.query.text: "SELECT id FROM obf_mixed_legacy_system WHERE token = ?"}}
-        - {side: comparison, service: probe-obf-sql-mixed-legacy-system, meta: {sql.query: "SELECT id FROM obf_mixed_legacy_system WHERE token = ?"}}
-        - {service: probe-obf-sql-both-attributes, name: postgresql.query, resource: "SELECT id FROM obf_both_attributes WHERE token = ?"}
-        - {side: baseline, service: probe-obf-sql-both-attributes, meta: {db.statement: "SELECT id FROM obf_both_attributes WHERE token = ?", db.query.text: "SELECT id FROM obf_both_attributes_text WHERE token = ?"}}
-        - {side: comparison, service: probe-obf-sql-both-attributes, meta: {sql.query: "SELECT id FROM obf_both_attributes WHERE token = ?"}}
+        - {service: probe-obf-sql-mixed-legacy-system, name: postgresql.query, resource: "SELECT id FROM obf_mixed_legacy_system WHERE token = ?", meta: {db.query.text: "SELECT id FROM obf_mixed_legacy_system WHERE token = ?"}}
+        - {service: probe-obf-sql-both-attributes, name: postgresql.query, resource: "SELECT id FROM obf_both_attributes WHERE token = ?", meta: {db.statement: "SELECT id FROM obf_both_attributes WHERE token = ?", db.query.text: "SELECT id FROM obf_both_attributes_text WHERE token = ?"}}
         # A tracer that sends `sql.query` too: both sides send it obfuscated.
-        - {service: probe-obf-sql-query-tag, name: postgresql.query, resource: "SELECT id FROM obf_query_tag WHERE token = ?", meta: {sql.query: "SELECT id FROM obf_query_tag WHERE token = ?"}}
-        - {side: baseline, service: probe-obf-sql-query-tag, meta: {db.statement: "SELECT id FROM obf_query_tag WHERE token = ?"}}
+        - {service: probe-obf-sql-query-tag, name: postgresql.query, resource: "SELECT id FROM obf_query_tag WHERE token = ?", meta: {sql.query: "SELECT id FROM obf_query_tag WHERE token = ?", db.statement: "SELECT id FROM obf_query_tag WHERE token = ?"}}
         # The current convention, with `db.system.name`. Both sides name the span after its database and take its resource from the query.
-        - {service: probe-obf-sql-current-simple, name: postgresql.query, resource: "SELECT id FROM obf_current_simple WHERE token = ? AND n = ?", meta: {db.system.name: postgresql}}
-        - {side: baseline, service: probe-obf-sql-current-simple, meta: {db.query.text: "SELECT id FROM obf_current_simple WHERE token = ? AND n = ?"}}
-        - {service: probe-obf-sql-current-in-list, name: postgresql.query, resource: "SELECT id FROM obf_current_in_list WHERE id IN ( ? ) AND tag IN ( ? )", meta: {db.system.name: postgresql}}
-        - {side: baseline, service: probe-obf-sql-current-in-list, meta: {db.query.text: "SELECT id FROM obf_current_in_list WHERE id IN ( ? ) AND tag IN ( ? )"}}
-        - {service: probe-obf-sql-mixed-current-system, name: postgresql.query, resource: "SELECT id FROM obf_mixed_current_system WHERE token = ?", meta: {db.system.name: postgresql}}
-        - {side: baseline, service: probe-obf-sql-mixed-current-system, meta: {db.statement: "SELECT id FROM obf_mixed_current_system WHERE token = ?"}}
+        - {service: probe-obf-sql-current-simple, name: postgresql.query, resource: "SELECT id FROM obf_current_simple WHERE token = ? AND n = ?", meta: {db.system.name: postgresql, db.query.text: "SELECT id FROM obf_current_simple WHERE token = ? AND n = ?"}}
+        - {service: probe-obf-sql-current-in-list, name: postgresql.query, resource: "SELECT id FROM obf_current_in_list WHERE id IN ( ? ) AND tag IN ( ? )", meta: {db.system.name: postgresql, db.query.text: "SELECT id FROM obf_current_in_list WHERE id IN ( ? ) AND tag IN ( ? )"}}
+        - {service: probe-obf-sql-mixed-current-system, name: postgresql.query, resource: "SELECT id FROM obf_mixed_current_system WHERE token = ?", meta: {db.system.name: postgresql, db.statement: "SELECT id FROM obf_mixed_current_system WHERE token = ?"}}
 
         # Cache commands. Both sides keep only the commands of a Redis resource, and obfuscate `redis.raw_command`, `valkey.raw_command`
         # and `memcached.command`. A span of the OTLP conventions has none of them, only `db.statement`, which neither side obfuscates.
@@ -164,33 +144,13 @@ procedure:
       # The baseline is the Agent, and the comparison is ADP. One entry for each kind of difference of a span, so
       # that each side's part of a difference goes stale on its own.
       known_differences:
-        # The SQL query attributes. ADP adds `sql.query`, and leaves `db.statement` and `db.query.text` as the
-        # tracer sent them, with the literals that the core agent removes.
-        - gap: gap/otlp-sql-query-tag
-          issue: 3388
-          paths: [span.meta.sql.query]
-          kinds: [extra]
-          when: {service: [probe-obf-sql-simple, probe-obf-sql-in-list, probe-obf-sql-comment, probe-obf-sql-dollar, probe-obf-sql-insert, probe-obf-sql-unterminated, probe-obf-sql-mysql, probe-obf-sql-mixed-legacy-system, probe-obf-sql-both-attributes, probe-obf-sql-current-simple, probe-obf-sql-current-in-list, probe-obf-sql-mixed-current-system]}
-          reason: ADP adds `sql.query` to a span that the tracer sent no `sql.query` for. The Agent does not.
-        - gap: gap/otlp-sql-query-attributes
-          issue: 3388
-          paths: [span.meta.db.statement]
-          kinds: [value]
-          when: {service: [probe-obf-sql-simple, probe-obf-sql-in-list, probe-obf-sql-comment, probe-obf-sql-dollar, probe-obf-sql-insert, probe-obf-sql-unterminated, probe-obf-sql-mysql, probe-obf-sql-mixed-current-system, probe-obf-sql-both-attributes, probe-obf-sql-query-tag]}
-          reason: ADP keeps `db.statement` as the tracer sent it, with its literals. The Agent obfuscates it.
-        - gap: gap/otlp-sql-query-attributes
-          issue: 3388
-          paths: [span.meta.db.query.text]
-          kinds: [value]
-          when: {service: [probe-obf-sql-current-simple, probe-obf-sql-current-in-list, probe-obf-sql-mixed-legacy-system, probe-obf-sql-both-attributes]}
-          reason: ADP keeps `db.query.text` as the tracer sent it, with its literals. The Agent obfuscates it.
         # A string that has no end.
         - gap: gap/otlp-sql-unterminated-string
           issue: 3448
-          paths: [span.resource]
+          paths: [span.resource, span.meta.db.statement]
           kinds: [value]
           when: {service: [probe-obf-sql-unterminated]}
-          reason: The Agent writes the text `Non-parsable SQL query` for a query with a string that has no end. ADP keeps the part that it read.
+          reason: The Agent writes the text `Non-parsable SQL query` to the resource and `db.statement` for a query with a string that has no end. ADP writes `SELECT ?`, the part that it read.
         # A number that looks like a card number.
         - gap: gap/otlp-card-numeric-attributes
           issue: 3449

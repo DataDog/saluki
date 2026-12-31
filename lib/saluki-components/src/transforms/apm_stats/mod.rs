@@ -1260,10 +1260,11 @@ mod tests {
         // stats read the chunk origin only. A span `_dd.origin` never counts.
         // (name, chunk origin, [(span_id, parent_id, span has a synthetics `_dd.origin`)], expected synthetics)
         #[allow(clippy::type_complexity)]
-        let cases: [(&str, &str, &[(u64, u64, bool)], bool); 5] = [
+        let cases: [(&str, &str, &[(u64, u64, bool)], bool); 6] = [
             ("no origin", "", &[(1, 0, false)], false),
             ("chunk origin", "synthetics-browser", &[(1, 0, false)], true),
             ("span origin is ignored", "", &[(1, 0, true)], false),
+            ("ECS sidecar origin", "ecs_managed_instances", &[(1, 0, true)], false),
             // Single-span sampling dropped the root and kept a child.
             (
                 "chunk origin of a dropped root",
@@ -2618,6 +2619,38 @@ mod tests {
             disable_cid_stats: false,
             disable_process_stats: false,
         }
+    }
+
+    #[test]
+    fn a_detected_container_reaches_the_stats() {
+        use opentelemetry_semantic_conventions::resource::PROCESS_PID;
+        use otlp_protos::opentelemetry::proto::common::v1::{any_value::Value, AnyValue, KeyValue};
+
+        use crate::common::otlp::traces::translator::{tests::translate_trace_with_resource, traces_settings};
+
+        let mut provider = TestWorkloadProvider::new();
+        provider.add_process_container(42, "cid");
+        let trace = translate_trace_with_resource(
+            traces_settings(),
+            provider,
+            vec![KeyValue {
+                key: PROCESS_PID.to_owned(),
+                value: Some(AnyValue {
+                    value: Some(Value::IntValue(42)),
+                }),
+            }],
+        );
+        let transform = transform_with_workload_provider(None);
+        let infra_tags = transform.build_infra_tags(&trace, "");
+        let key = transform.build_payload_key(
+            &trace,
+            get_root_span(trace.spans()),
+            "",
+            ContainerVersionData::default(),
+        );
+        assert_eq!(infra_tags.container_id, "cid");
+        assert!(infra_tags.container_tags.has_tag("container_id:cid"));
+        assert_eq!(key.container_id, "cid");
     }
 
     fn string_attributes(pairs: &[(&str, &str)]) -> FastHashMap<MetaString, AttributeValue> {

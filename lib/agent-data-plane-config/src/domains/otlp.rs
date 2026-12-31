@@ -317,13 +317,53 @@ impl FromStr for GrpcTransport {
     }
 }
 
-/// OTLP logs translation settings.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+/// OTLP logs settings.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Logs {
     /// Whether custom infra tags become the `ddtags` of OTLP log records instead of resource attributes.
     ///
     /// Defaults to `false`.
     pub tags_as_ddtags: bool,
+
+    /// Settings of the batcher that groups OTLP logs before translation, or why `otlp_config.logs.batch` is invalid.
+    pub batch: Result<LogsBatch, InvalidLogsBatch>,
+}
+
+impl Default for Logs {
+    fn default() -> Self {
+        Self {
+            tags_as_ddtags: false,
+            batch: Ok(LogsBatch::default()),
+        }
+    }
+}
+
+/// Settings of the batcher that groups OTLP logs before translation, from `otlp_config.logs.batch`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct LogsBatch {
+    /// The number of log records that makes a batch ready.
+    pub min_size: u64,
+
+    /// The largest number of log records in a batch, or `0` for no limit.
+    pub max_size: u64,
+
+    /// The time after which a batch that holds fewer than `min_size` log records is ready.
+    pub flush_timeout: Duration,
+}
+
+/// Why `otlp_config.logs.batch` is invalid.
+///
+/// The Agent's OTLP pipeline then fails to start, so the Agent serves no OTLP signal while OTLP logs are enabled.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct InvalidLogsBatch {
+    /// The reasons, worded like the Agent's.
+    pub reasons: Vec<String>,
+}
+
+impl std::fmt::Display for InvalidLogsBatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.reasons.join("; "))
+    }
 }
 
 /// OTLP receiver transports and per-signal activation.
@@ -386,8 +426,7 @@ pub struct KeepaliveServerParameters {
 /// TLS settings for an OTLP receiver (gRPC or HTTP).
 ///
 /// These configure server-side TLS for the receiver. When `cert_file` and `key_file` are both set, the receiver
-/// accepts encrypted connections. When `ca_file` is also set, the server requests client certificates and verifies
-/// them if presented, but does not require them (optional verification).
+/// accepts encrypted connections. A non-empty `ca_file` prevents OTLP ingest from starting.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Tls {
     /// Path to the PEM-encoded certificate chain file.
@@ -400,11 +439,7 @@ pub struct Tls {
     /// The private key must correspond to the leaf certificate in `cert_file`. Defaults to empty (TLS disabled).
     pub key_file: String,
 
-    /// Path to the PEM-encoded CA certificate file for verifying client certificates.
-    ///
-    /// When set, the server requests client certificates and verifies them against the CA certificates in this file.
-    /// Clients that present a certificate must provide a valid one; clients that present no certificate are still
-    /// accepted. Defaults to empty (no client certificate verification).
+    /// The server-side `ca_file` setting, retained so the OTLP plan can reject it.
     pub ca_file: String,
 }
 
@@ -565,7 +600,11 @@ pub struct Traces {
 
     /// Whether top-level spans are computed from span kind on OTLP traces. (not in Datadog Agent
     /// config schema)
-    pub enable_compute_top_level_by_span_kind: bool,
+    ///
+    /// Holds `otlp_config.traces.enable_otlp_compute_top_level_by_span_kind`, or `None` when the key
+    /// is unset. When it is `None`, the `enable_otlp_compute_top_level_by_span_kind` APM feature
+    /// decides, and without the feature, top-level spans are computed from service boundaries.
+    pub enable_compute_top_level_by_span_kind: Option<bool>,
 
     /// Whether entity and global tags from the workload metadata store are enriched onto OTLP traces.
     ///
@@ -597,7 +636,7 @@ impl Default for Traces {
             // Witnessed; overwritten during drive.
             probabilistic_sampler_sampling_percentage: 0.0,
             string_interner_size: DEFAULT_STRING_INTERNER_SIZE_BYTES,
-            enable_compute_top_level_by_span_kind: true,
+            enable_compute_top_level_by_span_kind: None,
             infra_attributes_enabled: true,
             container_tag_promotion: ContainerTagPromotion::default(),
             // Witnessed; overwritten during drive.

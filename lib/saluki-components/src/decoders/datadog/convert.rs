@@ -16,8 +16,8 @@
 //!   reads as `u32::MAX`. The chunk's own origin and `_dd.p.dm` tag are only fallbacks.
 //! - `metrics["_sampling_priority_v1"]` sets the chunk's priority, and once a root span (parent ID 0) has one, it wins
 //!   over the spans after it. The chunk's own priority is a fallback.
-//!   The result is always `Some`, even when it is `PRIORITY_NONE` (-128): the trace sampler reads that as no priority
-//!   and mustn't recover one from the spans, as the trace-agent's `GetSamplingPriority` only reads the chunk.
+//!   The decoder sets the chunk priority even when it is `SamplingPriority::NoPriority` (-128).
+//!   The sampler reads this as no priority without looking at the spans.
 //! - The *last* chunk with a non-empty `env`, app version, hostname, git commit SHA or APM mode sets it for the payload,
 //!   and the payload's own env, hostname and app version win over the promoted ones.
 //!
@@ -36,14 +36,13 @@ use datadog_protos::traces::{
 };
 use saluki_common::collections::FastHashMap;
 use saluki_core::data_model::event::trace::{
-    AttributeValue, PayloadFields, Span, SpanEvent, SpanLink, Trace, TraceIngestInfo,
+    AttributeValue, PayloadFields, SamplingPriority, Span, SpanEvent, SpanLink, Trace, TraceIngestInfo,
 };
 use stringtheory::MetaString;
 
 use super::read::shared;
 use super::v04::{
-    span_kind, ChunkPromoted, PayloadPromoted, RootPriority, PRIORITY_NONE, TAG_APM_MODE, TAG_CONVERTED_V1,
-    TAG_GIT_COMMIT_SHA,
+    span_kind, ChunkPromoted, PayloadPromoted, RootPriority, TAG_APM_MODE, TAG_CONVERTED_V1, TAG_GIT_COMMIT_SHA,
 };
 use super::DecodedV1;
 
@@ -119,11 +118,12 @@ fn convert_chunk(chunk: TraceChunk, payload: &mut PayloadPromoted, converted_fro
     } else {
         std::mem::take(&mut promoted.origin)
     };
-    let mut priority = promoted.sampling_priority;
-    if chunk.priority != PRIORITY_NONE && priority == PRIORITY_NONE {
-        priority = chunk.priority;
-    }
-    // PRIORITY_NONE stays `Some`: the sampler reads it as "no priority" and must not recover one from the spans.
+    let priority = if promoted.sampling_priority == SamplingPriority::NoPriority {
+        SamplingPriority::from(chunk.priority)
+    } else {
+        promoted.sampling_priority
+    };
+    // Always set the chunk priority so the sampler does not fall back to the span metric.
     trace.priority = Some(priority);
     trace.sampling_mechanism = promoted.sampling_mechanism;
     if trace.sampling_mechanism == 0 {
@@ -140,9 +140,8 @@ fn convert_chunk(chunk: TraceChunk, payload: &mut PayloadPromoted, converted_fro
 fn convert_span(
     mut span: ClassicSpan, promoted: &mut ChunkPromoted, root: &mut RootPriority, converted_from: &'static str,
 ) -> Span {
-    if let Some(priority) = span.metrics.get("_sampling_priority_v1") {
-        // Out-of-range values saturate here, where the trace-agent's conversion is platform-dependent.
-        promoted.sampling_priority = *priority as i32;
+    if let Some(priority_metric) = span.metrics.get("_sampling_priority_v1") {
+        promoted.sampling_priority = SamplingPriority::from_f64(*priority_metric);
     }
     root.reconcile(promoted, span.parentID);
 

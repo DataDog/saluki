@@ -95,18 +95,14 @@ ENTRYPOINT ["/usr/local/bin/antithesis-intake"]
 # can symbolize the off-the-shelf Core Agent without touching the agent image.
 # ---------------------------------------------------------------------------
 FROM build-base AS agent-symbols
-# The debug package in `.datadog-agent-version.json` for this build's architecture. Make passes both through
+# The debug package in `.datadog-agent-version.json` for this build's architecture. Make fetches it on the host, from the
+# package's URL or from Saluki's Agent archive, into the `agent-debug-deb` build context, and passes its SHA-256 through
 # docker-compose.yaml.
-ARG AGENT_DEBUG_DEB_URL=
 ARG AGENT_DEBUG_DEB_SHA256=
 ARG TARGETARCH=amd64
-RUN [ -n "${AGENT_DEBUG_DEB_URL}" ] && [ -n "${AGENT_DEBUG_DEB_SHA256}" ] || \
-        { echo "AGENT_DEBUG_DEB_URL and AGENT_DEBUG_DEB_SHA256 must be set; build with make" >&2; exit 1; } && \
-    case "${AGENT_DEBUG_DEB_URL}" in \
-        *"_${TARGETARCH}.deb") ;; \
-        *) echo "${AGENT_DEBUG_DEB_URL} is not the ${TARGETARCH} debug package" >&2; exit 1 ;; \
-    esac && \
-    curl -fsSL -o /tmp/agent-dbg.deb "${AGENT_DEBUG_DEB_URL}" && \
+RUN --mount=type=bind,from=agent-debug-deb,target=/agent-debug-deb \
+    [ -n "${AGENT_DEBUG_DEB_SHA256}" ] || { echo "AGENT_DEBUG_DEB_SHA256 must be set; build with make" >&2; exit 1; } && \
+    cp "/agent-debug-deb/datadog-agent-dbg_${TARGETARCH}.deb" /tmp/agent-dbg.deb && \
     echo "${AGENT_DEBUG_DEB_SHA256}  /tmp/agent-dbg.deb" | sha256sum --check --strict && \
     dpkg-deb --raw-extract /tmp/agent-dbg.deb /tmp/dbg && \
     mkdir -p /agent-symbols && \

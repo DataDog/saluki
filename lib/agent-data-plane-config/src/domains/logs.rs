@@ -1,11 +1,19 @@
 //! Logs domain. Carries the configuration of the logs pipeline that check and OTLP logs share.
 
 use std::fmt;
+use std::str::FromStr;
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::agent_decode::{field, field_key, list, map, string, string_list, unexpected, DecodeError, Decoder};
+use crate::defaults::{
+    DEFAULT_LOGS_BATCH_MAX_CONTENT_SIZE, DEFAULT_LOGS_BATCH_MAX_SIZE, DEFAULT_LOGS_BATCH_WAIT,
+    DEFAULT_LOGS_GZIP_COMPRESSION_LEVEL, DEFAULT_LOGS_ZSTD_COMPRESSION_LEVEL,
+};
+use crate::shared::ForwarderHttpProtocol;
+use crate::Error;
 
 /// Resolved logs configuration.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -22,6 +30,214 @@ pub struct Domain {
     /// Null unless the logs agent is enabled, since the Agent only reads the filters then. Like the Agent, ADP decodes
     /// the value when it starts the logs pipeline. See [`Domain::validate_tag_filters`].
     pub tag_filters: Value,
+
+    /// How ADP fills the payloads of the logs pipeline.
+    pub batcher: Batcher,
+
+    /// How ADP compresses the payloads of the logs pipeline.
+    pub compression: Compression,
+
+    /// How ADP sends logs payloads to the logs intake.
+    pub sender: Sender,
+}
+
+/// How ADP fills the payloads of the logs pipeline, as the Agent's logs batch strategy does.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Batcher {
+    /// Number of logs that one payload holds: `logs_config.batch_max_size`.
+    ///
+    /// A value of 0 or less reads as the default. Defaults to [`DEFAULT_LOGS_BATCH_MAX_SIZE`] (1000).
+    pub max_size: usize,
+
+    /// Size, in bytes, of the logs that one payload holds before compression: `logs_config.batch_max_content_size`.
+    ///
+    /// Like the Agent, ADP counts the encoded logs only, and drops a log that is larger than this on its own. A value of
+    /// 0 or less reads as the default. Defaults to [`DEFAULT_LOGS_BATCH_MAX_CONTENT_SIZE`] (5,000,000 bytes).
+    pub max_content_size: usize,
+
+    /// Interval at which the logs pipeline sends the logs it holds: `logs_config.batch_wait`.
+    ///
+    /// A value outside 0.1 to 10 seconds reads as the default. Defaults to [`DEFAULT_LOGS_BATCH_WAIT`] (5 seconds).
+    pub wait: Duration,
+}
+
+impl Default for Batcher {
+    fn default() -> Self {
+        Self {
+            max_size: DEFAULT_LOGS_BATCH_MAX_SIZE,
+            max_content_size: DEFAULT_LOGS_BATCH_MAX_CONTENT_SIZE,
+            wait: DEFAULT_LOGS_BATCH_WAIT,
+        }
+    }
+}
+
+/// How ADP compresses the payloads of the logs pipeline.
+///
+/// Read [`Compression::effective`] for the compression that applies.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Compression {
+    /// Whether ADP compresses logs payloads: `logs_config.use_compression`.
+    ///
+    /// Defaults to `true`.
+    pub enabled: bool,
+
+    /// Compression algorithm: `logs_config.compression_kind`.
+    ///
+    /// An unknown kind reads as the default. Defaults to [`CompressionKind::Zstd`].
+    pub kind: CompressionKind,
+
+    /// Gzip compression level, from 0 to 9: `logs_config.compression_level`.
+    ///
+    /// A level outside 0 to 9 is clamped to that range. Defaults to [`DEFAULT_LOGS_GZIP_COMPRESSION_LEVEL`] (6).
+    pub gzip_level: i32,
+
+    /// Zstd compression level: `logs_config.zstd_compression_level`.
+    ///
+    /// Defaults to [`DEFAULT_LOGS_ZSTD_COMPRESSION_LEVEL`] (1).
+    pub zstd_level: i32,
+}
+
+impl Compression {
+    /// Returns the compression that applies to logs payloads, with the level of its algorithm.
+    pub fn effective(&self) -> EffectiveCompression {
+        match (self.enabled, self.kind) {
+            (false, _) => EffectiveCompression::None,
+            (true, CompressionKind::Gzip) => EffectiveCompression::Gzip { level: self.gzip_level },
+            (true, CompressionKind::Zstd) => EffectiveCompression::Zstd { level: self.zstd_level },
+        }
+    }
+}
+
+impl Default for Compression {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            kind: CompressionKind::default(),
+            gzip_level: DEFAULT_LOGS_GZIP_COMPRESSION_LEVEL,
+            zstd_level: DEFAULT_LOGS_ZSTD_COMPRESSION_LEVEL,
+        }
+    }
+}
+
+/// Compression algorithm of logs payloads (`logs_config.compression_kind`).
+///
+/// Each variant serializes to the spelling [`FromStr`] reads, so a serialized kind round-trips.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum CompressionKind {
+    /// Zstd.
+    #[default]
+    #[serde(rename = "zstd")]
+    Zstd,
+
+    /// Gzip.
+    #[serde(rename = "gzip")]
+    Gzip,
+}
+
+impl FromStr for CompressionKind {
+    type Err = Error;
+
+    /// Parses a kind. The spelling is case-sensitive, as the Agent compares the exact spelling.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "zstd" => Ok(Self::Zstd),
+            "gzip" => Ok(Self::Gzip),
+            _ => Err(Error::new_without_source(format!(
+                "unknown compression kind `{value}`; expected `zstd` or `gzip`"
+            ))),
+        }
+    }
+}
+
+/// The compression that applies to logs payloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectiveCompression {
+    /// No compression.
+    None,
+
+    /// Gzip at the given level.
+    Gzip {
+        /// Compression level.
+        level: i32,
+    },
+
+    /// Zstd at the given level.
+    Zstd {
+        /// Compression level.
+        level: i32,
+    },
+}
+
+/// How ADP sends logs payloads to the logs intake.
+///
+/// The logs forwarder isn't the shared forwarder, so none of these follow `forwarder.*`. The translation fills every
+/// field from the configuration, so the defaults below are the ones of the configuration schema, not of [`Default`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Sender {
+    /// Number of logs requests in flight at the same time (`logs_config.batch_max_concurrent_send`).
+    ///
+    /// The configuration holds `0` to mean the default, and the translation replaces it, so this is always the
+    /// number of requests. Defaults to
+    /// [`DEFAULT_LOGS_MAX_CONCURRENT_SENDS`][crate::defaults::DEFAULT_LOGS_MAX_CONCURRENT_SENDS] (10).
+    pub max_concurrent_sends: usize,
+
+    /// Whether payloads go to Version 2 of the logs intake API (`logs_config.use_v2_api`).
+    ///
+    /// Version 2 is the `/api/v2/logs` path with the `DD-PROTOCOL` and `DD-EVP-ORIGIN` headers. Version 1 is the
+    /// `/v1/input` path without those headers. Defaults to `true`.
+    pub use_v2_api: bool,
+
+    /// Time limit of each logs request (`logs_config.http_timeout`). [`Duration::ZERO`] means no limit.
+    ///
+    /// Defaults to 10 seconds.
+    pub http_timeout: Duration,
+
+    /// HTTP protocol of the connections to the logs intake (`logs_config.http_protocol`).
+    ///
+    /// Defaults to [`ForwarderHttpProtocol::Auto`].
+    pub http_protocol: ForwarderHttpProtocol,
+
+    /// Age at which a connection to the logs intake closes (`logs_config.connection_reset_interval`).
+    ///
+    /// [`Duration::ZERO`] keeps connections open. Defaults to [`Duration::ZERO`].
+    pub connection_reset_interval: Duration,
+
+    /// Backoff between the attempts of a logs request.
+    pub backoff: SenderBackoff,
+}
+
+/// Backoff settings of logs requests: the settings of the Agent's `ExpBackoffPolicy`.
+///
+/// The translation fills every field from the configuration, so the defaults below are the ones of the configuration
+/// schema, not of [`Default`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct SenderBackoff {
+    /// Base of the exponential backoff (`logs_config.sender_backoff_base`).
+    ///
+    /// Defaults to 1 second.
+    pub base: Duration,
+
+    /// Jitter divisor: a backoff is between the computed backoff divided by this value and the computed backoff
+    /// (`logs_config.sender_backoff_factor`).
+    ///
+    /// The translation reads a value below 2 as the default. Defaults to 2.
+    pub factor: f64,
+
+    /// Longest backoff (`logs_config.sender_backoff_max`).
+    ///
+    /// Defaults to 120 seconds.
+    pub max: Duration,
+
+    /// Number of errors that a successful request removes from the error count
+    /// (`logs_config.sender_recovery_interval`).
+    ///
+    /// Defaults to 2.
+    pub recovery_interval: u32,
+
+    /// Whether a successful request resets the error count (`logs_config.sender_recovery_reset`).
+    ///
+    /// Defaults to `false`.
+    pub recovery_reset: bool,
 }
 
 impl Domain {

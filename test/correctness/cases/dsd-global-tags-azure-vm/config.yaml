@@ -1,0 +1,112 @@
+description: >-
+  ADP and the Agent each receive DogStatsD metrics on an Azure VM, with the default origin detection settings, so no
+  metric has an origin. The cloud tags are host tags there, and the Agent's global entity has none. Neither side may
+  add a tag to a metric, and their intakes must hold the same metrics.
+timeout: 8m
+subject_os: [linux]
+participants:
+  # The instance metadata server of the cloud, which has the fixed address 169.254.169.254. A container cannot take that
+  # address, so each side reaches this server as an HTTP proxy. A request to a proxy has the whole URL as its path, so
+  # the server finds the file under a directory with the name of the URL.
+  # Each side has its own server, so its log shows what that side asked for.
+  cloud-metadata-adp:
+    image: saluki-images/datadog-agent:testing-release
+    command:
+      - /opt/datadog-agent/embedded/bin/python3
+      - -m
+      - http.server
+      - --directory
+      - /cloud-metadata
+      - "{{ self.endpoints.http.port }}"
+    files:
+      "/cloud-metadata/http:/169.254.169.254/metadata/instance/compute/vmId": metadata/vm-id
+      "/cloud-metadata/http:/169.254.169.254/metadata/instance/compute/vmSize": metadata/vm-size
+      "/cloud-metadata/http:/169.254.169.254/metadata/instance/compute/resourceGroupName": metadata/resource-group
+    endpoints:
+      http: {protocol: http, port: 8080}
+  cloud-metadata-agent:
+    image: saluki-images/datadog-agent:testing-release
+    command:
+      - /opt/datadog-agent/embedded/bin/python3
+      - -m
+      - http.server
+      - --directory
+      - /cloud-metadata
+      - "{{ self.endpoints.http.port }}"
+    files:
+      "/cloud-metadata/http:/169.254.169.254/metadata/instance/compute/vmId": metadata/vm-id
+      "/cloud-metadata/http:/169.254.169.254/metadata/instance/compute/vmSize": metadata/vm-size
+      "/cloud-metadata/http:/169.254.169.254/metadata/instance/compute/resourceGroupName": metadata/resource-group
+    endpoints:
+      http: {protocol: http, port: 8080}
+  adp:
+    type: agent-adp
+    subject: true
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+      DD_DATA_PLANE_DOGSTATSD_ENABLED: "true"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_REMOTE_AGENT_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      # Without this, the Agent never sends a cloud metadata request to a proxy.
+      DD_USE_PROXY_FOR_CLOUD_METADATA: "true"
+      HTTP_PROXY: "{{ self.connections.cloud_metadata.url }}"
+      NO_PROXY: "localhost,127.0.0.1,{{ self.connections.intake.host }},{{ self.connections.intake.host }}:{{ self.connections.intake.port }}"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-adp.api, cloud_metadata: cloud-metadata-adp.http}
+  agent:
+    type: agent
+    image: saluki-images/datadog-agent:testing-release
+    env:
+      DD_API_KEY: correctness-test
+      # Without this, the Agent never sends a cloud metadata request to a proxy.
+      DD_USE_PROXY_FOR_CLOUD_METADATA: "true"
+      HTTP_PROXY: "{{ self.connections.cloud_metadata.url }}"
+      NO_PROXY: "localhost,127.0.0.1,{{ self.connections.intake.host }},{{ self.connections.intake.host }}:{{ self.connections.intake.port }}"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {intake: intake-agent.api, cloud_metadata: cloud-metadata-agent.http}
+  intake-adp: {type: datadog-intake}
+  intake-agent: {type: datadog-intake}
+procedure:
+  # The Agent asks the metadata server about the cloud while it starts. The tagger of ADP holds no entity on a VM, so
+  # there is nothing else to wait for.
+  - parallel:
+      - {step: port_listening, on: adp, endpoint: dogstatsd_uds, timeout: 2m}
+      - {step: port_listening, on: agent, endpoint: dogstatsd_uds, timeout: 2m}
+      - step: log_contains
+        on: cloud-metadata-adp
+        pattern: "GET http://169.254.169.254/metadata/instance/compute/vmId"
+        timeout: 2m
+      - step: log_contains
+        on: cloud-metadata-agent
+        pattern: "GET http://169.254.169.254/metadata/instance/compute/vmId"
+        timeout: 2m
+  # The first gauge has no tags of its own, so it holds only the host. The second gauge has its own tag.
+  # The third gauge asks for the cardinality `none`, which gives the same result.
+  - step: send
+    on: adp
+    endpoint: dogstatsd_uds
+    payload: "dsdcloud.plain:1|g\ndsdcloud.tagged:1|g|#dsdcloud_probe:sample\ndsdcloud.none:1|g|#dd.internal.card:none"
+    timeout: 30s
+  - step: send
+    on: agent
+    endpoint: dogstatsd_uds
+    payload: "dsdcloud.plain:1|g\ndsdcloud.tagged:1|g|#dsdcloud_probe:sample\ndsdcloud.none:1|g|#dd.internal.card:none"
+    timeout: 30s
+  # Each intake holds the flush that follows its side's last aggregation bucket.
+  - parallel:
+      - {step: intake_settled, on: intake-adp, telemetry: dogstatsd, sender: adp, timeout: 2m}
+      - {step: intake_settled, on: intake-agent, telemetry: dogstatsd, sender: agent, timeout: 2m}
+  - step: compare
+    telemetry: metrics
+    comparison: intake-adp
+    baseline: intake-agent
+    metrics:
+      min_series: 3
+      series:
+        - {name: dsdcloud.plain, metric_type: gauge, value: 1, tags_match: exact, tags: [host:correctness-testing]}
+        - {name: dsdcloud.tagged, metric_type: gauge, value: 1, tags_match: exact, tags: [dsdcloud_probe:sample, host:correctness-testing]}
+        - {name: dsdcloud.none, metric_type: gauge, value: 1, tags_match: exact, tags: [host:correctness-testing]}

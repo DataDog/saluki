@@ -6,7 +6,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use agent_data_plane_config::{Provenance, SalukiConfiguration};
-use datadog_agent_config::{DatadogConfiguration, TranslateErrors};
+use datadog_agent_config::{invalid_boolean_keys, DatadogConfiguration, TranslateErrors};
 use saluki_common::sync::live::{self, Live, LivePublisher, LiveSource};
 use saluki_config::dynamic::ConfigUpdate;
 use serde::Deserialize;
@@ -144,17 +144,19 @@ impl ConfigurationSystem {
 
     /// Installs a static configuration without an update task.
     ///
-    /// Live views retain their initial values because nothing publishes an update.
+    /// Live views are fixed because nothing publishes an update.
     pub(crate) fn standalone(config: SalukiConfiguration, sources: SourceTree) -> Self {
-        let (_, current) = live::channel(config);
         Self {
-            current,
+            current: LiveSource::fixed(config),
             sources: Arc::new(RwLock::new(Arc::new(sources))),
         }
     }
 
     /// Returns a live view of the given projection of the current configuration. Narrow further with
     /// [`Live::project`].
+    ///
+    /// Without updates from a configuration producer, as in standalone mode, the view is fixed (see
+    /// [`Live::is_fixed`]).
     pub fn live<T>(&self, project: impl for<'a> Fn(&'a SalukiConfiguration) -> &'a T + Send + Sync + 'static) -> Live<T>
     where
         T: Clone + PartialEq + 'static,
@@ -531,7 +533,20 @@ pub(crate) struct Sources {
 fn deserialize_sources(merged: &Value) -> Result<Sources> {
     let saluki = SalukiOnly::deserialize(merged)?;
     let datadog = DatadogConfiguration::deserialize(merged)?;
+    warn_invalid_booleans(merged);
     Ok(Sources { datadog, saluki })
+}
+
+/// Logs a warning for each Datadog setting whose invalid boolean string reads as `false`.
+///
+/// The warning omits the value, because a misplaced credential can be there.
+fn warn_invalid_booleans(merged: &Value) {
+    for key in invalid_boolean_keys(merged) {
+        warn!(
+            config_key = key,
+            "Invalid boolean string. Reading this setting as false, as the Datadog Agent does. Use true or false."
+        );
+    }
 }
 
 /// Translates the Datadog and Saluki-only sources into one [`SalukiConfiguration`], returning every
@@ -574,6 +589,7 @@ mod tests {
         evaluate, resolve_streamed_former_names, translate, translate_authoritative, translate_strict,
         ConfigurationSystem, Error, SalukiOnly, SourceTree, STREAMED_FORMER_NAMES,
     };
+    use crate::compatibility::log_capture;
     use crate::datadog_yaml;
 
     /// API key the connected-system fixture puts in the local base.
@@ -631,6 +647,75 @@ mod tests {
 
         assert_eq!(config.control.logging.level, "warn");
         assert_eq!(config.domains.dogstatsd.listeners.port, 9125);
+    }
+
+    #[test]
+    fn invalid_boolean_environment_input_boots_and_keeps_the_raw_source() {
+        let system = standalone_system_with_env(json!({ "logs_enabled": true }), &[("DD_LOGS_ENABLED", "yes")])
+            .expect("invalid Datadog boolean environment input boots");
+        assert!(!system.config().control.logs_enabled);
+        assert_eq!(system.sources().to_value().get("logs_enabled"), Some(&json!("yes")));
+    }
+
+    #[test]
+    fn invalid_boolean_warnings_name_the_key_and_omit_the_value() {
+        let sources = SourceTree::all_explicit(json!({
+            "logs_enabled": "secret-api-key",
+            "log_to_console": "true",
+            "data_plane": { "otlp": { "enabled": "" } },
+        }));
+
+        let (result, events) = log_capture::capture(|| translate_strict(&sources));
+
+        result.expect("invalid boolean strings translate");
+        let warnings: Vec<_> = events
+            .iter()
+            .filter(|event| event.level == tracing::Level::WARN)
+            .collect();
+        let keys: Vec<_> = warnings
+            .iter()
+            .map(|event| event.fields["config_key"].as_str())
+            .collect();
+        assert_eq!(keys, ["data_plane.otlp.enabled", "logs_enabled"]);
+        for value in warnings.iter().flat_map(|event| event.fields.values()) {
+            assert!(!value.contains("secret-api-key"), "{value}");
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_boolean_stream_values_boot_and_replace_a_previously_true_value() {
+        let (agent_tx, agent_rx) = mpsc::channel(10);
+        agent_tx
+            .send(ConfigUpdate::snapshot([
+                ConfigSetting::explicit("api_key", json!(TEST_API_KEY)),
+                ConfigSetting::explicit("logs_enabled", json!("yes")),
+            ]))
+            .await
+            .unwrap();
+        let (system, updates) = ConfigurationSystem::connected(agent_rx, SourceTree::empty())
+            .await
+            .expect("an invalid boolean string in the initial snapshot boots");
+        assert!(!system.config().control.logs_enabled);
+        assert_eq!(system.sources().to_value().get("logs_enabled"), Some(&json!("yes")));
+        let task = tokio::spawn(updates.run());
+
+        for (value, expected) in [(json!(true), true), (json!("on"), false)] {
+            agent_tx
+                .send(ConfigUpdate::Partial(ConfigSetting::explicit(
+                    "logs_enabled",
+                    value.clone(),
+                )))
+                .await
+                .unwrap();
+            await_config(&system, "the boolean update to take effect", |config| {
+                config.control.logs_enabled == expected
+            })
+            .await;
+            assert_eq!(system.config().control.logs_enabled, expected);
+            assert_eq!(system.sources().to_value().get("logs_enabled"), Some(&value));
+        }
+        drop(agent_tx);
+        assert!(matches!(task.await.unwrap(), Err(Error::UpdateStreamClosed)));
     }
 
     #[test]
@@ -981,6 +1066,73 @@ mod tests {
         let system = standalone_system(json!({ "data_plane": { "standalone_mode": true } })).expect("system builds");
 
         assert!(system.config().control.standalone_mode);
+    }
+
+    #[tokio::test]
+    async fn a_defaulted_agent_idle_pool_size_falls_back_to_forwarder_num_workers() {
+        const IDLE_POOL: &str = "data_plane.forwarder.max_idle_connections_per_host";
+        let (system, agent_tx) = connected_system(json!({})).await;
+
+        // The Agent streams its schema default for the idle pool size. ADP ignores it, so
+        // `forwarder_num_workers` sizes the pool.
+        agent_tx
+            .send(ConfigUpdate::snapshot([
+                ConfigSetting::new(IDLE_POOL, json!(1), StreamProvenance::Default),
+                ConfigSetting::explicit("forwarder_num_workers", json!(4)),
+            ]))
+            .await
+            .unwrap();
+        await_config(&system, "the snapshot to take effect", |c| {
+            c.shared.endpoints.forwarder.num_workers == 4
+        })
+        .await;
+
+        let forwarder = system.config().shared.endpoints.forwarder.clone();
+        assert_eq!(forwarder.max_idle_connections_per_host, None);
+        assert_eq!(forwarder.effective_max_idle_connections_per_host(), 4);
+
+        // An explicit value of the same number sizes the pool.
+        agent_tx
+            .send(ConfigUpdate::Partial(ConfigSetting::explicit(IDLE_POOL, json!(1))))
+            .await
+            .unwrap();
+        await_config(&system, "the explicit idle pool size to take effect", |c| {
+            c.shared.endpoints.forwarder.max_idle_connections_per_host == Some(1)
+        })
+        .await;
+        assert_eq!(
+            system
+                .config()
+                .shared
+                .endpoints
+                .forwarder
+                .effective_max_idle_connections_per_host(),
+            1
+        );
+    }
+
+    #[test]
+    fn standalone_reads_the_idle_pool_size_from_file_and_environment() {
+        let file = json!({
+            "data_plane": { "forwarder": { "max_idle_connections_per_host": 7 } },
+            "forwarder_num_workers": 4,
+        });
+        let from_file = standalone_system(file.clone()).expect("file config translates");
+        let from_env =
+            standalone_system_with_env(file, &[("DD_DATA_PLANE_FORWARDER_MAX_IDLE_CONNECTIONS_PER_HOST", "0")])
+                .expect("environment config translates");
+
+        for (system, expected) in [(from_file, 7), (from_env, 0)] {
+            assert_eq!(
+                system
+                    .config()
+                    .shared
+                    .endpoints
+                    .forwarder
+                    .effective_max_idle_connections_per_host(),
+                expected
+            );
+        }
     }
 
     #[tokio::test]
@@ -2137,6 +2289,13 @@ mod tests {
 
         let multi_region_failover = system.live(|c| &c.domains.multi_region_failover);
         assert_eq!(&*multi_region_failover, &config.domains.multi_region_failover);
+
+        // Nothing publishes an update, so each view is fixed, also through the handle.
+        assert!(debug_log.is_fixed() && prefix_filter.is_fixed() && multi_region_failover.is_fixed());
+        assert!(system
+            .current_handle()
+            .live(|c| &c.domains.multi_region_failover)
+            .is_fixed());
     }
 
     #[test]

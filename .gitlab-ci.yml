@@ -34,12 +34,13 @@ stages:
 #
 # This mostly controls how we tag our ADP container images and set various bits of metadata.
 workflow:
-  # Auto-cancel any interruptible jobs from a previous pipeline when a new commit lands on the
-  # same ref. The default ('conservative') only cancels the pipeline if no non-interruptible
-  # job has started yet — since our Linux jobs are non-interruptible and start immediately,
-  # that mode effectively never cancels anything. 'interruptible' cancels just the jobs marked
-  # interruptible: true (currently the macOS unit + integration jobs, which run on scarce
-  # bare-metal runner capacity); non-interruptible jobs continue to completion as before.
+  # GitLab cancels interruptible jobs from an earlier pipeline when a new commit lands on the same ref.
+  # Every job inherits `interruptible: true` from `default`. Signing, publishing, pushing, promoting,
+  # and notification jobs set `interruptible: false` so they run to completion. The rules below turn off
+  # auto-cancellation for `main`, release branches, scheduled pipelines, and manual CI image builds.
+  #
+  # GitLab applies the setting of the pipeline that it cancels, and a child pipeline doesn't inherit the
+  # setting of its parent. Keep ci/tooling/generate-correctness-pipeline.sh in sync with these rules.
   # https://docs.gitlab.com/ci/yaml/#workflowauto_cancelon_new_commit
   auto_cancel:
     on_new_commit: interruptible
@@ -47,6 +48,19 @@ workflow:
     # Graphite deletes temporary PR base branches after restacking.
     - if: '$CI_EXTERNAL_PULL_REQUEST_TARGET_BRANCH_NAME =~ /(^|\/)graphite-base\//'
       when: never
+    # A new commit doesn't cancel these pipelines:
+    # - Each commit on `main` and release branches keeps its full results, so that we can find the commit
+    #   that broke the branch.
+    # - Scheduled pipelines and manual CI image builds run workloads that ordinary pushes exclude, so no
+    #   later pipeline replaces them.
+    - if: ($CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH =~ /^releases\// || $CI_PIPELINE_SOURCE == "schedule" || $BUILD_HELPER_IMAGES == "true") && $CI_COMMIT_TAG == null
+      auto_cancel:
+        on_new_commit: none
+      variables:
+        BASE_ADP_IMAGE_VERSION: "v${CI_PIPELINE_ID}-${CI_COMMIT_SHORT_SHA}"
+        BASE_ADP_PUBLIC_IMAGE_REPO_NAME: "${ADP_DEV_PUBLIC_IMAGE_REPO_NAME}"
+        APP_DEV_BUILD: "true"
+        BUILD_PROFILE: "release"
     - if: $CI_COMMIT_TAG == null
       variables:
         BASE_ADP_IMAGE_VERSION: "v${CI_PIPELINE_ID}-${CI_COMMIT_SHORT_SHA}"
@@ -144,6 +158,7 @@ variables:
 
 default:
   tags: ["arch:amd64"]
+  interruptible: true
 
 # Run a job on official releases (i.e. tagged).
 .on_official_release:
@@ -230,20 +245,12 @@ default:
 # in a fresh VM, which gives clean isolation between pipelines, decouples the host toolchain,
 # and lets two jobs share a single `mac2.metal` host. amd64 still uses the dedicated bare-metal
 # pool (`macos:sonoma-amd64`); migrating it requires equivalent infra that isn't yet in place.
-#
-# `interruptible: true` is set here so every macOS job inherits it. macOS runner capacity in
-# the GitLab fleet is finite; auto-cancelling superseded pipelines (for example, after a quick
-# fixup push to an open PR) frees the runner immediately instead of holding the slot for the
-# duration of the now-stale run. See:
-# https://docs.gitlab.com/ci/yaml/#interruptible
 .macos-amd64-test-job:
   tags: ["macos:sonoma-amd64", "specific:true"]
-  interruptible: true
 
 .macos-arm64-test-job:
   tags: ["macos:tart"]
   image: 486234852809.dkr.ecr.us-east-1.amazonaws.com/ci/ci-platform-machine-images/tart-vm:saluki-sonoma-latest
-  interruptible: true
 
 # Skips a job on pushes to development branches, which include merge queue branches. Use it for a job whose
 # coverage another job mostly repeats, such as the amd64 variant of a test job that also runs on arm64. Pushes to

@@ -13,20 +13,20 @@ use std::time::{Duration, Instant};
 
 use saluki_common::collections::FastHashMap;
 use saluki_core::data_model::event::metric::context::Context;
-use saluki_core::data_model::event::trace::{AttributeValue, Span, Trace};
+use saluki_core::data_model::event::trace::{AttributeValue, SamplingPriority, Span, Trace, TraceIngestInfo};
 use saluki_core::data_model::event::{metric::Metric, Event};
 use saluki_core::data_model::tags::TagSet;
 use stringtheory::MetaString;
 use tracing::warn;
 
 use super::rare_sampler::KEY_TOP_LEVEL;
-use super::{sample_by_rate, KEY_ANALYZED_SPANS, PRIORITY_USER_KEEP};
+use super::{sample_by_rate, KEY_ANALYZED_SPANS};
 
 /// Sampling-rate metadata stamped on extracted events. Values below 1 are written; values of 1
 /// or above are omitted because the backend assumes 1.0 for absent keys.
 const KEY_EVENT_EXTRACTION_RATE: &str = "_dd1.sr.eausr";
 const KEY_MAX_EPS_RATE: &str = "_dd1.sr.eamax";
-const KEY_CLIENT_RATE: &str = "_dd1.sr.rcusr";
+pub(super) const KEY_CLIENT_RATE: &str = "_dd1.sr.rcusr";
 const KEY_PRE_SAMPLE_RATE: &str = "_dd1.sr.rapre";
 
 const METRIC_EVENTS_EXTRACTED: &str = "datadog.trace_agent.receiver.events_extracted";
@@ -143,8 +143,11 @@ impl EventProcessor {
     /// Survivors carry the analyzed marker and their sampling-rate metadata whether the trace is
     /// kept or dropped, so kept traces forward the marks with their full span payload. The
     /// returned counts report how many events survived each flip.
-    pub(super) fn process(&self, trace: &mut Trace, root_span_idx: Option<usize>, priority: i32) -> EventCounts {
+    pub(super) fn process(
+        &self, trace: &mut Trace, root_span_idx: Option<usize>, priority: SamplingPriority,
+    ) -> EventCounts {
         let trace_id = trace.trace_id_low;
+        let ingest_info = trace.ingest_info();
 
         // Rate metadata is copied from the root span; an absent rate reads as 1.0 and is not
         // written back.
@@ -178,7 +181,13 @@ impl EventProcessor {
             }
             counts.sampled += 1;
             counts.sampled_span_indices.push(index);
-            mark_event_span(span, extraction_rate, eps_rate, client_rate, pre_sample_rate);
+            let rates = EventRates {
+                extraction: extraction_rate,
+                max_eps: eps_rate,
+                client: client_rate,
+                pre_sample: pre_sample_rate,
+            };
+            mark_event_span(span, ingest_info, rates);
         }
 
         self.inner.telemetry.record_extracted(counts.extracted);
@@ -200,14 +209,52 @@ fn rate_attribute(span: &Span, key: &'static str) -> f64 {
     span.attributes.get(key).and_then(AttributeValue::as_f64).unwrap_or(1.0)
 }
 
+/// The sampling rates stamped on a sampled event.
+#[derive(Clone, Copy)]
+struct EventRates {
+    /// The rate of the extraction flip.
+    extraction: f64,
+    /// The rate of the max-events-per-second budget flip.
+    max_eps: f64,
+    /// The client sample rate.
+    client: f64,
+    /// The pre-sample rate.
+    pre_sample: f64,
+}
+
 /// Marks a span as a sampled event and stamps its sampling-rate metadata.
-fn mark_event_span(span: &mut Span, extraction_rate: f64, eps_rate: f64, client_rate: f64, pre_sample_rate: f64) {
+fn mark_event_span(span: &mut Span, ingest_info: TraceIngestInfo, rates: EventRates) {
     span.attributes
         .insert(MetaString::from_static(KEY_ANALYZED_SPANS), AttributeValue::Float(1.0));
-    set_rate_below_one(&mut span.attributes, KEY_EVENT_EXTRACTION_RATE, extraction_rate);
-    set_rate_below_one(&mut span.attributes, KEY_MAX_EPS_RATE, eps_rate);
-    set_rate_below_one(&mut span.attributes, KEY_CLIENT_RATE, client_rate);
-    set_rate_below_one(&mut span.attributes, KEY_PRE_SAMPLE_RATE, pre_sample_rate);
+    set_rate_below_one(&mut span.attributes, KEY_EVENT_EXTRACTION_RATE, rates.extraction);
+    set_rate_below_one(&mut span.attributes, KEY_MAX_EPS_RATE, rates.max_eps);
+    set_client_rate(span, rates.client, ingest_info);
+    set_rate_below_one(&mut span.attributes, KEY_PRE_SAMPLE_RATE, rates.pre_sample);
+}
+
+/// Sets the client sample rate of a span of a trace, as the Agent does.
+///
+/// A rate below 1 replaces any value of the key. Otherwise, the span loses its rate, because an absent rate reads as 1.
+/// The Agent converts a Datadog trace to the v1 format, where it removes the key whatever its type. It keeps the spans
+/// of an OTLP trace in the older format, where it removes only a numeric rate, so a string value of the key stays as a
+/// tag.
+pub(super) fn set_client_rate(span: &mut Span, rate: f64, ingest_info: TraceIngestInfo) {
+    if rate < 1.0 {
+        span.attributes
+            .insert(MetaString::from_static(KEY_CLIENT_RATE), AttributeValue::Float(rate));
+        return;
+    }
+    let remove = match ingest_info {
+        TraceIngestInfo::Datadog => true,
+        TraceIngestInfo::Otlp { .. } => span
+            .attributes
+            .get(KEY_CLIENT_RATE)
+            .and_then(AttributeValue::as_f64)
+            .is_some(),
+    };
+    if remove {
+        span.attributes.remove(KEY_CLIENT_RATE);
+    }
 }
 
 /// Writes a rate below 1 and removes a rate of 1 or above, so absent keys read as 1.0.
@@ -231,7 +278,7 @@ enum Extractor {
 
 impl Extractor {
     /// Returns the extraction rate for a span this extractor nominates, or `None`.
-    fn extract(&self, span: &Span, priority: i32) -> Option<f64> {
+    fn extract(&self, span: &Span, priority: SamplingPriority) -> Option<f64> {
         match self {
             Self::Metric => span
                 .attributes
@@ -266,8 +313,8 @@ impl Extractor {
 
 /// Raises a positive extraction rate to 1 for manually kept traces, whose events the customer
 /// explicitly asked to keep.
-fn upscale_user_keep(rate: f64, priority: i32) -> f64 {
-    if rate > 0.0 && priority >= PRIORITY_USER_KEEP {
+fn upscale_user_keep(rate: f64, priority: SamplingPriority) -> f64 {
+    if rate > 0.0 && priority.as_i32() >= SamplingPriority::UserKeep.as_i32() {
         1.0
     } else {
         rate
@@ -305,8 +352,8 @@ impl MaxEpsLimiter {
     ///
     /// The event counts against the budget before the rate is computed, so the estimate includes
     /// the event being decided.
-    fn sample(&self, trace_id: u64, priority: i32) -> (bool, f64) {
-        if priority >= PRIORITY_USER_KEEP {
+    fn sample(&self, trace_id: u64, priority: SamplingPriority) -> (bool, f64) {
+        if priority.as_i32() >= SamplingPriority::UserKeep.as_i32() {
             return (true, 1.0);
         }
 
@@ -423,8 +470,6 @@ fn gauge_event(name: &str, value: f64) -> Event {
 
 #[cfg(test)]
 mod tests {
-    use saluki_core::data_model::event::trace::TraceIngestInfo;
-
     use super::*;
 
     fn top_level_span(id: u64) -> Span {
@@ -448,14 +493,15 @@ mod tests {
         let processor = EventProcessor::for_tests(&HashMap::new(), &HashMap::new(), 200.0);
         let extractor = &processor.inner.extractors[0];
 
-        assert_eq!(extractor.extract(&span, 0), Some(0.5));
+        assert_eq!(extractor.extract(&span, SamplingPriority::AutoDrop), Some(0.5));
 
         // Manually kept traces upscale positive rates so every event is extracted.
-        assert_eq!(extractor.extract(&span, PRIORITY_USER_KEEP), Some(1.0));
+        assert_eq!(extractor.extract(&span, SamplingPriority::UserKeep), Some(1.0));
+        assert_eq!(extractor.extract(&span, SamplingPriority::from(3)), Some(1.0));
 
         // Spans without the key are not nominated.
         let plain = top_level_span(2);
-        assert_eq!(extractor.extract(&plain, 0), None);
+        assert_eq!(extractor.extract(&plain, SamplingPriority::AutoDrop), None);
     }
 
     #[test]
@@ -467,13 +513,13 @@ mod tests {
         // Mixed-case span identity matches the lowercase config.
         let mut span = top_level_span(1);
         span = span.with_service("Checkout").with_name("Request");
-        assert_eq!(extractor.extract(&span, 0), Some(0.75));
+        assert_eq!(extractor.extract(&span, SamplingPriority::AutoDrop), Some(0.75));
 
         // Unknown operation or service is not nominated.
         let other = Span::new("checkout", "other", "r", "web", 2, 0, 1, 100, 0);
-        assert_eq!(extractor.extract(&other, 0), None);
+        assert_eq!(extractor.extract(&other, SamplingPriority::AutoDrop), None);
         let other = Span::new("payments", "request", "r", "web", 3, 0, 1, 100, 0);
-        assert_eq!(extractor.extract(&other, 0), None);
+        assert_eq!(extractor.extract(&other, SamplingPriority::AutoDrop), None);
     }
 
     #[test]
@@ -482,18 +528,21 @@ mod tests {
         let processor = EventProcessor::for_tests(&HashMap::new(), &rates, 200.0);
         let extractor = &processor.inner.extractors[1];
 
-        assert_eq!(extractor.extract(&top_level_span(1), 0), Some(0.25));
+        assert_eq!(
+            extractor.extract(&top_level_span(1), SamplingPriority::AutoDrop),
+            Some(0.25)
+        );
 
         // Non-top-level spans are never nominated.
         let child = Span::new("checkout", "db", "r", "web", 2, 1, 1, 100, 0);
-        assert_eq!(extractor.extract(&child, 0), None);
+        assert_eq!(extractor.extract(&child, SamplingPriority::AutoDrop), None);
 
         // Unknown services are not nominated.
         let mut other = Span::new("payments", "db", "r", "web", 3, 0, 1, 100, 0);
         other
             .attributes
             .insert(MetaString::from_static(KEY_TOP_LEVEL), AttributeValue::Float(1.0));
-        assert_eq!(extractor.extract(&other, 0), None);
+        assert_eq!(extractor.extract(&other, SamplingPriority::AutoDrop), None);
     }
 
     #[test]
@@ -505,12 +554,15 @@ mod tests {
         let extractor = &processor.inner.extractors[1];
 
         let span = Span::new("Checkout", "Request", "r", "web", 1, 0, 1, 100, 0);
-        assert_eq!(extractor.extract(&span, 0), Some(0.75));
+        assert_eq!(extractor.extract(&span, SamplingPriority::AutoDrop), Some(0.75));
 
         let legacy = map_of(&[("Checkout", 0.25)]);
         let processor = EventProcessor::for_tests(&HashMap::new(), &legacy, 200.0);
         let extractor = &processor.inner.extractors[1];
-        assert_eq!(extractor.extract(&top_level_span(1), 0), Some(0.25));
+        assert_eq!(
+            extractor.extract(&top_level_span(1), SamplingPriority::AutoDrop),
+            Some(0.25)
+        );
     }
 
     #[test]
@@ -537,7 +589,7 @@ mod tests {
         let child = Span::new("checkout", "child", "r", "web", 2, 1, 1, 100, 0);
         let mut trace = Trace::new(vec![root, child], TraceIngestInfo::Datadog);
 
-        let counts = processor.process(&mut trace, Some(0), 0);
+        let counts = processor.process(&mut trace, Some(0), SamplingPriority::AutoDrop);
         assert_eq!(counts.extracted, 1);
         assert_eq!(counts.sampled, 1);
 
@@ -552,12 +604,77 @@ mod tests {
     }
 
     #[test]
+    fn events_copy_the_client_rate_of_the_root() {
+        let rates = map_of(&[("checkout", 1.0)]);
+        let processor = EventProcessor::for_tests(&HashMap::new(), &rates, 1_000_000_000.0);
+        let datadog = TraceIngestInfo::Datadog;
+        let otlp = TraceIngestInfo::Otlp {
+            receiver_sampling_rate: 1.0,
+        };
+        let string_rate = AttributeValue::String(MetaString::from_static("0.3"));
+        // The ingest information, the client rate of the root, the client rate of the event before, and the client
+        // rate of the event after.
+        let cases = [
+            (
+                datadog,
+                Some(AttributeValue::Float(0.25)),
+                None,
+                Some(AttributeValue::Float(0.25)),
+            ),
+            (datadog, None, Some(AttributeValue::Float(0.3)), None),
+            (
+                datadog,
+                Some(AttributeValue::Float(1.0)),
+                Some(AttributeValue::Float(0.3)),
+                None,
+            ),
+            (datadog, None, Some(string_rate.clone()), None),
+            (
+                datadog,
+                Some(AttributeValue::Float(0.25)),
+                Some(string_rate.clone()),
+                Some(AttributeValue::Float(0.25)),
+            ),
+            (otlp, None, Some(AttributeValue::Float(0.3)), None),
+            (otlp, None, Some(string_rate.clone()), Some(string_rate.clone())),
+            (
+                otlp,
+                Some(AttributeValue::Float(0.25)),
+                Some(string_rate),
+                Some(AttributeValue::Float(0.25)),
+            ),
+        ];
+        for (ingest_info, root_rate, event_rate, expected) in cases {
+            let mut root = top_level_span(1);
+            if let Some(rate) = &root_rate {
+                root.attributes
+                    .insert(MetaString::from_static(KEY_CLIENT_RATE), rate.clone());
+            }
+            let mut event = top_level_span(2).with_parent_id(1);
+            if let Some(rate) = &event_rate {
+                event
+                    .attributes
+                    .insert(MetaString::from_static(KEY_CLIENT_RATE), rate.clone());
+            }
+            let mut trace = Trace::new(vec![root, event], ingest_info);
+
+            let counts = processor.process(&mut trace, Some(0), SamplingPriority::AutoDrop);
+            assert_eq!(counts.sampled_span_indices, [0, 1]);
+            assert_eq!(
+                trace.spans()[1].attributes.get(KEY_CLIENT_RATE),
+                expected.as_ref(),
+                "{ingest_info:?}, root {root_rate:?}, event {event_rate:?}"
+            );
+        }
+    }
+
+    #[test]
     fn extraction_rate_zero_extracts_but_never_samples() {
         let rates = map_of(&[("checkout", 0.0)]);
         let processor = EventProcessor::for_tests(&HashMap::new(), &rates, 200.0);
 
         let mut trace = Trace::new(vec![top_level_span(1)], TraceIngestInfo::Datadog);
-        let counts = processor.process(&mut trace, Some(0), 0);
+        let counts = processor.process(&mut trace, Some(0), SamplingPriority::AutoDrop);
         // The extractor nominated the span, but the rate flip never keeps at rate 0.
         assert_eq!(counts, EventCounts::default());
         let root = trace.spans().first().unwrap();
@@ -572,29 +689,31 @@ mod tests {
 
         // The first eight events fit at rate 1.
         for id in 1..=8 {
-            let (sampled, rate) = limiter.sample(id, 0);
+            let (sampled, rate) = limiter.sample(id, SamplingPriority::AutoDrop);
             assert!(sampled);
             assert_eq!(rate, 1.0);
         }
 
         // From the ninth event on, the estimate exceeds the budget and the rate drops below 1.
         for id in 9..=11 {
-            let (_, rate) = limiter.sample(id, 0);
+            let (_, rate) = limiter.sample(id, SamplingPriority::AutoDrop);
             assert!(rate < 1.0, "expected a capped rate, got {rate}");
         }
     }
 
     #[test]
-    fn user_keep_bypasses_the_budget_without_counting() {
-        let limiter = MaxEpsLimiter::new(1.0);
-        for id in 1..=10 {
-            let (sampled, rate) = limiter.sample(id, PRIORITY_USER_KEEP);
-            assert!(sampled);
+    fn priorities_at_or_above_user_keep_bypass_the_budget_without_counting() {
+        for priority in [SamplingPriority::UserKeep, SamplingPriority::from(3)] {
+            let limiter = MaxEpsLimiter::new(1.0);
+            for id in 1..=10 {
+                let (sampled, rate) = limiter.sample(id, priority);
+                assert!(sampled);
+                assert_eq!(rate, 1.0);
+            }
+            // Bypassed events do not count against the budget.
+            let (_, rate) = limiter.sample(11, SamplingPriority::AutoDrop);
             assert_eq!(rate, 1.0);
         }
-        // Bypassed events do not count: the next non-user-keep event still sees rate 1.
-        let (_, rate) = limiter.sample(11, 0);
-        assert_eq!(rate, 1.0);
     }
 
     #[test]
