@@ -288,7 +288,7 @@ fn convert_math_expr<F: EvalContextFamily>(
             // CONSTANT FOLDING: -literal => literal negated
             if let Some(val) = try_get_math_literal(inner) {
                 let negated = match val {
-                    Value::Int(i) => Some(Value::Int(-i)),
+                    Value::Int(i) => i.checked_neg().map(Value::Int),
                     Value::Float(f) => Some(Value::Float(-f)),
                     _ => None,
                 };

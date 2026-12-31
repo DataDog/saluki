@@ -250,7 +250,7 @@ fn arena_evaluate_math_expr<F: EvalContextFamily>(
         ArenaMathExpr::Negate(inner_ref) => {
             let value = arena_evaluate_math_expr(*inner_ref, arena, ctx)?;
             match value {
-                Value::Int(i) => Ok(Value::Int(-i)),
+                Value::Int(i) => i.checked_neg().map(Value::Int).ok_or_else(|| "Integer overflow".into()),
                 Value::Float(f) => Ok(Value::Float(-f)),
                 _ => Err("Cannot negate non-numeric value".into()),
             }

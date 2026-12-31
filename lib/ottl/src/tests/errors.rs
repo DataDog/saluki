@@ -262,3 +262,30 @@ fn parse_error_reports_missing_path_resolver() {
         msg
     );
 }
+
+#[test]
+fn integer_overflow_returns_error_instead_of_panicking() {
+    let editors = CallbackMap::new();
+    let mut converters = CallbackMap::new();
+    converters.insert(
+        "MinInt".to_string(),
+        Arc::new(|_args: &mut dyn crate::Args| Ok(Value::Int(i64::MIN))),
+    );
+    let enums = EnumMap::new();
+    let path_resolvers = empty_path_resolver_map();
+
+    let cases = [
+        "9223372036854775807 + 1 == 0",
+        "9223372036854775807 * 9223372036854775807 == 0",
+        "(-9223372036854775807) - 2 == 0",
+        "MinInt() / -1 == 0",
+        "-MinInt() == 0",
+    ];
+
+    for expr in cases {
+        let parser = Parser::new(&editors, &converters, &enums, &path_resolvers, expr);
+        assert!(parser.is_error().is_ok(), "Parsing should succeed for `{expr}`");
+        let result = parser.execute(&mut ());
+        assert!(result.is_err(), "Execution should return overflow error for `{expr}`");
+    }
+}
