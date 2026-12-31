@@ -104,8 +104,8 @@ parse-error logs from misbehaving clients.</p>
 <code>192.168.1.50</code>, <code>::1</code>) or a hostname that resolves via DNS (for example, <code>agent.internal</code>).
 Ignored when <code>non_local_traffic</code> is <code>true</code>, and binds to <code>127.0.0.1</code> when unset.</p>
 </div><span id="structfield.non_local_traffic" class="structfield section-header"><a href="#structfield.non_local_traffic" class="anchor field">§</a><code>non_local_traffic: <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.bool.html">bool</a></code></span><div class="docblock"><p>Whether or not to listen for non-local traffic.</p>
-<p>If set to <code>true</code>, the UDP and TCP listeners bind to <code>0.0.0.0</code> and accept traffic from any interface. Otherwise,
-they bind to <code>bind_host</code>, or <code>127.0.0.1</code> if <code>bind_host</code> isn’t set.</p>
+<p>If set to <code>true</code>, the UDP and TCP listeners bind to <code>0.0.0.0</code> and accept traffic from any interface, over IPv4 and
+IPv6 when the host supports IPv6. Otherwise, they bind to <code>bind_host</code>, or <code>127.0.0.1</code> if <code>bind_host</code> isn’t set.</p>
 </div><span id="structfield.autoscale_udp_listeners" class="structfield section-header"><a href="#structfield.autoscale_udp_listeners" class="anchor field">§</a><code>autoscale_udp_listeners: <a class="primitive" href="https://doc.rust-lang.org/nightly/std/primitive.bool.html">bool</a></code></span><div class="docblock"><p>Whether to autoscale UDP stream handlers using <code>SO_REUSEPORT</code>.</p>
 <p>When enabled on Linux, the DogStatsD source binds multiple UDP sockets to the configured port with
 <code>SO_REUSEPORT</code>, allowing the kernel to load-balance incoming datagrams across independent stream handler
