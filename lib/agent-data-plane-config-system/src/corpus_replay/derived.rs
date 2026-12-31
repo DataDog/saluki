@@ -147,8 +147,8 @@ pub(crate) const NOT_REPLAYED: &[(&str, &str)] = &[
     ),
     (
         "v3-series-mode-fallback",
-        "an unrecognized `use_v3_api.series` mode disables V3; the Agent recovers in pkg/serializer/metrics.go \
-         (`evalSeriesV3`), so the getter returns the raw string",
+        "an unrecognized `use_v3_api.series` or `use_v3_api.distributions` mode disables V3; the Agent recovers in \
+         pkg/serializer/metrics.go (`evalSeriesV3`), so the getter returns the raw string",
     ),
     (
         "negative-clamp",

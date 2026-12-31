@@ -20,12 +20,5 @@ otlp_config:
 use_v3_api:
   series:
     enabled: "true"
-  # The Agent reads this setting for sketches. ADP does not read it (#3091).
   distributions:
     enabled: "true"
-
-# ADP reads this setting for sketches.
-serializer_experimental_use_v3_api:
-  sketches:
-    endpoints:
-      - "{{ self.connections.intake.url }}"
