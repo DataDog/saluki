@@ -75,6 +75,37 @@ pub enum Error {
 
 type Result<T> = std::result::Result<T, Error>;
 
+/// The layers that the current configuration was translated from.
+///
+/// Only the layers are retained. The merged sources repeat almost every value of the Agent layer, and
+/// their readers are infrequent, so each reader merges the layers again.
+struct SourceLayers {
+    /// The local file and environment.
+    base: SourceTree,
+    /// The accumulated Agent layer of the last accepted update, or an empty layer in standalone mode.
+    ///
+    /// The update task holds the write lock until it has also published the typed configuration.
+    agent: RwLock<Arc<SourceTree>>,
+}
+
+impl SourceLayers {
+    fn new(base: SourceTree, agent: SourceTree) -> Arc<Self> {
+        Arc::new(Self {
+            base,
+            agent: RwLock::new(Arc::new(agent)),
+        })
+    }
+
+    fn agent(&self) -> Arc<SourceTree> {
+        Arc::clone(&self.agent.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Merges the layers into the sources that the current configuration was translated from.
+    fn merged(&self) -> SourceTree {
+        overlay_agent_layer(&self.base, &self.agent())
+    }
+}
+
 /// The runtime configuration, translated from the merged sources and kept current.
 ///
 /// The configuration system is the single owner of the Datadog Agent's `ConfigUpdate` stream. It
@@ -83,9 +114,9 @@ type Result<T> = std::result::Result<T, Error>;
 /// publishes each accepted version.
 pub struct ConfigurationSystem {
     current: LiveSource<SalukiConfiguration>,
-    // Retained for by-key readers that need source values and provenance. The update task holds the write lock
-    // until it has also published the typed configuration. Loading each separately can still return different versions.
-    sources: Arc<RwLock<Arc<SourceTree>>>,
+    // Retained for by-key readers that need source values and provenance. Loading this and the typed configuration
+    // separately can return different versions.
+    layers: Arc<SourceLayers>,
 }
 
 impl ConfigurationSystem {
@@ -121,25 +152,22 @@ impl ConfigurationSystem {
         // Startup rejects any failure; later updates retain the last accepted configuration.
         let Evaluation {
             tentative: agent,
-            merged,
             stages,
         } = evaluate(&base, &SourceTree::empty(), &first);
         let config = stages.into_authoritative()?;
 
         let (publisher, current) = live::channel(config);
-        let sources = Arc::new(RwLock::new(Arc::new(merged)));
+        let layers = SourceLayers::new(base, agent);
 
         let updates = ConfigurationUpdates {
             state: Arc::new(Mutex::new(UpdateState {
                 agent_rx,
-                base,
-                agent,
                 publisher,
-                sources: Arc::clone(&sources),
+                layers: Arc::clone(&layers),
             })),
         };
 
-        Ok((Self { current, sources }, updates))
+        Ok((Self { current, layers }, updates))
     }
 
     /// Installs a static configuration without an update task.
@@ -148,7 +176,7 @@ impl ConfigurationSystem {
     pub(crate) fn standalone(config: SalukiConfiguration, sources: SourceTree) -> Self {
         Self {
             current: LiveSource::fixed(config),
-            sources: Arc::new(RwLock::new(Arc::new(sources))),
+            layers: SourceLayers::new(sources, SourceTree::empty()),
         }
     }
 
@@ -183,18 +211,14 @@ impl ConfigurationSystem {
     /// typed model does not carry. It reflects only updates the typed path accepted. Each call reads
     /// the sources separately from [`config`](Self::config), so the two can observe different versions.
     pub fn raw_snapshot(&self) -> Arc<dyn Fn() -> Value + Send + Sync> {
-        let sources = Arc::clone(&self.sources);
-        Arc::new(move || load_sources(&sources).to_value())
+        let layers = Arc::clone(&self.layers);
+        Arc::new(move || layers.merged().to_value())
     }
 
-    /// Loads the merged sources the current configuration was translated from.
-    pub(crate) fn sources(&self) -> Arc<SourceTree> {
-        load_sources(&self.sources)
+    /// Returns the merged sources the current configuration was translated from.
+    pub(crate) fn sources(&self) -> SourceTree {
+        self.layers.merged()
     }
-}
-
-fn load_sources(sources: &RwLock<Arc<SourceTree>>) -> Arc<SourceTree> {
-    Arc::clone(&sources.read().unwrap_or_else(PoisonError::into_inner))
 }
 
 /// Applies each configuration update from the Datadog Agent after the initial snapshot.
@@ -231,11 +255,8 @@ impl ConfigurationUpdates {
 /// The state that [`ConfigurationUpdates`] keeps between runs.
 struct UpdateState {
     agent_rx: mpsc::Receiver<ConfigUpdate>,
-    base: SourceTree,
-    // The accumulated Agent layer of the last accepted update.
-    agent: SourceTree,
     publisher: LivePublisher<SalukiConfiguration>,
-    sources: Arc<RwLock<Arc<SourceTree>>>,
+    layers: Arc<SourceLayers>,
 }
 
 impl UpdateState {
@@ -249,17 +270,12 @@ impl UpdateState {
             // Validate-then-commit: fold onto a tentative copy of the Agent layer and drive the typed
             // model from it. Only a fully successful update advances the committed layer, so a rejected
             // value never lingers to re-poison a later merge.
-            let Evaluation {
-                tentative,
-                merged,
-                stages,
-            } = evaluate(&self.base, &self.agent, &update);
+            let Evaluation { tentative, stages } = evaluate(&self.layers.base, &self.layers.agent(), &update);
             match stages.into_authoritative() {
                 Ok(config) => {
-                    self.agent = tentative;
                     {
-                        let mut sources = self.sources.write().unwrap_or_else(PoisonError::into_inner);
-                        *sources = Arc::new(merged);
+                        let mut agent = self.layers.agent.write().unwrap_or_else(PoisonError::into_inner);
+                        *agent = Arc::new(tentative);
                         self.publisher.publish(config);
                     }
                     debug!("Applied configuration update.");
@@ -281,11 +297,7 @@ pub(crate) struct Evaluation {
     /// it accepts the update, so a rejected value never lingers to affect a later merge.
     pub(crate) tentative: SourceTree,
 
-    /// The local base overlaid with `tentative`, with former names resolved (see
-    /// [`overlay_agent_layer`]): the sources every later stage reads.
-    pub(crate) merged: SourceTree,
-
-    /// How far `merged` got through deserialization, translation, and validation.
+    /// How far the merged sources got through deserialization, translation, and validation.
     pub(crate) stages: Stages,
 }
 
@@ -335,13 +347,8 @@ impl Stages {
 pub(crate) fn evaluate(base: &SourceTree, agent: &SourceTree, update: &ConfigUpdate) -> Evaluation {
     let mut tentative = agent.clone();
     fold(&mut tentative, update);
-    let merged = overlay_agent_layer(base, &tentative);
-    let stages = run_stages(&merged);
-    Evaluation {
-        tentative,
-        merged,
-        stages,
-    }
+    let stages = run_stages(&overlay_agent_layer(base, &tentative));
+    Evaluation { tentative, stages }
 }
 
 /// Deserializes, translates, and validates merged sources, stopping at the first stage that fails.
@@ -389,7 +396,7 @@ const STREAMED_FORMER_NAMES: [(&str, &str); 2] = [
 /// list wins and keeps the local match prefix, even if the Agent set one explicitly. A match prefix
 /// must not cross over to the other list: the local loader moves a former name onto the current
 /// one, which the Agent does not.
-fn overlay_agent_layer(base: &SourceTree, agent: &SourceTree) -> SourceTree {
+pub(crate) fn overlay_agent_layer(base: &SourceTree, agent: &SourceTree) -> SourceTree {
     let Some(resolved) = resolve_streamed_former_names(agent) else {
         return base.overlay(agent);
     };
@@ -586,8 +593,8 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::{
-        evaluate, resolve_streamed_former_names, translate, translate_authoritative, translate_strict,
-        ConfigurationSystem, Error, SalukiOnly, SourceTree, STREAMED_FORMER_NAMES,
+        evaluate, overlay_agent_layer, resolve_streamed_former_names, translate, translate_authoritative,
+        translate_strict, ConfigurationSystem, Error, SalukiOnly, SourceTree, STREAMED_FORMER_NAMES,
     };
     use crate::compatibility::log_capture;
     use crate::datadog_yaml;
@@ -995,6 +1002,31 @@ mod tests {
         })
         .await
         .expect("timed out waiting for the raw snapshot to reflect the update");
+    }
+
+    #[tokio::test]
+    async fn raw_snapshot_resolves_streamed_former_names_and_leaves_out_a_rejected_update() {
+        let (system, agent_tx) = connected_system(json!({ "metric_filterlist": ["local"] })).await;
+        let snapshot = system.raw_snapshot();
+        for (key, value) in [
+            ("statsd_metric_blocklist", json!(["streamed"])),
+            ("dogstatsd_workers_count", json!(-1)),
+            ("log_level", json!("error")),
+        ] {
+            agent_tx
+                .send(ConfigUpdate::Partial(ConfigSetting::explicit(key, value)))
+                .await
+                .unwrap();
+        }
+        await_config(&system, "the update after the rejected one", |c| {
+            c.control.logging.level == "error"
+        })
+        .await;
+
+        assert_eq!(
+            snapshot(),
+            json!({ "api_key": TEST_API_KEY, "log_level": "error", "metric_filterlist": ["streamed"] })
+        );
     }
 
     #[tokio::test]
@@ -1926,7 +1958,10 @@ mod tests {
             let evaluation = evaluate(&base, &agent, update);
             let config = evaluation.stages.into_authoritative().expect("the update is accepted");
             agent = evaluation.tentative;
-            last = Some((evaluation.merged, config.domains.dogstatsd.metric_filter.clone()));
+            last = Some((
+                overlay_agent_layer(&base, &agent),
+                config.domains.dogstatsd.metric_filter.clone(),
+            ));
         }
         last.expect("at least one update")
     }

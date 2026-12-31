@@ -245,17 +245,18 @@ is business logic.
 
 ## Merged sources and the raw view
 
-`SourceTree` is the merged configuration: every value an input supplied, each with the provenance of the input that
-supplied it. `ConfigurationSystem` retains the tree it translated from, which is what the startup compatibility gate,
-the privileged `/config` route, and the `runtime_config_dump.yaml` flare artifact read. Those readers need the keys
-that the typed model doesn't carry, so they read the sources rather than the model.
+A `SourceTree` holds one configuration layer, or the merge of several: every value an input supplied, each with the
+provenance of the input that supplied it. `ConfigurationSystem` retains the local base and the Agent layer, and merges
+them for each reader. The readers are the startup compatibility gate, the privileged `/config` route, and the
+`runtime_config_dump.yaml` flare artifact. They need the keys that the typed model doesn't carry, so they read the
+sources rather than the model.
 
 ### Runtime updates
 
 Startup translation is strict. Live updates are translated against tentative state. On success, the update task
-replaces the retained sources and publishes the typed model before releasing the sources lock. Separate reads of the
-model and the sources can still observe different versions; they don't form a combined snapshot. On failure, the task
-keeps the last-known-good model and leaves the sources as they were.
+replaces the retained Agent layer and publishes the typed model before releasing the layer's lock. Separate reads of
+the model and the sources can still observe different versions; they don't form a combined snapshot. On failure, the
+task keeps the last-known-good model and leaves the layers as they were.
 
 `ConfigurationSystem` holds the read-only `LiveSource` of a `live::channel`, and the update task owns its only
 `LivePublisher`. Tests that need a changing value create their own channel and publish replacements through it.
