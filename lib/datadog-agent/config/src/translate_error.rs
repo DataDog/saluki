@@ -5,13 +5,18 @@ use std::fmt;
 use crate::Leaf;
 
 /// An error produced while translating a witnessed Datadog configuration value into the
-/// ADP-native model. Names the offending setting by its [`Leaf`], and optionally a human-readable note
-/// and/or the underlying error object.
+/// ADP-native model.
+///
+/// A misplaced credential can end up in any setting, so the error keeps what is safe to log apart from what isn't.
+/// The [`Leaf`], the entry index, and the reason never contain the value, and [`Display`][fmt::Display] prints only
+/// these. The cause can contain the value. Only [`source`][std::error::Error::source] and the [`Debug`] form expose
+/// it, so don't log either.
 #[derive(Debug)]
 pub struct TranslateError {
     leaf: &'static Leaf,
-    context: Option<String>,
-    error: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
+    entry: Option<usize>,
+    reason: &'static str,
+    cause: Option<BoxError>,
 }
 
 pub type BoxError = Box<dyn std::error::Error + Send + Sync + 'static>;
@@ -27,72 +32,71 @@ impl TranslateError {
         self.leaf
     }
 
-    /// Create a translation error wrapping an underlying error.
+    /// Returns the index of the list entry that failed to translate, counting from 0, if the error is about one entry.
+    pub fn entry(&self) -> Option<usize> {
+        self.entry
+    }
+
+    /// Returns why the value failed to translate. The text never contains the value.
+    pub fn reason(&self) -> &'static str {
+        self.reason
+    }
+
+    /// Creates a translation error with the underlying error as its cause.
     ///
-    /// Produces `error translating config key `{key}`: {error}`.
-    pub fn new<E>(leaf: &'static Leaf, error: E) -> Self
+    /// `reason` is `&'static str` so that a caller can't format the value into it. Say what the setting accepts,
+    /// because [`Display`][fmt::Display] doesn't print the cause.
+    pub fn new_with_context<E>(leaf: &'static Leaf, reason: &'static str, cause: E) -> Self
     where
         E: Into<BoxError>,
     {
         Self {
             leaf,
-            context: None,
-            error: Some(error.into()),
+            entry: None,
+            reason,
+            cause: Some(cause.into()),
         }
     }
 
-    /// Create a translation error wrapping an underlying error and adding a contextual message.
+    /// Creates a translation error when no underlying error exists.
     ///
-    /// Produces `error translating config key `{key}`, {context}: {error}`.
-    pub fn new_with_context<S, E>(leaf: &'static Leaf, context: S, error: E) -> Self
-    where
-        S: Into<String>,
-        E: Into<BoxError>,
-    {
+    /// `reason` follows the same rule as in [`new_with_context`][Self::new_with_context].
+    pub fn new_with_message(leaf: &'static Leaf, reason: &'static str) -> Self {
         Self {
             leaf,
-            context: Some(context.into()),
-            error: Some(error.into()),
+            entry: None,
+            reason,
+            cause: None,
         }
     }
 
-    /// Create a translation error when no underlying error object exists.
-    ///
-    /// Produces `error translating config key `{key}`, {message}`.
-    pub fn new_with_message<S>(leaf: &'static Leaf, message: S) -> Self
-    where
-        S: Into<String>,
-    {
-        Self {
-            leaf,
-            context: Some(message.into()),
-            error: None,
-        }
+    /// Sets the index of the list entry that failed to translate, counting from 0.
+    pub fn with_entry(mut self, index: usize) -> Self {
+        self.entry = Some(index);
+        self
     }
 }
 
 impl fmt::Display for TranslateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "error translating config key `{}`", self.leaf.key)?;
-        if let Some(context) = &self.context {
-            write!(f, ", {context}")?;
+        if let Some(entry) = self.entry {
+            write!(f, ", entry {entry}")?;
         }
-        if let Some(error) = &self.error {
-            write!(f, ": {error}")?;
-        }
-        Ok(())
+        write!(f, ", {}", self.reason)
     }
 }
 
 impl std::error::Error for TranslateError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        self.error.as_deref().map(|s| s as &(dyn std::error::Error + 'static))
+        self.cause.as_deref().map(|s| s as &(dyn std::error::Error + 'static))
     }
 }
 
 /// Every error [`drive`][crate::drive] recorded, non-empty by construction.
 ///
-/// A collection of failures has no single `source`. Only [`drive`][crate::drive] constructs it,
+/// A collection of failures has no single `source`. A startup failure is printed with its source chain, so a source
+/// here would also print a cause, which can contain the setting's value. Only [`drive`][crate::drive] constructs it,
 /// and only when at least one key failed.
 #[derive(Debug)]
 pub struct TranslateErrors(Vec<TranslateError>);
@@ -128,24 +132,41 @@ impl std::error::Error for TranslateErrors {}
 
 #[cfg(test)]
 mod tests {
-    use super::TranslateError;
+    use std::error::Error as _;
+
+    use super::{TranslateError, TranslateErrors};
     use crate::leaves;
 
     #[test]
-    fn an_error_names_the_setting_of_its_leaf() {
+    fn an_error_prints_its_setting_entry_and_reason_but_not_its_cause() {
         const KEY: &str = "apm_config.obfuscation.credit_cards.enabled";
         let leaf = &leaves::APM_CONFIG_OBFUSCATION_CREDIT_CARDS_ENABLED;
-        for (error, text) in [
-            (TranslateError::new(leaf, "cause"), ": cause"),
+        for (error, entry, cause, text) in [
             (
-                TranslateError::new_with_context(leaf, "context", "cause"),
-                ", context: cause",
+                TranslateError::new_with_context(leaf, "reason", "raw value"),
+                None,
+                Some("raw value"),
+                ", reason",
             ),
-            (TranslateError::new_with_message(leaf, "message"), ", message"),
+            (
+                TranslateError::new_with_context(leaf, "reason", "raw value").with_entry(3),
+                Some(3),
+                Some("raw value"),
+                ", entry 3, reason",
+            ),
+            (TranslateError::new_with_message(leaf, "reason"), None, None, ", reason"),
         ] {
             assert_eq!(error.key(), KEY);
             assert_eq!(error.leaf().key, KEY);
+            assert_eq!(error.entry(), entry);
+            assert_eq!(error.reason(), "reason");
+            assert_eq!(error.source().map(ToString::to_string).as_deref(), cause);
             assert_eq!(error.to_string(), format!("error translating config key `{KEY}`{text}"));
+
+            // A startup failure prints the source chain, so the collection must not lead to the cause.
+            let errors = TranslateErrors::new(vec![error]);
+            assert!(errors.source().is_none());
+            assert!(!errors.to_string().contains("raw value"));
         }
     }
 }

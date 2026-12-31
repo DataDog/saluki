@@ -145,7 +145,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "dogstatsd_log_file_max_size",
             adp: Adp::error(
-                "error translating config key `dogstatsd_log_file_max_size`, couldn't parse \"cr-a\" into a ByteSize, cannot parse float from empty string",
+                "error translating config key `dogstatsd_log_file_max_size`, expected a size, such as `10MB`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -156,7 +156,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "log_file_max_size",
             adp: Adp::error(
-                "error translating config key `log_file_max_size`, couldn't parse \"cr-a\" into a ByteSize, cannot parse float from empty string",
+                "error translating config key `log_file_max_size`, expected a size, such as `10MB`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -167,7 +167,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "otlp_config.metrics.histograms.mode",
             adp: Adp::error(
-                "error translating config key `otlp_config.metrics.histograms.mode`: unknown histogram mode `cr-a`; expected `nobuckets`, `counters`, or `distributions`",
+                "error translating config key `otlp_config.metrics.histograms.mode`, expected `nobuckets`, `counters`, or `distributions`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -178,7 +178,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "otlp_config.metrics.summaries.mode",
             adp: Adp::error(
-                "error translating config key `otlp_config.metrics.summaries.mode`: unknown summary mode `cr-a`; expected `gauges` or `noquantiles`",
+                "error translating config key `otlp_config.metrics.summaries.mode`, expected `gauges` or `noquantiles`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -189,7 +189,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "otlp_config.metrics.sums.cumulative_monotonic_mode",
             adp: Adp::error(
-                "error translating config key `otlp_config.metrics.sums.cumulative_monotonic_mode`: unknown cumulative monotonic sum mode `cr-a`; expected `to_delta` or `raw_value`",
+                "error translating config key `otlp_config.metrics.sums.cumulative_monotonic_mode`, expected `to_delta` or `raw_value`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -200,7 +200,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "otlp_config.metrics.sums.initial_cumulative_monotonic_value",
             adp: Adp::error(
-                "error translating config key `otlp_config.metrics.sums.initial_cumulative_monotonic_value`: unknown initial cumulative monotonic value `cr-a`; expected `auto`, `drop`, or `keep`",
+                "error translating config key `otlp_config.metrics.sums.initial_cumulative_monotonic_value`, expected `auto`, `drop`, or `keep`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -211,7 +211,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "otlp_config.receiver.protocols.grpc.transport",
             adp: Adp::error(
-                "error translating config key `otlp_config.receiver.protocols.grpc.transport`: unknown gRPC transport `cr-a`; expected `tcp` or `unix`",
+                "error translating config key `otlp_config.receiver.protocols.grpc.transport`, expected `tcp` or `unix`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -222,7 +222,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "otlp_config.traces.infra_attributes.container_tag_promotion",
             adp: Adp::error(
-                "error translating config key `otlp_config.traces.infra_attributes.container_tag_promotion`: unknown container tag promotion mode `cr-a`; expected `off`, `duplicate`, or `rename`",
+                "error translating config key `otlp_config.traces.infra_attributes.container_tag_promotion`, expected `off`, `duplicate`, or `rename`",
             ),
             cause: AGENT_CONSUMER_REJECTS_VALUE,
         }),
@@ -242,7 +242,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "dogstatsd_log_file_max_size",
             adp: Adp::error(
-                "error translating config key `dogstatsd_log_file_max_size`, couldn't parse \"cr-a\" into a ByteSize, cannot parse float from empty string",
+                "error translating config key `dogstatsd_log_file_max_size`, expected a size, such as `10MB`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -253,7 +253,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "log_file_max_size",
             adp: Adp::error(
-                "error translating config key `log_file_max_size`, couldn't parse \"cr-a\" into a ByteSize, cannot parse float from empty string",
+                "error translating config key `log_file_max_size`, expected a size, such as `10MB`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -264,7 +264,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "metric_tag_filterlist",
             adp: Adp::error(
-                "error translating config key `metric_tag_filterlist`: invalid type: string \"cr-a\", expected struct RawEntry\nerror translating config key `metric_tag_filterlist`: invalid type: string \"cr-b\", expected struct RawEntry",
+                "error translating config key `metric_tag_filterlist`, entry 0, expected a map with `metric_name`, and optionally `action` and a list of `tags`\nerror translating config key `metric_tag_filterlist`, entry 1, expected a map with `metric_name`, and optionally `action` and a list of `tags`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -275,7 +275,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "otlp_config.metrics.histograms.mode",
             adp: Adp::error(
-                "error translating config key `otlp_config.metrics.histograms.mode`: unknown histogram mode `cr-a`; expected `nobuckets`, `counters`, or `distributions`",
+                "error translating config key `otlp_config.metrics.histograms.mode`, expected `nobuckets`, `counters`, or `distributions`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -286,7 +286,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "otlp_config.metrics.summaries.mode",
             adp: Adp::error(
-                "error translating config key `otlp_config.metrics.summaries.mode`: unknown summary mode `cr-a`; expected `gauges` or `noquantiles`",
+                "error translating config key `otlp_config.metrics.summaries.mode`, expected `gauges` or `noquantiles`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -297,7 +297,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "otlp_config.metrics.sums.cumulative_monotonic_mode",
             adp: Adp::error(
-                "error translating config key `otlp_config.metrics.sums.cumulative_monotonic_mode`: unknown cumulative monotonic sum mode `cr-a`; expected `to_delta` or `raw_value`",
+                "error translating config key `otlp_config.metrics.sums.cumulative_monotonic_mode`, expected `to_delta` or `raw_value`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -308,7 +308,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "otlp_config.metrics.sums.initial_cumulative_monotonic_value",
             adp: Adp::error(
-                "error translating config key `otlp_config.metrics.sums.initial_cumulative_monotonic_value`: unknown initial cumulative monotonic value `cr-a`; expected `auto`, `drop`, or `keep`",
+                "error translating config key `otlp_config.metrics.sums.initial_cumulative_monotonic_value`, expected `auto`, `drop`, or `keep`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -319,7 +319,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "otlp_config.receiver.protocols.grpc.transport",
             adp: Adp::error(
-                "error translating config key `otlp_config.receiver.protocols.grpc.transport`: unknown gRPC transport `cr-a`; expected `tcp` or `unix`",
+                "error translating config key `otlp_config.receiver.protocols.grpc.transport`, expected `tcp` or `unix`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -330,7 +330,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "otlp_config.traces.infra_attributes.container_tag_promotion",
             adp: Adp::error(
-                "error translating config key `otlp_config.traces.infra_attributes.container_tag_promotion`: unknown container tag promotion mode `cr-a`; expected `off`, `duplicate`, or `rename`",
+                "error translating config key `otlp_config.traces.infra_attributes.container_tag_promotion`, expected `off`, `duplicate`, or `rename`",
             ),
             cause: AGENT_CONSUMER_REJECTS_VALUE,
         }),
@@ -341,7 +341,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "dogstatsd_log_file_max_size",
             adp: Adp::error(
-                "error translating config key `dogstatsd_log_file_max_size`, couldn't parse \"cr-b\" into a ByteSize, cannot parse float from empty string",
+                "error translating config key `dogstatsd_log_file_max_size`, expected a size, such as `10MB`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -352,7 +352,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "log_file_max_size",
             adp: Adp::error(
-                "error translating config key `log_file_max_size`, couldn't parse \"cr-b\" into a ByteSize, cannot parse float from empty string",
+                "error translating config key `log_file_max_size`, expected a size, such as `10MB`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -363,7 +363,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "metric_tag_filterlist",
             adp: Adp::error(
-                "error translating config key `metric_tag_filterlist`: invalid type: string \"cr-c\", expected struct RawEntry",
+                "error translating config key `metric_tag_filterlist`, entry 0, expected a map with `metric_name`, and optionally `action` and a list of `tags`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -374,7 +374,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "otlp_config.metrics.histograms.mode",
             adp: Adp::error(
-                "error translating config key `otlp_config.metrics.histograms.mode`: unknown histogram mode `cr-b`; expected `nobuckets`, `counters`, or `distributions`",
+                "error translating config key `otlp_config.metrics.histograms.mode`, expected `nobuckets`, `counters`, or `distributions`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -385,7 +385,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "otlp_config.metrics.summaries.mode",
             adp: Adp::error(
-                "error translating config key `otlp_config.metrics.summaries.mode`: unknown summary mode `cr-b`; expected `gauges` or `noquantiles`",
+                "error translating config key `otlp_config.metrics.summaries.mode`, expected `gauges` or `noquantiles`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -396,7 +396,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "otlp_config.metrics.sums.cumulative_monotonic_mode",
             adp: Adp::error(
-                "error translating config key `otlp_config.metrics.sums.cumulative_monotonic_mode`: unknown cumulative monotonic sum mode `cr-b`; expected `to_delta` or `raw_value`",
+                "error translating config key `otlp_config.metrics.sums.cumulative_monotonic_mode`, expected `to_delta` or `raw_value`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -407,7 +407,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "otlp_config.metrics.sums.initial_cumulative_monotonic_value",
             adp: Adp::error(
-                "error translating config key `otlp_config.metrics.sums.initial_cumulative_monotonic_value`: unknown initial cumulative monotonic value `cr-b`; expected `auto`, `drop`, or `keep`",
+                "error translating config key `otlp_config.metrics.sums.initial_cumulative_monotonic_value`, expected `auto`, `drop`, or `keep`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -418,7 +418,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "otlp_config.receiver.protocols.grpc.transport",
             adp: Adp::error(
-                "error translating config key `otlp_config.receiver.protocols.grpc.transport`: unknown gRPC transport `cr-b`; expected `tcp` or `unix`",
+                "error translating config key `otlp_config.receiver.protocols.grpc.transport`, expected `tcp` or `unix`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),
@@ -429,7 +429,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "otlp_config.traces.infra_attributes.container_tag_promotion",
             adp: Adp::error(
-                "error translating config key `otlp_config.traces.infra_attributes.container_tag_promotion`: unknown container tag promotion mode `cr-b`; expected `off`, `duplicate`, or `rename`",
+                "error translating config key `otlp_config.traces.infra_attributes.container_tag_promotion`, expected `off`, `duplicate`, or `rename`",
             ),
             cause: AGENT_CONSUMER_REJECTS_VALUE,
         }),
@@ -556,7 +556,7 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             getter: "-",
             key: "metric_tag_filterlist",
             adp: Adp::error(
-                "error translating config key `metric_tag_filterlist`: invalid type: string \"cr-a\", expected struct RawEntry\nerror translating config key `metric_tag_filterlist`: invalid type: string \"cr-b\", expected struct RawEntry",
+                "error translating config key `metric_tag_filterlist`, entry 0, expected a map with `metric_name`, and optionally `action` and a list of `tags`\nerror translating config key `metric_tag_filterlist`, entry 1, expected a map with `metric_name`, and optionally `action` and a list of `tags`",
             ),
             cause: TRANSLATOR_REJECTS_VALUE,
         }),

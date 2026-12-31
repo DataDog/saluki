@@ -19,6 +19,9 @@ mod generated;
 /// Runtime selection of a schema `platform_default` value, called by generated default functions.
 mod platform_default;
 
+/// What ADP does when a setting's value fails translation.
+mod recovery;
+
 /// A shared, immutable view of the vendored schema's defaults.
 mod schema_defaults;
 
@@ -38,6 +41,7 @@ pub use env_reader::{
 };
 pub use generated::{drive, leaves, DatadogConfigWitness, DatadogConfiguration, Leaf, LeafValue, LEAVES};
 pub use platform_default::is_containerized;
+pub use recovery::{InitialRecovery, LocalRecovery, RecoveryPolicy, UpdateRecovery};
 pub use size_in_bytes::parse_size_in_bytes;
 pub use translate_error::{TranslateError, TranslateErrors};
 

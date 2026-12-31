@@ -22,5 +22,11 @@ serde_json = { workspace = true }
 syn = { workspace = true }
 typify = { workspace = true }
 
+[dev-dependencies]
+datadog-agent-config-overlay-model = { workspace = true }
+prettyplease = { workspace = true, features = ["verbatim"] }
+syn = { workspace = true }
+tempfile = { workspace = true }
+
 [lints]
 workspace = true

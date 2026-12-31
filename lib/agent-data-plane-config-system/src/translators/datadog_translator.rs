@@ -14,9 +14,11 @@
 //!
 //! Conversions that can fail (enum parsing, byte-size parsing, JSON structure parsing) record a
 //! [`TranslateError`] via `record_error` and should leave the resolved value unchanged (last known
-//! good). `drive` returns all recorded errors as a [`TranslateErrors`]. The exception is a setting
-//! whose recovery the Agent itself defines rather than leaving to a default: follow the Agent and
-//! warn, so the strict startup gate does not reject a configuration the Agent runs with.
+//! good). The error's reason is fixed text that says what the setting accepts. An underlying error can
+//! repeat the value, so it goes in the cause, which is not logged. `drive` returns all recorded errors
+//! as a [`TranslateErrors`]. The exception is a setting whose recovery the Agent itself defines rather
+//! than leaving to a default: follow the Agent and warn, so the strict startup gate does not reject a
+//! configuration the Agent runs with.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -440,7 +442,7 @@ fn parse_byte_size(leaf: &'static Leaf, value: &str) -> Result<u64> {
         None => value
             .parse::<ByteSize>()
             .map(|size| size.as_u64())
-            .map_err(|reason| TranslateError::new_with_message(leaf, reason)),
+            .map_err(|cause| TranslateError::new_with_context(leaf, "expected a size, such as `10MB`", cause)),
     }
 }
 
@@ -517,10 +519,10 @@ fn parse_processing_rules(leaf: &'static Leaf, raw: serde_json::Value) -> Result
         Value::Array(rules) => rules,
         Value::Object(rule) if rule.is_empty() => Vec::new(),
         rule @ Value::Object(_) => vec![rule],
-        other => {
-            return Err(TranslateError::new(
+        _ => {
+            return Err(TranslateError::new_with_message(
                 leaf,
-                format!("Invalid processing rules: expected a sequence or a JSON string, got `{other}`"),
+                "expected a sequence or a JSON string",
             ))
         }
     };
@@ -529,11 +531,7 @@ fn parse_processing_rules(leaf: &'static Leaf, raw: serde_json::Value) -> Result
         .enumerate()
         .map(|(index, rule)| {
             ProcessingRuleEntry::from_sequence_value(rule).map_err(|error| {
-                TranslateError::new_with_context(
-                    leaf,
-                    format!("Invalid processing rules: processing rule {index}"),
-                    error,
-                )
+                TranslateError::new_with_context(leaf, "expected a map with text in `type`, `name`, `pattern`, and `replace_placeholder`, and a list in `matching`", error).with_entry(index)
             })
         })
         .collect::<Result<_>>()
@@ -565,7 +563,13 @@ fn parse_mapper_profile(leaf: &'static Leaf, raw: serde_json::Value) -> Result<M
         mappings: Vec<RawMapping>,
     }
 
-    let parsed: RawProfile = serde_json::from_value(raw).map_err(|error| TranslateError::new(leaf, error))?;
+    let parsed: RawProfile = serde_json::from_value(raw).map_err(|error| {
+        TranslateError::new_with_context(
+            leaf,
+            "expected a map with `name` and `prefix`, and optionally a list of `mappings`",
+            error,
+        )
+    })?;
     Ok(MapperProfile {
         name: parsed.name,
         prefix: parsed.prefix,
@@ -598,7 +602,13 @@ fn parse_tag_filter_entry(leaf: &'static Leaf, raw: serde_json::Value) -> Result
         tags: Vec<String>,
     }
 
-    let parsed: RawEntry = serde_json::from_value(raw).map_err(|error| TranslateError::new(leaf, error))?;
+    let parsed: RawEntry = serde_json::from_value(raw).map_err(|error| {
+        TranslateError::new_with_context(
+            leaf,
+            "expected a map with `metric_name`, and optionally `action` and a list of `tags`",
+            error,
+        )
+    })?;
     let action = match parsed.action.as_deref() {
         Some("include") => FilterAction::Include,
         None | Some("") | Some("exclude") => FilterAction::Exclude,
@@ -634,18 +644,22 @@ fn parse_metric_prefix_rules(entries: &[serde_json::Map<String, serde_json::Valu
     use agent_data_plane_config::agent_decode::{field, string, string_list, DecodeError, Decoder};
 
     let leaf = &leaves::METRIC_FILTERLIST_PREFIX;
-    let invalid = |error: DecodeError| TranslateError::new_with_message(leaf, error.to_string());
     entries
         .iter()
         .enumerate()
         .map(|(index, entry)| {
             let path = format!("{}[{index}]", leaf.key);
             let list = |name| string_list(&format!("{path}.{name}"), field(entry, name));
+            let invalid = |reason: &'static str| {
+                move |error: DecodeError| TranslateError::new_with_context(leaf, reason, error).with_entry(index)
+            };
             Ok(MetricPrefixRule {
                 prefix: string(&format!("{path}.prefix"), field(entry, "prefix"), Decoder::Mapstructure)
-                    .map_err(invalid)?,
-                except_prefix: list("except_prefix").map_err(invalid)?,
-                except_exact: list("except_exact").map_err(invalid)?,
+                    .map_err(invalid("`prefix` can't be read as a string"))?,
+                except_prefix: list("except_prefix")
+                    .map_err(invalid("`except_prefix` can't be read as a list of strings"))?,
+                except_exact: list("except_exact")
+                    .map_err(invalid("`except_exact` can't be read as a list of strings"))?,
             })
         })
         .collect()
@@ -845,7 +859,11 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     fn consume_apm_config_max_catalog_entries(&mut self, leaf: &'static Leaf, value: i64) {
         match usize::try_from(value) {
             Ok(entries) => self.config.domains.traces.max_catalog_entries = entries,
-            Err(error) => self.record_error(TranslateError::new(leaf, error)),
+            Err(error) => self.record_error(TranslateError::new_with_context(
+                leaf,
+                "max catalog entries must be greater than or equal to 0",
+                error,
+            )),
         }
     }
 
@@ -1011,7 +1029,11 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     fn consume_apm_config_probabilistic_sampler_hash_seed(&mut self, leaf: &'static Leaf, value: i64) {
         match u32::try_from(value) {
             Ok(hash_seed) => self.config.domains.traces.probabilistic_sampler.hash_seed = hash_seed,
-            Err(error) => self.record_error(TranslateError::new(leaf, error)),
+            Err(error) => self.record_error(TranslateError::new_with_context(
+                leaf,
+                "hash seed must be between 0 and 4294967295",
+                error,
+            )),
         }
     }
 
@@ -1212,7 +1234,7 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
             }
             Err(_) => self.record_error(TranslateError::new_with_message(
                 leaf,
-                format!("tag filter cache capacity must be greater than or equal to 0, got {value}"),
+                "tag filter cache capacity must be greater than or equal to 0",
             )),
         }
     }
@@ -1253,7 +1275,11 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         if self.sources.provenance(leaf) == Provenance::Explicit {
             match usize::try_from(value) {
                 Ok(value) => self.config.shared.endpoints.forwarder.max_idle_connections_per_host = Some(value),
-                Err(error) => self.record_error(TranslateError::new(leaf, error)),
+                Err(error) => self.record_error(TranslateError::new_with_context(
+                    leaf,
+                    "max idle connections must be greater than or equal to 0",
+                    error,
+                )),
             }
         }
     }
@@ -1281,7 +1307,11 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
             Ok(value) => {
                 self.config.shared.endpoints.compression.adp_zstd_level = ConfigValue::new(value, provenance);
             }
-            Err(error) => self.record_error(TranslateError::new(leaf, error)),
+            Err(error) => self.record_error(TranslateError::new_with_context(
+                leaf,
+                "compressor level must be between -2147483648 and 2147483647",
+                error,
+            )),
         }
     }
 
@@ -1403,14 +1433,14 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
     fn consume_dogstatsd_mapper_profiles(&mut self, leaf: &'static Leaf, value: Vec<serde_json::Value>) {
         let mut profiles = Vec::with_capacity(value.len());
-        for raw in value {
+        for (index, raw) in value.into_iter().enumerate() {
             match parse_mapper_profile(leaf, raw) {
                 Ok(profile) => profiles.push(profile),
                 Err(error) => {
                     // Like the Datadog Agent, profiles that can't be parsed disable metric mapping, rather than
                     // failing the configuration: DogStatsD keeps running, with metrics passing through unmapped.
                     // https://github.com/DataDog/datadog-agent/blob/e02f16838240688a60db91d6b99cd8fbecbd9750/comp/dogstatsd/server/impl/server.go#L915-L924
-                    warn!("Could not parse {}: {}", leaf.key, error);
+                    warn!("Could not parse {}: {}", leaf.key, error.with_entry(index));
                     self.config.domains.dogstatsd.mapper.profiles = Vec::new();
                     return;
                 }
@@ -1595,7 +1625,11 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
         match Duration::try_from_secs_f64(value) {
             Ok(_) => self.config.shared.endpoints.forwarder.backoff_base = value,
-            Err(error) => self.record_error(TranslateError::new(leaf, error)),
+            Err(error) => self.record_error(TranslateError::new_with_context(
+                leaf,
+                "must be a number of seconds that fits in a duration",
+                error,
+            )),
         }
     }
 
@@ -1623,14 +1657,15 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         };
 
         if let Err(error) = Duration::try_from_secs_f64(value) {
-            self.record_error(TranslateError::new(leaf, error));
+            self.record_error(TranslateError::new_with_context(
+                leaf,
+                "must be a number of seconds that fits in a duration",
+                error,
+            ));
         } else if value < self.config.shared.endpoints.forwarder.backoff_base {
             self.record_error(TranslateError::new_with_message(
                 leaf,
-                format!(
-                    "must be greater than or equal to `{}`",
-                    leaves::FORWARDER_BACKOFF_BASE.key
-                ),
+                "must be greater than or equal to `forwarder_backoff_base`",
             ));
         } else {
             self.config.shared.endpoints.forwarder.backoff_max = value;
@@ -2007,10 +2042,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
     fn consume_metric_tag_filterlist(&mut self, leaf: &'static Leaf, value: Vec<serde_json::Value>) {
         let mut entries = Vec::with_capacity(value.len());
-        for raw in value {
+        for (index, raw) in value.into_iter().enumerate() {
             match parse_tag_filter_entry(leaf, raw) {
                 Ok(entry) => entries.push(entry),
-                Err(error) => self.record_error(error),
+                Err(error) => self.record_error(error.with_entry(index)),
             }
         }
         self.config.domains.dogstatsd.tag_filterlist = entries;
@@ -2139,10 +2174,7 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 
     fn consume_otlp_config_metrics_delta_ttl(&mut self, leaf: &'static Leaf, value: i64) {
         if value <= 0 {
-            self.record_error(TranslateError::new_with_message(
-                leaf,
-                format!("time to live must be positive: {value}"),
-            ));
+            self.record_error(TranslateError::new_with_message(leaf, "time to live must be positive"));
             return;
         }
         match parse_seconds(leaf, value) {
@@ -2158,7 +2190,11 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     fn consume_otlp_config_metrics_histograms_mode(&mut self, leaf: &'static Leaf, value: String) {
         match value.parse::<HistogramMode>() {
             Ok(mode) => self.config.domains.otlp.metrics.histogram_mode = mode,
-            Err(error) => self.record_error(TranslateError::new(leaf, error)),
+            Err(error) => self.record_error(TranslateError::new_with_context(
+                leaf,
+                "expected `nobuckets`, `counters`, or `distributions`",
+                error,
+            )),
         }
     }
 
@@ -2183,7 +2219,11 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     fn consume_otlp_config_metrics_sums_cumulative_monotonic_mode(&mut self, leaf: &'static Leaf, value: String) {
         match value.parse::<CumulativeMonotonicMode>() {
             Ok(mode) => self.config.domains.otlp.metrics.sums.cumulative_monotonic_mode = mode,
-            Err(error) => self.record_error(TranslateError::new(leaf, error)),
+            Err(error) => self.record_error(TranslateError::new_with_context(
+                leaf,
+                "expected `to_delta` or `raw_value`",
+                error,
+            )),
         }
     }
 
@@ -2192,14 +2232,22 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     ) {
         match value.parse::<InitialCumulativeMonotonicValue>() {
             Ok(mode) => self.config.domains.otlp.metrics.sums.initial_cumulative_monotonic_value = mode,
-            Err(error) => self.record_error(TranslateError::new(leaf, error)),
+            Err(error) => self.record_error(TranslateError::new_with_context(
+                leaf,
+                "expected `auto`, `drop`, or `keep`",
+                error,
+            )),
         }
     }
 
     fn consume_otlp_config_metrics_summaries_mode(&mut self, leaf: &'static Leaf, value: String) {
         match value.parse::<SummaryMode>() {
             Ok(mode) => self.config.domains.otlp.metrics.summaries.mode = mode,
-            Err(error) => self.record_error(TranslateError::new(leaf, error)),
+            Err(error) => self.record_error(TranslateError::new_with_context(
+                leaf,
+                "expected `gauges` or `noquantiles`",
+                error,
+            )),
         }
     }
 
@@ -2236,7 +2284,11 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     fn consume_otlp_config_receiver_protocols_grpc_transport(&mut self, leaf: &'static Leaf, value: String) {
         match value.parse::<GrpcTransport>() {
             Ok(transport) => self.config.domains.otlp.receiver.grpc.transport = transport,
-            Err(error) => self.record_error(TranslateError::new(leaf, error)),
+            Err(error) => self.record_error(TranslateError::new_with_context(
+                leaf,
+                "expected `tcp` or `unix`",
+                error,
+            )),
         }
     }
 
@@ -2322,7 +2374,11 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         if let Some(v) = value {
             match u64::try_from(v) {
                 Ok(max_age) => self.config.domains.otlp.receiver.http.cors.max_age = max_age,
-                Err(error) => self.record_error(TranslateError::new(leaf, error)),
+                Err(error) => self.record_error(TranslateError::new_with_context(
+                    leaf,
+                    "max age must be greater than or equal to 0",
+                    error,
+                )),
             }
         }
     }
@@ -2364,7 +2420,11 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         match value.parse::<ContainerTagPromotion>() {
             Ok(mode) => self.config.domains.otlp.traces.container_tag_promotion = mode,
             Err(error) => {
-                self.record_error(TranslateError::new(leaf, error));
+                self.record_error(TranslateError::new_with_context(
+                    leaf,
+                    "expected `off`, `duplicate`, or `rename`",
+                    error,
+                ));
             }
         }
     }
@@ -2376,7 +2436,11 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     fn consume_otlp_config_traces_internal_port(&mut self, leaf: &'static Leaf, value: i64) {
         match u16::try_from(value) {
             Ok(port) => self.config.domains.otlp.traces.internal_port = port,
-            Err(error) => self.record_error(TranslateError::new(leaf, error)),
+            Err(error) => self.record_error(TranslateError::new_with_context(
+                leaf,
+                "port must be between 0 and 65535",
+                error,
+            )),
         }
     }
 
@@ -2564,7 +2628,11 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
             Ok(value) => {
                 self.config.shared.endpoints.compression.agent_zstd_level = ConfigValue::new(value, provenance);
             }
-            Err(error) => self.record_error(TranslateError::new(leaf, error)),
+            Err(error) => self.record_error(TranslateError::new_with_context(
+                leaf,
+                "compressor level must be between -2147483648 and 2147483647",
+                error,
+            )),
         }
     }
 
@@ -2688,14 +2756,16 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
 /// A helper to parse values in the schema that are denominated in seconds (per documentation) but
 /// represented as i64 values.
 fn parse_seconds(leaf: &'static Leaf, value: i64) -> Result<Duration> {
-    let seconds = u64::try_from(value)
-        .map_err(|e| TranslateError::new_with_context(leaf, "invalid duration seconds value", e))?;
+    let seconds = u64::try_from(value).map_err(|e| {
+        TranslateError::new_with_context(leaf, "number of seconds must be greater than or equal to 0", e)
+    })?;
     Ok(Duration::from_secs(seconds))
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::error::Error as _;
     use std::fmt;
     use std::path::PathBuf;
     use std::time::Duration;
@@ -2715,7 +2785,7 @@ mod tests {
     };
     use agent_data_plane_config::shared::{EcsDeploymentMode, V3SeriesMode};
     use agent_data_plane_config::{ConfigValue, SalukiConfiguration};
-    use datadog_agent_config::{apply_datadog_env_vars, DatadogConfiguration, TranslateErrors};
+    use datadog_agent_config::{apply_datadog_env_vars, leaves, DatadogConfiguration, TranslateErrors};
     use saluki_config::dynamic::{ConfigSetting, Provenance as StreamProvenance};
     use serde_json::{json, Value};
 
@@ -2723,6 +2793,19 @@ mod tests {
     use crate::compatibility::log_capture;
     use crate::saluki_only::SalukiOnly;
     use crate::source::SourceTree;
+
+    /// Returns the text of the cause of the only error in `errors`.
+    #[track_caller]
+    fn only_cause(errors: &TranslateErrors) -> String {
+        let errors: Vec<_> = errors.into_iter().collect();
+        let [error] = errors[..] else {
+            panic!("expected one error, got {errors:?}");
+        };
+        error
+            .source()
+            .expect("the error should keep the parser's error as its cause")
+            .to_string()
+    }
 
     /// Translates `sources`, treating every value it supplies as one an input set explicitly.
     ///
@@ -4266,10 +4349,16 @@ mod tests {
         let (config, errors) =
             translate_explicit(json!({ "logs_enabled": true, "logs_config": { "processing_rules": rules } }));
 
-        let error = errors.expect("an undecodable rule should fail").to_string();
+        let errors = errors.expect("an undecodable rule should fail");
+        let text = errors.to_string();
         assert!(
-            error.contains("`logs_config.processing_rules`, Invalid processing rules: processing rule 1: `name` expected a string, got a list"),
-            "unexpected error: {error}"
+            text.contains("`logs_config.processing_rules`, entry 1, expected a map with text in `type`, `name`, `pattern`, and `replace_placeholder`, and a list in `matching`"),
+            "unexpected error: {text}"
+        );
+        let cause = only_cause(&errors);
+        assert!(
+            cause.contains("`name` expected a string, got a list"),
+            "unexpected cause: {cause}"
         );
         assert_eq!(config.domains.logs.processing_rules, ProcessingRules::default());
     }
@@ -5110,10 +5199,18 @@ mod tests {
             "forwarder_backoff_base": 2.5,
             "forwarder_backoff_max": 2.4,
         }));
-        assert!(errors
-            .expect("a maximum below the base should record an error")
-            .to_string()
-            .contains("forwarder_backoff_max"));
+        // The reason is fixed text, so this checks that it names the other setting correctly.
+        assert_eq!(
+            errors
+                .expect("a maximum below the base should record an error")
+                .into_iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            [format!(
+                "error translating config key `forwarder_backoff_max`, must be greater than or equal to `{}`",
+                leaves::FORWARDER_BACKOFF_BASE.key
+            )]
+        );
     }
 
     #[test]
@@ -5194,9 +5291,15 @@ mod tests {
 
             for raw in ["-1MB", "abc"] {
                 let (_, errors) = translate_explicit(json!({ key: raw }));
-                let error = errors.unwrap_or_else(|| panic!("`{raw}` for {key} should record an error"));
-                assert!(error.to_string().contains(key), "{error}");
-                assert!(error.to_string().contains(raw), "{error}");
+                let errors = errors.unwrap_or_else(|| panic!("`{raw}` for {key} should record an error"));
+                assert!(
+                    errors
+                        .to_string()
+                        .contains(&format!("`{key}`, expected a size, such as `10MB`")),
+                    "{errors}"
+                );
+                let cause = only_cause(&errors);
+                assert!(cause.contains(raw), "{cause}");
             }
         }
     }
@@ -5682,6 +5785,49 @@ mod tests {
     }
 
     #[test]
+    fn each_bad_list_entry_records_an_error_with_its_index() {
+        let (_, errors) = translate_explicit(json!({
+            "metric_tag_filterlist": ["cr-a", { "metric_name": "valid" }, { "tags": ["orphan"] }],
+        }));
+
+        let errors = errors.expect("the bad entries should record translation errors");
+        let entries: Vec<_> = errors.into_iter().map(|error| (error.key(), error.entry())).collect();
+        assert_eq!(
+            entries,
+            [("metric_tag_filterlist", Some(0)), ("metric_tag_filterlist", Some(2))]
+        );
+    }
+
+    #[test]
+    fn warnings_for_unusable_list_settings_name_the_entry_and_omit_the_value() {
+        // Mapping and prefix rules are dropped with a warning instead of an error.
+        for (sources, expected) in [
+            (
+                json!({ "dogstatsd_mapper_profiles": [{ "name": "valid", "prefix": "valid." }, "secret-api-key"] }),
+                "`dogstatsd_mapper_profiles`, entry 1, expected a map with `name` and `prefix`, and optionally a list of `mappings`",
+            ),
+            (
+                json!({ "metric_filterlist_prefix": [{ "prefix": "valid." }, { "prefix": ["secret-api-key"] }] }),
+                "`metric_filterlist_prefix`, entry 1, `prefix` can't be read as a string",
+            ),
+            (
+                json!({ "metric_filterlist_prefix": [{ "except_exact": [["secret-api-key"]] }] }),
+                "`metric_filterlist_prefix`, entry 0, `except_exact` can't be read as a list of strings",
+            ),
+        ] {
+            let ((_, errors), events) = log_capture::capture(|| translate_explicit(sources));
+
+            assert!(errors.is_none(), "{errors:?}");
+            let fields: Vec<_> = events.iter().flat_map(|event| event.fields.values()).collect();
+            assert!(fields.iter().any(|field| field.contains(expected)), "{fields:?}");
+            assert!(
+                !fields.iter().any(|field| field.contains("secret-api-key")),
+                "{fields:?}"
+            );
+        }
+    }
+
+    #[test]
     fn ipc_settings_default_to_schema_values_when_unset() {
         // The typed model derives `Default`, so a translation that silently skipped these keys would
         // leave zeroes behind and still look healthy. Pin the schema defaults instead.
@@ -5874,7 +6020,8 @@ mod tests {
         assert_eq!(config.domains.otlp.metrics.summaries.mode, SummaryMode::Gauges);
         let errors = errors.expect("invalid mode should record a translation error");
         assert!(errors.to_string().contains("otlp_config.metrics.summaries.mode"));
-        assert!(errors.to_string().contains("unknown summary mode `unsupported`"));
+        assert!(errors.to_string().contains("expected `gauges` or `noquantiles`"));
+        assert!(only_cause(&errors).contains("unknown summary mode `unsupported`"));
     }
 
     #[test]
@@ -5916,9 +6063,8 @@ mod tests {
         assert!(errors
             .to_string()
             .contains("otlp_config.metrics.sums.cumulative_monotonic_mode"));
-        assert!(errors
-            .to_string()
-            .contains("unknown cumulative monotonic sum mode `unsupported`"));
+        assert!(errors.to_string().contains("expected `to_delta` or `raw_value`"));
+        assert!(only_cause(&errors).contains("unknown cumulative monotonic sum mode `unsupported`"));
     }
 
     #[test]
@@ -5966,9 +6112,8 @@ mod tests {
         assert!(errors
             .to_string()
             .contains("otlp_config.metrics.sums.initial_cumulative_monotonic_value"));
-        assert!(errors
-            .to_string()
-            .contains("unknown initial cumulative monotonic value `unsupported`"));
+        assert!(errors.to_string().contains("expected `auto`, `drop`, or `keep`"));
+        assert!(only_cause(&errors).contains("unknown initial cumulative monotonic value `unsupported`"));
     }
 
     #[test]

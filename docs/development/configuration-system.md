@@ -198,11 +198,57 @@ The environment reader and the retained sources keep the original string, and th
 Translation logs the warning, which names the setting but omits its value. See
 [Warnings during translation](#warnings-during-translation).
 
+## Recovery policies
+
+A value can deserialize and still fail translation, such as a negative worker count. An overlay entry with `full` or
+`partial` support can declare what ADP does about it in a `recovery` field:
+
+```yaml
+dogstatsd_workers_count:
+  recovery:
+    local: defer
+    initial: use_local_or_default
+    update: keep_previous
+```
+
+The field names one action for each context:
+
+| Context | When it applies | Actions |
+|---|---|---|
+| `local` | A load of the local configuration | `reject`, `defer`, `use_schema_default` |
+| `initial` | The first snapshot from the Agent | `reject`, `use_local_or_default` |
+| `update` | Each later update, including a snapshot after a reconnect | `reject_update`, `use_local_or_default`, `keep_previous` |
+
+- `reject` stops ADP from starting, and `reject_update` drops the whole update.
+- `defer` lets the first snapshot decide whether the bad local value matters.
+- `use_schema_default` uses the schema default.
+- `use_local_or_default` uses the local value if there is one, and the schema default otherwise.
+- `keep_previous` keeps the last value that ADP accepted from the Agent.
+
+An entry without `recovery` rejects in every context. The build fails if a context is missing, if a context names an
+action that it doesn't offer, or if an entry with `none` or `unknown` support has the field.
+
+Code generation copies the policy to `Leaf::recovery`. The configuration system doesn't act on a policy yet, and no entry
+declares one: every translation error rejects.
+
+### Translation errors
+
+A misplaced credential can end up in any setting, so a `TranslateError` never prints the value that failed. It holds:
+
+- the setting's `Leaf`
+- a fixed reason, which is a `&'static str` so that a value can't be formatted into it
+- the index of the bad entry, for a list: set it with `with_entry`
+- the underlying error as its cause, which can contain the value
+
+`Display` prints the key, the entry, and the reason. Only `source()` and the `Debug` form expose the cause, so don't log
+either. Say in the reason what the setting accepts, because the log doesn't show the cause.
+
 ## Documented enum settings
 
 A `string` setting whose schema documentation names a closed set of values becomes an enum in `agent-data-plane-config`
-with `#[default]` and `FromStr`. Match the Agent's behavior: warn and fall back, or record a `TranslateError`. Serialize
-using the `FromStr` spelling.
+with `#[default]` and `FromStr`. Match the Agent's behavior: warn and fall back, or record a `TranslateError`. A recorded
+error needs a fixed reason that lists the accepted values, such as ``expected `tcp` or `unix` ``. Serialize using the
+`FromStr` spelling.
 
 ## Warnings during translation
 
@@ -255,7 +301,8 @@ that the typed model doesn't carry, so they read the sources rather than the mod
 Startup translation is strict. Live updates are translated against tentative state. On success, the update task
 replaces the retained sources and publishes the typed model before releasing the sources lock. Separate reads of the
 model and the sources can still observe different versions; they don't form a combined snapshot. On failure, the task
-keeps the last-known-good model and leaves the sources as they were.
+keeps the last-known-good model and leaves the sources as they were. It logs one warning for the rejected update, with
+its `context`, its `event` (`snapshot` or `partial`), and the `error`.
 
 `ConfigurationSystem` holds the read-only `LiveSource` of a `live::channel`, and the update task owns its only
 `LivePublisher`. Tests that need a changing value create their own channel and publish replacements through it.

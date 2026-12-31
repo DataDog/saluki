@@ -328,7 +328,7 @@ setting. Further work on this problem is deferred and out of scope for this desi
    [DataDog/saluki#2564](https://github.com/DataDog/saluki/issues/2564), and it resolves
    [DataDog/saluki#2199](https://github.com/DataDog/saluki/issues/2199) for every setting in the
    overlay.
-2. [ ] Add `recovery` to the overlay and the leaf, along with structured diagnostics. Declare no
+2. [x] Add `recovery` to the overlay and the leaf, along with structured diagnostics. Declare no
    policies yet, so that every translation error still rejects. Test that the build refuses a
    missing context and an action that the context does not offer. Check the [replay
    expectations](../../../lib/agent-data-plane-config-system/src/corpus_replay/expected.rs).

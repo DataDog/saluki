@@ -305,11 +305,12 @@ mod tests {
     }
 
     /// Overlay metadata belongs to code generation and configuration validation, not runtime code.
-    /// Code generation build-depends on it, and the corpus tests check recordings against the support inventory.
+    /// Code generation build-depends on it. Tests dev-depend on it to run the generators on small overlays, and to check
+    /// recordings against the support inventory.
     #[test]
     fn overlay_model_is_used_only_by_code_generation_and_configuration_tests() {
         let build_dependents = [DATADOG_CONFIG, CONFIG_DOCS];
-        let dev_dependents = [CONFIG_SYSTEM, CORPUS];
+        let dev_dependents = [CONFIG_SYSTEM, CORPUS, DATADOG_CONFIG];
         let workspace = workspace();
         let links: Vec<String> = workspace
             .member(OVERLAY_MODEL)
