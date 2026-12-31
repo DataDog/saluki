@@ -1,0 +1,4 @@
+- description: Saluki performance review candidates
+- queries: .
+- include:
+    id: /saluki\/perf\/.*/

@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Check positive and negative examples against real Rust standard-library types.
+set -euo pipefail
+
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+if [[ $# -ne 0 ]]; then
+  echo "Usage: tools/codeql/test-perf" >&2
+  exit 2
+fi
+if [[ -z "${SALUKI_CODEQL_DB_LOCKED:-}" ]]; then
+  SALUKI_CODEQL_DB_LOCKED=1 exec "$root/tools/codeql/with-db-lock" "$0" "$@"
+fi
+require_codeql
+fixture="$root/tools/codeql/tests/collections"
+out="$work/test-results"
+mkdir -p "$out"
+cd "$fixture"
+export RUST_SRC_PATH=${RUST_SRC_PATH:-$(rustc --print sysroot)/lib/rustlib/src/rust/library}
+
+"$codeql" database create "$work/db/collections-test" --overwrite \
+  --language=rust --build-mode=none --source-root="$fixture" --threads="$threads" --ram="$ram"
+"$codeql" database analyze "$work/db/collections-test" \
+  "$root/tools/codeql/perf/SortForExtremum.ql" "$root/tools/codeql/perf/DoubleMapLookup.ql" \
+  --threads="$threads" --ram="$ram" --max-disk-cache=6000 --rerun \
+  --format=sarif-latest --output="$out/collections.sarif"
+
+python3 - "$fixture/lib.rs" "$out/collections.sarif" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+source, report = map(Path, sys.argv[1:])
+expected = set()
+for line_number, line in enumerate(source.read_text().splitlines(), 1):
+    if match := re.search(r"// codeql: ([\w-]+) (production|test)", line):
+        expected.add(("saluki/perf/" + match[1], line_number + 1, match[2]))
+assert len(expected) == 3, "The fixtures must include all three positive examples."
+
+actual = set()
+for run in json.loads(report.read_text())["runs"]:
+    for result in run.get("results", []):
+        location = result["locations"][0]["physicalLocation"]
+        assert location["artifactLocation"]["uri"] == "lib.rs", location
+        message = result["message"]["text"]
+        scope = re.match(r"\\*\[(production|test)\\*\]", message)
+        assert scope, message
+        finding = (result["ruleId"], location["region"]["startLine"], scope[1])
+        assert finding not in actual, f"Duplicate finding: {finding}"
+        actual.add(finding)
+
+assert actual == expected, f"Missing findings: {expected - actual}; unexpected findings: {actual - expected}"
+print("Passed: three expected findings; no findings for required sorting, mutations, or custom methods.")
+PY

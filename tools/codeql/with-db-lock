@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Run a command while holding the exclusive lock on the local CodeQL database.
+#
+# Building, replacing, and evaluating the database all take this lock, so a
+# rebuild never deletes a database another command is reading and concurrent
+# evaluations never share its evaluation cache. Linux provides flock(1); macOS
+# provides lockf(1).
+set -euo pipefail
+
+source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
+lock="$work/db.lock"
+mkdir -p "$(dirname "$lock")"
+if command -v flock >/dev/null; then
+  exec flock "$lock" "$@"
+fi
+if command -v lockf >/dev/null; then
+  exec lockf -k "$lock" "$@"
+fi
+echo "CodeQL commands need flock (Linux) or lockf (macOS) to protect the database." >&2
+exit 1
