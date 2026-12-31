@@ -54,10 +54,10 @@ procedure:
     baseline: intake-agent
     otlp_direct_analysis_mode: true
     traces:
-      # The fixture holds 95 spans. Both sides drop four of them, so 91 spans in 84 traces reach each side. A trace
+      # The fixture holds 97 spans. Both sides drop four of them, so 93 spans in 86 traces reach each side. A trace
       # is a distinct low half of the trace ID, so the spans of `probe-conv-high` that share a low half count once.
-      min_traces: 84
-      min_spans: 91
+      min_traces: 86
+      min_spans: 93
       # The spans that both sides send with the same service, name and resource. A span whose service, name or
       # resource differs between the sides is in `known_differences`.
       spans:
@@ -161,6 +161,23 @@ procedure:
           meta: {k8s.pod.name: conv-pod-first, kube_namespace: {absent: true}}
         - {service: probe-conv-span-env, name: Internal, resource: otlpprobe.conv.resource.span_only}
         - {service: probe-conv-span-service, name: Internal, resource: otlpprobe.conv.naming.service_attribute}
+        - service: probe-conv-typed
+          name: Internal
+          resource: otlpprobe.conv.resource.typed
+          meta:
+            conv.res.bytes: AAEC/w==
+            conv.res.no_value: ""
+            conv.scope.bytes: AAEC/w==
+            conv.scope.no_value: ""
+        - service: probe-conv-typed
+          name: Internal
+          resource: otlpprobe.conv.resource.typed_precedence
+          meta:
+            conv.res.bytes: AAEC/w==
+            conv.res.int: "5"
+            conv.res.no_value: span
+            conv.scope.bytes: AAEC/w==
+            conv.scope.no_value: ""
         - {service: probe-conv-zero, name: Internal, resource: otlpprobe.conv.zero.control}
       # Both sides drop the spans with a zero trace ID, a zero low half of the trace ID or a zero span ID, and
       # the root span of the trace with the zero span ID. The control span of the same service reaches both.

@@ -1398,14 +1398,15 @@ pub(crate) mod tests {
                 "res_lib",
                 "res_lib",
             ),
-            // An empty or numeric span `component` hides the one of the resource.
+            // On V2, a resource `component` fills an empty span tag. On V1, the empty span tag wins.
             (
                 vec![string_kv("component", "res-lib")],
                 vec![],
                 vec![string_kv("component", "")],
-                "span",
+                "res_lib",
                 "span",
             ),
+            // A numeric span `component` takes precedence over the resource but does not supply a name.
             (
                 vec![string_kv("component", "res-lib")],
                 vec![],
@@ -2985,6 +2986,48 @@ pub(crate) mod tests {
         let tags: Vec<_> = tags.into_iter().map(|tag| tag.as_str().to_string()).collect();
         assert!(tags.contains(&"kube_namespace:payments".to_string()), "got {tags:?}");
         assert!(tags.contains(&"pod_name:web-1".to_string()), "got {tags:?}");
+    }
+
+    #[test]
+    fn translate_spans_does_not_make_container_tags_from_bytes_or_valueless_attributes() {
+        // Rendering bytes as span tags does not turn them into strings for container tag resolution.
+        let bytes = |key: &str| KeyValue {
+            key: key.to_string(),
+            value: Some(AnyValue {
+                value: Some(Value::BytesValue(vec![1])),
+            }),
+        };
+        let valueless = |key: &str| KeyValue {
+            key: key.to_string(),
+            value: Some(AnyValue::default()),
+        };
+        let rs = build_resource_spans(
+            vec![
+                bytes("container.id"),
+                bytes("kube_namespace"),
+                valueless("k8s.pod.name"),
+                valueless("host.name"),
+            ],
+            vec![span([1; 16], [1; 8], vec![])],
+        );
+
+        let traces = translate(rs);
+        assert_eq!(traces.len(), 1);
+        let trace = &traces[0];
+        assert!(trace.payload.resolved_container_tags().is_empty());
+        assert!(trace.payload.container_id.is_empty());
+        for key in ["container.id", "kube_namespace"] {
+            assert_eq!(span_attr(trace, key).as_deref(), Some("AQ=="), "{key}");
+            assert_eq!(
+                trace.attributes.get(key),
+                Some(&AttributeValue::Bytes(vec![1])),
+                "{key}"
+            );
+        }
+        for key in ["k8s.pod.name", "host.name"] {
+            assert_eq!(span_attr(trace, key).as_deref(), Some(""), "{key}");
+            assert!(!trace.attributes.contains_key(key), "{key}");
+        }
     }
 
     #[test]

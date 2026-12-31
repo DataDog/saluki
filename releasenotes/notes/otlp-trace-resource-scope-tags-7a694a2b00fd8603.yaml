@@ -1,0 +1,14 @@
+---
+fixes:
+  - |
+    OTLP traces render resource and scope attributes as string tags in the same format as the Datadog Agent.
+    Bytes become base64, attributes without values become empty strings, and arrays and maps use the Agent's JSON format.
+  - |
+    An OTLP resource attribute can fill an empty span tag with the same mapped key.
+    A scope attribute without a value can clear a tag, but an empty scope tag does not replace a numeric span attribute.
+  - |
+    OTLP resource and string-valued span attributes named ``sampling.priority`` keep that tag name.
+    Only numeric span attributes with that name become the ``_sampling_priority_v1`` metric.
+  - |
+    An OTLP resource ``env`` or ``version`` without a value becomes an empty span tag. If the root span has an empty
+    ``env`` or ``version``, the trace payload no longer takes that value from another span.

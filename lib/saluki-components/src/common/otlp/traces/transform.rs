@@ -35,9 +35,7 @@ use crate::common::otlp::semantics::{DdSpanAccessor, OtelSpanAccessor};
 use crate::common::otlp::traces::sampling::sample_rate_from_tracestate;
 use crate::common::otlp::traces::translator::{convert_span_id, convert_trace_id, convert_trace_id_high};
 use crate::common::otlp::util::{get_string_attribute, is_custom_container_tag_key, DEPLOYMENT_ENVIRONMENT_KEY};
-use crate::common::otlp::value::{
-    otlp_scalar_as_string, otlp_value_as_string, otlp_value_to_json_value, otlp_value_to_string,
-};
+use crate::common::otlp::value::{otlp_scalar_as_string, otlp_value_as_string, otlp_value_to_json_value};
 use crate::common::otlp::Metrics;
 use crate::common::traces::normalize::{
     is_normalized_tag_value, is_structured_meta_key, needs_name_normalization, normalize_name,
@@ -445,19 +443,15 @@ pub fn otel_span_to_dd_span(
     }
 
     for attribute in resource_attributes {
-        let Some(value) = attribute.value.as_ref().and_then(|wrapper| wrapper.value.as_ref()) else {
-            continue;
-        };
-        if let Some(serialized) = otlp_value_to_string(value) {
-            conditionally_map_otlp_attribute(
-                attribute.key.as_str(),
-                AttributeValue::String(MetaString::from_interner(&serialized, interner)),
-                &mut attrs,
-                interner,
-                string_builder,
-                conversion.keep_custom_container_tags,
-            );
-        }
+        let value = attribute.value.as_ref().and_then(|wrapper| wrapper.value.as_ref());
+        conditionally_map_otlp_attribute(
+            &attribute.key,
+            string_attribute_value(value, interner),
+            &mut attrs,
+            interner,
+            string_builder,
+            conversion.keep_custom_container_tags,
+        );
     }
 
     if let Some(scope) = instrumentation_scope {
@@ -1101,7 +1095,7 @@ pub fn otel_to_dd_span_minimal(
     }
 
     // An explicit numeric `_sample_rate` span attribute wins over the rate decoded from the tracestate. It is
-    // applied here, ahead of the generic attribute mapping, because that mapping never overwrites an existing key.
+    // applied here so generic attribute mapping preserves the chosen rate.
     let explicit_sample_rate = span_attributes
         .iter()
         .find(|attribute| attribute.key == SAMPLE_RATE_KEY)
@@ -1701,10 +1695,6 @@ fn map_attribute_generic(
     attribute: &KeyValue, attrs: &mut FastHashMap<MetaString, AttributeValue>, interner: &GenericMapInterner,
     string_builder: &mut StringBuilder<GenericMapInterner>, keep_custom_container_tags: bool,
 ) {
-    if attribute.key.is_empty() {
-        return;
-    }
-
     let value = match attribute.value.as_ref().and_then(|wrapper| wrapper.value.as_ref()) {
         Some(OtlpValue::StringValue(s)) => AttributeValue::String(MetaString::from_interner(s.as_str(), interner)),
         Some(OtlpValue::BoolValue(b)) => AttributeValue::Bool(*b),
@@ -1722,26 +1712,29 @@ fn map_attribute_generic(
     );
 }
 
-/// Renders an OTLP value that has no numeric or boolean form in a span as a string attribute.
-///
-/// Bytes become base64 and an absent value becomes the empty string. Arrays and key-value lists become JSON.
+/// Renders an OTLP value as a string attribute in the Datadog Agent's format.
 fn string_attribute_value(value: Option<&OtlpValue>, interner: &GenericMapInterner) -> AttributeValue {
     AttributeValue::String(MetaString::from_interner(&otlp_value_as_string(value), interner))
 }
 
+/// Copies scope attributes as string tags without mapping their keys.
+///
+/// A scope tag replaces an existing value, except that an empty tag leaves a number in place.
+/// The Agent stores numbers separately and keeps them alongside the empty tags.
 fn instrumentation_scope_attributes_to_attrs(
     scope: &OtlpInstrumentationScope, attrs: &mut FastHashMap<MetaString, AttributeValue>,
     interner: &GenericMapInterner,
 ) {
     for attribute in &scope.attributes {
-        let Some(value) = attribute.value.as_ref().and_then(|wrapper| wrapper.value.as_ref()) else {
+        let key = attribute.key.as_str();
+        let value = otlp_value_as_string(attribute.value.as_ref().and_then(|wrapper| wrapper.value.as_ref()));
+        if value.is_empty() && attrs.get(key).is_some_and(|existing| existing.as_f64().is_some()) {
             continue;
-        };
-        if let Some(serialized) = otlp_value_to_string(value) {
-            let key = MetaString::from_interner(attribute.key.as_str(), interner);
-            let value = MetaString::from_interner(serialized.as_str(), interner);
-            attrs.insert(key, AttributeValue::String(value));
         }
+        attrs.insert(
+            MetaString::from_interner(key, interner),
+            AttributeValue::String(MetaString::from_interner(&value, interner)),
+        );
     }
 }
 // span_contains_exception_event checks if the span contains at least one exception span event.
@@ -2104,10 +2097,9 @@ fn key_values_to_json_object(attributes: &[KeyValue]) -> Option<JsonMap<String, 
     }
 }
 
-// Mirrors SetMetaOTLPIfEmpty / SetMetricOTLPIfEmpty from the Go agent
-// (pkg/trace/transform/transform.go). Checks whether `key` maps to a
-// Datadog convention key, then inserts `value` into `attrs` if not already
-// present, with key-specific special-case handling.
+/// Maps an OTLP attribute to its Datadog key and writes it if the key is not set.
+///
+/// An empty string does not count as set. Span fields are handled separately, and some keys become metrics.
 fn conditionally_map_otlp_attribute(
     key: &str, value: AttributeValue, attrs: &mut FastHashMap<MetaString, AttributeValue>,
     interner: &GenericMapInterner, string_builder: &mut StringBuilder<GenericMapInterner>,
@@ -2117,7 +2109,7 @@ fn conditionally_map_otlp_attribute(
     else {
         return;
     };
-    if attrs.contains_key(&mapped_key) {
+    if mapped_key.is_empty() || attribute_is_set(attrs, &mapped_key) {
         return;
     }
     match mapped_key.as_ref() {
@@ -2125,28 +2117,36 @@ fn conditionally_map_otlp_attribute(
             // handled elsewhere
         }
         ANALYTICS_EVENT_KEY => {
-            if !attrs.contains_key(EVENT_EXTRACTION_METRIC_KEY) {
+            if !attribute_is_set(attrs, EVENT_EXTRACTION_METRIC_KEY) {
                 let parsed = match &value {
                     AttributeValue::Bool(b) => Some(*b),
                     AttributeValue::String(s) => parse_bool(s.as_ref()),
                     _ => None,
                 };
                 if let Some(parsed) = parsed {
-                    attrs
-                        .entry(MetaString::from_static(EVENT_EXTRACTION_METRIC_KEY))
-                        .or_insert(AttributeValue::Float(if parsed { 1.0 } else { 0.0 }));
+                    attrs.insert(
+                        MetaString::from_static(EVENT_EXTRACTION_METRIC_KEY),
+                        AttributeValue::Float(if parsed { 1.0 } else { 0.0 }),
+                    );
                 }
             }
         }
+        "sampling.priority" if value.as_f64().is_some() => {
+            if !attribute_is_set(attrs, SAMPLING_PRIORITY_METRIC_KEY) {
+                attrs.insert(MetaString::from_static(SAMPLING_PRIORITY_METRIC_KEY), value);
+            }
+        }
         _ => {
-            let storage_key = if mapped_key.as_ref() == "sampling.priority" {
-                MetaString::from_static(SAMPLING_PRIORITY_METRIC_KEY)
-            } else {
-                mapped_key
-            };
-            attrs.entry(storage_key).or_insert(value);
+            attrs.insert(mapped_key, value);
         }
     }
+}
+
+/// Returns `true` if the key holds a value other than an empty string.
+fn attribute_is_set(attrs: &FastHashMap<MetaString, AttributeValue>, key: &str) -> bool {
+    attrs
+        .get(key)
+        .is_some_and(|existing| existing.as_string().is_none_or(|text| !text.is_empty()))
 }
 
 // GetDDKeyForOTLPAttribute looks for a key in the Datadog HTTP convention that matches the given key from the
@@ -2716,6 +2716,270 @@ mod tests {
         };
         map_attribute_generic(&no_key, &mut attrs, &interner, &mut string_builder, false);
         assert_eq!(attrs.len(), 1);
+    }
+
+    fn string_tag_cases() -> Vec<(KeyValue, &'static str)> {
+        vec![
+            (kv_value("bytes", OtlpValue::BytesValue(vec![0, 1, 2, 255])), "AAEC/w=="),
+            (kv_value("empty_bytes", OtlpValue::BytesValue(vec![])), ""),
+            (kv_empty("no_value"), ""),
+            (
+                KeyValue {
+                    key: "no_wrapper".to_string(),
+                    value: None,
+                },
+                "",
+            ),
+            (kv_str("str", "value"), "value"),
+            (kv_bool("bool", false), "false"),
+            (kv_int("int", 5), "5"),
+            (kv_double("double", 1.0), "1"),
+            (kv_double("fraction", 1.5), "1.5"),
+            (kv_double("negative_zero", -0.0), "-0"),
+            (kv_double("nan", f64::NAN), "NaN"),
+            (kv_double("large", 1e21), "1e+21"),
+            (kv_double("small", 1e-7), "1e-7"),
+            (kv_double("infinity", f64::INFINITY), "Infinity"),
+            (kv_double("negative_infinity", f64::NEG_INFINITY), "-Infinity"),
+            (
+                kv_value(
+                    "array",
+                    OtlpValue::ArrayValue(ArrayValue {
+                        values: vec![
+                            AnyValue::default(),
+                            any_value(OtlpValue::DoubleValue(1.0)),
+                            any_value(OtlpValue::BytesValue(vec![])),
+                        ],
+                    }),
+                ),
+                "[null,1,null]",
+            ),
+            (
+                kv_value(
+                    "map",
+                    map_value(vec![
+                        kv_empty("e"),
+                        kv_value("b", OtlpValue::BytesValue(b"hi".to_vec())),
+                    ]),
+                ),
+                r#"{"b":"aGk=","e":null}"#,
+            ),
+            (
+                kv_value("nan_array", array_value(vec![OtlpValue::DoubleValue(f64::NAN)])),
+                "",
+            ),
+            (
+                kv_value("infinite_map", map_value(vec![kv_double("x", f64::INFINITY)])),
+                "",
+            ),
+        ]
+    }
+
+    #[test]
+    fn resource_attributes_are_string_tags_on_both_receive_paths() {
+        // Both paths keep valueless resource attributes as empty tags and render bytes instead of a length placeholder.
+        // https://github.com/DataDog/saluki/issues/3715
+        let cases = string_tag_cases();
+        let resource = resource(cases.iter().map(|(attribute, _)| attribute.clone()).collect());
+        let span = OtlpSpan::default();
+        let v1 = convert_v1(&span, &resource, None, &conversion());
+        let v2 = convert_v2(&span, &resource, None, &conversion());
+        for (attribute, expected) in cases {
+            assert_eq!(meta_str(&v1, &attribute.key), Some(expected), "V1 {}", attribute.key);
+            assert_eq!(meta_str(&v2, &attribute.key), Some(expected), "V2 {}", attribute.key);
+        }
+    }
+
+    #[test]
+    fn scope_attributes_are_string_tags() {
+        let mut cases = string_tag_cases();
+        // Scope keys do not go through the convention mapper.
+        cases.extend([(kv_str("url.full", "u"), "u"), (kv_empty("operation.name"), "")]);
+        let scope = OtlpInstrumentationScope {
+            attributes: cases.iter().map(|(attribute, _)| attribute.clone()).collect(),
+            ..Default::default()
+        };
+        let span = OtlpSpan::default();
+        let resource = Resource::default();
+        let v2 = convert_v2(&span, &resource, Some(&scope), &conversion());
+        let v1 = convert_v1(&span, &resource, Some(&scope), &conversion());
+        for (attribute, expected) in cases {
+            assert_eq!(meta_str(&v2, &attribute.key), Some(expected), "{}", attribute.key);
+            assert!(!v1.attributes.contains_key(attribute.key.as_str()), "{}", attribute.key);
+        }
+        assert!(!v2.attributes.contains_key("http.url"));
+    }
+
+    #[test]
+    fn attribute_precedence_matches_the_agent() {
+        const KEY: &str = "conv.value";
+        let text = |value| kv_str(KEY, value);
+        let empty = || kv_empty(KEY);
+        let number = || kv_int(KEY, 7);
+        let boolean = || kv_bool(KEY, false);
+        // Resource attributes fill empty span tags. Scope attributes take precedence, but an empty scope tag
+        // leaves a number in place because the Agent keeps both and ADP has one slot per key.
+        let cases = [
+            (
+                "span over resource",
+                text("span"),
+                Some(text("res")),
+                None,
+                string("span"),
+            ),
+            (
+                "scope over both",
+                text("span"),
+                Some(text("res")),
+                Some(text("scope")),
+                string("scope"),
+            ),
+            ("resource fills empty", text(""), Some(text("res")), None, string("res")),
+            (
+                "resource fills valueless",
+                empty(),
+                Some(text("res")),
+                None,
+                string("res"),
+            ),
+            ("empty resource", text("span"), Some(text("")), None, string("span")),
+            ("valueless resource", text("span"), Some(empty()), None, string("span")),
+            ("empty scope", text("span"), None, Some(text("")), string("")),
+            ("valueless scope", text("span"), None, Some(empty()), string("")),
+            (
+                "number over resource",
+                number(),
+                Some(text("res")),
+                None,
+                AttributeValue::Int(7),
+            ),
+            (
+                "scope over number",
+                number(),
+                None,
+                Some(text("scope")),
+                string("scope"),
+            ),
+            (
+                "number over empty scope",
+                number(),
+                None,
+                Some(text("")),
+                AttributeValue::Int(7),
+            ),
+            (
+                "number over valueless scope",
+                number(),
+                None,
+                Some(empty()),
+                AttributeValue::Int(7),
+            ),
+            (
+                "false over resource",
+                boolean(),
+                Some(text("res")),
+                None,
+                AttributeValue::Bool(false),
+            ),
+            ("valueless scope over false", boolean(), None, Some(empty()), string("")),
+            ("both empty", text(""), Some(empty()), None, string("")),
+        ];
+        for (name, span, resource_attribute, scope_attribute, expected) in cases {
+            let dd_span = convert_v2(
+                &fixture_span("precedence", SpanKind::Internal, vec![span]),
+                &resource(resource_attribute.into_iter().collect()),
+                scope_attribute
+                    .map(|attribute| OtlpInstrumentationScope {
+                        attributes: vec![attribute],
+                        ..Default::default()
+                    })
+                    .as_ref(),
+                &conversion(),
+            );
+            assert_eq!(dd_span.attributes.get(KEY), Some(&expected), "{name}");
+        }
+    }
+
+    #[test]
+    fn empty_attributes_with_special_keys_match_the_agent() {
+        let convert = |span, resource_attributes| {
+            convert_v2(
+                &fixture_span("special", SpanKind::Internal, span),
+                &resource(resource_attributes),
+                None,
+                &conversion(),
+            )
+        };
+        let dd_span = convert(
+            vec![
+                kv_empty(ANALYTICS_EVENT_KEY),
+                kv_str(HTTP_STATUS_CODE_KEY, ""),
+                kv_str("env", ""),
+                kv_str("url.full", ""),
+                kv_str("http.url", "u"),
+            ],
+            vec![
+                kv_empty(EVENT_EXTRACTION_METRIC_KEY),
+                kv_str(ANALYTICS_EVENT_KEY, "true"),
+                kv_str(SEMCONV_HTTP_RESPONSE_STATUS_CODE, "200"),
+                kv_str("env", "prod"),
+                kv_empty("db.name"),
+                kv_str("db.namespace", "app"),
+            ],
+        );
+        assert!(!dd_span.attributes.contains_key(ANALYTICS_EVENT_KEY));
+        assert_eq!(
+            dd_span.attributes.get(EVENT_EXTRACTION_METRIC_KEY),
+            Some(&AttributeValue::Float(1.0))
+        );
+        assert_eq!(
+            dd_span.attributes.get(HTTP_STATUS_CODE_KEY),
+            Some(&AttributeValue::Float(200.0))
+        );
+        assert_eq!(meta_str(&dd_span, "env"), Some("prod"));
+        assert_eq!(meta_str(&dd_span, "http.url"), Some("u"));
+        assert_eq!(meta_str(&dd_span, "db.name"), Some(""));
+
+        let reserved = ["service.name", "operation.name", "resource.name", "span.type", ""];
+        let mut attributes: Vec<_> = reserved.into_iter().map(kv_empty).collect();
+        attributes.extend([
+            kv_empty("env"),
+            kv_str(SEMCONV_DEPLOYMENT_ENVIRONMENT_NAME, "prod"),
+            kv_empty("version"),
+            kv_str(SEMCONV_SERVICE_VERSION, "1.2.3"),
+        ]);
+        let dd_span = convert(vec![kv_empty(ANALYTICS_EVENT_KEY)], attributes);
+        assert_eq!(meta_str(&dd_span, "env"), Some("prod"));
+        assert_eq!(meta_str(&dd_span, "version"), Some("1.2.3"));
+        assert!(!dd_span.attributes.contains_key(EVENT_EXTRACTION_METRIC_KEY));
+        for key in reserved.into_iter().chain([ANALYTICS_EVENT_KEY]) {
+            assert!(!dd_span.attributes.contains_key(key), "{key:?}");
+        }
+
+        let dd_span = convert(
+            vec![kv_empty("version")],
+            vec![kv_str(SEMCONV_SERVICE_VERSION, "1.2.3")],
+        );
+        assert_eq!(meta_str(&dd_span, "version"), Some(""));
+
+        for value in ["", "2"] {
+            let dd_span = convert(vec![], vec![kv_str("sampling.priority", value)]);
+            assert_eq!(meta_str(&dd_span, "sampling.priority"), Some(value));
+            assert!(!dd_span.attributes.contains_key(SAMPLING_PRIORITY_METRIC_KEY));
+        }
+        let dd_span = convert(vec![kv_str("sampling.priority", "2")], vec![]);
+        assert_eq!(meta_str(&dd_span, "sampling.priority"), Some("2"));
+        assert!(!dd_span.attributes.contains_key(SAMPLING_PRIORITY_METRIC_KEY));
+
+        let dd_span = convert(
+            vec![kv_int("sampling.priority", 2)],
+            vec![kv_int("sampling.priority", 1)],
+        );
+        assert_eq!(
+            dd_span.attributes.get(SAMPLING_PRIORITY_METRIC_KEY),
+            Some(&AttributeValue::Int(2))
+        );
+        assert_eq!(meta_str(&dd_span, "sampling.priority"), Some("1"));
     }
 
     #[test]
