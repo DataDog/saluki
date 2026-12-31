@@ -1,0 +1,8 @@
+# Cargo configuration that makes the `release` profile compile faster, for the integration test jobs.
+#
+# Pass it to one Cargo command with `--config ci/tooling/cargo-fast-release.toml`. Do not pass it with
+# `--profile optimized-release`: that profile inherits from `release`, so the shipped binary would change.
+[profile.release]
+lto = false
+debug = "line-tables-only"
+codegen-units = 16

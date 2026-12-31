@@ -30,6 +30,10 @@ ifeq ($(CI),true)
 override ADP_CARGO_BUILD_SUBCMD = auditable build
 endif
 
+# Cargo arguments that make the `release` profile compile faster. The integration test jobs use them.
+# The path is absolute because `cargo-auditable` passes it to a `cargo metadata` command that runs in the crate directory.
+FAST_RELEASE_CARGO_ARGS := --config $(CURDIR)/ci/tooling/cargo-fast-release.toml
+
 # ADP-specific settings used when running.
 export ADP_STANDALONE_IPC_CERT_FILE := /tmp/adp-ipc-cert.pem
 
@@ -721,7 +725,7 @@ build-adp-host: ## Builds the agent-data-plane binary for the current host (Carg
 	@echo "[*] Building agent-data-plane ($(BUILD_PROFILE), host target)..."
 	@APP_GIT_HASH="$(ADP_APP_GIT_HASH)" \
 		APP_BUILD_TIME="$(APP_BUILD_TIME)" \
-		cargo $(ADP_CARGO_BUILD_SUBCMD) --profile $(BUILD_PROFILE) --bin agent-data-plane
+		cargo $(ADP_CARGO_BUILD_SUBCMD) --profile $(BUILD_PROFILE) $(ADP_CARGO_ARGS) --bin agent-data-plane
 
 .PHONY: build-correctness-tools-host
 build-correctness-tools-host: check-rust-build-tools
@@ -804,8 +808,18 @@ provision-macos-test-env: ## Installs the macOS Datadog Agent named in .datadog-
 	@echo "[*] macOS test environment ready."
 	@echo "[*] Agent binary: $(MACOS_TEST_AGENT_INSTALL_DIR)/bin/agent/agent"
 
+.PHONY: build-integration-tools-host
+build-integration-tools-host: check-rust-build-tools
+build-integration-tools-host: ## Builds panoramic, datadog-intake and millstone for the current host, with the fast release settings
+	@echo "[*] Building integration test tools (fast release, host target)..."
+	@cargo build --profile release $(FAST_RELEASE_CARGO_ARGS) \
+		--package panoramic --package datadog-intake --package millstone
+
 .PHONY: test-integration-macos-ci
-test-integration-macos-ci: build-panoramic build-adp-host build-correctness-tools-host provision-macos-test-env test-integration-macos-run ## CI entry point: builds binaries, ensures Agent + cert are provisioned, then runs the macOS integration cases (host processes)
+# ADP uses the fast release settings only with the `release` profile. Tagged releases use `optimized-release`, and must
+# test the binary that they ship.
+test-integration-macos-ci: ADP_CARGO_ARGS = $(if $(filter release,$(BUILD_PROFILE)),$(FAST_RELEASE_CARGO_ARGS))
+test-integration-macos-ci: build-integration-tools-host build-adp-host provision-macos-test-env test-integration-macos-run ## CI entry point: builds binaries, ensures Agent + cert are provisioned, then runs the macOS integration cases (host processes)
 
 # Installs the Rust toolchain $(1) with the components $(2), unless rustup already has all of them. `rustup toolchain
 # install` downloads the channel manifest even when nothing is missing, so this check lets a machine or an image that
