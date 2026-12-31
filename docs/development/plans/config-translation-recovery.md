@@ -321,7 +321,7 @@ setting. Further work on this problem is deferred and out of scope for this desi
 
 ## Plan
 
-1. [ ] Generate a named constant for each leaf and pass the leaf from `drive` to every `consume_*`
+1. [x] Generate a named constant for each leaf and pass the leaf from `drive` to every `consume_*`
    method. Build each `TranslateError`, warning and provenance lookup from a leaf instead of a
    string. All 337 handwritten methods gain the parameter, and 88 of them spell out their own key
    today. This step does not change behavior. It resolves

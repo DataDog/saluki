@@ -16,6 +16,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use agent_data_plane_config::Provenance;
+use datadog_agent_config::Leaf;
 use saluki_config::dynamic::{ConfigSetting, Provenance as StreamProvenance};
 use serde_json::Value;
 
@@ -187,12 +188,19 @@ impl SourceTree {
         keys
     }
 
-    /// Returns whether an input set `key`'s value explicitly.
+    /// Returns whether an input set the value of `leaf`'s setting explicitly.
     ///
-    /// A key this layer does not supply reports [`Provenance::Default`]: a setting nobody supplied
+    /// A setting this layer does not supply reports [`Provenance::Default`]: a setting nobody supplied
     /// takes the schema default, which is the same thing nothing set.
-    pub(crate) fn provenance(&self, key: &str) -> Provenance {
-        match self.root.get(key.split('.')) {
+    pub(crate) fn provenance(&self, leaf: &Leaf) -> Provenance {
+        self.provenance_at(leaf.key)
+    }
+
+    /// Returns whether an input set the value at the dotted `path` explicitly.
+    ///
+    /// `path` can name something that isn't a setting, which reports [`Provenance::Default`].
+    fn provenance_at(&self, path: &str) -> Provenance {
+        match self.root.get(path.split('.')) {
             Some(Node::Leaf { provenance, .. }) => *provenance,
             // A section is not a setting, so nothing set a value here.
             Some(Node::Section(_)) | None => Provenance::Default,
@@ -426,6 +434,7 @@ fn section_paths() -> &'static HashSet<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use agent_data_plane_config::Provenance;
+    use datadog_agent_config::leaves;
     use saluki_config::dynamic::{ConfigSetting, Provenance as StreamProvenance};
     use serde_json::json;
 
@@ -445,18 +454,18 @@ mod tests {
     fn local_values_are_explicit() {
         let tree = SourceTree::all_explicit(json!({ "site": "datadoghq.eu", "apm_config": { "enabled": true } }));
 
-        assert_eq!(tree.provenance("site"), Provenance::Explicit);
-        assert_eq!(tree.provenance("apm_config.enabled"), Provenance::Explicit);
+        assert_eq!(tree.provenance(&leaves::SITE), Provenance::Explicit);
+        assert_eq!(tree.provenance(&leaves::APM_CONFIG_ENABLED), Provenance::Explicit);
     }
 
     #[test]
     fn an_unsupplied_key_is_defaulted() {
         let tree = SourceTree::all_explicit(json!({ "site": "datadoghq.eu" }));
 
-        assert_eq!(tree.provenance("dd_url"), Provenance::Default);
+        assert_eq!(tree.provenance(&leaves::DD_URL), Provenance::Default);
         // A section is not a setting, so querying one reports the same as querying a key nothing
         // supplied.
-        assert_eq!(tree.provenance("apm_config"), Provenance::Default);
+        assert_eq!(tree.provenance_at("apm_config"), Provenance::Default);
     }
 
     #[test]
@@ -573,10 +582,13 @@ mod tests {
                 "additional_endpoints": { "https://app.datadoghq.eu": ["deadbeef"] },
             })
         );
-        assert_eq!(tree.provenance("otlp_config.traces.enabled"), Provenance::Explicit);
+        assert_eq!(
+            tree.provenance(&leaves::OTLP_CONFIG_TRACES_ENABLED),
+            Provenance::Explicit
+        );
         // The dotted entry key inside the object value is not a path.
         assert_eq!(
-            tree.provenance("additional_endpoints.https://app.datadoghq.eu"),
+            tree.provenance_at("additional_endpoints.https://app.datadoghq.eu"),
             Provenance::Default
         );
     }
@@ -588,8 +600,8 @@ mod tests {
             ("dd_url", json!("https://app.datadoghq.com"), StreamProvenance::Default),
         ]);
 
-        assert_eq!(tree.provenance("site"), Provenance::Explicit);
-        assert_eq!(tree.provenance("dd_url"), Provenance::Default);
+        assert_eq!(tree.provenance(&leaves::SITE), Provenance::Explicit);
+        assert_eq!(tree.provenance(&leaves::DD_URL), Provenance::Default);
     }
 
     #[test]
@@ -600,7 +612,7 @@ mod tests {
         ]);
 
         assert_eq!(tree.to_value(), json!({ "dd_url": "https://app.datadoghq.eu" }));
-        assert_eq!(tree.provenance("dd_url"), Provenance::Explicit);
+        assert_eq!(tree.provenance(&leaves::DD_URL), Provenance::Explicit);
     }
 
     #[test]
@@ -631,7 +643,7 @@ mod tests {
         let merged = local.overlay(&agent);
 
         assert_eq!(merged.to_value(), json!({ "dd_url": "https://vector.example.com" }));
-        assert_eq!(merged.provenance("dd_url"), Provenance::Explicit);
+        assert_eq!(merged.provenance(&leaves::DD_URL), Provenance::Explicit);
     }
 
     #[test]
@@ -642,7 +654,7 @@ mod tests {
         let merged = local.overlay(&agent);
 
         assert_eq!(merged.to_value(), json!({ "dd_url": "https://app.datadoghq.eu" }));
-        assert_eq!(merged.provenance("dd_url"), Provenance::Explicit);
+        assert_eq!(merged.provenance(&leaves::DD_URL), Provenance::Explicit);
     }
 
     #[test]
@@ -654,7 +666,7 @@ mod tests {
         // The effective value is still the default URL; what changes is that translation can now see
         // that nothing set it.
         assert_eq!(merged.to_value(), json!({ "dd_url": "https://app.datadoghq.com" }));
-        assert_eq!(merged.provenance("dd_url"), Provenance::Default);
+        assert_eq!(merged.provenance(&leaves::DD_URL), Provenance::Default);
     }
 
     #[test]

@@ -38,6 +38,8 @@ struct ResolvedKey {
     dotted: String,
     /// The `consume_<sanitized>` method name.
     method: String,
+    /// The name of the `Leaf` constant in `leaves.rs`: the sanitized key in upper case.
+    constant: String,
     /// The by-value parameter type, verbatim from the generated file.
     type_text: String,
     /// The section field names traversed from the root to the leaf, parent first (for example
@@ -158,7 +160,9 @@ fn type_to_string(ty: &Type) -> String {
 /// Navigate the generated struct tree for one supported dotted key.
 fn resolve_key(dotted: &str, structs: &StructMap) -> ResolvedKey {
     let segments: Vec<&str> = dotted.split('.').collect();
-    let method = format!("consume_{}", dotted.replace('.', "_"));
+    let sanitized = dotted.replace('.', "_");
+    let method = format!("consume_{sanitized}");
+    let constant = sanitized.to_uppercase();
 
     let mut current_struct = "DatadogConfiguration".to_string();
     let mut sections: Vec<String> = Vec::new();
@@ -182,6 +186,7 @@ fn resolve_key(dotted: &str, structs: &StructMap) -> ResolvedKey {
             return ResolvedKey {
                 dotted: dotted.to_string(),
                 method,
+                constant,
                 type_text: info.type_text.clone(),
                 sections,
                 leaf_field: (*segment).to_string(),
@@ -210,6 +215,7 @@ fn render(resolved: &[ResolvedKey]) -> String {
     out.push_str("#![allow(clippy::all, dead_code, missing_docs, unused)]\n\n");
     out.push_str("use std::collections::HashMap;\n\n");
     out.push_str("use super::datadog_configuration::*;\n");
+    out.push_str("use super::leaves::{self, Leaf};\n");
     out.push_str("use crate::translate_error::{TranslateError, TranslateErrors};\n\n");
 
     // Trait.
@@ -218,10 +224,15 @@ fn render(resolved: &[ResolvedKey]) -> String {
     out.push_str("/// One `consume_<key>` method per `support: full` / `support: partial` key from the Datadog\n");
     out.push_str("/// schema overlay. This trait must be implemented by hand to ensure that each supported value\n");
     out.push_str("/// from Datadog configuration finds a home in Saluki configuration.\n");
+    out.push_str("///\n");
+    out.push_str(
+        "/// Each method receives the [`Leaf`] of its setting. Use it to name the setting in errors, warnings,\n",
+    );
+    out.push_str("/// and provenance lookups.\n");
     out.push_str("pub trait DatadogConfigWitness {\n");
     for key in resolved {
         out.push_str(&format!(
-            "    fn {}(&mut self, value: {});\n",
+            "    fn {}(&mut self, leaf: &'static Leaf, value: {});\n",
             key.method, key.type_text
         ));
     }
@@ -234,7 +245,7 @@ fn render(resolved: &[ResolvedKey]) -> String {
 
     // Driver.
     out.push_str("/// Drives a consumer over every supported key in `config`, calling each `consume_<key>` exactly\n");
-    out.push_str("/// once with the value navigated from `config`.\n");
+    out.push_str("/// once with the setting's leaf and the value navigated from `config`.\n");
     out.push_str("///\n");
     out.push_str("/// # Errors\n");
     out.push_str("///\n");
@@ -247,8 +258,8 @@ fn render(resolved: &[ResolvedKey]) -> String {
             owner = format!("{owner}.{field}");
         }
         out.push_str(&format!(
-            "    consumer.{}({}.{}.clone());\n",
-            key.method, owner, key.leaf_field
+            "    consumer.{}(&leaves::{}, {}.{}.clone());\n",
+            key.method, key.constant, owner, key.leaf_field
         ));
     }
 
@@ -381,9 +392,8 @@ const LEAF_KINDS: &[LeafKind] = &[
     },
 ];
 
-/// Renders the `leaves.rs` source: `LeafValue`, `Leaf`, and the sorted `LEAVES` table.
-///
-/// The table has one entry per supported key.
+/// Renders the `leaves.rs` source: `LeafValue`, `Leaf`, a constant per supported key, and the sorted `LEAVES` table of
+/// those constants.
 fn render_leaves(resolved: &[ResolvedKey]) -> String {
     // Sorted by name for a deterministic enum declaration.
     let variants: BTreeMap<&'static str, &'static str> =
@@ -421,12 +431,7 @@ fn render_leaves(resolved: &[ResolvedKey]) -> String {
     out.push_str("    pub get: for<'a> fn(&'a DatadogConfiguration) -> LeafValue<'a>,\n");
     out.push_str("}\n\n");
 
-    // Table.
-    out.push_str("/// Every supported configuration leaf, sorted by dotted key.\n");
-    out.push_str("///\n");
-    out.push_str("/// One entry per `DatadogConfigWitness` method (see `witness.rs`), so the two stay in lockstep:\n");
-    out.push_str("/// both are generated from the same schema overlay key set.\n");
-    out.push_str("pub static LEAVES: &[Leaf] = &[\n");
+    // Constants.
     for key in resolved {
         let mut access = "config".to_string();
         for field in &key.sections {
@@ -438,7 +443,21 @@ fn render_leaves(resolved: &[ResolvedKey]) -> String {
             None => "|_| LeafValue::Uncompared".to_string(),
         };
 
-        out.push_str(&format!("    Leaf {{ key: \"{}\", get: {} }},\n", key.dotted, get));
+        out.push_str(&format!("/// The `{}` leaf.\n", key.dotted));
+        out.push_str(&format!(
+            "pub const {}: Leaf = Leaf {{ key: \"{}\", get: {} }};\n\n",
+            key.constant, key.dotted, get
+        ));
+    }
+
+    // Table.
+    out.push_str("/// Every supported configuration leaf, sorted by dotted key.\n");
+    out.push_str("///\n");
+    out.push_str("/// One entry per `DatadogConfigWitness` method (see `witness.rs`), so the two stay in lockstep:\n");
+    out.push_str("/// both are generated from the same schema overlay key set.\n");
+    out.push_str("pub static LEAVES: &[Leaf] = &[\n");
+    for key in resolved {
+        out.push_str(&format!("    {},\n", key.constant));
     }
     out.push_str("];\n");
 
