@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use datadog_agent_commons::ipc::{client::RemoteAgentClient, config::RemoteAgentClientConfiguration};
 use datadog_protos::agent::{Container, KubernetesPod, OrchestratorContainer, WorkloadmetaEventType};
-use futures::{StreamExt as _, TryStreamExt as _};
+use futures::StreamExt as _;
 use saluki_core::{
     accounting::{MemoryBounds, MemoryBoundsBuilder},
     data_model::origin::ExternalData,
@@ -9,14 +9,15 @@ use saluki_core::{
 };
 use saluki_env::workload::{collectors::MetadataCollector, EntityId, MetadataOperation};
 use saluki_error::GenericError;
-use saluki_io::net::util::tonic::StatusError;
 use saluki_metrics::{static_metrics, Counter};
 use stringtheory::{
     interning::{GenericMapInterner, Interner as _},
     MetaString,
 };
-use tokio::{select, sync::mpsc};
+use tokio::{pin, select, sync::mpsc};
 use tracing::{debug, trace, warn};
+
+use crate::env::workload::reconnecting_stream;
 
 #[static_metrics(prefix = remote_workloadmeta_metadata_collector)]
 #[derive(Clone)]
@@ -225,8 +226,10 @@ impl MetadataCollector for RemoteAgentWorkloadMetadataCollector {
         let event_handler = &self.event_handler;
         self.health.mark_ready();
 
-        let mut entity_stream = self.client.get_workloadmeta_stream().map_err(StatusError::from);
-        debug!("Established workload metadata entity stream.");
+        let entity_stream = reconnecting_stream(self.name(), event_handler.telemetry.rpc_errors_total(), || {
+            self.client.get_workloadmeta_stream()
+        });
+        pin!(entity_stream);
 
         loop {
             select! {
@@ -262,10 +265,8 @@ impl MetadataCollector for RemoteAgentWorkloadMetadataCollector {
 
                         trace!("Processed workload metadata stream event.");
                     },
-                    Some(Err(e)) => {
-                        event_handler.telemetry.rpc_errors_total().increment(1);
-                        return Err(e.into())
-                    },
+                    Some(Err(e)) => return Err(e.into()),
+                    // `reconnecting_stream` only ends after yielding an `Err`, which returns above.
                     None => break,
                 }
             }
