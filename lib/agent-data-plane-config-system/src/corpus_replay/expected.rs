@@ -2115,15 +2115,6 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             adp: Adp::value("2.0"),
             cause: WIRE_NUMBER_LOSS,
         }),
-        known_bug(Entry {
-            origin: "yaml-float-nan",
-            tier: Bootstrap,
-            at: "snapshot",
-            getter: "GetFloat64",
-            key: "forwarder_backoff_factor",
-            adp: Adp::error("invalid value: string \".nan\", expected a number, a numeric string, or a boolean"),
-            cause: BOOTSTRAP_YAML_LOADING,
-        }),
         intentional(Entry {
             origin: "yaml-int-above-2-53",
             tier: Leaf,
@@ -2187,7 +2178,7 @@ const AGENT_LOAD_WRITE: Cause = Cause {
 
 const BOOTSTRAP_YAML_LOADING: Cause = Cause {
     name: "bootstrap-yaml-loading",
-    why: "ADP's own datadog.yaml reader rejects duplicate keys and NaN",
+    why: "ADP's own datadog.yaml reader rejects duplicate keys",
     issue: Some(2754),
 };
 

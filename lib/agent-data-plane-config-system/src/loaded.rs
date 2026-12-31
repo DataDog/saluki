@@ -497,6 +497,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn yaml_non_finite_float_reaches_typed_bootstrap_without_fallback() {
+        // The recorded Agent GetFloat64 result for yaml-float-nan is NaN. A JSON number would lose it as null.
+        for (name, spelling, expected) in [
+            ("nan", ".nan", f64::NAN),
+            ("inf", ".inf", f64::INFINITY),
+            ("negative_inf", "-.inf", 2.0),
+        ] {
+            let loaded = load_from_file(name, &format!("forwarder_backoff_factor: {spelling}\n")).await;
+            let actual = loaded.local().shared.endpoints.forwarder.backoff_factor;
+            if expected.is_nan() {
+                assert!(actual.is_nan(), "{spelling}: {actual}");
+            } else {
+                assert_eq!(actual, expected, "{spelling}");
+            }
+            assert!(loaded.yaml_fallback_error.is_none(), "{spelling}");
+        }
+    }
+
+    #[tokio::test]
     async fn load_rejects_translation_invalid_local_sources() {
         let path = std::env::temp_dir().join(format!("adp_local_bad_{}.yaml", std::process::id()));
         // The file parses, but typed translation rejects the value.
@@ -2385,9 +2404,9 @@ mod tests {
     }
 
     #[test]
-    fn non_finite_numbers_in_a_numeric_leaf_still_fail_the_load() {
+    fn quoted_yaml_non_finite_spellings_in_a_numeric_leaf_still_fail_the_load() {
         for (index, spelling) in [".nan", ".inf", "-.inf", ".NaN"].into_iter().enumerate() {
-            let yaml = format!("forwarder_backoff_factor: {spelling}\n");
+            let yaml = format!("forwarder_backoff_factor: '{spelling}'\n");
             let path = std::env::temp_dir().join(format!("adp_non_finite_{index}_{}.yaml", std::process::id()));
             std::fs::write(&path, yaml).unwrap();
 

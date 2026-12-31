@@ -47,6 +47,11 @@
 //!   other spelling of that former name has a value.
 //!
 //! The other spellings are dropped.
+//!
+//! Numeric non-finite floats in Datadog leaves use the strings `NaN`, `+Inf`, and `-Inf` in the JSON source tree.
+//! Typed float consumers recover these values. Quoted YAML spellings such as `'.nan'` stay invalid as floats, while
+//! quoted canonical strings such as `'NaN'` are accepted by typed float consumers.
+//! Outside Datadog leaves, numeric non-finites keep the generic YAML loader's `.nan`, `.inf`, and `-.inf` strings.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -77,7 +82,12 @@ fn from_str_in(text: &str, paths: &DatadogPaths) -> Result<Value, String> {
         paths,
         section: Vec::new(),
     };
-    let node = saluki_config::yaml::from_str_seed(text, root).map_err(|e| e.to_string())?;
+    let mut options = saluki_config::yaml::options();
+    options.non_finite_float_policy = serde_saphyr::NonFiniteFloatPolicy::PassThrough;
+    let node = serde_saphyr::with_deserializer_from_str_with_options(text, options, |deserializer| {
+        root.deserialize(deserializer)
+    })
+    .map_err(|e| e.to_string())?;
     Ok(match node {
         Node::Section(entries) => {
             let mut placements = Placements::new(paths);
@@ -156,9 +166,9 @@ impl<'de> DeserializeSeed<'de> for Shape<'_> {
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Node, D::Error> {
         match self {
-            Shape::Plain => Value::deserialize(deserializer).map(Node::Value),
+            Shape::Plain => LeafValue { datadog: false }.deserialize(deserializer).map(Node::Value),
             Shape::Section(section) => section.deserialize(deserializer),
-            Shape::Leaf => LeafValue.deserialize(deserializer).map(Node::Value),
+            Shape::Leaf => LeafValue { datadog: true }.deserialize(deserializer).map(Node::Value),
         }
     }
 }
@@ -175,10 +185,6 @@ macro_rules! visit_scalars {
         }
 
         fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
-            Value::deserialize(v.into_deserializer()).map(Into::into)
-        }
-
-        fn visit_f64<E: de::Error>(self, v: f64) -> Result<Self::Value, E> {
             Value::deserialize(v.into_deserializer()).map(Into::into)
         }
 
@@ -249,9 +255,13 @@ impl<'de> Visitor<'de> for SectionVisitor<'_> {
 
     visit_scalars!('de);
 
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<Node, E> {
+        LeafValue { datadog: false }.visit_f64(v).map(Node::Value)
+    }
+
     fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Node, A::Error> {
         // A list where a section belongs is outside the schema.
-        Value::deserialize(de::value::SeqAccessDeserializer::new(seq)).map(Node::Value)
+        LeafValue { datadog: false }.visit_seq(seq).map(Node::Value)
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Node, A::Error> {
@@ -264,8 +274,12 @@ impl<'de> Visitor<'de> for SectionVisitor<'_> {
     }
 }
 
-/// A Datadog leaf's value, with every map key rendered like Go's `%v`.
-struct LeafValue;
+/// Reads a value. Datadog leaves render map keys like Go's `%v` and non-finite floats as Go spells them.
+/// Other values keep the YAML spelling of non-finite floats.
+#[derive(Clone, Copy)]
+struct LeafValue {
+    datadog: bool,
+}
 
 impl<'de> DeserializeSeed<'de> for LeafValue {
     type Value = Value;
@@ -284,9 +298,25 @@ impl<'de> Visitor<'de> for LeafValue {
 
     visit_scalars!('de);
 
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<Value, E> {
+        if v.is_finite() {
+            return Value::deserialize(v.into_deserializer());
+        }
+        let spelling = if self.datadog {
+            go_float(v)
+        } else if v.is_nan() {
+            ".nan".to_owned()
+        } else if v.is_sign_negative() {
+            "-.inf".to_owned()
+        } else {
+            ".inf".to_owned()
+        };
+        Ok(Value::String(spelling))
+    }
+
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
         let mut items = Vec::new();
-        while let Some(item) = seq.next_element_seed(LeafValue)? {
+        while let Some(item) = seq.next_element_seed(self)? {
             items.push(item);
         }
         Ok(Value::Array(items))
@@ -297,8 +327,14 @@ impl<'de> Visitor<'de> for LeafValue {
         // key renders to the same text; otherwise the later entry wins. A null yields to any other value.
         let mut written = std::collections::HashSet::new();
         let mut entries = Map::new();
+        if !self.datadog {
+            while let Some(key) = map.next_key::<String>()? {
+                entries.insert(key, map.next_value_seed(self)?);
+            }
+            return Ok(Value::Object(entries));
+        }
         while let Some(key) = map.next_key_seed(RenderedKey)? {
-            let value = map.next_value_seed(LeafValue)?;
+            let value = map.next_value_seed(self)?;
             if value.is_null() {
                 let (Key::Written(text) | Key::Typed(text)) = key;
                 entries.entry(text).or_insert(value);
@@ -623,7 +659,7 @@ mod tests {
 
     impl<'de> Deserialize<'de> for LeafDocument {
         fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            LeafValue.deserialize(deserializer).map(LeafDocument)
+            LeafValue { datadog: true }.deserialize(deserializer).map(LeafDocument)
         }
     }
 
@@ -738,6 +774,10 @@ mod tests {
             ("1e20", "1e+20"),
             ("1e21", "1e+21"),
             ("-0.0", "-0"),
+            (".nan", "NaN"),
+            (".inf", "+Inf"),
+            ("-.inf", "-Inf"),
+            ("'.nan'", ".nan"),
             ("18446744073709551616", "1.8446744073709552e+19"),
             ("-9223372036854775809", "-9.223372036854776e+18"),
             // Strings stay as written.
@@ -868,13 +908,39 @@ mod tests {
 
     #[test]
     fn leaf_values_are_built_like_serde_json_builds_them() {
-        // Values, as opposed to keys, are untouched: the comparison is against the library's own reading.
-        let yaml = "num: 010\nflag: yes\nfloat: 1.5\ntext: '010'\nnothing: ~\nlist: [1, [x], {}]\ninf: .inf\nnan: .nan\nbig: 18446744073709551615\n";
+        // Finite values, as opposed to keys, match the library's own reading.
+        let yaml =
+            "num: 010\nflag: yes\nfloat: 1.5\ntext: '010'\nnothing: ~\nlist: [1, [x], {}]\nbig: 18446744073709551615\n";
         let expected: Value = saluki_config::yaml::from_str(yaml).unwrap();
 
         let LeafDocument(actual) = saluki_config::yaml::from_str(yaml).unwrap();
 
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn numeric_non_finites_use_json_safe_float_strings_only_inside_datadog_leaves() {
+        // Bootstrap must retain numeric NaN without making the quoted YAML string '.nan' a valid float.
+        let value = from_str(
+            "FORWARDER_BACKOFF_FACTOR: &nan .NaN\nadditional_endpoints: {a: [.inf, -.Inf, *nan, '.nan', '.inf']}\nunknown: [.nan, {a: .inf, b: -.inf}]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "forwarder_backoff_factor": "NaN",
+                "additional_endpoints": {"a": ["+Inf", "-Inf", "NaN", ".nan", ".inf"]},
+                "unknown": [".nan", {"a": ".inf", "b": "-.inf"}],
+            })
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&serde_json::to_string(&value).unwrap()).unwrap(),
+            value
+        );
+        assert_eq!(
+            from_str("forwarder_backoff_factor: '.nan'\n").unwrap()["forwarder_backoff_factor"],
+            ".nan"
+        );
     }
 
     #[test]

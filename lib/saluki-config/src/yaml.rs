@@ -44,7 +44,10 @@ where
     })
 }
 
-fn options() -> serde_saphyr::Options {
+/// Returns the YAML parser options used by [`from_str`] and [`from_str_seed`].
+///
+/// Custom visitors can adjust scalar delivery while keeping the same resolution rules, limits, and error formatting.
+pub fn options() -> serde_saphyr::Options {
     let mut budget = serde_saphyr::Budget::default();
     budget.max_nodes = usize::MAX;
     budget.max_events = usize::MAX;
