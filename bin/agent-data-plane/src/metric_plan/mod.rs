@@ -2,6 +2,9 @@
 
 pub mod lowering;
 
+#[cfg(test)]
+mod invariants;
+
 use std::{fmt::Write as _, sync::Arc};
 
 use agent_data_plane_config::SalukiConfiguration;
