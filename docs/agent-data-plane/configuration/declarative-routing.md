@@ -189,15 +189,15 @@ Two destinations are implicit, and you cannot declare them:
 A declared destination endpoint that repeats one of these is handled as follows:
 
 - The same URL and API key as the primary endpoint stop ADP from starting. Send to `primary` instead.
-- The same URL and API key as an entry in `additional_endpoints` refer to that entry. It keeps receiving logs, events,
-  service checks, and traces, it keeps following API key rotation, and it receives each metric once however many routes
-  reach it.
+- The same URL and API key as an entry in `additional_endpoints` refer to that entry. It keeps receiving events and
+  service checks, it keeps following API key rotation, and it receives each metric once however many routes reach it.
 
 Declared API keys are fixed when ADP starts: they do not follow configuration updates, `ENC[...]` secret references are
 not supported, and ADP does not validate them. A declared endpoint that rejects its key does not retry.
 
-Declared endpoints only receive metrics. Logs, events, service checks, and traces keep going to the primary endpoint and
-the additional endpoints.
+Declared endpoints only receive metrics. Events and service checks keep going to the primary endpoint and the
+additional endpoints. Routes don't affect logs and traces: logs follow the `logs_config` endpoint settings, and traces
+follow the `apm_config` endpoint settings.
 
 ## Routes
 

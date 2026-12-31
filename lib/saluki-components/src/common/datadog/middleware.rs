@@ -1,34 +1,21 @@
-use std::{
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
-
 use http::{
     uri::{Authority, PathAndQuery, Scheme},
     HeaderName, HeaderValue, Request, Uri,
 };
 
-use super::{
-    endpoints::{endpoint_base_path, ResolvedEndpoint},
-    LOGS_V1_PATH, LOGS_V2_PATH,
-};
+use super::endpoints::{endpoint_base_path, ResolvedEndpoint};
 
 static ALLOW_ARBITRARY_TAG_VALUE_HEADER: HeaderName = HeaderName::from_static("allow-arbitrary-tag-value");
 static DD_AGENT_VERSION_HEADER: HeaderName = HeaderName::from_static("dd-agent-version");
 pub(crate) static DD_API_KEY_HEADER: HeaderName = HeaderName::from_static("dd-api-key");
-pub(crate) static DD_CURRENT_TIMESTAMP_HEADER: HeaderName = HeaderName::from_static("dd-current-timestamp");
-
-// The logs intake paths. The logs encoder only sends to `/api/v2/logs`; `/v1/input` is the legacy logs intake path,
-// with no API key in the path, kept for parity with the Agent's HTTP logs destination.
-const LOGS_PATHS: [&str; 2] = [LOGS_V2_PATH, LOGS_V1_PATH];
 
 /// Builds a middleware function that will update the request's URI to use the resolved endpoint's URI, and add the API
 /// key as a header.
 ///
 /// The request's URI must already contain a relative path component. The resolved endpoint's URI replaces any
 /// existing scheme, host, and port components. If the endpoint has a base path, such as `https://proxy.example.com/prefix`,
-/// the request's path is appended to it, which gives `/prefix/api/v2/series`. A request that goes to a derived logs or
-/// traces intake host doesn't get the base path.
+/// the request's path is appended to it, which gives `/prefix/api/v2/series`. A request that goes to a derived traces
+/// intake host doesn't get the base path.
 pub fn for_resolved_endpoint<B>(endpoint: ResolvedEndpoint) -> impl Fn(Request<B>) -> Request<B> + Clone {
     let new_uri_authority = Authority::try_from(endpoint.endpoint().authority())
         .expect("should not fail to construct new endpoint authority");
@@ -40,9 +27,7 @@ pub fn for_resolved_endpoint<B>(endpoint: ResolvedEndpoint) -> impl Fn(Request<B
 
         // Select the authority from the request path alone. A derived intake authority is used only for official
         // Datadog endpoints.
-        let intake_authority = if path_and_query.as_str().starts_with("/api/v2/logs") {
-            endpoint.logs_authority()
-        } else if path_and_query.as_str().starts_with("/api/v0.2/traces")
+        let intake_authority = if path_and_query.as_str().starts_with("/api/v0.2/traces")
             || path_and_query.as_str().starts_with("/api/v0.2/stats")
         {
             endpoint.traces_authority()
@@ -128,46 +113,11 @@ pub fn with_version_info<B>() -> impl Fn(Request<B>) -> Request<B> + Clone {
     }
 }
 
-/// A source of the current time, in milliseconds since the Unix epoch.
-pub(crate) type UnixMillisClock = Arc<dyn Fn() -> u64 + Send + Sync>;
-
-/// Returns a clock that reads the system time.
-pub(crate) fn system_clock() -> UnixMillisClock {
-    Arc::new(|| {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_millis() as u64)
-            .unwrap_or_default()
-    })
-}
-
-/// Builds a middleware function that stamps logs requests with the time they're sent.
-///
-/// Adds the `dd-current-timestamp` header, read from `clock`, to requests for the logs intake paths (`/api/v2/logs`
-/// and `/v1/input`). The path must be the route before endpoint mapping, which can add a base path. Any existing value
-/// is replaced, so a retried request carries the time of its latest attempt rather than its first.
-pub(crate) fn with_logs_current_timestamp<B>(clock: UnixMillisClock) -> impl Fn(Request<B>) -> Request<B> + Clone {
-    move |mut request| {
-        if LOGS_PATHS.contains(&request.uri().path()) {
-            request
-                .headers_mut()
-                .insert(DD_CURRENT_TIMESTAMP_HEADER.clone(), HeaderValue::from(clock()));
-        }
-
-        request
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use http::Request;
 
-    use super::{
-        for_resolved_endpoint, with_allow_arbitrary_tags, with_logs_current_timestamp, with_version_info,
-        UnixMillisClock,
-    };
+    use super::{for_resolved_endpoint, with_allow_arbitrary_tags, with_version_info};
     use crate::common::datadog::endpoints::ResolvedEndpoint;
 
     #[test]
@@ -192,17 +142,16 @@ mod tests {
     }
 
     #[test]
-    fn for_resolved_endpoint_routes_by_path_to_intake_authorities() {
-        // A resolved Datadog endpoint carries pre-computed logs/traces intake authorities (its host gains
-        // the `.agent.` marker via version-prefixing). Logs go to the logs intake host, traces and APM
-        // stats go to the traces intake host, and everything else goes to the endpoint's own authority.
+    fn for_resolved_endpoint_routes_by_path_to_the_traces_intake_authority() {
+        // A resolved Datadog endpoint carries a pre-computed traces intake authority (its host gains the
+        // `.agent.` marker via version-prefixing). Traces and APM stats go to the traces intake host, and
+        // everything else goes to the endpoint's own authority.
         let endpoint = ResolvedEndpoint::from_raw_endpoint("https://app.datadoghq.com", "fake-api-key")
             .expect("endpoint should resolve");
         let default_authority = endpoint.endpoint().authority().to_string();
         let middleware = for_resolved_endpoint(endpoint);
 
         let cases = [
-            ("/api/v2/logs", "agent-http-intake.logs.datadoghq.com"),
             ("/api/v0.2/traces", "trace.agent.datadoghq.com"),
             ("/api/v0.2/stats", "trace.agent.datadoghq.com"),
             ("/api/v2/series", default_authority.as_str()),
@@ -224,13 +173,13 @@ mod tests {
 
     #[test]
     fn for_resolved_endpoint_falls_back_to_endpoint_authority_without_intake_markers() {
-        // A custom endpoint has no logs/traces intake authorities, so logs and traces paths fall back to
-        // the endpoint's own authority instead of a derived intake host.
+        // A custom endpoint has no traces intake authority, so traces and APM stats paths fall back to the
+        // endpoint's own authority instead of a derived intake host.
         let endpoint = ResolvedEndpoint::from_raw_endpoint("https://custom.example.com", "fake-api-key")
             .expect("endpoint should resolve");
         let middleware = for_resolved_endpoint(endpoint);
 
-        for path in ["/api/v2/logs", "/api/v0.2/traces"] {
+        for path in ["/api/v0.2/traces", "/api/v0.2/stats"] {
             let request = Request::builder().uri(path).body(()).expect("request should build");
             let request = middleware(request);
 
@@ -251,7 +200,7 @@ mod tests {
                 ResolvedEndpoint::from_raw_endpoint(raw_endpoint, "fake-api-key").expect("endpoint should resolve");
             let middleware = for_resolved_endpoint(endpoint);
 
-            for path in ["/api/v2/series", "/api/v2/logs", "/api/v0.2/traces"] {
+            for path in ["/api/v2/series", "/api/v0.2/traces"] {
                 let request = Request::builder().uri(path).body(()).expect("request should build");
                 let request = middleware(request);
 
@@ -303,10 +252,10 @@ mod tests {
     }
 
     #[test]
-    fn for_resolved_endpoint_with_base_path_routes_to_intake_authorities_without_base_path() {
+    fn for_resolved_endpoint_with_base_path_routes_to_the_traces_intake_without_base_path() {
         // The authority is selected from the request path, so a base path on an official Datadog endpoint doesn't
-        // prevent routing to the logs and traces intake hosts. The base path belongs to the configured endpoint, so it
-        // isn't added to the path on a derived intake host. Other requests keep the base path.
+        // prevent routing to the traces intake host. The base path belongs to the configured endpoint, so it isn't
+        // added to the path on a derived intake host. Other requests keep the base path.
         let endpoint = ResolvedEndpoint::from_raw_endpoint("https://app.datadoghq.com/prefix", "fake-api-key")
             .expect("endpoint should resolve");
         let endpoint_authority = endpoint.endpoint().authority().to_string();
@@ -314,7 +263,6 @@ mod tests {
 
         let default_authority = endpoint_authority.as_str();
         let cases = [
-            ("/api/v2/logs", "agent-http-intake.logs.datadoghq.com", "/api/v2/logs"),
             ("/api/v0.2/traces", "trace.agent.datadoghq.com", "/api/v0.2/traces"),
             ("/api/v2/series", default_authority, "/prefix/api/v2/series"),
         ];
@@ -392,46 +340,5 @@ mod tests {
         let request = middleware(request);
 
         assert!(request.headers().get("allow-arbitrary-tag-value").is_none());
-    }
-
-    fn fixed_clock(now_ms: u64) -> UnixMillisClock {
-        Arc::new(move || now_ms)
-    }
-
-    fn current_timestamp(request: &Request<()>) -> Option<&str> {
-        request
-            .headers()
-            .get("dd-current-timestamp")
-            .map(|value| value.to_str().expect("header should be ASCII"))
-    }
-
-    #[test]
-    fn logs_current_timestamp_is_set_on_logs_paths_only() {
-        let middleware = with_logs_current_timestamp(fixed_clock(1_700_000_000_123));
-
-        for path in ["/api/v2/logs", "/v1/input"] {
-            let request = middleware(Request::builder().uri(path).body(()).expect("request should build"));
-            assert_eq!(current_timestamp(&request), Some("1700000000123"), "{path}");
-        }
-
-        for path in ["/api/v2/series", "/api/v0.2/traces", "/api/v2/logsx"] {
-            let request = middleware(Request::builder().uri(path).body(()).expect("request should build"));
-            assert_eq!(current_timestamp(&request), None, "{path}");
-        }
-    }
-
-    #[test]
-    fn logs_current_timestamp_replaces_an_existing_value() {
-        let middleware = with_logs_current_timestamp(fixed_clock(1_700_000_000_123));
-        let request = Request::builder()
-            .uri("http://intake.example.com/api/v2/logs")
-            .header("dd-current-timestamp", "1")
-            .body(())
-            .expect("request should build");
-
-        let request = middleware(request);
-
-        assert_eq!(request.headers().get_all("dd-current-timestamp").iter().count(), 1);
-        assert_eq!(current_timestamp(&request), Some("1700000000123"));
     }
 }

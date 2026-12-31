@@ -296,7 +296,6 @@ fn transaction_metadata_from_payload_metadata(payload_meta: &PayloadMetadata) ->
 
 fn get_dd_endpoint_name(uri: &Uri) -> Option<MetaString> {
     match uri.path() {
-        "/api/v2/logs" => Some(MetaString::from_static("logs_v2")),
         "/api/v1/series" => Some(MetaString::from_static("series_v1")),
         "/api/v2/series" => Some(MetaString::from_static("series_v2")),
         METRICS_SERIES_V3_PATH => Some(MetaString::from_static("series_v3")),
@@ -330,8 +329,7 @@ mod tests {
     fn dd_endpoint_names_map_from_request_path() {
         // Each intake path maps to the telemetry endpoint name the forwarder tags transactions with; the query and
         // authority are ignored (only the path matters), and unknown paths map to `None`.
-        let cases: [(Uri, Option<&str>); 13] = [
-            (Uri::from_static("/api/v2/logs"), Some("logs_v2")),
+        let cases: [(Uri, Option<&str>); 12] = [
             (Uri::from_static("/api/v1/series"), Some("series_v1")),
             (Uri::from_static("/api/v2/series"), Some("series_v2")),
             (Uri::from_static(METRICS_SERIES_V3_PATH), Some("series_v3")),

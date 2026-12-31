@@ -553,7 +553,7 @@ mod tests {
             ),
             counter(
                 HTTP_REQUESTS_SUCCESS,
-                &["component_id:dd_out", "endpoint:logs_v2", "proto_version:HTTP/2.0"],
+                &["component_id:dd_out", "endpoint:check_run_v1", "proto_version:HTTP/2.0"],
                 0.0,
             ),
             counter(HTTP_REQUESTS_ERRORS, &["error_type:connection_error"], 7.0),

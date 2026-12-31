@@ -248,7 +248,6 @@ pub(crate) fn resolve_additional_endpoints(
         }
 
         let endpoint = parse_and_normalize_endpoint(raw_endpoint)?;
-        let logs_authority = compute_logs_authority(&endpoint);
         let traces_authority = compute_traces_authority(&endpoint);
 
         // Create a resolved endpoint for each unique, non-empty key. The index is the configured
@@ -279,7 +278,6 @@ pub(crate) fn resolve_additional_endpoints(
                 api_key,
                 api_key_index: Some(index),
                 raw_additional_url: Some(raw_endpoint.to_string()),
-                logs_authority: logs_authority.clone(),
                 traces_authority: traces_authority.clone(),
             });
         }
@@ -293,8 +291,8 @@ pub(crate) fn resolve_additional_endpoints(
 pub(crate) enum EndpointResolution {
     /// Treats the URL as a possible Datadog intake.
     ///
-    /// An official Datadog application host gets the data plane version prefix. A request for logs or traces goes to
-    /// the intake host that a version-prefixed host implies, without the base path of the URL.
+    /// An official Datadog application host gets the data plane version prefix. A request for traces goes to the
+    /// intake host that a version-prefixed host implies, without the base path of the URL.
     #[default]
     Datadog,
 
@@ -438,9 +436,6 @@ pub struct ResolvedEndpoint {
     /// The raw (pre-normalization) URL string from `additional_endpoints`, used as the HashMap
     /// key for live API key lookups. `None` for primary and OPW endpoints.
     raw_additional_url: Option<String>,
-    /// Pre-computed logs intake authority (for example, `agent-http-intake.logs.datadoghq.com`).
-    /// This is derived from the endpoint host when it contains `.agent.` marker.
-    logs_authority: Option<Authority>,
     /// Pre-computed traces intake authority (for example, `trace.agent.datadoghq.com`).
     /// This is derived from the endpoint host when it contains `.agent.` marker.
     traces_authority: Option<Authority>,
@@ -523,14 +518,13 @@ impl ResolvedEndpoint {
     ///
     /// Returns an error if the endpoint URL is invalid or the API key cannot be used as an HTTP header value.
     fn resolve(raw_endpoint: &str, api_key: &str, resolution: EndpointResolution) -> Result<Self, EndpointError> {
-        let (endpoint, logs_authority, traces_authority) = match resolution {
+        let (endpoint, traces_authority) = match resolution {
             EndpointResolution::Datadog => {
                 let endpoint = parse_and_normalize_endpoint(raw_endpoint)?;
-                let logs_authority = compute_logs_authority(&endpoint);
                 let traces_authority = compute_traces_authority(&endpoint);
-                (endpoint, logs_authority, traces_authority)
+                (endpoint, traces_authority)
             }
-            EndpointResolution::Exact => (parse_endpoint(raw_endpoint)?, None, None),
+            EndpointResolution::Exact => (parse_endpoint(raw_endpoint)?, None),
         };
         Ok(Self {
             endpoint,
@@ -538,7 +532,6 @@ impl ResolvedEndpoint {
             api_key: ApiKeyCell::new(api_key).map_err(|_| EndpointError::InvalidApiKey)?,
             api_key_index: None,
             raw_additional_url: None,
-            logs_authority,
             traces_authority,
         })
     }
@@ -587,14 +580,6 @@ impl ResolvedEndpoint {
             (Some(raw_url), Some(index)) => Some((raw_url, index)),
             _ => None,
         }
-    }
-
-    /// Returns the pre-computed logs intake authority, if available.
-    ///
-    /// This authority is derived from the endpoint host when it contains the `.agent.` marker,
-    /// and is used for routing log payloads to the appropriate logs intake host.
-    pub fn logs_authority(&self) -> Option<&Authority> {
-        self.logs_authority.as_ref()
     }
 
     /// Returns the pre-computed traces intake authority, if available.
@@ -702,24 +687,6 @@ pub(crate) fn add_version_prefix(mut endpoint: Url, prefix: &str) -> Result<Url,
     }
 
     Ok(endpoint)
-}
-
-/// Computes the logs intake authority from a resolved endpoint URL.
-///
-/// If the endpoint host contains the `.agent.` marker (for example, `7-52-0-adp.agent.datadoghq.com`),
-/// this extracts the site suffix and constructs the logs intake host in the form
-/// `agent-http-intake.logs.{site}`.
-///
-/// Returns `None` if the host doesn't contain the marker or if the authority can't be parsed.
-fn compute_logs_authority(endpoint: &Url) -> Option<Authority> {
-    const AGENT_HOST_MARKER: &str = ".agent.";
-
-    let host = endpoint.host_str()?;
-    let idx = host.find(AGENT_HOST_MARKER)?;
-    let site = &host[idx + AGENT_HOST_MARKER.len()..];
-    let logs_host = format!("agent-http-intake.logs.{}", site);
-
-    Authority::from_str(&logs_host).ok()
 }
 
 /// Computes the traces intake authority from a resolved endpoint URL.

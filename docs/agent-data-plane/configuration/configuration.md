@@ -1288,8 +1288,8 @@ unknown field, and rejects a pattern that isn't a JSON string.
 ### `min_tls_version`
 
 ADP supports `min_tls_version` for Datadog intake forwarding through the shared Datadog
-forwarder. The default is `tlsv1.2`, which allows TLS 1.2 and TLS 1.3. To require TLS
-1.3 only, set `min_tls_version: tlsv1.3` or `DD_MIN_TLS_VERSION=tlsv1.3`.
+forwarder, and for the logs forwarder. The default is `tlsv1.2`, which allows TLS 1.2 and TLS
+1.3. To require TLS 1.3 only, set `min_tls_version: tlsv1.3` or `DD_MIN_TLS_VERSION=tlsv1.3`.
 
 The core agent also accepts `tlsv1.0` and `tlsv1.1`. ADP accepts those values for
 configuration compatibility, but clamps them to TLS 1.2 because ADP uses `rustls`, which
@@ -1425,8 +1425,9 @@ positive value makes a `403 Forbidden` response retriable, exactly as a configur
 `secret_backend_command` does, and either signal alone is enough.
 
 ADP does not observe the interval itself: it does not pace, delay, or count retries by it, and retry
-timing continues to come from the forwarder's own `forwarder_backoff_*` settings. A negative value is
-clamped to `0` with a warning, matching the Agent's own tolerance of the value.
+timing continues to come from the forwarder's own `forwarder_backoff_*` settings, or from the
+`logs_config.sender_backoff_*` settings for the logs forwarder. A negative value is clamped to `0` with
+a warning, matching the Agent's own tolerance of the value.
 
 ### `serializer_zstd_compressor_level`
 
