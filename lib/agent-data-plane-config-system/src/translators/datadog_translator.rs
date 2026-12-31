@@ -2417,7 +2417,10 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
     fn consume_otlp_config_traces_infra_attributes_container_tag_promotion(
         &mut self, leaf: &'static Leaf, value: String,
     ) {
-        match value.parse::<ContainerTagPromotion>() {
+        // The Agent leaves an empty value unset, and its processor then uses `off`:
+        // https://github.com/DataDog/datadog-agent/blob/db8040201d3/comp/otelcol/otlp/map_provider.go#L42-L47
+        let mode = if value.is_empty() { "off" } else { &value };
+        match mode.parse::<ContainerTagPromotion>() {
             Ok(mode) => self.config.domains.otlp.traces.container_tag_promotion = mode,
             Err(error) => {
                 self.record_error(TranslateError::new_with_context(

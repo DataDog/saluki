@@ -471,7 +471,8 @@ mod tests {
     use std::collections::HashMap;
 
     use bytesize::ByteSize;
-    use datadog_agent_config::{leaves, InitialRecovery, RecoveryPolicy, UpdateRecovery};
+    use datadog_agent_config::{leaves, InitialRecovery, Leaf, RecoveryPolicy, UpdateRecovery};
+    use futures::FutureExt as _;
     use saluki_config::dynamic::{ConfigSetting, Provenance as StreamProvenance};
     use saluki_config::test_env_lock;
     use serde_json::json;
@@ -605,12 +606,20 @@ mod tests {
     async fn load_rejects_translation_invalid_local_sources() {
         let path = std::env::temp_dir().join(format!("adp_local_bad_{}.yaml", std::process::id()));
         // The file parses, but typed translation rejects the value.
-        std::fs::write(&path, "dogstatsd_workers_count: -1\n").unwrap();
+        std::fs::write(&path, "dogstatsd_port: -1\n").unwrap();
 
         let result = LoadedConfiguration::load(&path, EnvPrecedence::Disabled).await;
 
         std::fs::remove_file(&path).ok();
-        assert!(matches!(result, Err(Error::Translate { .. })));
+        let Err(error @ Error::Translate { .. }) = result else {
+            panic!("a negative port should fail translation");
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("`dogstatsd_port`, port must be between 0 and 65535"),
+            "{error}"
+        );
     }
 
     #[tokio::test]
@@ -2093,7 +2102,7 @@ mod tests {
             "Log_Level: [a]\n",
             "DATA_PLANE: {standalone_mode: maybe}\n",
             "data_plane.otlp.enabled: [true]\n",
-            "Dogstatsd_Log_File_Max_Size: bogus\n",
+            "Dogstatsd_Port: -1\n",
             "DogStatsD_Port: abc\nLog_Level: debug\n",
         ];
         for (index, yaml) in cases.into_iter().enumerate() {
@@ -2124,7 +2133,7 @@ mod tests {
 
         // A file that cannot be translated either way still fails, with the error its Agent reading
         // raises.
-        let yaml = "dogstatsd_log_file_max_size: bogus\nLog_Level: debug\n";
+        let yaml = "dogstatsd_port: -1\nLog_Level: debug\n";
         assert!(!translates_with_keys_as_written("fallback_fails", yaml));
         assert!(matches!(try_load("fallback_fails", yaml), Err(Error::Translate { .. })));
     }
@@ -2489,7 +2498,7 @@ mod tests {
         assert_eq!(reading.deprecated_names, [deprecated("old_port", "dogstatsd_port")]);
 
         // Neither reading translates.
-        let reading = read(&format!("{respelled}dogstatsd_log_file_max_size: bogus\n"));
+        let reading = read(&format!("{respelled}dogstatsd_log_file_max_rolls: -1\n"));
         assert!(reading.local.is_err());
         assert_eq!(reading.deprecated_names, both);
     }
@@ -2828,5 +2837,248 @@ mod tests {
         };
         assert_eq!(count("ecs_deployment_mode"), 1);
         assert_eq!(count("accepted with recovery"), 1);
+    }
+
+    /// What startup does with a bad value of a setting, as its declared policy says.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum BadValue {
+        /// ADP starts, whether the bad value is local or in the first snapshot.
+        Starts,
+        /// ADP starts if the bad value is only in the first snapshot, or if the Agent overrides the local one.
+        StartsUnlessLocal,
+        /// ADP doesn't start.
+        Rejects,
+    }
+
+    /// A setting whose recovery policy the schema overlay declares.
+    struct DeclaredSetting {
+        leaf: &'static Leaf,
+        at_startup: BadValue,
+        bad: Value,
+        /// A valid value that isn't the schema default, and what the model then holds.
+        local: (Value, Value),
+        /// Another valid value, and what the model then holds.
+        agent: (Value, Value),
+        /// What the model holds for the schema default.
+        default: Value,
+        read: fn(&SalukiConfiguration) -> Value,
+    }
+
+    impl DeclaredSetting {
+        /// Loads a file that sets this setting to `value`, if there is one, through the public entry point.
+        ///
+        /// `test` names the file, so that tests which run at the same time do not share one.
+        fn load(&self, test: &str, value: Option<&Value>) -> Result<LoadedConfiguration, Error> {
+            let mut file = json!({ "api_key": "test", "log_level": "warn" });
+            if let Some(value) = value {
+                file[self.leaf.key] = value.clone();
+            }
+            // JSON is valid YAML, and the loader resolves a dotted key as the Agent does.
+            try_load(test, &file.to_string())
+        }
+
+        /// Returns a snapshot with `value` for this setting, and a log level that shows that ADP applied it.
+        fn snapshot(&self, value: &Value, log_level: &str) -> [ConfigSetting; 2] {
+            [
+                ConfigSetting::explicit(self.leaf.key, value.clone()),
+                ConfigSetting::explicit("log_level", json!(log_level)),
+            ]
+        }
+
+        /// Checks that `result` started with `expected` for this setting and with `log_level`, and that `events` has
+        /// one recovery warning, with `context` and `action`.
+        #[track_caller]
+        fn assert_recovered(
+            &self, (result, events): (Result<ConfigurationSystem, Error>, Vec<CapturedEvent>), expected: &Value,
+            log_level: &str, (context, action): (&str, &str),
+        ) {
+            let key = self.leaf.key;
+            let system = result.unwrap_or_else(|error| panic!("{key}: {error}"));
+            let config = system.config();
+            assert_eq!((self.read)(&config), *expected, "{key}");
+            assert_eq!(config.control.logging.level, log_level, "{key}");
+            let warnings: Vec<_> = recovery_warnings(events)
+                .into_iter()
+                .filter(|warning| warning["context"] == context)
+                .collect();
+            assert_eq!(warnings.len(), 1, "{key}: {warnings:?}");
+            assert_eq!(
+                (warnings[0]["key"].as_str(), warnings[0]["action"].as_str()),
+                (key, action)
+            );
+        }
+
+        /// Checks that startup failed because of this setting.
+        #[track_caller]
+        fn assert_rejected<T>(&self, result: Result<T, Error>) {
+            let key = self.leaf.key;
+            match result {
+                Err(Error::Translate { source }) => {
+                    assert!(source.into_iter().all(|error| error.key() == key), "{key}: {source}")
+                }
+                Err(error) => panic!("{key}: startup should fail in translation, not with: {error}"),
+                Ok(_) => panic!("{key}: startup should fail"),
+            }
+        }
+    }
+
+    fn declared_settings() -> [DeclaredSetting; 5] {
+        let filter = |name: &str| json!([{ "metric_name": name, "tags": ["host"] }]);
+        [
+            DeclaredSetting {
+                leaf: &leaves::DOGSTATSD_WORKERS_COUNT,
+                at_startup: BadValue::StartsUnlessLocal,
+                bad: json!(-1),
+                local: (json!(3), json!(3)),
+                agent: (json!(4), json!(4)),
+                default: json!(0),
+                read: |config| json!(config.domains.dogstatsd.listeners.workers_count),
+            },
+            DeclaredSetting {
+                leaf: &leaves::LOG_FILE_MAX_SIZE,
+                at_startup: BadValue::Starts,
+                bad: json!("bogus"),
+                local: (json!("1KB"), json!(1_024)),
+                agent: (json!("2KB"), json!(2_048)),
+                default: json!(10_485_760),
+                read: |config| json!(config.control.logging.file_max_size.value),
+            },
+            DeclaredSetting {
+                leaf: &leaves::DOGSTATSD_LOG_FILE_MAX_SIZE,
+                at_startup: BadValue::Starts,
+                bad: json!("bogus"),
+                local: (json!("1KB"), json!(1_024)),
+                agent: (json!("2KB"), json!(2_048)),
+                default: json!(10_485_760),
+                read: |config| json!(config.domains.dogstatsd.debug_log.log_file_max_size),
+            },
+            DeclaredSetting {
+                leaf: &leaves::METRIC_TAG_FILTERLIST,
+                at_startup: BadValue::Rejects,
+                // The Agent reads `host` as a list of one tag and filters with both entries, so an empty filter
+                // would send tags that the Agent removes.
+                bad: json!([
+                    { "metric_name": "good", "tags": ["host"] },
+                    { "metric_name": "bad", "tags": "host" },
+                ]),
+                local: (filter("local"), json!(["local"])),
+                agent: (filter("agent"), json!(["agent"])),
+                default: json!([]),
+                read: |config| {
+                    let entries = &config.domains.dogstatsd.tag_filterlist;
+                    entries.iter().map(|entry| json!(entry.metric_name)).collect()
+                },
+            },
+            DeclaredSetting {
+                leaf: &leaves::OTLP_CONFIG_TRACES_INFRA_ATTRIBUTES_CONTAINER_TAG_PROMOTION,
+                at_startup: BadValue::Starts,
+                bad: json!("bogus"),
+                local: (json!("rename"), json!("Rename")),
+                agent: (json!("duplicate"), json!("Duplicate")),
+                default: json!("Off"),
+                read: |config| json!(format!("{:?}", config.domains.otlp.traces.container_tag_promotion)),
+            },
+        ]
+    }
+
+    #[test]
+    fn declared_policies_handle_a_bad_local_value() {
+        for setting in declared_settings() {
+            let key = setting.leaf.key;
+            let load = || setting.load("declared_local", Some(&setting.bad));
+            if setting.at_startup == BadValue::Rejects {
+                setting.assert_rejected(load());
+                continue;
+            }
+            let load = || load().unwrap_or_else(|error| panic!("{key}: {error}"));
+            assert!(load().yaml_fallback_error.is_none(), "{key}");
+            assert_eq!((setting.read)(load().local()), setting.default, "{key}");
+
+            // An Agent that reads the same file sends the same bad value.
+            let shared = setting.snapshot(&setting.bad, "error");
+            if setting.at_startup == BadValue::Starts {
+                let recovery = ("local", "use_schema_default");
+                setting.assert_recovered(run_standalone(load()), &setting.default, "warn", recovery);
+                setting.assert_recovered(run_connected(load(), shared), &setting.default, "error", recovery);
+            } else {
+                setting.assert_rejected(run_standalone(load()).0);
+                setting.assert_rejected(run_connected(load(), shared).0);
+                let (value, expected) = &setting.agent;
+                let overridden = run_connected(load(), setting.snapshot(value, "error"));
+                setting.assert_recovered(overridden, expected, "error", ("local", "defer"));
+            }
+        }
+    }
+
+    #[test]
+    fn declared_policies_handle_a_bad_value_in_the_first_snapshot() {
+        for setting in declared_settings() {
+            let (local, from_local) = &setting.local;
+            for (local, expected) in [(None, &setting.default), (Some(local), from_local)] {
+                let loaded = setting
+                    .load("declared_initial", local)
+                    .unwrap_or_else(|error| panic!("{}: {error}", setting.leaf.key));
+
+                let started = run_connected(loaded, setting.snapshot(&setting.bad, "error"));
+
+                if setting.at_startup == BadValue::Rejects {
+                    setting.assert_rejected(started.0);
+                } else {
+                    setting.assert_recovered(started, expected, "error", ("initial", "use_local_or_default"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_container_tag_promotion_is_off_and_not_a_bad_value() {
+        // The Agent reads an empty mode as `off`. If ADP recovered from it, the local `rename` would apply instead.
+        let leaf = &leaves::OTLP_CONFIG_TRACES_INFRA_ATTRIBUTES_CONTAINER_TAG_PROMOTION;
+        let yaml = format!("api_key: test\n{}: rename\n", leaf.key);
+        let loaded = try_load("empty_promotion", &yaml).expect("the local mode is valid");
+
+        let (result, events) = run_connected(loaded, [ConfigSetting::explicit(leaf.key, json!(""))]);
+
+        let config = result.expect("an empty mode is valid").config();
+        assert_eq!(
+            config.domains.otlp.traces.container_tag_promotion,
+            agent_data_plane_config::domains::otlp::ContainerTagPromotion::Off
+        );
+        assert!(recovery_warnings(events).is_empty());
+    }
+
+    #[test]
+    fn declared_policies_keep_the_previous_value_in_an_update() {
+        for setting in declared_settings() {
+            let key = setting.leaf.key;
+            let (value, expected) = &setting.agent;
+            // The local value would show that an update fell back to it.
+            let loaded = setting
+                .load("declared_update", Some(&setting.local.0))
+                .unwrap_or_else(|error| panic!("{key}: {error}"));
+            let (agent_tx, agent_rx) = mpsc::channel(1);
+            let send = |update| agent_tx.try_send(update).expect("the stream has room");
+            send(ConfigUpdate::snapshot(setting.snapshot(value, "warn")));
+            let (system, updates) = block_on(loaded.run(agent_rx)).unwrap_or_else(|error| panic!("{key}: {error}"));
+
+            let bad_snapshot = ConfigUpdate::snapshot(setting.snapshot(&setting.bad, "error"));
+            let bad_partial = ConfigUpdate::Partial(ConfigSetting::explicit(key, setting.bad.clone()));
+            for update in [bad_snapshot, bad_partial] {
+                send(update);
+                // The task handles the queued update on its first poll, and then waits for the next one.
+                let (ended, events) = log_capture::capture(|| updates.run().now_or_never());
+                assert!(ended.is_none(), "{key}");
+
+                let config = system.config();
+                assert_eq!((setting.read)(&config), *expected, "{key}");
+                assert_eq!(config.control.logging.level, "error", "{key}");
+                let warnings = recovery_warnings(events);
+                assert_eq!(warnings.len(), 1, "{key}");
+                assert_eq!(
+                    (warnings[0]["key"].as_str(), warnings[0]["action"].as_str()),
+                    (key, "keep_previous")
+                );
+            }
+        }
     }
 }

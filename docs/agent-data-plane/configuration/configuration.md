@@ -2716,6 +2716,12 @@ Controls how custom infrastructure tags are promoted into container tags on OTLP
 carry custom tags into container tags under a `datadog.container.tag.` prefixed copy, or `rename` to
 carry only the prefixed copy. Convention keys and already-prefixed keys are exempt in every mode.
 
+If the value is unknown when ADP starts, ADP logs a warning and doesn't use it. ADP uses a valid value from
+its local configuration if there is one, and `off` otherwise. If the core Agent sends an unknown value later,
+ADP logs a warning and keeps the last valid mode. This differs from the core Agent, whose OTLP pipeline
+doesn't run with an unknown value while traces are enabled. ADP keeps receiving OTLP data, because one unknown
+mode shouldn't stop its other pipelines.
+
 ### `otlp_config.traces.infra_attributes.enabled`
 
 Controls whether ADP uses workload metadata to enrich OTLP traces. By default (`true`), ADP detects a missing

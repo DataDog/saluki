@@ -340,10 +340,24 @@ setting. Further work on this problem is deferred and out of scope for this desi
    schema default, an absent previous Agent setting, a removed override and a failed cross-field
    check. Verify that both views keep their prior values and that diagnostics report rejection when
    the candidate fails.
-4. [ ] Declare policies in the overlay setting by setting, using the settings whose `consume_*`
+4. [x] Declare policies in the overlay setting by setting, using the settings whose `consume_*`
    method can record an error and how the Agent treats the same bad value to justify each one. Pair
    each change with local, initial and update cases. Keep existing specialized fallbacks where they
-   already implement the required behavior.
+   already implement the required behavior. These settings have a policy, and all of them use `keep_previous` for an
+   update:
+
+   | Setting | Local | Initial |
+   | --- | --- | --- |
+   | `dogstatsd_workers_count` | `defer` | `use_local_or_default` |
+   | `log_file_max_size` | `use_schema_default` | `use_local_or_default` |
+   | `dogstatsd_log_file_max_size` | `use_schema_default` | `use_local_or_default` |
+   | `otlp_config.traces.infra_attributes.container_tag_promotion` | `use_schema_default` | `use_local_or_default` |
+   | `metric_tag_filterlist` | `reject` | `reject` |
+
+   `metric_tag_filterlist` rejects at startup because ADP rejects some entries that the Agent accepts, such as
+   `tags: host`. An empty filter would then send tags that the Agent removes. ADP must decode the entries as the Agent
+   does before the setting can use its default. Every other setting rejects in every context until it has its own
+   evidence. [Choose a recovery policy](../configuration-system.md#choose-a-recovery-policy) lists the steps.
 5. [ ] Exercise the mixed snapshot through the stream and both config APIs. Compare with separate
    updates, then send an unrelated partial and a correction. Check the retained provenance, the
    running log filter and the warning. Include a second unrecoverable error to prove the whole event
