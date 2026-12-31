@@ -16,7 +16,8 @@
 //!
 //! - A value `cast` cannot convert is a hard error here. `cast.To*` swallows its error and yields the
 //!   zero value. Invalid boolean strings, and integer strings with invalid octal digits (see
-//!   [`parse_i64`]), are exceptions. These read as the zero value.
+//!   [`parse_i64`]), malformed JSON map strings, and lists given to map getters are exceptions. These
+//!   read as the zero value.
 //! - Surrounding whitespace is trimmed from a numeric string, which Go's parsers reject.
 //! - A float string must be finite. Go accepts `inf` and `nan`, which a JSON number cannot hold.
 
@@ -24,6 +25,7 @@ use std::{collections::HashMap, fmt, marker::PhantomData};
 
 use serde::de::{self, DeserializeOwned, Deserializer, MapAccess, Unexpected, Visitor};
 use serde_json::Value;
+use tracing::warn;
 
 use crate::{DatadogConfiguration, LeafValue, LEAVES};
 
@@ -611,8 +613,8 @@ where
 /// cleared map, and its map accessors read it as empty.
 /// # Errors
 ///
-/// Returns an error when the value is neither a map, a null, nor a string that decodes to a map, or
-/// when a map value does not deserialize as `T`.
+/// Returns an error for scalar values other than strings, or when a map value does not deserialize
+/// as `T`. Lists and strings that do not decode to objects warn and read as empty maps.
 pub(crate) fn deserialize_map_or_json_string<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: Deserializer<'de>,
@@ -628,11 +630,24 @@ where
         }
 
         fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-            serde_json::from_str(value).map_err(|e| E::custom(format_args!("invalid JSON-encoded map: {e}")))
+            match serde_json::from_str::<serde_json::Value>(value) {
+                Ok(value @ serde_json::Value::Object(_)) => serde_json::from_value(value).map_err(E::custom),
+                Ok(serde_json::Value::Null) => self.visit_unit(),
+                _ => {
+                    warn!("Cannot read a JSON-encoded map; using an empty map.");
+                    self.visit_unit()
+                }
+            }
         }
 
         fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
             T::deserialize(de::value::MapAccessDeserializer::new(map))
+        }
+
+        fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<de::IgnoredAny>()?.is_some() {}
+            warn!("Cannot read a list as a map; using an empty map.");
+            self.visit_unit()
         }
 
         fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
@@ -1388,12 +1403,7 @@ mod tests {
 
         assert_eq!(values["bool"], "true");
         assert_eq!(values["string"], "datadog_only");
-        for rejected in [json!("not json"), json!(r#"["a"]"#), json!(r#"{"compound": []}"#)] {
-            assert!(
-                serde_json::from_value::<StringMap>(rejected.clone()).is_err(),
-                "{rejected}"
-            );
-        }
+        assert!(serde_json::from_value::<StringMap>(json!(r#"{"compound": []}"#)).is_err());
     }
 
     #[test]
@@ -1431,12 +1441,7 @@ mod tests {
 
         assert_eq!(values["one"], 0.5);
         assert_eq!(values["two"], 2.0);
-        for rejected in [json!("not json"), json!(r#"["a"]"#), json!(r#"{"compound": []}"#)] {
-            assert!(
-                serde_json::from_value::<NumberMap>(rejected.clone()).is_err(),
-                "{rejected}"
-            );
-        }
+        assert!(serde_json::from_value::<NumberMap>(json!(r#"{"compound": []}"#)).is_err());
     }
 
     #[test]
@@ -1451,10 +1456,32 @@ mod tests {
             .expect("parsed map deserializes")
             .0;
         assert_eq!(parsed["svc|op"], json!(0.75));
-        for rejected in [json!("not json"), json!(r#"["a"]"#), json!(5)] {
+        assert!(serde_json::from_value::<FreeFormMap>(json!(5)).is_err());
+    }
+
+    #[test]
+    fn map_getters_fall_back_for_malformed_strings_and_lists() {
+        for value in [
+            json!("not json"),
+            json!("{"),
+            json!(r#"["a"]"#),
+            json!([]),
+            json!(["a"]),
+        ] {
             assert!(
-                serde_json::from_value::<FreeFormMap>(rejected.clone()).is_err(),
-                "{rejected}"
+                serde_json::from_value::<StringMap>(value.clone()).unwrap().0.is_empty(),
+                "{value}"
+            );
+            assert!(
+                serde_json::from_value::<NumberMap>(value.clone()).unwrap().0.is_empty(),
+                "{value}"
+            );
+            assert!(
+                serde_json::from_value::<FreeFormMap>(value.clone())
+                    .unwrap()
+                    .0
+                    .is_empty(),
+                "{value}"
             );
         }
     }

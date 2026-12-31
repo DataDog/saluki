@@ -6,11 +6,9 @@
 //! ADP can build a resolved view of real JSON arrays, objects, numbers, and booleans at each
 //! nested path, which a single ordinary deserialization then reads.
 //!
-//! Supported splitting and delimiter behavior matches the Agent bug-for-bug (see the per-function
-//! notes, which cite the Agent source). Error handling deliberately diverges: the Agent logs a malformed
-//! value and substitutes an empty result, while this module propagates a hard error so the caller
-//! can reject the value instead of silently losing it. [`crate::cast_de`] describes the scalar exceptions,
-//! and [`EnvDecode::JsonArrayOrRawString`] is another.
+//! Supported splitting and delimiter behavior matches the Agent bug-for-bug (see the per-function notes).
+//! Generic JSON decoding stays strict for Saluki-only callers. The Datadog environment reader applies the
+//! Agent's collection fallbacks, and the named collection strategies model its per-key JSON transforms.
 //! The Datadog environment reader keeps invalid boolean strings for the leaf deserializer's `false` fallback.
 //!
 //! The scalar type fallbacks are the string half of [`crate::cast_de`], which every configuration
@@ -22,15 +20,16 @@
 //! shape-tolerant regardless of the environment.
 
 use serde_json::{Map, Number, Value};
+use tracing::warn;
 
 use crate::cast_de;
 
 /// How to decode a raw environment string into a JSON value for one leaf.
 ///
-/// The named-parser variants mirror the schema's `env_parser`, and the type fallbacks are the casts
-/// the Agent applies when no `env_parser` is declared, keyed by the leaf's declared type. The
-/// remaining variants are for Saluki-only keys, which have no Agent cast to match; the Datadog table
-/// never uses them.
+/// The named-parser variants mirror the schema's `env_parser`.
+/// Type fallbacks mirror the Agent's casts against a leaf's default type.
+/// Per-key collection variants preserve the Agent's JSON transform behavior.
+/// Saluki-only variants have no Agent cast to match.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EnvDecode {
     /// `env_parser: json`: parse the string as a JSON document.
@@ -82,6 +81,11 @@ pub enum EnvDecode {
     /// value isn't a JSON array, it logs an error and reads the value as an empty list, which still replaces a value
     /// from the configuration file.
     JsonArrayOrEmpty,
+    /// A JSON array of maps, else an empty array.
+    ///
+    /// The Agent's `ParseEnvJSON` retains a nil map for an array element that is not an object or `null`.
+    /// Keep those elements as `null`, so the leaf deserializer can apply its map fallback.
+    JsonMapArrayOrEmpty,
     /// A JSON object, else an empty object.
     ///
     /// For a key with a map default and `env_parser: json` whose consumer decodes the value itself. The Agent decodes
@@ -119,10 +123,8 @@ pub fn decode(raw: &str, how: EnvDecode) -> Result<Value, String> {
             Ok(array @ Value::Array(_)) => array,
             _ => Value::String(raw.to_string()),
         }),
-        EnvDecode::JsonArrayOrEmpty => Ok(match parse_json(raw) {
-            Ok(array @ Value::Array(_)) => array,
-            _ => Value::Array(Vec::new()),
-        }),
+        EnvDecode::JsonArrayOrEmpty => Ok(json_array_or_empty(raw).unwrap_or_else(|_| Value::Array(Vec::new()))),
+        EnvDecode::JsonMapArrayOrEmpty => Ok(json_map_array_or_empty(raw).unwrap_or_else(|_| Value::Array(Vec::new()))),
         EnvDecode::JsonObjectOrEmpty => Ok(json_object_or_empty(raw).unwrap_or_else(|_| Value::Object(Map::new()))),
         EnvDecode::CommaSeparated => Ok(comma_separated(raw)),
         EnvDecode::CommaAndSpaceSeparated => Ok(comma_and_space_separated(raw)),
@@ -144,11 +146,9 @@ pub fn decode(raw: &str, how: EnvDecode) -> Result<Value, String> {
     }
 }
 
-/// `env_parser: json` and the map/object type fallback (`ParseEnvJSON`, `config.go:734`).
+/// Parses generic JSON without the Datadog reader's collection fallbacks.
 ///
-/// The Agent decodes into the declared type; we parse to a generic `Value` and let the leaf's
-/// own deserializer enforce its shape. A parse error propagates (the Agent logs and yields the zero
-/// value).
+/// Saluki-only callers also use this function and reject malformed JSON.
 fn parse_json(raw: &str) -> Result<Value, String> {
     serde_json::from_str(raw).map_err(|e| format!("invalid JSON: {e}"))
 }
@@ -167,6 +167,41 @@ fn json_array_or_single_string(raw: &str) -> Result<Value, String> {
         }
     }
     Ok(string_array(Some(trimmed).filter(|item| !item.is_empty())))
+}
+
+/// [`EnvDecode::JsonArrayOrEmpty`]: the JSON array in `raw`, or an empty array for `null`.
+///
+/// # Errors
+///
+/// Returns a message for invalid JSON or a value other than an array or `null`.
+/// The environment reader logs the message and reads an empty array.
+pub(crate) fn json_array_or_empty(raw: &str) -> Result<Value, String> {
+    match parse_json(raw)? {
+        array @ Value::Array(_) => Ok(array),
+        Value::Null => Ok(Value::Array(Vec::new())),
+        _ => Err("not a JSON array".to_string()),
+    }
+}
+
+/// [`EnvDecode::JsonMapArrayOrEmpty`]: retains the Agent's partial list after a map-element type error.
+///
+/// # Errors
+///
+/// Returns a message for invalid JSON or a value other than an array or `null`.
+pub(crate) fn json_map_array_or_empty(raw: &str) -> Result<Value, String> {
+    let mut array = json_array_or_empty(raw)?;
+    if let Value::Array(items) = &mut array {
+        for (index, item) in items.iter_mut().enumerate() {
+            if !item.is_object() && !item.is_null() {
+                warn!(
+                    index,
+                    "JSON map-list element isn't an object. Reading it as null, as the Datadog Agent does."
+                );
+                *item = Value::Null;
+            }
+        }
+    }
+    Ok(array)
 }
 
 /// [`EnvDecode::JsonObjectOrEmpty`]: the JSON object in `raw`.
@@ -295,6 +330,8 @@ fn csv_comma_separated(raw: &str) -> Vec<String> {
 /// empty string as in Go's `json.Unmarshal`; anything else is split on `sep`. The input is trimmed
 /// before the `[...]` test. A JSON list that fails to parse propagates an error (the Agent logs and
 /// yields nil).
+///
+/// https://github.com/DataDog/datadog-agent/blob/a682da124ffbc9ec820c118e3b2daaadff97623c/pkg/config/helper/env.go#L118-L131
 fn json_list_or_split(raw: &str, sep: char) -> Result<Value, String> {
     let trimmed = raw.trim();
     if trimmed.starts_with('[') && trimmed.ends_with(']') {
@@ -309,6 +346,8 @@ fn json_list_or_split(raw: &str, sep: char) -> Result<Value, String> {
 ///
 /// `service|operation=rate,...` into `{ "service|operation": rate }`. An empty string yields an
 /// empty object; a token that is not `name=rate` with a numeric rate propagates an error.
+///
+/// https://github.com/DataDog/datadog-agent/blob/a682da124ffbc9ec820c118e3b2daaadff97623c/pkg/config/helper/env.go#L23-L63
 fn traces_span(raw: &str) -> Result<Value, String> {
     let mut map = Map::new();
     if raw.is_empty() {
@@ -317,12 +356,12 @@ fn traces_span(raw: &str) -> Result<Value, String> {
     for token in raw.split(',') {
         let (name, rate) = token
             .split_once('=')
-            .ok_or_else(|| format!("bad traces_span token `{token}`: expected name=rate"))?;
+            .ok_or_else(|| "bad traces_span token: expected name=rate".to_string())?;
         // Unlike `parse_f64`, the Agent's `strconv.ParseFloat` here does not trim whitespace.
         let rate = Some(rate)
             .filter(|rate| rate.trim() == *rate)
             .and_then(|rate| cast_de::parse_f64(rate).ok())
-            .ok_or_else(|| format!("bad traces_span rate in `{token}`"))?;
+            .ok_or_else(|| "bad traces_span rate: expected a number".to_string())?;
         map.insert(name.to_string(), finite_number(rate));
     }
     Ok(Value::Object(map))
@@ -386,6 +425,34 @@ mod tests {
         );
         for raw in ["null", "not json", "a b", r#"{"a":"b"}"#, r#""a""#, "5"] {
             assert_eq!(decode(raw, EnvDecode::JsonArrayOrEmpty).unwrap(), arr(&[]), "{raw}");
+        }
+    }
+
+    #[test]
+    fn json_map_array_or_empty_preserves_partial_maps_like_parse_env_json() {
+        // ParseEnvJSON unmarshals the complete array even after an element type error.
+        for (raw, expected) in [
+            (r#"[{"name":"x"}]"#, json!([{"name": "x"}])),
+            (r#"["cr-a","cr-b"]"#, json!([null, null])),
+            (
+                r#"[{"name":"x"},7,null,[],{"name":"y"}]"#,
+                json!([{"name": "x"}, null, null, null, {"name": "y"}]),
+            ),
+            ("[not json", json!([])),
+            ("null", json!([])),
+            (r#"{"name":"x"}"#, json!([])),
+            ("5", json!([])),
+        ] {
+            assert_eq!(decode(raw, EnvDecode::JsonMapArrayOrEmpty).unwrap(), expected, "{raw}");
+        }
+    }
+
+    #[test]
+    fn generic_json_decoding_stays_strict_for_saluki_callers() {
+        for how in [EnvDecode::Json, EnvDecode::JsonValue] {
+            for raw in ["not json", "{bad", "[bad]"] {
+                assert!(decode(raw, how).is_err(), "{how:?}: {raw}");
+            }
         }
     }
 
@@ -492,6 +559,15 @@ mod tests {
             decode("a b", EnvDecode::JsonListOrSpaceSeparated).unwrap(),
             arr(&["a", "b"])
         );
+    }
+
+    #[test]
+    fn traces_span_errors_do_not_include_raw_values() {
+        for raw in ["sensitive-token", "sensitive-token=not-a-rate"] {
+            let error = decode(raw, EnvDecode::TracesSpan).unwrap_err();
+            assert!(!error.contains("sensitive-token"), "{error}");
+            assert!(error.contains("expected"), "{error}");
+        }
     }
 
     #[test]

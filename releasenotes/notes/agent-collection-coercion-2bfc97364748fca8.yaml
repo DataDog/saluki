@@ -1,0 +1,9 @@
+fixes:
+  - |
+    Match the Datadog Agent's empty-collection fallbacks for malformed JSON
+    strings and incompatible collection shapes in configuration, rather than
+    rejecting the entire configuration. Invalid typed collection entries
+    remain errors where the Agent's consumer requires them.
+    In ``datadog.yaml``, write ``metric_filterlist_prefix`` as a YAML list
+    or mapping. A quoted JSON array leaves prefix filtering with no rules,
+    as it does in the Datadog Agent.

@@ -355,19 +355,19 @@ fn json_map_get_string_map(adp: &serde_json::Map<String, Value>, agent: Option<&
     )
 }
 
-/// The generic rule: a list of JSON values against `Get`'s dynamic value, with no numeric coercion.
-/// A top-level `null` (a nil slice) matches an empty list; a `null` element is strict.
+/// A list of JSON values against `Get`'s dynamic value, with no numeric coercion.
+/// Top-level collection fallbacks follow decision 16; a `null` element remains strict.
 fn json_list_get(adp: &[Value], agent: &GoValue) -> Verdict {
     let equal = match agent {
-        GoValue::Null => adp.is_empty(),
+        value if empty_collection_input(value) => adp.is_empty(),
         GoValue::List(items) => items.len() == adp.len() && adp.iter().zip(items).all(|(a, b)| json_eq(a, b)),
         _ => false,
     };
     verdict(equal, || Value::Array(adp.to_vec()).to_string(), || render_go(agent))
 }
 
-/// A list of string maps against `Get`'s dynamic value: every value must be a Go string. A top-level
-/// `null` (a nil slice) matches an empty list.
+/// A list of string maps against `Get`'s dynamic value: every value must be a Go string.
+/// Top-level collection fallbacks follow decision 16; nil map elements remain strict.
 fn string_map_list_get(adp: &[HashMap<String, String>], agent: &GoValue) -> Verdict {
     let map_eq = |a: &HashMap<String, String>, b: &GoValue| match b {
         GoValue::Map(m) => {
@@ -378,7 +378,7 @@ fn string_map_list_get(adp: &[HashMap<String, String>], agent: &GoValue) -> Verd
         _ => false,
     };
     let equal = match agent {
-        GoValue::Null => adp.is_empty(),
+        value if empty_collection_input(value) => adp.is_empty(),
         GoValue::List(items) => items.len() == adp.len() && adp.iter().zip(items).all(|(a, b)| map_eq(a, b)),
         _ => false,
     };
@@ -390,6 +390,19 @@ fn string_map_list_get(adp: &[HashMap<String, String>], agent: &GoValue) -> Verd
         },
         || render_go(agent),
     )
+}
+
+/// Inputs for which the collection boundary produces no items (comparison.md decision 16).
+///
+/// Do not normalize list elements, valid JSON strings, non-empty maps, or scalar values here: those
+/// still need their ordinary exact comparisons or a separate consumer-specific rule.
+fn empty_collection_input(value: &GoValue) -> bool {
+    match value {
+        GoValue::Null => true,
+        GoValue::Map(map) => map.is_empty(),
+        GoValue::String(raw) => serde_json::from_str::<Value>(raw).is_err(),
+        _ => false,
+    }
 }
 
 /// A list of objects against `Get`'s dynamic value, compared as the prefix rules each side runs with
@@ -1191,6 +1204,25 @@ mod tests {
             .map(|leaf| leaf.key)
             .collect();
         assert_eq!(keys, ["metric_filterlist_prefix"]);
+    }
+
+    #[test]
+    fn list_collection_fallbacks_do_not_hide_valid_values_or_nil_elements() {
+        for value in [
+            GoValue::Null,
+            GoValue::Map(BTreeMap::new()),
+            GoValue::String("not json".into()),
+        ] {
+            assert_eq!(json_list_get(&[], &value), Verdict::Match);
+            assert_eq!(string_map_list_get(&[], &value), Verdict::Match);
+            assert!(differs(&json_list_get(&[Value::String("item".into())], &value)));
+        }
+        assert!(differs(&json_list_get(&[], &GoValue::String("[]".into()))));
+        assert!(differs(&string_map_list_get(
+            &[HashMap::new()],
+            &GoValue::List(vec![GoValue::Null])
+        )));
+        assert!(differs(&json_list_get(&[], &go_strings(&["item"]))));
     }
 
     #[test]

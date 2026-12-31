@@ -145,7 +145,14 @@ fn decode_token(key: &str, info: Option<&FieldInfo>, saturates: bool) -> &'stati
     }
     if let Some(parser) = info.and_then(|i| i.env_parser.as_ref()) {
         return match parser {
-            EnvParser::Json => "EnvDecode::Json",
+            EnvParser::Json => match key {
+                // ParseEnvJSON's concrete slice type controls malformed-input and partial-list behavior.
+                "apm_config.replace_tags" | "metric_filterlist_prefix" => "EnvDecode::JsonMapArrayOrEmpty",
+                _ if info.is_some_and(|i| matches!(i.value_type, FieldType::StringList)) => {
+                    "EnvDecode::JsonArrayOrEmpty"
+                }
+                _ => "EnvDecode::Json",
+            },
             EnvParser::CommaSeparated => "EnvDecode::CommaSeparated",
             EnvParser::CsvCommaSeparated => "EnvDecode::CsvCommaSeparated",
             EnvParser::CommaAndSpaceSeparated => "EnvDecode::CommaAndSpaceSeparated",

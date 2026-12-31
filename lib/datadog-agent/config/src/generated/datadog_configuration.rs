@@ -467,7 +467,7 @@ pub struct DatadogConfiguration {
     pub metric_filterlist_match_prefix: bool,
 
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
-    #[serde(deserialize_with = "crate::list_de::deserialize_json_array_or_string")]
+    #[serde(deserialize_with = "crate::list_de::deserialize_metric_prefix_entries")]
     pub metric_filterlist_prefix: Vec<::serde_json::Map<String, ::serde_json::Value>>,
 
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
@@ -1682,11 +1682,11 @@ impl Default for Experimental {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct ExperimentalMetricsEndpointRouting {
     #[serde(default, skip_serializing_if = ":: std :: collections :: HashMap::is_empty")]
-    #[serde(deserialize_with = "crate::list_de::deserialize_string_map_scalar_or_seq")]
+    #[serde(deserialize_with = "crate::list_de::deserialize_routing_allowlist")]
     pub metric_allowlist: HashMap<String, Vec<String>>,
 
     #[serde(default, skip_serializing_if = ":: std :: collections :: HashMap::is_empty")]
-    #[serde(deserialize_with = "crate::list_de::deserialize_string_map_scalar_or_seq")]
+    #[serde(deserialize_with = "crate::list_de::deserialize_routing_allowlist")]
     pub metric_prefix_allowlist: HashMap<String, Vec<String>>,
 }
 

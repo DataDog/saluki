@@ -640,8 +640,9 @@ fn platform_defaults_module(platform_defaults: &BTreeMap<String, PlatformDefault
 /// Serde merges multiple attributes, so adding `deserialize_with` preserves the field's defaults
 /// and serialization rules.
 ///
-/// Fields are matched by their Rust type, not by name. Runs after `PathShortener`, so prelude types
-/// use their short names.
+/// Fields are matched by their Rust type, except for key-specific consumers and endpoint routing
+/// policies that must reject malformed input. Runs after `PathShortener`, so prelude types use their
+/// short names.
 fn listize(file: &mut syn::File) {
     for item in &mut file.items {
         let Item::Struct(s) = item else { continue };
@@ -654,8 +655,23 @@ fn listize(file: &mut syn::File) {
                     #[serde(deserialize_with = "crate::list_de::deserialize_space_separated_or_seq")]
                 ));
             } else if is_string_map_vec_string(&field.ty) {
+                if s.ident == "DatadogConfigurationExperimentalMetricsEndpointRouting" {
+                    field.attrs.push(parse_quote!(
+                        #[serde(deserialize_with = "crate::list_de::deserialize_routing_allowlist")]
+                    ));
+                } else {
+                    field.attrs.push(parse_quote!(
+                        #[serde(deserialize_with = "crate::list_de::deserialize_string_map_scalar_or_seq")]
+                    ));
+                }
+            } else if s.ident == "DatadogConfiguration"
+                && field
+                    .ident
+                    .as_ref()
+                    .is_some_and(|name| name == "metric_filterlist_prefix")
+            {
                 field.attrs.push(parse_quote!(
-                    #[serde(deserialize_with = "crate::list_de::deserialize_string_map_scalar_or_seq")]
+                    #[serde(deserialize_with = "crate::list_de::deserialize_metric_prefix_entries")]
                 ));
             } else if is_vec_json_value(&field.ty) || is_vec_json_map(&field.ty) || is_vec_string_map(&field.ty) {
                 field.attrs.push(parse_quote!(
