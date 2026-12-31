@@ -1,8 +1,8 @@
 description: >-
   ADP's OTLP receiver and the Agent's each receive the same fixed OTLP traces over gRPC, with an operation name
-  remapping and the older receive path of the Agent on both sides. The intakes must hold the same spans. Each side must
-  hold the remapped operation name of a span, and the tags and the operation name that only the older receive path
-  writes.
+  remapping, the older receive path of the Agent and a workload tag on both sides. The intakes must hold the same spans.
+  Each side must hold the remapped operation name of a span, the tags and the operation name that only the older receive
+  path writes, and the workload tag with its promoted copy.
 timeout: 8m
 subject_os: [linux]
 participants:
@@ -16,6 +16,8 @@ participants:
       DD_DATA_PLANE_STANDALONE_MODE: "false"
       DD_DATA_PLANE_OTLP_ENABLED: "true"
       DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_GRPC_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_grpc.port }}"
+      # The tagger's global entity carries `provider_kind`, which the infra attributes processor writes onto the resource.
+      DD_PROVIDER_KIND: gke-autopilot
     files:
       datadog.yaml: {from: datadog.yaml, template: true}
     connect: {intake: intake-adp.api}
@@ -24,6 +26,7 @@ participants:
     image: saluki-images/datadog-agent:testing-release
     env:
       DD_API_KEY: correctness-test
+      DD_PROVIDER_KIND: gke-autopilot
     files:
       datadog.yaml: {from: datadog.yaml, template: true}
     connect: {intake: intake-agent.api}
@@ -40,6 +43,7 @@ procedure:
   - parallel:
       - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.traces.span_name_remappings, value: {io.opentelemetry.javaagent.http.server: http.request}, timeout: 60s}
       - {step: config_key_equals, on: adp, view: runtime, key: domains.traces.features, value: [enable_otlp_compute_top_level_by_span_kind, disable_receive_resource_spans_v2], timeout: 60s}
+      - {step: config_key_equals, on: adp, view: runtime, key: domains.otlp.traces.container_tag_promotion, value: duplicate, timeout: 60s}
   - {step: log_contains, on: load, process: comparison, pattern: Millstone finished sending, timeout: 5m}
   - {step: log_contains, on: load, process: baseline, pattern: Millstone finished sending, timeout: 1m}
   # ADP sends the spans itself, and does not proxy the traces to the Agent. The intake of each side holds the spans
@@ -102,3 +106,10 @@ procedure:
             otel.library.version: "1.2.3"
             otel.scope.name: {absent: true}
             otel.scope.version: {absent: true}
+        # The older receive path copies every workload tag of the resource to the span. The other receive path does not
+        # copy the promoted one, which has the `datadog.container.tag.` prefix.
+        - service: probe-v1-scope
+          name: v1.scope
+          meta:
+            provider_kind: gke-autopilot
+            datadog.container.tag.provider_kind: gke-autopilot

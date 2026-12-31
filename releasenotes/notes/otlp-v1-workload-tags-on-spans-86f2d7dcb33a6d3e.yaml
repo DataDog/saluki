@@ -1,0 +1,9 @@
+fixes:
+  - |
+    Copy every workload tag that the Datadog Agent copies, such as ``kube_namespace``, onto OTLP spans when
+    ``apm_config.features`` has ``disable_receive_resource_spans_v2``. This includes the ``datadog.container.tag.``
+    copies that ``otlp_config.traces.infra_attributes.container_tag_promotion`` adds.
+  - |
+    Use the ``service``, ``env``, and ``version`` workload tags of OTLP traces only to fill in values that the sender did
+    not set, when ``apm_config.features`` has ``disable_receive_resource_spans_v2``. Before, the ``env`` and ``version``
+    tags replaced the sender's values on spans, and the ``service`` tag did not set the service of the span.

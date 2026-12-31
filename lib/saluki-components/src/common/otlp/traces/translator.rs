@@ -19,7 +19,7 @@ use stringtheory::MetaString;
 
 use crate::common::datadog::{get_root_span, SAMPLING_PRIORITY_METRIC_KEY};
 use crate::common::otlp::container_id::inject_container_id;
-use crate::common::otlp::infra_attributes::ContainerTagPromotion;
+use crate::common::otlp::infra_attributes::{process_tags, ContainerTagPromotion, CustomTags};
 use crate::common::otlp::origin::OtlpOriginTagResolver;
 use crate::common::otlp::source::resolve_source_from_attributes;
 use crate::common::otlp::traces::transform::{
@@ -610,11 +610,21 @@ impl OtlpTracesTranslator {
         &mut self, resource_spans: ResourceSpans, metrics: &Metrics, client_computed_stats_header: bool,
     ) -> impl Iterator<Item = Event> {
         let mut resource: OtlpResource = resource_spans.resource.unwrap_or_default();
-        if self.config.infra_attributes_enabled {
-            // Detect the container before any consumer reads the resource attributes.
-            inject_container_id(&mut resource.attributes, &self.origin_tag_resolver);
-        }
         let receive_v1 = self.config.disable_receive_resource_spans_v2;
+        if self.config.infra_attributes_enabled {
+            if receive_v1 {
+                // The V1 receive path reads everything, spans included, from the enriched resource.
+                process_tags(
+                    &mut resource.attributes,
+                    &self.origin_tag_resolver,
+                    OriginTagCardinality::Low,
+                    CustomTags::Attributes(self.config.container_tag_promotion),
+                );
+            } else {
+                // Detect the container before any consumer reads the resource attributes.
+                inject_container_id(&mut resource.attributes, &self.origin_tag_resolver);
+            }
+        }
         let legacy_container_tags = self.conversion.keep_custom_container_tags;
         let conversion = &self.conversion;
         let interner = &self.interner;
@@ -622,10 +632,8 @@ impl OtlpTracesTranslator {
         let registry = self.registry.snapshot();
         let registry: &Registry = &registry;
 
-        // Build unified resource metadata for the new Trace fields.
-        let infra_attributes = self
-            .config
-            .infra_attributes_enabled
+        // Build unified resource metadata for the new Trace fields. The V1 resource already has the workload tags.
+        let infra_attributes = (self.config.infra_attributes_enabled && !receive_v1)
             .then_some((&self.origin_tag_resolver, self.config.container_tag_promotion));
         let mut resource_meta = extract_resource_meta(
             &resource.attributes,
@@ -637,8 +645,7 @@ impl OtlpTracesTranslator {
             string_builder,
         );
 
-        // V1 takes the payload values from the resource before tag enrichment,
-        // and then from the first span that has them.
+        // V1 takes the payload values from the enriched resource, and then from the first span that has them.
         let mut v1_payload = receive_v1.then(|| V1PayloadValues::from_resource(&resource.attributes));
 
         // Datadog-convention container tag keys, such as `kube_namespace`, are consumed as container tags before span
@@ -667,7 +674,8 @@ impl OtlpTracesTranslator {
         let trace_count_hint = resource_spans.scope_spans.len();
         let mut trace_groups = TraceGroups::with_capacity(trace_count_hint);
 
-        // The sender's SDK identity, from before enrichment could replace those attributes with its own tags.
+        // On the V1 receive path, a workload tag can replace the sender's SDK language or version. On the other paths,
+        // these values are always the sender's.
         let spans_received = metrics
             .spans_received()
             .for_client(&resource_meta.language_name, &resource_meta.tracer_version);
@@ -3264,7 +3272,7 @@ pub(crate) mod tests {
     }
 
     /// Infrastructure enrichment can write a tag under the same key as an SDK attribute, replacing the sender's value
-    /// on the resource. The counter must still name the sender.
+    /// on the resource. On the default receive path, the counter must still name the sender.
     #[test]
     fn translate_spans_tags_received_spans_with_the_sender_sdk_when_enrichment_uses_the_same_keys() {
         let recorder = TestRecorder::default();
@@ -4118,5 +4126,272 @@ pub(crate) mod tests {
         // The other receive path leaves a payload without an environment as it is.
         let trace = translate_one_trace(translator_config(), TestWorkloadProvider::new(), vec![], vec![vec![]]);
         assert_eq!(trace.payload.env.as_ref(), "");
+    }
+
+    /// Translates one span from the container `abc123`, whose workload tags are `tags`, with enrichment on.
+    fn translate_with_workload_tags(
+        settings: OtlpTracesSettings, promotion: ContainerTagPromotion, tags: &[&str],
+        mut resource_attributes: Vec<KeyValue>, span_attributes: Vec<KeyValue>,
+    ) -> Trace {
+        resource_attributes.push(string_kv(CONTAINER_ID, "abc123"));
+        let mut traces = translate_with_provider(
+            OtlpTracesSettings {
+                infra_attributes_enabled: true,
+                container_tag_promotion: promotion,
+                ..settings
+            },
+            TestWorkloadProvider::with_entity(EntityId::Container("abc123".into()), tags),
+            build_resource_spans(resource_attributes, vec![span([1u8; 16], [1u8; 8], span_attributes)]),
+        );
+        assert_eq!(traces.len(), 1);
+        traces.remove(0)
+    }
+
+    const PROMOTIONS: [ContainerTagPromotion; 3] = [
+        ContainerTagPromotion::Off,
+        ContainerTagPromotion::Duplicate,
+        ContainerTagPromotion::Rename,
+    ];
+
+    /// Workload tags that every promotion mode leaves under their own key.
+    const KNOWN_WORKLOAD_TAGS: [(&str, &str); 4] = [
+        ("k8s.pod.name", "web-1"),
+        ("container.image.tags", "v1"),
+        ("kube_namespace", "payments"),
+        ("datadog.container.tag.squad", "blue"),
+    ];
+
+    /// Guards against <https://github.com/DataDog/saluki/issues/4205>, where only some workload tags reach the spans of
+    /// the V1 receive path. The expected values are those of `ProcessTags` and `receiveResourceSpansV1` in the Agent:
+    /// <https://github.com/DataDog/datadog-agent/blob/a74ab72e6d8d6753b3cb43c4bef55f4a7baf7633/comp/otelcol/otlp/components/processor/infraattributesprocessor/common.go#L87-L206>
+    /// <https://github.com/DataDog/datadog-agent/blob/a74ab72e6d8d6753b3cb43c4bef55f4a7baf7633/pkg/trace/api/otlp.go#L983-L986>
+    #[test]
+    fn translate_spans_v1_copies_every_workload_tag_to_spans() {
+        let mut tags: Vec<String> = KNOWN_WORKLOAD_TAGS.map(|(key, value)| format!("{key}:{value}")).into();
+        tags.push("team:checkout".to_owned());
+        let tags: Vec<&str> = tags.iter().map(String::as_str).collect();
+        for (promotion, team, prefixed_team) in [
+            (ContainerTagPromotion::Off, Some("checkout"), None),
+            (ContainerTagPromotion::Duplicate, Some("checkout"), Some("checkout")),
+            (ContainerTagPromotion::Rename, None, Some("checkout")),
+        ] {
+            let trace = translate_with_workload_tags(v1_settings(), promotion, &tags, vec![], vec![]);
+            for (key, value) in KNOWN_WORKLOAD_TAGS {
+                assert_eq!(span_attr(&trace, key).as_deref(), Some(value), "{promotion:?}, {key}");
+            }
+            assert_eq!(span_attr(&trace, "team").as_deref(), team, "{promotion:?}");
+            assert_eq!(
+                span_attr(&trace, "datadog.container.tag.team").as_deref(),
+                prefixed_team,
+                "{promotion:?}"
+            );
+            assert_eq!(
+                span_attr(&trace, "datadog.container.tag.kube_namespace"),
+                None,
+                "{promotion:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn translate_spans_v1_merges_workload_tags_with_sender_attributes() {
+        const NAMESPACE: &str = "kube_namespace";
+        const TEAM: &str = "team";
+        const PREFIXED_TEAM: &str = "datadog.container.tag.team";
+        let valueless = |key: &str| KeyValue {
+            key: key.to_owned(),
+            value: None,
+        };
+
+        // Enrichment replaces the first attribute with the key of the tag, and the span keeps the last one.
+        for key in [NAMESPACE, TEAM] {
+            let tag = format!("{key}:W");
+            for (sender, expected) in [
+                (vec![string_kv(key, "S")], "W"),
+                (vec![int_kv(key, 7)], "W"),
+                (vec![string_array_kv(key, &["S"])], "W"),
+                (vec![string_kv(key, "")], "W"),
+                (vec![valueless(key)], "W"),
+                (vec![string_kv(key, "S1"), string_kv(key, "S2")], "S2"),
+                (vec![valueless(key), string_kv(key, "S2")], "S2"),
+            ] {
+                let trace = translate_with_workload_tags(
+                    v1_settings(),
+                    ContainerTagPromotion::Off,
+                    &[&tag],
+                    sender.clone(),
+                    vec![],
+                );
+                assert_eq!(span_attr(&trace, key).as_deref(), Some(expected), "{sender:?}");
+            }
+        }
+
+        // The generated copy never replaces an attribute of the sender, even one without a value.
+        for promotion in [ContainerTagPromotion::Duplicate, ContainerTagPromotion::Rename] {
+            for (sender, expected) in [
+                (vec![string_kv(PREFIXED_TEAM, "S")], "S"),
+                (vec![int_kv(PREFIXED_TEAM, 7)], "7"),
+                (vec![string_array_kv(PREFIXED_TEAM, &["S"])], r#"["S"]"#),
+                (vec![string_kv(PREFIXED_TEAM, "")], ""),
+                (vec![valueless(PREFIXED_TEAM)], ""),
+                (
+                    vec![string_kv(PREFIXED_TEAM, "S1"), string_kv(PREFIXED_TEAM, "S2")],
+                    "S2",
+                ),
+                (vec![valueless(PREFIXED_TEAM), string_kv(PREFIXED_TEAM, "S2")], "S2"),
+            ] {
+                let trace = translate_with_workload_tags(v1_settings(), promotion, &["team:W"], sender.clone(), vec![]);
+                assert_eq!(
+                    span_attr(&trace, PREFIXED_TEAM).as_deref(),
+                    Some(expected),
+                    "{promotion:?}, {sender:?}"
+                );
+            }
+        }
+
+        // A workload tag that already has the prefix wins over the generated copy, in either order.
+        for tags in [
+            ["team:C", "datadog.container.tag.team:PX"],
+            ["datadog.container.tag.team:PX", "team:C"],
+        ] {
+            let trace =
+                translate_with_workload_tags(v1_settings(), ContainerTagPromotion::Duplicate, &tags, vec![], vec![]);
+            assert_eq!(span_attr(&trace, TEAM).as_deref(), Some("C"), "{tags:?}");
+            assert_eq!(span_attr(&trace, PREFIXED_TEAM).as_deref(), Some("PX"), "{tags:?}");
+        }
+
+        // A span attribute replaces the resource value.
+        for (span_attribute, expected) in [
+            (string_kv(NAMESPACE, "span"), AttributeValue::String("span".into())),
+            (string_kv(NAMESPACE, ""), AttributeValue::String("".into())),
+            (int_kv(NAMESPACE, 7), AttributeValue::Int(7)),
+        ] {
+            let trace = translate_with_workload_tags(
+                v1_settings(),
+                ContainerTagPromotion::Off,
+                &["kube_namespace:W"],
+                vec![],
+                vec![span_attribute],
+            );
+            assert_eq!(trace.spans()[0].attributes.get(NAMESPACE), Some(&expected));
+        }
+    }
+
+    #[test]
+    fn translate_spans_v1_fills_unified_service_tags_only_when_absent() {
+        const TAGS: [&str; 3] = ["service:work-svc", "env:work-env", "version:work-ver"];
+        let sender = |service: &str, env_key: &str, env: &str, version: &str| {
+            vec![
+                string_kv("service.name", service),
+                string_kv(env_key, env),
+                string_kv("service.version", version),
+            ]
+        };
+        // Each case has the span's service, `env` and `version`, and then the environment of the payload.
+        let cases = [
+            (
+                "absent",
+                vec![],
+                ("work-svc", Some("work-env"), Some("work-ver"), "work-env"),
+            ),
+            (
+                "set",
+                sender("sent-svc", "deployment.environment", "sent-env", "sent-ver"),
+                ("sent-svc", Some("sent-env"), Some("sent-ver"), "sent-env"),
+            ),
+            (
+                "set, with the current environment key",
+                sender("sent-svc", "deployment.environment.name", "sent-env", "sent-ver"),
+                ("sent-svc", Some("sent-env"), Some("sent-ver"), "sent-env"),
+            ),
+            (
+                "empty",
+                sender("", "deployment.environment", "", ""),
+                ("otlpresourcenoservicename", None, None, "none"),
+            ),
+        ];
+        for promotion in PROMOTIONS {
+            for (case, resource_attributes, (service, env, version, payload_env)) in cases.clone() {
+                let trace = translate_with_workload_tags(v1_settings(), promotion, &TAGS, resource_attributes, vec![]);
+                let context = format!("{promotion:?}, {case}");
+                assert_eq!(trace.spans()[0].service(), service, "{context}");
+                assert_eq!(span_attr(&trace, "env").as_deref(), env, "{context}");
+                assert_eq!(span_attr(&trace, "version").as_deref(), version, "{context}");
+                assert_eq!(trace.payload.env, payload_env, "{context}");
+                assert_eq!(span_attr(&trace, "service"), None, "{context}");
+                assert_eq!(span_attr(&trace, "datadog.container.tag.service"), None, "{context}");
+            }
+        }
+    }
+
+    #[test]
+    fn translate_spans_v1_reads_payload_values_after_enrichment() {
+        let trace = translate_with_workload_tags(
+            v1_settings(),
+            ContainerTagPromotion::Off,
+            &[
+                "host:work-host",
+                "container.id:work-container",
+                "telemetry.sdk.language:work-lang",
+                "telemetry.sdk.version:9.9.9",
+            ],
+            vec![
+                string_kv("host.name", "sent-host"),
+                string_kv(TELEMETRY_SDK_LANGUAGE, "go"),
+                string_kv(TELEMETRY_SDK_VERSION, "1.2.3"),
+            ],
+            vec![],
+        );
+        assert_eq!(trace.payload.hostname, "work-host");
+        assert_eq!(trace.payload.container_id, "work-container");
+        assert_eq!(trace.payload.language_name, "work-lang");
+        assert_eq!(trace.payload.tracer_version, "9.9.9");
+    }
+
+    #[test]
+    fn translate_spans_keeps_known_workload_tags_off_spans_on_the_default_path() {
+        for promotion in PROMOTIONS {
+            let trace = translate_with_workload_tags(
+                translator_config(),
+                promotion,
+                &["kube_namespace:payments", "datadog.container.tag.squad:blue"],
+                vec![],
+                vec![],
+            );
+            assert_eq!(span_attr(&trace, "kube_namespace"), None, "{promotion:?}");
+            assert_eq!(span_attr(&trace, "datadog.container.tag.squad"), None, "{promotion:?}");
+            assert_eq!(
+                resolved_container_tags(&trace),
+                ["container_id:abc123", "kube_namespace:payments", "squad:blue"],
+                "{promotion:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn translate_spans_copies_known_workload_tags_on_the_legacy_tags_path() {
+        for promotion in PROMOTIONS {
+            let settings = OtlpTracesSettings {
+                disable_otlp_container_tags_v2: true,
+                ..translator_config()
+            };
+            let trace = translate_with_workload_tags(
+                settings,
+                promotion,
+                &["kube_namespace:payments", "datadog.container.tag.squad:blue"],
+                vec![],
+                vec![],
+            );
+            assert_eq!(
+                span_attr(&trace, "kube_namespace").as_deref(),
+                Some("payments"),
+                "{promotion:?}"
+            );
+            assert_eq!(
+                span_attr(&trace, "datadog.container.tag.squad").as_deref(),
+                Some("blue"),
+                "{promotion:?}"
+            );
+        }
     }
 }
