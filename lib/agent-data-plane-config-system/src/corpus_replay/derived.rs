@@ -110,8 +110,8 @@ pub(crate) const NOT_REPLAYED: &[(&str, &str)] = &[
     ),
     (
         "forwarder-storage-path-default",
-        "an empty or default `forwarder_storage_path` keeps ADP's default, which the retry queue resolves from \
-         `run_path` at startup (saluki-components retry.rs), outside the translated configuration",
+        "an empty or unresolved placeholder `forwarder_storage_path` leaves storage unset, which the retry queue \
+         resolves from `run_path` at startup (saluki-components retry.rs); a resolved source default is used as-is",
     ),
     (
         "run-path-unset",

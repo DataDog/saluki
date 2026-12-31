@@ -92,6 +92,7 @@ version = "0.1.0"
 dependencies = [
  "agent-data-plane-config",
  "bytesize",
+ "datadog-agent-commons",
  "datadog-agent-config",
  "datadog-agent-config-corpus",
  "datadog-agent-config-overlay-model",

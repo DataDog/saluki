@@ -22,6 +22,7 @@ const DATADOG_AGENT_CONFIG_ROOT_VALUE: &str = "ConfigRoot";
 
 static CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
 static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
+static RUN_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// Returns the path to the default Datadog Agent configuration directory.
 pub fn get_config_dir_path() -> &'static Path {
@@ -33,6 +34,11 @@ pub fn get_config_dir_path() -> &'static Path {
 /// Returns the path to the default Datadog Agent log directory.
 pub fn get_log_dir_path() -> &'static Path {
     LOG_DIR.get_or_init(|| get_config_dir_path().join("logs")).as_path()
+}
+
+/// Returns the path to the default Datadog Agent runtime directory.
+pub fn get_run_dir_path() -> &'static Path {
+    RUN_DIR.get_or_init(|| get_config_dir_path().join("run")).as_path()
 }
 
 /// Returns the default local syslog URI for the Datadog Agent.

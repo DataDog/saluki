@@ -36,6 +36,9 @@ const DATADOG_AGENT_CONF_DIR: &str = "/etc/datadog-agent";
 /// go through [`get_log_dir_path`] so that the common root is never circumvented.
 const DATADOG_AGENT_LOG_DIR: &str = "/var/log/datadog";
 
+/// Default runtime directory when the common root layout is not selected.
+const DATADOG_AGENT_RUN_DIR: &str = "/opt/datadog-agent/run";
+
 /// Default local syslog URI for the Datadog Agent.
 const DATADOG_AGENT_DEFAULT_SYSLOG_URI: &str = "unixgram:///dev/log";
 
@@ -51,8 +54,12 @@ const COMMON_ROOT_CONF_SUBDIR: &str = "etc";
 /// Log subdirectory of the common root.
 const COMMON_ROOT_LOG_SUBDIR: &str = "logs";
 
+/// Runtime subdirectory of the common root.
+const COMMON_ROOT_RUN_SUBDIR: &str = "run";
+
 static CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
 static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
+static RUN_DIR: OnceLock<PathBuf> = OnceLock::new();
 
 /// Returns the path to the default Datadog Agent configuration directory.
 pub fn get_config_dir_path() -> &'static Path {
@@ -64,6 +71,11 @@ pub fn get_config_dir_path() -> &'static Path {
 /// Returns the path to the default Datadog Agent log directory.
 pub fn get_log_dir_path() -> &'static Path {
     LOG_DIR.get_or_init(|| log_dir_for(common_root().as_deref())).as_path()
+}
+
+/// Returns the path to the default Datadog Agent runtime directory.
+pub fn get_run_dir_path() -> &'static Path {
+    RUN_DIR.get_or_init(|| run_dir_for(common_root().as_deref())).as_path()
 }
 
 /// Returns the default local syslog URI for the Datadog Agent.
@@ -105,6 +117,14 @@ fn log_dir_for(common_root: Option<&Path>) -> PathBuf {
     }
 }
 
+/// Returns the runtime directory for the given common root, or the standard install root.
+fn run_dir_for(common_root: Option<&Path>) -> PathBuf {
+    match common_root {
+        Some(root) => root.join(COMMON_ROOT_RUN_SUBDIR),
+        None => PathBuf::from(DATADOG_AGENT_RUN_DIR),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::{
@@ -112,7 +132,7 @@ mod tests {
         path::{Path, PathBuf},
     };
 
-    use super::{config_dir_for, log_dir_for, parse_common_root};
+    use super::{config_dir_for, log_dir_for, parse_common_root, run_dir_for};
 
     #[test]
     fn common_root_is_unset_by_default() {
@@ -139,6 +159,7 @@ mod tests {
     fn directories_use_the_fhs_layout_without_a_common_root() {
         assert_eq!(config_dir_for(None), PathBuf::from("/etc/datadog-agent"));
         assert_eq!(log_dir_for(None), PathBuf::from("/var/log/datadog"));
+        assert_eq!(run_dir_for(None), PathBuf::from("/opt/datadog-agent/run"));
     }
 
     #[test]
@@ -147,5 +168,6 @@ mod tests {
 
         assert_eq!(config_dir_for(Some(root)), PathBuf::from("/mnt/datadog/etc"));
         assert_eq!(log_dir_for(Some(root)), PathBuf::from("/mnt/datadog/logs"));
+        assert_eq!(run_dir_for(Some(root)), PathBuf::from("/mnt/datadog/run"));
     }
 }

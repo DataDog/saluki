@@ -17,6 +17,7 @@ use tracing::warn;
 
 use crate::deferred_warnings::{self, DeferredWarning};
 use crate::source::SourceTree;
+use crate::source_defaults::local_defaults;
 use crate::system::{translate_strict, validate, ConfigurationSystem, ConfigurationUpdates, Error};
 use crate::{datadog_yaml, saluki_env_overlay};
 
@@ -220,7 +221,7 @@ pub(crate) fn read_local(
         let (built, sources) =
             deferred_warnings::capture(|| build_base_from(text, origin, vars, env, reading, renamed));
         built.map(|(base, names)| {
-            let base = SourceTree::all_explicit(base);
+            let base = local_defaults(vars).overlay(&SourceTree::all_explicit(base));
             let (local, translation) = deferred_warnings::capture(|| translate_strict(&base));
             (base, names, local, LoadWarnings { sources, translation })
         })

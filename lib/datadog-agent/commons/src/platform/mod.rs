@@ -64,8 +64,14 @@ impl PlatformSettings {
         get_default_syslog_uri()
     }
 
-    fn get_log_dir_path() -> &'static Path {
+    /// Returns the path to the default Datadog Agent log directory.
+    pub fn get_log_dir_path() -> &'static Path {
         get_log_dir_path()
+    }
+
+    /// Returns the path to the default Datadog Agent runtime directory.
+    pub fn get_run_dir_path() -> &'static Path {
+        get_run_dir_path()
     }
 
     /// Returns the prefix for all environment variables used by the Datadog Agent.

@@ -4,7 +4,8 @@
 //! supplies configuration. It compares ADP's values with saved Agent results (the corpus), which
 //! may have been recorded on another operating system.
 //!
-//! A declaration is a setting's `platform_default` mapping in the schema. Like the Agent's
+//! A declaration is a setting's `platform_default` mapping or a `${log_path}` / `${run_path}` default
+//! in the schema. Path defaults use independent Agent default path rules for each OS. Like the Agent's
 //! `getPlatformDefault`, we use a declared Fargate entry when on ECS Fargate, then a container entry
 //! when containerized, then the operating system, then `other`, then the type's zero value.
 //! A platform context consists of the operating system and container/Fargate flags. Expected values
@@ -161,8 +162,19 @@ fn collect_declarations(properties: &Map<String, Value>, prefix: &str, out: &mut
         if let Some(children) = node.get("properties").and_then(Value::as_object) {
             collect_declarations(children, &key, out);
         }
-        let Some(entries) = node.get("platform_default").and_then(Value::as_object) else {
-            continue;
+        let path_template = node
+            .get("default")
+            .and_then(Value::as_str)
+            .filter(|value| value.starts_with("${log_path}") || value.starts_with("${run_path}"));
+        let entries: BTreeMap<String, Value> = match node.get("platform_default").and_then(Value::as_object) {
+            Some(entries) => entries.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            None => {
+                let Some(template) = path_template else { continue };
+                ["linux", "aix", "darwin", "windows"]
+                    .into_iter()
+                    .map(|goos| (goos.to_string(), Value::String(resolve_path_template(template, goos))))
+                    .collect()
+            }
         };
         // Conservatively reject the conventional DD_ name even if the schema omits it.
         let mut env_vars = vec![format!("DD_{}", key.to_uppercase().replace('.', "_"))];
@@ -178,11 +190,44 @@ fn collect_declarations(properties: &Map<String, Value>, prefix: &str, out: &mut
             key.to_lowercase(),
             Declaration {
                 ty: node.get("type").and_then(Value::as_str).unwrap_or("").to_string(),
-                entries: entries.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                entries,
+                path_template: path_template.map(str::to_owned),
                 env_vars,
                 key,
             },
         );
+    }
+}
+
+/// Independently models the Agent's default path rules, not ADP's production path resolver.
+/// A recorded default must agree with these rules before it can justify a host-specific expectation.
+fn resolve_path_template(template: &str, goos: &str) -> String {
+    let (root, suffix) = if let Some(suffix) = template.strip_prefix("${log_path}") {
+        (
+            match goos {
+                "darwin" => "/opt/datadog-agent/logs",
+                "windows" => r"C:\ProgramData\Datadog\logs",
+                _ => "/var/log/datadog",
+            },
+            suffix,
+        )
+    } else {
+        let root = if goos == "windows" {
+            r"C:\ProgramData\Datadog\run"
+        } else {
+            "/opt/datadog-agent/run"
+        };
+        (
+            root,
+            template
+                .strip_prefix("${run_path}")
+                .expect("a supported path placeholder"),
+        )
+    };
+    if goos == "windows" {
+        format!("{root}{}", suffix.replace('/', r"\"))
+    } else {
+        format!("{root}{suffix}")
     }
 }
 
@@ -277,7 +322,7 @@ impl fmt::Display for Declared {
     }
 }
 
-/// One setting's `platform_default` mapping in the schema.
+/// One setting's platform mapping, declared directly or derived from a schema path placeholder.
 #[derive(Debug)]
 struct Declaration {
     /// The dotted key, as the schema spells it.
@@ -286,6 +331,8 @@ struct Declaration {
     ty: String,
     /// Platform name to default value.
     entries: BTreeMap<String, Value>,
+    /// The schema path default from which platform entries were derived, if any.
+    path_template: Option<String>,
     /// Schema bindings plus the conventional `DD_` name.
     env_vars: Vec<String>,
 }
@@ -293,6 +340,9 @@ struct Declaration {
 impl Declaration {
     /// Selects by Agent precedence; returns no value for unsupported types or mismatched values.
     fn select(&self, context: &Context) -> (String, Option<Declared>) {
+        if self.path_template.is_some() && !self.entries.contains_key(&context.goos) {
+            return (format!("unsupported defaultpaths OS `{}`", context.goos), None);
+        }
         let candidates = [
             context.fargate.then_some("fargate"),
             context.containerized.then_some("container"),
@@ -383,9 +433,13 @@ impl Declaration {
 impl fmt::Display for Declaration {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let entries: Vec<String> = self.entries.iter().map(|(k, v)| format!("{k}: {v}")).collect();
+        let declaration = self.path_template.as_ref().map_or_else(
+            || "platform_default".to_string(),
+            |template| format!("resolved path default {template:?}"),
+        );
         write!(
             f,
-            "`{}` ({}) with platform_default {{{}}} in lib/datadog-agent/config/schema/core/",
+            "`{}` ({}) with {declaration} {{{}}} in lib/datadog-agent/config/schema/core/",
             self.key,
             self.ty,
             entries.join(", ")
@@ -589,6 +643,18 @@ mod tests {
             if goos == "aix" {
                 baselines.insert(data_plane_enabled);
             }
+            for key in [
+                "data_plane.log_file",
+                "dogstatsd_log_file",
+                "forwarder_storage_path",
+                "run_path",
+            ] {
+                if goos == "windows"
+                    || (goos == "darwin" && matches!(key, "data_plane.log_file" | "dogstatsd_log_file"))
+                {
+                    baselines.insert(bootstrap_check(BASELINE_CASE, "GetString", key));
+                }
+            }
             let generated: BTreeSet<CheckKey> = collected.platform_defaults.iter().map(|e| e.check.clone()).collect();
             assert_eq!(generated, baselines, "{goos}: only the baseline platform defaults");
 
@@ -606,11 +672,63 @@ mod tests {
                         .iter()
                         .map(|origin| (*origin, DATA_PLANE_ENABLED)),
                 )
+                .chain(
+                    ["baseline-default", "breadth-env", "breadth-yaml"]
+                        .into_iter()
+                        .flat_map(|origin| {
+                            [
+                                "data_plane.log_file",
+                                "dogstatsd_log_file",
+                                "forwarder_storage_path",
+                                "run_path",
+                            ]
+                            .into_iter()
+                            .map(move |key| (origin, key))
+                        }),
+                )
                 .collect();
             assert_eq!(
                 noted, assessed,
                 "{goos}: only the platform-default settings' bootstrap checks are assessed"
             );
+        }
+    }
+
+    #[test]
+    fn schema_path_defaults_require_native_paths_but_never_rewrite_explicit_inputs() {
+        for (goos, log_file, run_path) in [
+            (
+                "linux",
+                "/var/log/datadog/agent-data-plane.log",
+                "/opt/datadog-agent/run",
+            ),
+            (
+                "darwin",
+                "/opt/datadog-agent/logs/agent-data-plane.log",
+                "/opt/datadog-agent/run",
+            ),
+            (
+                "windows",
+                r"C:\ProgramData\Datadog\logs\agent-data-plane.log",
+                r"C:\ProgramData\Datadog\run",
+            ),
+        ] {
+            let collected = collect_for(corpus(), &PlatformDefaults::for_goos(goos));
+            for (key, expected) in [("data_plane.log_file", log_file), ("run_path", run_path)] {
+                let check = bootstrap_check(BASELINE_CASE, "GetString", key);
+                let result = collected.results.iter().find(|r| r.key == check).unwrap();
+                let expected = serde_json::to_string(expected).unwrap();
+                let generated = derived(&collected, &check);
+                if let Some(derived) = generated.first() {
+                    assert_eq!(derived.adp, Adp::Value(expected), "{goos}: {key}");
+                } else {
+                    assert_eq!(result.agent, expected, "{goos}: {key}");
+                }
+                for origin in ["breadth-env", "breadth-yaml"] {
+                    let explicit = bootstrap_check(origin, "GetString", key);
+                    assert!(derived(&collected, &explicit).is_empty(), "{goos}: {origin}: {key}");
+                }
+            }
         }
     }
 
@@ -641,14 +759,19 @@ mod tests {
         }
     }
 
-    /// Judging native ADP output against the other OS family's defaults fails exactly the baseline
-    /// check of each socket.
+    /// Judging native ADP output against another OS's defaults fails the baseline sockets and paths.
     #[test]
     fn a_socket_default_for_the_wrong_platform_fails() {
         let goos = other_socket_platform();
         let collected = collect_for(corpus(), &PlatformDefaults::for_goos(goos));
         let judgement = judge(corpus(), &collected, &expectations());
-        assert_eq!(judgement.problems.len(), SOCKETS.len(), "{:#?}", judgement.problems);
+        let changed_paths = if cfg!(windows) { 4 } else { 2 };
+        assert_eq!(
+            judgement.problems.len(),
+            SOCKETS.len() + changed_paths,
+            "{:#?}",
+            judgement.problems
+        );
         let expected: &[&str] = if goos == "linux" {
             &["UNEXPECTED RESULT"]
         } else {
