@@ -1,0 +1,5 @@
+---
+enhancements:
+  - |
+    Reduce CPU usage, mainly for OTLP traces and OTLP metrics, by keeping a small cache of free memory in each thread.
+    Memory usage goes up by about 1 to 2 MiB when Agent Data Plane is idle or has a low load.
