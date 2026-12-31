@@ -1,0 +1,111 @@
+description: >-
+  ADP and the Agent send every OTLP log to the main intake, to the intake of `logs_config.additional_endpoints` with the
+  key of its entry, and to the Observability Pipelines Worker with the main key when `dual_ship` is on.
+timeout: 5m
+subject_os: [linux]
+
+participants:
+  adp:
+    type: agent-adp
+    subject: true
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-logs-endpoints-adp"
+      DD_DATA_PLANE_ENABLED: "true"
+      DD_DATA_PLANE_STANDALONE_MODE: "false"
+      DD_DATA_PLANE_OTLP_ENABLED: "true"
+      # ADP and the Agent read this. The endpoint is the harness's, not the default one.
+      DD_OTLP_CONFIG_RECEIVER_PROTOCOLS_HTTP_ENDPOINT: "0.0.0.0:{{ self.endpoints.otlp_http.port }}"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {main: intake-adp-main.api, extra: intake-adp-extra.api, opw: intake-adp-opw.api}
+  # The Agent alone, with its own OTLP receiver.
+  agent:
+    type: agent
+    env:
+      DD_API_KEY: "00000000000000000000000000000000"
+      DD_HOSTNAME: "integration-test-otlp-logs-endpoints-agent"
+    files:
+      datadog.yaml: {from: datadog.yaml, template: true}
+    connect: {main: intake-agent-main.api, extra: intake-agent-extra.api, opw: intake-agent-opw.api}
+  intake-adp-main: {type: datadog-intake}
+  intake-adp-extra: {type: datadog-intake}
+  intake-adp-opw: {type: datadog-intake}
+  intake-agent-main: {type: datadog-intake}
+  intake-agent-extra: {type: datadog-intake}
+  intake-agent-opw: {type: datadog-intake}
+
+procedure:
+  # ADP listens, and its Agent leaves OTLP to ADP. The independent Agent starts its own OTLP pipeline.
+  - parallel:
+      - step: log_contains
+        on: adp
+        process: adp
+        pattern: 'listen_addr:"tcp://0.0.0.0:{{ adp.endpoints.otlp_http.port }}",tls_enabled:false | HTTP server started.'
+        timeout: 60s
+      - step: log_contains
+        on: adp
+        process: agent
+        pattern: "Not starting the OTLP ingest pipeline because the data plane handles OTLP ingest"
+        timeout: 60s
+      - step: log_contains
+        on: agent
+        process: agent
+        pattern: "Everything is ready. Begin running and processing data."
+        timeout: 60s
+  - step: send_otlp_logs
+    to: [adp.otlp_http, agent.agent_otlp_http]
+    resources:
+      - attributes: {service.name: otlp-logs-endpoints}
+        records: [{body: first log}, {body: second log}]
+    timeout: 30s
+  # Each step lists every key that may deliver to its intake, so a request with another key fails the step.
+  - parallel:
+      - step: intake_from
+        on: intake-agent-main
+        telemetry: logs
+        select: {service: otlp-logs-endpoints}
+        sender: agent
+        api_keys: {"00000000000000000000000000000000": 2}
+        timeout: 2m
+      - step: intake_from
+        on: intake-agent-extra
+        telemetry: logs
+        select: {service: otlp-logs-endpoints}
+        sender: agent
+        api_keys: {"11111111111111111111111111111111": 2}
+        timeout: 2m
+      - step: intake_from
+        on: intake-agent-opw
+        telemetry: logs
+        select: {service: otlp-logs-endpoints}
+        sender: agent
+        api_keys: {"00000000000000000000000000000000": 2}
+        timeout: 2m
+      - step: intake_from
+        on: intake-adp-main
+        telemetry: logs
+        select: {service: otlp-logs-endpoints}
+        sender: adp
+        api_keys: {"00000000000000000000000000000000": 2}
+        timeout: 2m
+      - step: intake_from
+        on: intake-adp-extra
+        telemetry: logs
+        select: {service: otlp-logs-endpoints}
+        sender: adp
+        api_keys: {"11111111111111111111111111111111": 2}
+        timeout: 2m
+      - step: intake_from
+        on: intake-adp-opw
+        telemetry: logs
+        select: {service: otlp-logs-endpoints}
+        sender: adp
+        api_keys: {"00000000000000000000000000000000": 2}
+        timeout: 2m
+
+  - parallel:
+      - {step: process_stable_for, on: adp, duration: 10s}
+      - {step: process_stable_for, on: agent, duration: 10s}
+      - {step: log_not_contains, on: adp, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}
+      - {step: log_not_contains, on: agent, pattern: "panicked at|panic: |PANIC", regex: true, during: 10s}

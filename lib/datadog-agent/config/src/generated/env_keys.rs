@@ -985,6 +985,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_LOGS_CONFIG_ADDITIONAL_ENDPOINTS"],
+        path: &["logs_config", "additional_endpoints"],
+        decode: EnvDecode::JsonArrayOrRawString,
+    },
+    EnvKey {
         env_vars: &["DD_LOGS_CONFIG_API_KEY"],
         path: &["logs_config", "api_key"],
         decode: EnvDecode::RawString,
@@ -1175,6 +1180,16 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
     EnvKey {
         env_vars: &["DD_NO_PROXY_NONEXACT_MATCH"],
         path: &["no_proxy_nonexact_match"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_OBSERVABILITY_PIPELINES_WORKER_LOGS_DUAL_SHIP"],
+        path: &["observability_pipelines_worker", "logs", "dual_ship"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_OBSERVABILITY_PIPELINES_WORKER_LOGS_DUAL_SHIP_RELIABLE"],
+        path: &["observability_pipelines_worker", "logs", "dual_ship_reliable"],
         decode: EnvDecode::Bool,
     },
     EnvKey {
@@ -1731,6 +1746,16 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         env_vars: &["DD_USE_V3_API_SERIES_ENDPOINTS"],
         path: &["use_v3_api", "series", "endpoints"],
         decode: EnvDecode::JsonValue,
+    },
+    EnvKey {
+        env_vars: &["DD_VECTOR_LOGS_DUAL_SHIP"],
+        path: &["vector", "logs", "dual_ship"],
+        decode: EnvDecode::Bool,
+    },
+    EnvKey {
+        env_vars: &["DD_VECTOR_LOGS_DUAL_SHIP_RELIABLE"],
+        path: &["vector", "logs", "dual_ship_reliable"],
+        decode: EnvDecode::Bool,
     },
     EnvKey {
         env_vars: &["DD_VECTOR_LOGS_ENABLED"],
