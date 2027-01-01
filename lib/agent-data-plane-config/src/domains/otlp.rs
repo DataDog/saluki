@@ -565,7 +565,9 @@ impl FromStr for ContainerTagPromotion {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
-            "off" => Ok(Self::Off),
+            // An empty value means off in the core Agent, so keep config
+            // translation from rejecting the whole candidate config.
+            "" | "off" => Ok(Self::Off),
             "duplicate" => Ok(Self::Duplicate),
             "rename" => Ok(Self::Rename),
             other => Err(Error::new_without_source(format!(
@@ -710,6 +712,7 @@ mod tests {
     #[test]
     fn container_tag_promotion_parses_known_values() {
         for (value, expected) in [
+            ("", ContainerTagPromotion::Off),
             ("off", ContainerTagPromotion::Off),
             ("duplicate", ContainerTagPromotion::Duplicate),
             ("rename", ContainerTagPromotion::Rename),
