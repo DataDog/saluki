@@ -118,11 +118,12 @@ for flavor in standard fips; do
         echo "Downloading ${url}..."
         curl --retry 3 -sSfL -o "$archive_path" "$url"
 
-        tar -tzf "$archive_path" "$BINARY_PATH" >/dev/null 2>&1 || {
+        tar -tzf "$archive_path" | grep -Eq "^([.]/)?${BINARY_PATH}$" || {
             echo "Release archive ${archive_name} does not contain ${BINARY_PATH}" >&2
             exit 1
         }
-        tar -xzf "$archive_path" -C "$extract_dir" "$BINARY_PATH"
+        # Release tarballs store paths with a leading ./.
+        tar -xzf "$archive_path" -C "$extract_dir"
         binary="${extract_dir}/${BINARY_PATH}"
         [[ -s "$binary" && -x "$binary" ]] || {
             echo "Missing or non-executable ADP binary in ${archive_name}" >&2
