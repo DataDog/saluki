@@ -59,7 +59,7 @@ ENV CARGO_HOME=/root/.cargo \
 RUN --mount=type=bind,from=ci-scripts,target=/scripts \
     apt-get update && \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      build-essential binutils ca-certificates cmake gcc g++ linux-libc-dev llvm make ninja-build perl pkg-config \
+      build-essential binutils ca-certificates cmake gcc g++ linux-libc-dev make ninja-build perl pkg-config \
       bzip2 curl file git gnupg2 jq procps tzdata unzip xz-utils zstd \
       python3 python3-pip python3-venv && \
     /scripts/clean-temporary-caches.sh
