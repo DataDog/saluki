@@ -145,6 +145,20 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         presence_matters: false,
     },
     ClassifierEntry {
+        yaml_path: "dogstatsd_experimental_http.aggregation.spool.capacity",
+        support_level: SupportLevel::Incompatible(Severity::Low),
+        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::DogStatsD]),
+        default: DefaultValue::Json("134217728"),
+        presence_matters: false,
+    },
+    ClassifierEntry {
+        yaml_path: "dogstatsd_experimental_http.aggregation.spool.path",
+        support_level: SupportLevel::Incompatible(Severity::Low),
+        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::DogStatsD]),
+        default: DefaultValue::Json("\"${run_path}/dogstatsd_http_spool\""),
+        presence_matters: false,
+    },
+    ClassifierEntry {
         yaml_path: "dogstatsd_experimental_http.max_concurrent_requests",
         support_level: SupportLevel::Incompatible(Severity::Low),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::DogStatsD]),
@@ -562,6 +576,13 @@ pub(crate) static CLASSIFIER_ENTRIES: &[ClassifierEntry] = &[
         support_level: SupportLevel::Incompatible(Severity::Low),
         pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Logs]),
         default: DefaultValue::Json("4"),
+        presence_matters: false,
+    },
+    ClassifierEntry {
+        yaml_path: "logs_config.quota_enforcement.enabled",
+        support_level: SupportLevel::Incompatible(Severity::Low),
+        pipeline_affinity: PipelineAffinity::Pipelines(&[Pipeline::Logs]),
+        default: DefaultValue::Json("false"),
         presence_matters: false,
     },
     ClassifierEntry {

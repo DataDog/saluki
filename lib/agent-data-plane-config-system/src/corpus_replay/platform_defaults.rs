@@ -443,11 +443,13 @@ mod tests {
         },
     ];
 
-    /// A setting other than the sockets with a platform default: `true` on AIX and `false` elsewhere.
-    const DATA_PLANE_ENABLED: &str = "data_plane.enabled";
+    /// A setting other than the sockets with a platform default: `tcp://0.0.0.0:5100` in a container and
+    /// `tcp://127.0.0.1:5100` elsewhere.
+    const DATA_PLANE_API_LISTEN_ADDRESS: &str = "data_plane.api_listen_address";
 
-    /// The origins whose bootstrap check of [`DATA_PLANE_ENABLED`] has a platform-default note.
-    const DATA_PLANE_ENABLED_ASSESSED: &[&str] = &["baseline-default", "breadth-env", "breadth-yaml"];
+    /// The origins whose bootstrap check of [`DATA_PLANE_API_LISTEN_ADDRESS`] has a platform-default note.
+    const DATA_PLANE_API_LISTEN_ADDRESS_ASSESSED: &[&str] =
+        &["baseline-default", "breadth-env", "breadth-yaml", "yaml-dotted-keys"];
 
     /// Whether the replay host is a platform whose sockets default to their Linux paths.
     const HOST_HAS_LINUX_SOCKETS: bool = cfg!(any(target_os = "linux", target_os = "aix"));
@@ -573,22 +575,20 @@ mod tests {
                     );
                 }
             }
-            // Only AIX selects another `data_plane.enabled` default than the recording's.
-            let data_plane_enabled = bootstrap_check(BASELINE_CASE, "GetBool", DATA_PLANE_ENABLED);
-            match (derived(&collected, &data_plane_enabled).as_slice(), goos == "aix") {
-                ([], false) => {}
-                ([e], true) => assert_eq!((e.status, &e.adp), (Status::Intentional, &Adp::value("true")), "{goos}"),
-                (derived, aix) => panic!("{goos} {DATA_PLANE_ENABLED}: expected aix {aix:?}, derived {derived:#?}"),
-            }
+            // The recording isn't containerized, so every operating system selects the `other` listen address, as
+            // recorded.
+            let api_listen_address = bootstrap_check(BASELINE_CASE, "GetString", DATA_PLANE_API_LISTEN_ADDRESS);
+            let api_listen_derived = derived(&collected, &api_listen_address);
+            assert!(
+                api_listen_derived.is_empty(),
+                "{goos} {DATA_PLANE_API_LISTEN_ADDRESS}: derived {api_listen_derived:#?}"
+            );
 
-            let mut baselines: BTreeSet<CheckKey> = if expected {
+            let baselines: BTreeSet<CheckKey> = if expected {
                 SOCKETS.iter().map(|s| check_of(BASELINE_CASE, s)).collect()
             } else {
                 BTreeSet::new()
             };
-            if goos == "aix" {
-                baselines.insert(data_plane_enabled);
-            }
             let generated: BTreeSet<CheckKey> = collected.platform_defaults.iter().map(|e| e.check.clone()).collect();
             assert_eq!(generated, baselines, "{goos}: only the baseline platform defaults");
 
@@ -602,9 +602,9 @@ mod tests {
                 .iter()
                 .flat_map(|s| s.assessed.iter().map(move |origin| (*origin, s.key)))
                 .chain(
-                    DATA_PLANE_ENABLED_ASSESSED
+                    DATA_PLANE_API_LISTEN_ADDRESS_ASSESSED
                         .iter()
-                        .map(|origin| (*origin, DATA_PLANE_ENABLED)),
+                        .map(|origin| (*origin, DATA_PLANE_API_LISTEN_ADDRESS)),
                 )
                 .collect();
             assert_eq!(

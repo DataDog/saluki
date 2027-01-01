@@ -115,7 +115,7 @@ $ agent-data-plane debug runtime show-processes --format dot | dot -Tsvg > tree.
 | --- | --- | --- |
 | `/runtime/processes` | `GET` | A snapshot of the supervision tree, as JSON. |
 
-The route is served on the privileged API endpoint (`data_plane.secure_api_listen_address`, `tcp://0.0.0.0:5101` by
+The route is served on the privileged API endpoint (`data_plane.secure_api_listen_address`, `tcp://127.0.0.1:5101` by
 default), which requires the IPC client certificate. A snapshot names every process and reports its resource
 accounting, so it is authenticated the same way as the other state dumps such as `/config` and `/config/runtime`.
 

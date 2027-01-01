@@ -121,6 +121,17 @@ pub const DEFAULT_ZSTD_COMPRESSOR_LEVEL: i32 = 3;
 /// Default maximum number of metrics packed into a single encoder payload.
 pub const DEFAULT_MAX_METRICS_PER_PAYLOAD: usize = 10_000;
 
+/// Default route for sampled V3 sketch copies (`serializer_experimental_use_v3_api.sketches.beta_route`).
+pub const DEFAULT_V3_SKETCHES_BETA_ROUTE: &str = "/api/intake/metrics/v3beta/sketches";
+
+/// Default probability of shadowing an eligible V2 sketch batch to the V3 beta route
+/// (`serializer_experimental_use_v3_api.sketches.shadow_sample_rate`).
+pub const DEFAULT_V3_SKETCHES_SHADOW_SAMPLE_RATE: f64 = 0.001;
+
+/// Default sites eligible for V3 sketch shadow sampling
+/// (`serializer_experimental_use_v3_api.sketches.shadow_sites`).
+pub const DEFAULT_V3_SKETCHES_SHADOW_SITES: &[&str] = &["datadoghq.com"];
+
 /// Default maximum length of a span's resource name, in bytes (`apm_config.max_resource_len`).
 pub const DEFAULT_MAX_RESOURCE_LEN: usize = 5000;
 

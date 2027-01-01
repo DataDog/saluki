@@ -1556,58 +1556,6 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::RawString,
     },
     EnvKey {
-        env_vars: &["DD_SERIALIZER_EXPERIMENTAL_USE_V3_API_COMPRESSION_LEVEL"],
-        path: &["serializer_experimental_use_v3_api", "compression_level"],
-        decode: EnvDecode::Integer,
-    },
-    EnvKey {
-        env_vars: &["DD_SERIALIZER_EXPERIMENTAL_USE_V3_API_SKETCHES_BETA_ROUTE"],
-        path: &["serializer_experimental_use_v3_api", "sketches", "beta_route"],
-        decode: EnvDecode::RawString,
-    },
-    EnvKey {
-        env_vars: &["DD_SERIALIZER_EXPERIMENTAL_USE_V3_API_SKETCHES_ENDPOINTS"],
-        path: &["serializer_experimental_use_v3_api", "sketches", "endpoints"],
-        decode: EnvDecode::StringList,
-    },
-    EnvKey {
-        env_vars: &["DD_SERIALIZER_EXPERIMENTAL_USE_V3_API_SKETCHES_MAX_COMPRESSED_PAYLOAD_SIZE"],
-        path: &[
-            "serializer_experimental_use_v3_api",
-            "sketches",
-            "max_compressed_payload_size",
-        ],
-        decode: EnvDecode::Integer,
-    },
-    EnvKey {
-        env_vars: &["DD_SERIALIZER_EXPERIMENTAL_USE_V3_API_SKETCHES_MAX_POINTS_PER_PAYLOAD"],
-        path: &[
-            "serializer_experimental_use_v3_api",
-            "sketches",
-            "max_points_per_payload",
-        ],
-        decode: EnvDecode::Integer,
-    },
-    EnvKey {
-        env_vars: &["DD_SERIALIZER_EXPERIMENTAL_USE_V3_API_SKETCHES_MAX_UNCOMPRESSED_PAYLOAD_SIZE"],
-        path: &[
-            "serializer_experimental_use_v3_api",
-            "sketches",
-            "max_uncompressed_payload_size",
-        ],
-        decode: EnvDecode::Integer,
-    },
-    EnvKey {
-        env_vars: &["DD_SERIALIZER_EXPERIMENTAL_USE_V3_API_SKETCHES_SHADOW_SAMPLE_RATE"],
-        path: &["serializer_experimental_use_v3_api", "sketches", "shadow_sample_rate"],
-        decode: EnvDecode::Float,
-    },
-    EnvKey {
-        env_vars: &["DD_SERIALIZER_EXPERIMENTAL_USE_V3_API_SKETCHES_SHADOW_SITES"],
-        path: &["serializer_experimental_use_v3_api", "sketches", "shadow_sites"],
-        decode: EnvDecode::StringList,
-    },
-    EnvKey {
         env_vars: &["DD_SERIALIZER_MAX_PAYLOAD_SIZE"],
         path: &["serializer_max_payload_size"],
         decode: EnvDecode::Integer,
@@ -1723,6 +1671,26 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
         decode: EnvDecode::Bool,
     },
     EnvKey {
+        env_vars: &["DD_USE_V3_API_COMPRESSION_LEVEL"],
+        path: &["use_v3_api", "compression_level"],
+        decode: EnvDecode::Integer,
+    },
+    EnvKey {
+        env_vars: &["DD_USE_V3_API_DISTRIBUTIONS_MAX_COMPRESSED_PAYLOAD_SIZE"],
+        path: &["use_v3_api", "distributions", "max_compressed_payload_size"],
+        decode: EnvDecode::Integer,
+    },
+    EnvKey {
+        env_vars: &["DD_USE_V3_API_DISTRIBUTIONS_MAX_POINTS_PER_PAYLOAD"],
+        path: &["use_v3_api", "distributions", "max_points_per_payload"],
+        decode: EnvDecode::Integer,
+    },
+    EnvKey {
+        env_vars: &["DD_USE_V3_API_DISTRIBUTIONS_MAX_UNCOMPRESSED_PAYLOAD_SIZE"],
+        path: &["use_v3_api", "distributions", "max_uncompressed_payload_size"],
+        decode: EnvDecode::Integer,
+    },
+    EnvKey {
         env_vars: &["DD_USE_V3_API_SERIES_ENABLED"],
         path: &["use_v3_api", "series", "enabled"],
         decode: EnvDecode::RawString,
@@ -1776,6 +1744,11 @@ pub static DATADOG_ENV_KEYS: &[EnvKey] = &[
 
 /// Every former name of a Datadog schema setting, highest priority first for each setting.
 pub static DATADOG_RENAMED_KEYS: &[RenamedKey] = &[
+    RenamedKey {
+        former: &["gpu", "kai_scheduler", "enabled"],
+        path: &["gpu", "schedulers", "kai", "gpu_sharing", "enabled"],
+        env_var: None,
+    },
     RenamedKey {
         former: &["statsd_metric_blocklist"],
         path: &["metric_filterlist"],

@@ -1,0 +1,25 @@
+upgrade:
+  - |
+    Agent Data Plane now reads the V3 metrics compression level from
+    ``use_v3_api.compression_level``, and the V3 sketch payload limits from
+    ``use_v3_api.distributions.max_compressed_payload_size``,
+    ``use_v3_api.distributions.max_uncompressed_payload_size``, and
+    ``use_v3_api.distributions.max_points_per_payload``, as the Datadog Agent
+    does. It no longer reads the former names under
+    ``serializer_experimental_use_v3_api``. If you set them, move them to the
+    new names.
+  - |
+    Agent Data Plane still reads
+    ``serializer_experimental_use_v3_api.sketches.endpoints`` and the V3
+    sketches shadow sampling settings
+    (``serializer_experimental_use_v3_api.sketches.beta_route``,
+    ``serializer_experimental_use_v3_api.sketches.shadow_sample_rate``, and
+    ``serializer_experimental_use_v3_api.sketches.shadow_sites``), although the
+    Datadog Agent no longer reads them. Their behavior doesn't change.
+  - |
+    When Agent Data Plane runs without the Datadog Agent, its privileged API
+    now listens on ``tcp://127.0.0.1:5101`` by default, instead of
+    ``tcp://0.0.0.0:5101``. Its unprivileged API listens on
+    ``tcp://127.0.0.1:5100`` by default, or on ``tcp://0.0.0.0:5100`` in the
+    Datadog Agent container image. Set ``data_plane.secure_api_listen_address``
+    or ``data_plane.api_listen_address`` to listen on another address.

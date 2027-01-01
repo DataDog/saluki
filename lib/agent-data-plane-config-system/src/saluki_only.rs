@@ -68,15 +68,17 @@ use std::{
 use agent_data_plane_config::control::MemoryMode;
 use agent_data_plane_config::defaults::{
     DEFAULT_ENABLE_GLOBAL_LIMITER, DEFAULT_MAX_RESOURCE_LEN, DEFAULT_MEMORY_SLOP_FACTOR, DEFAULT_METRICS_LEVEL,
-    DEFAULT_STRING_INTERNER_SIZE_BYTES, MAX_STRING_INTERNER_SIZE_BYTES,
+    DEFAULT_STRING_INTERNER_SIZE_BYTES, DEFAULT_V3_SKETCHES_SHADOW_SAMPLE_RATE, MAX_STRING_INTERNER_SIZE_BYTES,
 };
 use agent_data_plane_config::domains::dogstatsd::{validate_metric_tag_value_allowlists, MetricTagValueAllowlistEntry};
 use agent_data_plane_config::domains::traces::{OttlErrorMode, OttlFilter, OttlTransform};
-use agent_data_plane_config::SalukiConfiguration;
+use agent_data_plane_config::{Provenance, SalukiConfiguration};
 use bytesize::ByteSize;
 use saluki_config::DurationString;
 use serde::de::Visitor;
 use serde::{Deserialize, Deserializer};
+
+use crate::source::SourceTree;
 
 // The environment path recorder recognizes this serde newtype marker and decodes the leaf as JSON.
 pub(crate) const JSON_SEQUENCE_MARKER: &str = "SalukiJsonSequence";
@@ -259,6 +261,35 @@ pub struct SalukiOnly {
     pub ottl_filter_config: Option<OttlFilterConfig>,
     /// OTTL span-transform processor (`ottl_transform_config`).
     pub ottl_transform_config: Option<OttlTransformConfig>,
+    /// V3 sketches endpoints and shadow sampling (`serializer_experimental_use_v3_api.*`).
+    pub serializer_experimental_use_v3_api: SerializerExperimentalUseV3Api,
+}
+
+/// `serializer_experimental_use_v3_api.*`: V3 sketches settings that the Agent no longer reads.
+///
+/// The Agent removed this section from its schema. It moved the compression level and the sketch size limits to
+/// `use_v3_api.*`, which ADP reads as Datadog keys. ADP keeps reading the endpoint list and the shadow sampling
+/// settings here, so that their behavior doesn't change.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct SerializerExperimentalUseV3Api {
+    /// V3 sketches settings (`serializer_experimental_use_v3_api.sketches.*`).
+    pub sketches: SerializerExperimentalUseV3ApiSketches,
+}
+
+/// `serializer_experimental_use_v3_api.sketches.*`: V3 sketches endpoints and shadow sampling.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct SerializerExperimentalUseV3ApiSketches {
+    /// Route for sampled V3 sketch copies (`serializer_experimental_use_v3_api.sketches.beta_route`).
+    pub beta_route: Option<String>,
+    /// Endpoints that receive V3 sketches (`serializer_experimental_use_v3_api.sketches.endpoints`).
+    pub endpoints: Option<Vec<String>>,
+    /// Probability of shadowing an eligible V2 sketch batch
+    /// (`serializer_experimental_use_v3_api.sketches.shadow_sample_rate`).
+    pub shadow_sample_rate: Option<f64>,
+    /// Sites eligible for shadow sampling (`serializer_experimental_use_v3_api.sketches.shadow_sites`).
+    pub shadow_sites: Option<Vec<String>>,
 }
 
 /// `experimental.*`: experimental top-level ADP feature gates.
@@ -607,6 +638,22 @@ impl SalukiOnly {
         if let Some(v) = self.serializer_max_metrics_per_payload {
             config.shared.metrics_encoding.max_metrics_per_payload = v;
         }
+        let v3_sketches = &self.serializer_experimental_use_v3_api.sketches;
+        let sketches = &mut config.shared.metrics_encoding.v3_api.sketches;
+        if let Some(v) = &v3_sketches.beta_route {
+            sketches.beta_route.clone_from(v);
+        }
+        if let Some(v) = &v3_sketches.endpoints {
+            sketches.endpoints.clone_from(v);
+        }
+        // An Agent that predates the section's removal streams its own default rate of `0`. Only a rate that an
+        // input set explicitly replaces ADP's default: see `keep_default_sketch_shadow_rate`.
+        if let Some(v) = v3_sketches.shadow_sample_rate {
+            sketches.shadow_sample_rate = v;
+        }
+        if let Some(v) = &v3_sketches.shadow_sites {
+            sketches.shadow_sites.clone_from(v);
+        }
 
         // domains.dogstatsd
         let dsd = &mut config.domains.dogstatsd;
@@ -745,6 +792,19 @@ impl SalukiOnly {
     }
 }
 
+/// The Saluki-only V3 sketches shadow sample rate, whose value the Agent streamed when it still read it.
+pub(crate) const SKETCH_SHADOW_SAMPLE_RATE_KEY: &str = "serializer_experimental_use_v3_api.sketches.shadow_sample_rate";
+
+/// Restores ADP's default V3 sketches shadow sample rate when no input set the rate explicitly.
+///
+/// An Agent that still reads `serializer_experimental_use_v3_api.sketches.shadow_sample_rate` streams its own
+/// default of `0`, which would otherwise turn off ADP's sampling. An explicit `0` still turns it off.
+pub(crate) fn keep_default_sketch_shadow_rate(config: &mut SalukiConfiguration, sources: &SourceTree) {
+    if sources.provenance(SKETCH_SHADOW_SAMPLE_RATE_KEY) != Provenance::Explicit {
+        config.shared.metrics_encoding.v3_api.sketches.shadow_sample_rate = DEFAULT_V3_SKETCHES_SHADOW_SAMPLE_RATE;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use agent_data_plane_config::defaults::{
@@ -752,7 +812,8 @@ mod tests {
         DEFAULT_APM_RESOLVED_BYTES_PER_PAYLOAD_BYTE, DEFAULT_DOGSTATSD_MAPPER_STRING_INTERNER_SIZE_BYTES,
         DEFAULT_ENCODER_FLUSH_TIMEOUT, DEFAULT_ERROR_SAMPLING_ENABLED, DEFAULT_MAX_RESOURCE_LEN,
         DEFAULT_RARE_SAMPLER_CARDINALITY, DEFAULT_RARE_SAMPLER_COOLDOWN_SECS, DEFAULT_RARE_SAMPLER_TPS,
-        DEFAULT_REMOTE_AGENT_STRING_INTERNER_SIZE_BYTES, MAX_STRING_INTERNER_SIZE_BYTES,
+        DEFAULT_REMOTE_AGENT_STRING_INTERNER_SIZE_BYTES, DEFAULT_V3_SKETCHES_BETA_ROUTE,
+        DEFAULT_V3_SKETCHES_SHADOW_SITES, MAX_STRING_INTERNER_SIZE_BYTES,
     };
     use agent_data_plane_config::domains::dogstatsd::TagValueMismatchAction;
     use serde_json::json;
@@ -850,6 +911,15 @@ mod tests {
             // top-level objects
             "ottl_filter_config": { "error_mode": "ignore", "traces": { "span": ["attributes[\"a\"] == \"b\""] } },
             "ottl_transform_config": { "error_mode": "silent", "trace_statements": ["set(name, \"x\")"] },
+            // nested: serializer_experimental_use_v3_api
+            "serializer_experimental_use_v3_api": {
+                "sketches": {
+                    "beta_route": "/custom/v3beta/sketches",
+                    "endpoints": ["https://v3.example.com"],
+                    "shadow_sample_rate": 0.5,
+                    "shadow_sites": ["datadoghq.eu"]
+                }
+            },
         });
 
         let saluki_only: SalukiOnly = serde_json::from_value(map).expect("saluki-only source deserializes");
@@ -871,6 +941,11 @@ mod tests {
         assert_eq!(config.shared.metrics_level, "debug");
         assert_eq!(config.shared.metrics_encoding.flush_timeout, Duration::from_secs(7));
         assert_eq!(config.shared.metrics_encoding.max_metrics_per_payload, 999);
+        let sketches = &config.shared.metrics_encoding.v3_api.sketches;
+        assert_eq!(sketches.beta_route, "/custom/v3beta/sketches");
+        assert_eq!(sketches.endpoints, ["https://v3.example.com"]);
+        assert_eq!(sketches.shadow_sample_rate, 0.5);
+        assert_eq!(sketches.shadow_sites, ["datadoghq.eu"]);
 
         // domains.dogstatsd
         let dsd = &config.domains.dogstatsd;
@@ -1212,6 +1287,13 @@ mod tests {
             config.shared.metrics_encoding.flush_timeout,
             DEFAULT_ENCODER_FLUSH_TIMEOUT
         );
+
+        // V3 sketches shadow sampling is on by default in ADP: the Agent no longer reads these settings.
+        let sketches = &config.shared.metrics_encoding.v3_api.sketches;
+        assert_eq!(sketches.beta_route, DEFAULT_V3_SKETCHES_BETA_ROUTE);
+        assert_eq!(sketches.shadow_sample_rate, DEFAULT_V3_SKETCHES_SHADOW_SAMPLE_RATE);
+        assert_eq!(sketches.shadow_sites, DEFAULT_V3_SKETCHES_SHADOW_SITES);
+        assert!(sketches.endpoints.is_empty());
 
         // Saluki-only trace defaults live in the traces-domain model, so absent keys must leave
         // ADP's historical sampler defaults in place.

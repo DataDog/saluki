@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, Mutex};
 use tokio::time::timeout;
 use tracing::{debug, warn};
 
-use crate::saluki_only::SalukiOnly;
+use crate::saluki_only::{keep_default_sketch_shadow_rate, SalukiOnly};
 use crate::source::SourceTree;
 use crate::translators::DatadogTranslator;
 
@@ -565,6 +565,7 @@ fn translate(
 ) -> (SalukiConfiguration, Option<TranslateErrors>) {
     let (mut config, errors) = DatadogTranslator::new(datadog, sources).translate();
     saluki.seed(&mut config);
+    keep_default_sketch_shadow_rate(&mut config, sources);
     (config, errors)
 }
 
@@ -933,7 +934,7 @@ mod tests {
         agent_tx
             .send(ConfigUpdate::snapshot([
                 ConfigSetting::explicit("serializer_compressor_kind", json!("zstd")),
-                ConfigSetting::explicit("serializer_experimental_use_v3_api.compression_level", json!(7)),
+                ConfigSetting::explicit("use_v3_api.compression_level", json!(7)),
                 ConfigSetting::explicit("use_v2_api.series", json!(false)),
                 ConfigSetting::explicit("use_v3_api.series.enabled", json!("false")),
                 // The Agent sends an object-valued setting whole, and these entry keys contain dots.
@@ -2161,13 +2162,17 @@ mod tests {
         assert_eq!(resolve_streamed_former_names(&agent), None);
     }
 
-    /// A new `renamed_from` in the schema needs a decision on how an Agent that predates the rename
-    /// streams it.
+    /// A new `renamed_from` on a setting that ADP models needs a decision on how an Agent that predates
+    /// the rename streams it. ADP reads neither name of a setting it doesn't model, so it needs none.
     #[test]
     fn every_renamed_setting_has_a_streamed_former_name_rule() {
+        let modeled: HashSet<String> = datadog_agent_config::datadog_leaf_paths()
+            .map(|path| path.join("."))
+            .collect();
         let renamed: Vec<(String, String)> = datadog_agent_config::datadog_renamed_keys()
             .iter()
             .map(|renamed| (renamed.path.join("."), renamed.former.join(".")))
+            .filter(|(current, _)| modeled.contains(current))
             .collect();
         let handled: Vec<(String, String)> = STREAMED_FORMER_NAMES
             .iter()
@@ -2363,5 +2368,40 @@ mod tests {
         let aggregation = &config.domains.dogstatsd.aggregation;
         assert_eq!(aggregation.counter_expiry_seconds, Some(60));
         assert!(aggregation.flush_open_windows);
+    }
+
+    /// An Agent that still reads the V3 sketches shadow sample rate streams its default of `0`. That must not turn
+    /// off ADP's sampling, while an explicit rate, including `0`, must apply.
+    #[test]
+    fn sketch_shadow_sampling_uses_the_adp_default_unless_explicit() {
+        let key = crate::saluki_only::SKETCH_SHADOW_SAMPLE_RATE_KEY;
+        let default_rate = agent_data_plane_config::defaults::DEFAULT_V3_SKETCHES_SHADOW_SAMPLE_RATE;
+        for (settings, expected) in [
+            (vec![], default_rate),
+            (
+                vec![ConfigSetting::new(key, json!(0.0), StreamProvenance::Default)],
+                default_rate,
+            ),
+            (
+                vec![ConfigSetting::new(key, json!(0.5), StreamProvenance::Default)],
+                default_rate,
+            ),
+            (vec![ConfigSetting::explicit(key, json!(0.0))], 0.0),
+            (vec![ConfigSetting::explicit(key, json!(0.5))], 0.5),
+            (vec![ConfigSetting::explicit(key, json!(-1.0))], -1.0),
+        ] {
+            let sources = SourceTree::from_settings(&settings);
+            let value = sources.to_value();
+            let datadog: DatadogConfiguration =
+                serde_json::from_value(value.clone()).expect("datadog source deserializes");
+            let saluki: SalukiOnly = serde_json::from_value(value).expect("saluki-only source deserializes");
+
+            let (config, errors) = translate(&datadog, &saluki, &sources);
+            assert!(errors.is_none(), "{errors:?}");
+            assert_eq!(
+                config.shared.metrics_encoding.v3_api.sketches.shadow_sample_rate, expected,
+                "{settings:?}"
+            );
+        }
     }
 }

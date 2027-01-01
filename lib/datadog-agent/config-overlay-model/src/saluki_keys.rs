@@ -337,6 +337,49 @@ pub static SALUKI_KEYS: &[SalukiKey] = &[
         documentation: None,
     },
     SalukiKey {
+        yaml_path: "serializer_experimental_use_v3_api.sketches.endpoints",
+        description: "Endpoints that receive V3 sketches",
+        default: "[]",
+        documentation: Some(
+            "### `serializer_experimental_use_v3_api.sketches.*`
+
+\
+             The Datadog Agent no longer reads these settings. ADP still does, so that its sketches don't change. \
+             ADP sends V3 sketches to the endpoints that `serializer_experimental_use_v3_api.sketches.endpoints` \
+             lists, and V2 sketches to the others, because it doesn't read `use_v3_api.distributions.enabled` or \
+             `use_v3_api.distributions.endpoints` yet. To send V3 sketches from both the Agent and ADP, set both.
+
+\
+             ADP also sends a sample of its V2 sketch batches to the V3 beta route, \
+             `serializer_experimental_use_v3_api.sketches.beta_route`, to validate that intake. \
+             `serializer_experimental_use_v3_api.sketches.shadow_sample_rate` is the probability of sampling each \
+             eligible batch, independently for each destination: zero or negative values turn sampling off, and \
+             values of at least `1` sample every batch. Only destinations whose site \
+             `serializer_experimental_use_v3_api.sketches.shadow_sites` lists are sampled; an empty list turns \
+             sampling off. ADP never samples a destination that already receives V3 sketches. An Agent that still \
+             reads the sample rate streams its default of `0`; ADP keeps its own default unless an input sets the \
+             rate explicitly.",
+        ),
+    },
+    SalukiKey {
+        yaml_path: "serializer_experimental_use_v3_api.sketches.beta_route",
+        description: "Route for sampled V3 sketch copies",
+        default: "/api/intake/metrics/v3beta/sketches",
+        documentation: None,
+    },
+    SalukiKey {
+        yaml_path: "serializer_experimental_use_v3_api.sketches.shadow_sample_rate",
+        description: "Probability of sampling a V2 sketch batch to the V3 beta route",
+        default: "0.001",
+        documentation: None,
+    },
+    SalukiKey {
+        yaml_path: "serializer_experimental_use_v3_api.sketches.shadow_sites",
+        description: "Sites whose sketch batches ADP samples",
+        default: "[\"datadoghq.com\"]",
+        documentation: None,
+    },
+    SalukiKey {
         yaml_path: "dogstatsd_mapper_string_interner_size",
         description: "Mapper string interner byte capacity",
         default: "64KiB",

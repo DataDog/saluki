@@ -1,14 +1,21 @@
 # Sets only the deprecated names statsd_metric_blocklist and statsd_metric_blocklist_match_prefix
 # in datadog.yaml, as strings rather than a list and a bool.
 # Shows that the value moves to metric_filterlist and metric_filterlist_match_prefix at the file
-# source as written: not split into a list or converted to a bool, unlike the current names.
+# source, converted to the current names' types: split into a list and converted to a bool. Agents
+# before datadog-agent#62098 moved the value as written.
+# Also sets gpu.kai_scheduler.enabled, the deprecated name of gpu.schedulers.kai.gpu_sharing.enabled.
 name: renamed-key-yaml-old-name-only
 group: behavior
 why: [yaml-deprecated-name-replaces-current, yaml-deprecated-name-value-not-converted]
 yaml: |
   statsd_metric_blocklist: "old.a old.b"
   statsd_metric_blocklist_match_prefix: "true"
+  gpu:
+    kai_scheduler:
+      enabled: true
 keys:
+  - {key: gpu.kai_scheduler.enabled, getters: [GetBool, Get]}
+  - {key: gpu.schedulers.kai.gpu_sharing.enabled, getters: [GetBool, Get]}
   - {key: metric_filterlist, getters: [GetStringSlice, Get]}
   - {key: metric_filterlist_match_prefix, getters: [GetBool, Get]}
   - {key: statsd_metric_blocklist, getters: [GetStringSlice, Get]}
