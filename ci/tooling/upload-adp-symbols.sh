@@ -183,6 +183,8 @@ agent-data-plane binary. Keep this bundle with the release used to capture
 the perf profile.
 README
 
+# Normalize permissions so bundles created under restrictive umasks remain readable by perf users.
+chmod -R a+rX,go-w "$bundle_dir"
 tar -C "$bundle_dir" -czf "$bundle_output" .
 sha256sum "$bundle_output"
 echo "Created debuginfo bundle: ${bundle_output}"
