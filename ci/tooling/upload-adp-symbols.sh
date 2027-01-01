@@ -118,7 +118,8 @@ for flavor in standard fips; do
         echo "Downloading ${url}..."
         curl --retry 3 -sSfL -o "$archive_path" "$url"
 
-        tar -tzf "$archive_path" | grep -Eq "^([.]/)?${BINARY_PATH}$" || {
+        archive_listing="$(tar -tzf "$archive_path")"
+        grep -Eq "^([.]/)?${BINARY_PATH}$" <<<"$archive_listing" || {
             echo "Release archive ${archive_name} does not contain ${BINARY_PATH}" >&2
             exit 1
         }
@@ -145,7 +146,8 @@ for flavor in standard fips; do
             echo "No valid ELF build ID found in ${archive_name}" >&2
             exit 1
         }
-        readelf -S --wide "$binary" | grep -q '[.]debug_info' || {
+        sections="$(readelf -S --wide "$binary")"
+        grep -q '[.]debug_info' <<<"$sections" || {
             echo "${archive_name} has no DWARF .debug_info section" >&2
             exit 1
         }
