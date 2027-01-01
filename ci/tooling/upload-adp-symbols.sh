@@ -60,7 +60,7 @@ while (($#)); do
     esac
 done
 
-for cmd in curl tar objcopy readelf sha256sum; do
+for cmd in curl tar llvm-objcopy readelf sha256sum; do
     command -v "$cmd" >/dev/null 2>&1 || { echo "${cmd} not found" >&2; exit 1; }
 done
 
@@ -135,13 +135,13 @@ for flavor in standard fips; do
             amd64) expected_machine="Advanced Micro Devices X86-64" ;;
             arm64) expected_machine="AArch64" ;;
         esac
-        machine="$(readelf -h "$binary" | sed -n 's/^[[:space:]]*Machine:[[:space:]]*//p')"
+        machine="$(LC_ALL=C readelf -h "$binary" | sed -n 's/^[[:space:]]*Machine:[[:space:]]*//p')"
         [[ "$machine" == "$expected_machine" ]] || {
             echo "${archive_name} contains ${machine:-an unknown ELF machine}; expected ${expected_machine}" >&2
             exit 1
         }
 
-        build_id="$(readelf -n "$binary" | awk '/Build ID:/ { print $3; exit }')"
+        build_id="$(LC_ALL=C readelf -n "$binary" | awk '/Build ID:/ { print $3; exit }')"
         [[ "$build_id" =~ ^[[:xdigit:]]{16,}$ ]] || {
             echo "No valid ELF build ID found in ${archive_name}" >&2
             exit 1
@@ -159,7 +159,7 @@ for flavor in standard fips; do
             echo "Duplicate ELF build ID ${build_id} across release variants" >&2
             exit 1
         }
-        objcopy --only-keep-debug "$binary" "$debug_file"
+        llvm-objcopy --only-keep-debug "$binary" "$debug_file"
         [[ -s "$debug_file" ]] || { echo "Failed to extract debug info from ${archive_name}" >&2; exit 1; }
 
         printf '%s\t%s\t%s\t%s\t%s\n' "$version" "$flavor" "$arch" "$build_id" "$debug_rel" >> "$manifest"
@@ -175,7 +175,7 @@ The files use the standard GNU/Linux build-ID directory layout:
   usr/lib/debug/.build-id/XX/YYYY.debug
 
 Extract this archive at the filesystem root to install the debug files:
-  sudo tar -xzf agent-data-plane-VERSION-debuginfo.tar.gz -C /
+  sudo tar --no-overwrite-dir --no-same-owner -xzf agent-data-plane-VERSION-debuginfo.tar.gz -C / ./usr/lib/debug/.build-id
 
 The manifest.tsv file maps each release variant and architecture to its ELF
 build ID and debug file. The build ID matches the corresponding official
