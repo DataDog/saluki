@@ -2917,7 +2917,7 @@ inventory:
     support: none
     severity: low
     planned: true
-    issue: "#tbd-logs-quota-enforcement"
+    issue: "#4213"
     pipelines: [logs]
     description: "Enforce Remote Config log quotas"
     documentation: |-
