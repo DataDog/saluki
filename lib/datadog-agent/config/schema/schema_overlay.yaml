@@ -899,6 +899,9 @@ inventory:
       (for example, `tcp://`). See `data_plane.secure_api_listen_address` for the privileged
       endpoint.
 
+      The default is `tcp://127.0.0.1:5100`, or `tcp://0.0.0.0:5100` in the Agent's container image,
+      so that health probes can reach it. In connected mode, ADP uses the address the Agent sends.
+
   data_plane.dogstatsd.aggregator_tag_filter_cache_capacity:
     support: full
     pipelines: [dogstatsd]
@@ -1072,7 +1075,8 @@ inventory:
 
       `data_plane.secure_api_listen_address` configures the listener for ADP's privileged HTTP and
       gRPC API. The address uses a transport scheme, such as `tcp://`, to select the underlying
-      socket type. See `data_plane.api_listen_address` for the unprivileged endpoint.
+      socket type. The default is `tcp://127.0.0.1:5101`. See `data_plane.api_listen_address` for the
+      unprivileged endpoint.
 
       Every client must present the Agent IPC certificate from the configured `ipc_cert.pem` during
       the TLS handshake. ADP accepts the client only when the presented leaf certificate's DER
@@ -1243,6 +1247,24 @@ inventory:
     support: full
     pipelines: [dogstatsd]
     description: "Require newline-terminated messages"
+
+  dogstatsd_experimental_http.aggregation.spool.capacity:
+    support: none
+    severity: low
+    planned: true
+    pipelines: [dogstatsd]
+    description: "DogStatsD HTTP aggregation spool size limit"
+    documentation: "ADP does not currently support DogStatsD over HTTP."
+    issue: "#1682"
+
+  dogstatsd_experimental_http.aggregation.spool.path:
+    support: none
+    severity: low
+    planned: true
+    pipelines: [dogstatsd]
+    description: "DogStatsD HTTP aggregation spool directory"
+    documentation: "ADP does not currently support DogStatsD over HTTP."
+    issue: "#1682"
 
   dogstatsd_experimental_http.max_concurrent_requests:
     support: none
@@ -2891,6 +2913,18 @@ inventory:
         reports a rule without a `pattern` as invalid, so its logs pipeline doesn't start.
     issue: "#3860"
 
+  logs_config.quota_enforcement.enabled:
+    support: none
+    severity: low
+    planned: true
+    issue: "#tbd-logs-quota-enforcement"
+    pipelines: [logs]
+    description: "Enforce Remote Config log quotas"
+    documentation: |-
+      With `true`, the core logs agent subscribes to log quotas over Remote Configuration and drops the
+      logs that match an active quota, including the OTLP logs it ingests. ADP doesn't subscribe to log
+      quotas, so it sends every native OTLP log and check log, whatever this key's value.
+
   logs_config.sender_backoff_base:
     support: partial
     issue: "#4111"
@@ -4489,52 +4523,6 @@ inventory:
     pipelines: [cross_cutting]
     description: "Payload compression algorithm"
 
-  serializer_experimental_use_v3_api.compression_level:
-    support: full
-    pipelines: [dogstatsd]
-    description: "V3 API zstd compression level"
-
-  serializer_experimental_use_v3_api.sketches.beta_route:
-    support: full
-    pipelines: [checks, dogstatsd]
-    description: "V3 sketches beta intake route"
-    documentation: "Defaults to `/api/intake/metrics/v3beta/sketches`. Overrides the route used for sampled sketch copies; the authoritative V2 route is unchanged."
-
-  serializer_experimental_use_v3_api.sketches.endpoints:
-    support: full
-    pipelines: [checks, dogstatsd]
-    description: "Endpoints enabling v3 sketches API"
-
-  serializer_experimental_use_v3_api.sketches.max_compressed_payload_size:
-    support: full
-    pipelines: [checks, dogstatsd]
-    description: "Max compressed V3 sketch payload size"
-    documentation: "Defaults to `0`. Zero or negative values use `serializer_max_payload_size`."
-
-  serializer_experimental_use_v3_api.sketches.max_points_per_payload:
-    support: full
-    pipelines: [checks, dogstatsd]
-    description: "Max data points per V3 sketch payload"
-    documentation: "Defaults to `0`. Zero or negative values disable the sketch point limit."
-
-  serializer_experimental_use_v3_api.sketches.max_uncompressed_payload_size:
-    support: full
-    pipelines: [checks, dogstatsd]
-    description: "Max uncompressed V3 sketch payload size"
-    documentation: "Defaults to `0`. Zero or negative values use `serializer_max_uncompressed_payload_size`."
-
-  serializer_experimental_use_v3_api.sketches.shadow_sample_rate:
-    support: full
-    pipelines: [checks, dogstatsd]
-    description: "V3 sketches shadow sample rate"
-    documentation: "ADP defaults to `0.001` (0.1%) instead of the Core Agent's `0`, including when Core streams its default. Explicit values are honored: zero or negative values disable shadowing; values at least `1` sample every batch. Samples eligible V2 sketch batches independently per destination. Authoritative V3 sketches are not shadowed."
-
-  serializer_experimental_use_v3_api.sketches.shadow_sites:
-    support: full
-    pipelines: [checks, dogstatsd]
-    description: "V3 sketches shadow sites"
-    documentation: "Defaults to `[\"datadoghq.com\"]`. Matches the resolved V2 destination site. An empty list disables sketch shadowing for all sites."
-
   serializer_max_payload_size:
     support: full
     pipelines: [checks, dogstatsd]
@@ -4764,6 +4752,16 @@ inventory:
     pipelines: [checks, dogstatsd]
     description: "Send series via V2 protobuf endpoint"
 
+  use_v3_api.compression_level:
+    support: full
+    pipelines: [checks, dogstatsd]
+    description: "V3 metrics compression level"
+    documentation: |-
+      Compression level for V3 series and sketches payloads, applied to the algorithm that
+      `serializer_compressor_kind` selects. Zero or negative values compress V3 payloads the same way
+      as V2 payloads. The Agent read this setting as `serializer_experimental_use_v3_api.compression_level`
+      in earlier versions; ADP no longer reads that name.
+
   use_v3_api.distributions.enabled:
     support: none
     severity: medium
@@ -4773,9 +4771,9 @@ inventory:
     description: "Send sketches using the V3 API"
     documentation: |-
       The Agent sends sketches to the V3 intake by default when the destination is a Datadog site
-      (`datadog_only`). ADP sends V3 sketches only to endpoints listed in
+      (`datadog_only`). ADP sends V3 sketches only to endpoints listed in the ADP-only setting
       `serializer_experimental_use_v3_api.sketches.endpoints`, and V2 sketches everywhere else, whatever this
-      key's value.
+      key's value. The Agent no longer reads that list.
 
   use_v3_api.distributions.endpoints:
     support: none
@@ -4786,6 +4784,33 @@ inventory:
     description: "Per-endpoint V3 sketches mode"
     documentation: |-
       ADP ignores the per-endpoint V3 sketches modes. See `use_v3_api.distributions.enabled`.
+
+  use_v3_api.distributions.max_compressed_payload_size:
+    support: full
+    pipelines: [checks, dogstatsd]
+    description: "Max compressed V3 sketch payload size"
+    documentation: |-
+      Defaults to `0`. Zero or negative values use `serializer_max_payload_size`. The Agent read this
+      setting as `serializer_experimental_use_v3_api.sketches.max_compressed_payload_size` in earlier versions;
+      ADP no longer reads that name.
+
+  use_v3_api.distributions.max_points_per_payload:
+    support: full
+    pipelines: [checks, dogstatsd]
+    description: "Max data points per V3 sketch payload"
+    documentation: |-
+      Defaults to `0`. Zero or negative values disable the sketch point limit. The Agent read this
+      setting as `serializer_experimental_use_v3_api.sketches.max_points_per_payload` in earlier versions; ADP no
+      longer reads that name.
+
+  use_v3_api.distributions.max_uncompressed_payload_size:
+    support: full
+    pipelines: [checks, dogstatsd]
+    description: "Max uncompressed V3 sketch payload size"
+    documentation: |-
+      Defaults to `0`. Zero or negative values use `serializer_max_uncompressed_payload_size`. The Agent
+      read this setting as `serializer_experimental_use_v3_api.sketches.max_uncompressed_payload_size`
+      in earlier versions; ADP no longer reads that name.
 
   use_v3_api.series.enabled:
     support: full
@@ -4967,6 +4992,7 @@ excluded:
   admission_controller.cws_instrumentation.timeout: "ignored in initial audit 2026-04-23"
   admission_controller.enabled: "ignored in initial audit 2026-04-23"
   admission_controller.failure_policy: "ignored in initial audit 2026-04-23"
+  admission_controller.inject_config.cluster_domain: "2027-01-01: ADP does not currently run the Kubernetes admission controller."
   admission_controller.inject_config.enabled: "ignored in initial audit 2026-04-23"
   admission_controller.inject_config.endpoint: "ignored in initial audit 2026-04-23"
   admission_controller.inject_config.local_service_name: "ignored in initial audit 2026-04-23"
@@ -5125,6 +5151,9 @@ excluded:
   anomaly_detection.logs.time_buckets.retention: "2026-09-08 ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
   anomaly_detection.metric_pipeline.anomaly_cutoff: "2026-11-13: ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
   anomaly_detection.metric_pipeline.enabled: "2026-11-13: ADP does not currently have an anomaly-detection component; anomaly detection currently runs in the Core Agent."
+  anomaly_detection.metric_pipeline.kind_matcher.max_points: "2027-01-01: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.metric_pipeline.kind_matcher.min_points: "2027-01-01: ADP does not currently support Observer anomaly detection."
+  anomaly_detection.metric_pipeline.kind_matcher.transition_confirmations: "2027-01-01: ADP does not currently support Observer anomaly detection."
   anomaly_detection.metric_pipeline.linear.enabled: "2026-12-22: ADP does not currently support Observer anomaly detection."
   anomaly_detection.metric_pipeline.linear.holt_residual.residual_window: "2026-12-22: ADP does not currently support Observer anomaly detection."
   anomaly_detection.metric_pipeline.linear.holt_residual.warmup_points: "2026-12-22: ADP does not currently support Observer anomaly detection."
@@ -5616,6 +5645,7 @@ excluded:
   database_monitoring.samples.zstd_compression_level: "ignored in initial audit 2026-04-23"
   default_integration_http_timeout: "ignored in initial audit 2026-04-23"
   delegated_auth.aws.region: "ignored in initial audit 2026-04-23"
+  delegated_auth.fallback_api_keys: "2027-01-01: ADP does not currently support delegated authentication."
   delegated_auth.oidc.token_file: "2026-12-22: ADP does not currently support delegated authentication."
   delegated_auth.org_uuid: "ignored in initial audit 2026-04-23"
   delegated_auth.provider: "ignored in initial audit 2026-04-23"
@@ -5772,7 +5802,6 @@ excluded:
   gpu.jobs.group.type: "2026-11-05: ADP does not currently collect GPU telemetry."
   gpu.jobs.run.key: "2026-11-05: ADP does not currently collect GPU telemetry."
   gpu.jobs.run.type: "2026-11-05: ADP does not currently collect GPU telemetry."
-  gpu.kai_scheduler.enabled: "2026-11-05: ADP does not currently collect GPU telemetry."
   gpu.legacy_host_metadata: "2026-12-02: ADP does not currently support GPU inventory publication."
   gpu.legacy_sm_active: "2026-09-08 ADP does not currently collect GPU telemetry."
   gpu.nccl.enabled: "2026-06-10 NCCL GPU core check; runs in Go Agent collector, ADP has no core checks."
@@ -5785,6 +5814,11 @@ excluded:
   gpu.readiness_timeout: "2026-11-05: ADP does not currently collect GPU telemetry."
   gpu.resources.enabled: "2026-12-02: ADP does not currently support GPU inventory publication."
   gpu.resources.ttl: "2026-12-02: ADP does not currently support GPU inventory publication."
+  gpu.schedulers.kai.gpu_sharing.enabled: "2027-01-01: ADP does not currently collect GPU telemetry."
+  gpu.schedulers.topology.assumed_tolerations: "2027-01-01: ADP does not currently support GPU topology collection."
+  gpu.schedulers.topology.enabled: "2027-01-01: ADP does not currently support GPU topology collection."
+  gpu.schedulers.topology.kai.node_pool_label: "2027-01-01: ADP does not currently support GPU topology collection."
+  gpu.schedulers.topology.max_domains_per_level: "2027-01-01: ADP does not currently support GPU topology collection."
   gpu.sp_process_metrics_request_timeout: "ignored in initial audit 2026-04-23"
   gpu.static_metrics_reporting_interval: "2026-11-05: ADP does not currently collect GPU telemetry."
   gpu.tpu.enabled: "2026-12-02: ADP does not currently support TPU monitoring."
@@ -5796,10 +5830,6 @@ excluded:
   gpu.unschedulable_nodes.refresh_interval: "2026-11-05: ADP does not currently collect GPU telemetry."
   gpu.use_sp_process_metrics: "ignored in initial audit 2026-04-23"
   gpu.workload_tag_cache_size: "ignored in initial audit 2026-04-23"
-  gpu_topology.assumed_tolerations: "2026-12-22: ADP does not currently support GPU topology collection."
-  gpu_topology.enabled: "2026-12-22: ADP does not currently support GPU topology collection."
-  gpu_topology.kai.node_pool_label: "2026-12-22: ADP does not currently support GPU topology collection."
-  gpu_topology.max_domains_per_level: "2026-12-22: ADP does not currently support GPU topology collection."
   ha_agent.enabled: "ignored in initial audit 2026-04-23"
   ha_agent.group: "ignored in initial audit 2026-04-23"
   health_platform.enabled: "ignored in initial audit 2026-04-23"
@@ -6345,7 +6375,6 @@ excluded:
   orchestrator_explorer.enabled: "ignored in initial audit 2026-04-23"
   orchestrator_explorer.extra_tags: "ignored in initial audit 2026-04-23"
   orchestrator_explorer.helm_releases.configmaps.enabled: "2026-11-05: ADP does not currently run the Orchestrator Explorer collectors."
-  orchestrator_explorer.helm_releases.configmaps.max_message_bytes: "2026-12-22: ADP does not currently support the orchestrator explorer."
   orchestrator_explorer.kubelet_config_check.enabled: "ignored in initial audit 2026-04-23"
   orchestrator_explorer.manifest_collection.buffer_flush_interval: "ignored in initial audit 2026-04-23"
   orchestrator_explorer.manifest_collection.buffer_manifest: "ignored in initial audit 2026-04-23"
@@ -6367,6 +6396,8 @@ excluded:
   otelcollector.extension_url: "ignored in initial audit 2026-04-23"
   otelcollector.flare.timeout: "ignored in initial audit 2026-04-23"
   otelcollector.gateway.daemonset: "2026-11-05: ADP does not currently run or configure the embedded OpenTelemetry Collector (DDOT)."
+  otelcollector.gateway.destination: "2027-01-01: ADP does not currently run or configure the embedded OpenTelemetry Collector (DDOT)."
+  otelcollector.gateway.service: "2027-01-01: ADP does not currently run or configure the embedded OpenTelemetry Collector (DDOT)."
   otelcollector.installation_method: "ignored in initial audit 2026-04-23"
   otelcollector.opamp.endpoint: "2026-11-05: ADP does not currently run or configure the embedded OpenTelemetry Collector (DDOT)."
   otelcollector.opamp.reports_raw_config: "2026-11-05: ADP does not currently run or configure the embedded OpenTelemetry Collector (DDOT)."

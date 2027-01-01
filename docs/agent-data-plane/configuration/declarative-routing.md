@@ -250,9 +250,9 @@ this is the case.
 encoding: { series: v3, sketches: v2 }
 ```
 
-A field you leave out keeps the version the endpoint would otherwise use, as selected by `use_v3_api` and
-`serializer_experimental_use_v3_api`. Every route that reaches one endpoint must use the same `encoding`, including
-the `default` route, which has none unless you redefine it.
+A field you leave out keeps the version the endpoint would otherwise use, as selected by `use_v3_api` and the
+ADP-only `serializer_experimental_use_v3_api.sketches.endpoints`. Every route that reaches one endpoint must use the
+same `encoding`, including the `default` route, which has none unless you redefine it.
 
 ADP refuses to start when a pin contradicts other settings: a V3 pin with zlib compression, a series pin with
 `use_v2_series_api: false`, or a series pin on `primary` while an Observability Pipelines Worker or Vector metrics intake

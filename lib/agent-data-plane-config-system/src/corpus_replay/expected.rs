@@ -46,6 +46,15 @@ pub(crate) fn expectations() -> Vec<Expectation> {
             adp: Adp::value("null"),
             cause: ABSENT_PROCESSING_RULES,
         }),
+        intentional(Entry {
+            origin: "baseline-default",
+            tier: Bootstrap,
+            at: "snapshot",
+            getter: "GetBool",
+            key: "data_plane.enabled",
+            adp: Adp::value("true"),
+            cause: AGENT_LOAD_WRITE,
+        }),
         known_bug(Entry {
             origin: "baseline-default",
             tier: Bootstrap,
@@ -2181,7 +2190,7 @@ const ABSENT_PROCESSING_RULES: Cause = Cause {
 
 const AGENT_LOAD_WRITE: Cause = Cause {
     name: "agent-load-write",
-    why: "the Agent writes the value while loading (proxy from env, FIPS endpoints, payload switches, api_key trim, stop timeout); only the stream carries it",
+    why: "the Agent writes the value while loading (proxy from env, FIPS endpoints, payload switches, api_key trim, stop timeout, data_plane.enabled off where no ADP binary is installed); only the stream carries it",
     issue: None,
 };
 

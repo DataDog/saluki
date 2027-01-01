@@ -7,7 +7,10 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::defaults::{DEFAULT_ENCODER_FLUSH_TIMEOUT, DEFAULT_MAX_METRICS_PER_PAYLOAD, DEFAULT_ZSTD_COMPRESSOR_LEVEL};
+use crate::defaults::{
+    DEFAULT_ENCODER_FLUSH_TIMEOUT, DEFAULT_MAX_METRICS_PER_PAYLOAD, DEFAULT_V3_SKETCHES_BETA_ROUTE,
+    DEFAULT_V3_SKETCHES_SHADOW_SAMPLE_RATE, DEFAULT_V3_SKETCHES_SHADOW_SITES, DEFAULT_ZSTD_COMPRESSOR_LEVEL,
+};
 use crate::{ConfigValue, Error};
 
 mod logs_intake;
@@ -730,7 +733,7 @@ pub struct MetricsEncoding {
     /// Histogram aggregation and encoding settings.
     pub histogram: HistogramEncoding,
 
-    /// Experimental V3 sketches settings (`serializer_experimental_use_v3_api.*`).
+    /// V3 payload settings: compression and sketches.
     pub v3_api: V3ApiEncoding,
 
     /// Global V3 series routing mode (`use_v3_api.series.enabled`).
@@ -763,32 +766,36 @@ impl Default for MetricsEncoding {
     }
 }
 
-/// Experimental V3 sketches settings (`serializer_experimental_use_v3_api.*`).
+/// V3 payload settings.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct V3ApiEncoding {
-    /// Endpoints using the V3 sketches intake.
+    /// V3 sketches intake settings.
     pub sketches: V3ApiSettings,
 
-    /// zstd compression level for V3 payloads.
+    /// Compression level for V3 payloads (`use_v3_api.compression_level`).
     pub compression_level: i32,
 }
 
 /// V3 sketches intake settings.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+///
+/// The size limits come from `use_v3_api.distributions.*`. The endpoint list and the shadow sampling settings come
+/// from the ADP-only `serializer_experimental_use_v3_api.sketches.*` settings, which the Agent no longer reads.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct V3ApiSettings {
     /// Route for sampled V3 sketch copies, used for intake validation.
     ///
-    /// Defaults to `/api/intake/metrics/v3beta/sketches`. This does not change the authoritative route.
+    /// Defaults to [`DEFAULT_V3_SKETCHES_BETA_ROUTE`]. This does not change the authoritative route.
     pub beta_route: String,
 
     /// Probability of shadowing each eligible V2 sketch batch, independently for each destination.
     ///
-    /// Defaults to `0.001` (0.1%). Zero or negative values disable sampling; values at least `1` sample every batch.
+    /// Defaults to [`DEFAULT_V3_SKETCHES_SHADOW_SAMPLE_RATE`]. Zero or negative values disable sampling; values at
+    /// least `1` sample every batch.
     pub shadow_sample_rate: f64,
 
     /// Sites eligible for sketch shadow sampling, matched against the resolved V2 destination.
     ///
-    /// Defaults to `["datadoghq.com"]`. An empty list disables shadowing for every site.
+    /// Defaults to [`DEFAULT_V3_SKETCHES_SHADOW_SITES`]. An empty list disables shadowing for every site.
     pub shadow_sites: Vec<String>,
 
     /// Endpoints enabled for the V3 intake.
@@ -808,6 +815,23 @@ pub struct V3ApiSettings {
     ///
     /// Defaults to unlimited (`usize::MAX`).
     pub max_points_per_payload: usize,
+}
+
+impl Default for V3ApiSettings {
+    fn default() -> Self {
+        Self {
+            beta_route: DEFAULT_V3_SKETCHES_BETA_ROUTE.to_string(),
+            shadow_sample_rate: DEFAULT_V3_SKETCHES_SHADOW_SAMPLE_RATE,
+            shadow_sites: DEFAULT_V3_SKETCHES_SHADOW_SITES
+                .iter()
+                .map(|site| site.to_string())
+                .collect(),
+            endpoints: Vec::new(),
+            max_compressed_payload_size: 0,
+            max_uncompressed_payload_size: 0,
+            max_points_per_payload: 0,
+        }
+    }
 }
 
 /// Whether series are routed to the V3 metrics intake (`use_v3_api.series.*`).

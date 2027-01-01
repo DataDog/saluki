@@ -24,7 +24,7 @@ use_v3_api:
   distributions:
     enabled: "true"
 
-# ADP reads this setting for sketches.
+# ADP reads this ADP-only setting for sketches. The Agent no longer reads it.
 serializer_experimental_use_v3_api:
   sketches:
     endpoints:

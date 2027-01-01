@@ -25,62 +25,65 @@ If you find an error on this page, please [open an issue].
 The following settings are not yet supported in ADP but are planned with GitHub issue links for
 tracking.
 
-| Config Key                                                      | Description                                       | Issue   |
-| --------------------------------------------------------------- | ------------------------------------------------- | ------- |
-| `apm_config.peer_tags_k8s_scope.enabled`                        | Kubernetes peer tags on APM stats                 | [#4081] |
-| `dogstatsd_client_drop_detection.dropped_ratio_threshold`       | Client drop ratio that marks a client unhealthy   | [#3088] |
-| `dogstatsd_client_drop_detection.enabled`                       | DogStatsD client drop detection                   | [#3088] |
-| `dogstatsd_client_drop_detection.recovery_confirmation_window`  | Time below threshold before a client recovers     | [#3088] |
-| `dogstatsd_client_drop_detection.unhealthy_confirmation_window` | Time above threshold before a client is unhealthy | [#3088] |
-| `dogstatsd_experimental_http.max_concurrent_requests`           | DogStatsD HTTP concurrent request limit           | [#1682] |
-| `dogstatsd_experimental_http.max_payload_size`                  | DogStatsD HTTP request body size limit            | [#1682] |
-| `dogstatsd_experimental_http.read_timeout`                      | DogStatsD HTTP request read timeout               | [#1682] |
-| `experimental.metrics_endpoint_routing.dogstatsd_only`          | Limit endpoint routing to DogStatsD metrics       | [#4083] |
-| `forwarder.dynamic_concurrency.decrease_threshold`              | Dynamic concurrency decrease threshold            | [#3089] |
-| `forwarder.dynamic_concurrency.eval_interval`                   | Dynamic concurrency evaluation interval           | [#3089] |
-| `forwarder.dynamic_concurrency.increase_cooldown`               | Dynamic concurrency increase cooldown             | [#3089] |
-| `forwarder.dynamic_concurrency.increase_step`                   | Dynamic concurrency increase step                 | [#3089] |
-| `forwarder.dynamic_concurrency.increase_threshold`              | Dynamic concurrency increase threshold            | [#3089] |
-| `forwarder.dynamic_concurrency.initial_limit`                   | Dynamic concurrency initial limit                 | [#3089] |
-| `forwarder.dynamic_concurrency.max_concurrent_requests`         | Dynamic concurrency request ceiling               | [#3089] |
-| `forwarder.dynamic_concurrency.min_decrease_interval`           | Dynamic concurrency minimum decrease interval     | [#3089] |
-| `forwarder.dynamic_concurrency.num_workers`                     | Dynamic concurrency worker count                  | [#3089] |
-| `forwarder_concurrency_policy`                                  | Forwarder concurrency policy                      | [#3089] |
-| `intake_routing.enabled`                                        | Pre-intake endpoint routing                       | [#3090] |
-| `intake_routing.preflight_path`                                 | Path used to check an intake routing override     | [#3090] |
-| `intake_routing.refresh_interval`                               | Intake routing refresh interval                   | [#3090] |
-| `intake_routing.startup_grace_period`                           | Intake routing startup grace period               | [#3090] |
-| `logs_config.additional_endpoints`                              | Extra logs intake endpoints (host, key, options)  | [#2973] |
-| `logs_config.dd_port`                                           | TCP intake port override                          | [#2976] |
-| `logs_config.dd_url_443`                                        | TCP intake host for port 443                      | [#2976] |
-| `logs_config.dev_mode_use_proto`                                | Send TCP logs as protobuf (for testing)           | [#2976] |
-| `logs_config.force_use_http`                                    | Force the HTTP transport                          | [#2976] |
-| `logs_config.force_use_tcp`                                     | Force the TCP transport                           | [#2976] |
-| `logs_config.http_connectivity_retry_interval_max`              | Max retry interval for HTTP check after TCP       | [#2976] |
-| `logs_config.socks5_proxy_address`                              | SOCKS5 proxy address for TCP logs                 | [#2976] |
-| `logs_config.stop_grace_period`                                 | Seconds to wait for pipeline flush on stop        | [#4077] |
-| `logs_config.use_http`                                          | Force the HTTP transport                          | [#2976] |
-| `logs_config.use_port_443`                                      | Send TCP logs to the 443 intake                   | [#2976] |
-| `logs_config.use_tcp`                                           | Force the TCP transport                           | [#2976] |
-| `metric_lookback.capacity`                                      | Metric lookback ring capacity                     | [#2558] |
-| `metric_lookback.dogstatsd.metric_names`                        | DogStatsD metric lookback selection               | [#2558] |
-| `metric_lookback.egress.post_recovery_window`                   | Lookback post-recovery replay window              | [#2558] |
-| `metric_lookback.egress.pre_trigger_window`                     | Lookback pre-trigger replay window                | [#2558] |
-| `metric_lookback.enabled`                                       | Enable metric lookback                            | [#2558] |
-| `metric_lookback.monitor.evaluation_interval`                   | Lookback monitor evaluation window                | [#2558] |
-| `metric_lookback.monitor.metric_name`                           | Metric watched by lookback monitor                | [#2558] |
-| `metric_lookback.monitor.mode`                                  | Metric lookback monitor mode                      | [#2558] |
-| `metric_lookback.monitor.partition_tags`                        | Lookback monitor tag partitions                   | [#2558] |
-| `metric_lookback.monitor.range_epsilon`                         | Lookback monitor range threshold                  | [#2558] |
-| `metric_lookback.shard_count`                                   | Metric lookback ring shards                       | [#2558] |
-| `multi_region_failover.failover_logs`                           | Activate failover to the MRF logs endpoint        | [#2973] |
-| `multi_region_failover.logs_service_allowlist`                  | Services whose logs fail over to MRF              | [#2973] |
-| `observability_pipelines_worker.logs.dual_ship`                 | Also send logs to OPW, keep Datadog primary       | [#2973] |
-| `observability_pipelines_worker.logs.dual_ship_reliable`        | Make the OPW dual-ship endpoint reliable          | [#2973] |
-| `use_v3_api.distributions.enabled`                              | Send sketches using the V3 API                    | [#3091] |
-| `use_v3_api.distributions.endpoints`                            | Per-endpoint V3 sketches mode                     | [#3091] |
-| `vector.logs.dual_ship`                                         | Also send logs to OPW, keep Datadog primary       | [#2973] |
-| `vector.logs.dual_ship_reliable`                                | Make the OPW dual-ship endpoint reliable          | [#2973] |
+| Config Key                                                      | Description                                       | Issue                         |
+| --------------------------------------------------------------- | ------------------------------------------------- | ----------------------------- |
+| `apm_config.peer_tags_k8s_scope.enabled`                        | Kubernetes peer tags on APM stats                 | [#4081]                       |
+| `dogstatsd_client_drop_detection.dropped_ratio_threshold`       | Client drop ratio that marks a client unhealthy   | [#3088]                       |
+| `dogstatsd_client_drop_detection.enabled`                       | DogStatsD client drop detection                   | [#3088]                       |
+| `dogstatsd_client_drop_detection.recovery_confirmation_window`  | Time below threshold before a client recovers     | [#3088]                       |
+| `dogstatsd_client_drop_detection.unhealthy_confirmation_window` | Time above threshold before a client is unhealthy | [#3088]                       |
+| `dogstatsd_experimental_http.aggregation.spool.capacity`        | DogStatsD HTTP aggregation spool size limit       | [#1682]                       |
+| `dogstatsd_experimental_http.aggregation.spool.path`            | DogStatsD HTTP aggregation spool directory        | [#1682]                       |
+| `dogstatsd_experimental_http.max_concurrent_requests`           | DogStatsD HTTP concurrent request limit           | [#1682]                       |
+| `dogstatsd_experimental_http.max_payload_size`                  | DogStatsD HTTP request body size limit            | [#1682]                       |
+| `dogstatsd_experimental_http.read_timeout`                      | DogStatsD HTTP request read timeout               | [#1682]                       |
+| `experimental.metrics_endpoint_routing.dogstatsd_only`          | Limit endpoint routing to DogStatsD metrics       | [#4083]                       |
+| `forwarder.dynamic_concurrency.decrease_threshold`              | Dynamic concurrency decrease threshold            | [#3089]                       |
+| `forwarder.dynamic_concurrency.eval_interval`                   | Dynamic concurrency evaluation interval           | [#3089]                       |
+| `forwarder.dynamic_concurrency.increase_cooldown`               | Dynamic concurrency increase cooldown             | [#3089]                       |
+| `forwarder.dynamic_concurrency.increase_step`                   | Dynamic concurrency increase step                 | [#3089]                       |
+| `forwarder.dynamic_concurrency.increase_threshold`              | Dynamic concurrency increase threshold            | [#3089]                       |
+| `forwarder.dynamic_concurrency.initial_limit`                   | Dynamic concurrency initial limit                 | [#3089]                       |
+| `forwarder.dynamic_concurrency.max_concurrent_requests`         | Dynamic concurrency request ceiling               | [#3089]                       |
+| `forwarder.dynamic_concurrency.min_decrease_interval`           | Dynamic concurrency minimum decrease interval     | [#3089]                       |
+| `forwarder.dynamic_concurrency.num_workers`                     | Dynamic concurrency worker count                  | [#3089]                       |
+| `forwarder_concurrency_policy`                                  | Forwarder concurrency policy                      | [#3089]                       |
+| `intake_routing.enabled`                                        | Pre-intake endpoint routing                       | [#3090]                       |
+| `intake_routing.preflight_path`                                 | Path used to check an intake routing override     | [#3090]                       |
+| `intake_routing.refresh_interval`                               | Intake routing refresh interval                   | [#3090]                       |
+| `intake_routing.startup_grace_period`                           | Intake routing startup grace period               | [#3090]                       |
+| `logs_config.additional_endpoints`                              | Extra logs intake endpoints (host, key, options)  | [#2973]                       |
+| `logs_config.dd_port`                                           | TCP intake port override                          | [#2976]                       |
+| `logs_config.dd_url_443`                                        | TCP intake host for port 443                      | [#2976]                       |
+| `logs_config.dev_mode_use_proto`                                | Send TCP logs as protobuf (for testing)           | [#2976]                       |
+| `logs_config.force_use_http`                                    | Force the HTTP transport                          | [#2976]                       |
+| `logs_config.force_use_tcp`                                     | Force the TCP transport                           | [#2976]                       |
+| `logs_config.http_connectivity_retry_interval_max`              | Max retry interval for HTTP check after TCP       | [#2976]                       |
+| `logs_config.quota_enforcement.enabled`                         | Enforce Remote Config log quotas                  | [#tbd-logs-quota-enforcement] |
+| `logs_config.socks5_proxy_address`                              | SOCKS5 proxy address for TCP logs                 | [#2976]                       |
+| `logs_config.stop_grace_period`                                 | Seconds to wait for pipeline flush on stop        | [#4077]                       |
+| `logs_config.use_http`                                          | Force the HTTP transport                          | [#2976]                       |
+| `logs_config.use_port_443`                                      | Send TCP logs to the 443 intake                   | [#2976]                       |
+| `logs_config.use_tcp`                                           | Force the TCP transport                           | [#2976]                       |
+| `metric_lookback.capacity`                                      | Metric lookback ring capacity                     | [#2558]                       |
+| `metric_lookback.dogstatsd.metric_names`                        | DogStatsD metric lookback selection               | [#2558]                       |
+| `metric_lookback.egress.post_recovery_window`                   | Lookback post-recovery replay window              | [#2558]                       |
+| `metric_lookback.egress.pre_trigger_window`                     | Lookback pre-trigger replay window                | [#2558]                       |
+| `metric_lookback.enabled`                                       | Enable metric lookback                            | [#2558]                       |
+| `metric_lookback.monitor.evaluation_interval`                   | Lookback monitor evaluation window                | [#2558]                       |
+| `metric_lookback.monitor.metric_name`                           | Metric watched by lookback monitor                | [#2558]                       |
+| `metric_lookback.monitor.mode`                                  | Metric lookback monitor mode                      | [#2558]                       |
+| `metric_lookback.monitor.partition_tags`                        | Lookback monitor tag partitions                   | [#2558]                       |
+| `metric_lookback.monitor.range_epsilon`                         | Lookback monitor range threshold                  | [#2558]                       |
+| `metric_lookback.shard_count`                                   | Metric lookback ring shards                       | [#2558]                       |
+| `multi_region_failover.failover_logs`                           | Activate failover to the MRF logs endpoint        | [#2973]                       |
+| `multi_region_failover.logs_service_allowlist`                  | Services whose logs fail over to MRF              | [#2973]                       |
+| `observability_pipelines_worker.logs.dual_ship`                 | Also send logs to OPW, keep Datadog primary       | [#2973]                       |
+| `observability_pipelines_worker.logs.dual_ship_reliable`        | Make the OPW dual-ship endpoint reliable          | [#2973]                       |
+| `use_v3_api.distributions.enabled`                              | Send sketches using the V3 API                    | [#3091]                       |
+| `use_v3_api.distributions.endpoints`                            | Per-endpoint V3 sketches mode                     | [#3091]                       |
+| `vector.logs.dual_ship`                                         | Also send logs to OPW, keep Datadog primary       | [#2973]                       |
+| `vector.logs.dual_ship_reliable`                                | Make the OPW dual-ship endpoint reliable          | [#2973]                       |
 
 <!-- section:unsupported-not-planned -->
 ### Not Planned
@@ -1554,47 +1557,51 @@ ways that are not yet fully characterized.
 
 The following settings are specific to ADP and have no equivalent in the core agent.
 
-| Config Key                                                      | Description                                                       | Default               |
-| --------------------------------------------------------------- | ----------------------------------------------------------------- | --------------------- |
-| `aggregate_context_limit`                                       | Max contexts per aggregation window                               |                       |
-| `aggregate_flush_interval`                                      | Aggregator flush period                                           |                       |
-| `aggregate_passthrough_idle_flush_timeout`                      | Passthrough buffer flush delay                                    |                       |
-| `aggregate_window_duration_seconds`                             | Aggregation window size                                           |                       |
-| `apm_config.obfuscation.sql.dbms`                               | SQL obfuscation DBMS dialect                                      |                       |
-| `apm_config.obfuscation.sql.dollar_quoted_func`                 | Preserve dollar-quoted SQL functions                              |                       |
-| `apm_config.obfuscation.sql.keep_sql_alias`                     | Preserve SQL aliases in obfuscation                               |                       |
-| `apm_config.obfuscation.sql.replace_digits`                     | Replace digits in SQL obfuscation                                 |                       |
-| `apm_config.obfuscation.sql.table_names`                        | Collect table names during obfuscation                            |                       |
-| `data_plane.checks.max_message_size`                            | Maximum checks IPC gRPC request size in bytes                     | 33554432              |
-| `data_plane.experimental.apm.enabled`                           | Run the experimental APM proxy in front of the trace-agent        | false                 |
-| `data_plane.experimental.apm.native_trace_intake`               | Serve the trace intake endpoints in ADP                           | false                 |
-| `data_plane.experimental.apm.proxy_destination`                 | HTTP or Unix socket URL of the relocated trace-agent              | http://127.0.0.1:8127 |
-| `data_plane.experimental.apm.resolved_bytes_per_payload_byte`   | Resolved string bytes allowed per v0.5 or v1.0 trace payload byte | 512                   |
-| `dogstatsd_allow_context_heap_allocs`                           | Allow heap allocations for contexts                               | true                  |
-| `dogstatsd_autoscale_udp_listeners`                             | Bind multiple UDP sockets via SO_REUSEPORT                        | false                 |
-| `dogstatsd_buffer_count_max`                                    | Maximum receive buffer count                                      | 32768                 |
-| `dogstatsd_buffer_count`                                        | Baseline receive buffers                                          | 128                   |
-| `dogstatsd_cached_contexts_limit`                               | Max cached metric contexts                                        | 500000                |
-| `dogstatsd_cached_tagsets_limit`                                | Max cached tagsets                                                | 500000                |
-| `dogstatsd_mapper_string_interner_size`                         | Mapper string interner byte capacity                              | 64KiB                 |
-| `dogstatsd_minimum_sample_rate`                                 | Floor for metric sample rates                                     | 0.000000003845        |
-| `dogstatsd_permissive_decoding`                                 | Relaxes decoder strictness                                        | true                  |
-| `dogstatsd_string_interner_size_bytes`                          | Explicit byte budget for context interner                         |                       |
-| `dogstatsd_tcp_port`                                            | DogStatsD TCP listen port; 0 disables TCP                         | 0                     |
-| `enable_global_limiter`                                         | Global memory limiter toggle                                      | true                  |
-| `flush_timeout_secs`                                            | Encoder flush timeout (secs)                                      |                       |
-| `memory_limit`                                                  | Process memory limit                                              |                       |
-| `memory_mode`                                                   | Memory bounds validation mode                                     | disabled              |
-| `memory_slop_factor`                                            | Memory accounting slop fraction                                   | 0.25                  |
-| `metric_tag_value_allowlist`                                    | Per-metric tag value allow-list                                   | []                    |
-| `otlp_allow_context_heap_allocs`                                | Allow heap allocations for OTLP contexts                          |                       |
-| `otlp_cached_contexts_limit`                                    | Max cached OTLP metric contexts                                   |                       |
-| `otlp_cached_tagsets_limit`                                     | Max cached OTLP tagsets                                           |                       |
-| `otlp_config.receiver.protocols.http.transport`                 | OTLP HTTP receiver transport                                      |                       |
-| `otlp_config.traces.enable_otlp_compute_top_level_by_span_kind` | Enable OTLP top-level-by-span-kind                                |                       |
-| `otlp_config.traces.string_interner_size`                       | OTLP trace string interner capacity                               |                       |
-| `otlp_string_interner_size`                                     | OTLP context interner capacity                                    |                       |
-| `serializer_max_metrics_per_payload`                            | Max metrics per payload                                           |                       |
+| Config Key                                                       | Description                                                       | Default                             |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------- | ----------------------------------- |
+| `aggregate_context_limit`                                        | Max contexts per aggregation window                               |                                     |
+| `aggregate_flush_interval`                                       | Aggregator flush period                                           |                                     |
+| `aggregate_passthrough_idle_flush_timeout`                       | Passthrough buffer flush delay                                    |                                     |
+| `aggregate_window_duration_seconds`                              | Aggregation window size                                           |                                     |
+| `apm_config.obfuscation.sql.dbms`                                | SQL obfuscation DBMS dialect                                      |                                     |
+| `apm_config.obfuscation.sql.dollar_quoted_func`                  | Preserve dollar-quoted SQL functions                              |                                     |
+| `apm_config.obfuscation.sql.keep_sql_alias`                      | Preserve SQL aliases in obfuscation                               |                                     |
+| `apm_config.obfuscation.sql.replace_digits`                      | Replace digits in SQL obfuscation                                 |                                     |
+| `apm_config.obfuscation.sql.table_names`                         | Collect table names during obfuscation                            |                                     |
+| `data_plane.checks.max_message_size`                             | Maximum checks IPC gRPC request size in bytes                     | 33554432                            |
+| `data_plane.experimental.apm.enabled`                            | Run the experimental APM proxy in front of the trace-agent        | false                               |
+| `data_plane.experimental.apm.native_trace_intake`                | Serve the trace intake endpoints in ADP                           | false                               |
+| `data_plane.experimental.apm.proxy_destination`                  | HTTP or Unix socket URL of the relocated trace-agent              | http://127.0.0.1:8127               |
+| `data_plane.experimental.apm.resolved_bytes_per_payload_byte`    | Resolved string bytes allowed per v0.5 or v1.0 trace payload byte | 512                                 |
+| `dogstatsd_allow_context_heap_allocs`                            | Allow heap allocations for contexts                               | true                                |
+| `dogstatsd_autoscale_udp_listeners`                              | Bind multiple UDP sockets via SO_REUSEPORT                        | false                               |
+| `dogstatsd_buffer_count_max`                                     | Maximum receive buffer count                                      | 32768                               |
+| `dogstatsd_buffer_count`                                         | Baseline receive buffers                                          | 128                                 |
+| `dogstatsd_cached_contexts_limit`                                | Max cached metric contexts                                        | 500000                              |
+| `dogstatsd_cached_tagsets_limit`                                 | Max cached tagsets                                                | 500000                              |
+| `dogstatsd_mapper_string_interner_size`                          | Mapper string interner byte capacity                              | 64KiB                               |
+| `dogstatsd_minimum_sample_rate`                                  | Floor for metric sample rates                                     | 0.000000003845                      |
+| `dogstatsd_permissive_decoding`                                  | Relaxes decoder strictness                                        | true                                |
+| `dogstatsd_string_interner_size_bytes`                           | Explicit byte budget for context interner                         |                                     |
+| `dogstatsd_tcp_port`                                             | DogStatsD TCP listen port; 0 disables TCP                         | 0                                   |
+| `enable_global_limiter`                                          | Global memory limiter toggle                                      | true                                |
+| `flush_timeout_secs`                                             | Encoder flush timeout (secs)                                      |                                     |
+| `memory_limit`                                                   | Process memory limit                                              |                                     |
+| `memory_mode`                                                    | Memory bounds validation mode                                     | disabled                            |
+| `memory_slop_factor`                                             | Memory accounting slop fraction                                   | 0.25                                |
+| `metric_tag_value_allowlist`                                     | Per-metric tag value allow-list                                   | []                                  |
+| `otlp_allow_context_heap_allocs`                                 | Allow heap allocations for OTLP contexts                          |                                     |
+| `otlp_cached_contexts_limit`                                     | Max cached OTLP metric contexts                                   |                                     |
+| `otlp_cached_tagsets_limit`                                      | Max cached OTLP tagsets                                           |                                     |
+| `otlp_config.receiver.protocols.http.transport`                  | OTLP HTTP receiver transport                                      |                                     |
+| `otlp_config.traces.enable_otlp_compute_top_level_by_span_kind`  | Enable OTLP top-level-by-span-kind                                |                                     |
+| `otlp_config.traces.string_interner_size`                        | OTLP trace string interner capacity                               |                                     |
+| `otlp_string_interner_size`                                      | OTLP context interner capacity                                    |                                     |
+| `serializer_experimental_use_v3_api.sketches.beta_route`         | Route for sampled V3 sketch copies                                | /api/intake/metrics/v3beta/sketches |
+| `serializer_experimental_use_v3_api.sketches.endpoints`          | Endpoints that receive V3 sketches                                | []                                  |
+| `serializer_experimental_use_v3_api.sketches.shadow_sample_rate` | Probability of sampling a V2 sketch batch to the V3 beta route    | 0.001                               |
+| `serializer_experimental_use_v3_api.sketches.shadow_sites`       | Sites whose sketch batches ADP samples                            | ["datadoghq.com"]                   |
+| `serializer_max_metrics_per_payload`                             | Max metrics per payload                                           |                                     |
 
 ### `data_plane.checks.max_message_size`
 
@@ -1676,6 +1683,12 @@ SQL dialect to use when a span has neither `db.type` nor `db.system`. Per-span h
 ### `apm_config.obfuscation.sql.table_names`
 
 ADP ignores this key, and the `table_names` entry of `apm_config.features`, and logs a warning when either is set. The SQL obfuscator can't collect table names yet, so ADP doesn't set the `sql.tables` tag.
+
+### `serializer_experimental_use_v3_api.sketches.*`
+
+The Datadog Agent no longer reads these settings. ADP still does, so that its sketches don't change. ADP sends V3 sketches to the endpoints that `serializer_experimental_use_v3_api.sketches.endpoints` lists, and V2 sketches to the others, because it doesn't read `use_v3_api.distributions.enabled` or `use_v3_api.distributions.endpoints` yet. To send V3 sketches from both the Agent and ADP, set both.
+
+ADP also sends a sample of its V2 sketch batches to the V3 beta route, `serializer_experimental_use_v3_api.sketches.beta_route`, to validate that intake. `serializer_experimental_use_v3_api.sketches.shadow_sample_rate` is the probability of sampling each eligible batch, independently for each destination: zero or negative values turn sampling off, and values of at least `1` sample every batch. Only destinations whose site `serializer_experimental_use_v3_api.sketches.shadow_sites` lists are sampled; an empty list turns sampling off. ADP never samples a destination that already receives V3 sketches. An Agent that still reads the sample rate streams its default of `0`; ADP keeps its own default unless an input sets the rate explicitly.
 
 ### `dogstatsd_mapper_string_interner_size`
 
@@ -1952,14 +1965,6 @@ The following settings work in ADP with the same behavior as the core agent.
 | `remote_configuration.enabled`                                                             | Enable Remote Configuration                        |
 | `run_path`                                                                                 | Runtime state directory                            |
 | `serializer_compressor_kind`                                                               | Payload compression algorithm                      |
-| `serializer_experimental_use_v3_api.compression_level`                                     | V3 API zstd compression level                      |
-| `serializer_experimental_use_v3_api.sketches.beta_route`                                   | V3 sketches beta intake route                      |
-| `serializer_experimental_use_v3_api.sketches.endpoints`                                    | Endpoints enabling v3 sketches API                 |
-| `serializer_experimental_use_v3_api.sketches.max_compressed_payload_size`                  | Max compressed V3 sketch payload size              |
-| `serializer_experimental_use_v3_api.sketches.max_points_per_payload`                       | Max data points per V3 sketch payload              |
-| `serializer_experimental_use_v3_api.sketches.max_uncompressed_payload_size`                | Max uncompressed V3 sketch payload size            |
-| `serializer_experimental_use_v3_api.sketches.shadow_sample_rate`                           | V3 sketches shadow sample rate                     |
-| `serializer_experimental_use_v3_api.sketches.shadow_sites`                                 | V3 sketches shadow sites                           |
 | `serializer_max_payload_size`                                                              | Max compressed payload size (generic)              |
 | `serializer_max_series_payload_size`                                                       | Max compressed V2 series payload size              |
 | `serializer_max_series_points_per_payload`                                                 | Max data points per series payload                 |
@@ -1977,6 +1982,10 @@ The following settings work in ADP with the same behavior as the core agent.
 | `tls_handshake_timeout`                                                                    | HTTP TLS handshake timeout                         |
 | `use_proxy_for_cloud_metadata`                                                             | Proxy cloud metadata endpoints                     |
 | `use_v2_api.series`                                                                        | Send series via V2 protobuf endpoint               |
+| `use_v3_api.compression_level`                                                             | V3 metrics compression level                       |
+| `use_v3_api.distributions.max_compressed_payload_size`                                     | Max compressed V3 sketch payload size              |
+| `use_v3_api.distributions.max_points_per_payload`                                          | Max data points per V3 sketch payload              |
+| `use_v3_api.distributions.max_uncompressed_payload_size`                                   | Max uncompressed V3 sketch payload size            |
 | `use_v3_api.series.enabled`                                                                | Global V3 series mode                              |
 | `use_v3_api.series.endpoints`                                                              | Per-endpoint V3 series modes                       |
 | `vector.metrics.enabled`                                                                   | Route metrics to OPW (legacy alias)                |
@@ -2041,6 +2050,9 @@ procfs is detected, and `/proc` otherwise.
 This is the unprivileged (internal) API endpoint. Addresses must include a URL scheme
 (for example, `tcp://`). See `data_plane.secure_api_listen_address` for the privileged
 endpoint.
+
+The default is `tcp://127.0.0.1:5100`, or `tcp://0.0.0.0:5100` in the Agent's container image,
+so that health probes can reach it. In connected mode, ADP uses the address the Agent sends.
 
 ### `data_plane.experimental.otlp.proxy.agent_receiver_grpc_endpoint`
 
@@ -2164,7 +2176,8 @@ new deployments.
 
 `data_plane.secure_api_listen_address` configures the listener for ADP's privileged HTTP and
 gRPC API. The address uses a transport scheme, such as `tcp://`, to select the underlying
-socket type. See `data_plane.api_listen_address` for the unprivileged endpoint.
+socket type. The default is `tcp://127.0.0.1:5101`. See `data_plane.api_listen_address` for the
+unprivileged endpoint.
 
 Every client must present the Agent IPC certificate from the configured `ipc_cert.pem` during
 the TLS handshake. ADP accepts the client only when the presented leaf certificate's DER
@@ -2734,30 +2747,6 @@ the instrumentation library name and span kind.
 A non-empty `otlp_config.traces.span_name_remappings` selects the Agent's V1 operation and
 resource naming for OTLP spans, and renames each operation name it lists.
 
-### `serializer_experimental_use_v3_api.sketches.beta_route`
-
-Defaults to `/api/intake/metrics/v3beta/sketches`. Overrides the route used for sampled sketch copies; the authoritative V2 route is unchanged.
-
-### `serializer_experimental_use_v3_api.sketches.max_compressed_payload_size`
-
-Defaults to `0`. Zero or negative values use `serializer_max_payload_size`.
-
-### `serializer_experimental_use_v3_api.sketches.max_points_per_payload`
-
-Defaults to `0`. Zero or negative values disable the sketch point limit.
-
-### `serializer_experimental_use_v3_api.sketches.max_uncompressed_payload_size`
-
-Defaults to `0`. Zero or negative values use `serializer_max_uncompressed_payload_size`.
-
-### `serializer_experimental_use_v3_api.sketches.shadow_sample_rate`
-
-ADP defaults to `0.001` (0.1%) instead of the Core Agent's `0`, including when Core streams its default. Explicit values are honored: zero or negative values disable shadowing; values at least `1` sample every batch. Samples eligible V2 sketch batches independently per destination. Authoritative V3 sketches are not shadowed.
-
-### `serializer_experimental_use_v3_api.sketches.shadow_sites`
-
-Defaults to `["datadoghq.com"]`. Matches the resolved V2 destination site. An empty list disables sketch shadowing for all sites.
-
 ### `sslkeylogfile`
 
 To write TLS session secrets in NSS key log format, set `sslkeylogfile` to a file path or
@@ -2783,6 +2772,31 @@ ADP applies `tls_handshake_timeout` to the TLS handshake step of outbound Datado
 independent of `forwarder_timeout`, which bounds the full request. ADP owns the TLS layer directly rather than
 delegating the handshake to an opaque connect-and-handshake future, so it can time out the handshake without
 also aborting an in-progress TCP connect.
+
+### `use_v3_api.compression_level`
+
+Compression level for V3 series and sketches payloads, applied to the algorithm that
+`serializer_compressor_kind` selects. Zero or negative values compress V3 payloads the same way
+as V2 payloads. The Agent read this setting as `serializer_experimental_use_v3_api.compression_level`
+in earlier versions; ADP no longer reads that name.
+
+### `use_v3_api.distributions.max_compressed_payload_size`
+
+Defaults to `0`. Zero or negative values use `serializer_max_payload_size`. The Agent read this
+setting as `serializer_experimental_use_v3_api.sketches.max_compressed_payload_size` in earlier versions;
+ADP no longer reads that name.
+
+### `use_v3_api.distributions.max_points_per_payload`
+
+Defaults to `0`. Zero or negative values disable the sketch point limit. The Agent read this
+setting as `serializer_experimental_use_v3_api.sketches.max_points_per_payload` in earlier versions; ADP no
+longer reads that name.
+
+### `use_v3_api.distributions.max_uncompressed_payload_size`
+
+Defaults to `0`. Zero or negative values use `serializer_max_uncompressed_payload_size`. The Agent
+read this setting as `serializer_experimental_use_v3_api.sketches.max_uncompressed_payload_size`
+in earlier versions; ADP no longer reads that name.
 
 
 ### Proxy environment variables

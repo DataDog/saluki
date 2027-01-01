@@ -524,9 +524,6 @@ pub struct DatadogConfiguration {
     #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
     pub serializer_compressor_kind: String,
 
-    #[serde(default)]
-    pub serializer_experimental_use_v3_api: SerializerExperimentalUseV3Api,
-
     #[serde(default = "defaults::default_u64::<i64, 2621440>")]
     #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
     pub serializer_max_payload_size: i64,
@@ -755,7 +752,6 @@ impl Default for DatadogConfiguration {
             secret_backend_command: Default::default(),
             secret_refresh_on_api_key_failure_interval: Default::default(),
             serializer_compressor_kind: defaults::datadog_configuration_serializer_compressor_kind(),
-            serializer_experimental_use_v3_api: Default::default(),
             serializer_max_payload_size: defaults::default_u64::<i64, 2621440>(),
             serializer_max_series_payload_size: defaults::default_u64::<i64, 512000>(),
             serializer_max_series_points_per_payload: defaults::default_u64::<
@@ -1456,14 +1452,14 @@ impl Default for ClusterAgent {
 
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct DataPlane {
-    #[serde(default = "defaults::datadog_configuration_data_plane_api_listen_address")]
+    #[serde(default = "platform_defaults::data_plane_api_listen_address")]
     #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
     pub api_listen_address: String,
 
     #[serde(default)]
     pub dogstatsd: DataPlaneDogstatsd,
 
-    #[serde(default = "platform_defaults::data_plane_enabled")]
+    #[serde(default = "defaults::default_bool::<true>")]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
     pub enabled: bool,
 
@@ -1506,9 +1502,9 @@ pub struct DataPlane {
 impl Default for DataPlane {
     fn default() -> Self {
         Self {
-            api_listen_address: defaults::datadog_configuration_data_plane_api_listen_address(),
+            api_listen_address: platform_defaults::data_plane_api_listen_address(),
             dogstatsd: Default::default(),
-            enabled: platform_defaults::data_plane_enabled(),
+            enabled: defaults::default_bool::<true>(),
             experimental: Default::default(),
             forwarder: Default::default(),
             log_file: defaults::datadog_configuration_data_plane_log_file(),
@@ -2641,76 +2637,6 @@ impl Default for RemoteConfigurationApmSemantics {
 }
 
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-pub struct SerializerExperimentalUseV3Api {
-    #[serde(default)]
-    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
-    pub compression_level: i64,
-
-    #[serde(default)]
-    pub sketches: SerializerExperimentalUseV3ApiSketches,
-}
-
-impl Default for SerializerExperimentalUseV3Api {
-    fn default() -> Self {
-        Self {
-            compression_level: Default::default(),
-            sketches: Default::default(),
-        }
-    }
-}
-
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
-pub struct SerializerExperimentalUseV3ApiSketches {
-    #[serde(
-        default = "defaults::datadog_configuration_serializer_experimental_use_v3_api_sketches_beta_route"
-    )]
-    #[serde(deserialize_with = "crate::cast_de::deserialize_string")]
-    pub beta_route: String,
-
-    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
-    #[serde(deserialize_with = "crate::list_de::deserialize_space_separated_or_seq")]
-    pub endpoints: Vec<String>,
-
-    #[serde(default)]
-    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
-    pub max_compressed_payload_size: i64,
-
-    #[serde(default)]
-    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
-    pub max_points_per_payload: i64,
-
-    #[serde(default)]
-    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
-    pub max_uncompressed_payload_size: i64,
-
-    #[serde(
-        default = "defaults::datadog_configuration_serializer_experimental_use_v3_api_sketches_shadow_sample_rate"
-    )]
-    #[serde(deserialize_with = "crate::cast_de::deserialize_f64")]
-    pub shadow_sample_rate: f64,
-
-    #[serde(
-        default = "defaults::datadog_configuration_serializer_experimental_use_v3_api_sketches_shadow_sites"
-    )]
-    #[serde(deserialize_with = "crate::list_de::deserialize_space_separated_or_seq")]
-    pub shadow_sites: Vec<String>,
-}
-
-impl Default for SerializerExperimentalUseV3ApiSketches {
-    fn default() -> Self {
-        Self {
-            beta_route: defaults::datadog_configuration_serializer_experimental_use_v3_api_sketches_beta_route(),
-            endpoints: Default::default(),
-            max_compressed_payload_size: Default::default(),
-            max_points_per_payload: Default::default(),
-            max_uncompressed_payload_size: Default::default(),
-            shadow_sample_rate: defaults::datadog_configuration_serializer_experimental_use_v3_api_sketches_shadow_sample_rate(),
-            shadow_sites: defaults::datadog_configuration_serializer_experimental_use_v3_api_sketches_shadow_sites(),
-        }
-    }
-}
-
-#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct Serverless {
     #[serde(default)]
     #[serde(deserialize_with = "crate::cast_de::deserialize_bool")]
@@ -2785,12 +2711,48 @@ impl Default for UseV2Api {
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 pub struct UseV3Api {
     #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub compression_level: i64,
+
+    #[serde(default)]
+    pub distributions: UseV3ApiDistributions,
+
+    #[serde(default)]
     pub series: UseV3ApiSeries,
 }
 
 impl Default for UseV3Api {
     fn default() -> Self {
-        Self { series: Default::default() }
+        Self {
+            compression_level: Default::default(),
+            distributions: Default::default(),
+            series: Default::default(),
+        }
+    }
+}
+
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+pub struct UseV3ApiDistributions {
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub max_compressed_payload_size: i64,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub max_points_per_payload: i64,
+
+    #[serde(default)]
+    #[serde(deserialize_with = "crate::cast_de::deserialize_i64")]
+    pub max_uncompressed_payload_size: i64,
+}
+
+impl Default for UseV3ApiDistributions {
+    fn default() -> Self {
+        Self {
+            max_compressed_payload_size: Default::default(),
+            max_points_per_payload: Default::default(),
+            max_uncompressed_payload_size: Default::default(),
+        }
     }
 }
 
@@ -3069,14 +3031,11 @@ pub mod defaults {
     pub(super) fn datadog_configuration_cluster_agent_kubernetes_service_name() -> String {
         "datadog-cluster-agent".to_string()
     }
-    pub(super) fn datadog_configuration_data_plane_api_listen_address() -> String {
-        "tcp://0.0.0.0:5100".to_string()
-    }
     pub(super) fn datadog_configuration_data_plane_log_file() -> String {
         "${log_path}/agent-data-plane.log".to_string()
     }
     pub(super) fn datadog_configuration_data_plane_secure_api_listen_address() -> String {
-        "tcp://0.0.0.0:5101".to_string()
+        "tcp://127.0.0.1:5101".to_string()
     }
     pub(super) fn datadog_configuration_data_plane_experimental_otlp_proxy_agent_receiver_grpc_endpoint() -> String {
         "127.0.0.1:4319".to_string()
@@ -3138,17 +3097,6 @@ pub mod defaults {
     pub(super) fn datadog_configuration_otlp_config_traces_probabilistic_sampler_sampling_percentage() -> f64 {
         100_f64
     }
-    pub(super) fn datadog_configuration_serializer_experimental_use_v3_api_sketches_beta_route() -> String {
-        "/api/intake/metrics/v3beta/sketches".to_string()
-    }
-    pub(super) fn datadog_configuration_serializer_experimental_use_v3_api_sketches_shadow_sample_rate() -> f64 {
-        0_f64
-    }
-    pub(super) fn datadog_configuration_serializer_experimental_use_v3_api_sketches_shadow_sites() -> Vec<
-        String,
-    > {
-        vec!["datadoghq.com".to_string()]
-    }
     pub(super) fn datadog_configuration_use_v3_api_series_enabled() -> String {
         "datadog_only".to_string()
     }
@@ -3187,10 +3135,10 @@ mod platform_defaults {
             _ => Default::default(),
         }
     }
-    pub(super) fn data_plane_enabled() -> bool {
-        match crate::platform_default::resolve(&["aix", "other"]) {
-            "aix" => true,
-            "other" => false,
+    pub(super) fn data_plane_api_listen_address() -> String {
+        match crate::platform_default::resolve(&["container", "other"]) {
+            "container" => "tcp://0.0.0.0:5100".to_string(),
+            "other" => "tcp://127.0.0.1:5100".to_string(),
             _ => Default::default(),
         }
     }

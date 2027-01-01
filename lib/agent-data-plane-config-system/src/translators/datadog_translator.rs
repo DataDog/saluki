@@ -47,8 +47,6 @@ use tracing::warn;
 
 use crate::source::SourceTree;
 
-const DEFAULT_SKETCH_SHADOW_SAMPLE_RATE: f64 = 0.001;
-
 /// Translates a [`DatadogConfiguration`] into a [`SalukiConfiguration`].
 ///
 /// Construct with [`DatadogTranslator::new`] and call [`DatadogTranslator::translate`]: it drives
@@ -2445,62 +2443,6 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.shared.endpoints.compression.compressor_kind = value;
     }
 
-    fn consume_serializer_experimental_use_v3_api_compression_level(&mut self, value: i64) {
-        self.config.shared.metrics_encoding.v3_api.compression_level = value as i32;
-    }
-
-    fn consume_serializer_experimental_use_v3_api_sketches_beta_route(&mut self, value: String) {
-        self.config.shared.metrics_encoding.v3_api.sketches.beta_route = value;
-    }
-
-    fn consume_serializer_experimental_use_v3_api_sketches_shadow_sample_rate(&mut self, value: f64) {
-        // Core defaults to disabled; ADP samples validation traffic unless an input sets the rate explicitly.
-        self.config.shared.metrics_encoding.v3_api.sketches.shadow_sample_rate = if self
-            .sources
-            .provenance("serializer_experimental_use_v3_api.sketches.shadow_sample_rate")
-            == Provenance::Explicit
-        {
-            value
-        } else {
-            DEFAULT_SKETCH_SHADOW_SAMPLE_RATE
-        };
-    }
-
-    fn consume_serializer_experimental_use_v3_api_sketches_shadow_sites(&mut self, value: Vec<String>) {
-        self.config.shared.metrics_encoding.v3_api.sketches.shadow_sites = value;
-    }
-
-    fn consume_serializer_experimental_use_v3_api_sketches_endpoints(&mut self, value: Vec<String>) {
-        self.config.shared.metrics_encoding.v3_api.sketches.endpoints = value;
-    }
-
-    fn consume_serializer_experimental_use_v3_api_sketches_max_compressed_payload_size(&mut self, value: i64) {
-        self.config
-            .shared
-            .metrics_encoding
-            .v3_api
-            .sketches
-            .max_compressed_payload_size = value.max(0) as usize;
-    }
-
-    fn consume_serializer_experimental_use_v3_api_sketches_max_points_per_payload(&mut self, value: i64) {
-        self.config
-            .shared
-            .metrics_encoding
-            .v3_api
-            .sketches
-            .max_points_per_payload = value.max(0) as usize;
-    }
-
-    fn consume_serializer_experimental_use_v3_api_sketches_max_uncompressed_payload_size(&mut self, value: i64) {
-        self.config
-            .shared
-            .metrics_encoding
-            .v3_api
-            .sketches
-            .max_uncompressed_payload_size = value.max(0) as usize;
-    }
-
     fn consume_serializer_max_payload_size(&mut self, value: i64) {
         self.config.shared.metrics_encoding.max_payload_size = value.max(0) as usize;
     }
@@ -2603,6 +2545,37 @@ impl DatadogConfigWitness for DatadogTranslator<'_> {
         self.config.shared.metrics_encoding.use_v2_series_api = value;
     }
 
+    fn consume_use_v3_api_compression_level(&mut self, value: i64) {
+        self.config.shared.metrics_encoding.v3_api.compression_level = value as i32;
+    }
+
+    fn consume_use_v3_api_distributions_max_compressed_payload_size(&mut self, value: i64) {
+        self.config
+            .shared
+            .metrics_encoding
+            .v3_api
+            .sketches
+            .max_compressed_payload_size = value.max(0) as usize;
+    }
+
+    fn consume_use_v3_api_distributions_max_points_per_payload(&mut self, value: i64) {
+        self.config
+            .shared
+            .metrics_encoding
+            .v3_api
+            .sketches
+            .max_points_per_payload = value.max(0) as usize;
+    }
+
+    fn consume_use_v3_api_distributions_max_uncompressed_payload_size(&mut self, value: i64) {
+        self.config
+            .shared
+            .metrics_encoding
+            .v3_api
+            .sketches
+            .max_uncompressed_payload_size = value.max(0) as usize;
+    }
+
     fn consume_use_v3_api_series_enabled(&mut self, value: String) {
         self.config.shared.metrics_encoding.v3_series_mode = parse_v3_series_mode("use_v3_api.series.enabled", &value);
     }
@@ -2685,7 +2658,7 @@ mod tests {
     use saluki_config::dynamic::{ConfigSetting, Provenance as StreamProvenance};
     use serde_json::{json, Value};
 
-    use super::{DatadogTranslator, DEFAULT_SKETCH_SHADOW_SAMPLE_RATE};
+    use super::DatadogTranslator;
     use crate::compatibility::log_capture;
     use crate::saluki_only::SalukiOnly;
     use crate::source::SourceTree;
@@ -2710,33 +2683,6 @@ mod tests {
             .collect();
 
         translate_sources(&SourceTree::from_settings(&settings))
-    }
-
-    #[test]
-    fn sketch_shadow_sampling_uses_the_adp_default_unless_explicit() {
-        let key = "serializer_experimental_use_v3_api.sketches.shadow_sample_rate";
-        let (config, errors) = translate_explicit(json!({}));
-        assert!(errors.is_none(), "{errors:?}");
-        assert_eq!(
-            config.shared.metrics_encoding.v3_api.sketches.shadow_sample_rate,
-            DEFAULT_SKETCH_SHADOW_SAMPLE_RATE
-        );
-
-        // A streamed Core default must not disable ADP sampling; an explicit zero must still opt out.
-        for (value, provenance, expected) in [
-            (0.0, StreamProvenance::Default, DEFAULT_SKETCH_SHADOW_SAMPLE_RATE),
-            (0.001, StreamProvenance::Default, DEFAULT_SKETCH_SHADOW_SAMPLE_RATE),
-            (0.0, StreamProvenance::Explicit, 0.0),
-            (0.5, StreamProvenance::Explicit, 0.5),
-            (-1.0, StreamProvenance::Explicit, -1.0),
-        ] {
-            let (config, errors) = translate_stream(&[(key, json!(value), provenance)]);
-            assert!(errors.is_none(), "{errors:?}");
-            assert_eq!(
-                config.shared.metrics_encoding.v3_api.sketches.shadow_sample_rate,
-                expected
-            );
-        }
     }
 
     #[test]
@@ -4927,7 +4873,7 @@ mod tests {
             let (config, errors) = translate_explicit(json!({
                 "serializer_max_payload_size": 100_000,
                 "serializer_max_uncompressed_payload_size": 300_000,
-                "serializer_experimental_use_v3_api": {"sketches": {
+                "use_v3_api": {"distributions": {
                     "max_compressed_payload_size": compressed,
                     "max_uncompressed_payload_size": uncompressed,
                     "max_points_per_payload": points,
